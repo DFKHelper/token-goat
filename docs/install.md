@@ -10,7 +10,7 @@ image: /token-goat/assets/goat-social.png
 
 > **Easiest install:** paste this repo's URL into your AI and ask it to install token-goat properly. It will run the commands, check codecs, and confirm everything is working.
 
-**Requirements:** Node.js 22.23.4 or later (24.22.1 or later on Node 24, 26.12.1 or later on Node 26), on all platforms
+**Requirements:** Node.js 22.23.4 or later on Node 22, 24.22.1 or later on Node 24, or 26.12.1 or later on Node 26. Node 23 and 25 are end of life. All platforms.
 
 ```
 npm install -g token-goat

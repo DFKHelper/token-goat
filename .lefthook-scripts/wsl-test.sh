@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # Pinned in one place: the Node release used when the login shell has none new enough. CI runs Node 22 (setup-node '22'); package.json engines wants ^22.23.4 || ^24.22.1 || >=26.12.1.
-NODE_VERSION="22.23.3"
+NODE_VERSION="22.23.4"
 NODE_MAJOR_MIN=22
 # Override for tests of the download-failure path.
 NODE_MIRROR="${PREPUSH_NODE_MIRROR:-https://nodejs.org/dist}"
@@ -75,8 +75,9 @@ fi
 # Prefer a login-shell node that is new enough.
 NODE_BIN=""
 if command -v node &>/dev/null; then
-    major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-    if [[ "$major" -ge "$NODE_MAJOR_MIN" ]]; then
+    # Patched floor per line, the same thresholds as the engines range in package.json: 22.23.4, 24.22.1, 26.12.1, and any later line.
+    patched="$(node -p 'const v=process.versions.node.split(".").map(Number),t={22:[22,23,4],24:[24,22,1],26:[26,12,1]}[v[0]];t?(v[1]-t[1]||v[2]-t[2])>=0:v[0]>26' 2>/dev/null || echo false)"
+    if [[ "$patched" == "true" ]]; then
         NODE_BIN="$(dirname "$(command -v node)")"
     fi
 fi
