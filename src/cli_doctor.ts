@@ -52,7 +52,7 @@ import type { DoctorResult } from './doctor_result.js'
 import { type ProcessInfo, checkMcpProcessHealth, readWindowsProcesses, checkWorkerRunning } from './cli_doctor_process.js'
 import { checkGlobalMcpConfig, checkVscodeUserScopeHooks, checkVscodeClaudeHooks, checkClaudeHookEvents, checkClaudeHooksGone, checkVisualStudio, checkZed, checkCursor, checkStrayClaudeMdBlocks, checkVscodeProjectMcp } from './cli_doctor_platforms.js'
 import { checkInstructionGates, checkHarnessCacheEfficiency, repairInstructionGates } from './cli_doctor_guidance.js'
-import { checkSecurityPosture } from './cli_doctor_security.js'
+import { checkNodeSecurityFixes, checkSecurityPosture } from './cli_doctor_security.js'
 import { stripBom } from './jsonc_text.js'
 import { echoedValue, fencedCommand } from './hint_suggestion_guard.js'
 
@@ -754,6 +754,7 @@ export function runDoctor(dataDir?: string, configPath?: string, rootDir?: strin
 
   // Basic checks
   results.push(checkInstall())
+  results.push(checkNodeSecurityFixes())
   results.push(checkTsCompiler())
   results.push(checkTreeSitter())
   results.push(checkStrayClaudeMdBlocks())
@@ -1038,6 +1039,7 @@ export function printDoctorResults(results: DoctorResult[]): void {
 
   const categoryMap: Record<string, string> = {
     Installation: 'System & Runtime',
+    Node: 'System & Runtime',
     TypeScript: 'System & Runtime',
     'Tree-sitter': 'System & Runtime',
     Worker: 'System & Runtime',

@@ -81,7 +81,7 @@
   ],
   "license": "PolyForm-Noncommercial-1.0.0",
   "engines": {
-    "node": ">=22.16.0"
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1"
