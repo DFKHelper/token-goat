@@ -4,7 +4,6 @@ set -euo pipefail
 
 # Pinned in one place: the Node release used when the login shell has none new enough. CI runs Node 22 (setup-node '22'); package.json engines wants ^22.23.4 || ^24.22.1 || >=26.12.1.
 NODE_VERSION="22.23.4"
-NODE_MAJOR_MIN=22
 # Override for tests of the download-failure path.
 NODE_MIRROR="${PREPUSH_NODE_MIRROR:-https://nodejs.org/dist}"
 DISTRO="${PREPUSH_WSL_DISTRO:-Ubuntu}"
@@ -41,8 +40,8 @@ to_wsl_path() {
 
 # The Linux-side half. Positional values arrive as a generated header so nothing needs quoting through wsl.exe.
 {
-    printf 'TAR=%q\nBUNDLE=%q\nNAMES=%q\nNODE_VERSION=%q\nNODE_MAJOR_MIN=%q\nNODE_MIRROR=%q\nSKIP_STATUS=%q\nPIDFILE=%q\n' \
-        "$(to_wsl_path "$TMPD/src.tar")" "$(to_wsl_path "$TMPD/history.bundle")" "$(to_wsl_path "$TMPD/confidential-names.txt")" "$NODE_VERSION" "$NODE_MAJOR_MIN" "$NODE_MIRROR" "$SKIP_STATUS" "$(to_wsl_path "$TMPD/inner.pid")"
+    printf 'TAR=%q\nBUNDLE=%q\nNAMES=%q\nNODE_VERSION=%q\nNODE_MIRROR=%q\nSKIP_STATUS=%q\nPIDFILE=%q\n' \
+        "$(to_wsl_path "$TMPD/src.tar")" "$(to_wsl_path "$TMPD/history.bundle")" "$(to_wsl_path "$TMPD/confidential-names.txt")" "$NODE_VERSION" "$NODE_MIRROR" "$SKIP_STATUS" "$(to_wsl_path "$TMPD/inner.pid")"
     # The focus list (see prepush-focus.sh) travels as an array in the generated header; empty means the whole suite.
     printf 'FOCUS_FILES=('
     if [[ -n "${TG_PREPUSH_FOCUS:-}" ]]; then
