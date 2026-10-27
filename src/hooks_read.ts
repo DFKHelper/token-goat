@@ -1090,10 +1090,9 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         if (scanCrossSessionManifests(project.root, project.hash, normalized, ttlSecs)) {
           recordActualRead(event, normalized)
           const slice = hintTarget(normalized, sliceForPath(normalized))
+          const recall = slice.real ? sliceCommand(shown, slice) : 'token-goat read ' + quotedArg(shown + '::SymbolName')
           return quietContextOutput(
-            'This file may have already been read by another agent/session working in this project recently. ' +
-            'If you are a subagent continuing shared work, consider whether you already have this content from context, ' +
-            'or use `' + (slice.real ? sliceCommand(shown, slice) : 'token-goat read ' + quotedArg(shown + '::SymbolName')) + '` for a narrower slice instead of a full re-read.',
+            leadWithCommand(recall, 'to fetch just the part you need', 'This file has already been read by another agent/session working in this project recently, so skip the full re-read.'),
             [shown],
           )
         }

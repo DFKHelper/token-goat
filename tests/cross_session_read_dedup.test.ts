@@ -172,6 +172,9 @@ describe('Cross-session read dedup', () => {
     const result = preReadHandler(event)
     expectHookType(result, 'context')
     expect(result.context).toMatch(/already been read by another agent/)
+    // Fixture provenance: HAND-DERIVED -- the hint opens with a fenced runnable command (the leadWithCommand shape every other hint uses) and carries no vague "consider whether" imperative.
+    expect(result.context).toMatch(/^Run `token-goat read "[^"]*shared[.]txt/)
+    expect(result.context).not.toMatch(/consider whether/i)
   })
 
   it('ignores a sibling manifest entry with hit_count 0', () => {
