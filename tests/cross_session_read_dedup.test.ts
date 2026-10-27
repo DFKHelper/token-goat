@@ -172,9 +172,36 @@ describe('Cross-session read dedup', () => {
     const result = preReadHandler(event)
     expectHookType(result, 'context')
     expect(result.context).toMatch(/already been read by another agent/)
-    // Fixture provenance: HAND-DERIVED -- the hint opens with a fenced runnable command (the leadWithCommand shape every other hint uses) and carries no vague "consider whether" imperative.
-    expect(result.context).toMatch(/^Run `token-goat read "[^"]*shared[.]txt/)
+    // Fixture provenance: HAND-DERIVED -- no vague "consider whether" imperative, no skip-the-read advice, and no placeholder command the model cannot run.
     expect(result.context).not.toMatch(/consider whether/i)
+    expect(result.context).not.toContain('SymbolName')
+    expect(result.context).not.toMatch(/skip the full re-read/i)
+  })
+
+  it('leads a larger file with a runnable structure command, never a placeholder symbol', () => {
+    process.env.TOKEN_GOAT_CROSS_SESSION_READ_DEDUP = '1'
+
+    const repoDir = makeRepo()
+    const filePath = path.join(repoDir, 'big.json')
+    fs.writeFileSync(filePath, JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`key${i}`, i])), null, 2))
+
+    const project = makeProjectAt(repoDir)
+    writeSessionManifest(project.hash, 'sibling-session-id', {
+      files: [{ rel_path: 'big.json', hit_count: 1 }],
+    })
+
+    const result = preReadHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'Read',
+      toolInput: { file_path: filePath },
+      sessionId: getSessionId(),
+      agentId: undefined,
+      raw: { cwd: repoDir },
+    })
+    expectHookType(result, 'context')
+    // Fixture provenance: HAND-DERIVED -- surgicalHint's json branch leads with json-outline (src/hooks_read.ts::surgicalHint).
+    expect(result.context).toMatch(/^Run `token-goat [a-z-]+ "[^"]*big[.]json/)
+    expect(result.context).not.toContain('SymbolName')
   })
 
   it('ignores a sibling manifest entry with hit_count 0', () => {

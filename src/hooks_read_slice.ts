@@ -311,6 +311,11 @@ export interface ReadCoverage {
   readonly ranges: ReadonlyArray<readonly [number, number]>
 }
 
+/** Whether the model still holds the file's full text: a whole-file read this epoch, not cut short by truncation and not superseded by a change on disk. Claiming it falsely makes the model skip a read it needs, so any doubt answers false. */
+export function holdsWholeFile(state: { readonly fullReads: number; readonly truncated: boolean; readonly knownChanged: boolean }): boolean {
+  return state.fullReads !== 0 && !state.truncated && !state.knownChanged
+}
+
 /** `ranges` sorted by start with overlapping and directly adjacent ranges joined. */
 export function mergeLineRanges(ranges: ReadonlyArray<readonly [number, number]>): Array<[number, number]> {
   const merged: Array<[number, number]> = []
@@ -334,7 +339,7 @@ export function describeReadCoverage(coverage: ReadCoverage): string {
   const items = merged.slice(0, MAX_NAMED_READ_RANGES).map(formatRange)
   const omitted = merged.length - items.length
   if (omitted > 0) items.push(omitted + ' more ' + (omitted === 1 ? 'range' : 'ranges'))
-  const last = items.pop() as string
+  const last = items.pop()!
   const list = items.length === 0 ? last : items.join(', ') + ' and ' + last
   const single = merged.length === 1 && merged[0]![0] === merged[0]![1]
   return 'You already have ' + (single ? 'line ' : 'lines ') + list + '.'

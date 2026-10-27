@@ -40,6 +40,7 @@ import {
   isSmallSlice,
   isUnseenWindow,
   describeReadCoverage,
+  holdsWholeFile,
 } from './hooks_read_slice.js'
 
 import type { HookOutput } from './types.js'
@@ -1091,11 +1092,11 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         if (scanCrossSessionManifests(project.root, project.hash, normalized, ttlSecs)) {
           recordActualRead(event, normalized)
           const slice = hintTarget(normalized, sliceForPath(normalized))
-          const recall = slice.real ? sliceCommand(shown, slice) : 'token-goat read ' + quotedArg(shown + '::SymbolName')
-          return quietContextOutput(
-            leadWithCommand(recall, 'to fetch just the part you need', 'This file has already been read by another agent/session working in this project recently, so skip the full re-read.'),
-            [shown],
-          )
+          const note = 'This file has already been read by another agent/session working in this project recently; fetch only what you need.'
+          const lead = slice.real
+            ? leadWithCommand(sliceCommand(shown, slice), 'to fetch just the part you need')
+            : surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized))
+          return quietContextOutput((lead + ' ' + note).trimStart(), [shown])
         }
       }
     } catch {
@@ -1329,7 +1330,10 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       }
       recordActualSlice(event, normalized, hashNow)
       const sectionCommand = _isDocFile(normalized) ? 'token-goat section ' + quotedArg(shown + '::' + hintTarget(normalized, 'section', { placeholder: 'SectionName' }).name) : ''
-      const coverage = describeReadCoverage({ wholeFile: fullReads !== 0, ranges: activeRanges })
+      const coverage = describeReadCoverage({
+        wholeFile: holdsWholeFile({ fullReads, truncated: wasFileTruncatedThisSession(normalized), knownChanged }),
+        ranges: activeRanges,
+      })
       const rereadNote = 'Note: ' + readSubject(normalized, sectionCommand + pagingNote) + ' was already read this session (' + reads + ' ' + plural + ').' + (coverage === '' ? '' : ' ' + coverage)
       return quietContextOutput(
         (sectionCommand !== ''

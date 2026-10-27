@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
-import { describeReadCoverage, MAX_NAMED_READ_RANGES, mergeLineRanges } from '../src/hooks_read_slice.js'
+import { describeReadCoverage, holdsWholeFile, MAX_NAMED_READ_RANGES, mergeLineRanges } from '../src/hooks_read_slice.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { markCompacted, markFileTruncated } from '../src/session.js'
+import { normalizePath } from '../src/paths.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
 // Fixture provenance: HAND-DERIVED. Expected strings are computed by hand from the input ranges; the Read offset/limit tool_input keys are the host Read tool's own schema (see tests/hooks_read.test.ts::readEventWithRange).
@@ -40,6 +42,45 @@ describe('describeReadCoverage', () => {
     const text = describeReadCoverage({ wholeFile: false, ranges })
     expect(text).toBe('You already have lines 1-5, 11-15, 21-25, 31-35, 41-45 and 2 more ranges.')
     expect(text).not.toContain('51-55')
+  })
+  it('says "1 more range" in the singular for one omitted range', () => {
+    const ranges: Array<[number, number]> = []
+    for (let i = 0; i < MAX_NAMED_READ_RANGES + 1; i++) ranges.push([i * 10 + 1, i * 10 + 5])
+    expect(describeReadCoverage({ wholeFile: false, ranges })).toBe('You already have lines 1-5, 11-15, 21-25, 31-35, 41-45 and 1 more range.')
+  })
+})
+
+describe('mergeLineRanges edge cases', () => {
+  it('absorbs a nested range', () => {
+    expect(mergeLineRanges([[1, 100], [20, 30]])).toEqual([[1, 100]])
+  })
+
+  it('collapses duplicates', () => {
+    expect(mergeLineRanges([[5, 9], [5, 9]])).toEqual([[5, 9]])
+  })
+
+  it('keeps a [0, n] range as given and joins it to line 1', () => {
+    expect(mergeLineRanges([[0, 10], [11, 20]])).toEqual([[0, 20]])
+  })
+
+  it('handles a huge end without overflowing into a neighbour', () => {
+    expect(mergeLineRanges([[1, Number.MAX_SAFE_INTEGER], [5, 9]])).toEqual([[1, Number.MAX_SAFE_INTEGER]])
+  })
+
+  it('does not mutate its input', () => {
+    const input: Array<[number, number]> = [[10, 20], [1, 12]]
+    mergeLineRanges(input)
+    expect(input).toEqual([[10, 20], [1, 12]])
+  })
+})
+
+describe('holdsWholeFile', () => {
+  const base = { fullReads: 1, truncated: false, knownChanged: false }
+  it('is true only for a whole-file read, untruncated and unchanged', () => {
+    expect(holdsWholeFile(base)).toBe(true)
+    expect(holdsWholeFile({ ...base, fullReads: 0 })).toBe(false)
+    expect(holdsWholeFile({ ...base, truncated: true })).toBe(false)
+    expect(holdsWholeFile({ ...base, knownChanged: true })).toBe(false)
   })
 })
 
@@ -78,5 +119,74 @@ describe('re-read note through the real pre-read hook', () => {
       expect(third.context).toContain('was already read this session')
       expect(third.context).toContain('You already have lines 1-200 and 640-700.')
     }
+  })
+
+  function smallFile(): string {
+    const p = path.join(os.tmpdir(), `tg-read-coverage-small-${process.pid}-${Math.random().toString(36).slice(2)}.bin`)
+    fs.writeFileSync(p, Array.from({ length: 30 }, (_, i) => `row ${i + 1}: short`).join('\n'))
+    tmpFiles.push(p)
+    backdate(p)
+    return p
+  }
+
+  // An mtime within a timestamp tick of the read counts as a change (rereadIdentity), so a fresh fixture is aged to keep the stat basis honest.
+  function backdate(p: string): void {
+    const old = new Date(Date.now() - 3_600_000)
+    fs.utimesSync(p, old, old)
+  }
+
+  function whole(filePath: string) {
+    return makeHookEvent({ toolName: 'Read', toolInput: { file_path: filePath }, sessionId: 'test' })
+  }
+
+  function contextOf(out: ReturnType<typeof preReadHandler>): string {
+    expect(out.hookType).toBe('context')
+    return out.hookType === 'context' ? out.context : ''
+  }
+
+  it('states the whole file when a whole-file read stands', () => {
+    const p = smallFile()
+    expect(preReadHandler(whole(p)).hookType).toBe('pass')
+    postReadHandler(whole(p))
+    expect(contextOf(preReadHandler(whole(p)))).toContain('You already have the whole file.')
+  })
+
+  it('does not claim the whole file after a truncated read', () => {
+    const p = smallFile()
+    preReadHandler(whole(p))
+    postReadHandler(whole(p))
+    markFileTruncated(normalizePath(p))
+    expect(contextOf(preReadHandler(whole(p)))).not.toContain('whole file')
+  })
+
+  it('does not claim the whole file once it changed on disk', () => {
+    const p = smallFile()
+    preReadHandler(whole(p))
+    postReadHandler(whole(p))
+    fs.writeFileSync(p, Array.from({ length: 45 }, (_, i) => `changed ${i + 1}: other text`).join('\n'))
+    expect(contextOf(preReadHandler(whole(p)))).not.toContain('You already have')
+  })
+
+  it('does not claim the whole file or old ranges after a compaction', () => {
+    const p = smallFile()
+    preReadHandler(ranged(p, 1, 10))
+    postReadHandler(ranged(p, 1, 10))
+    markCompacted(Date.now() + 5000)
+    const out = preReadHandler(ranged(p, 5, 10))
+    const text = out.hookType === 'context' ? out.context : ''
+    expect(text).not.toContain('whole file')
+    expect(text).not.toContain('lines 1-10')
+  })
+
+  it('names the first ranges and counts the rest through the hook past the cap', () => {
+    const p = scratchFile()
+    for (let i = 0; i < MAX_NAMED_READ_RANGES + 2; i++) {
+      const offset = i * 100 + 1
+      expect(preReadHandler(ranged(p, offset, 20)).hookType).toBe('pass')
+      postReadHandler(ranged(p, offset, 20))
+    }
+    const text = contextOf(preReadHandler(ranged(p, 15, 10)))
+    expect(text).toContain('You already have lines 1-20, 101-120, 201-220, 301-320, 401-420 and 2 more ranges.')
+    expect(text).not.toContain('601-620')
   })
 })
