@@ -69,6 +69,8 @@ const REVIEWED_OVERRIDABLE: readonly string[] = [
   // Only silences advice about a new file's name; a repository's own migration or variant naming is exactly what it would list.
   'hints.write_sibling_copy',
   'hints.write_sibling_copy_allow',
+  // Only silences advice about who calls a symbol; the model can read the same callers with refs.
+  'hints.edit_callers',
   'hints.write_rewrite_min_lines',
   'hints.write_rewrite_unchanged_pct',
   'hooks.latency_budget_ms',

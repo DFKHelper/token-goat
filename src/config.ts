@@ -749,6 +749,7 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   hi.write_blind_drop = validatedEnum('hints.write_blind_drop', hi_raw['write_blind_drop'], hi.write_blind_drop)
   hi.write_sibling_copy = validatedBool(hi_raw['write_sibling_copy'], hi.write_sibling_copy)
   hi.write_sibling_copy_allow = validatedStrList(hi_raw['write_sibling_copy_allow'], hi.write_sibling_copy_allow)
+  hi.edit_callers = validatedBool(hi_raw['edit_callers'], hi.edit_callers)
   hi.reread_deny = validatedBool(hi_raw['reread_deny'], hi.reread_deny)
   // Legacy-sentinel guard: config set on ANY key does a full load->mutate-one-field->save-all round trip (see saveConfig), so any pre-a1fad4c6 user who ran `config set` for an unrelated key got the then-in-memory default reread_deny_min_bytes (2048) permanently persisted, even though the field had zero consumers at the time and nobody could have deliberately chosen it. a1fad4c6 wired this key up as the real re-read-deny gate and bumped the in-code default to 51_200 -- but those stale 2048s now load back in and silently make the gate 25x more aggressive than intended. Treat an exactly-persisted 2048 as that stale default and fall through to the current default instead of trusting it; any other persisted value (including a deliberate 2048 set after upgrading) is respected as-is.
   hi.reread_deny_min_bytes = validatedIntWithLegacySentinel(hi_raw['reread_deny_min_bytes'], hi.reread_deny_min_bytes, 2048, ...boundsOf('hints.reread_deny_min_bytes'))
@@ -789,6 +790,7 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   hi.first_read_symbol_policy = envEnum('hints.first_read_symbol_policy', 'TOKEN_GOAT_FIRST_READ_SYMBOL_POLICY', hi.first_read_symbol_policy)
   hi.write_blind_drop = envEnum('hints.write_blind_drop', 'TOKEN_GOAT_WRITE_BLIND_DROP', hi.write_blind_drop)
   hi.write_sibling_copy = envBool('TOKEN_GOAT_WRITE_SIBLING_COPY', hi.write_sibling_copy)
+  hi.edit_callers = envBool('TOKEN_GOAT_EDIT_CALLERS', hi.edit_callers)
   hi.protect_recent_reads = envInt('TOKEN_GOAT_PROTECT_RECENT_READS', hi.protect_recent_reads, ...boundsOf('hints.protect_recent_reads'))
   hi.truncated_read_min_lines = envInt('TOKEN_GOAT_TRUNCATED_READ_MIN_LINES', hi.truncated_read_min_lines, ...boundsOf('hints.truncated_read_min_lines'))
   hi.diff_hint_min_tokens_saved = envInt('TOKEN_GOAT_DIFF_HINT_MIN_TOKENS_SAVED', hi.diff_hint_min_tokens_saved, ...boundsOf('hints.diff_hint_min_tokens_saved'))
@@ -993,6 +995,7 @@ export const CONFIG_KEY_ENV_OVERRIDES: Readonly<Record<string, readonly string[]
   'hints.first_read_symbol_policy': ['TOKEN_GOAT_FIRST_READ_SYMBOL_POLICY'],
   'hints.write_blind_drop': ['TOKEN_GOAT_WRITE_BLIND_DROP'],
   'hints.write_sibling_copy': ['TOKEN_GOAT_WRITE_SIBLING_COPY'],
+  'hints.edit_callers': ['TOKEN_GOAT_EDIT_CALLERS'],
   'hints.warn_unbalanced_shell_quoting': ['TOKEN_GOAT_WARN_UNBALANCED_SHELL_QUOTING'],
   'hints.deny_bash_double_backslash': ['TOKEN_GOAT_DENY_BASH_DOUBLE_BACKSLASH'],
   'hints.serve_diff_on_reread': ['TOKEN_GOAT_SERVE_DIFF_ON_REREAD'],
@@ -1187,6 +1190,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
       write_blind_drop: config.hints.write_blind_drop,
       write_sibling_copy: config.hints.write_sibling_copy,
       write_sibling_copy_allow: config.hints.write_sibling_copy_allow,
+      edit_callers: config.hints.edit_callers,
       reread_deny: config.hints.reread_deny,
       reread_deny_min_bytes: config.hints.reread_deny_min_bytes,
       stable_doc_compacts: config.hints.stable_doc_compacts,

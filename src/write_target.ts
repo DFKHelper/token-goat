@@ -32,3 +32,26 @@ export function readKnownText(filePath: string): string {
   const onDisk = inspectFile(filePath)
   return onDisk.state === 'text' ? onDisk.text : ''
 }
+
+/** The lines of a file an Edit's `old_string` covers, 1-based and inclusive. */
+export interface EditSpan {
+  startLine: number
+  endLine: number
+}
+
+/** Where an Edit's `old_string` sits in the file, or null when it is empty or does not occur exactly once (the Edit tool refuses both, so there is no span to name). A trailing newline in `oldString` ends the span on the line before it. */
+export function locateEdit(opts: { fileText: string; oldString: string }): EditSpan | null {
+  const { fileText, oldString } = opts
+  if (oldString === '') return null
+  const at = fileText.indexOf(oldString)
+  if (at < 0 || fileText.indexOf(oldString, at + 1) >= 0) return null
+  const startLine = countNewlines(fileText.slice(0, at)) + 1
+  const covered = oldString.endsWith('\n') ? oldString.slice(0, -1) : oldString
+  return { startLine, endLine: startLine + countNewlines(covered) }
+}
+
+function countNewlines(text: string): number {
+  let count = 0
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) count++
+  return count
+}

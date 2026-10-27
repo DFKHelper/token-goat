@@ -148,6 +148,8 @@ export interface HintsConfig {
   write_sibling_copy: boolean
   /** Globs (`*` within a path segment, `**` across segments) of new-file paths the sibling-copy advice never speaks about, matched against the path with forward slashes. Built in already: files under migrations, versions, fixtures, `__snapshots__` and any `vN` directory. */
   write_sibling_copy_allow: string[]
+  /** Whether an Edit or MultiEdit that changes the signature line of an indexed symbol is told once per session which other files call it. Advice only, never a refusal. */
+  edit_callers: boolean
   reread_deny: boolean
   reread_deny_min_bytes: number
   stable_doc_compacts: boolean

@@ -1,5 +1,6 @@
-/** The checks behind the Write/Edit pre-hook's partial-view guard and sibling-copy advice, with the session and config reads they need. Loaded on demand by hooks_write.ts so the hook entry's eager set does not carry them. */
+/** The checks behind the Write/Edit pre-hook's partial-view guard, sibling-copy advice and pre-edit callers note, with the session and config reads they need. Loaded on demand by hooks_write.ts so the hook entry's eager set does not carry them. */
 
+import { dirname } from 'node:path'
 import { fingerprintContent } from './fingerprint.js'
 import type { HookEvent } from './hook_registry.js'
 import { sessionStateKey } from './hook_registry.js'
@@ -8,6 +9,12 @@ import { preToolPathDeclined } from './vscode_path_gate.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
 import { lcsLength, splitLines } from './line_diff.js'
+import { escapeHintName } from './hint_target.js'
+import { quotedArg } from './hint_suggestion_guard.js'
+import { indexMatchesDisk } from './index_freshness.js'
+import { countSymbols, queryRefs, querySymbols } from './index_reader.js'
+import { displaySafePath, toDisplayPath } from './paths.js'
+import { findProject } from './project.js'
 import { canonicalize } from './path_containment.js'
 import { normalizePath } from './paths.js'
 import { resolveProjectRoot } from './project.js'
@@ -15,7 +22,7 @@ import { readShapeOf } from './read_shape.js'
 import { dropFileLineRangesIfChanged, getFileLineRanges, wasFileFullyReadThisSession, markHintShown, wasHintShown } from './session.js'
 import { siblingCandidates, siblingCopyExcluded, siblingCopyMessage } from './sibling_copy.js'
 import { isWithinQuietHours } from './util.js'
-import { MAX_LINES_FOR_DIFF, readKnownText } from './write_target.js'
+import { MAX_LINES_FOR_DIFF, locateEdit, readKnownText } from './write_target.js'
 import { BLIND_DROP_MIN_LINES, blindDropMessage, countRunLines, findNewElisionLine, patchAddedLines, placeholderMessage, placeholdersMessage, unseenRemovedRuns } from './write_guards.js'
 import type { HookOutput } from './types.js'
 
@@ -136,4 +143,118 @@ export function preEditPlaceholderGuard(event: HookEvent): HookOutput {
   const verdict = guardVerdict(flagged[0]!.key, placeholdersMessage(flagged.map((f) => f.line)), 'kind=placeholder tool=' + (getToolName(event) ?? 'unknown') + ' entries=' + flagged.length)
   if (verdict.hookType !== 'pass') for (const { key } of flagged) markHintShown(key)
   return verdict
+}
+
+/** Call sites named in the note; the refs command lists the rest. */
+export const MAX_HINT_CALLERS = 5
+/** Symbols one Edit or MultiEdit can draw a note for. */
+export const MAX_SYMBOLS_PER_EDIT = 3
+/** Symbol rows read for the edited file: enough for a large source file, bounded so a generated one costs one query. */
+const SYMBOL_ROWS_PER_FILE = 5000
+/** Reference rows read for one symbol; a symbol with more callers than this is reported as having at least that many outside its file. */
+const CALLER_SCAN_ROWS = 500
+/** Index kinds a call site can name: the thing called, or the class built. */
+const CALLABLE_KINDS: ReadonlySet<string> = new Set(['function', 'method', 'constructor', 'class'])
+
+/** One recorded call site, with the path already shortened for display. */
+export interface CallSite {
+  path: string
+  line: number
+}
+
+/** The callers of a symbol outside the file that defines it. `capped` is set when the scan filled, so `total` is a floor. */
+export interface Callers {
+  sites: CallSite[]
+  total: number
+  capped: boolean
+}
+
+/** Recorded references to `symbol` in files other than `definingFile`, within the project at `rootDir`. The refs query filters by the call-site file, so the defining file is dropped here rather than in SQL. */
+export function callersOf(opts: { symbol: string; definingFile: string; rootDir: string }): Callers {
+  const scanned = queryRefs({ name: opts.symbol, rootDir: opts.rootDir, limit: CALLER_SCAN_ROWS })
+  const outside = scanned.filter((ref) => ref.filePath !== opts.definingFile)
+  const sites: CallSite[] = []
+  for (const ref of outside) {
+    const path = toDisplayPath(opts.rootDir, ref.filePath)
+    const last = sites[sites.length - 1]
+    if (last !== undefined && last.path === path && last.line === ref.line) continue
+    sites.push({ path, line: ref.line })
+  }
+  return { sites, total: sites.length, capped: scanned.length >= CALLER_SCAN_ROWS }
+}
+
+/** The note for one symbol: up to MAX_HINT_CALLERS call sites, the count, and the command that lists them all. */
+export function callersMessage(opts: { symbol: string; file: string; callers: Callers }): string {
+  const { symbol, file, callers } = opts
+  const shown = callers.sites.slice(0, MAX_HINT_CALLERS).map((site) => displaySafePath(site.path) + ':' + site.line)
+  const count = callers.total + (callers.capped ? '+' : '')
+  const noun = callers.total === 1 && !callers.capped ? 'caller' : 'callers'
+  const more = callers.total > shown.length ? ' and others' : ''
+  const command = 'token-goat refs ' + quotedArg(file + '::' + symbol) + ' --callers'
+  return (
+    '`' + symbol + '` has ' + count + ' ' + noun + ' in other files, so a changed signature can break them: ' +
+    shown.join(', ') + more + '. List them all with `' + command + '`.'
+  )
+}
+
+/** Every old/new text pair the call replaces in the one file it names. */
+function editsOf(event: HookEvent): Array<{ oldString: string; newString: string }> {
+  const input = getToolInput(event)
+  const raw: unknown[] = getToolName(event) === 'MultiEdit' ? (Array.isArray(input['edits']) ? input['edits'] : []) : [input]
+  const edits: Array<{ oldString: string; newString: string }> = []
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object') continue
+    const edit = item as Record<string, unknown>
+    const oldString = edit['old_string']
+    const newString = edit['new_string']
+    if (typeof oldString === 'string' && typeof newString === 'string') edits.push({ oldString, newString })
+  }
+  return edits
+}
+
+/** The 1-based lines inside an edit's span that its new text does not carry verbatim, so a line the edit rewrites and not one it only moves past. */
+function changedLines(fileText: string, edits: ReturnType<typeof editsOf>): Set<number> {
+  const lines = fileText.split('\n')
+  const changed = new Set<number>()
+  for (const { oldString, newString } of edits) {
+    const span = locateEdit({ fileText, oldString })
+    if (span === null) continue
+    const kept = new Set(newString.split('\n'))
+    for (let line = span.startLine; line <= span.endLine; line++) if (!kept.has(lines[line - 1] ?? '')) changed.add(line)
+  }
+  return changed
+}
+
+/** The note text for an Edit or MultiEdit that changes a symbol's signature line, or null when there is nothing to say. Marks each symbol it names as shown, so the same symbol in the same file is raised once per session. */
+export function editCallersHint(event: HookEvent): string | null {
+  if (!loadConfig().hints.edit_callers) return null
+  const filePath = getFilePath(event)
+  if (filePath === undefined || preToolPathDeclined(event, filePath)) return null
+  const edits = editsOf(event)
+  if (edits.length === 0) return null
+  const fileText = readKnownText(filePath)
+  const rootDir = fileText === '' ? undefined : findProject(dirname(filePath))?.root
+  if (rootDir === undefined || !indexMatchesDisk(filePath)) return null
+  const changed = changedLines(fileText, edits)
+  if (changed.size === 0) return null
+
+  const file = toDisplayPath(rootDir, filePath)
+  const notes: string[] = []
+  const keys: string[] = []
+  for (const symbol of querySymbols({ filePath, limit: SYMBOL_ROWS_PER_FILE })) {
+    if (notes.length >= MAX_SYMBOLS_PER_EDIT) break
+    if (!CALLABLE_KINDS.has(symbol.kind) || !changed.has(symbol.lineStart)) continue
+    const name = escapeHintName(symbol.name)
+    const key = 'edit_callers:' + filePath + ':' + symbol.name
+    if (name === '' || name !== symbol.name || wasHintShown(key)) continue
+    if (countSymbols({ name, rootDir }) > 1) continue
+    const callers = callersOf({ symbol: name, definingFile: symbol.filePath, rootDir })
+    if (callers.total === 0) continue
+    notes.push(callersMessage({ symbol: name, file, callers }))
+    keys.push(key)
+  }
+  if (notes.length === 0) return null
+  for (const key of keys) markHintShown(key)
+  recordStat('edit_callers_hint', 0, 0, undefined, 'symbols=' + notes.length)
+  return notes.join(' ')
 }

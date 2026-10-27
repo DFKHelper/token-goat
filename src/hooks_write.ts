@@ -20,7 +20,13 @@ function loadGuards(): Promise<typeof WriteGuardHooks> {
 export async function preWriteRewriteHandler(event: HookEvent): Promise<HookOutput> {
   try {
     const toolName = getToolName(event)
-    if (toolName === 'Edit' || toolName === 'MultiEdit') return (await loadGuards()).preEditPlaceholderGuard(event)
+    if (toolName === 'Edit' || toolName === 'MultiEdit') {
+      const guards = await loadGuards()
+      const verdict = guards.preEditPlaceholderGuard(event)
+      if (verdict.hookType !== 'pass') return verdict
+      const callers = guards.editCallersHint(event)
+      return callers === null ? verdict : contextOutput(callers)
+    }
     if (toolName !== 'Write') return passOutput()
     const filePath = getFilePath(event)
     if (filePath === undefined) return passOutput()
