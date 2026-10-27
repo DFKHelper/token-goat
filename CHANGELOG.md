@@ -7,6 +7,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - **The hint for a file another session just read now leads with a command.** It opens with the `token-goat read` slice to run instead of asking the model to consider whether it already has the content.
+- **The re-read note names the lines you already hold.** When a file was read in slices, the note lists the merged line ranges already served (for example lines 1-200 and 640-700), or says the whole file was read, so the next read can ask only for the gap.
 
 ## [2.9.33] - 2026-10-26
 

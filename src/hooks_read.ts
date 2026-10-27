@@ -39,6 +39,7 @@ import {
   SLICE_ESTIMATE_SCAN_CAP_BYTES,
   isSmallSlice,
   isUnseenWindow,
+  describeReadCoverage,
 } from './hooks_read_slice.js'
 
 import type { HookOutput } from './types.js'
@@ -1304,7 +1305,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
     }
     // Only counted when the note actually reaches the caller -- quietContextOutput silently degrades to passOutput() during hints.quiet_hours, and recording unconditionally (as this used to) over-counted the ledger on every quiet-hours re-read that produced no visible output at all. Zero bytes, deliberately: this branch does NOT block the read. The note is appended and the Read still proceeds, so the file's full contents reach the model anyway and the hint text is spent on top of them -- crediting rereadCredit here booked the entire file as saved on the one path where nothing was. The event is still recorded (count, not bytes) because how often the soft note fires is worth knowing; what it is worth is separately measurable through hint-stats' acted-on tracking, which is the only thing that can tell whether the note ever changed what the model did next.
     const pagingWindow = readRequestedSliceWindow(event)
-    const activeRanges = getFileLineRanges(normalized)
+    const activeRanges = [...getFileLineRanges(normalized)]
     const activeSpan = requestedSliceSpan(pagingWindow)
     const isSequentialNote = activeSpan !== undefined && isSequentialPagingChain([...activeRanges, [activeSpan.start, activeSpan.end]], 3)
     const pagingNote = (pagingWindow.isExplicitSlice && activeRanges.length >= 2 && isSequentialNote)
@@ -1328,7 +1329,8 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       }
       recordActualSlice(event, normalized, hashNow)
       const sectionCommand = _isDocFile(normalized) ? 'token-goat section ' + quotedArg(shown + '::' + hintTarget(normalized, 'section', { placeholder: 'SectionName' }).name) : ''
-      const rereadNote = 'Note: ' + readSubject(normalized, sectionCommand + pagingNote) + ' was already read this session (' + reads + ' ' + plural + ').'
+      const coverage = describeReadCoverage({ wholeFile: fullReads !== 0, ranges: activeRanges })
+      const rereadNote = 'Note: ' + readSubject(normalized, sectionCommand + pagingNote) + ' was already read this session (' + reads + ' ' + plural + ').' + (coverage === '' ? '' : ' ' + coverage)
       return quietContextOutput(
         (sectionCommand !== ''
           ? leadWithCommand(sectionCommand, 'to read one section', rereadNote)
