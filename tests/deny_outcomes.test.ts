@@ -53,7 +53,7 @@ const DENY_FIXTURES: Array<{ kind: string; text: string; expectedWithheldBytes: 
   // FORMAT-DERIVED: hooks_read.ts, session-artifact generic re-read branch + sessionArtifactRecall()
   { kind: 'session_artifact_generic_reread_deny', text: 'tasks/abc.output was already read this session. Use `token-goat bash-output --file "tasks/abc.output" --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts truncatedReadDenyMessage() + editAnywayHint()
-  { kind: 'truncated_read_deny', text: 'File was truncated on last read (>33K tokens). Use `token-goat skeleton "big.ts"` for structure or `token-goat read "big.ts::SymbolName"` for one function. To edit it anyway, use `token-goat replace "big.ts" --old-b64 <base64> --new-b64 <base64>`.', expectedWithheldBytes: null },
+  { kind: 'truncated_read_deny', text: 'File was truncated on last read (>33K tokens). Use `token-goat skeleton "big.ts"` for structure or `token-goat outline "big.ts"` for its symbols. To edit it anyway, use `token-goat replace "big.ts" --old-b64 <base64> --new-b64 <base64>`.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, doc-diffable unchanged branch + surgicalHint()
   { kind: 'doc_unchanged_deny', text: 'README.md is unchanged since last read. Use `token-goat section "README.md::HeadingName"` to extract a part.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, doc-diffable diff branch + surgicalHint()

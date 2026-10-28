@@ -9,6 +9,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **The hint for a file another session just read now leads with a command.** It opens with the `token-goat read` slice to run instead of asking the model to consider whether it already has the content.
 - **The re-read note names the lines you already hold.** When a file was read in slices, the note lists the merged line ranges already served (for example lines 1-200 and 640-700), or says the whole file was read, so the next read can ask only for the gap. The note never claims the whole file after a truncated read, a change on disk or a compaction, and names no line ranges for a file that changed.
 - **Read hints no longer print commands with a placeholder to fill in.** A code file with no symbols is pointed at `skeleton` and `outline`, and a plain `.txt` at a read of its first lines, instead of a `read` of a symbol name or a `grep` pattern the file does not hold.
+- **More read hints print a command you can run as shown.** The truncated-read deny, the XML hint, the large-symbol hint and the heading-less document note no longer print `::SymbolName`, `<selector>`, `<pattern>` or `::SectionName`; they point at `outline`, `xml-outline`, a line-range `read` or `section --list`.
 
 ## [2.9.33] - 2026-10-26
 

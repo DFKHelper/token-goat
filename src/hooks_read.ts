@@ -292,7 +292,7 @@ function surgicalHint(filePath: string, basename: string, lineCount: number, fil
   const isXmlFile = /\.(xml|dtsx|ampkg|xaml)$/i.test(basename) && !basename.toLowerCase().endsWith('-meta.xml')
 
   if (isXmlFile) {
-    return leadWithCommand(`token-goat xml-outline ${quotedArg(filePath)}`, `for structure, or \`token-goat xml-query ${quotedArgs(filePath, '<selector>').join(' ')}\` for nodes`)
+    return leadWithCommand(`token-goat xml-outline ${quotedArg(filePath)}`, 'for the structure to pick nodes from')
   } else if (isDocFile && !docNavigation(filePath).section) {
     // A .txt file has no headings, so `section` exits 1 on it; a read of its first lines runs, where grep would need a pattern this hint cannot know.
     return leadWithCommand(sectionOrRangeCommand(filePath, hintTargetFromNames([], 'section')), 'to read the first lines')
@@ -358,7 +358,7 @@ function surgicalHint(filePath: string, basename: string, lineCount: number, fil
       try {
         const indexed = querySymbols({ filePath, name: sym, limit: 1 })[0]
         if (indexed !== undefined && isLargeSymbolSpan(indexed.lineStart, indexed.lineEnd, filePath)) {
-          return `${sentenceStart(nameSubject('symbol', sym))} spans ${indexed.lineEnd - indexed.lineStart + 1} lines -- use \`token-goat grep ${quotedArgs('<pattern>', filePath).join(' ')} -C 15 --symbol\` for a slice inside it, or \`token-goat scope ${quotedArg(`${filePath}:${indexed.lineStart}`)}\` to confirm the enclosing symbol.`
+          return `${sentenceStart(nameSubject('symbol', sym))} spans ${indexed.lineEnd - indexed.lineStart + 1} lines -- use \`${symbolSliceCommand(filePath, indexed.lineStart, indexed.lineEnd)}\` for a slice inside it, or \`token-goat scope ${quotedArg(`${filePath}:${indexed.lineStart}`)}\` to confirm the enclosing symbol.`
         }
       } catch {
         // The index is advisory; retain the plain read recommendation when it is unavailable.
@@ -381,6 +381,14 @@ function isLargeSymbolSpan(lineStart: number, lineEnd: number, filePath: string)
 
 /** How many of a file's symbols one hint query reads at a time. */
 const SYMBOL_HINT_PAGE = 500
+
+/** How many lines of an oversized symbol a hint's runnable slice command opens with. */
+const SYMBOL_SLICE_LINES = 100
+
+/** The runnable slice a hint offers inside a symbol too big to read whole: its first lines, or the requested window when that is shorter. */
+function symbolSliceCommand(shown: string, start: number, end: number): string {
+  return 'token-goat read ' + quotedArg(shown + '@' + start + '-' + Math.max(start, Math.min(end, start + SYMBOL_SLICE_LINES - 1)))
+}
 
 /** Every symbol indexed for `filePath` whose span meets `range`, paged rather than filtered out of one capped window. `firstPage` is the window the caller already holds, so the common small file costs no extra query. Rows arrive ordered by starting line, which is what lets paging stop: once a page ends past the range, no later symbol can begin before it and reach back. Filtering a single `limit: 500` window looked equivalent and was not -- 76 of the 13,900 files in this machine's index hold more than 500 symbols, and in those the window only ever held the top of the file, so a range further down matched nothing and the caller named its very first symbol for a read thousands of lines away. */
 function symbolsMeetingRange(
@@ -422,7 +430,7 @@ export function realSymbolReadHint(filePath: string, shown: string, range?: { st
   if (isLargeSymbolSpan(top.lineStart, top.lineEnd, filePath)) {
     const line = range !== undefined ? range.start : top.lineStart
     const span = top.lineEnd - top.lineStart + 1
-    return '`token-goat grep ' + quotedArgs('<pattern>', shown).join(' ') + ' -C 15 --symbol` for a slice inside ' + nameSubject('symbol', top.name) + ' (' + span + ' lines), or `token-goat scope ' + quotedArg(shown + ':' + line) + '` to confirm the enclosing symbol'
+    return '`' + symbolSliceCommand(shown, line, range?.end ?? top.lineEnd) + '` for a slice inside ' + nameSubject('symbol', top.name) + ' (' + span + ' lines), or `token-goat scope ' + quotedArg(shown + ':' + line) + '` to confirm the enclosing symbol'
   }
   const names = candidates.map((s) => s.name).slice(0, 3)
   const rest = names.length > 1 ? ' (or: ' + names.slice(1).join(', ') + ')' : ''
@@ -1329,7 +1337,10 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         recordStat('session_hint', 0, 0)
       }
       recordActualSlice(event, normalized, hashNow)
-      const sectionCommand = _isDocFile(normalized) ? 'token-goat section ' + quotedArg(shown + '::' + hintTarget(normalized, 'section', { placeholder: 'SectionName' }).name) : ''
+      const sectionTarget = hintTarget(normalized, 'section')
+      const sectionCommand = !_isDocFile(normalized) ? ''
+        : sectionTarget.real ? 'token-goat section ' + quotedArg(shown + '::' + sectionTarget.name)
+        : 'token-goat section --list ' + quotedArg(shown)
       const coverage = describeReadCoverage({
         wholeFile: holdsWholeFile({ fullReads, truncated: wasFileTruncatedThisSession(normalized), knownChanged }),
         ranges: knownChanged ? [] : activeRanges,
@@ -1337,7 +1348,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       const rereadNote = 'Note: ' + readSubject(normalized, sectionCommand + pagingNote) + ' was already read this session (' + reads + ' ' + plural + ').' + (coverage === '' ? '' : ' ' + coverage)
       return quietContextOutput(
         (sectionCommand !== ''
-          ? leadWithCommand(sectionCommand, 'to read one section', rereadNote)
+          ? leadWithCommand(sectionCommand, sectionTarget.real ? 'to read one section' : 'to list its sections', rereadNote)
           : rereadNote + ' Use token-goat read/section/symbol to re-read surgically.') + pagingNote,
         [shown],
       )
@@ -1476,7 +1487,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       recordStat('session_hint', 0, 0)
       const isTestFile = /\.(tests|test)\.(ps1|[jt]sx?|py)$/i.test(basename)
       const nudge = isXmlNudge
-        ? `Note: token-goat available for this file type, consider xml-query/xml-outline first: \`token-goat xml-outline ${quotedArg(shown)}\` or \`token-goat xml-query ${quotedArgs(shown, '<selector>').join(' ')}\``
+        ? `Note: token-goat available for this file type, consider xml-outline first: \`token-goat xml-outline ${quotedArg(shown)}\``
         : isDocNudge
         ? `Note: token-goat available for this file type, consider section first: \`${sectionOrRangeCommand(shown, hintTarget(normalized, 'section'))}\``
         : isTestFile

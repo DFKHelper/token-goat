@@ -191,9 +191,9 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       })
       const out = preReadHandler(event)
       expectHookType(out, 'context')
-      expect(out.context).toContain('token-goat available for this file type, consider xml-query/xml-outline first')
+      expect(out.context).toContain('token-goat available for this file type, consider xml-outline first')
       expect(out.context).toContain('token-goat xml-outline')
-      expect(out.context).toContain('token-goat xml-query')
+      expect(out.context).not.toContain('xml-query')
     })
 
     it('emits pre-read runtime nudge on moderate-sized markdown reads', () => {
@@ -273,7 +273,7 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       expect(out.message).toContain('Sequential line-range paging detected on')
       expect(out.message).toContain('Inspect structure directly without manual chunk paging')
       expect(out.message).toContain('token-goat xml-outline')
-      expect(out.message).toContain('token-goat xml-query')
+      expect(out.message).not.toContain('xml-query')
     })
   })
 })
