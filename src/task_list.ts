@@ -38,11 +38,12 @@ function idOf(v: unknown): string | null {
   return id !== '' && id.length <= MAX_TASK_ID_CHARS ? id : null
 }
 
-/** One line, redacted and bounded: the subject is model-written text that is stored on disk and printed into the compaction prompt. */
+/** One line, redacted and bounded: the subject is model-written text that is stored on disk and printed into the compaction prompt. Counted and cut in code points, so a surrogate pair is never split. */
 function cleanSubject(v: unknown): string {
   const text = typeof v === 'string' ? redactSecrets(v).text : ''
   const oneLine = text.replace(/\s+/g, ' ').trim()
-  return oneLine.length > MAX_TASK_SUBJECT_CHARS ? `${oneLine.slice(0, MAX_TASK_SUBJECT_CHARS - 3)}...` : oneLine
+  const points = Array.from(oneLine)
+  return points.length > MAX_TASK_SUBJECT_CHARS ? `${points.slice(0, MAX_TASK_SUBJECT_CHARS - 3).join('')}...` : oneLine
 }
 
 const tombstone = (id: string, now: number): TaskItem => ({ id, subject: '', status: DELETED_STATUS, updated: now })
@@ -98,7 +99,9 @@ export function recordTaskToolCall(call: TaskToolCall, now: number = Date.now())
     const id = idOf(toolResponse['taskId']) ?? idOf(toolInput['taskId'])
     const held = taskState.tasks.find((t) => t.id === id)
     if (id === null || held === undefined || held.status === DELETED_STATUS) return
-    const status = toolInput['status']
+    // The host's statusChange.to is the captured source of the new status; the input's status is the fallback for a response that reports none.
+    const change = toolResponse['statusChange']
+    const status = isRecord(change) && typeof change['to'] === 'string' ? change['to'] : toolInput['status']
     if (status === DELETED_STATUS) {
       taskState.tasks = taskState.tasks.map((t) => (t.id !== id ? t : tombstone(id, now)))
     } else {
@@ -111,18 +114,24 @@ export function recordTaskToolCall(call: TaskToolCall, now: number = Date.now())
   }
 }
 
-/** The stored tasks still open (pending or in_progress), in the order the host listed them. The read function the manifest and any later consumer (a stop-time open-task count) share. */
-export function openTasks(): TaskItem[] {
-  return taskState.tasks.filter((t) => OPEN_STATUSES.has(t.status))
+/** The tasks in `tasks` still open (pending or in_progress), in the order given, one row per id so a list read from disk with a repeated id counts once. Takes the list rather than reading module state, so a caller names the list it means (the loaded session's `taskState.tasks`, for the manifest). */
+export function openTasks(tasks: readonly TaskItem[]): TaskItem[] {
+  // The larger `updated` stamp wins per id, as the merge on save does, so a list read from disk with a repeated id counts once.
+  const byId = new Map<string, TaskItem>()
+  for (const t of tasks) {
+    const prev = byId.get(t.id)
+    if (prev === undefined || (t.updated ?? 0) >= (prev.updated ?? 0)) byId.set(t.id, t)
+  }
+  return [...byId.values()].filter((t) => OPEN_STATUSES.has(t.status))
 }
 
 /** Open-task rows shown in the manifest before it says how many more there are. */
 export const MAX_OPEN_TASK_ROWS = 10
 
 /** The manifest rows for the open tasks, one per task with its status, in_progress first (a stable sort keeps the host's order within each status) so the row cap can never hide the work under way. `render` escapes the model-written subject for the host's own voice. */
-export function openTaskRows(render: (subject: string) => string): string[] {
+export function openTaskRows(tasks: readonly TaskItem[], render: (subject: string) => string): string[] {
   const rank = (t: TaskItem): number => (t.status === 'in_progress' ? 0 : 1)
-  return openTasks()
+  return openTasks(tasks)
     .sort((a, b) => rank(a) - rank(b))
     .map((t) => `- [${t.status}] ${render(t.subject)}`)
 }

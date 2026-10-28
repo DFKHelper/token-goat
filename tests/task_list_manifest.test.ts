@@ -14,7 +14,7 @@ vi.mock('../src/process_util.js', async (importOriginal) => ({
 import { relayInProcess } from '../src/relay.js'
 import { buildManifest } from '../src/manifest.js'
 import { importSessionState, recordFileEdit, recordFileRead, type SerializedSession } from '../src/session.js'
-import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { loadSessionState, saveSessionState, sessionSidecarPath } from '../src/session_store.js'
 import { MAX_OPEN_TASK_ROWS, MAX_TASK_ID_CHARS, MAX_TASK_SUBJECT_CHARS, openTasks, recordTaskToolCall, taskState } from '../src/task_list.js'
 import { toolMatcherFor, type HookEvent } from '../src/hook_registry.js'
 import { preCompactHandler } from '../src/hooks_compact.js'
@@ -64,9 +64,9 @@ function snapshotPayload(tasks: Array<{ id: string; subject: string; status: str
   return { ...base, tool_response: { tasks: tasks.map((t) => ({ ...t, blockedBy: [] })) } }
 }
 
-// The open tasks without their merge stamps.
+// The open tasks of the loaded state, without their merge stamps.
 function openSummary(): Array<{ id: string; subject: string; status: string }> {
-  return openTasks().map(({ id, subject, status }) => ({ id, subject, status }))
+  return openTasks(taskState.tasks).map(({ id, subject, status }) => ({ id, subject, status }))
 }
 
 async function manifestFor(): Promise<string> {
@@ -81,6 +81,11 @@ describe('open tasks in the pre-compact manifest (real hook dispatch)', () => {
     expect(out).toContain('- [in_progress] add tests')
     expect(out).toContain('- [pending] update docs')
     expect(out).not.toContain('write parser')
+  })
+
+  it('says the list is as last seen by this session, so the model re-checks it with TaskList', async () => {
+    await replayCapture(CAPTURED_ORDER)
+    expect(await manifestFor()).toContain('### Open tasks (as this session last saw them; confirm with TaskList)')
   })
 
   it('builds the same state from incremental calls alone, before any TaskList snapshot arrives', async () => {
@@ -112,13 +117,29 @@ describe('open tasks in the pre-compact manifest (real hook dispatch)', () => {
     expect(openSummary()).toEqual([{ id: '1', subject: 'write parser', status: 'pending' }])
   })
 
-  it('drops a task deleted by an update and keeps an unknown status out of the open list', async () => {
+  it('drops a task deleted through the input status (HAND-DERIVED fallback: no deletion was ever captured) and keeps an unknown status out of the open list', async () => {
     await replayCapture(['task_create_1', 'task_create_2'])
     const update = fixture('task_update_completed', sessionId)
     await post({ ...update, tool_input: { taskId: '1', status: 'deleted' }, tool_response: { success: true, taskId: '1', updatedFields: ['status'] } })
     await post({ ...update, tool_input: { taskId: '2', status: 'blocked_by_review' }, tool_response: { success: true, taskId: '2', updatedFields: ['status'] } })
     loadSessionState(sessionId)
     expect(openSummary()).toEqual([])
+  })
+
+  it('drops a task the host reports as deleted in statusChange (HAND-DERIVED: the deletion shape was never captured)', async () => {
+    await replayCapture(['task_create_1', 'task_create_2'])
+    const update = fixture('task_update_completed', sessionId)
+    await post({ ...update, tool_input: { taskId: '1' }, tool_response: { success: true, taskId: '1', updatedFields: ['status'], statusChange: { from: 'pending', to: 'deleted' } } })
+    loadSessionState(sessionId)
+    expect(openSummary()).toEqual([{ id: '2', subject: 'add tests', status: 'pending' }])
+  })
+
+  it('takes the new status from the host statusChange over the status the call asked for (HAND-DERIVED: input altered, response shape from the capture)', async () => {
+    await replayCapture(['task_create_1'])
+    const update = fixture('task_update_completed', sessionId)
+    await post({ ...update, tool_input: { taskId: '1', status: 'completed' }, tool_response: { success: true, taskId: '1', updatedFields: ['status'], statusChange: { from: 'pending', to: 'in_progress' } } })
+    loadSessionState(sessionId)
+    expect(openSummary()).toEqual([{ id: '1', subject: 'write parser', status: 'in_progress' }])
   })
 
   it('shows at most MAX_OPEN_TASK_ROWS rows and says how many more', async () => {
@@ -133,7 +154,7 @@ describe('open tasks in the pre-compact manifest (real hook dispatch)', () => {
   it('bounds a long, multi-line subject to one line of MAX_TASK_SUBJECT_CHARS', async () => {
     await post(snapshotPayload([{ id: '1', subject: `first line\nsecond ${'x'.repeat(300)}`, status: 'pending' }]))
     loadSessionState(sessionId)
-    const [task] = openTasks()
+    const [task] = openTasks(taskState.tasks)
     expect(task?.subject.includes('\n')).toBe(false)
     expect(task?.subject.length).toBeLessThanOrEqual(MAX_TASK_SUBJECT_CHARS)
   })
@@ -141,7 +162,24 @@ describe('open tasks in the pre-compact manifest (real hook dispatch)', () => {
   it('redacts a secret in a subject before it is stored', async () => {
     await post(snapshotPayload([{ id: '1', subject: 'rotate key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH', status: 'pending' }]))
     loadSessionState(sessionId)
-    expect(openTasks()[0]?.subject).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789')
+    expect(openTasks(taskState.tasks)[0]?.subject).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789')
+  })
+
+  it('escapes a spoken marker, a literal newline escape and a bidi override in the subject before the manifest prints it', async () => {
+    await post(snapshotPayload([{ id: '1', subject: '[tg] fix\\nnext‮text', status: 'pending' }]))
+    expect((await manifestFor()).split('\n')).toContain('- [pending] &#91;tg] fix\\nnext\\u202etext')
+  })
+
+  it('cuts a long subject on a code-point boundary, never inside a surrogate pair', async () => {
+    await post(snapshotPayload([{ id: '1', subject: `${'a'.repeat(96)}${'\u{1F600}'.repeat(10)}`, status: 'pending' }]))
+    loadSessionState(sessionId)
+    expect(openSummary()[0]?.subject).toBe(`${'a'.repeat(96)}\u{1F600}...`)
+  })
+
+  it('reads only the list it is given: openTasks of an empty list is empty even when the loaded state holds open tasks', async () => {
+    await replayCapture(CAPTURED_ORDER)
+    expect(openTasks([])).toEqual([])
+    expect(openTasks(taskState.tasks).map((t) => t.id)).toEqual(['2', '3'])
   })
 
   it('keeps open tasks inside max_manifest_chars and drops read rows first', async () => {
@@ -248,6 +286,17 @@ describe('tasks merged across two hook processes (real save, disk and load)', ()
     ])
   })
 
+  it('counts one row per id when the saved file repeats an id, keeping the larger stamp (HAND-DERIVED: rows written to the session file by the test)', () => {
+    importSessionState(empty())
+    saveSessionState(sessionId)
+    const file = sessionSidecarPath(sessionId, '.json')
+    if (file === null) throw new Error('no session file path for the test session')
+    const row = (subject: string, status: string, updated: number): Record<string, unknown> => ({ id: '1', subject, status, updated })
+    fs.writeFileSync(file, JSON.stringify({ ...empty(), tasks: [row('old copy', 'pending', 100), row('write parser', 'in_progress', 200)] }))
+    loadSessionState(sessionId)
+    expect(openSummary()).toEqual([{ id: '1', subject: 'write parser', status: 'in_progress' }])
+  })
+
   it('does not bring back a task deleted by an update when a stale copy is saved afterwards', () => {
     divergentDisk()
     reload()
@@ -283,7 +332,7 @@ describe('hosts that drop the pre-compact answer', () => {
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
     clearPerRequestCaches()
     loadSessionState(sessionId)
-    expect(openTasks().length).toBe(2)
+    expect(openTasks(taskState.tasks).length).toBe(2)
     const event: HookEvent = { eventName: 'pre_compact', toolName: undefined, toolInput: {}, sessionId, agentId: undefined, raw: {} }
     expect(preCompactHandler(event).hookType).toBe('pass')
   })
