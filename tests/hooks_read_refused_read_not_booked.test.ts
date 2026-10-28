@@ -120,11 +120,13 @@ describe('a whole Read the first-read gates refuse is not booked as delivered', 
 })
 
 describe('every suggested command is runnable as printed', () => {
-  it('a truncated-read deny with no named symbol suggests outline, not a ::SymbolName placeholder', () => {
+  it('a truncated-read deny for a file with no symbol extractor suggests its first lines, not skeleton or outline (both exit 1 there) or a ::SymbolName placeholder', () => {
     const p = scratch('plain.bin', 'no symbols here\n')
     const msg = truncatedReadDenyMessage(p)
     expect(msg).not.toContain('SymbolName')
-    expect(msg).toMatch(/token-goat outline "[^"]*plain\.bin"/)
+    expect(msg).not.toContain('outline')
+    expect(msg).not.toContain('skeleton')
+    expect(msg).toMatch(/token-goat read "[^"]*plain\.bin::1-80"/)
   })
 
   it('the xml pre-read nudge suggests xml-outline alone, not an xml-query with a <selector> placeholder', () => {
@@ -135,13 +137,14 @@ describe('every suggested command is runnable as printed', () => {
     expect(out).not.toContain('xml-query')
   })
 
-  it('a heading-less markdown re-read note lists sections instead of printing ::SectionName', () => {
+  it('a heading-less markdown re-read note reads its first lines instead of printing ::SectionName or a section --list that exits 1', () => {
     const p = scratch('plain.md', lines(300, (i) => `plain prose line ${i} with enough words to fill the line`))
     recordFileRead(normalizePath(p))
     const note = textOf(preReadHandler(readEvent(p)))
     expect(note).toContain('already read this session')
     expect(note).not.toContain('SectionName')
-    expect(note).toContain('token-goat section --list "' + normalizePath(p) + '"')
+    expect(note).not.toContain('section --list')
+    expect(note).toContain('token-goat read "' + normalizePath(p) + '::1-80"')
   })
 
   it('an oversized symbol hint offers a line slice, not a grep with a <pattern> placeholder', () => {

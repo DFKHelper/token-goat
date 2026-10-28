@@ -155,7 +155,7 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       const content = '<DTS:Executable>' + 'x'.repeat(25 * 1024) + '</DTS:Executable>'
       writeFileSync(filePath, content, 'utf8')
 
-      const res = dispatchFileTypeHandler(filePath, content, content.length)
+      const res = dispatchFileTypeHandler(filePath, content, content.length, () => 'DTS:Executable[0]')
       expect(res).not.toBeNull()
       expect(res?.shouldBlock).toBe(true)
       expect(res?.message).toContain('SSIS package XML')
@@ -169,7 +169,7 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       const content = '<WorkflowPackage>' + 'y'.repeat(25 * 1024) + '</WorkflowPackage>'
       writeFileSync(filePath, content, 'utf8')
 
-      const res = dispatchFileTypeHandler(filePath, content, content.length)
+      const res = dispatchFileTypeHandler(filePath, content, content.length, () => 'WorkflowPackage[0]')
       expect(res).not.toBeNull()
       expect(res?.shouldBlock).toBe(true)
       expect(res?.message).toContain('workflow package XML')

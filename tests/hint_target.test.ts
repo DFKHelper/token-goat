@@ -287,7 +287,7 @@ const SITES: Site[] = [
   {
     name: 'hooks_read.ts large-markdown heading-tree deny',
     real: (h) => '::' + h + '"` to read one section.\n',
-    fallback: '::Heading Name"',
+    fallback: '::1-80"` to read its first lines',
     guarded: true,
     fallbackHeadings: HOSTILE,
     run: async (headings) => {
@@ -301,7 +301,7 @@ const SITES: Site[] = [
   {
     name: 'hooks_read_slice.ts truncated-read deny',
     real: (h) => '::' + h + '"` for one part',
-    fallback: 'Run `token-goat skeleton "',
+    fallback: '::1-80"` to read its first lines',
     guarded: true,
     fallbackHeadings: [],
     run: async (headings) => truncatedReadDenyMessage(normalizePath(write(uniq('trunc') + '.md', doc(headings)))),
@@ -362,8 +362,8 @@ const SITES: Site[] = [
   },
   {
     name: 'fold_structure.ts large-markdown outline notice',
-    real: (h) => 'Run token-goat section "guide.md::' + h + '"',
-    fallback: 'Run token-goat section "guide.md::<Heading>"',
+    real: (h) => 'Run `token-goat section "guide.md::' + h + '"`',
+    fallback: 'Run `token-goat read "guide.md::1-80"`',
     guarded: false,
     fallbackHeadings: HOSTILE,
     run: async (headings) => {

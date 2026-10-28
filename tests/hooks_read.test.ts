@@ -214,7 +214,7 @@ describe('preReadHandler', () => {
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('already read this session')
-      expect(result.context).toContain('token-goat read/section/symbol')
+      expect(result.context).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
     }
   })
 
@@ -292,7 +292,8 @@ describe('preReadHandler', () => {
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain('already read this session')
-      expect(result.message).toContain('token-goat skeleton')
+      expect(result.message).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
+      expect(result.message).not.toContain('token-goat skeleton')
       expect(result.message).not.toContain('SymbolName')
       expect(result.message).not.toContain('To edit it anyway')
       expect(result.message).not.toContain('token-goat replace')
@@ -830,7 +831,7 @@ content here` },
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('is large')
-      expect(result.context).toContain('token-goat skeleton')
+      expect(result.context).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
     }
   })
 
@@ -841,7 +842,7 @@ content here` },
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain('is very large')
-      expect(result.message).toContain('token-goat skeleton')
+      expect(result.message).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
       expect(result.message).toContain('To edit it anyway')
       expect(result.message).toContain('token-goat replace')
     }
@@ -2398,8 +2399,7 @@ content here` },
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain('truncated on last read')
-      expect(result.message).toContain('token-goat skeleton')
-      expect(result.message).toContain('token-goat outline')
+      expect(result.message).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
       expect(result.message).not.toContain('SymbolName')
     }
   })

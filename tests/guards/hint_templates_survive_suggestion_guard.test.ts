@@ -612,7 +612,7 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
   { key: 'languages/sql_idx.ts::return new RegExp(`(?<![\\\\w$])END\\\\s+(?:"${simple}"|${simple})\\\\s*;`, \'i\')', reason: R.regex },
   ...[
     'bash_extractors.ts::const path = /^[\\w-]+$/.test(target) ? target : "[\'" + target + "\']"',
-    'hint_target.ts::if (!target.name.includes("\'")) return \'token-goat \' + format + \'-query \' + quotedArgs(shownPath, "[\'" + target.name + "\']").join(\' \')',
+    'hint_target.ts::return name.includes("\'") ? null : "[\'" + name + "\']"',
   ].map((key) => ({ key, reason: R.jsonPath })),
   { key: 'bash_extractors.ts::return \'sed -n \' + m[4]! + \' "\' + filePath + \'"\'', reason: R.sedRewrite },
   { key: 'hooks_bash_post.ts::const runCmd = cdHost === null ? bare : `cd \'${cdHost}\' && ${bare}`', reason: R.compressCmd },
@@ -630,7 +630,7 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
     'cli_file_ops.ts::const e = Object.assign(new Error(`EISDIR: illegal operation on a directory, open \'${displaySafeText(dest)}\'`), { code: \'EISDIR\', path: dest }) as NodeJS.ErrnoException',
     'fold_delivery.ts::return `... ${countNoun(n, \'more comment line\')} (${firstLine}-${lastLine}) folded -- Read "${displaySafeText(shownPath)}" with offset=${firstLine}, limit=${n}`',
     'fold_structure.ts::return `... ${n} line${n === 1 ? \'\' : \'s\'} (${firstLine}-${lastLine}) withheld from the skeleton -- Read "${displaySafeText(shownPath)}" with offset=${firstLine}, limit=${n}`',
-    'fold_structure.ts::const notice = `Partial view: this ${originalBytes.toLocaleString(\'en-US\')} B source file was replaced with its structural skeleton, its preamble and one line per declaration, with ${plan.withheldLines.toLocaleString(\'en-US\')} line${plan.withheldLines === 1 ? \'\' : \'s\'} of bodies withheld (at least ${symbols.length} declaration${symbols.length === 1 ? \'\' : \'s\'} found). Run ${fencedCommand(`token-goat read ${quotedArg(`${shownPath}::SymbolName`)}`)} for one body verbatim, or Read "${displaySafeText(shownPath)}" with offset=1, limit=${rows.length} for the whole file.`',
+    'fold_structure.ts::const notice = `Partial view: this ${originalBytes.toLocaleString(\'en-US\')} B source file was replaced with its structural skeleton, its preamble and one line per declaration, with ${plan.withheldLines.toLocaleString(\'en-US\')} line${plan.withheldLines === 1 ? \'\' : \'s\'} of bodies withheld (at least ${symbols.length} declaration${symbols.length === 1 ? \'\' : \'s\'} found). Run ${fencedCommand(`token-goat read ${quotedArg(`${shownPath}::${symbols[0]!.name}`)}`)} for one body verbatim, or Read "${displaySafeText(shownPath)}" with offset=1, limit=${rows.length} for the whole file.`',
     'text_trace.ts::process.stdout.write(`  File "${displaySafeText(f.file)}", line ${f.lineNo}, in ${displaySafeText(f.func)}\\n`)',
     'xml_query.ts::attrParts.push(`${displaySafeText(k)}="${displaySafeText(escapeXmlAttr(valPreview))}"`)',
   ].map((key) => ({ key, reason: R.render })),

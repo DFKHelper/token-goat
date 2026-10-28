@@ -6,7 +6,7 @@ import type { HookEvent } from './hook_registry.js'
 import { extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, resolveToolResponseFieldPath } from './hooks_common.js'
 import { displaySafePath, hostPathOfIndexKey } from './paths.js'
 import { fencedCommand, leadWithCommand, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
-import { hintTarget, sliceCommand, sliceForPath } from './hint_target.js'
+import { firstLinesCommand, hintTarget, sliceCommand, sliceForPath, structureCommandsRun } from './hint_target.js'
 import { countNoun, decodeSource, statSize, toKB } from './util.js'
 import { TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { load as snapshotLoad } from './snapshots.js'
@@ -478,7 +478,9 @@ export function truncatedReadDenyMessage(rawPath: string): string {
   const target = hintTarget(rawPath, sliceForPath(rawPath))
   return target.real
     ? leadWithCommand(sliceCommand(normalized, target), 'for one part, or ' + fencedCommand(skeleton) + ' for structure', reason)
-    : leadWithCommand(skeleton, 'for structure, or ' + fencedCommand('token-goat outline ' + quotedArg(normalized)) + ' for its symbols', reason)
+    : structureCommandsRun(rawPath)
+      ? leadWithCommand(skeleton, 'for structure, or ' + fencedCommand('token-goat outline ' + quotedArg(normalized)) + ' for its symbols', reason)
+      : leadWithCommand(firstLinesCommand(normalized), 'to read its first lines', reason)
 }
 
 /** Slices window text directly from disk. */

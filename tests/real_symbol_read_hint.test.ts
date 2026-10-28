@@ -52,12 +52,12 @@ describe('realSymbolReadHint', () => {
     expect(hint).toContain('data.txt@1-1')
   })
 
-  it('falls back to outline when the file has no indexed symbols and no range was requested', () => {
+  it('falls back to a first-lines read when a file with no extractor has no indexed symbols and no range was requested, since outline exits 1 there', () => {
     const file = write('data2.txt', 'just some plain text, no symbols here\n')
     indexFileSync(file)
     const hint = realSymbolReadHint(file, 'data2.txt')
-    expect(hint).not.toContain('::')
-    expect(hint).toContain('outline "data2.txt"')
+    expect(hint).not.toContain('outline')
+    expect(hint).toContain('read "data2.txt::1-80"')
   })
 
   // HAND-DERIVED: a 400-line function body computed independently of the threshold this test pins, to confirm an oversized symbol is never named for a whole-body read.

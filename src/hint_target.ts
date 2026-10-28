@@ -1,5 +1,6 @@
 /** Resolves the real name a deny or read hint's suggested command carries -- a heading, symbol, key or table the file actually holds -- so the command it leads with runs as printed, and sharpens a deny the same call already received once. Measured over 3,692 local Claude Code transcripts, the most frequent token-goat denies named a literal placeholder (`section "file::SectionHeading"`, `config-get "file" KEY_NAME`, `read "file::SymbolName"`), which exits 1 when run verbatim, and after a deny the next call was the named command only 4 times in 39 sampled. A placeholder is still the answer when nothing better is found: the claim is "this command runs", never "this is the part you wanted". */
 import { countNoun } from './util.js'
+import { detectLanguage } from './parser_types.js'
 import { openSync, readSync, closeSync, statSync } from 'node:fs'
 
 import { resolveIndexPath, displaySafeText, hostPathOfIndexKey } from './paths.js'
@@ -8,7 +9,7 @@ import { indexMatchesDisk } from './index_freshness.js'
 import { commandPathIsTouchable } from './vscode_path_gate.js'
 import { extractMarkdownHeadings, formatHeadingTreeParts, type MarkdownHeading } from './hints/markdown_hints.js'
 import { extractQuickSymbolSamples } from './hooks_read.js'
-import { stripUnsafeSuggestions, leadWithCommand, grepLinesHint, configGetCommand, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
+import { stripUnsafeSuggestions, leadWithCommand, configGetCommand, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
 import { getCompactedAt, markHintShown, wasHintShown } from './session.js'
 import { shortFingerprint } from './fingerprint.js'
 import { sessionStateKey, type HookEvent } from './hook_registry.js'
@@ -220,7 +221,9 @@ const MORE_HEADINGS_LINE_RE = /^ {2}\.\.\. \(\d+ more headings\)$/
 
 /** formatHeadingTreeParts over a heading list the display extraction cut short: when `content` holds more H1-H3 headings than `headings`, the guidance says it shows the first N of the true total and the list ends with a count of the rest, instead of presenting the cut list as the whole file. (markdown_hints.ts is an embedding-fingerprinted source, so the true count is applied here.) */
 export function headingTreeParts(headings: MarkdownHeading[], filePath: string, content: string): { guidance: string; sectionsList: string } {
-  const parts = formatHeadingTreeParts(headings, filePath)
+  const formatted = formatHeadingTreeParts(headings, filePath)
+  // The guidance's example names a literal "Heading Name", which `section` cannot find; every caller leads with a command naming a heading the file holds, so the example line is dropped here.
+  const parts = { ...formatted, guidance: formatted.guidance.split('\n').filter((line) => !line.includes('::Heading Name"')).join('\n') }
   const total = extractMarkdownHeadings(content, Number.MAX_SAFE_INTEGER).length
   if (total <= headings.length) return parts
   const guidance = parts.guidance.replace(`Large markdown file (${headings.length} headings)`, () => `Large markdown file (showing the first ${headings.length} of ${total} headings)`)
@@ -271,9 +274,8 @@ export function sliceCommand(shownPath: string, target: HintTarget): string {
     case 'key': {
       const format = structuredFormat(shownPath)
       if (format === null) return configGetCommand(shownPath, target.name)
-      if (/^[\w-]+$/.test(target.name)) return 'token-goat ' + format + '-query ' + quotedArgs(shownPath, target.name).join(' ')
-      if (!target.name.includes("'")) return 'token-goat ' + format + '-query ' + quotedArgs(shownPath, "['" + target.name + "']").join(' ')
-      return 'token-goat ' + format + '-outline ' + quotedArg(shownPath)
+      const arg = keyPathArg(target.name)
+      return arg === null ? 'token-goat ' + format + '-outline ' + quotedArg(shownPath) : 'token-goat ' + format + '-query ' + quotedArgs(shownPath, arg).join(' ')
     }
     case 'symbol':
     case 'table':
@@ -286,7 +288,44 @@ const NO_HEADING_RANGE_LINES = 80
 
 /** The command that reads one part of `shownPath` when the hint is about a section: `section` on `heading` when it is a real heading, else a read of the file's first lines. A file with no headings (`section` exits 1 on it, and `::HeadingName` is a name no file holds) still gets a command that runs. */
 export function sectionOrRangeCommand(shownPath: string, heading: HintTarget): string {
-  return heading.real ? sliceCommand(shownPath, heading) : 'token-goat read ' + quotedArg(shownPath + '::1-' + NO_HEADING_RANGE_LINES)
+  return heading.real ? sliceCommand(shownPath, heading) : firstLinesCommand(shownPath)
+}
+
+/** The command that runs on any readable file with no name to give it: a read of its first lines. */
+export function firstLinesCommand(shownPath: string): string {
+  return 'token-goat read ' + quotedArg(shownPath + '::1-' + NO_HEADING_RANGE_LINES)
+}
+
+/** True when `outline` and `skeleton` list something for this file. A language with no extractor (`.txt`, `.xml`, `.rst`) exits 1 with "no symbol extractor", and a markdown file with no headings exits 1 with "No indexed symbols", since a heading is the only symbol markdown has. */
+export function structureCommandsRun(filePath: string, content?: string): boolean {
+  const language = detectLanguage(filePath)
+  if (language === 'unknown') return false
+  return language !== 'markdown' || hintTarget(filePath, 'section', content === undefined ? {} : { content }).real
+}
+
+/** The argument a JSON/YAML `-query` takes for a top-level key: the bare name where it is a plain word, the bracket form otherwise, null where the name holds a quote the bracket form cannot carry. */
+function keyPathArg(name: string): string | null {
+  if (/^[\w-]+$/.test(name)) return name
+  return name.includes("'") ? null : "['" + name + "']"
+}
+
+const XML_COMMENT_RE = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g
+const XML_ELEMENT_RE = /<([A-Za-z_][\w:.-]*)(?=[\s/>])[^>]*?(\/?)>/g
+
+/** The tag path `xml-query` takes for the first child of the root element (`root/node[0]`), or the root alone when it has no child, read off the top of the text. Null when no element name is a plain word (a namespace prefix is not one the query grammar is known to take). */
+function xmlQueryPath(text: string): string | null {
+  const head = text.length > HINT_TARGET_SCAN_BYTES ? text.slice(0, text.lastIndexOf('\n', HINT_TARGET_SCAN_BYTES)) : text
+  const [root, child] = Array.from(head.replace(XML_COMMENT_RE, '').matchAll(XML_ELEMENT_RE)).slice(0, 2)
+  if (root === undefined || !/^[\w.-]+$/.test(root[1]!)) return null
+  if (child === undefined || root[2] === '/' || !/^[\w.-]+$/.test(child[1]!)) return root[1]!
+  return root[1] + '/' + child[1] + '[0]'
+}
+
+/** A path the file really holds, in the form the format's `-query` command takes it: the first top-level key of a JSON/YAML file, the first child of an XML root. Null when none is found, and the caller then prints the `-outline` command, which needs no argument. `content` is the text the caller already holds; without it the index and then the top of the file are read. */
+export function queryPathArg(filePath: string, format: 'json' | 'yaml' | 'xml', content?: string): string | null {
+  if (format === 'xml') return content === undefined ? null : xmlQueryPath(content)
+  const key = hintTarget(filePath, 'key', content === undefined ? {} : { content })
+  return key.real ? keyPathArg(key.name) : null
 }
 
 /** Lock files whose bytes are a JSON or YAML document under an extension the format commands would not infer. */
@@ -301,15 +340,17 @@ function structuredFormat(shownPath: string): 'json' | 'yaml' | null {
   return null
 }
 
-/** The runnable command that reads one value out of a whole file `section` cannot slice (it finds headings only): the format's outline/query pair for JSON and YAML (lock files included), config-get for TOML/INI, xml-outline for XML, and a grep for any line format. `reason` is the sentence the hook adds after the command. */
-export function fileQueryHint(shownPath: string, reason = '', grepSubject = 'pattern'): string {
-  const format = structuredFormat(shownPath)
+/** The runnable command that reads one part of a whole file `section` cannot slice (it finds headings only): the format's outline command for JSON, YAML and XML (lock files included) with the query for a path the file really holds when `filePath` (the resolved path) lets one be found, config-get on a real table for TOML/INI, and a read of the first lines for any line format. `reason` is the sentence the hook adds after the command. */
+export function fileQueryHint(shownPath: string, reason = '', filePath?: string): string {
+  const format = structuredFormat(shownPath) ?? (/\.(xml|csproj)$/i.test(shownPath) ? 'xml' : null)
   if (format !== null) {
-    return leadWithCommand('token-goat ' + format + '-outline ' + quotedArg(shownPath), 'to list the top-level keys, then `token-goat ' + format + '-query ' + quotedArgs(shownPath, '<key>').join(' ') + '` to read one value', reason)
+    const arg = filePath === undefined ? null : queryPathArg(filePath, format)
+    const query = arg === null ? '' : ', then `token-goat ' + format + '-query ' + quotedArgs(shownPath, arg).join(' ') + '` to read one ' + (format === 'xml' ? 'element' : 'value')
+    return leadWithCommand('token-goat ' + format + '-outline ' + quotedArg(shownPath), (format === 'xml' ? 'to see the element structure' : 'to list the top-level keys') + query, reason)
   }
-  if (/\.(toml|ini|cfg)$/i.test(shownPath)) return leadWithCommand(configGetCommand(shownPath, '<key>'),'to read one value', reason)
-  if (/\.(xml|csproj)$/i.test(shownPath)) return leadWithCommand('token-goat xml-outline ' + quotedArg(shownPath), 'to see the element structure, then `token-goat xml-query ' + quotedArgs(shownPath, '<path>').join(' ') + '` to read one element', reason)
-  return grepLinesHint('<' + grepSubject + '>', shownPath, reason)
+  const table = /\.(toml|ini|cfg)$/i.test(shownPath) && filePath !== undefined ? hintTarget(filePath, 'section') : null
+  if (table?.real === true) return leadWithCommand(configGetCommand(shownPath, table.name), 'to read one table', reason)
+  return leadWithCommand(firstLinesCommand(shownPath), 'to read its first lines', reason)
 }
 
 /** The command a deny leads with, as leadWithCommand fenced it, or the first fenced `token-goat` command anywhere in it. */

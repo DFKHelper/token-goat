@@ -12,7 +12,7 @@ import { preToolPathDeclined } from './vscode_path_gate.js'
 import { detectHarness } from './bridges/registry.js'
 import { readHintCrossesRule } from './rewrite_permission.js'
 import { leadWithCommand, docNavigation, fencedCommand, fileSubject, nameSubject, quotedArg, quotedArgs, configGetCommand, sentenceStart } from './hint_suggestion_guard.js'
-import { escapeHintName, headingTreeParts, hintTarget, hintTargetFromNames, sectionOrRangeCommand, sliceCommand, sliceForPath, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
+import { escapeHintName, firstLinesCommand, headingTreeParts, hintTarget, hintTargetFromNames, queryPathArg, sectionOrRangeCommand, sliceCommand, sliceForPath, structureCommandsRun, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
 import { isNodeModulesPath } from './path_containment.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHARS } from './paths.js'
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
@@ -317,18 +317,17 @@ function surgicalHint(filePath: string, basename: string, lineCount: number, fil
     const fmt = isJsonFile ? 'json' : 'yaml'
     const key = hintTarget(filePath, 'key', { content: fileContent })
     if (key.real) return leadWithCommand(sliceCommand(filePath, key), `to read that value, or \`token-goat ${fmt}-outline ${quotedArg(filePath)}\` for every top-level key`)
-    return isJsonFile
-      ? leadWithCommand(`token-goat json-query ${quotedArgs(filePath, '<key>').join(' ')}`, `(or \`token-goat json-outline ${quotedArg(filePath)}\`) to slice one value`)
-      : leadWithCommand(`token-goat section ${quotedArg(`${filePath}::name`)}`, `or \`token-goat yaml-query ${quotedArgs(filePath, '<key>').join(' ')}\` to extract a part`)
+    return leadWithCommand(`token-goat ${fmt}-outline ${quotedArg(filePath)}`, 'to list the top-level keys')
   } else if (isHtmlFile) {
     return leadWithCommand(sectionOrRangeCommand(filePath, hintTarget(filePath, 'section', { content: fileContent })), `or \`token-goat outline ${quotedArg(filePath)}\` to navigate HTML structure`)
   } else if (isSectionFile) {
     // A stylesheet has no headings (`section` exits 1 on it), but `outline` lists its selectors and `read` returns one rule.
     if (!/\.toml$/i.test(basename)) return leadWithCommand(`token-goat outline ${quotedArg(filePath)}`, 'to list every selector')
-    const table = hintTarget(filePath, 'section', { content: fileContent, placeholder: 'name' }).name
-    return leadWithCommand(`token-goat section ${quotedArg(`${filePath}::${table}`)}`, 'to extract a part')
+    return leadWithCommand(sectionOrRangeCommand(filePath, hintTarget(filePath, 'section', { content: fileContent })), 'to extract a part')
   } else {
     const isShellScript = /\.(sh|bash|zsh|ksh)$/i.test(basename)
+    // skeleton and outline exit 1 on a language with no extractor, so they are named only where they run.
+    const structureTail = structureCommandsRun(filePath, fileContent) ? `, or \`token-goat skeleton ${quotedArg(filePath)}\` / \`token-goat outline ${quotedArg(filePath)}\` for structure` : ''
     // `section` resolves headings only, so it is offered only for names that came from the banner-heading list.
     let namesAreHeadings = false
     const samples = fileContent !== undefined
@@ -351,7 +350,7 @@ function surgicalHint(filePath: string, basename: string, lineCount: number, fil
     const sym = samples[0] ?? fallback?.name ?? HINT_PLACEHOLDERS.symbol
     const avail = samples.length > 0 ? `(available: ${samples.join(', ')}) ` : ''
     if (namesAreHeadings) {
-      return leadWithCommand(`token-goat section ${quotedArg(`${filePath}::${sym}`)}`, `${avail}for a section, or \`token-goat skeleton ${quotedArg(filePath)}\` / \`token-goat outline ${quotedArg(filePath)}\` for structure`)
+      return leadWithCommand(`token-goat section ${quotedArg(`${filePath}::${sym}`)}`, `${avail}for a section${structureTail}`)
     }
     // The DB, not fileContent's naive regex scan, is what knows a symbol's real line span -- consulted here purely as a size check even on the fileContent-available path, so a symbol this large is never recommended for a whole-body read regardless of which branch found its name.
     if (samples.length > 0) {
@@ -365,8 +364,8 @@ function surgicalHint(filePath: string, basename: string, lineCount: number, fil
       }
     }
     // With no name the file really holds, only the structure commands run as printed; a read of a placeholder symbol would not.
-    if (fallback?.real === false) return leadWithCommand(`token-goat skeleton ${quotedArg(filePath)}`, `or \`token-goat outline ${quotedArg(filePath)}\` for structure`)
-    return leadWithCommand(`token-goat read ${quotedArg(`${filePath}::${sym}`)}`, `${avail}for one function, or \`token-goat skeleton ${quotedArg(filePath)}\` / \`token-goat outline ${quotedArg(filePath)}\` for structure`)
+    if (fallback?.real === false) return structureTail === '' ? leadWithCommand(firstLinesCommand(filePath), 'to read its first lines') : leadWithCommand(`token-goat skeleton ${quotedArg(filePath)}`, `or \`token-goat outline ${quotedArg(filePath)}\` for structure`)
+    return leadWithCommand(`token-goat read ${quotedArg(`${filePath}::${sym}`)}`, `${avail}for one function${structureTail}`)
   }
 }
 
@@ -425,7 +424,7 @@ export function realSymbolReadHint(filePath: string, shown: string, range?: { st
   if (top === undefined) {
     return range !== undefined
       ? '`token-goat read ' + quotedArg(shown + '@' + range.start + '-' + range.end) + '`'
-      : '`token-goat outline ' + quotedArg(shown) + '`'
+      : structureCommandsRun(filePath) ? '`token-goat outline ' + quotedArg(shown) + '`' : '`' + firstLinesCommand(shown) + '`'
   }
   if (isLargeSymbolSpan(top.lineStart, top.lineEnd, filePath)) {
     const line = range !== undefined ? range.start : top.lineStart
@@ -655,8 +654,8 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         recordActualSlice(event, normalized, hashNow)
         return quietContextOutput(
           '[tg] Line-range read circuit breaker: read allowed after repeated denials. ' +
-          'Run `token-goat read ' + quotedArg(shown + '@' + rangeSpan.start + '-' + rangeSpan.end) + '` for this window, ' +
-          'or `token-goat skeleton ' + quotedArg(shown) + '` for structure next time.',
+          'Run `token-goat read ' + quotedArg(shown + '@' + rangeSpan.start + '-' + rangeSpan.end) + '` for this window' +
+          (structureCommandsRun(normalized) ? ', or `token-goat skeleton ' + quotedArg(shown) + '` for structure next time.' : '.'),
           [shown],
         )
       }
@@ -677,8 +676,8 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       recordActualSlice(event, normalized, hashNow)
       return quietContextOutput(
         '[tg] Line-range read circuit breaker: read allowed after repeated denials. ' +
-        'Run `token-goat read ' + quotedArg(shown + '@' + rangeSpan.start + '-' + rangeSpan.end) + '` for this window, ' +
-        'or `token-goat skeleton ' + quotedArg(shown) + '` for structure next time.',
+        'Run `token-goat read ' + quotedArg(shown + '@' + rangeSpan.start + '-' + rangeSpan.end) + '` for this window' +
+        (structureCommandsRun(normalized) ? ', or `token-goat skeleton ' + quotedArg(shown) + '` for structure next time.' : '.'),
         [shown],
       )
     }
@@ -714,7 +713,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
 
   if (isLockFile(basename)) {
     return denyOutput(
-      'Lock files are rarely useful to read in full. ' + fileQueryHint(shown, 'Or read the relevant manifest instead.', 'package-name'),
+      'Lock files are rarely useful to read in full. ' + fileQueryHint(shown, 'Or read the relevant manifest instead.', normalized),
     )
   }
 
@@ -752,7 +751,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
     return quietContextOutput(
       field.real
         ? leadWithCommand(sliceCommand(shown, field), 'to extract just the value you need', 'You\'ve already read this file.')
-        : fileQueryHint(shown, 'You\'ve already read this file.', 'field'),
+        : fileQueryHint(shown, 'You\'ve already read this file.', normalized),
       [shown],
     )
   }
@@ -800,7 +799,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
           'the first heading are dropped entirely, each section is cut to its opening ' +
           'sentences, and long code fences are truncated. If you need content it left out, ' +
           're-read with offset/limit for a line window, or ' +
-          '`token-goat section ' + quotedArg(shown + '::' + hintTarget(normalized, 'section', { placeholder: 'Heading' }).name) + '` for one section in full. ' +
+          '`' + sectionOrRangeCommand(shown, hintTarget(normalized, 'section')) + '` for one section in full. ' +
           'Use `token-goat compact-doc ' + quotedArg(shown) + ' --force` to rebuild it, ' +
           'or `token-goat compact-doc ' + quotedArg(shown) + ' --show` to view it directly. ' +
           editAnywayHint(normalized),
@@ -869,8 +868,8 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
           : ''
         // guidance is token-goat's own authored instruction text (the "use token-goat section" preamble plus the "Sections:" label) and stays OUTSIDE the fence, same as wellKnownText below. sectionsList (the actual heading text) and changelogExtra (version headings) are verbatim bytes from the file, so they are fenced as untrusted data before being spliced into a message the harness attributes to token-goat. wellKnownText is not fenced either: it is built from token-goat's own hardcoded shortcut list plus the file path, with no file-derived bytes, so fencing it would spend markers on nothing. formatHeadingTreeParts' example line names a literal "Heading Name", which `section` cannot find; with a real heading in hand a command naming it leads and that line is dropped. The swap happens here because markdown_hints.ts is an embedding-fingerprinted source.
         const headingTarget = hintTarget(normalized, 'section', { headings, content: fileContent })
-        const treeLead = headingTarget.real ? leadWithCommand('token-goat section ' + quotedArg(shown + '::' + headingTarget.name), 'to read one section') + '\n' : ''
-        const treeGuidance = headingTarget.real ? guidance.split('\n').filter((line) => !line.includes('::Heading Name"')).join('\n') : guidance
+        const treeLead = leadWithCommand(sectionOrRangeCommand(shown, headingTarget), headingTarget.real ? 'to read one section' : 'to read its first lines') + '\n'
+        const treeGuidance = guidance
         let message = treeLead + treeGuidance + '\n' + fenceUntrustedFileContent(sectionsList + changelogExtra) + wellKnownText
         // A re-read is always hard-denied. A first read is also hard-denied when the file is at or above the generic large-file deny threshold: this branch returns before the size-based deny further below ever runs, so it must enforce that gate itself. A genuine, bounded offset/limit request gates on the requested slice's size instead of the whole file's, same as the generic large-file gate and the file-type dispatcher further below — a small window into a huge markdown file should be let through rather than hard-denied.
         const slice = estimateRequestedSlice(event, normalized)
@@ -965,10 +964,13 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
   if (basename.toLowerCase() === 'content.json' && wasFileReadThisSession(normalized)) {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
-    const [quotedShown, quotedQuery] = quotedArgs(shown, '<path>')
+    const arg = queryPathArg(normalized, 'json')
+    const [quotedShown, quotedQuery] = quotedArgs(shown, arg ?? '')
     return denyOutput(
       'This file was already read this session. Tool output spill files should not be re-read whole. ' +
-      'Use `token-goat json-query ' + quotedShown + ' ' + quotedQuery + '` or `token-goat mcp-output --file ' + quotedShown + ' --json-query ' + quotedQuery + '` to extract what you need.',
+      (arg === null
+        ? 'Use `token-goat json-outline ' + quotedShown + '` to list its top-level keys.'
+        : 'Use `token-goat json-query ' + quotedShown + ' ' + quotedQuery + '` or `token-goat mcp-output --file ' + quotedShown + ' --json-query ' + quotedQuery + '` to extract what you need.'),
     )
   }
 
@@ -1236,7 +1238,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         recordStat('session_hint', 0, 0)
         // Preserve the requested window, even inside a much larger symbol; never expand to its body.
         const hint = 'For lines ' + pagingWindowSpan.start + '..' + pagingWindowSpan.end + ', run `token-goat read ' +
-          quotedArg(shown + '@' + pagingWindowSpan.start + '-' + pagingWindowSpan.end) + '`; `token-goat skeleton ' + quotedArg(shown) + '` maps the rest.' +
+          quotedArg(shown + '@' + pagingWindowSpan.start + '-' + pagingWindowSpan.end) + '`' + (structureCommandsRun(normalized) ? '; `token-goat skeleton ' + quotedArg(shown) + '` maps the rest.' : '.') +
           (isSourceExt ? '' : ' ' + surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized)))
         return denyOutput(
           'Sequential line-range paging detected on ' + readSubject(normalized, hint) + ' (' + (prevRanges.length + 1) + ' slices read). ' + hint +
@@ -1318,7 +1320,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
     const activeSpan = requestedSliceSpan(pagingWindow)
     const isSequentialNote = activeSpan !== undefined && isSequentialPagingChain([...activeRanges, [activeSpan.start, activeSpan.end]], 3)
     const pagingNote = (pagingWindow.isExplicitSlice && activeRanges.length >= 2 && isSequentialNote)
-      ? ' Sequential line-range paging detected (' + (activeRanges.length + 1) + ' slices read). Prefer `token-goat skeleton ' + quotedArg(shown) + '` or ' +
+      ? ' Sequential line-range paging detected (' + (activeRanges.length + 1) + ' slices read). Prefer ' + (structureCommandsRun(normalized) ? '`token-goat skeleton ' + quotedArg(shown) + '` or ' : '') +
         realSymbolReadHint(normalized, shown, activeSpan) + '.'
       : ''
     // A ranged Read whose window touches no line served before, with no whole-file read behind it, hands over lines the model has never seen: the already-read note would be false.
@@ -1337,19 +1339,15 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         recordStat('session_hint', 0, 0)
       }
       recordActualSlice(event, normalized, hashNow)
-      const sectionTarget = hintTarget(normalized, 'section')
-      const sectionCommand = !_isDocFile(normalized) ? ''
-        : sectionTarget.real ? 'token-goat section ' + quotedArg(shown + '::' + sectionTarget.name)
-        : 'token-goat section --list ' + quotedArg(shown)
+      const sectionTarget = hintTarget(normalized, _isDocFile(normalized) ? 'section' : sliceForPath(normalized))
+      const sectionCommand = sectionOrRangeCommand(shown, sectionTarget)
       const coverage = describeReadCoverage({
         wholeFile: holdsWholeFile({ fullReads, truncated: wasFileTruncatedThisSession(normalized), knownChanged }),
         ranges: knownChanged ? [] : activeRanges,
       })
       const rereadNote = 'Note: ' + readSubject(normalized, sectionCommand + pagingNote) + ' was already read this session (' + reads + ' ' + plural + ').' + (coverage === '' ? '' : ' ' + coverage)
       return quietContextOutput(
-        (sectionCommand !== ''
-          ? leadWithCommand(sectionCommand, sectionTarget.real ? 'to read one section' : 'to list its sections', rereadNote)
-          : rereadNote + ' Use token-goat read/section/symbol to re-read surgically.') + pagingNote,
+        leadWithCommand(sectionCommand, !sectionTarget.real ? 'to read its first lines' : sectionTarget.slice === 'section' ? 'to read one section' : 'to read one part', rereadNote) + pagingNote,
         [shown],
       )
     }
@@ -1431,7 +1429,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         // best-effort — empty content will pass through
       }
     }
-    const ftResult = dispatchFileTypeHandler(normalized, ftContent, ftEffectiveLength)
+    const ftResult = dispatchFileTypeHandler(normalized, ftContent, ftEffectiveLength, (format) => queryPathArg(normalized, format, ftContent === '' ? undefined : ftContent))
     if (ftResult?.shouldBlock) {
       // Blocked read never happened — don't count it against re-read dedup. These messages (large txt/log/csv/generic) tell the caller to retry with offset/limit; recording the read here would make that retry hit the "already read this session" deny instead, with no way to ever read the file.
       return denyOutput(ftResult.message)
@@ -1491,9 +1489,9 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         : isDocNudge
         ? `Note: token-goat available for this file type, consider section first: \`${sectionOrRangeCommand(shown, hintTarget(normalized, 'section'))}\``
         : isTestFile
-        ? `Note: token-goat available for this test file, consider surgical read first: \`token-goat read ${quotedArg(`${shown}::${hintTarget(normalized, 'symbol', { placeholder: 'DescribeBlockName' }).name}`)}\` or \`token-goat skeleton ${quotedArg(shown)}\``
+        ? `Note: token-goat available for this test file, consider surgical read first: \`${sectionOrRangeCommand(shown, hintTarget(normalized, 'symbol'))}\` or \`token-goat skeleton ${quotedArg(shown)}\``
         : isScriptNudge
-        ? `Note: token-goat available for this PowerShell file, consider surgical read first: \`token-goat read ${quotedArg(`${shown}::${hintTarget(normalized, 'symbol', { placeholder: 'FunctionName' }).name}`)}\` or \`token-goat skeleton ${quotedArg(shown)}\``
+        ? `Note: token-goat available for this PowerShell file, consider surgical read first: \`${sectionOrRangeCommand(shown, hintTarget(normalized, 'symbol'))}\` or \`token-goat skeleton ${quotedArg(shown)}\``
         : `Note: token-goat has this file indexed (>80% read), consider surgical read first: ${surgicalHint(normalized, basename, lineCount)}`
       return quietContextOutput(nudge, isXmlNudge ? undefined : [shown])
     }
