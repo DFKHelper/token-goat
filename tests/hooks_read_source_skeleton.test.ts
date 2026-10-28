@@ -113,6 +113,21 @@ describe('large-source structural-skeleton replacement on the real Read hook pat
     expect(Buffer.byteLength(text, 'utf-8')).toBeLessThan(Buffer.byteLength(numbered(body), 'utf-8') * 0.4)
   })
 
+  it('names a declaration the file holds in the body command when the first name is too long to print', () => {
+    // A name past MAX_HINT_NAME_CHARS (120) is refused by hint_target's name check, so the body command must name a later declaration the file really holds, never the long one.
+    const longName = 'longFixtureName' + 'x'.repeat(120)
+    const longDecl = `export function ${longName}(input: string, count: number): number {\n${BODY_FILLER}\n  return input.length + count\n}`
+    const body = `${IMPORT_LINES.join('\n')}\n\n${[longDecl, ...Array.from({ length: 11 }, (_, i) => fn(i, 12))].join('\n\n')}\n`
+    const file = writeSource(body, '.ts')
+    const text = rewrittenText(postReadHandler(postEvent(file, body)))
+    const bodyLine = text.split('\n').find((l) => l.includes('for one body verbatim'))
+    expect(bodyLine, 'no body command in the partial-view notice').toBeDefined()
+    expect(bodyLine ?? '', 'the body command must not print the over-long first name').not.toContain(longName)
+    const named = /token-goat read "[^"]*::(\w+)"/.exec(bodyLine ?? '')?.[1]
+    expect(named, 'the body command names no declaration').toBeDefined()
+    expect(body, `the body command names ${named ?? ''}, which the file does not declare`).toMatch(new RegExp(`(?:function|const) ${named ?? ''}\\b`))
+  })
+
   it('does not fire on a windowed read (offset/limit present)', () => {
     const body = tsFile(12, 12)
     const file = writeSource(body, '.ts')

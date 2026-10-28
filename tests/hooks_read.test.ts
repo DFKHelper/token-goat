@@ -465,6 +465,38 @@ describe('preReadHandler', () => {
   })
 
   // Regression: hints.protect_recent_reads was defined, validated, persisted, and displayed in config.ts but had zero consumers -- neither reread-deny call site (the doc/source diff-on-reread branch, nor the generic re-read-dedup fallback) exempted recently-read files, so the deny fired on the very first re-read regardless of how recently the file had been touched.
+  describe('large structured first read prints a query on a real name (production resolver wiring)', () => {
+    // HAND-DERIVED: each body is synthetic and sized past its FILE_TYPE_THRESHOLDS entry (json, yaml and xml are all 20,000 B); the first key or element is the one the body writes first, so the expected command is read off this layout, not off the hint code. No resolver is injected: preReadHandler runs the production path.
+    const cases: Array<{ label: string; basename: string; body: string; command: (p: string) => string }> = [
+      {
+        label: 'JSON',
+        basename: 'wired.json',
+        body: JSON.stringify(Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`alpha${i}`, { index: i, label: `entry number ${i}` }]))),
+        command: (p) => `token-goat json-query "${p}" "alpha0"`,
+      },
+      {
+        label: 'YAML',
+        basename: 'wired.yaml',
+        body: Array.from({ length: 1000 }, (_, i) => `beta${i}:\n  replicas: ${i}\n  image: registry.example/beta${i}:latest\n`).join(''),
+        command: (p) => `token-goat yaml-query "${p}" "beta0"`,
+      },
+      {
+        label: 'XML',
+        basename: 'wired.xml',
+        body: '<root>\n' + Array.from({ length: 1000 }, (_, i) => `  <node id="${i}">value ${i} with some padding text</node>`).join('\n') + '\n</root>\n',
+        command: (p) => `token-goat xml-query "${p}" "root/node[0]"`,
+      },
+    ]
+    for (const c of cases) {
+      it(`names the real first ${c.label} key or element in its query line`, () => {
+        const p = makeTmpFileNamed(c.basename, c.body)
+        const result = preReadHandler(readEvent(p))
+        const message = result.hookType === 'deny' ? result.message : ''
+        expect(message).toContain(c.command(normalizePath(p)))
+      })
+    }
+  })
+
   describe('hints.protect_recent_reads wiring', () => {
     afterEach(() => {
       invalidateConfigCache()

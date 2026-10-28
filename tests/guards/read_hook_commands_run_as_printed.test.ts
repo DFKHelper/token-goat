@@ -90,6 +90,12 @@ const FIXTURES: Fixture[] = [
   { name: 'TOML', file: 'config.toml', body: Array.from({ length: 2500 }, (_, i) => `[table${i}]\nvalue = ${i}\nname = "entry ${i}"\n`).join('\n'), indexed: true },
   { name: 'CSS', file: 'style.css', body: Array.from({ length: 3000 }, (_, i) => `.rule${i} { color: red; margin: ${i}px; }`).join('\n') + '\n', indexed: true },
   { name: 'env file', file: '.env', body: Array.from({ length: 40 }, (_, i) => `SETTING_${i}=value${i}`).join('\n') + '\n', indexed: false },
+  // HAND-DERIVED: an INI file of 2,500 bracketed sections, sized past the 50,000-byte threshold; each section name is written by the loop that builds it.
+  { name: 'INI file', file: 'settings.ini', body: Array.from({ length: 2500 }, (_, i) => `[section${i}]\nvalue = ${i}\nname = "entry ${i}"\n`).join('\n'), indexed: true },
+  // HAND-DERIVED: a SQL file of 2,000 CREATE TABLE statements, sized past the 50,000-byte threshold; each table name is written by the loop that builds it.
+  { name: 'SQL file', file: 'schema.sql', body: Array.from({ length: 2000 }, (_, i) => `CREATE TABLE table${i} (\n  id INTEGER PRIMARY KEY,\n  label TEXT\n);\n`).join('\n'), indexed: true },
+  // HAND-DERIVED: a PowerShell file of 1,200 functions, sized past the 50,000-byte threshold; each function name is written by the loop that builds it.
+  { name: 'PowerShell file', file: 'big.ps1', body: Array.from({ length: 1200 }, (_, i) => `function Get-Entry${i} {\n    param($value)\n    return $value + ${i}\n}`).join('\n') + '\n', indexed: true },
 ]
 
 let root = ''
@@ -248,6 +254,14 @@ describe('every token-goat command a read hook prints runs as printed (FU #154)'
       })
     })
   }
+
+  it('prints a -query command for the JSON, YAML and XML fixtures over their thresholds (presence, not only exit 0)', () => {
+    for (const name of ['JSON', 'YAML', 'XML']) {
+      const fx = FIXTURES.find((f) => f.name === name)!
+      const queries = resolve(fx).commands.filter((c) => /^token-goat (json|yaml|xml)-query /.test(c.command))
+      expect(queries.map((c) => c.command), `a -query command printed for ${name}`).not.toEqual([])
+    }
+  })
 
   it('positive control: the fixtures between them print a command in every step', () => {
     const steps = new Set<Step>()
