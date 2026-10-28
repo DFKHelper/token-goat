@@ -18,7 +18,7 @@ const { normalizePath } = await import('../src/paths.js')
 const { invalidateConfigCache } = await import('../src/config.js')
 const { clearModuleCaches } = await import('../src/reset.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
-const { MAX_HINT_CALLERS } = await import('../src/write_guard_hooks.js')
+const { MAX_HINT_CALLERS } = await import('../src/edit_callers_hint.js')
 
 let root = ''
 let seq = 0
@@ -156,6 +156,7 @@ describe('edit callers hint', () => {
     expect(hintStats()).toBe(0)
   })
 
+  // Mutation: make markHintShown a no-op in the module and the second call below returns context, so 'pass' goes red.
   it('raises the same symbol once per session', async () => {
     const name = freshName()
     const { lib } = project(name)
@@ -170,6 +171,88 @@ describe('edit callers hint', () => {
     const name = freshName()
     const { lib } = project(name)
     const out = await preWriteRewriteHandler(edit(lib, '', 'export function ' + name + '(amount: bigint): number {\n  return 1\n}\n', 'Write'))
-    expect(out.hookType === 'context' && out.context.includes('call site')).toBe(false)
+    expect(out.hookType).toBe('pass')
+    expect(hintStats()).toBe(0)
+  })
+
+  it('says nothing when the edit starts mid-line after the signature and leaves the signature as it was', async () => {
+    const name = freshName()
+    const { lib } = project(name)
+    const out = await preWriteRewriteHandler(edit(lib, '{\n  return amount * 2', '{\n  return amount * 3'))
+    expect(out.hookType).toBe('pass')
+    expect(hintStats()).toBe(0)
+  })
+
+  it('fires for an edit that starts mid-line and changes the parameter list on the signature line', async () => {
+    const name = freshName()
+    const { lib } = project(name)
+    const out = await preWriteRewriteHandler(edit(lib, 'amount: number)', 'amount: bigint)'))
+    expect(out.hookType).toBe('context')
+  })
+
+  it('says nothing for an edit in a CRLF file that ends on an unchanged signature line', async () => {
+    const name = freshName()
+    const lib = put('crlf.ts', 'export const first = 1\r\n' + signature(name) + '\r\n  return amount * 2\r\n}\r\n')
+    put('crlfuse.ts', "import { " + name + " } from './crlf'\r\nexport const total = " + name + '(3)\r\n')
+    const out = await preWriteRewriteHandler(edit(lib, 'first = 1\r\n' + signature(name), 'first = 2\r\n' + signature(name)))
+    expect(out.hookType).toBe('pass')
+    expect(hintStats()).toBe(0)
+  })
+
+  it('fires for a signature edit in a CRLF file', async () => {
+    const name = freshName()
+    const lib = put('crlf.ts', signature(name) + '\r\n  return amount * 2\r\n}\r\n')
+    put('crlfuse.ts', "import { " + name + " } from './crlf'\r\nexport const total = " + name + '(3)\r\n')
+    const out = await preWriteRewriteHandler(edit(lib, signature(name), 'export function ' + name + '(amount: bigint): number {'))
+    expect(out.hookType).toBe('context')
+  })
+
+  it('says nothing when the old_string occurs twice, since the Edit tool refuses it', async () => {
+    const name = freshName()
+    const lib = put('twice.ts', signature(name) + '\n  return amount * 2\n}\n' + signature(name) + '\n  return 1\n}\n')
+    put('twiceuse.ts', "import { " + name + " } from './twice'\n" + name + '(3)\n')
+    const out = await preWriteRewriteHandler(edit(lib, signature(name), 'export function ' + name + '(amount: bigint): number {'))
+    expect(out.hookType).toBe('pass')
+  })
+
+  it('fires for a MultiEdit whose second edit changes the signature line', async () => {
+    const name = freshName()
+    const { lib } = project(name)
+    const event = makeHookEvent({
+      eventName: 'pre_tool_use',
+      toolName: 'MultiEdit',
+      toolInput: {
+        file_path: lib,
+        edits: [
+          { old_string: '  return amount * 2', new_string: '  return amount * 3' },
+          { old_string: signature(name), new_string: 'export function ' + name + '(amount: bigint): number {' },
+        ],
+      },
+      raw: { cwd: root },
+      sessionId: 'edit-callers',
+    })
+    const out = await preWriteRewriteHandler(event)
+    expect(out.hookType).toBe('context')
+  })
+
+  it('finds the outside callers when the defining file holds more references than the scan reads', async () => {
+    const name = freshName()
+    const calls = Array.from({ length: 520 }, (_, i) => 'export const s' + i + ' = ' + name + '(' + i + ')').join('\n')
+    const lib = put('lib.ts', signature(name) + '\n  return amount * 2\n}\n' + calls + '\n')
+    put('use.ts', "import { " + name + " } from './lib'\nexport const total = " + name + '(3)\n')
+    const out = await preWriteRewriteHandler(edit(lib, signature(name), 'export function ' + name + '(amount: bigint): number {'))
+    const text = out.hookType === 'context' ? out.context : ''
+    expect(text).toContain('use.ts:2')
+    expect(text).toContain('has 1 caller ')
+  })
+
+  it('raises a symbol once however the path is spelled', async () => {
+    const name = freshName()
+    const { lib } = project(name)
+    const first = await preWriteRewriteHandler(edit(lib, signature(name), 'export function ' + name + '(amount: bigint): number {'))
+    expect(first.hookType).toBe('context')
+    const respelled = lib.split(path.sep).join('/')
+    const second = await preWriteRewriteHandler(edit(respelled, signature(name), 'export function ' + name + '(amount: string): number {'))
+    expect(second.hookType).toBe('pass')
   })
 })

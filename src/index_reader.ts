@@ -166,7 +166,7 @@ export function countSymbols(opts: SymbolQueryOpts = {}, dbPath: string = global
 
 /** Query references to a name, optionally scoped to one file. `name` is required (callers always know which symbol's uses they want). Results are ordered by file then line; `limit` defaults to 100. `rootDir`, when provided, scopes the query to references in files under that project root (see {@link querySymbols} for why this matters against the machine-wide `global.db`). */
 /** Shared WHERE-clause builder for {@link queryRefs} and {@link countRefs} -- both filter the same `refs` table by the same name/filePath/rootDir combination, so the clause/params construction lives in one place instead of drifting between a "fetch rows" and a "count rows" copy (mirrors {@link buildSymbolWhere}). */
-function buildRefsWhere(opts: { name: string; filePath?: string; rootDir?: string }): {
+function buildRefsWhere(opts: { name: string; filePath?: string; excludeFilePath?: string; rootDir?: string }): {
   clause: string
   params: (string | number)[]
 } {
@@ -177,6 +177,11 @@ function buildRefsWhere(opts: { name: string; filePath?: string; rootDir?: strin
     where.push(pathEq('file_path'))
     params.push(foldPath(indexKey(opts.filePath)))
   }
+  // Left out in SQL, not by the caller: the LIMIT counts the rows left, so the defining file's own references cannot use up a caller's scan.
+  if (opts.excludeFilePath !== undefined) {
+    where.push(`NOT (${pathEq('file_path')})`)
+    params.push(foldPath(indexKey(opts.excludeFilePath)))
+  }
   applyRootDirScope(opts.rootDir, 'file_path', where, params)
 
   return { clause: `WHERE ${where.join(' AND ')}`, params }
@@ -186,6 +191,8 @@ export function queryRefs(
   opts: {
     name: string
     filePath?: string
+    /** Drop references in this file (the call-site file, as with `filePath`). */
+    excludeFilePath?: string
     limit?: number
     rootDir?: string
   },

@@ -24,7 +24,7 @@ export async function preWriteRewriteHandler(event: HookEvent): Promise<HookOutp
       const guards = await loadGuards()
       const verdict = guards.preEditPlaceholderGuard(event)
       if (verdict.hookType !== 'pass') return verdict
-      const callers = guards.editCallersHint(event)
+      const callers = (await import('./edit_callers_hint.js')).editCallersHint(event)
       return callers === null ? verdict : contextOutput(callers)
     }
     if (toolName !== 'Write') return passOutput()
