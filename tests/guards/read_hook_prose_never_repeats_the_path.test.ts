@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 /** The hooks whose messages answer a read or an edit of one file. */
-const FILES = ['src/hooks_read.ts', 'src/hooks_read_policy.ts', 'src/hooks_read_slice.ts','src/hooks_read_post.ts', 'src/hooks_edit.ts']
+const FILES = ['src/hooks_read.ts', 'src/hooks_read_policy.ts', 'src/hooks_read_slice.ts', 'src/hooks_read_post.ts', 'src/hooks_edit.ts']
 
 /** Names those hooks give the path (or base name) of the file being read or edited. */
 const PATH_NAMES = new Set(['shown', 'safeShown', 'basename', 'editedBasename'])

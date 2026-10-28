@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
@@ -92,6 +92,7 @@ describe('re-read note through the real pre-read hook', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     clearModuleCaches()
     for (const p of tmpFiles.splice(0)) fs.rmSync(p, { force: true })
   })
@@ -100,6 +101,7 @@ describe('re-read note through the real pre-read hook', () => {
     const p = path.join(os.tmpdir(), `tg-read-coverage-${process.pid}-${Math.random().toString(36).slice(2)}.bin`)
     fs.writeFileSync(p, Array.from({ length: 800 }, (_, i) => `line ${i + 1}: some sample content here`).join('\n'))
     tmpFiles.push(p)
+    backdate(p)
     return p
   }
 
@@ -167,15 +169,49 @@ describe('re-read note through the real pre-read hook', () => {
     expect(contextOf(preReadHandler(whole(p)))).not.toContain('You already have')
   })
 
-  it('does not claim the whole file or old ranges after a compaction', () => {
+  it('treats a ranged read after a compaction as a first read, with no note at all', () => {
     const p = smallFile()
     preReadHandler(ranged(p, 1, 10))
     postReadHandler(ranged(p, 1, 10))
     markCompacted(Date.now() + 5000)
-    const out = preReadHandler(ranged(p, 5, 10))
-    const text = out.hookType === 'context' ? out.context : ''
+    expect(preReadHandler(ranged(p, 5, 10)).hookType).toBe('pass')
+  })
+
+  it('treats a whole read after a compaction as a first read, not a re-read', () => {
+    const p = smallFile()
+    preReadHandler(whole(p))
+    postReadHandler(whole(p))
+    markCompacted(Date.now() + 5000)
+    expect(preReadHandler(whole(p)).hookType).toBe('pass')
+  })
+
+  it('names only the ranges read since a compaction, never the whole file read before it', () => {
+    const p = scratchFile()
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+    preReadHandler(whole(p))
+    postReadHandler(whole(p))
+    vi.setSystemTime(Date.now() + 2000)
+    markCompacted(Date.now() - 1000)
+    expect(preReadHandler(ranged(p, 1, 200)).hookType).toBe('pass')
+    postReadHandler(ranged(p, 1, 200))
+    const out = preReadHandler(ranged(p, 190, 50))
+    expect(out.hookType, JSON.stringify(out)).toBe('context')
+    const text = contextOf(out)
+    expect(text).toContain('You already have lines 1-200.')
     expect(text).not.toContain('whole file')
-    expect(text).not.toContain('lines 1-10')
+  })
+
+  it('names no stale line ranges once the file changed on disk', () => {
+    const p = smallFile()
+    preReadHandler(ranged(p, 1, 10))
+    postReadHandler(ranged(p, 1, 10))
+    preReadHandler(whole(p))
+    postReadHandler(whole(p))
+    fs.writeFileSync(p, Array.from({ length: 45 }, (_, i) => `changed ${i + 1}: other text`).join('\n'))
+    const out = preReadHandler(whole(p))
+    const text = out.hookType === 'context' ? out.context : ''
+    expect(out.hookType, 'a changed file is re-read with a note, not denied or passed silently').toBe('context')
+    expect(text).not.toContain('You already have')
   })
 
   it('names the first ranges and counts the rest through the hook past the cap', () => {

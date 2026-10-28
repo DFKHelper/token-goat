@@ -292,8 +292,8 @@ describe('preReadHandler', () => {
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain('already read this session')
-      expect(result.message).toContain('token-goat read')
-      expect(result.message).toContain('SymbolName')
+      expect(result.message).toContain('token-goat skeleton')
+      expect(result.message).not.toContain('SymbolName')
       expect(result.message).not.toContain('To edit it anyway')
       expect(result.message).not.toContain('token-goat replace')
     }
@@ -3159,7 +3159,7 @@ content here` },
     })
   })
 
-  it('flag ON: re-read of an unchanged .txt names a grep, never section (a .txt has no headings)', () => {
+  it('flag ON: re-read of an unchanged .txt names a first-lines read, never section or a grep placeholder (a .txt has no headings)', () => {
     pinProtectRecentReadsToZero()
     withDiffFlag(true, () => {
       const content = 'plain line one\nplain line two\nplain line three\n'
@@ -3170,9 +3170,10 @@ content here` },
       expect(result.hookType).toBe('deny')
       if (result.hookType === 'deny') {
         expect(result.message).toContain('unchanged since last read')
-        // HAND-DERIVED from the CAPTURE in tests/bash_deny_names_a_runnable_target.test.ts: `section` on a .txt exits 1 ("has no headings"), `grep` exits 0
-        expect(result.message).toContain('token-goat grep')
+        // HAND-DERIVED from the CAPTURE in tests/bash_deny_names_a_runnable_target.test.ts: `section` on a .txt exits 1 ("has no headings"); a grep here would need a pattern the hint cannot know, so the lead is a read of the first lines
+        expect(result.message).toMatch(/token-goat read "[^"]*\.txt::1-\d+"/)
         expect(result.message).not.toContain('token-goat section')
+        expect(result.message).not.toContain('<pattern>')
       }
     })
   })
@@ -4074,7 +4075,7 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       }
     })
 
-    // Same defect, the non-doc branch: querySymbols samples for a non-doc, non-section, non-dispatched file (the `else` branch of surgicalHint) come from the index too, and a Terraform resource label is a real vector for a marker character -- `resource "type" "[tg] ..." {` is ordinary HCL and terraform_idx.ts's extractTerraform indexes the label verbatim (joined with the type) as a `tf_resource` symbol name. .tf is neither a doc extension, a section extension, nor in DISPATCHED_FILE_TYPE_EXTS, so it reaches the same generic large-file quietContextOutput branch as the markdown case above. Same fix, same reasoning: read_spec.ts resolves the literal symbol name, so an escaped `&#91;tg]` label would still be unrunnable; dropping it falls back to the generic `SymbolName` placeholder in the suggested `token-goat read` command.
+    // Same defect, the non-doc branch: querySymbols samples for a non-doc, non-section, non-dispatched file (the `else` branch of surgicalHint) come from the index too, and a Terraform resource label is a real vector for a marker character -- `resource "type" "[tg] ..." {` is ordinary HCL and terraform_idx.ts's extractTerraform indexes the label verbatim (joined with the type) as a `tf_resource` symbol name. .tf is neither a doc extension, a section extension, nor in DISPATCHED_FILE_TYPE_EXTS, so it reaches the same generic large-file quietContextOutput branch as the markdown case above. Same fix, same reasoning: read_spec.ts resolves the literal symbol name, so an escaped `&#91;tg]` label would still be unrunnable; dropping it falls back to the structure commands, which run without a symbol name.
     it('drops a marker-bearing indexed Terraform resource label and falls back to the generic hint', () => {
       const p = path.join(os.tmpdir(), `tg-indexed-marker-tf-${process.pid}-${Math.random().toString(36).slice(2)}.tf`)
       const padding = '# ' + 'x'.repeat(150 * 1024) + '\n'
@@ -4091,7 +4092,8 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
         expect(result.context).not.toContain('[tg]')
         expect(result.context).not.toContain('[token-goat:')
         expect(result.context).not.toContain('&#91;')
-        expect(result.context).toContain('SymbolName')
+        expect(result.context).not.toContain('SymbolName')
+        expect(result.context).toContain('token-goat skeleton')
       }
     })
 

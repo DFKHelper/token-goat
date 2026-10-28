@@ -12,7 +12,7 @@ import { preToolPathDeclined } from './vscode_path_gate.js'
 import { detectHarness } from './bridges/registry.js'
 import { readHintCrossesRule } from './rewrite_permission.js'
 import { leadWithCommand, docNavigation, fencedCommand, fileSubject, nameSubject, quotedArg, quotedArgs, configGetCommand, sentenceStart } from './hint_suggestion_guard.js'
-import { escapeHintName, headingTreeParts, hintTarget, sectionOrRangeCommand, sliceCommand, sliceForPath, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
+import { escapeHintName, headingTreeParts, hintTarget, hintTargetFromNames, sectionOrRangeCommand, sliceCommand, sliceForPath, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
 import { isNodeModulesPath } from './path_containment.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHARS } from './paths.js'
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
@@ -294,8 +294,8 @@ function surgicalHint(filePath: string, basename: string, lineCount: number, fil
   if (isXmlFile) {
     return leadWithCommand(`token-goat xml-outline ${quotedArg(filePath)}`, `for structure, or \`token-goat xml-query ${quotedArgs(filePath, '<selector>').join(' ')}\` for nodes`)
   } else if (isDocFile && !docNavigation(filePath).section) {
-    // A .txt file has no headings, so `section` exits 1 on it; grep is the command that runs.
-    return fileQueryHint(filePath, '', 'pattern')
+    // A .txt file has no headings, so `section` exits 1 on it; a read of its first lines runs, where grep would need a pattern this hint cannot know.
+    return leadWithCommand(sectionOrRangeCommand(filePath, hintTargetFromNames([], 'section')), 'to read the first lines')
   } else if (isDocFile) {
     // The lead name comes from hintTarget, which passes over a document's lone title (its section is the whole file just refused); the list after it is the first headings in file order, as before.
     let top: string[] = []
@@ -364,8 +364,8 @@ function surgicalHint(filePath: string, basename: string, lineCount: number, fil
         // The index is advisory; retain the plain read recommendation when it is unavailable.
       }
     }
-    // With no name the file really holds, the command that runs leads and the read form trails as the pattern to fill in.
-    if (fallback?.real === false) return leadWithCommand(`token-goat skeleton ${quotedArg(filePath)}`, `or \`token-goat outline ${quotedArg(filePath)}\` for structure, then \`token-goat read ${quotedArg(`${filePath}::${sym}`)}\` for one function`)
+    // With no name the file really holds, only the structure commands run as printed; a read of a placeholder symbol would not.
+    if (fallback?.real === false) return leadWithCommand(`token-goat skeleton ${quotedArg(filePath)}`, `or \`token-goat outline ${quotedArg(filePath)}\` for structure`)
     return leadWithCommand(`token-goat read ${quotedArg(`${filePath}::${sym}`)}`, `${avail}for one function, or \`token-goat skeleton ${quotedArg(filePath)}\` / \`token-goat outline ${quotedArg(filePath)}\` for structure`)
   }
 }
@@ -1332,7 +1332,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       const sectionCommand = _isDocFile(normalized) ? 'token-goat section ' + quotedArg(shown + '::' + hintTarget(normalized, 'section', { placeholder: 'SectionName' }).name) : ''
       const coverage = describeReadCoverage({
         wholeFile: holdsWholeFile({ fullReads, truncated: wasFileTruncatedThisSession(normalized), knownChanged }),
-        ranges: activeRanges,
+        ranges: knownChanged ? [] : activeRanges,
       })
       const rereadNote = 'Note: ' + readSubject(normalized, sectionCommand + pagingNote) + ' was already read this session (' + reads + ' ' + plural + ').' + (coverage === '' ? '' : ' ' + coverage)
       return quietContextOutput(

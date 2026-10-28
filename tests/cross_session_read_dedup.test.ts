@@ -204,6 +204,36 @@ describe('Cross-session read dedup', () => {
     expect(result.context).not.toContain('SymbolName')
   })
 
+  // Fixture provenance: HAND-DERIVED -- a code file holding only comments has no symbol to name, and a .txt has no headings, so surgicalHint (src/hooks_read.ts) reaches its no-name fallbacks; every command it prints must run as printed.
+  it.each([
+    ['symbol-less.ts', (i: number) => `// comment line ${i}`],
+    ['notes.txt', (i: number) => `plain prose line ${i}`],
+  ])('leads a %s with a command that runs as printed, never a placeholder', (name, line) => {
+    process.env.TOKEN_GOAT_CROSS_SESSION_READ_DEDUP = '1'
+
+    const repoDir = makeRepo()
+    const filePath = path.join(repoDir, name)
+    fs.writeFileSync(filePath, Array.from({ length: 400 }, (_, i) => line(i)).join('\n'))
+
+    const project = makeProjectAt(repoDir)
+    writeSessionManifest(project.hash, 'sibling-session-id', {
+      files: [{ rel_path: name, hit_count: 1 }],
+    })
+
+    const result = preReadHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'Read',
+      toolInput: { file_path: filePath },
+      sessionId: getSessionId(),
+      agentId: undefined,
+      raw: { cwd: repoDir },
+    })
+    expectHookType(result, 'context')
+    expect(result.context).toMatch(/^Run `token-goat /)
+    expect(result.context).not.toContain('SymbolName')
+    expect(result.context).not.toContain('<pattern>')
+  })
+
   it('ignores a sibling manifest entry with hit_count 0', () => {
     process.env.TOKEN_GOAT_CROSS_SESSION_READ_DEDUP = '1'
 
