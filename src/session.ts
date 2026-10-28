@@ -8,6 +8,7 @@ import { registerReset } from './reset.js'
 import { foldPath } from './util.js'
 import { fingerprintContent, fingerprintFile, shortFingerprint } from './fingerprint.js'
 import { redactSecrets } from './secret_redact.js'
+import { taskState, type TaskItem } from './task_list.js'
 import { clearAllReadRangeEvasion, clearReadRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, type RangeEvasionEntries } from './read_range_evasion.js'
 
 /** What a file looked like when a line range of it was recorded: its size and mtimeMs, and, for a file small enough to hash, the SHA-256 of its bytes. Stat alone cannot tell a same-size rewrite that kept or restored the mtime (a coarse-stamp file system inside one tick, `touch -r`, `cp -p`) from no change, so only `fp` proves the bytes the model was served are still on disk. */
@@ -895,6 +896,8 @@ export interface SerializedSession {
   seenImageHashes?: string[]
   /** Verification commands run this session, newest last. See `recordVerificationRun`. */
   verificationRuns?: VerificationRun[]
+  /** The model's task list (TaskCreate/TaskUpdate/TaskList), absent when this session never used one. See `task_list.ts`. */
+  tasks?: TaskItem[]
   /** Unix-ms of the most recent context compaction, or absent if none. Merged max-wins by session_store.ts so a stamp made by one hook process is never lost to a concurrent process that predates it. See `_compactedAt`. */
   compactedAt?: number
   /** Unix time in *seconds* at which this session's on-disk cache was first written. Set exactly once by `session_store.ts::saveSessionState` and preserved across every later write, so it marks cache creation, not last modification. compact.ts derives the session-age budget multiplier from it. */
@@ -925,6 +928,7 @@ export function exportSessionState(): SerializedSession {
     ...(_seenImageHashes.length > 0 ? { seenImageHashes: [..._seenImageHashes] } : {}),
     ...(_verificationRuns.length > 0 ? { verificationRuns: [..._verificationRuns] } : {}),
     ...(_compactedAt > 0 ? { compactedAt: _compactedAt } : {}),
+    ...(taskState.touched ? { tasks: [...taskState.tasks] } : {}),
   }
 }
 
@@ -963,6 +967,8 @@ export function importSessionState(s: SerializedSession): void {
   _seenImageHashes = [...(s.seenImageHashes ?? [])]
   _verificationRuns = [...(s.verificationRuns ?? [])]
   _compactedAt = s.compactedAt ?? 0
+  taskState.tasks = s.tasks ?? []
+  taskState.touched = false
 }
 
 registerReset(() => {
@@ -996,6 +1002,8 @@ registerReset(() => {
   _seenImageHashes = []
   _verificationRuns = []
   _compactedAt = 0
+  taskState.tasks = []
+  taskState.touched = false
   _sessionId = null
   _transcriptPath = null
 }, { perRequest: true })

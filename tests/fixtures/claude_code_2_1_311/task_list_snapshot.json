@@ -1,0 +1,37 @@
+{
+  "session_id": "neutral-session-id",
+  "transcript_path": "/neutral/transcript.jsonl",
+  "cwd": "/neutral/project",
+  "prompt_id": "618f2635-a9e4-4ff6-a84c-97a12612e972",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "TaskList",
+  "tool_input": {},
+  "tool_response": {
+    "tasks": [
+      {
+        "id": "1",
+        "subject": "write parser",
+        "status": "completed",
+        "blockedBy": []
+      },
+      {
+        "id": "2",
+        "subject": "add tests",
+        "status": "in_progress",
+        "blockedBy": []
+      },
+      {
+        "id": "3",
+        "subject": "update docs",
+        "status": "pending",
+        "blockedBy": []
+      }
+    ]
+  },
+  "tool_use_id": "toolu_01YXrgjeHjnfZRqm9xE6Ur92",
+  "duration_ms": 5
+}

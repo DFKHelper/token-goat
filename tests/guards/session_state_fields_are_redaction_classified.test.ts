@@ -52,6 +52,16 @@ interface FieldCoverage {
 
 const SESSION_FIELD_COVERAGE: ReadonlyMap<string, FieldCoverage> = new Map([
   [
+    'tasks',
+    {
+      coverage: 'redacted-at-writer',
+      reason:
+        'cleanSubject() in task_list.ts runs redactSecrets over every subject, collapses it to one line and caps it at ' +
+        'MAX_TASK_SUBJECT_CHARS before recordTaskToolCall stores it; the id and status are the host-assigned task id ' +
+        'and status word, kept as strings. Residual: a status word is stored unredacted and is printed only when it equals pending or in_progress.',
+    },
+  ],
+  [
     'verificationRuns',
     {
       coverage: 'redacted-at-writer',

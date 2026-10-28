@@ -4,6 +4,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Added
+
+- **The pre-compact manifest lists the session's open tasks.** Claude Code's `TaskCreate`, `TaskUpdate` and `TaskList` results are kept per session, and pending and in_progress tasks (in_progress first, at most 10 rows) appear under `### Open tasks` inside the existing `compact_assist.max_manifest_chars` budget. Copilot CLI and Codex drop pre-compact output, so nothing changes there.
+
 ## [2.9.33] - 2026-10-26
 
 ### Added
