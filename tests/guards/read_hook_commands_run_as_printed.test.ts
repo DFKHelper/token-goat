@@ -258,8 +258,9 @@ describe('every token-goat command a read hook prints runs as printed (FU #154)'
   it('prints a -query command for the JSON, YAML and XML fixtures over their thresholds (presence, not only exit 0)', () => {
     for (const name of ['JSON', 'YAML', 'XML']) {
       const fx = FIXTURES.find((f) => f.name === name)!
-      const queries = resolve(fx).commands.filter((c) => /^token-goat (json|yaml|xml)-query /.test(c.command))
-      expect(queries.map((c) => c.command), `a -query command printed for ${name}`).not.toEqual([])
+      // Only the first-read step: a fixture over its threshold is answered there by the file-type dispatch handler, whereas the later steps are reached by other emitters that also print -query, which would keep this green with the dispatch wiring deleted.
+      const queries = resolve(fx).commands.filter((c) => c.step === 'first-read' && /^token-goat (json|yaml|xml)-query /.test(c.command))
+      expect(queries.map((c) => c.command), `the dispatch handler's first-read output prints a -query command for ${name}`).not.toEqual([])
     }
   })
 

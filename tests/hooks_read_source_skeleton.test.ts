@@ -125,7 +125,24 @@ describe('large-source structural-skeleton replacement on the real Read hook pat
     expect(bodyLine ?? '', 'the body command must not print the over-long first name').not.toContain(longName)
     const named = /token-goat read "[^"]*::(\w+)"/.exec(bodyLine ?? '')?.[1]
     expect(named, 'the body command names no declaration').toBeDefined()
-    expect(body, `the body command names ${named ?? ''}, which the file does not declare`).toMatch(new RegExp(`(?:function|const) ${named ?? ''}\\b`))
+    // Anchored at column 0: an indented `const` inside a body is not a declaration the fold lists, so it must not satisfy this.
+    expect(body, `the body command names ${named ?? ''}, which the file does not declare at top level`).toMatch(new RegExp(`^export function ${named ?? ''}\\b`, 'm'))
+  })
+
+  it('names a listed top-level declaration, never a name the content regex finds in a comment ahead of the first one', () => {
+    // The old content path matched `const|function` anywhere in the file, so a name in a comment or string ahead of the first top-level function was printed as the symbol to read, and `read "file::ghostName"` finds nothing.
+    const block = '// function ghostName() was removed; const ghostPadding = 1 went with it'
+    const body = `${IMPORT_LINES.join('\n')}\n\n${block}\n\n${Array.from({ length: 12 }, (_, i) => fn(i, 12)).join('\n\n')}\n`
+    expect(Buffer.byteLength(numbered(body), 'utf-8')).toBeGreaterThan(12_000)
+    const file = writeSource(body, '.ts')
+    const text = rewrittenText(postReadHandler(postEvent(file, body)))
+    const bodyLine = text.split('\n').find((l) => l.includes('for one body verbatim'))
+    expect(bodyLine, 'no body command in the partial-view notice').toBeDefined()
+    const named = /token-goat read "[^"]*::(\w+)"/.exec(bodyLine ?? '')?.[1]
+    expect(named, 'the body command names no declaration').toBeDefined()
+    expect(named, 'the body command names a name found only in a comment, not a listed declaration').not.toBe('ghostName')
+    expect(body, `the body command names ${named ?? ''}, which is not a top-level declaration`).toMatch(new RegExp(`^export function ${named ?? ''}\\b`, 'm'))
+    expect(text, `${named ?? ''} is not one of the declarations the fold lists`).toContain(`::${named ?? ''}@`)
   })
 
   it('does not fire on a windowed read (offset/limit present)', () => {
