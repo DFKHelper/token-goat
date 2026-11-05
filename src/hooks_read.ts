@@ -14,6 +14,7 @@ import { readHintCrossesRule } from './rewrite_permission.js'
 import { leadWithCommand, docNavigation, fencedCommand, fileSubject, nameSubject, quotedArg, quotedArgs, configGetCommand, sentenceStart } from './hint_suggestion_guard.js'
 import { escapeHintName, headingTreeParts, hintTarget, sectionOrRangeCommand, sliceCommand, sliceForPath, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
 import { isNodeModulesPath } from './path_containment.js'
+import { fingerprintContent } from './fingerprint.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHARS } from './paths.js'
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
@@ -122,11 +123,17 @@ function diffHintCredit(counterfactualBytes: number, body: string): number | nul
 /** The words that open the diff a re-read deny serves in place of the file, which hands the model the current content and so counts as the read it replaced (see {@link preReadHandler}). */
 const SNAPSHOT_DIFF_LEAD = 'Here is what changed:'
 
+/** The measured fact an "unchanged since last read" deny rests on, as a parenthesised clause built only from hex digits, a count and fixed words (no file text, so no display-safe wrapper): the 7-char sha-256 of the content the hook compared and its line count; an empty file is a measurement too, so it states its sha and "0 lines". */
+export function witnessedFact(content: string): string {
+  const lines = countTextLines(content)
+  return ' (sha256 ' + fingerprintContent(content).slice(0, 7) + ', ' + lines + (lines === 1 ? ' line' : ' lines') + ')'
+}
+
 /** The deny text for a re-read whose session snapshot shows the file unchanged, or changed by the diff it serves fenced as file content, followed by `suffix`, the narrower read to make instead. Every snapshot-backed re-read deny builds its text here, so none can drift from the shapes session_audit.ts's DENY_TEMPLATES census counts: doc_unchanged_deny and doc_diff_deny, or the session_artifact pair when `suffix` is the bash-output recall. */
 function snapshotDenyText(normalized: string, snap: Exclude<SnapshotDiffResult, { kind: 'none' }>, suffix: string): string {
   const subject = readSubject(normalized, suffix)
   const lead = snap.kind === 'unchanged'
-    ? sentenceStart(subject) + ' is unchanged since last read. '
+    ? sentenceStart(subject) + ' is unchanged since last read' + witnessedFact(snap.currentContent) + '. '
     : 'Content changed since last read of ' + subject + '. ' + SNAPSHOT_DIFF_LEAD + '\n\n' + fenceUntrustedFileContent('```diff\n' + snap.diff + '\n```') + '\n\n'
   return (lead + suffix).trimEnd()
 }
