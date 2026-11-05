@@ -4,6 +4,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- **A reconcile sweep no longer queues a tracked file over `indexing.large_file_skip_kb` as added on every sweep.** Such a file never gets an index row, so the sweep re-queued it each time and the drain counted the skip as work, keeping the worker's idle clock fresh.
+
 ### Changed
 
 - **`symbol` prints the whole body up to about 12 KB, shared fairly across matches; each match still shows at least 5 lines, none longer than 2,400 bytes.** A body past the budget is cut at a line and names the `read` command that returns the rest.
