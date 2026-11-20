@@ -8,7 +8,7 @@ import { ensureDirSync, atomicWriteText, foldPath, sanitizeIdForFilename, withFi
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
-import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type SerializedSession, type VerificationRun } from './session.js'
+import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type SerializedSession, type VerificationRun } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
 import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from './shared_memory_db.js'
 
@@ -478,10 +478,16 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const rangedFiles = new Set(fileLineRanges.map(([path]) => path))
   const rawDiskIdentities = (disk.compactedAt ?? 0) === compactedAt ? (disk.fileLineRangeIdentities ?? []) : []
   const memIdentities = (mem.compactedAt ?? 0) === compactedAt ? (mem.fileLineRangeIdentities ?? []) : []
+  // Union, except a hint_once entry is one trigger per scope: this process's when it changed it, else disk's, so a superseded trigger is not resurrected from disk.
+  const hintsByScope = new Map(disk.hintsShown.map((k) => [k.replace(HINT_ONCE_ENTRY, '$1'), k]))
+  for (const k of mem.hintsShown) {
+    const scope = k.replace(HINT_ONCE_ENTRY, '$1')
+    if (!hintsByScope.has(scope) || hintScopesTouched.has(scope)) hintsByScope.set(scope, k)
+  }
   const fileLineRangeIdentities = mergePairs(rawDiskIdentities.filter(([path]) => !clearedRangeFiles.has(path)), memIdentities).filter(([path]) => rangedFiles.has(path))
   return {
     files: Array.from(byPath.values()),
-    hintsShown: Array.from(new Set([...disk.hintsShown, ...mem.hintsShown])),
+    hintsShown: Array.from(hintsByScope.values()),
     scheduledPromptCounts: mergeMaxNumberPairs(disk.scheduledPromptCounts ?? [], mem.scheduledPromptCounts ?? []),
     webFetches: mergePairs(disk.webFetches, mem.webFetches),
     bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs),

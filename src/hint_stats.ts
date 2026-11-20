@@ -28,7 +28,9 @@ export const HINT_CATEGORIES = [
   'edit_near_miss',
   // path_miss.ts: a tool call named a path that does not exist and an existing path is plausibly the one meant. Logged with no correlator: the corrected call may name the path in any spelling, so it counts as spend and emissions but never a verdict.
   'path_miss',
+  // edit_callers_tests.ts (upcoming): after an edit, the callers and tests of the edited symbol, emitted through showHintOnce so it repeats only when they change.
   'edit_callers_tests',
+  // duplicate_function.ts (upcoming): after an edit, a warning that the new function duplicates an existing one, emitted through showHintOnce so it repeats only when the duplicate changes.
   'duplicate_function',
   // hooks_tool_failure.ts: a failed call whose exact error this session already advised on. Logged with no correlator, so it counts as spend and emissions but never a verdict.
   'repeat_failure',
