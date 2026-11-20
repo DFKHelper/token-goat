@@ -1,6 +1,6 @@
 /** Refuses a shell command that walks a whole filesystem root or the home directory with no depth bound, or that starts the Windows `find.exe` text search with nothing to read, because both outlive a timed-out shell and keep burning CPU. The scanner here is its own because the shared ones lose what this rule reads: `shlexSplit` consumes backslashes (so `C:\` and `C:\Windows\System32\find.exe` stop being paths) and `splitShellSegments` drops which operator joined two commands (a piped `find "x"` reads stdin, a chained one waits on it forever) and does not split a subshell. */
 import { refuse, scan, MAX_NESTING, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
-import { anyRoot, cdLandsAtRoot, commandIndex, commandName, EXEC_END, EXEC_PRIMARY, isRelativeStart, isRoot, SKIPPED_KEYWORDS, texts, VALUED_PRIMARY } from './unbounded_walk_words.js'
+import { anyRoot, cdLandsAtRoot, commandIndex, commandName, EXEC_END, EXEC_PRIMARY, expandWord, isRelativeStart, isRoot, SKIPPED_KEYWORDS, texts, VALUED_PRIMARY } from './unbounded_walk_words.js'
 import {
   atNestingLimit, DIGITS, envOptions, EXTRA_WALKERS, fedText, inspectDu, inspectFd, inspectFindstr, inspectGrep,
   inspectListing, inspectRecursive, inspectRg, inspectTree, nestedScript, SHELLS, WALKER_WORD,
@@ -38,14 +38,15 @@ function inspectFind(
   for (; at < t.length; at++) {
     const x = t[at]!
     // BSD find: `-E -s -X -x -d` are flags before the paths, and `-f path` names one.
-    if (/^-([HLPEXsxd]|O\d)$/.test(x)) continue
+    // `--` ends the options and the words after it are still the start paths (`find -- /`).
+    if (/^-([HLPEXsxd]|O\d)$/.test(x) || x === '--') continue
     if (x === '-D' || x === '-f') {
-      if (x === '-f' && t[at + 1] !== undefined) starts.push(t[++at]!)
+      if (x === '-f' && t[at + 1] !== undefined) starts.push(...expandWord(args[++at]!))
       else at++
       continue
     }
     if (x.startsWith('-') || x === '!' || x.startsWith('\\(')) break
-    starts.push(x)
+    starts.push(...expandWord(args[at]!))
   }
   // A bound is `-maxdepth` with digits, outside an `-exec` payload and not another primary's value.
   let bounded = false
@@ -175,7 +176,7 @@ function inspectSegment(
   if (head === undefined) return null
   const { name, dir } = commandName(head.text)
   const args = seg.words.slice(at + 1)
-  const script = nestedScript(name, args)
+  const script = nestedScript(name, args, ctx.windows || ctx.powershell)
   // A shell reads a script from a heredoc, a `<<<` string or a pipe from `echo`, `printf` or `cat`.
   if (SHELLS.has(name) && script === null) {
     const fed = seg.pipedIn && prev !== undefined ? fedText(prev) : []

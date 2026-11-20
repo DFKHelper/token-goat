@@ -1,13 +1,13 @@
 /** Per-tool inspectors and nested-script readers for the unbounded-walk guard, split out of unbounded_walk.ts. */
 import { refuse, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
 import {
-  anyRoot, clusterHas, commandIndex, commandName, DU_VALUED, FD_VALUED, GREP_VALUED, isRelativeStart, isRoot,
+  anyRoot, clusterHas, commandIndex, commandName, DU_VALUED, expandWord, FD_VALUED, GREP_VALUED, isRelativeStart, isRoot,
   LS_VALUED, positionals, PS_LISTING_VALUED, RG_VALUED, texts, TREE_VALUED,
 } from './unbounded_walk_words.js'
 
 /** A path operand that starts a walk at a root or home, or none (or `.`) after a `cd` to a root. */
 const rootIn = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
-  anyRoot(pos, glob, winOptions) || (fromRoot && pos.some((w) => isRelativeStart(w.text)))
+  anyRoot(pos, glob, winOptions) || (fromRoot && pos.some((w) => expandWord(w).some(isRelativeStart)))
 const rootOperand = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
   rootIn(pos, fromRoot, glob, winOptions) || (fromRoot && pos.length === 0)
 
@@ -124,24 +124,34 @@ export function inspectFindstr(args: readonly Word[]): WalkRefusal | null {
   return anyRoot(bySearchString ? pos : pos.slice(1), true, true) || anyRoot(dirList, true, true) ? refuse('findstr') : null
 }
 
-const POSIX_SHELLS = new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish'])
+const CMD_SCRIPT = /^(?:\/{1,2}[a-z][^/]*)*?\/{1,2}[ckr]/i
+const POSIX_SHELLS =new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish'])
 export const SHELLS = new Set([...POSIX_SHELLS, 'cmd', 'pwsh', 'powershell'])
 
 /** The script a shell wrapper runs (`bash -c`, `cmd /c`, `powershell -Command`), or null when the command is not one. */
-export function nestedScript(name: string, args: readonly Word[]): string | null {
+export function nestedScript(name: string, args: readonly Word[], windowsHost = false): string | null {
   if (POSIX_SHELLS.has(name)) {
     const at = args.findIndex((w) => /^-[A-Za-z]+$/.test(w.text) && w.text.includes('c'))
-    if (at < 0 || args[at + 1] === undefined) return null
+    // The script is the first operand after `-c` that is not an option: `bash -c -- 'find /'` runs `find /`.
+    const operands = at < 0 ? [] : args.slice(at + 1)
+    const first = operands.findIndex((w) => w.quoted || !/^[-+]/.test(w.text))
+    if (first < 0) return null
     // The words after the script are `$0`, `$1`, ...: `sh -c 'find "$1"' _ /` runs `find "/"`.
-    const [script, ...params] = args.slice(at + 1).map((w) => w.text)
+    const [script, ...params] = operands.slice(first).map((w) => w.text)
     return script!.replace(/\$\{?([0-9])\}?|\$[@*]/g, (m, d?: string) =>
       d === undefined ? params.slice(1).join(' ') : (params[Number(d)] ?? m),
     )
   }
   if (name === 'eval') return args.length > 0 ? args.map((w) => w.text).join(' ') : null
+  // PowerShell's `iex` and `Invoke-Expression` run their string as a script (5fffc7910 captured `iex 'Write-Output iex-ran'`).
+  if ((name === 'iex' || name === 'invoke-expression') && windowsHost) {
+    return args.length > 0 ? args.map((w) => w.text).join(' ') : null
+  }
   if (name === 'cmd') {
-    const at = args.findIndex((w) => /^\/[ck]$/i.test(w.text))
-    return at >= 0 ? args.slice(at + 1).map((w) => w.text).join(' ') : null
+    // cmd /? lists /C, /K and /R before the string, which may be glued to the switch (`/cdir`) after switches glued with slashes (`/d/c`); Git Bash writes `/c` as `//c`.
+    const at = args.findIndex((w) => CMD_SCRIPT.test(w.text))
+    if (at < 0) return null
+    return [args[at]!.text.replace(CMD_SCRIPT, ''), ...args.slice(at + 1).map((w) => w.text)].filter((p) => p !== '').join(' ')
   }
   if (name === 'powershell' || name === 'pwsh') {
     // `-c` or a prefix of `-Command`; `-e`, `-ec` or a prefix of `-EncodedCommand` carry UTF-16LE base64.
@@ -225,7 +235,8 @@ export function inspectRecursive(name: string, args: readonly Word[], fromRoot: 
   let hit: boolean
   if (name === 'where') {
     const at = t.findIndex((x) => /^\/r$/i.test(x))
-    hit = at >= 0 && isRoot(t[at + 1] ?? '', true, true)
+    const start = t[at + 1] ?? ''
+    hit = at >= 0 && (isRoot(start, true, true) || (fromRoot && isRelativeStart(start)))
   } else if (name === 'forfiles') {
     const at = t.findIndex((x) => /^\/p(:|$)/i.test(x))
     const path = at < 0 ? undefined : t[at]!.length > 2 ? t[at]!.slice(3) : t[at + 1]
