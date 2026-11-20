@@ -1,4 +1,5 @@
 import { tempConfigPath } from './helpers/temp-config.js'
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -17,7 +18,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 const _testConfigPath = tempConfigPath('tg-hooks-read-config-test.toml')
 
 import type { HookEvent } from '../src/hook_registry.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { preReadHandler, witnessedFact } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { buildLineDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
 import { normalizePath } from '../src/paths.js'
@@ -4658,5 +4659,64 @@ describe('the repeated-range deny falls back to file identity when there is no s
 
     const r2 = preReadHandler(makeHookEvent({ toolName: 'view', toolInput: { file_path: p, view_range: [15, 25] }, sessionId: 'test' }))
     expect(r2.hookType).not.toBe('deny')
+  })
+})
+
+// Fixture provenance: HAND-DERIVED. The expected sha is computed here with node:crypto (sha-256 of the UTF-8 content, first 7 hex chars) and the line count by hand from the fixture, both independent of the hook's own helpers. The census side (session_audit.ts DENY_TEMPLATES) is pinned in tests/deny_outcomes.test.ts.
+describe('an "unchanged since last read" deny states the sha and lines it compared', () => {
+  const sha7 = (content: string): string => createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 7)
+
+  function firstReadThenRecord(p: string, content: string): void {
+    postReadHandler(makeHookEvent({ toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', raw: { tool_response: content } }))
+    recordFileRead(normalizePath(p))
+  }
+
+  it('the doc re-read site (doc_unchanged_deny) names the sha and line count', () => {
+    pinProtectRecentReadsToZero()
+    const content = '# Title\n\nbody one\nbody two\n'
+    const p = _makeTmpMdFile(content)
+    firstReadThenRecord(p, content)
+    const result = preReadHandler(readEvent(p))
+    expect(result.hookType).toBe('deny')
+    if (result.hookType === 'deny') {
+      expect(result.message).toContain('is unchanged since last read (sha256 ' + sha7(content) + ', 4 lines). ')
+    }
+  })
+
+  it('the large markdown re-read site (doc_unchanged_deny) names the sha and line count', () => {
+    pinProtectRecentReadsToZero()
+    const content = '# Title\n\n## Installation\nstep\n\n### Quick Start\nmore\n\n## Usage\nuse\n\n### Examples\n' + 'x'.repeat(10000) + '\n'
+    const p = _makeTmpMdFile(content)
+    firstReadThenRecord(p, content)
+    const result = preReadHandler(readEvent(p))
+    expect(result.hookType).toBe('deny')
+    if (result.hookType === 'deny') {
+      expect(result.message).toContain('is unchanged since last read (sha256 ' + sha7(content) + ', 13 lines). ')
+    }
+  })
+
+  it('the session artifact site (session_artifact_unchanged_deny) names the sha and line count', () => {
+    const content = 'task output data\nline two\n'
+    const sessionDir = path.join(os.tmpdir(), `tg-session-${process.pid}-${Math.random().toString(36).slice(2)}`)
+    fs.mkdirSync(path.join(sessionDir, 'tasks'), { recursive: true })
+    tmpDirs.push(sessionDir)
+    const p = path.join(sessionDir, 'tasks', 'w9lh32xe0.output')
+    fs.writeFileSync(p, content)
+    tmpFiles.push(p)
+    preReadHandler(readEvent(p))
+    firstReadThenRecord(p, content)
+    const result = preReadHandler(readEvent(p))
+    expect(result.hookType).toBe('deny')
+    if (result.hookType === 'deny') {
+      expect(result.message).toContain('is unchanged since last read (sha256 ' + sha7(content) + ', 2 lines). Use `token-goat bash-output --file')
+    }
+  })
+
+  it('a single line says "1 line"', () => {
+    expect(witnessedFact('only\n')).toBe(' (sha256 ' + sha7('only\n') + ', 1 line)')
+  })
+
+  it('an empty file states its measured sha256 and "0 lines"', () => {
+    expect(witnessedFact('')).toBe(' (sha256 ' + sha7('') + ', 0 lines)')
   })
 })

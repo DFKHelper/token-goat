@@ -81,6 +81,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **A re-read refused as "unchanged since last read" now states the SHA-256 prefix and line count it compared, such as `(sha256 1a2b3c4, 412 lines)`.** Only the snapshot "unchanged" refusals carry it (documents, large markdown, session artifacts, and source files when `serve_diff_on_reread` is on); diff refusals and the count-based "already read" refusals do not. The model can trust the refusal in one turn instead of re-reading through a shell; a refusal that holds no measured sha prints no clause, and the audit census still classifies both wordings.
 - **`symbol` prints the whole body up to about 12 KB, shared fairly across matches; each match still shows at least 5 lines, none longer than 2,400 bytes.** A body past the budget is cut at a line and names the `read` command that returns the rest.
 - Repeated Markdown section hints now advance after a served range and unchanged-file fingerprint confirm a section read; when no selectable section remains, the hint points to the outline command.
 - The canonical skill now treats whole-file/range denials and the >80%-indexed warning as a per-file circuit breaker, directing reads and edits to surgical token-goat commands.
