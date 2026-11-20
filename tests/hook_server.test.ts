@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as net from 'node:net'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -13,6 +14,7 @@ import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { _resetDataDirCacheForTesting, dataDirForHome } from '../src/constants.js'
 import {
   configStamp,
+  endpointFor,
   mac,
   macMatches,
   markerAgeMs,
@@ -1093,5 +1095,77 @@ describe('through a real shim', () => {
     expect(copilotRow?.harness).toBe('copilot_cli')
     expect(copilotRow?.duration_ms as number).toBeGreaterThanOrEqual(0)
     expect(copilotRow?.duration_ms as number).toBeLessThanOrEqual(Math.ceil(copilotServed.ms))
+  })
+})
+
+describe('request deadline', () => {
+  const DEADLINE_MS = 1500
+  // Slack for a loaded host on top of the deadline; the exit event, not this, is what normally ends a wait.
+  const MARGIN_MS = 20_000
+  const HANG_ARG = 'hang'
+
+  /** Runs src/hook_server.ts's runHookServer in its own process (through tsx) with a short deadline; `runCli` never settles for argv `hang` and answers at once otherwise. Resolves once it is listening. */
+  async function startDeadlineServer(sb: Sandbox): Promise<{ child: ChildProcess; exited: Promise<number | null> }> {
+    const script = path.join(sb.base, 'deadline-server.mjs')
+    const entry = pathToFileURL(path.join(ROOT, 'src', 'hook_server.ts')).href
+    const lines = [
+      `import { runHookServer } from ${JSON.stringify(entry)}`,
+      'const never = () => new Promise(() => undefined)',
+      `await runHookServer(0, (argv) => (argv.includes(${JSON.stringify(HANG_ARG)}) ? never() : Promise.resolve()), { requestDeadlineMs: ${DEADLINE_MS} })`,
+      "process.stdout.write('ready\\n')",
+    ]
+    fs.writeFileSync(script, lines.join('\n'))
+    const child = spawn(process.execPath, ['--import', 'tsx', script], { cwd: ROOT, env: sb.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    sb.children.push(child)
+    if (child.pid !== undefined) sb.pids.add(child.pid)
+    sb.cleanup.push(() => reapTree(child))
+    let stderr = ''
+    child.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
+    const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)))
+    await new Promise<void>((resolve, reject) => {
+      let out = ''
+      child.stdout?.on('data', (d: Buffer) => {
+        out += d.toString()
+        if (out.includes('ready')) resolve()
+      })
+      void exited.then((code) => reject(new Error(`server exited ${String(code)} before listening: ${stderr}`)))
+    })
+    return { child, exited }
+  }
+
+  /** Ends `child` and everything it started; a bare kill() on Windows would leave forked children behind. */
+  function reapTree(child: ChildProcess): void {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+    if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' })
+    else child.kill('SIGKILL')
+  }
+
+  const endpointOf = (sb: Sandbox): string => inDataDir(sb, () => endpointFor(0))
+  const cliRequest = (sb: Sandbox, argv: string[]): ServerRequest => ({ kind: 'cli', argv, env: sb.env, cwd: sb.proj })
+
+  it('answers a request that never settles with the fail-open error frame and exits', async () => {
+    const sb = sandbox()
+    const { exited } = await startDeadlineServer(sb)
+    const held = rawRequest(endpointOf(sb), readServerKey(sb.dataDir) as Buffer, cliRequest(sb, [HANG_ARG]))
+    const reply = await Promise.race([held.reply, sleep(DEADLINE_MS + MARGIN_MS).then(() => 'no reply')])
+    expect(reply, `a reply within the deadline plus ${MARGIN_MS} ms`).not.toBe('no reply')
+    const answer = reply as ServerReply
+    expect(answer.ok, 'the abandoned request is answered with the error reply').toBe(false)
+    expect('error' in answer ? answer.error : '', 'the error names the deadline').toContain(`request exceeded ${DEADLINE_MS} ms`)
+    const code = await Promise.race([exited, sleep(MARGIN_MS).then(() => 'still running')])
+    expect(code, `the server exits through the flush path within ${MARGIN_MS} ms of answering`).toBe(0)
+  })
+
+  it('does not exit a server whose request finishes before the deadline', async () => {
+    const sb = sandbox()
+    const { child, exited } = await startDeadlineServer(sb)
+    const done = await rawRequest(endpointOf(sb), readServerKey(sb.dataDir) as Buffer, cliRequest(sb, ['quick'])).reply
+    expect(done.ok, 'the quick request is served').toBe(true)
+    // Past the deadline the finished request's timer would have fired had it not been cleared; the exit event racing a sleep names which came first.
+    const first = await Promise.race([exited.then(() => 'exited'), sleep(DEADLINE_MS + 1500).then(() => 'alive')])
+    expect(first, 'the server outlives the deadline of a request that already finished').toBe('alive')
+    expect(child.exitCode, 'no exit code yet').toBeNull()
+    const again = await rawRequest(endpointOf(sb), readServerKey(sb.dataDir) as Buffer, cliRequest(sb, ['quick'])).reply
+    expect(again.ok, 'it still serves the next request').toBe(true)
   })
 })
