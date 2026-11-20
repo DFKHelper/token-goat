@@ -25,7 +25,7 @@ afterEach(() => {
 })
 
 function textHit(filePath: string, rank: number): ChannelHit {
-  return { channel: 'text', filePath, lineStart: 1, lineEnd: 1, preview: 'x', rank }
+  return { channel: 'text', filePath, lineStart: 1, lineEnd: 1, preview: `x ${filePath}`, rank }
 }
 
 describe('pathPriorityWeight', () => {
