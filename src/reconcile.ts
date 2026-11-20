@@ -1,13 +1,14 @@
 /** Catch-up reconciliation: detect index drift caused by edits token-goat never saw. Every existing freshness mechanism in this repo is driven by an in-session hook. The Edit hook enqueues what the agent edits (`hooks_edit.ts`); the Bash post-hook enqueues what head-moving git commands rewrite and what in-place shell rewrites touch (`hooks_bash_post.ts`); the per-file `staleWarning`/`healStaleIndex` pair in `read_commands.ts` reparses a file the moment a command names it. Between them, drift caused *during* a session is covered well. None of them can see drift that happened while no hook was running: a `git pull` in another terminal, an edit from an IDE or a second agent session, a codegen or build step invoked outside the harness, or a worker that exited with paths still queued. Nothing reconciles that on the way back in, and the commands most likely to be asked first -- `semantic`, `symbol` by name, `find`, `refs`, `callers`, `arch`, `dead` -- never name a file, so the per-file heal never fires for them. They answer from whatever rows exist, and a stale answer is indistinguishable from a correct one. This module closes that by sweeping the tracked-file set once and enqueueing anything whose on-disk content no longer matches its indexed fingerprint. It is deliberately cause-agnostic: rather than enumerate the ways drift can happen and add a detector per cause, it compares the two things that must agree and repairs the difference, so a cause nobody anticipated is covered by the same code. Cost discipline: `mtime` is checked first and the content hash is computed only for files whose mtime moved, so the steady-state cost is one `stat` per tracked file and zero reads. A file whose mtime moved but whose content did not (the common `git checkout` round-trip) costs one read and is correctly left alone. The whole sweep is bounded by a wall-clock budget and never throws, because its main caller is a session-start hook. */
 import * as fs from 'node:fs'
 
+import { loadConfig } from './config.js'
 import { globalDbPath } from './constants.js'
 import { getDb } from './db.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
 import { fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { getProjectFileEntries } from './index_reader.js'
 import { normalizePath, resolveIndexPath, toDisplayPath, displaySafeJson } from './paths.js'
-import { indexedPathSpellingIsStale } from './parser.js'
+import { indexedPathSpellingIsStale, isParseSkipEligible } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 import { getDisplayRoot } from './project.js'
 import { listTrackedFiles, type TrackedFilesResult } from './repomap.js'
@@ -251,6 +252,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
   const tracked = listing.files
   // Absolutized before scoping: the index stores absolute paths, and `projectScopeClause` builds a prefix-range bound straight from the root it is handed. A relative `cwd` -- what `token-goat reconcile` from inside the project passes -- would produce a relative prefix that matches no stored row, so every tracked file would look unindexed and the sweep would enqueue the entire project as "added" on every run.
   const projectRoot = resolveIndexPath('.', cwd)
+  const ixCfg = loadConfig(projectRoot).indexing
   const indexed = getProjectFileEntries(projectRoot, dbPath)
   const chunkScope = projectScopeClause('file_path')
   const chunked = new Set(
@@ -299,7 +301,8 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     const entry = indexed.get(folded)
 
     if (entry === undefined) {
-      added.push(file)
+      // A skip-eligible file never gets a row (indexFileSync returns before writing one), so queueing it here repeats on every sweep and the drain counts each skip as work; the skip policy keeps it out of the queue.
+      if (ixCfg === undefined || !isParseSkipEligible(file, ixCfg, projectRoot)) added.push(file)
       continue
     }
 
