@@ -3,7 +3,8 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { applyHintTracking, classifyBashHint, classifyEditHint, classifyReadHint, extractPathCorrelator, isHintCategory, isProbeOccasion, logHintEmission, markCategoryEffective, markCategoryIneffective, meetsSavingsFloor, resetHintStats, resolvePendingHintsForEvent, shouldSuppress, HINT_CATEGORIES, type HintCategory } from '../src/hint_stats.js'
+import { applyHintTracking, classifyBashHint, classifyEditHint, classifyReadHint, extractPathCorrelator, isHintCategory, isProbeOccasion, logHintEmission, markCategoryEffective, markCategoryIneffective, meetsSavingsFloor, resetHintStats, resolvePendingHintsForEvent, shouldSuppress, categoryStats, HINT_CATEGORIES, type HintCategory } from '../src/hint_stats.js'
+import { getHarnessName } from '../src/bridges/registry.js'
 import { getHintStatsSummary, getHintStatsTotals } from '../src/hint_stats_read.js'
 import { recordStat, GLOBAL_SCHEMA_SQL, pruneHintEmissions } from '../src/stats.js'
 import { getDb } from '../src/db.js'
@@ -1354,5 +1355,49 @@ describe('shouldSuppress — defiance_threshold_pct for inverted-polarity catego
     saveConfig(cfg)
     invalidateConfigCache()
     expect(loadConfig().hint_stats.defiance_threshold_pct).toBe(0)
+  })
+})
+
+/** Writes a row the way a build before the wording revision did: the insert names no text_revision, so the row takes the column default. */
+function seedPreRevisionRow(category: HintCategory): void {
+  getDb(globalDbPath())
+    .prepare(
+      `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, displayed)
+       VALUES (?, ?, ?, ?, ?, 1, 0, 0, 0, 1, 1)`,
+    )
+    .run(category, nonce(), getHarnessName(), unfollowed(), Date.now())
+}
+
+// HAND-DERIVED: expected counts are the number of rows the test seeds, counted by hand rather than read back through categoryStats.
+describe('hint wording revisions', () => {
+  beforeEach(() => {
+    const cfg = defaultConfig()
+    cfg.hint_stats.min_sample_size = 5
+    cfg.hint_stats.suppress_threshold_pct = 15
+    saveConfig(cfg)
+  })
+
+  it('does not suppress a category whose only 0%-followed history was written under an earlier wording', () => {
+    for (let i = 0; i < 25; i++) seedPreRevisionRow('bash_redirect')
+    expect(shouldSuppress('bash_redirect', nonce())).toBe(false)
+  })
+
+  it('counts only current-revision rows toward the verdict, and still suppresses on them', () => {
+    for (let i = 0; i < 25; i++) seedPreRevisionRow('bash_redirect')
+    for (let i = 0; i < 25; i++) {
+      const n = nonce()
+      logHintEmission('bash_redirect', n, unfollowed()) // a real pointer, never followed, written under the current revision
+      expireWindow(n)
+    }
+    expect(categoryStats('bash_redirect').emitted).toBe(25)
+    expect(shouldSuppress('bash_redirect', nonce())).toBe(true)
+  })
+
+  it('keeps earlier-wording rows in the ledger, stamped 0, rather than deleting them', () => {
+    for (let i = 0; i < 3; i++) seedPreRevisionRow('bash_redirect')
+    const row = getDb(globalDbPath())
+      .prepare('SELECT COUNT(*) AS n FROM hint_emissions WHERE category = ? AND text_revision = 0')
+      .get('bash_redirect') as { n: number }
+    expect(row.n).toBe(3)
   })
 })
