@@ -18,6 +18,15 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.floor(guardTokens(stripped, classifyContent(stripped) === 'dense')) + 1)
 }
 
+/** The ` (~N tok)` note appended after a `bash-output <id> --full` pointer: the {@link estimateTokens} figure for the stored text that `--full` returns, rounded to two significant figures and written in thousands as `K` (`37`, `1.2K`), the way `formatTokenEstimate` writes them. It sits after the command, never inside it, so the printed command stays runnable as printed. Every pointer that names a stored output goes through here so the figure is priced one way. */
+export function fullRecallSizeNote(storedText: string): string {
+  const n = estimateTokens(storedText)
+  const magnitude = n < 100 ? 1 : 10 ** (Math.floor(Math.log10(n)) - 1)
+  const rounded = Math.round(n / magnitude) * magnitude
+  const label = rounded >= 1000 ? `${rounded / 1000}K` : String(rounded)
+  return ` (~${label} tok)`
+}
+
 /** The longest prefix of `text` whose {@link guardTokens} price is within `tokens`, cut on a whole character. Prices each character as {@link guardTokens} does, so the cut agrees with the cost that decided to make it. */
 function sliceToGuardTokens(text: string, tokens: number, dense: boolean): string {
   let used = 0

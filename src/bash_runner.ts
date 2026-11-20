@@ -31,6 +31,7 @@ import {
   TOOL_FILTERS,
 } from './tool_filters/index.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { fullRecallSizeNote } from './overflow_guard.js'
 
 /** How a child was started, which decides how its end is read: only a Git Bash (MSYS) shell encodes a signal death in its exit code. */
 export type ChildOrigin = 'msys-bash' | 'other'
@@ -448,6 +449,7 @@ async function wrapAndCompress(
     const fullRaw = (stdoutText + (stderrText ? '\n' + stderrText : '')).trim()
     const recallId = storeBashOutputSync(command, fullRaw, exitCode, opts.cwd ?? null)
     body += '\n[token-goat] full output: token-goat bash-output ' + recallId + ' --full'
+    body += fullRecallSizeNote(fullRaw)
     // A cut that removed one run of lines is recalled as exactly that run, checked against the copy bash-output reads, so the follow-up costs those lines and not the whole output again.
     const stored = getBashOutput(recallId)
     if (stored !== null) body += elidedLinesPointer(recallId, () => stored.output, text)
