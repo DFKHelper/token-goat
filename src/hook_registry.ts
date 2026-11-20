@@ -3,9 +3,9 @@
 import type { HarnessName } from './bridges/types.js'
 import { registerReset } from './reset.js'
 import { foldToolName } from './tool_name_fold.js'
-import { recordUnmappedTool } from './stats.js'
+import { recordUnmappedTool, recordStatWriteFailure } from './stats.js'
 import type { HookEventName, HookOutput } from './types.js'
-import { replaceToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, BODY_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
+import { getFilePaths, replaceToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, BODY_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
 import { isShrunkImagePayload, serializeVscodeOutput } from './bridges/vscode_hooks.js'
 import { serializeAntigravityOutput } from './bridges/antigravity_hooks.js'
 
@@ -118,10 +118,25 @@ function noteUnrecognizedTool(event: HookEvent, list: readonly Registration[]): 
   recordUnmappedTool(toolName, event.eventName, nearMiss)
 }
 
+/** Tools whose every call names a file; one that arrives with no readable path is the input-key drift signal. */
+const PATH_MANDATORY_TOOLS: ReadonlySet<string> = new Set(['Read', 'Edit', 'Write', 'NotebookEdit'])
+
+/** Side-band input-key drift observation for a pre_tool_use event; a malformed payload or any failure here never changes what runs. */
+async function noteUnmappedInputKeys(event: HookEvent): Promise<void> {
+  if (event.eventName !== 'pre_tool_use' || !PATH_MANDATORY_TOOLS.has(event.toolName ?? '')) return
+  try {
+    if (typeof event.toolInput !== 'object' || event.toolInput === null || getFilePaths(event).length > 0) return
+    (await import('./input_key_drift.js')).recordUnmappedPathKeys(event)
+  } catch (e) {
+    recordStatWriteFailure('unmapped_input_key_load', e)
+  }
+}
+
 export async function runHook(event: HookEvent): Promise<HookOutput> {
   const list = _handlers.get(event.eventName)
   if (list === undefined) return { hookType: 'pass' }
   noteUnrecognizedTool(event, list)
+  await noteUnmappedInputKeys(event)
   // Advisory handlers never short-circuit: their non-pass results are remembered as a fallback, but the loop always continues so every later, non-advisory handler for this event still runs and can still return its own result. This keeps a side-effect-only handler from ever silently suppressing another handler's output, regardless of registration order.
   let advisoryResult: HookOutput | undefined
   // A pass that carries a notice has something to say to the user even though it changes nothing for the model, so it is kept like an advisory result rather than folded into the bare pass below.

@@ -46,7 +46,7 @@ const STORAGE_GROUPS: ReadonlyArray<{ name: string; owns: RegExp; command: strin
     owns: /^(chunks|chunk_vectors\w*)$/,
     command: "these back 'semantic'; to drop them, set indexing.embeddings_enabled = false and indexing.auto_reclaim_embeddings = true, then run `token-goat doctor --repair`",
   },
-  { name: 'usage stats', owns: /^(stats\w*|hint_\w+|unmapped_tools)$/, command: 'ages out on its own (180-day retention)' },
+  { name: 'usage stats', owns: /^(stats\w*|hint_\w+|unmapped_tools|unmapped_input_keys)$/, command: 'ages out on its own (180-day retention)' },
   { name: 'recall cache', owns: /^cache_recall\w*$/, command: 'ages out on its own' },
 ]
 

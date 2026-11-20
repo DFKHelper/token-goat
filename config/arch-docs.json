@@ -71,6 +71,7 @@
     ["src/native_build_stamp.ts","Hook Subsystem"],
     ["src/hook_registry.ts","Hook Subsystem"],
     ["src/host_file_limits.ts","Specialized Subsystems"],
+    ["src/input_key_drift.ts","Hook Subsystem"],
     ["src/hooks_agent_spawn.ts","Hook Subsystem"],
     ["src/hooks_agent_spawn_register.ts","Hook Subsystem"],
     ["src/hooks_bash.ts","Hook Subsystem"],

@@ -33,11 +33,12 @@ function srcTypeScriptFiles(): readonly string[] {
   // Moved 579 -> 583 when src/unbounded_walk.ts was split into unbounded_walk_scan, _words, _tools and _xargs (measured: 583 modules); none defines or hashes the parser stamp.
   // Moved 583 -> 584 when src/copilot_host_config.ts (the cached Copilot settings.json reader) was added (measured: 584 modules); it neither defines nor hashes the parser stamp.
   // Moved 584 -> 585 when src/lockfiles.ts (the package-lock diff summary) was added (measured: 585 modules); it neither defines nor hashes the parser stamp.
+  // Moved 585 -> 586 when src/input_key_drift.ts (the hook input-key drift record) was added (measured: 586 modules); it neither defines nor hashes the parser stamp.
   return pinnedPopulation({
     what: 'TypeScript modules under src/',
     items: found.sort(),
     floor: 540,
-    ceiling: 585,
+    ceiling: 586,
     mustIncludeExact: ['src/parser_types.ts'],
   })
 }
