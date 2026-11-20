@@ -173,7 +173,8 @@ export const CONFIG_DEFAULTS: Record<string, object> = {
     deny_bash_double_backslash: true,
     prompt_triggers: [],
     log_large_file_hint_outcomes: false,
-    cross_session_read_dedup: false,
+    // On. A file another session already read unchanged gets an advisory instead of a full re-read; off with `hints.cross_session_read_dedup = false` or TOKEN_GOAT_CROSS_SESSION_READ_DEDUP=0.
+    cross_session_read_dedup: true,
     cross_session_read_dedup_ttl_secs: 2700,
     mcp_dedup_ttl_secs: 45,
     session_start_reminder: true,

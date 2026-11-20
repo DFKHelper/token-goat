@@ -52,15 +52,15 @@ afterEach(() => {
 })
 
 describe('Cross-session read dedup', () => {
-  it('config flag has correct defaults (disabled by default)', () => {
+  it('config flag has correct defaults (enabled by default)', () => {
     const cfg = loadConfig()
-    expect(cfg.hints.cross_session_read_dedup).toBe(false)
+    expect(cfg.hints.cross_session_read_dedup).toBe(true)
     expect(cfg.hints.cross_session_read_dedup_ttl_secs).toBe(2700)
   })
 
-  it('does not write manifest when flag is disabled (default)', () => {
+  it('writes the session manifest with the flag at its default (enabled)', () => {
     const cfg = loadConfig()
-    expect(cfg.hints.cross_session_read_dedup).toBe(false)
+    expect(cfg.hints.cross_session_read_dedup).toBe(true)
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-test-'))
     tmpDirs.push(tmpDir)
@@ -94,6 +94,8 @@ describe('Cross-session read dedup', () => {
 
     const postResult = postReadHandler(postEvent)
     expect(postResult.hookType).toBe('pass')
+    const manifestPath = path.join(dataDir(), 'projects', makeProjectAt(repoDir).hash, 'sessions', getSessionId() + '.json')
+    expect(fs.existsSync(manifestPath)).toBe(true)
   })
 
   it('handles missing project gracefully in preReadHandler', () => {

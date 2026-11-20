@@ -122,6 +122,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **Cross-session read dedup is on by default.** `hints.cross_session_read_dedup` now defaults to `true`, so each Read records the file's secret-redacted text (at most 128 KB) in one bounded evidence cache of 500 entries under the token-goat data directory, and writes a session manifest. A file another session already read unchanged gets an advisory instead of a re-read. Turn it off with `hints.cross_session_read_dedup = false` or `TOKEN_GOAT_CROSS_SESSION_READ_DEDUP=0`.
+- **A same-session re-read gets the same-session wording.** The cross-session evidence check now runs only for a file this session has not read, so a repeat Read no longer reports "Verified cross-session evidence".
 - **The canonical skill generator enforces a bounded compact slice**, and the generated token-goat skill now loads its read-gate overview before the detailed command reference.
 - **The read hook lets content-aware re-read checks run before count limits**, preserving changed-file, configuration, cached-output, and circuit-breaker behavior.
 - **Repeated exact line-range reads redirect to the cached output once, then stay locked for that range until the next compaction; fully repeated short windows are elided while partial short overlaps remain intact**, reducing denial loops without provoking micro-shift retries.

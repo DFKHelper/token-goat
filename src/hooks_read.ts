@@ -708,7 +708,8 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
     )
   }
 
-  if (event.toolName === 'Read' && loadConfig().hints.cross_session_read_dedup) {
+  // A re-read in this session falls through to the same-session path below; cross-session wording is for a file this session has not read.
+  if (event.toolName === 'Read' && loadConfig().hints.cross_session_read_dedup && !wasFileReadThisSession(normalized)) {
     try {
       const cwd = getCwd(event) ?? process.cwd()
       const project = findProject(cwd) ?? makeProjectAt(cwd)

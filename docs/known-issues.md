@@ -6,7 +6,7 @@ measurement and the root cause instead of rediscovering them.
 ## Cross-session cache-hit asymmetry: Bash file-reads vs native `Read` — RESOLVED
 
 **Update (2026-07-17):** resolved by `hooks_read.ts`'s `scanCrossSessionManifests`
-(gated by `config.hints.cross_session_read_dedup`), which gives native `Read` its
+(gated by `config.hints.cross_session_read_dedup`, on by default), which gives native `Read` its
 own cross-session ledger via sibling-session manifests instead of the Bash-style
 on-disk sidecar this note originally proposed. The codebase has since been
 rewritten from Python to TypeScript — every `.py` file this note cites below
