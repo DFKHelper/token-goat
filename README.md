@@ -372,7 +372,7 @@ Token-Goat's surgical commands (`read "file::symbol"`, `section "file::Heading"`
 
 ## Install
 
-**Requirements:** Node.js 22.16 or later, on any platform.
+**Requirements:** Node.js 22.23.4 or later (24.22.1 or later on Node 24, 26.12.1 or later on Node 26), on any platform. These are the releases that carry the October 2026 Node.js security fixes; `token-goat doctor` warns on an older one.
 
 ```
 npm install -g token-goat

@@ -2,7 +2,7 @@
 # Run the test suite on Linux via WSL Ubuntu to catch platform-specific failures. The pushed commit is exported with git archive into a Linux-side work dir, so the Windows node_modules (Windows native binaries) is never used and uncommitted files never leak in. Node comes from a login-shell install when it is new enough, else from a checksum-verified official tarball cached per user. Skips (exit 0, one line) when WSL, Ubuntu, or the Node download is unavailable; a failing test run fails the push.
 set -euo pipefail
 
-# Pinned in one place: the Node release used when the login shell has none new enough. CI runs Node 22 (setup-node '22'); package.json engines wants >=22.16.0.
+# Pinned in one place: the Node release used when the login shell has none new enough. CI runs Node 22 (setup-node '22'); package.json engines wants ^22.23.4 || ^24.22.1 || >=26.12.1.
 NODE_VERSION="22.23.3"
 NODE_MAJOR_MIN=22
 # Override for tests of the download-failure path.

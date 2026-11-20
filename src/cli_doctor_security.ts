@@ -1,4 +1,4 @@
-/** Security posture and configuration override diagnostics for token-goat doctor. Checks network offline mode, injection scanning, Google Drive integration, fetch allow/deny policies, secret redaction patterns, MCP root confinement, cross-project symbol exposure, locked config environment overrides, and data directory permissions. */
+/** Security posture and configuration override diagnostics for token-goat doctor. Checks network offline mode, injection scanning, Google Drive integration, fetch allow/deny policies, secret redaction patterns, MCP root confinement, cross-project symbol exposure, locked config environment overrides, and data directory permissions. Also hosts the Node.js security-release check (warns when the running Node lacks the October 2026 fixes or sits on an end-of-life line). */
 
 import * as fs from 'node:fs'
 
@@ -174,4 +174,53 @@ export function checkSecurityPosture(cfg: Config, dataDirPath: string): DoctorRe
 
   results.push(dataDirPermissionResult(dataDirPath))
   return results
+}
+
+/** The advisory that lists the fixed versions below. */
+export const NODE_OCTOBER_2026_ADVISORY = 'https://nodejs.org/en/blog/vulnerability/october-2026-security-releases'
+
+/** First patched release per supported line, from the advisory above. A line newer than the highest key needs no patch. */
+const PATCHED_BY_MAJOR: Readonly<Record<number, readonly [number, number, number]>> = {
+  22: [22, 23, 4],
+  24: [24, 22, 1],
+  26: [26, 12, 1],
+}
+
+const ALL_TARGETS = '22.23.4, 24.22.1 or 26.12.1'
+
+/** Is triple `a` strictly older than triple `b`? */
+function isBelow(a: readonly number[], b: readonly number[]): boolean {
+  for (let i = 0; i < 3; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0)
+    if (diff !== 0) return diff < 0
+  }
+  return false
+}
+
+/** A missing or non-numeric segment reads as 0, so "24" compares as 24.0.0. */
+function segment(value: string | undefined): number {
+  const parsed = Number.parseInt(value ?? '', 10)
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
+/** Does this Node carry the fixes from the October 2026 security release? Takes the version as an argument so every boundary can be tested without a second Node. */
+export function checkNodeSecurityFixes(version: string = process.versions.node): DoctorResult {
+  const name = 'Node security fixes'
+  const parts = version.split('.')
+  const major = Number.parseInt(parts[0] ?? '', 10)
+  if (Number.isNaN(major)) {
+    return { name, status: 'warn', message: `could not read the Node version (${version}); the October 2026 security fixes need ${ALL_TARGETS} or later (${NODE_OCTOBER_2026_ADVISORY})` }
+  }
+  const triple = [major, segment(parts[1]), segment(parts[2])]
+  const highest = Math.max(...Object.keys(PATCHED_BY_MAJOR).map(Number))
+  if (major > highest) return { name, status: 'ok', message: `Node ${version} is newer than every line the October 2026 security release patched` }
+  const target = PATCHED_BY_MAJOR[major]
+  if (target === undefined) {
+    return { name, status: 'warn', message: `Node ${version} is on an end-of-life line and will not get the October 2026 security fixes (a Brotli decoder memory-corruption bug among them); upgrade to ${ALL_TARGETS} or later (${NODE_OCTOBER_2026_ADVISORY})` }
+  }
+  const targetText = target.join('.')
+  if (isBelow(triple, target)) {
+    return { name, status: 'warn', message: `Node ${version} lacks the October 2026 security fixes (a Brotli decoder memory-corruption bug among them); upgrade to ${targetText} or later (${NODE_OCTOBER_2026_ADVISORY})` }
+  }
+  return { name, status: 'ok', message: `Node ${version} has the October 2026 security fixes (needs ${targetText} or later on this line)` }
 }

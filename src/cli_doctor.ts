@@ -58,7 +58,7 @@ import { checkInstructionGates, checkHarnessCacheEfficiency } from './cli_doctor
 import { checkHarnessSessionStorage, checkAntivirusExclusionPosture } from './cli_doctor_harness_perf.js'
 import { repairBlocker, runDoctorRepair } from './cli_doctor_repair.js'
 export { autoReclaimRow, repairBlocker, runDoctorRepair, type DoctorRepairResult } from './cli_doctor_repair.js'
-import { checkSecurityPosture } from './cli_doctor_security.js'
+import { checkNodeSecurityFixes, checkSecurityPosture } from './cli_doctor_security.js'
 import { stripBom } from './jsonc_text.js'
 import { echoedValue, fencedCommand } from './hint_suggestion_guard.js'
 
@@ -851,6 +851,7 @@ export function runDoctor(dataDir?: string, configPath?: string, rootDir?: strin
   // Basic checks
   results.push(checkInstall())
   results.push(checkBuild())
+  results.push(checkNodeSecurityFixes())
   results.push(checkTsCompiler())
   results.push(checkTreeSitter())
   results.push(checkStrayClaudeMdBlocks())
@@ -935,6 +936,7 @@ export function printDoctorResults(results: DoctorResult[]): void {
 
   const categoryMap: Record<string, string> = {
     Installation: 'System & Runtime',
+    Node: 'System & Runtime',
     TypeScript: 'System & Runtime',
     'Tree-sitter': 'System & Runtime',
     Worker: 'System & Runtime',
