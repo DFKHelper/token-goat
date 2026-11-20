@@ -91,6 +91,8 @@ function sandboxEnv(base: string, dataDir: string): Env {
     XDG_CONFIG_HOME: path.join(base, '.config'),
     TOKEN_GOAT_HOME: path.join(base, 'tg-home'),
     TOKEN_GOAT_HOOK_SERVER: '0',
+    // Off: each row judges a first read, which an earlier row's read of notes.md would turn into an advisory.
+    TOKEN_GOAT_CROSS_SESSION_READ_DEDUP: '0',
   }
 }
 
