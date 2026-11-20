@@ -331,6 +331,7 @@
     ["src/line_diff.ts","Specialized Subsystems"],
     ["src/line_matchers.ts","Specialized Subsystems"],
     ["src/line_regions.ts","Specialized Subsystems"],
+    ["src/lockfiles.ts","Bash Output, Compression, and Tool Filters"],
     ["src/listing_size.ts","Specialized Subsystems"],
     ["src/manifest.ts","Specialized Subsystems"],
     ["src/manifest_fit.ts","Specialized Subsystems"],

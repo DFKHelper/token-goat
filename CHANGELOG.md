@@ -78,6 +78,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **A `git diff` or `git show` of `package-lock.json` lists every version change as `name a→b` (`name +b` added, `name -a` removed), whatever the hunk count.** Before, only the ten densest hunks survived and the rest were dropped; a hunk that names no package is still shown and counted, and the raw text stays recallable with `token-goat bash-output`.
 - **`symbol` prints the whole body up to about 12 KB, shared fairly across matches; each match still shows at least 5 lines, none longer than 2,400 bytes.** A body past the budget is cut at a line and names the `read` command that returns the rest.
 - Repeated Markdown section hints now advance after a served range and unchanged-file fingerprint confirm a section read; when no selectable section remains, the hint points to the outline command.
 - The canonical skill now treats whole-file/range denials and the >80%-indexed warning as a per-file circuit breaker, directing reads and edits to surgical token-goat commands.
