@@ -1,7 +1,7 @@
 /** Per-tool inspectors and nested-script readers for the unbounded-walk guard, split out of unbounded_walk.ts. */
-import { refuse, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
+import { MAX_ROOT_DEPTH, refuse, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
 import {
-  anyRoot, clusterHas, commandIndex, commandName, DU_VALUED, expandWord, FD_VALUED, GREP_VALUED, isRelativeStart, isRoot,
+  anyRoot, clusterHas, cmdSwitches, commandIndex, commandName, DU_VALUED, expandWord, FD_VALUED, GREP_VALUED, isRelativeStart, isRoot,
   LS_VALUED, positionals, PS_LISTING_VALUED, RG_VALUED, texts, TREE_VALUED,
 } from './unbounded_walk_words.js'
 
@@ -12,7 +12,9 @@ const rootOperand = (pos: readonly Word[], fromRoot: boolean, glob = false, winO
   rootIn(pos, fromRoot, glob, winOptions) || (fromRoot && pos.length === 0)
 
 export const DIGITS = /^[0-9]+$/
-// A depth bound is `-d N`, `--max-depth N`, `-LN` or `-Depth N` with ASCII digits; other values are no bound.
+/** Whether a `-maxdepth`, `-d`, `-L` or `-Depth` value is a bound: ASCII digits no larger than `MAX_ROOT_DEPTH`. */
+export const isDepthBound = (value: string): boolean => DIGITS.test(value) && Number(value) <= MAX_ROOT_DEPTH
+// A depth bound is `-d N`, `--max-depth N`, `-LN` or `-Depth N` with ASCII digits up to the ceiling; other values are no bound.
 // fd 10.5.0 and rg 15.2.0 (real runs): `-d N`, `-dN`, `-d=N`, `--max-depth`, `--maxdepth`; no abbreviations.
 // A long value is never attached without `=`, and only fd has `--exact-depth`.
 const FD_DEPTH = /^(?:-d(?:=?([0-9]+))?|--(?:max-?depth|exact-depth)(?:=(.*))?)$/
@@ -29,7 +31,7 @@ function depthBounded(args: readonly Word[], flag: RegExp): boolean {
   return args.some((w, i) => {
     const m = flag.exec(w.text)
     const value = m === null ? undefined : m[1] ?? m[2] ?? args[i + 1]?.text
-    return value !== undefined && DIGITS.test(value)
+    return value !== undefined && isDepthBound(value)
   })
 }
 
@@ -107,7 +109,7 @@ export function inspectListing(
   const psRecurse = psFlavor && t.some((x) => /^-r(e(c(u(r(se?)?)?)?)?)?(:.*)?$/i.test(x))
   const posixRecurse = (name === 'ls' || name === 'dir')
     && t.some((x) => abbreviates(x, '--recursive', 3) || clusterHas(x, 'R'))
-  const cmdRecurse = name === 'dir' && ctx.windows && t.some((x) => /^\/s$/i.test(x))
+  const cmdRecurse = name === 'dir' && ctx.windows && t.some((x) => cmdSwitches(x).includes('s'))
   if (!psRecurse && !posixRecurse && !cmdRecurse) return null
   if (psRecurse && depthBounded(args, PS_DEPTH)) return null
   const pos = positionals(args, name === 'ls' || name === 'dir' ? LS_VALUED : PS_LISTING_VALUED, name === 'dir')
@@ -117,7 +119,7 @@ export function inspectListing(
 
 export function inspectFindstr(args: readonly Word[]): WalkRefusal | null {
   const t = texts(args)
-  if (!t.some((x) => /^\/s$/i.test(x))) return null
+  if (!t.some((x) => cmdSwitches(x).includes('s'))) return null
   const dirList = args.filter((w) => /^\/d:/i.test(w.text)).flatMap((w) => w.text.slice(3).split(';')).map((x) => ({ text: x, quoted: false }))
   const bySearchString = t.some((x) => /^\/[cg]:/i.test(x))
   const pos = positionals(args, new Set(), true)

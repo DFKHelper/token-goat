@@ -2,8 +2,8 @@
 import { refuse, scan, MAX_NESTING, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
 import { anyRoot, cdLandsAtRoot, commandIndex, commandName, EXEC_END, EXEC_PRIMARY, expandWord, isRelativeStart, isRoot, SKIPPED_KEYWORDS, texts, VALUED_PRIMARY } from './unbounded_walk_words.js'
 import {
-  atNestingLimit, DIGITS, envOptions, EXTRA_WALKERS, fedText, inspectDu, inspectFd, inspectFindstr, inspectGrep,
-  inspectListing, inspectRecursive, inspectRg, inspectTree, nestedScript, SHELLS, WALKER_WORD,
+  atNestingLimit, envOptions, EXTRA_WALKERS, fedText, inspectDu, inspectFd, inspectFindstr, inspectGrep,
+  inspectListing, inspectRecursive, inspectRg, inspectTree, isDepthBound, nestedScript, SHELLS, WALKER_WORD,
 } from './unbounded_walk_tools.js'
 import {
   listerProven, nonRecursiveUnderUnprovenLister, PLAIN_COMMAND, PLAIN_COMMAND_DIR, STDIN_ROOT, walkerWithFlagsOnly,
@@ -57,7 +57,7 @@ function inspectFind(
       while (end < t.length && !EXEC_END.has(t[end]!)) end++
       payloads.push(args.slice(i + 1, end))
       i = end
-    } else if (t[i] === '-maxdepth' && !VALUED_PRIMARY.test(t[i - 1] ?? '') && DIGITS.test(t[i + 1] ?? '')) {
+    } else if (t[i] === '-maxdepth' && !VALUED_PRIMARY.test(t[i - 1] ?? '') && isDepthBound(t[i + 1] ?? '')) {
       bounded = true
     }
   }

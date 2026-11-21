@@ -23,10 +23,17 @@ export const expandWord = (w: Word): string[] => (w.quoted ? [w.text] : bracesOf
 
 const hasDotSegment =(text: string): boolean => /(^|[\\/])\.\.?([\\/]|$)/.test(text)
 
-const HOME_PREFIX =
+const HOME_NAMES =
   String.raw`~[A-Za-z0-9_.-]*|~[+]|\$\{?HOME\}?|\$(?:env:)?(?:USERPROFILE|HOME)|%USERPROFILE%|` +
-  String.raw`%HOME(?:DRIVE|PATH)%(?:%HOMEPATH%)?|\$(?:env:)?HOME(?:DRIVE|PATH)(?:\$(?:env:)?HOMEPATH)?|` +
-  String.raw`[A-Za-z]:`
+  String.raw`%HOME(?:DRIVE|PATH)%(?:%HOMEPATH%)?|\$(?:env:)?HOME(?:DRIVE|PATH)(?:\$(?:env:)?HOMEPATH)?`
+const HOME_PREFIX = HOME_NAMES + String.raw`|[A-Za-z]:`
+// A glob in the first segment under `/` or a home path stands for every entry there (`/*/`, `/[!.]*`, `~/*`); under a drive it is a root only when it can name nothing but directories (`C:/*/`, `/c/*/`).
+const GLOB_SEGMENT = String.raw`[^\\/*?[]*[*?[][^\\/]*`
+const GLOB_UNDER_ROOT = new RegExp(String.raw`^(?![\\/]{2}[?.][\\/])(?:/+|(?:${HOME_NAMES})[\\/]+)${GLOB_SEGMENT}(?:[\\/].*)?$`, 'i')
+const GLOB_DIR_UNDER_DRIVE = new RegExp(
+  String.raw`^(?:/(?:mnt|cygdrive)/+[A-Za-z]|/[A-Za-z]|[A-Za-z]:)[\\/]+${GLOB_SEGMENT}[\\/].*$`,
+  'i',
+)
 const DOTTED_PATH = new RegExp(String.raw`^(?:(/)(.*)|(${HOME_PREFIX})(?:[\\/](.*))?)$`, 'i')
 
 /** A path naming a root once `.` and `..` are resolved (`/.`, `/usr/..`, `~/..`); `..` above home counts. */
@@ -64,6 +71,7 @@ function isRootSpelling(text: string, glob: boolean): boolean {
 }
 
 function isHomeOrGlobRoot(text: string, glob: boolean): boolean {
+  if (GLOB_UNDER_ROOT.test(text) || GLOB_DIR_UNDER_DRIVE.test(text)) return true
   // `~` is home and `~name` is that user's home, which the shell expands before the tool sees it.
   if (/^~[A-Za-z0-9_.-]*[\\/]*$/.test(text) || /^\$\{?HOME\}?[\\/]*$/.test(text)) return true
   if (/^\$(env:)?(USERPROFILE|HOME)[\\/]*$/i.test(text) || /^%USERPROFILE%[\\/]*$/i.test(text)) return true
@@ -144,7 +152,18 @@ export function commandIndex(words: readonly Word[]): number {
   return i
 }
 
-/** The arguments that are not options, skipping the value of each option that takes one in its separate-word form. */
+/** The lower-cased cmd switch names in a word, glued runs included (`/s/b` is `s` and `b`, `/a:d/s` is `a` and `s`); a `:` value runs to the next `/`. */
+export const cmdSwitches = (word: string): string[] =>
+  word.startsWith('/') ? word.slice(1).split('/').map((p) => p.replace(/:.*$/, '').toLowerCase()) : []
+
+// A PowerShell path parameter in its `-Name:value` form, by its name or any unambiguous abbreviation: `-Path:`, `-Pa:`, `-LiteralPath:`, `-L:`, `-LP:`, `-PSPath:`.
+const PS_PATH_PARAM = ((): RegExp => {
+  const prefixes = (full: string, min: number): string[] => Array.from({ length: full.length - min + 1 }, (_, k) => full.slice(0, min + k))
+  const names = [...prefixes('path', 2), ...prefixes('literalpath', 1), 'lp', ...prefixes('pspath', 2)]
+  return new RegExp(`^-(?:${names.join('|')}):(.*)$`, 'is')
+})()
+
+/** The arguments that are not options, skipping the value of each option that takes one in its separate-word form. A PowerShell `-Path:value` is the path `value`. */
 export function positionals(args: readonly Word[], valued: ReadonlySet<string>, slashOptions = false): Word[] {
   const out: Word[] = []
   let literal = false
@@ -152,6 +171,13 @@ export function positionals(args: readonly Word[], valued: ReadonlySet<string>, 
     const t = args[i]!.text
     if (!literal && t === '--') {
       literal = true
+      continue
+    }
+    const named = literal ? null : PS_PATH_PARAM.exec(t)
+    if (named !== null) {
+      // `-Path: value` with a space after the colon takes the next word as the value.
+      const value = named[1] === '' ? args[++i] : { text: named[1]!, quoted: args[i]!.quoted }
+      if (value !== undefined) out.push(value)
       continue
     }
     if (!literal && t.length > 1 && t.startsWith('-')) {

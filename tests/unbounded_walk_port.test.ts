@@ -1,6 +1,7 @@
 // Walk-guard bypasses that main 453548d0cd allowed and the pre-split commits 5fffc7910, 94506acf0 and e1b0fd7e2 refused.
 // A row's provenance: HAND-DERIVED from the <sha> test vectors, confirmed allowed on main 453548d0cd by C:/tgwt/sm_out/unsure/verify.md (row numbers in the group names).
 // The near-miss rows (bounded or project-local) are HAND-DERIVED from the same vectors and must stay allowed.
+// The audit groups at the end (S1-2 to S1-5) are HAND-DERIVED from the tools' own syntax: find(1) start paths and globs, cmd.exe `dir /s` switch runs, PowerShell `-Parameter:value` colon form (about_Parameters); no row is read off the matcher.
 // Not ported: the unreadable-start rows 11, 12, 14, 15, 16, 17 and 18 (a `$x` or `%x%` start, a parenthesised PowerShell start); main never had that class and it is a policy choice, see the commit message.
 import { describe, expect, it } from 'vitest'
 import { detectUnboundedWalk, type WalkContext } from '../src/unbounded_walk.js'
@@ -135,5 +136,87 @@ describe('94506acf0: UNC share roots and FileSystem:: provider paths (verify row
     ['gci -r FileSystem::C:@BS@src', [POWERSHELL]],
     ['gci -r FileSystem::C:@BS@ -Depth 2', [POWERSHELL]],
     ['cd FileSystem::C:@BS@src; gci -r', [POWERSHELL]],
+  ])
+})
+
+describe('audit S1-2: a glob segment directly under a root or home is a root start', () => {
+  refused([
+    ['find /*/ -name x', 'find', ALL],
+    ['find /[!.]* -name x', 'find', ALL],
+    ['find /*/lib -name x', 'find', ALL],
+    ['find ~/*/ -name x', 'find', ALL],
+    ['find /c/*/ -name x', 'find', WINDOWS],
+    ['find C:/*/ -name x', 'find', WINDOWS],
+  ])
+  allowed([
+    ['find ./*/ -maxdepth 1 -name x', ALL],
+    ['find /*/ -maxdepth 2 -name x', ALL],
+    ['find /usr/*/ -name x', ALL],
+    ['find src/*/ -name x', ALL],
+    ['find ~/src/*/ -name x', ALL],
+    ['find C:/src/*/ -name x', WINDOWS],
+    ['find //?/UNC/host/share/dir -name x', WINDOWS],
+  ])
+})
+
+describe('audit S1-3: a depth past the ceiling of 3 does not bound a root walk', () => {
+  refused([
+    ['find / -maxdepth 999999 -name x', 'find', ALL],
+    ['find / -maxdepth 4 -name x', 'find', ALL],
+    ['find ~ -maxdepth 999999999999999999999999 -name x', 'find', ALL],
+    ['tree -L 999999 /', 'tree', ALL],
+    ['fd -d 999999 x /', 'fd', ALL],
+    ['rg --max-depth 999999 x /', 'rg', ALL],
+    ['Get-ChildItem -Path C:/ -Recurse -Depth 999999', 'gci', [POWERSHELL]],
+  ])
+  allowed([
+    ['find / -maxdepth 2 -name x', ALL],
+    ['find / -maxdepth 3 -name x', ALL],
+    ['find / -maxdepth 0002 -name x', ALL],
+    ['find . -maxdepth 2', ALL],
+    ['find src -maxdepth 999999 -name x', ALL],
+    ['tree -L 2 /', ALL],
+    ['fd -d 3 x /', ALL],
+    ['rg --max-depth 3 x /', ALL],
+    ['Get-ChildItem -Path C:/ -Recurse -Depth 3', [POWERSHELL]],
+    ['Get-ChildItem -Path src -Recurse -Depth 999999', [POWERSHELL]],
+  ])
+})
+
+describe('audit S1-4: cmd dir switches glued with no space still recurse', () => {
+  refused([
+    ['cmd /c dir /s/b C:/', 'dir', WINDOWS],
+    ['cmd /c dir /b/s C:/', 'dir', WINDOWS],
+    ['cmd /c dir /a:d/s C:/', 'dir', WINDOWS],
+    ['cmd /c dir /S/B C:@BS@', 'dir', [POWERSHELL]],
+    ['dir /s/b C:/', 'dir', WINDOWS],
+    ['findstr /s/i x C:/', 'findstr', WINDOWS],
+  ])
+  allowed([
+    ['cmd /c dir /s/b src', WINDOWS],
+    ['cmd /c dir /b C:/', WINDOWS],
+    ['cmd /c dir /a:d/b C:/', WINDOWS],
+    ['dir /s/b src', WINDOWS],
+    ['findstr /s/i x src', WINDOWS],
+    ['findstr /i x C:/', WINDOWS],
+  ])
+})
+
+describe('audit S1-5: a PowerShell -Parameter:value path is the named path', () => {
+  refused([
+    ['Get-ChildItem -Path:C:/ -Recurse', 'gci', [POWERSHELL]],
+    ['Get-ChildItem -Path:C:@BS@ -Recurse', 'gci', [POWERSHELL]],
+    ['Get-ChildItem -LiteralPath:C:/ -Recurse', 'gci', [POWERSHELL]],
+    ['gci -Pa:C:/ -r', 'gci', [POWERSHELL]],
+    ['gci -Path:~ -Recurse', 'gci', [POWERSHELL]],
+    ['Set-Location -Path:C:/; gci -r', 'gci', [POWERSHELL]],
+  ])
+  allowed([
+    ['Get-ChildItem -Path:src -Recurse', [POWERSHELL]],
+    ['Get-ChildItem -Path:C:/src -Recurse', [POWERSHELL]],
+    ['Get-ChildItem -Path:C:/ -Recurse -Depth 2', [POWERSHELL]],
+    ['Get-ChildItem -Path:C:/ -Recurse -Depth:2', [POWERSHELL]],
+    ['gci -Filter:*.ts -r src', [POWERSHELL]],
+    ['Set-Location -Path:src; gci -r', [POWERSHELL]],
   ])
 })
