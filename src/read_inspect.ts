@@ -7,7 +7,9 @@ import {
   extractZipEntry,
   formatZipList,
   listZipEntries,
+  listZipEntriesCapped,
   type ZipEntry,
+  ZIP_LISTING_CUT_NOTE,
 } from './archive_query.js'
 import {
   filterCoverageGapsByFile,
@@ -84,8 +86,11 @@ export async function runZipList(opts: ZipListCliOptions): Promise<number> {
   }
 
   let entries: ZipEntry[]
+  let cut: boolean
   try {
-    entries = await listZipEntries(data)
+    const listing = await listZipEntriesCapped(data)
+    entries = listing.entries
+    cut = listing.truncated
   } catch (err) {
     emitErr(formatCommandError(archiveReadFailure(err, opts.file)))
     return 1
@@ -95,9 +100,12 @@ export async function runZipList(opts: ZipListCliOptions): Promise<number> {
   if (opts.json === true) {
     const jsonText = displaySafeJson(entries.map((e) => ({ ...e, path: fenceFileFieldIfMatched(e.path) })), 0)
     emit(jsonText)
+    if (cut) emitErr(ZIP_LISTING_CUT_NOTE)
     recordReadStat('zip_list', fullSourceBytes, jsonText, opts.file)
   } else {
-    const text = guardAndFenceFileText(formatZipList(entries), 'zip-list')
+    // The note leads the listing: an output cap on a long listing cuts from the end, and the note must survive it.
+    const listed = formatZipList(entries)
+    const text = guardAndFenceFileText(cut ? ZIP_LISTING_CUT_NOTE + '\n' + listed : listed, 'zip-list')
     emit(text)
     recordReadStat('zip_list', fullSourceBytes, text, opts.file)
   }

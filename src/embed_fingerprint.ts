@@ -5,11 +5,11 @@ export const EMBED_FINGERPRINT = '8e3c7da60760ed37'
 
 // Per-kind digests, each over the global sources above plus that extraction kind's own. Keyed by the kind embedKindForPath() in src/embed_stamp.ts resolves a file to, which is what ensureEmbeddingProvenance scopes a re-embed by. A change to one document extractor moves one entry here, so only that format's already-embedded files are re-embedded; before this was per-kind, an edit to pdf_extract.ts re-embedded every file on the machine -- 243,238 chunks across 17,876 files on one real index.
 export const EMBED_KIND_FINGERPRINTS: ReadonlyMap<string, string> = new Map([
-  ['docx', 'b4038ba6f974ed94'],
+  ['docx', '1ec5088d701ea8a6'],
   ['markdown', '53d07b355e40a35c'],
   ['pdf', '6a9974f464d9b9af'],
-  ['pptx', '1f9c800249e99a28'],
-  ['xlsx', '6d1131d3d35babb5'],
+  ['pptx', '6f3ff4223838b3b6'],
+  ['xlsx', '0cdfb7ab79d6f32a'],
 ])
 
 // The single whole-set digest EMBED_FINGERPRINT carried before the split above, shipped by v2.9.18 and every release before it. Frozen as a literal in scripts/parser-fingerprint.mjs rather than computed, because the split edited embeddings.ts, one of the sources that digest hashed. ensureEmbeddingProvenance treats a database stamped with exactly this value, in the same vector space, as already agreeing with every stamp above, so the upgrade re-embeds nothing; any other stored digest is re-embedded as before.

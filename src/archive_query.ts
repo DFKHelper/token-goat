@@ -3,7 +3,7 @@
 import { displaySafeText } from './paths.js'
 
 import { createLazyModuleLoader } from './lazy_module.js'
-import { MAX_ZIP_OUTPUT_BYTES, unzipBounded, type ZipStreamModule } from './zip_bounds.js'
+import { MAX_ZIP_LISTED_ENTRIES, MAX_ZIP_OUTPUT_BYTES, unzipBounded, type ZipStreamModule } from './zip_bounds.js'
 
 interface UnzipFileInfo {
   name: string
@@ -45,24 +45,49 @@ export interface ZipEntry {
   isDirectory: boolean
 }
 
-/** Lists every entry in a zip-format archive (name, uncompressed/compressed size, directory flag) without decompressing any member's data. Sorted by path so the listing reads the same regardless of the archive's own central-directory order. Throws on a malformed/corrupt zip -- the caller (read_commands.ts) is responsible for catching that and emitting a clean error. */
-export async function listZipEntries(data: Uint8Array): Promise<ZipEntry[]> {
+/** Thrown from the unzip filter to stop reading the central directory once the listing is full; never leaves this module. */
+class ZipListingFull extends Error {}
+
+/** What {@link listZipEntries} read, and whether the archive held more entries than {@link MAX_ZIP_LISTED_ENTRIES}. */
+export interface ZipListing {
+  entries: ZipEntry[]
+  /** True when the listing stopped at the entry cap and the archive holds more. */
+  truncated: boolean
+}
+
+/** The line printed above a zip listing that was cut at {@link MAX_ZIP_LISTED_ENTRIES}. */
+export const ZIP_LISTING_CUT_NOTE = `(listing stopped at ${MAX_ZIP_LISTED_ENTRIES} entries; the archive has more. Name one in a zip-read to see it.)`
+
+/** {@link listZipEntries} plus whether the listing was cut at {@link MAX_ZIP_LISTED_ENTRIES}. The central directory is read entry by entry, so stopping at the cap also stops the work. */
+export async function listZipEntriesCapped(data: Uint8Array): Promise<ZipListing> {
   const fflate = await requireFflate()
   const entries: ZipEntry[] = []
-  fflate.unzipSync(data, {
-    filter: (file) => {
-      entries.push({
-        path: file.name,
-        size: file.originalSize,
-        compressedSize: file.size,
-        isDirectory: file.name.endsWith('/'),
-      })
-      return false
-    },
-  })
+  let truncated = false
+  try {
+    fflate.unzipSync(data, {
+      filter: (file) => {
+        if (entries.length >= MAX_ZIP_LISTED_ENTRIES) throw new ZipListingFull()
+        entries.push({
+          path: file.name,
+          size: file.originalSize,
+          compressedSize: file.size,
+          isDirectory: file.name.endsWith('/'),
+        })
+        return false
+      },
+    })
+  } catch (err) {
+    if (!(err instanceof ZipListingFull)) throw err
+    truncated = true
+  }
   // Ordinal (not locale-aware) sort -- an unlocaled localeCompare() orders differently across Node's small-icu vs full-icu builds and different system default locales, which would make "reads the same regardless of the archive's own central-directory order" (see doc comment above) false across machines/CI runners.
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-  return entries
+  return { entries, truncated }
+}
+
+/** Lists the entries of a zip-format archive (name, uncompressed/compressed size, directory flag) without decompressing any member's data, at most {@link MAX_ZIP_LISTED_ENTRIES} of them: {@link listZipEntriesCapped} says when the archive held more. Sorted by path so the listing reads the same regardless of the archive's own central-directory order. Throws on a malformed/corrupt zip -- the caller (read_commands.ts) is responsible for catching that and emitting a clean error. */
+export async function listZipEntries(data: Uint8Array): Promise<ZipEntry[]> {
+  return (await listZipEntriesCapped(data)).entries
 }
 
 /** Compact "size  path" listing, one line per entry (directories included, size 0). */
