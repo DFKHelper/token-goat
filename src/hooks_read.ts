@@ -647,7 +647,12 @@ function hasHighIouOverlap(span: readonly [number, number], priorRanges: Readonl
   })
 }
 
-function preReadHandlerInner(event: HookEvent): HookOutput {
+/** What preReadHandlerInner hands the public wrapper besides its own answer: advisories that may only be delivered when no gate answered. */
+interface PreReadDeferred {
+  evidenceAdvisory?: () => HookOutput | null
+}
+
+function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookOutput {
   let filePath = getFilePath(event)
   if (filePath === undefined && event.toolName === 'Grep') {
     const rawPath = event.toolInput['path']
@@ -715,25 +720,26 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
     )
   }
 
-  // A re-read in this session falls through to the same-session path below; cross-session wording is for a file this session has not read.
+  // The advisory is the weakest thing this hook can say, so it is only offered here: preReadHandler delivers it when no gate below spoke, never in place of a lock-file, markdown or large-file answer. A re-read in this session falls through to the same-session path below; cross-session wording is for a file this session has not read.
   if (event.toolName === 'Read' && loadConfig().hints.cross_session_read_dedup && !wasFileReadThisSession(normalized)) {
-    try {
-      const cwd = getCwd(event) ?? process.cwd()
-      const project = findProject(cwd) ?? makeProjectAt(cwd)
-      // Outside-project files cannot have project-scoped evidence; for in-project files the lazy
-      // reader also avoids opening bytes when no cached evidence exists for this exact path.
-      if (relPathWithinRoot(project.root, normalized) !== null) {
+    deferred.evidenceAdvisory = () => {
+      try {
+        const cwd = getCwd(event) ?? process.cwd()
+        const project = findProject(cwd) ?? makeProjectAt(cwd)
+        // Outside-project files cannot have project-scoped evidence; for in-project files the lazy reader also avoids opening bytes when no cached evidence exists for this exact path.
+        if (relPathWithinRoot(project.root, normalized) === null) return null
         const evidence = findVerifiedFileEvidence(project.root, normalized, () => readEvidenceFileText(normalized))
-        if (evidence !== null) {
-          recordStat('evidence_cache_hit', 0)
-          return quietContextOutput(
-            `Verified cross-session evidence exists for this unchanged file (${evidence.id}). ` +
-            'Use a narrow read instead of loading the full file again.',
-          )
-        }
+        if (evidence === null) return null
+        const slice = hintTarget(normalized, sliceForPath(normalized))
+        const narrowCommand = slice.real ? sliceCommand(shown, slice) : 'token-goat outline ' + quotedArg(shown)
+        return quietContextOutput(
+          `Verified cross-session evidence exists for this unchanged file (${evidence.id}), so a full read is probably not needed. ` +
+          'Run `' + narrowCommand + '` to find the specific content you still need.',
+        )
+      } catch {
+        // A cache miss or unreadable file must preserve the normal Read path.
+        return null
       }
-    } catch {
-      // A cache miss or unreadable file must preserve the normal Read path.
     }
   }
 
@@ -1618,13 +1624,18 @@ export function preReadHandler(event: HookEvent): HookOutput {
   if (target !== undefined && hookReadDenied(target, getCwd(event))) return passOutput()
   const before = event.toolName === 'Read' && target !== undefined ? getSessionFileEntry(target) : undefined
   // Let the content-aware policy decide re-reads. A second count-only gate here bypasses changed-file checks, exact-output redirects, configuration, and the range/whole-file circuit breakers that prevent repeated denial loops.
-  const output = preReadHandlerInner(event)
+  const deferred: PreReadDeferred = {}
+  let output = preReadHandlerInner(event, deferred)
+  // Only a pass leaves room for it: every gate that fired has already answered, and a hint or deny of its own outranks an advisory about cached evidence.
+  const advisory = output.hookType === 'pass' ? (deferred.evidenceAdvisory?.() ?? null) : null
+  if (advisory !== null && advisory.hookType !== 'pass') output = advisory
   // Every hint here names a token-goat command that reads the file itself, so on a path a deny or ask rule covers it would lead around the rule: Claude Code answers the call on its own.
   if (output.hookType !== 'pass' && target !== undefined && readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target])) return passOutput()
   // The re-read denies record the Read before refusing it; one that hands over neither the file nor a diff of it left the model holding what it held, so the read is taken back and a repeated refusal neither inflates the counts it quotes nor the manifest's re-read tally.
   if (output.hookType === 'deny' && event.toolName === 'Read' && target !== undefined && !DELIVERS_CONTENT_RE.test(output.message) && !output.message.includes(SNAPSHOT_DIFF_LEAD)) {
     unrecordRefusedRead(target, before)
   }
+  if (advisory !== null && output === advisory) recordStat('evidence_cache_hit', 0)
   return applyHintTracking(event, output, classifyReadHint)
 }
 
