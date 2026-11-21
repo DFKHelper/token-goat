@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import fsDefault from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
@@ -131,5 +132,55 @@ describe('workspace evidence cache', () => {
     const hits = await searchEvidenceSemantically(project, 'marine research')
 
     expect(hits.map((h) => h.source)).toContain(normalizePath(path.join(project, 'ocean.md')))
+  })
+})
+
+// HAND-DERIVED: the on-disk states below are written by the test, not captured from the cache's own output. A cache file is damaged by something other than our own write (an editor, a disk-full truncation, an older build that wrote in place), so the damage is made here by cutting valid bytes or writing a non-array, and each expectation is the invariant: the bytes that were on disk stay recoverable and the next write is a whole, parseable file.
+describe('workspace evidence cache survives a damaged file', () => {
+  const cacheFile = (): string => path.join(testDataDir, 'workspace-evidence.json')
+  const record = (project: string, name: string, text: string) =>
+    recordEvidence({ projectRoot: project, source: path.join(project, name), representation: 'file', text })
+
+  it.each([
+    ['a truncated file', (valid: string) => valid.slice(0, Math.floor(valid.length / 2))],
+    ['a non-array document', () => '{"entries": []}'],
+  ])('keeps the bytes of %s aside and writes a whole file for the next record', (_label, damage) => {
+    const project = path.join(testDataDir, 'project')
+    record(project, 'one.md', 'first entry text')
+    record(project, 'two.md', 'second entry text')
+    const damaged = damage(fs.readFileSync(cacheFile(), 'utf8'))
+    fs.writeFileSync(cacheFile(), damaged, 'utf8')
+
+    record(project, 'three.md', 'third entry text')
+
+    expect(fs.existsSync(`${cacheFile()}.corrupt`), 'the unparseable bytes must be kept, not overwritten').toBe(true)
+    expect(fs.readFileSync(`${cacheFile()}.corrupt`, 'utf8')).toBe(damaged)
+    const written: unknown = JSON.parse(fs.readFileSync(cacheFile(), 'utf8'))
+    expect(Array.isArray(written)).toBe(true)
+    expect((written as { source: string }[]).map((entry) => entry.source)).toEqual([normalizePath(path.join(project, 'three.md'))])
+  })
+
+  it('does not overwrite a cache it could not read for a reason other than being absent or malformed', () => {
+    const project = path.join(testDataDir, 'project')
+    record(project, 'one.md', 'first entry text')
+    const before = fs.readFileSync(cacheFile(), 'utf8')
+    // The namespace import cannot be spied on; the default export is the object the cache module reads through.
+    const realRead = fsDefault.readFileSync
+    const busy = vi.spyOn(fsDefault, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (typeof file === 'string' && file === cacheFile()) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+      return (realRead as (...args: unknown[]) => unknown)(file, ...rest)
+    }) as typeof fsDefault.readFileSync)
+    try {
+      record(project, 'two.md', 'second entry text')
+    } finally {
+      busy.mockRestore()
+    }
+    expect(fs.readFileSync(cacheFile(), 'utf8'), 'a read that failed for a transient reason must not lose the entries on disk').toBe(before)
+  })
+
+  it('leaves no temp file or lock file beside the cache after a record', () => {
+    const project = path.join(testDataDir, 'project')
+    record(project, 'one.md', 'first entry text')
+    expect(fs.readdirSync(testDataDir).sort()).toEqual(['workspace-evidence.json'])
   })
 })
