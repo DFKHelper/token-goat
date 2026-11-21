@@ -351,4 +351,24 @@ describe('executeParallelSearch reports what it shows', () => {
     expect(summary.results.map((r) => path.basename(r.filePath))).toEqual(['guide.md'])
     expect(summary.channelCounts).toEqual({ symbol: 0, heading: 1, text: 0, semantic: 0 })
   }, 60_000)
+
+  // Provenance HAND-DERIVED: the two files are byte-identical, so their previews are identical; a_gone.ts sorts ahead of b_live.ts on a score tie, so a collapse that runs before the sink keeps the gone copy and absorbs the live one.
+  it('keeps the live copy of a byte-identical definition whose other copy is gone', async () => {
+    const body = 'export function quillwort(): number {\n  return 1\n}\n'
+    const dir = project({ 'a_gone.ts': body, 'b_live.ts': body })
+    fs.rmSync(path.join(dir, 'a_gone.ts'))
+    const summary = await executeParallelSearch({ query: 'quillwort', limit: 5, projectRoot: dir, channels: ['symbol'] })
+    const shown = summary.results.map((r) => path.basename(r.filePath))
+    expect(shown, 'the live copy must be among the results').toContain('b_live.ts')
+    expect(summary.results.find((r) => path.basename(r.filePath) === 'b_live.ts')!.deleted).toBeUndefined()
+    expect(shown[0]).toBe('b_live.ts')
+  })
+
+  it('still collapses two live byte-identical copies into one result', async () => {
+    const body = 'export function quillwort(): number {\n  return 1\n}\n'
+    const dir = project({ 'a_live.ts': body, 'b_live.ts': body })
+    const summary = await executeParallelSearch({ query: 'quillwort', limit: 5, projectRoot: dir, channels: ['symbol'] })
+    expect(summary.results.map((r) => path.basename(r.filePath))).toEqual(['a_live.ts'])
+    expect(summary.results[0]!.preview).toContain('(+1 copies)')
+  })
 })

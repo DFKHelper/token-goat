@@ -8,7 +8,7 @@ import { getOwnProjectFileEntries } from '../index_reader.js';
 import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
 import { fileIsGone, readFileText, sinkGoneRows } from '../read_commands.js';
-import { fuseChannelHits } from './rrf.js';
+import { collapseIdenticalCopies, fuseChannelHits } from './rrf.js';
 import { dropDeniedRows, noteOmitted, ReadDeniedError } from '../read_deny.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
@@ -331,14 +331,15 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
   }
 
   const semanticConfig = loadConfig().semantic;
-  // Fused without the limit so a row whose file is gone can be sunk below every live one before the cut, the order refs pages in: see sinkGoneRows.
+  // Fused without the limit so a row whose file is gone can be sunk below every live one before the cut, the order refs pages in: see sinkGoneRows. Identical copies collapse only after the sink, so the copy kept is the first live one and a gone row never absorbs it.
   const fused = fuseChannelHits(channelHitsMap, {
     limit: Number.MAX_SAFE_INTEGER,
+    collapseCopies: false,
     weightOf: (p) => pathPriorityWeight(p, semanticConfig),
     ...(options.minScore !== undefined ? { minScore: options.minScore } : {}),
   });
 
-  const fusedResults: FusedSearchResult[] = sinkGoneRows(fused, (r) => r.filePath)
+  const fusedResults: FusedSearchResult[] = collapseIdenticalCopies(sinkGoneRows(fused, (r) => r.filePath))
     .slice(0, limit)
     .map((r) => (fileIsGone(r.filePath) ? { ...r, deleted: true as const } : r));
   // Counted over what is shown: a channel's own hit count includes hits the limit cut, which overstated what the header's channels contributed.
