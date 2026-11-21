@@ -1,13 +1,17 @@
 import type { HookEvent } from './hook_registry.js';
 import { registerHook } from './hook_registry.js';
 import type { HookOutput } from './types.js';
-import { passOutput, getToolName, getToolInput, denyOutput, extractToolResponseField, BODY_FIRST_TOOL_RESPONSE_KEYS, emitRewrite, emitRewriteIfChanged } from './hooks_common.js';
+import { passOutput, getToolName, getToolInput, getCwd, denyOutput, extractToolResponseField, BODY_FIRST_TOOL_RESPONSE_KEYS, emitRewrite, emitRewriteIfChanged } from './hooks_common.js';
 import { recordStat, savedTokensFromBytes } from './stats.js';
 import { storeWebOutput, getWebOutput } from './web_cache.js';
 import { recordWebFetch } from './session.js';
 import { shortFingerprint } from './fingerprint.js';
-import { loadConfig } from './config.js';
+import { dataDir } from './constants.js';
+import { loadConfig, defaultConfig, type Config } from './config.js';
 import { looksLikeHtml, extractCleanText } from './web_extract.js';
+import { findProject } from './project.js';
+import { extractErrorMessage } from './util.js';
+import { displaySafeText } from './paths.js';
 import { scanAndRecord, fenceWithMatches } from './untrusted_fence.js';
 import { redactSecrets } from './secret_redact.js';
 import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/base.js';
@@ -55,7 +59,18 @@ function webFetchPolicyUrls(event: HookEvent): string[] {
   return out;
 }
 
+/** The config both fetch handlers run on: the project the hook event names (its `cwd`), else the working directory's, and when that cannot be resolved (a working directory that no longer exists makes `process.cwd()` throw) the user-level config read with the token-goat data directory as the project root, so a user's webfetch deny list and redaction patterns still apply. Throws only when the user config cannot be loaded either; each handler decides what that means for it. */
+function loadFetchConfig(event: HookEvent): Config {
+  const cwd = getCwd(event);
+  try {
+    return cwd !== undefined ? loadConfig(findProject(cwd)?.root ?? cwd) : loadConfig();
+  } catch {
+    return loadConfig(dataDir());
+  }
+}
+
 export function preFetchHandler(event: HookEvent): HookOutput {
+  let config: Config | null = null;
   try {
     // webfetch.allow/webfetch.deny gate every WebFetch call regardless of session id -- unlike the dedup check below, blocking a URL has nothing to do with caching, so it must run even for a harness that sends no session_id (see resolveWebFetchContext's own comment). One refused URL refuses the whole call: the harness fetches the list as one tool call, so there is no way to let the rest through.
     for (const url of webFetchPolicyUrls(event)) {
@@ -64,7 +79,15 @@ export function preFetchHandler(event: HookEvent): HookOutput {
       if (metadataRefusal !== null) {
         return denyOutput(`WebFetch blocked: ${metadataRefusal}.`);
       }
-      const wfCfg = loadConfig().webfetch;
+      if (config === null) {
+        try {
+          config = loadFetchConfig(event);
+        } catch (err) {
+          // A deny list the hook cannot read is not an empty one: refuse the call and name the failure rather than letting the outer catch pass it.
+          return denyOutput(`WebFetch blocked: the token-goat config could not be read, so webfetch.allow and webfetch.deny cannot be applied (${displaySafeText(extractErrorMessage(err))}).`);
+        }
+      }
+      const wfCfg = config.webfetch;
       if (wfCfg.deny.length > 0 && matchesDenyPattern(url, wfCfg.deny)) {
         return denyOutput(`WebFetch blocked: URL matches a configured webfetch.deny pattern.`);
       }
@@ -86,7 +109,7 @@ export function preFetchHandler(event: HookEvent): HookOutput {
     const cached = getWebOutput(cacheId);
     if (cached !== null) {
       const cachedBytes = Buffer.byteLength(cached, 'utf-8');
-      if (cachedBytes >= loadConfig().hints.web_dedup_min_bytes) {
+      if (cachedBytes >= (config ?? loadFetchConfig(event)).hints.web_dedup_min_bytes) {
         recordStat('webfetch:recall', cachedBytes, savedTokensFromBytes(cachedBytes));
         return denyOutput(
           'Already fetched this URL with this prompt; the response is cached. ' +
@@ -99,6 +122,15 @@ export function preFetchHandler(event: HookEvent): HookOutput {
     return passOutput();
   } catch {
     return passOutput();
+  }
+}
+
+/** The config the post-fetch path runs on: the shared fetch config, else the defaults when even the user-level config cannot be loaded, so the redaction and fence that follow still run instead of the outer catch handing back the raw page. */
+function configOrDefaults(event: HookEvent): Config {
+  try {
+    return loadFetchConfig(event);
+  } catch {
+    return defaultConfig();
   }
 }
 
@@ -118,7 +150,8 @@ export function postFetchHandler(event: HookEvent): HookOutput {
     // Prompt-injection scan: README's documented contract ("every fetched page is scanned for attack patterns") is unconditional, so this runs ahead of both the session gate and the caching-size gate below rather than being folded into either. A match anywhere in the response wraps the whole response in an untrusted-content fence before it reaches the model; the matched pattern names are written to the stats ledger's `detail` column. `injection.enabled` is the documented one-line opt-out.
     const injectionMatches = body ? scanAndRecord(body) : [];
     // Redact secrets on this same live path, computed here ahead of every early-return guard below -- neither WebFetch's caching store (storeWebOutput redacts its own persisted copy separately) nor this handler redacted what the model actually reads THIS turn, so a fetched page carrying a credential that trips no injection pattern (an API key pasted into a forum answer, a leaked token in an indexed gist) reached the model unredacted. Mirrors hooks_websearch.ts's postWebSearchHandler fix for the same gap.
-    const bodyRedacted = body ? redactSecrets(body) : { text: body, count: 0 };
+    const config = configOrDefaults(event);
+    const bodyRedacted = body ? redactSecrets(body, config) : { text: body, count: 0 };
 
     // Everything below this point (dedup cache lookup key reuse aside, the actual store) is inherently session-scoped -- a missing session id has nothing to cache against, but the fence and redaction above must still apply to whatever was scanned.
     if (!event.sessionId) {
@@ -136,7 +169,7 @@ export function postFetchHandler(event: HookEvent): HookOutput {
 
     // A raw HTML body is the same unshrunk-payload problem image_shrink.ts already solves for images: extract clean text before caching, so a later recall (web-output, or a repeat fetch caught by preFetchHandler's dedup) never re-surfaces raw markup by default. webfetch.compress_bodies/compress_min_bytes already existed as persisted, validated, env-overridable config with zero consumers until now. The uncleaned body is passed through to storeWebOutput below as `rawContent` so it stays recoverable via `web-output --raw` rather than being lost -- a lossy store with no recovery path is the defect this closes, not the cleaning itself.
     let storedBody = body;
-    const wfCfg = loadConfig().webfetch;
+    const wfCfg = config.webfetch;
     if (wfCfg.compress_bodies && body.length >= wfCfg.compress_min_bytes && looksLikeHtml(body)) {
       try {
         storedBody = extractCleanText(body);
@@ -145,17 +178,23 @@ export function postFetchHandler(event: HookEvent): HookOutput {
       }
     }
 
-    const cacheId = storeWebOutput(url, storedBody, `${url}\x00${prompt}`, storedBody !== body ? body : undefined);
-    recordWebFetch(url, prompt, cacheId);
+    let cacheId: string | null = null;
+    try {
+      cacheId = storeWebOutput(url, storedBody, `${url}\x00${prompt}`, storedBody !== body ? body : undefined);
+      recordWebFetch(url, prompt, cacheId);
+    } catch {
+      // The cache is an optimisation and the fence is not: a store that throws (it redacts through loadConfig too) must not send the outer catch's raw page, so the fenced copy below ships with no recall id.
+      cacheId = null;
+    }
 
     // storedBody may differ from body (extractCleanText above), so redact it fresh rather than reusing bodyRedacted -- same "redact what is actually about to be shown" reasoning as fencing storedBody rather than the raw body just below.
-    const storedRedacted = storedBody === body ? bodyRedacted : redactSecrets(storedBody);
+    const storedRedacted = storedBody === body ? bodyRedacted : redactSecrets(storedBody, config);
 
     // Fence storedBody (the compressed copy just cached above), not the raw body -- fencing the raw body here would both defeat compress_bodies' token savings and return content that disagrees with what a later `token-goat web-output <id>` recall of the same cache entry would return. Unconditional: a fetched page is third-party web content by provenance, so it is fenced whether or not the eight deliberately-narrow patterns matched. It used to be fenced only on a hit, which meant any payload those patterns miss reached the model unmarked -- the fence's whole job is to survive a miss. The scan result now only decides whether the notice names pattern(s).
     const fencedStored = fenceWithMatches(storedRedacted.text, injectionMatches);
 
     // Ship the compressed copy already computed and cached above instead of discarding it -- previously storedBody was only ever consumed by the injection-detected branch, so a compressed HTML body's savings never reached the model. Gated on compression having actually happened (storedBody !== body) so an unchanged body is never re-credited, and on the same net-benefit floor bash_compress uses so a rewrite whose savings don't clear the recall notice's own cost isn't credited as compression.
-    if (storedBody !== body) {
+    if (storedBody !== body && cacheId !== null) {
       const noticeFor = (id: string): string => `\n[token-goat: WebFetch body compressed via extractCleanText; use \`token-goat web-output ${id} --raw\` to recall it]`
       const notice = noticeFor(cacheId)
       const noticeBytes = Buffer.byteLength(notice, 'utf-8')
