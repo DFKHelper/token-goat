@@ -45,6 +45,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **The parser fingerprint is regenerated, so upgrading reindexes.** It had gone stale after the atomic-write changes to `src/util.ts`, a shared extraction source it hashes, so an index built by older extraction code would have kept its symbols; already-indexed files are reparsed once after upgrade.
 - **A reconcile sweep no longer queues a tracked file over `indexing.large_file_skip_kb` as added on every sweep.** Such a file never gets an index row, so the sweep re-queued it each time and the drain counted the skip as work, keeping the worker's idle clock fresh.
 - **Read commands no longer print a secret-shaped value from a file or from stored names.** The text a `read`, `grep`, `section`, `lines`, structured-data query, search result or large-file hint prints is redacted whole before it is cut into lines or fenced, so a key whose BEGIN and END fall on either side of a cut is still seen, and a matching line, its context, a heading, a CSV header and a `--columns` value show no credential. Lines end at a lone carriage return the way the index counts them.
 - **A private key cut at one end is no longer printed.** A read of a file or window that holds a BEGIN marker with no END, an END with no BEGIN, or only the base64 lines of the block now hides the key lines, keeping the line count. If the redactor itself fails, the text is withheld as `[REDACTED:withheld]` and the hook still answers.
