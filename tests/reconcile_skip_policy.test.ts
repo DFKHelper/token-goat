@@ -7,6 +7,7 @@ import { dataDir, globalDbPath } from '../src/constants.js'
 import { appendReconcileRequest } from '../src/dirty_queue.js'
 import { recordIndexedRoot } from '../src/indexed_roots.js'
 import { reconcileProjectWith } from '../src/reconcile.js'
+import { workerErrorLogPath } from '../src/worker_lifecycle.js'
 import { resolveIndexPath } from '../src/paths.js'
 import { runWorkerLoop } from '../src/worker.js'
 import { gitRepoWithCommit } from './helpers/git-repo.js'
@@ -40,20 +41,30 @@ describe('reconcile sweep applies the parse skip policy to unindexed files', () 
   })
 })
 
+// PROVENANCE: FORMAT-DERIVED. The sweep's outcome line is the one src/reconcile_requests.ts::logOutcome appends to worker-errors.log ("swept <root>: <n> scanned, <m> queued"); tests/worker_stop_reaps_held_git.test.ts reads the same line from a real daemon's log.
+function sweepOutcome(dir: string): string | null {
+  try {
+    return /reconcile request for .*?: (swept .*)$/m.exec(fs.readFileSync(workerErrorLogPath(dir), 'utf8'))?.[1]?.trim() ?? null
+  } catch {
+    return null
+  }
+}
+
 describe('worker idles out when a reconcile sweep finds only skip-eligible drift', () => {
-  it('exits by itself after idleExitMs instead of spinning until the stop request', async () => {
+  it('keeps the skip-eligible file out of the sweep queue and leaves by itself once the idle period passes', async () => {
     const dir = gitRepoWithCommit()
     trackBigFile(dir, 'big.bin.txt')
     recordIndexedRoot(dir, globalDbPath())
     appendReconcileRequest(dataDir(), dir)
 
-    const started = Date.now()
-    let stopRequested = false
-    await runWorkerLoop(dataDir(), 5, () => {
-      if (Date.now() - started > 20_000) stopRequested = true
-      return stopRequested
-    }, { pidFileGraceMs: DAY_MS, idleExitMs: 2_000 })
+    // The loop's own promise is the exit event: it settles only when the idle exit fires, and a daemon that never went idle would leave this await to the framework's per-test limit.
+    await runWorkerLoop(dataDir(), 5, () => false, { pidFileGraceMs: DAY_MS, idleExitMs: 2_000 })
 
-    expect(stopRequested).toBe(false)
-  }, 60_000)
+    const outcome = sweepOutcome(dataDir())
+    expect(outcome, 'the daemon swept the requested project').not.toBeNull()
+    const counts = /: (\d+) scanned, (\d+) queued/.exec(outcome ?? '')
+    expect(counts, 'the outcome line carries the scanned and queued counts').not.toBeNull()
+    // HAND-DERIVED: every tracked file is unindexed here, so the sweep queues all of them but the one the skip policy keeps out of the index.
+    expect(Number(counts?.[2]), 'the sweep queued every scanned file except the skip-eligible one').toBe(Number(counts?.[1]) - 1)
+  })
 })
