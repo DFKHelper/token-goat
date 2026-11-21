@@ -129,9 +129,12 @@ export function inspectFindstr(args: readonly Word[]): WalkRefusal | null {
 const CMD_SCRIPT = /^(?:\/{1,2}[a-z][^/]*)*?\/{1,2}[ckr]/i
 const POSIX_SHELLS = new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish'])
 export const SHELLS = new Set([...POSIX_SHELLS, 'cmd', 'pwsh', 'powershell'])
+// These take a shell script after `-c` like a shell does: `su -c 'find /'`, `runuser -c ...`, `flock file -c ...`.
+const COMMAND_STRING_RUNNERS = new Set(['su', 'runuser', 'flock'])
+
 /** The script a shell wrapper runs (`bash -c`, `cmd /c`, `powershell -Command`), or null when the command is not one. */
 export function nestedScript(name: string, args: readonly Word[], windowsHost = false): string | null {
-  if (POSIX_SHELLS.has(name)) {
+  if (POSIX_SHELLS.has(name) || COMMAND_STRING_RUNNERS.has(name)) {
     const at = args.findIndex((w) => /^-[A-Za-z]+$/.test(w.text) && w.text.includes('c'))
     // The script is the first operand after `-c` that is not an option: `bash -c -- 'find /'` runs `find /`.
     const operands = at < 0 ? [] : args.slice(at + 1)

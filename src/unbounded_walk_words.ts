@@ -150,6 +150,21 @@ export function commandIndex(words: readonly Word[]): number {
     } else if ((name === 'function' || name === 'filter') && words[i + 2]?.text === '{') {
       // `function f { body }` is read as running its body: the guard does not follow the later call.
       i += 3
+    } else if (name === 'watch') {
+      i++
+      skipOptions(['-n', '--interval'])
+    } else if (name === 'taskset') {
+      const first = ++i
+      skipOptions(['-c', '--cpu-list'])
+      // `-c LIST` carries the CPU list; without it the first operand is the mask.
+      if (!words.slice(first, i).some((w) => /^(-c|--cpu-list)$/.test(w.text))) i++
+    } else if (name === 'flock') {
+      const at = i++
+      skipOptions(['-w', '--timeout', '-E', '--conflict-exit-code'])
+      // The lock file or directory comes before the command.
+      i++
+      // `flock file -c script` runs a shell script, which the nested-script reader takes from the flock word itself.
+      if (words[i]?.text === '-c') return at
     } else if (name === 'wsl') {
       i++
       skipOptions(['-d', '--distribution', '-u', '--user', '--cd'])

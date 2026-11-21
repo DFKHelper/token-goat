@@ -248,6 +248,36 @@ describe('review F4: a brace list is expanded under its 64-word cap, never past 
   ])
 })
 
+describe('item 8: wrappers that run another command, and the vectors that already held', () => {
+  // HAND-DERIVED from each tool's own syntax: watch(1) `[-n sec] command`, taskset(1) `[-c list | mask] command`, flock(1) `[-w sec] file command` or `file -c script`, su(1) and runuser(1) `-c script`.
+  refused([
+    ['watch find / -name x', 'find', ALL],
+    ['watch -n 5 find / -name x', 'find', ALL],
+    ['taskset -c 0 find / -name x', 'find', ALL],
+    ['taskset 0x1 find / -name x', 'find', ALL],
+    ['flock /tmp/l find / -name x', 'find', ALL],
+    ['flock -w 5 /tmp/l find / -name x', 'find', ALL],
+    ["flock /tmp/l -c 'find / -name x'", 'find', ALL],
+    ['su -c "find / -name x"', 'find', ALL],
+    ["su user -c 'find /'", 'find', ALL],
+    ["runuser -l user -c 'find /'", 'find', ALL],
+    ['find {/,/tmp} -name x', 'find', ALL],
+    ['find {{/,/a},/b} -name x', 'find', ALL],
+    ['find C:@BS@ -name x', 'find', ALL],
+  ])
+  allowed([
+    ['watch find src -name x', ALL],
+    ['watch -n 5 df', ALL],
+    ['taskset -c 0 find src -name x', ALL],
+    ['taskset -c 0 find / -maxdepth 2 -name x', ALL],
+    ['flock /tmp/l find src -name x', ALL],
+    ["flock /tmp/l -c 'find src -name x'", ALL],
+    ['su -c "find src -name x"', ALL],
+    ['su -c "echo hi"', ALL],
+    ['find /home/user -name x', ALL],
+  ])
+})
+
 describe('review F6: input that used to overflow the stack is judged, not thrown', () => {
   // HAND-DERIVED: 5000 repeats of one word, far past any command a person writes; each recursed once per repeat (a stack overflow in node's default 984 kB stack).
   const deep = { brace: `find ${'{a,b}'.repeat(5000)} -name x`, xargs: `${'xargs '.repeat(5000)}find /` }
