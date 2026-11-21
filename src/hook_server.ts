@@ -44,6 +44,14 @@ const IDLE_EXIT_MS = { primary: 30 * 60_000, overflow: 3 * 60_000 }
 const REQUEST_DEADLINE_MS = 10 * 60_000
 /** Thrown by the per-request race when {@link REQUEST_DEADLINE_MS} (or the test override) passes first. */
 class RequestDeadlineError extends Error {}
+/** Idle exit for `slot`: its default, or a smaller TG_HOOK_SERVER_IDLE_EXIT_MS (positive whole ms). */
+export function resolveIdleExitMs(slot: number, env: NodeJS.ProcessEnv = process.env): number {
+  const fallback = slot === 0 ? IDLE_EXIT_MS.primary : IDLE_EXIT_MS.overflow
+  const given = env['TG_HOOK_SERVER_IDLE_EXIT_MS']?.trim() ?? ''
+  if (!/^\d+$/.test(given)) return fallback
+  const ms = Number(given)
+  return Number.isSafeInteger(ms) && ms > 0 ? Math.min(ms, fallback) : fallback
+}
 /** How often a server checks that its key file is still there. Deleting it (`uninstall --purge`, or a test run cleaning up its data directory) retires every server keyed on it within this interval; one stat every two seconds costs an idle process nothing measurable. */
 const KEY_CHECK_MS = 2_000
 /** An unauthenticated connection that has not finished the handshake by now is dropped. */
@@ -216,6 +224,8 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   const key = ensureServerKey()
   const keyPath = serverKeyPath()
   const loadedStamp = bundleStamp()
+  // Read here, before any request swaps in its caller's environment: the idle period is the server's own, not a caller's.
+  const idleExitMs = resolveIdleExitMs(slot)
   const endpoint = endpointFor(slot)
   // Relative paths anywhere below resolve against the caller's directory, which each request sets. Between requests the server sits in the temp directory: a working directory cannot be deleted on Windows, and the temp directory is the one place nothing ever tries to.
   process.chdir(os.tmpdir())
@@ -284,7 +294,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   }
   const armIdle = (): void => {
     if (idleTimer !== undefined) clearTimeout(idleTimer)
-    idleTimer = setTimeout(stop, slot === 0 ? IDLE_EXIT_MS.primary : IDLE_EXIT_MS.overflow)
+    idleTimer = setTimeout(stop, idleExitMs)
   }
 
   function serveConnection(socket: net.Socket): void {
