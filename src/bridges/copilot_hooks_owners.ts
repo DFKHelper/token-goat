@@ -12,13 +12,15 @@ export function copilotHooksOwnersPath(hooksDir: string): string {
   return path.join(hooksDir, HOOKS_OWNERS_FILE)
 }
 
-/** Owners recorded for `hooksDir`. A hooks file with no sidecar predates the sidecar, when only `install --copilot` wrote it, so it counts as Copilot's. */
-export function readCopilotHooksOwners(hooksDir: string): Set<CopilotHooksOwner> {
+/** Owners recorded for `hooksDir`. A hooks file with no sidecar predates the sidecar, when only `install --copilot` wrote it, so it counts as Copilot's. A read error other than a missing sidecar also falls back to that guess, and is reported through `onUnreadable` (the error code) for a caller, such as a delete, that must not rely on it. */
+export function readCopilotHooksOwners(hooksDir: string, onUnreadable?: (code: string) => void): Set<CopilotHooksOwner> {
   const owners = new Set<CopilotHooksOwner>()
   let text: string
   try {
     text = fs.readFileSync(copilotHooksOwnersPath(hooksDir), 'utf8')
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT') onUnreadable?.(code ?? 'unknown error')
     if (fs.existsSync(path.join(hooksDir, HOOKS_CONFIG_FILE))) owners.add('copilot')
     return owners
   }

@@ -11,7 +11,7 @@ import { indexedSourceText, isVirtualIndexedPath, virtualIndexedScopeNote } from
 import { sourceLines } from './source_lines.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
 import { expandSpecPath, resolveSpecPath } from './spec_path.js'
-import { indexFileSync, precedingDocComment, storedDocstringBoundsDoc, type DocCommentStyle } from './parser.js'
+import { indexFileSync, precedingDocComment, readParseStamp, storedDocstringBoundsDoc, type DocCommentStyle } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { scanGrepText } from './grep_scan.js'
@@ -240,6 +240,8 @@ export function indexFileSyncPinned(resolvedPath: string, dbPath: string): void 
     return
   }
   let bytes: Buffer
+  // Stamped before the pinned read, for the same reason as indexFileSync: the row records the mtime of the bytes it indexed.
+  const stamp = readParseStamp(resolvedPath)
   try {
     bytes = readPinnedBytes(resolvedPath, pinned)
   } catch (err) {
@@ -251,7 +253,7 @@ export function indexFileSyncPinned(resolvedPath: string, dbPath: string): void 
         'The file may have changed since validation, so the read was not performed.',
     )
   }
-  indexFileSync(resolvedPath, dbPath, bytes)
+  indexFileSync(resolvedPath, dbPath, { bytes, stamp })
 }
 
 /** Read a file's text for display. Every read command that prints file content comes through here, which is why the dotenv redaction sits at this seam rather than in each command: `read`, `symbol` and the rest print a slice of a live disk read, and the symbol table they slice against stores env keys with empty bodies precisely because the values are not the model's business. A future read command gets the same protection without having to remember it. Nothing here writes back to disk, so redacting the returned text cannot corrupt a file. See dotenv_redact.ts. */

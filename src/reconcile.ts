@@ -5,7 +5,7 @@ import { loadConfig } from './config.js'
 import { globalDbPath } from './constants.js'
 import { getDb } from './db.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
-import { fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC } from './fingerprint.js'
+import { fingerprintFile, mtimeEqualsRow, mtimeProvesUnchanged, statIndexedFile, TIMESTAMP_TICK_SEC, type PreHashStamp } from './fingerprint.js'
 import { getProjectFileEntries } from './index_reader.js'
 import { normalizePath, resolveIndexPath, toDisplayPath, displaySafeJson } from './paths.js'
 import { indexedPathSpellingIsStale, isParseSkipEligible } from './parser.js'
@@ -22,11 +22,7 @@ export const DEFAULT_RECONCILE_BUDGET_MS = 1500
 /** Files, and then index rows, a sweep examines before its budget may stop it, so every sweep advances both resume points whatever the clock says. Trade-off: a sweep already past its budget before its first file or row still examines that one (one hash per pass, so the budget can be overrun by that much), because a pass that examined nothing saves no cursor in reconcileProject and the next sweep would repeat it forever; the budget is not raised to cover it. */
 const MIN_FILES_PER_SWEEP = 1
 
-/** What a caller reads just before it hashes a file: the file's mtime in seconds, then the clock. The stat comes BEFORE the bytes are hashed, so the mtime is the stamp the hashed bytes carried (a stat after the hash could record the stamp of a later edit against the old bytes); the clock is read no later than the hash, so any edit made after the hash happened after it. */
-export interface PreHashStamp {
-  readonly mtimeSec: number
-  readonly clockSec: number
-}
+export type { PreHashStamp }
 
 /** Read the {@link PreHashStamp} for `absPath`, or undefined when it cannot be statted. Call it before the hash, never after. */
 export function readPreHashStamp(absPath: string): PreHashStamp | undefined {

@@ -328,7 +328,15 @@ function installCopilotHooksFileUnverified(hooksDir: string, owner: CopilotHooks
 export function releaseCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwner, keepBackups = false): boolean {
   const ownersPath = copilotHooksOwnersPath(hooksDir)
   const hadSidecar = fs.existsSync(ownersPath)
-  const owners = readCopilotHooksOwners(hooksDir)
+  // Unknown owners mean the file may still be in use by the other harness, so it stays and the reason is printed.
+  let unreadable: string | undefined
+  const owners = readCopilotHooksOwners(hooksDir, (code) => {
+    unreadable = code
+  })
+  if (unreadable !== undefined) {
+    process.stderr.write(`[token-goat] kept ${hooksDir}: its owners record could not be read (${unreadable}), so hooks still in use by another install are not removed\n`)
+    return false
+  }
   if (!owners.has(owner) && (hadSidecar || owner !== 'copilot')) return false
   owners.delete(owner)
   if (owners.size > 0) {

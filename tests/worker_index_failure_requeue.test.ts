@@ -156,10 +156,10 @@ describe('a path whose indexing failed is retried, not dropped', () => {
     writeQueue(DIR, [target])
     const real = parserModule.indexFileSync
     let calls = 0
-    const spy = vi.spyOn(parserModule, 'indexFileSync').mockImplementation((filePath: string, dbPath?: string, preReadBytes?: Buffer) => {
+    const spy = vi.spyOn(parserModule, 'indexFileSync').mockImplementation((filePath: string, dbPath?: string, preRead?: Parameters<typeof real>[2]) => {
       calls += 1
       if (calls === 1) throw new Error('EBUSY: resource busy or locked')
-      return real(filePath, dbPath, preReadBytes)
+      return real(filePath, dbPath, preRead)
     })
 
     drainOnce(DIR)
@@ -177,9 +177,9 @@ describe('a path whose indexing failed is retried, not dropped', () => {
     fs.writeFileSync(healthy, 'export const w = 4\n')
     writeQueue(DIR, [doomed, healthy])
     const real = parserModule.indexFileSync
-    vi.spyOn(parserModule, 'indexFileSync').mockImplementation((filePath: string, dbPath?: string, preReadBytes?: Buffer) => {
+    vi.spyOn(parserModule, 'indexFileSync').mockImplementation((filePath: string, dbPath?: string, preRead?: Parameters<typeof real>[2]) => {
       if (normalizePath(filePath) === normalizePath(doomed)) throw new Error('unparseable, and it always will be')
-      return real(filePath, dbPath, preReadBytes)
+      return real(filePath, dbPath, preRead)
     })
 
     // Comfortably more cycles than MAX_TRANSIENT_RETRIES, so a budget that resets each cycle shows up here as a queue that never empties.
