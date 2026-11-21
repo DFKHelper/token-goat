@@ -1,10 +1,13 @@
 // Walk-guard bypasses that main 453548d0cd allowed and the pre-split commits 5fffc7910, 94506acf0 and e1b0fd7e2 refused.
-// A row's provenance: HAND-DERIVED from the <sha> test vectors, confirmed allowed on main 453548d0cd by C:/tgwt/sm_out/unsure/verify.md (row numbers in the group names).
+// A row's provenance: HAND-DERIVED from the <sha> test vectors, confirmed allowed on main 453548d0cd (row numbers in the group names; `git show <sha>` in this repository lists the vectors).
 // The near-miss rows (bounded or project-local) are HAND-DERIVED from the same vectors and must stay allowed.
 // The audit groups at the end (S1-2 to S1-5) are HAND-DERIVED from the tools' own syntax: find(1) start paths and globs, cmd.exe `dir /s` switch runs, PowerShell `-Parameter:value` colon form (about_Parameters); no row is read off the matcher.
 // Not ported: the unreadable-start rows 11, 12, 14, 15, 16, 17 and 18 (a `$x` or `%x%` start, a parenthesised PowerShell start); main never had that class and it is a policy choice, see the commit message.
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { detectUnboundedWalk, type WalkContext } from '../src/unbounded_walk.js'
+import { expandWord } from '../src/unbounded_walk_words.js'
+import { walkRefusal } from '../src/hooks_bash.js'
+import { makeHookEvent } from './helpers/hook-event.js'
 
 const POSIX: WalkContext = { windows: false, powershell: false }
 const WINDOWS_BASH: WalkContext = { windows: true, powershell: false }
@@ -218,5 +221,65 @@ describe('audit S1-5: a PowerShell -Parameter:value path is the named path', () 
     ['Get-ChildItem -Path:C:/ -Recurse -Depth:2', [POWERSHELL]],
     ['gci -Filter:*.ts -r src', [POWERSHELL]],
     ['Set-Location -Path:src; gci -r', [POWERSHELL]],
+  ])
+})
+
+describe('review F4: a brace list is expanded under its 64-word cap, never past it', () => {
+  // HAND-DERIVED: n adjacent `{a,b}` groups stand for 2^n words in a shell (bash brace expansion), so 6 groups are 64 and 7 are 128.
+  const groups = (n: number): string => '{a,b}'.repeat(n)
+  afterEach(() => vi.restoreAllMocks())
+
+  it('reads a 30-group list as a root without building 2^30 words', () => {
+    expect(expandWord({ text: groups(30), quoted: false })).toEqual(['/'])
+  })
+  it('runs the brace pattern fewer than 5000 times for 18 groups (2^18 words if the cap came last)', () => {
+    const exec = vi.spyOn(RegExp.prototype, 'exec')
+    expandWord({ text: groups(18), quoted: false })
+    expect(exec.mock.calls.length).toBeLessThan(5000)
+  })
+  it('keeps 6 groups whole and reads 7 as a root', () => {
+    expect(expandWord({ text: groups(6), quoted: false })).toHaveLength(64)
+    expect(expandWord({ text: groups(7), quoted: false })).toEqual(['/'])
+  })
+  refused([[`find ${groups(30)} -name x`, 'find', ALL]])
+  allowed([
+    [`find ${groups(6)} -name x`, ALL],
+    ['find {a,b}/{c,d} -name x', ALL],
+  ])
+})
+
+describe('review F6: input that used to overflow the stack is judged, not thrown', () => {
+  // HAND-DERIVED: 5000 repeats of one word, far past any command a person writes; each recursed once per repeat (a stack overflow in node's default 984 kB stack).
+  const deep = { brace: `find ${'{a,b}'.repeat(5000)} -name x`, xargs: `${'xargs '.repeat(5000)}find /` }
+  const event = (command: string) =>
+    makeHookEvent({ toolName: 'Bash', toolInput: { command }, sessionId: 'f6-synthetic', raw: { cwd: 'proj' } })
+
+  it('does not throw on 5000 brace lists', () => {
+    expect(() => detectUnboundedWalk(deep.brace, POSIX)).not.toThrow()
+  })
+  it('does not throw on 5000 chained xargs words', () => {
+    expect(() => detectUnboundedWalk(deep.xargs, POSIX)).not.toThrow()
+  })
+  it('denies the 5000-list find through the hook instead of letting a throw read as allowed', async () => {
+    expect((await walkRefusal(event(deep.brace)))?.hookType).toBe('deny')
+  })
+  it('denies the 5000-word xargs chain through the hook', async () => {
+    expect((await walkRefusal(event(deep.xargs)))?.hookType).toBe('deny')
+  })
+  it('lets a bounded find through the hook', async () => {
+    expect(await walkRefusal(event('find src -name x'))).toBeNull()
+  })
+  it('refuses the deep inputs by form in every context', () => {
+    for (const ctx of ALL) {
+      expect(form(deep.brace, ctx), where(ctx)).toBe('find')
+      expect(form(deep.xargs, ctx), where(ctx)).toBe('nesting')
+    }
+  })
+  refused([
+    ['find src -name x | xargs -n1 xargs -n1 xargs -n1 xargs -n1 find /', 'nesting', ALL],
+  ])
+  allowed([
+    ['find src -name x | xargs grep foo', ALL],
+    ['find src -name x | xargs -n1 grep foo', ALL],
   ])
 })

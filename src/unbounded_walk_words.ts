@@ -13,15 +13,24 @@ const PS_PROVIDER = /^(?:Microsoft\.PowerShell\.Core[\\/])?FileSystem::/i
 
 /** The words an unquoted brace list stands for, innermost `{a,b}` first (`/{,tmp}` is `/` and `/tmp`). limit: 64 expansions, past that the word reads as a root; revisit-when: a real command needs a longer list. */
 const bracesOf = (text: string): string[] => {
-  const m = /\{([^{},]*(?:,[^{},]*)+)\}/.exec(text)
-  const out = m === null ? [text] : m[1]!.split(',').flatMap((alt) => bracesOf(text.replace(m[0], () => alt)))
-  return out.length > 64 ? ['/'] : out
+  const out: string[] = []
+  // The cap is applied while expanding, so a long list of groups stops at its 65th word instead of building all 2^n.
+  // A path through `d` replacements means the word holds more than `d` lists, and each list adds a word, so 64 deep is past the cap and the recursion stops there.
+  const walk = (t: string, d: number): boolean => {
+    const m = /\{([^{},]*(?:,[^{},]*)+)\}/.exec(t)
+    if (m === null) {
+      out.push(t)
+      return out.length <= 64
+    }
+    return d < 64 && m[1]!.split(',').every((alt) => walk(t.replace(m[0], () => alt), d + 1))
+  }
+  return walk(text, 0) ? out : ['/']
 }
 
 /** The paths a word names once the shell has expanded its braces; a quoted word stays as typed. */
 export const expandWord = (w: Word): string[] => (w.quoted ? [w.text] : bracesOf(w.text))
 
-const hasDotSegment =(text: string): boolean => /(^|[\\/])\.\.?([\\/]|$)/.test(text)
+const hasDotSegment = (text: string): boolean => /(^|[\\/])\.\.?([\\/]|$)/.test(text)
 
 const HOME_NAMES =
   String.raw`~[A-Za-z0-9_.-]*|~[+]|\$\{?HOME\}?|\$(?:env:)?(?:USERPROFILE|HOME)|%USERPROFILE%|` +

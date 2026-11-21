@@ -127,9 +127,8 @@ export function inspectFindstr(args: readonly Word[]): WalkRefusal | null {
 }
 
 const CMD_SCRIPT = /^(?:\/{1,2}[a-z][^/]*)*?\/{1,2}[ckr]/i
-const POSIX_SHELLS =new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish'])
+const POSIX_SHELLS = new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish'])
 export const SHELLS = new Set([...POSIX_SHELLS, 'cmd', 'pwsh', 'powershell'])
-
 /** The script a shell wrapper runs (`bash -c`, `cmd /c`, `powershell -Command`), or null when the command is not one. */
 export function nestedScript(name: string, args: readonly Word[], windowsHost = false): string | null {
   if (POSIX_SHELLS.has(name)) {

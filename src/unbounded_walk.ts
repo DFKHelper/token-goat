@@ -124,7 +124,8 @@ function inspectXargs(
   // A list read from a file is not the lister's output, so no lister can vouch for it.
   if (args.slice(0, i).some((w) => XARGS_FILE_OPTION.test(w.text))) return refuse('xargs')
   const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [] }
-  const hit = inspectSegment(inner, ctx, depth + 1, false)
+  // `xargs xargs xargs ...` recurses once per word, so it stops at the nesting limit like a nested script does.
+  const hit = depth < MAX_NESTING ? inspectSegment(inner, ctx, depth + 1, false) : atNestingLimit(rest.map((w) => w.text).join(' '))
   if (hit !== null) return hit
   const proven = listerProven(seg, prev, fromRoot)
   const parsed = xargsCommand(args)
