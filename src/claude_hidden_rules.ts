@@ -121,11 +121,11 @@ function commandLine(pid: string): string | null {
     const proc = procCommandLine(pid)
     if (proc !== undefined) return proc
     const [file, args] = commandLineQuery(pid)
-    const res = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000 })
+    const res = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000, killSignal: 'SIGKILL' })
     if (res.error !== undefined || res.status !== 0) return null
     if (process.platform === 'win32') return res.stdout.trim()
     const [exeFile, exeArgs] = executableQuery(pid)
-    const exe = spawnSync(exeFile, exeArgs, { encoding: 'utf8', windowsHide: true, timeout: 15_000 })
+    const exe = spawnSync(exeFile, exeArgs, { encoding: 'utf8', windowsHide: true, timeout: 15_000, killSignal: 'SIGKILL' })
     return untitledLine(res.stdout, exe.error === undefined && exe.status === 0 ? exe.stdout : null)
   } catch {
     return null

@@ -153,7 +153,7 @@ export function runGit(args: string[], opts: RunGitOptions = {}): GitResult {
   const timeout = gitTimeoutMs(opts.timeoutMs)
   const result = spawnSync(gitExecutable(), gitInvocation(args), {
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-    ...(timeout !== undefined ? { timeout } : {}),
+    ...(timeout !== undefined ? { timeout, killSignal: 'SIGKILL' } : {}),
     ...(opts.input !== undefined ? { input: opts.input } : {}),
     env: gitSpawnEnv(),
     encoding: 'utf-8',

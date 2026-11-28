@@ -278,6 +278,7 @@ function pythonSyntaxIssue(content: string): SyntaxIssue | null {
       input: content,
       maxBuffer: 1024 * 1024,
       timeout: 5000,
+      killSignal: 'SIGKILL',
       windowsHide: true,
     })
     if (result.error !== undefined) {

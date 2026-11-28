@@ -171,7 +171,7 @@ export function zombiePids(pids: readonly number[], cheapOnly: boolean): number[
 export function terminateProcessTree(pid: number, force: boolean): boolean {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false
   if (process.platform === 'win32') {
-    spawnSync(windowsSystem32Exe('taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS })
+    spawnSync(windowsSystem32Exe('taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
     return endedAfterKill(pid)
   }
   const signal = force ? 'SIGKILL' : 'SIGTERM'

@@ -29,7 +29,7 @@ function taskkillPath(): string {
 
 /** The process table as parent pid to child pids, or null when `ps` cannot list it. `-A -o pid=,ppid=` is accepted by procps (Linux) and by the BSD `ps` on macOS. */
 function childrenByParent(): Map<number, number[]> | null {
-  const listed = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+  const listed = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true })
   if (listed.status !== 0 || typeof listed.stdout !== 'string') return null
   const table = new Map<number, number[]>()
   for (const line of listed.stdout.split('\n')) {
@@ -69,7 +69,7 @@ function signalPid(pid: number, signal: NodeJS.Signals): string | undefined {
 export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {}): KillResult {
   if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return { ok: true }
   if (process.platform === 'win32') {
-    const result = spawnSync(taskkillPath(), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: HELPER_TIMEOUT_MS })
+    const result = spawnSync(taskkillPath(), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL' })
     // Whatever taskkill answered, the tree counts as ended only once the root is observed gone.
     const survivors = stillRunning([pid], seam)
     if (survivors.length === 0) return { ok: true }
@@ -207,7 +207,7 @@ export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exited
     "[string]$_.ProcessId + ' ' + $_.ParentProcessId + ' ' + " +
     "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"
   const listed = spawnSync(windowsPowerShellPath(), powerShellTextQueryArgs(script), {
-    encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   })
   if (listed.status !== 0 || typeof listed.stdout !== 'string')
     return { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }

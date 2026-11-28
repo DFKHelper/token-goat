@@ -83,6 +83,7 @@ export function directShellRun(spec: ShellSpawn, input: string, timeoutMs: numbe
       stdio: fds as unknown as [number, number, number],
       env: PROBE_ENV(),
       timeout: timeoutMs,
+      killSignal: 'SIGKILL',
       windowsHide: true,
       windowsVerbatimArguments: spec.verbatim,
       cwd: os.tmpdir(),
@@ -132,7 +133,7 @@ const killTree = (child) => {
       if (!exited) {
         const root = process.env.SystemRoot || process.env.windir || 'C:/Windows'
         const taskkill = path.join(root, 'System32', 'taskkill.exe')
-        spawnSync(taskkill, ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: 10000 })
+        spawnSync(taskkill, ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: 10000, killSignal: 'SIGKILL' })
       }
     } else {
       try { process.kill(-pid, 'SIGKILL') } catch {}
@@ -235,6 +236,7 @@ function runInHelper(jobs: readonly HelperJob[], concurrency: number, timeout: n
     encoding: 'utf8',
     env: PROBE_ENV(),
     timeout: timeout * rounds + 10_000,
+    killSignal: 'SIGKILL',
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
   })

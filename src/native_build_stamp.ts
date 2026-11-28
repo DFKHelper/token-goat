@@ -10,6 +10,7 @@ export function nativeBuildStamp(bin: string): string | undefined {
   const res = spawnSync(bin, ['--selftest'], {
     encoding: 'utf8',
     timeout: 5000,
+    killSignal: 'SIGKILL',
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   })
