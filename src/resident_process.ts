@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 
-import { stillRunning } from './process_gone.js'
+import { groupHasLiveMember, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
 
@@ -177,21 +177,21 @@ export function terminateProcessTree(pid: number, force: boolean): boolean {
   const signal = force ? 'SIGKILL' : 'SIGTERM'
   try {
     process.kill(-pid, signal)
-    return force ? endedAfterKill(pid) : true
   } catch {
     // Not a group leader (or the group is gone): signal the pid itself.
-  }
-  try {
-    process.kill(pid, signal)
+    try {
+      process.kill(pid, signal)
+    } catch {
+      return false
+    }
     return force ? endedAfterKill(pid) : true
-  } catch {
-    return false
   }
+  return force ? endedAfterKill(pid, groupHasLiveMember) : true
 }
 
-/** After a SIGKILL, whether *pid* is observed gone; one still seen running past the bounded checks is named on stderr. */
-function endedAfterKill(pid: number): boolean {
-  const survivors = stillRunning([pid])
+/** After a SIGKILL, whether *pid* (and, for a group kill, its group) is observed gone; one still seen running past the bounded checks is named on stderr. */
+function endedAfterKill(pid: number, groupBusy?: TreeEndSeam['groupBusy']): boolean {
+  const survivors = stillRunning([pid], groupBusy ? { groupBusy } : {})
   if (survivors.length === 0) return true
   process.stderr.write(`[token-goat: pid ${pid} still running after SIGKILL]\n`)
   return false

@@ -5,25 +5,42 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stillRunning, type TreeEndSeam } from '../src/process_gone.js'
 import type { TokenCarrierLookup } from '../src/process_tree.js'
 
-// `ps` answers a scripted process table for `ps -A` (one table per call, the last one repeating) and a zombie for the pass.
-const ps = vi.hoisted(() => ({ tables: [] as string[], listings: [] as string[][], timeouts: [] as number[] }))
+// `ps` answers a scripted process table for `ps -A` (one table per call, the last one repeating), a row per pid asked for `ps -p` (102 a zombie) unless `listed` scripts that run, and the group rows for `ps -A -o pid=,pgid=,stat=` from `groupListed`.
+interface PsRun {
+  status: number | null
+  stdout: string
+  error?: Error
+}
+const ps = vi.hoisted(() => ({
+  tables: [] as string[],
+  listings: [] as string[][],
+  timeouts: [] as number[],
+  listed: null as PsRun | null,
+  listedThrows: false,
+  groupListed: { status: 0, stdout: '' } as PsRun,
+}))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const scripted = ((file: string, args: readonly string[], opts?: { timeout?: number }) => {
     if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
+    if (args.some((arg) => arg.includes('pgid='))) return { ...ps.groupListed, pid: 0, output: [], signal: null }
     if (args.includes('-A')) {
       const table = ps.tables.length > 1 ? ps.tables.shift() : ps.tables[0]
       return { status: 0, stdout: table ?? '', stderr: '', pid: 0, output: [], signal: null }
     }
     ps.listings.push([...args])
     ps.timeouts.push(opts?.timeout ?? -1)
-    return { status: 0, stdout: '102 Z\n', stderr: '', pid: 0, output: [], signal: null }
+    if (ps.listedThrows) throw new Error('ps spawn refused')
+    const pids = (args[3] ?? '').split(',')
+    const rows = pids.map((pid) => `${pid} ${pid === '102' ? 'Z' : 'S'}\n`).join('')
+    return { status: 0, stdout: rows, stderr: '', pid: 0, output: [], signal: null, ...ps.listed }
   }) as unknown as typeof real.spawnSync
   return { ...real, spawnSync: scripted }
 })
 
 const { killProcessTree, killTokenCarriers } = await import('../src/process_tree.js')
+const { terminateProcessTree } = await import('../src/resident_process.js')
 
 const ROOT = 4000
 const CHILD = 4001
@@ -34,6 +51,9 @@ afterEach(() => {
   ps.tables = []
   ps.listings = []
   ps.timeouts = []
+  ps.listed = null
+  ps.listedThrows = false
+  ps.groupListed = { status: 0, stdout: '' }
   Object.defineProperty(process, 'platform', realPlatform)
 })
 
@@ -136,5 +156,110 @@ describe('the token carrier pass cap', () => {
   it('no carrier found ends with no note', () => {
     const io: TokenCarrierLookup = { list: () => [], carries: () => true, signal: () => undefined }
     expect(killTokenCarriers('token', io, { isGone: () => true, pause: () => {} }), 'nothing carried the token').toEqual({ ok: true })
+  })
+})
+
+describe('a ps run that lists no row for a pid reads that pid as gone', () => {
+  // Provenance: HAND-DERIVED from the rule in the brief (a ps run that succeeded and listed no row for a pid makes it gone; a failed or unparseable run keeps every pid running), with the rows scripted through the ps mock.
+  const allKilledOk = (): void => {
+    vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill)
+  }
+
+  it('a successful ps run without a row for a pid, or with a zombie row, reads those pids as gone', () => {
+    allKilledOk()
+    ps.listed = { status: 0, stdout: '103 S\n102 Z\n' }
+    const clock = fakeClock()
+    expect(stillRunning([101, 102, 103], { now: clock.now, pause: clock.pause }), 'pid 101 has no row and 102 is a zombie, so only 103 is running').toEqual([103])
+  })
+
+  it('a ps run that exits non-zero keeps every pid it was asked about running', () => {
+    allKilledOk()
+    ps.listed = { status: 1, stdout: '' }
+    const clock = fakeClock()
+    expect(stillRunning([101, 102, 103], { now: clock.now, pause: clock.pause }), 'a failed ps run is not evidence that a pid is gone').toEqual([101, 102, 103])
+  })
+
+  it('a ps run that could not start keeps every pid it was asked about running', () => {
+    allKilledOk()
+    ps.listed = { status: null, stdout: '', error: new Error('spawnSync ps ENOENT') }
+    const clock = fakeClock()
+    expect(stillRunning([101, 102, 103], { now: clock.now, pause: clock.pause }), 'a spawn error is a failed run').toEqual([101, 102, 103])
+  })
+
+  it('a successful ps run whose rows do not parse keeps every pid running', () => {
+    allKilledOk()
+    ps.listed = { status: 0, stdout: 'garbage here\n' }
+    const clock = fakeClock()
+    expect(stillRunning([101, 102, 103], { now: clock.now, pause: clock.pause }), 'unparseable output is a failed run').toEqual([101, 102, 103])
+  })
+})
+
+describe('a POSIX group kill ends the tree only once the group is empty', () => {
+  // Provenance: HAND-DERIVED from kill(2) (signal 0 to -pgid answers ESRCH only when the group has no member; EPERM means a member exists) and from the ps -A pgid rows the group probe reads; the Atomics.wait pauses and performance.now are one fake clock, so no real time passes.
+  const esrch = (): never => {
+    throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+  }
+
+  /** Runs terminateProcessTree(ROOT, true) on a POSIX host with the leader's and the group's signal-0 probes answering as scripted. */
+  function posixGroupKill(script: { leaderProbe: 'esrch' | 'alive'; groupProbe: 'esrch' | 'eperm' | 'alive' }): { result?: boolean; thrown?: unknown; sent: string[] } {
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' })
+    let t = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => t)
+    vi.spyOn(Atomics, 'wait').mockImplementation(((_view: Int32Array, _index: number, _value: number, ms?: number) => {
+      t += ms ?? 0
+      return 'timed-out'
+    }) as typeof Atomics.wait)
+    const sent: string[] = []
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      sent.push(`${pid} ${String(signal)}`)
+      if (pid === ROOT && signal === 0 && script.leaderProbe === 'esrch') esrch()
+      if (pid === -ROOT && signal === 0) {
+        if (script.groupProbe === 'esrch') esrch()
+        if (script.groupProbe === 'eperm') throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+      }
+      return true
+    }) as typeof process.kill)
+    try {
+      return { result: terminateProcessTree(ROOT, true), sent }
+    } catch (error) {
+      return { thrown: error, sent }
+    }
+  }
+
+  it('a group probe that still finds a member after the leader is gone does not end the tree', () => {
+    const run = posixGroupKill({ leaderProbe: 'esrch', groupProbe: 'eperm' })
+    expect(run.sent, 'the group was signalled').toContain(`-${ROOT} SIGKILL`)
+    expect(run.result, 'a live group member keeps the tree from reading as ended').toBe(false)
+  })
+
+  it('a group probe answering ESRCH ends the tree', () => {
+    const run = posixGroupKill({ leaderProbe: 'esrch', groupProbe: 'esrch' })
+    expect(run.result, 'an empty group after the leader is gone is ended').toBe(true)
+  })
+
+  it('a group whose only member is an unreaped zombie ends the tree', () => {
+    ps.listed = { status: 0, stdout: `${ROOT} Z\n` }
+    ps.groupListed = { status: 0, stdout: `${ROOT} ${ROOT} Z\n` }
+    const run = posixGroupKill({ leaderProbe: 'alive', groupProbe: 'alive' })
+    expect(run.result, 'a zombie member is no longer running, so the group is empty').toBe(true)
+  })
+
+  it('a group that still has a live member after the leader is gone does not end the tree', () => {
+    ps.groupListed = { status: 0, stdout: `${CHILD} ${ROOT} S\n` }
+    const run = posixGroupKill({ leaderProbe: 'esrch', groupProbe: 'alive' })
+    expect(run.result, 'the live member 4001 keeps the group busy').toBe(false)
+  })
+
+  it('a failed group listing keeps the group busy', () => {
+    ps.groupListed = { status: null, stdout: '', error: new Error('spawnSync ps ETIMEDOUT') }
+    const run = posixGroupKill({ leaderProbe: 'esrch', groupProbe: 'alive' })
+    expect(run.result, 'an unreadable group is not evidence it is empty').toBe(false)
+  })
+
+  it('a check that throws after the group kill sends one SIGKILL and never signals the pid a second time', () => {
+    ps.listedThrows = true
+    const run = posixGroupKill({ leaderProbe: 'alive', groupProbe: 'alive' })
+    expect(run.sent.filter((call) => call.endsWith('SIGKILL')), 'one SIGKILL reached the group, and the fallback did not signal the pid again').toEqual([`-${ROOT} SIGKILL`])
+    expect(run.thrown, 'the check error surfaces to the caller').toBeInstanceOf(Error)
   })
 })
