@@ -471,7 +471,7 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
   const res = directEntry === undefined
     ? commandRunsInPowershell
       ? spawnSync(resolvePowerShell(), powerShellTextQueryArgs(preToolUseCommand ?? ''), {
-        input: synthetic, encoding: 'utf-8', env: probeEnv, windowsHide: true, timeout: probeBudgetMs,
+        input: synthetic, encoding: 'utf-8', env: probeEnv, windowsHide: true, timeout: probeBudgetMs, killSignal: 'SIGKILL',
       })
       : spawnSync(preToolUseCommand ?? '', {
         input: synthetic,
@@ -480,11 +480,13 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
         shell: true,
         windowsHide: true,
         timeout: probeBudgetMs,
+        killSignal: 'SIGKILL',
       })
     : spawnSync(directEntry.exec, directEntry.args, {
         input: synthetic,
         encoding: 'utf8',
         timeout: probeBudgetMs,
+        killSignal: 'SIGKILL',
         windowsHide: true,
         env: probeEnv,
       })

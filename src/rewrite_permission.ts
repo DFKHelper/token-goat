@@ -537,7 +537,7 @@ function regQuery(key: string, deadlineAt?: number): RegResult {
   checkDeadlineAt(deadlineAt)
   const left = deadlineAt === undefined ? REG_OPTS.timeout : Math.max(1, deadlineAt - Date.now())
   const timeout = Math.min(REG_OPTS.timeout, left)
-  return spawnSync(windowsSystem32Exe('reg.exe'), regArgs(key), { ...REG_OPTS, timeout })
+  return spawnSync(windowsSystem32Exe('reg.exe'), regArgs(key), { ...REG_OPTS, timeout, killSignal: 'SIGKILL' })
 }
 /** The same query without blocking the event loop, for the resident hook server's refresh: a timeout, a spawn failure or an oversized answer has no exit code, so it reads as unreadable just as the synchronous query's null status does. */
 function regQueryAsync(key: string): Promise<RegResult> {
@@ -617,7 +617,7 @@ function managedDocs(
   } else if (process.platform === 'darwin') {
     for (const plist of ['/Library/Managed Preferences/com.anthropic.claudecode.plist', path.join('/Library/Managed Preferences', os.userInfo().username, 'com.anthropic.claudecode.plist')]) {
       if (!sourceAllowed(plist) || !fs.existsSync(plist)) continue
-      const res = spawnSync('plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8', timeout: 5000 })
+      const res = spawnSync('plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' })
       if (res.error !== undefined || res.status !== 0) throw new Error(`unreadable ${plist}`)
       const json = asObject(JSON.parse(res.stdout))
       if (json === null) throw new Error(`${plist} is not a dictionary`)

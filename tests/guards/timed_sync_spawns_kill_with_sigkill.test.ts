@@ -1,0 +1,301 @@
+// Guard: a timed spawnSync, execFileSync or execSync in src/ sets killSignal SIGKILL; unknown options fail closed.
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import ts from 'typescript'
+import { describe, expect, it } from 'vitest'
+
+import { pinnedPopulation } from './population.js'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const REPO = path.resolve(HERE, '..', '..')
+const SRC = path.join(REPO, 'src')
+
+const SPAWN_NAMES = new Set(['spawnSync', 'execFileSync', 'execSync'])
+const SPAWN_WORD = /\b(?:spawnSync|execFileSync|execSync)\b/
+const SUBST = '__TG_SUBST__'
+const MAX_DEPTH = 8
+
+type Level = 'absent' | 'present' | 'unknown'
+type Kill = 'absent' | 'sigkill' | 'other' | 'unknown'
+interface Facts { readonly timeout: Level; readonly kill: Kill }
+interface Checked { readonly file: string; readonly line: number; readonly name: string; readonly risky: boolean }
+interface Scope { readonly decls: ReadonlyMap<string, ReadonlyArray<ts.Expression | undefined>> }
+
+const NONE: Facts = { timeout: 'absent', kill: 'absent' }
+const UNKNOWN: Facts = { timeout: 'unknown', kill: 'unknown' }
+
+/** A call is risky when it may time out and is not known to end its child with SIGKILL. */
+function isRisky(f: Facts): boolean {
+  return f.timeout !== 'absent' && f.kill !== 'sigkill'
+}
+
+/** Every binding in the file by name: its initializer, or undefined for a parameter, a destructured name or a bare declaration. */
+function buildScope(sf: ts.SourceFile): Scope {
+  const decls = new Map<string, Array<ts.Expression | undefined>>()
+  const add = (name: string, init: ts.Expression | undefined): void => {
+    decls.set(name, [...(decls.get(name) ?? []), init])
+  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) add(node.name.text, node.initializer)
+    else if ((ts.isParameter(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name)) add(node.name.text, undefined)
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return { decls }
+}
+
+function factsOf(expr: ts.Expression, scope: Scope, depth: number): Facts[] {
+  if (depth > MAX_DEPTH) return [UNKNOWN]
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr)) {
+    return factsOf(expr.expression, scope, depth + 1)
+  }
+  if (ts.isConditionalExpression(expr)) {
+    return [...factsOf(expr.whenTrue, scope, depth + 1), ...factsOf(expr.whenFalse, scope, depth + 1)]
+  }
+  if (ts.isObjectLiteralExpression(expr)) return foldProperties(expr.properties, scope, depth + 1)
+  if (ts.isArrayLiteralExpression(expr) || expr.kind === ts.SyntaxKind.NullKeyword) return [NONE]
+  if (ts.isIdentifier(expr)) {
+    if (expr.text === 'undefined') return [NONE]
+    const inits = scope.decls.get(expr.text)
+    if (inits === undefined) return [UNKNOWN]
+    return inits.flatMap((init) => (init === undefined ? [UNKNOWN] : factsOf(init, scope, depth + 1)))
+  }
+  if (ts.isCallExpression(expr) && isObjectAssign(expr)) return foldArguments(expr.arguments, scope, depth + 1)
+  return [UNKNOWN]
+}
+
+function foldProperties(props: ReadonlyArray<ts.ObjectLiteralElementLike>, scope: Scope, depth: number): Facts[] {
+  let states: Facts[] = [NONE]
+  for (const prop of props) states = dedupe(states.flatMap((s) => applyProperty(s, prop, scope, depth)))
+  return states
+}
+
+/** Object.assign merges each argument in order, which is the same overwrite a spread does. */
+function foldArguments(args: ReadonlyArray<ts.Expression>, scope: Scope, depth: number): Facts[] {
+  let states: Facts[] = [NONE]
+  for (const arg of args) states = dedupe(states.flatMap((s) => factsOf(arg, scope, depth).map((f) => mergeSpread(s, f))))
+  return states
+}
+
+function applyProperty(state: Facts, prop: ts.ObjectLiteralElementLike, scope: Scope, depth: number): Facts[] {
+  if (ts.isSpreadAssignment(prop)) return factsOf(prop.expression, scope, depth).map((f) => mergeSpread(state, f))
+  if (ts.isShorthandPropertyAssignment(prop)) return setOption(state, prop.name.text, prop.name, scope, depth)
+  if (ts.isPropertyAssignment(prop)) return setOption(state, propertyKey(prop.name, scope), prop.initializer, scope, depth)
+  // A method or accessor holds a function, never a number or a signal name, so its value is not read.
+  return setOption(state, propertyKey(prop.name, scope), undefined, scope, depth)
+}
+
+function setOption(state: Facts, key: string | undefined, value: ts.Expression | undefined, scope: Scope, depth: number): Facts[] {
+  if (key === undefined) return [{ timeout: state.timeout === 'absent' ? 'unknown' : state.timeout, kill: 'unknown' }]
+  if (key === 'timeout') return [{ timeout: 'present', kill: state.kill }]
+  if (key === 'killSignal') return killFacts(value, scope, depth).map((kill) => ({ timeout: state.timeout, kill }))
+  return [state]
+}
+
+/** The state after a spread of `f`: a later value overwrites an earlier one, and an unknown spread may set either key. */
+function mergeSpread(state: Facts, f: Facts): Facts {
+  const timeout: Level = f.timeout === 'absent'
+    ? state.timeout
+    : f.timeout === 'present' || state.timeout === 'present' ? 'present' : 'unknown'
+  const kill: Kill = f.kill === 'absent' ? state.kill : f.kill
+  return { timeout, kill }
+}
+
+function dedupe(list: readonly Facts[]): Facts[] {
+  const seen = new Map<string, Facts>()
+  for (const f of list) seen.set(`${f.timeout}|${f.kill}`, f)
+  return [...seen.values()]
+}
+
+function propertyKey(name: ts.PropertyName, scope: Scope): string | undefined {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) return name.text
+  if (ts.isComputedPropertyName(name)) return constantString(name.expression, scope, 0)
+  return undefined
+}
+
+function constantString(expr: ts.Expression, scope: Scope, depth: number): string | undefined {
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text
+  if (!ts.isIdentifier(expr) || depth > MAX_DEPTH) return undefined
+  const inits = scope.decls.get(expr.text)
+  const only = inits?.length === 1 ? inits[0] : undefined
+  return only === undefined ? undefined : constantString(only, scope, depth + 1)
+}
+
+/** The signal a killSignal value names: 'SIGKILL' or the number 9 is sigkill; any other known value is other. */
+function killFacts(expr: ts.Expression | undefined, scope: Scope, depth: number): Kill[] {
+  if (expr === undefined || depth > MAX_DEPTH) return ['unknown']
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return [expr.text === 'SIGKILL' ? 'sigkill' : 'other']
+  if (ts.isNumericLiteral(expr)) return [Number(expr.text) === 9 ? 'sigkill' : 'other']
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr)) {
+    return killFacts(expr.expression, scope, depth + 1)
+  }
+  if (ts.isConditionalExpression(expr)) {
+    return [...killFacts(expr.whenTrue, scope, depth + 1), ...killFacts(expr.whenFalse, scope, depth + 1)]
+  }
+  if (ts.isIdentifier(expr)) {
+    const inits = scope.decls.get(expr.text)
+    if (inits === undefined) return ['unknown']
+    return inits.flatMap((init) => killFacts(init, scope, depth + 1))
+  }
+  return ['unknown']
+}
+
+function isObjectAssign(call: ts.CallExpression): boolean {
+  const callee = call.expression
+  return ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)
+    && callee.expression.text === 'Object' && callee.name.text === 'assign'
+}
+
+function calleeName(call: ts.CallExpression): string | undefined {
+  const callee = call.expression
+  if (ts.isIdentifier(callee)) return callee.text
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined
+}
+
+/** The options argument: after the command for execSync, after the file and args otherwise (an array in that slot is the args). */
+function optionsOf(call: ts.CallExpression): ts.Expression | undefined {
+  const args = call.arguments
+  if (calleeName(call) === 'execSync') return args[1]
+  if (args.length >= 3) return args[2]
+  const second = args[1]
+  return second === undefined || ts.isArrayLiteralExpression(second) ? undefined : second
+}
+
+function callFacts(call: ts.CallExpression, scope: Scope): Facts[] {
+  if (call.arguments.some((a) => ts.isSpreadElement(a))) return [UNKNOWN]
+  const options = optionsOf(call)
+  return options === undefined ? [NONE] : factsOf(options, scope, 0)
+}
+
+/** Walks one parsed file; a template literal's text is parsed as a fragment and walked with its own scope. */
+function scanAst(sf: ts.SourceFile, file: string, lineBase: number, out: Checked[]): void {
+  const scope = buildScope(sf)
+  const lineOf = (node: ts.Node): number => lineBase + sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+  const scanTemplate = (text: string, node: ts.Node): void => {
+    if (!SPAWN_WORD.test(text)) return
+    const fragment = ts.createSourceFile(`${file}#template`, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+    scanAst(fragment, file, lineOf(node) - 1, out)
+  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const name = calleeName(node)
+      if (name !== undefined && SPAWN_NAMES.has(name)) {
+        out.push({ file, line: lineOf(node), name, risky: callFacts(node, scope).some(isRisky) })
+      }
+    } else if (ts.isNoSubstitutionTemplateLiteral(node)) {
+      scanTemplate(node.text, node)
+    } else if (ts.isTemplateExpression(node)) {
+      scanTemplate(node.templateSpans.reduce((text, span) => `${text}${SUBST}${span.literal.text}`, node.head.text), node)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+}
+
+function scanSource(text: string, file: string): Checked[] {
+  const out: Checked[] = []
+  scanAst(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS), file, 0, out)
+  return out
+}
+
+function sourceFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...sourceFiles(full))
+    else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) out.push(full)
+  }
+  return out
+}
+
+// Not seen: an aliased function name, a call built from a string, a spawn outside a .ts file under src/.
+function scanTree(): Checked[] {
+  // Measured 585 src .ts files on 2026-11-28; the floor sits well below so ordinary churn cannot fire it.
+  const files = pinnedPopulation({
+    what: 'src/**/*.ts files',
+    items: sourceFiles(SRC).map((abs) => path.relative(REPO, abs).split(path.sep).join('/')),
+    floor: 400,
+    mustInclude: ['src/process_util.ts', 'src/bridges/shim_common.ts'],
+  })
+  return files.flatMap((rel) => scanSource(readFileSync(path.join(REPO, rel), 'utf8'), rel))
+}
+
+describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKILL', () => {
+  it('has no call in src/ that sets a timeout without killSignal SIGKILL', () => {
+    const bad = scanTree().filter((c) => c.risky).map((c) => `${c.file}:${c.line}  ${c.name}`)
+    expect(bad, `these calls time out with the default SIGTERM, which a child that ignores it outlives; set killSignal: 'SIGKILL' beside timeout`).toEqual([])
+  })
+
+  it('sees every spawn call in src/, so an empty scan cannot pass', () => {
+    const checked = scanTree()
+    const files = new Set(checked.map((c) => c.file))
+    expect(checked.length).toBeGreaterThanOrEqual(40)
+    for (const known of ['src/process_util.ts', 'src/cli_doctor.ts', 'src/bridges/shim_common.ts']) {
+      expect(files.has(known), `${known} has a spawn call and the scan did not see it`).toBe(true)
+    }
+  })
+
+  // HAND-DERIVED: each sample is a few lines written for one shape; no producer output is involved.
+  const SAMPLES: readonly (readonly [string, readonly string[], boolean])[] = [
+    ['an inline call with a timeout and no killSignal', ["spawnSync('ps', [], { timeout: 500 })"], true],
+    ['a timeout with killSignal SIGTERM', ["spawnSync('ps', [], { timeout: 500, killSignal: 'SIGTERM' })"], true],
+    ['a multi-line options object with a timeout and no killSignal', ['spawnSync(', "  'ps',", '  [],', '  {', '    timeout: 500,', '    encoding: "utf8",', '  },', ')'], true],
+    ['a timeout with killSignal 15, a number other than 9', ["spawnSync('ps', [], { timeout: 500, killSignal: 15 })"], true],
+    ['a timeout under a quoted key and no killSignal', ["spawnSync('ps', [], { 'timeout': 500 })"], true],
+    ['execFileSync with a timeout and no killSignal', ["execFileSync('ps', [], { timeout: 500 })"], true],
+    ['execFileSync with the args omitted and a timeout', ["execFileSync('ps', { timeout: 500 })"], true],
+    ['execSync with a timeout and no killSignal', ["execSync('ps -A', { timeout: 500 })"], true],
+    ['a killSignal named by a constant holding SIGTERM', ['const KILL = "SIGTERM"', "spawnSync('ps', [], { timeout: 500, killSignal: KILL })"], true],
+    ['a timeout inherited from a spread of a same-file object', ['const base = { timeout: 500 }', "spawnSync('ps', [], { ...base })"], true],
+    ['a named options variable that sets a timeout', ['const opts = { timeout: 500 }', "spawnSync('ps', [], opts)"], true],
+    ['an Object.assign that sets a timeout and no killSignal', ["spawnSync('ps', [], Object.assign({ shell: true }, { timeout: 500 }))"], true],
+    ['a conditional with a branch that sets a timeout and no killSignal', ["spawnSync('ps', [], flag ? { timeout: 500, killSignal: 'SIGKILL' } : { timeout: 500 })"], true],
+    ['a computed key the scanner cannot read', ['function f(k: string) { return spawnSync("ps", [], { [k]: 500 }) }'], true],
+    ['an options parameter the scanner cannot resolve', ['function f(opts: object) { return spawnSync("ps", [], opts) }'], true],
+    ['a timed call inside a template literal', ['const shim = `const r = spawnSync(process.execPath, [p], { timeout: 500 })`'], true],
+    ['a template whose options variable sets a timeout', ['const shim = `const o = { timeout: 500 }; spawnSync("ps", [], o)`'], true],
+    ['a spread of an unknown value that sets a timeout', ["spawnSync('ps', [], { ...extra, timeout: 500 })"], true],
+    ['a killSignal set before an unknown spread that may replace it', ["spawnSync('ps', [], { timeout: 500, killSignal: 'SIGKILL', ...extra })"], true],
+    ['an unknown spread that may carry a timeout', ["spawnSync('git', ['x'], { ...extra })"], true],
+    ['a call with no timeout', ["spawnSync('git', ['x'], { stdio: 'ignore' })"], false],
+    ['a timeout and SIGKILL split across lines', ['spawnSync(', "  'ps',", '  [],', '  {', '    timeout: 500,', "    killSignal: 'SIGKILL',", '  },', ')'], false],
+    ['killSignal as the number 9', ["spawnSync('ps', [], { timeout: 500, killSignal: 9 })"], false],
+    ['execSync with SIGKILL', ["execSync('ps -A', { timeout: 500, killSignal: 'SIGKILL' })"], false],
+    ['execFileSync with the args omitted and SIGKILL', ["execFileSync('ps', { timeout: 500, killSignal: 'SIGKILL' })"], false],
+    ['shorthand timeout and killSignal from constants', ['const timeout = 500', "const killSignal = 'SIGKILL'", "spawnSync('ps', [], { timeout, killSignal })"], false],
+    ['a computed key that is a same-file string constant', ["const K = 'timeout'", "spawnSync('ps', [], { [K]: 500, killSignal: 'SIGKILL' })"], false],
+    ['a spread of a same-file object, then SIGKILL', ['const base = { timeout: 500 }', "spawnSync('ps', [], { ...base, killSignal: 'SIGKILL' })"], false],
+    ['a parameter spread with SIGKILL after it', ['function f(options: object) { return spawnSync("ps", [], { ...options, killSignal: "SIGKILL" }) }'], false],
+    ['a conditional whose timed branch sets SIGKILL', ["const bound = flag ? {} : { timeout: 500, killSignal: 'SIGKILL' }", "spawnSync('ps', [], { ...bound })"], false],
+    ['an Object.assign with a same-file SIGKILL object', ["const o = { timeout: 500, killSignal: 'SIGKILL' }", "spawnSync('ps', [], Object.assign({ shell: true }, o))"], false],
+    ['a template-embedded call with SIGKILL', ["const shim = `const r = spawnSync(process.execPath, [p], { timeout: 500, killSignal: 'SIGKILL' })`"], false],
+    ['a two-argument call whose second argument is an array', ["spawnSync('ps', ['-A'])"], false],
+  ]
+
+  it.each(SAMPLES.map(([name, lines, flagged]) => [name, lines.join('\n'), flagged] as const))('classifies a sample: %s', (_name, source, flagged) => {
+    const checked = scanSource(source, 'sample.ts')
+    expect(checked.length, 'the scan found no spawn call in the sample, so a pass would prove nothing').toBeGreaterThan(0)
+    expect(checked.some((c) => c.risky)).toBe(flagged)
+  })
+
+  it('does not take a name inside a string literal, a comment or another call for a spawn call', () => {
+    const source = [
+      'const s = "spawnSync(\'ps\', [], { timeout: 500 })"',
+      "// spawnSync('ps', [], { timeout: 500 })",
+      "run('ps', [], { timeout: 500 })",
+    ].join('\n')
+    expect(scanSource(source, 'sample.ts')).toEqual([])
+  })
+
+  it('names the line of the call it flags', () => {
+    const source = ['const a = 1', "spawnSync('ps', [], { timeout: 500 })"].join('\n')
+    expect(scanSource(source, 'sample.ts').filter((c) => c.risky).map((c) => `${c.file}:${c.line}`)).toEqual(['sample.ts:2'])
+  })
+
+  it('names the line of a call inside a template literal', () => {
+    const source = ['const shim = `', 'const r = spawnSync(process.execPath, [p], { timeout: 500 })', '`'].join('\n')
+    expect(scanSource(source, 'sample.ts').filter((c) => c.risky).map((c) => `${c.file}:${c.line}`)).toEqual(['sample.ts:2'])
+  })
+})
