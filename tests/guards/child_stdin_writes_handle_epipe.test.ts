@@ -12,8 +12,10 @@ const WRITE = /\b(\w+)\.stdin[?!]?\.(?:write|end)\(/g
 const CHILD_PROCESS = /from '(?:node:)?child_process'/
 const IMPORT = /from '(\.\.?\/[^']+)'/g
 const PRINTS = /process\.stdout\.write\(|console\.log\(/
-const READS_STDIN = /process\.stdin|readFileSync\(0|for await \(/
+const READS_STDIN = /process\.stdin|readFileSync\(0|for await \(|\bcat\b|findstr|\bread\b/
+const SHELL_ECHO = /\becho\b/
 const SYNC_SPAWNS = new Set(['spawnSync', 'execFileSync', 'execSync'])
+const SYNC_NO_PAYLOAD_STDIO = new Set(['ignore', 'inherit'])
 
 function sourcesUnder(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -40,19 +42,38 @@ function childProcessTests(): readonly string[] {
 
 /** True when the call's options object carries an `input` key, so the child reads its stdin from the synchronous hand-off. */
 function handsStdinSync(sf: ts.SourceFile): boolean {
-  let found = false
+  return stdinPayloadCalls(sf).length > 0
+}
+
+function calleeName(call: ts.CallExpression): string {
+  const callee = call.expression
+  return ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : ''
+}
+
+function hasOption(bag: ts.ObjectLiteralExpression, key: string, sf: ts.SourceFile): boolean {
+  return bag.properties.some((p) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name.getText(sf) === key)
+}
+
+/** True when the call's stdio names stdin `ignore` or `inherit`, so its child is not handed a payload by shape. */
+function namesNoPayloadStdin(bag: ts.ObjectLiteralExpression, sf: ts.SourceFile): boolean {
+  const prop = bag.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText(sf) === 'stdio')
+  if (!prop) return false
+  const first = ts.isArrayLiteralExpression(prop.initializer) ? prop.initializer.elements[0] : prop.initializer
+  return first !== undefined && ts.isStringLiteral(first) && SYNC_NO_PAYLOAD_STDIO.has(first.text)
+}
+
+/** The synchronous spawns that hand the child a payload: an `input:` option, unless the call names stdin ignore or inherit. */
+function stdinPayloadCalls(sf: ts.SourceFile): ts.CallExpression[] {
+  const calls: ts.CallExpression[] = []
   const visit = (node: ts.Node): void => {
-    if (found) return
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression
-      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : ''
+    if (ts.isCallExpression(node) && SYNC_SPAWNS.has(calleeName(node))) {
       const bag = node.arguments.find(ts.isObjectLiteralExpression)
-      if (SYNC_SPAWNS.has(name) && bag?.properties.some((p) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name.getText(sf) === 'input')) found = true
+      if (bag && hasOption(bag, 'input', sf) && !namesNoPayloadStdin(bag, sf)) calls.push(node)
     }
     ts.forEachChild(node, visit)
   }
   visit(sf)
-  return found
+  return calls
 }
 
 /** The src modules that hand a child its stdin synchronously, pinned so a moved src directory cannot empty the set and pass vacuously. */
@@ -92,6 +113,73 @@ function unreadStubLines(file: string, src: string, handOffs: ReadonlySet<string
   return lines
 }
 
+/** Every test source that hands a child a synchronous stdin payload, pinned so the payload scan cannot pass on an emptied walk. */
+function payloadTests(): readonly string[] {
+  const items = sourcesUnder(TESTS).filter((f) => {
+    const src = fs.readFileSync(f, 'utf8')
+    return /\b(?:spawnSync|execFileSync|execSync)\(/.test(src) && /\binput:/.test(src) && handsStdinSync(ts.createSourceFile(f, src, ts.ScriptTarget.Latest, true))
+  }).map((f) => path.relative(TESTS, f).split(path.sep).join('/'))
+  return pinnedPopulation({ what: 'test files handing a child a synchronous stdin payload', items, floor: 80, mustInclude: ['bridges/shims.test.ts', 'install_grok.test.ts', 'hook_command_guard_forms.test.ts'] })
+}
+
+type PayloadCall = { readonly args: readonly ts.Expression[]; readonly names: ReadonlySet<string> }
+
+/** The name a literal is bound to: a `const` initializer, or the second argument of a `writeFileSync` to a bare path name. */
+function boundName(lit: ts.Node): string | undefined {
+  const parent = lit.parent
+  if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) && parent.initializer === lit) return parent.name.text
+  if (ts.isCallExpression(parent) && calleeName(parent) === 'writeFileSync' && parent.arguments[1] === lit) {
+    const target = parent.arguments[0]
+    return target !== undefined && ts.isIdentifier(target) ? target.text : undefined
+  }
+  return undefined
+}
+
+/** Stub literals in one test file that a synchronous stdin payload reaches: written inside the call's arguments, or bound to a name they use. */
+function stubsGivenPayloadLines(file: string, src: string): number[] {
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true)
+  const reached: PayloadCall[] = stdinPayloadCalls(sf).map((call) => {
+    const args = call.arguments.filter((a) => !ts.isObjectLiteralExpression(a))
+    const names = new Set<string>()
+    const collect = (node: ts.Node): void => {
+      if (ts.isIdentifier(node)) names.add(node.text)
+      ts.forEachChild(node, collect)
+    }
+    args.forEach((a) => collect(a))
+    return { args, names }
+  })
+  const declared = declarationCounts(sf)
+  const lines: number[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
+      const text = node.getText(sf)
+      if ((PRINTS.test(text) || SHELL_ECHO.test(text)) && !READS_STDIN.test(text) && reachedBy(node, reached, declared)) lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return lines
+}
+
+/** How many times each variable or parameter name is declared in the file; a name declared twice resolves to a scope the text does not settle. */
+function declarationCounts(sf: ts.SourceFile): Map<string, number> {
+  const counts = new Map<string, number>()
+  const visit = (node: ts.Node): void => {
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) counts.set(node.name.text, (counts.get(node.name.text) ?? 0) + 1)
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return counts
+}
+
+/** Inline stubs always link; a bound stub links only to a payload call that uses its name, and only when that name is declared once in the file. */
+function reachedBy(lit: ts.Node, reached: readonly PayloadCall[], declared: ReadonlyMap<string, number>): boolean {
+  if (reached.length === 0) return false
+  const inline = reached.some((r) => r.args.some((a) => a.pos <= lit.pos && lit.end <= a.end))
+  const bound = boundName(lit)
+  return inline || (bound !== undefined && declared.get(bound) === 1 && reached.some((r) => r.names.has(bound)))
+}
+
 // Provenance: CAPTURE, CI run 37043944974 (test-linux shard 3, commit d6e16bcb): every test passed, yet the run failed on two uncaught `Error: write EPIPE` thrown from `child.stdin.end(...)` at tests/native_hook_install_e2e.test.ts:197, because a hook child that exits before reading its stdin makes the pending write fail and an EventEmitter error with no listener is thrown at the process. The exit code and stdout each case asserts on already report a child that died early, so the write error is noise that only a listener keeps from failing an otherwise green run.
 describe('child process stdin writes in tests', () => {
   it('each has an error listener, so a child that exits before reading cannot fail the run with EPIPE', () => {
@@ -109,7 +197,6 @@ describe('child process stdin writes in tests', () => {
     expect(unguardedWriters(`${spawned}child.stdin!.on("error", () => undefined)\nchild.stdin!.end()\n`)).toEqual([])
   })
 
-  // limit: test-side sync input: spawns (about 24 files) unscanned; revisit-when: a stub there fails with EPIPE
   it('each stub in a test that imports a synchronous stdin hand-off reads stdin to EOF before replying, so an early exit cannot raise EPIPE', () => {
     const handOffs = syncHandOffModules()
     const offenders = childProcessTests().flatMap((f) => {
@@ -132,5 +219,32 @@ describe('child process stdin writes in tests', () => {
     expect(flagged(`${imp}const script = "process.stdin.resume(); process.stdout.write('{}')"\n`)).toEqual([])
     expect(flagged(`${imp}${stub}child.stdin!.on('error', () => undefined)\nchild.stdin!.end('{}')\n`)).toEqual([])
     expect(flagged(`${imp}const s = 'x'\nconst t = \`process.stdout.write(\${s})\`\n`)).toEqual([3])
+  })
+
+  // limit: stubs reached via a helper or a re-declared name are unscanned; revisit-when: one fails with EPIPE
+  it('each stub a test file hands a synchronous stdin payload reads stdin to EOF before replying, so an early exit cannot raise EPIPE', () => {
+    const offenders = payloadTests().flatMap((f) => {
+      const file = path.join(TESTS, f)
+      return stubsGivenPayloadLines(file, fs.readFileSync(file, 'utf8')).map((line) => `${f}:${line}`)
+    })
+    expect(offenders).toEqual([])
+  })
+
+  it('flags a non-reading stub that a synchronous payload in the same file reaches, and passes the shapes that do not reach it', () => {
+    const file = path.join(TESTS, 'a.test.ts')
+    const reached = (...rows: string[]): number[] => stubsGivenPayloadLines(file, `${rows.join('\n')}\n`).map((line) => line - 1)
+    const stub = "process.stdout.write('{}')"
+    expect(reached(`const script = "${stub}"`, "spawnSync(process.execPath, ['-e', script], { input: '{}' })")).toEqual([0])
+    expect(reached(`spawnSync(process.execPath, ['-e', "${stub}"], { input: '{}' })`)).toEqual([0])
+    expect(reached("const stubPath = 'x.js'", `fs.writeFileSync(stubPath, "${stub}")`, 'spawnSync(process.execPath, [stubPath], { input: \'{}\' })')).toEqual([1])
+    expect(reached("const script = \"echo '{}'\"", "spawnSync('sh', ['-c', script], { input: '{}' })")).toEqual([0])
+    expect(reached(`const script = "process.stdin.resume(); ${stub}"`, "spawnSync(process.execPath, ['-e', script], { input: '{}' })")).toEqual([])
+    expect(reached("const script = \"cat >/dev/null; echo '{}'\"", "spawnSync('sh', ['-c', script], { input: '{}' })")).toEqual([])
+    expect(reached(`const script = "${stub}"`, "spawnSync(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })")).toEqual([])
+    expect(reached(`const script = "${stub}"`, "spawnSync(process.execPath, ['-e', script], { input: '{}', stdio: ['inherit', 'pipe', 'pipe'] })")).toEqual([])
+    expect(reached(`const script = "${stub}"`, "spawnSync(process.execPath, ['-e', 'void 0'], { input: '{}' })")).toEqual([])
+    expect(reached("const stubPath = 'x.js'", `fs.writeFileSync(opts.path, "${stub}")`, 'spawnSync(process.execPath, [stubPath], { input: \'{}\' })')).toEqual([])
+    expect(reached(`const script = "${stub}"`, "const child = spawn(process.execPath, ['-e', script])", "child.stdin.end('{}')")).toEqual([])
+    expect(reached(`const script = "${stub}"`, "spawnSync(process.execPath, ['-e', script], { input: '{}' })", "function other() { const script = 'x'; return script }")).toEqual([])
   })
 })
