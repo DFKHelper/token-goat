@@ -177,4 +177,16 @@ describe('dist chunks are shared, not duplicated', () => {
       'importing the hook bundle ran something',
     ).toEqual({ status: 0, stderr: '', stdout: '' })
   })
+
+  it('keeps the HTML-to-text converter and its entity table out of the hook eager set', () => {
+    // FORMAT-DERIVED: html-to-text.cjs option and entities Aacute key; red chunk token-goat-chunk-OLTW5CNN.mjs
+    const markers = ['preserveNewlines', 'Aacute']
+    const text = (f: string): string => fs.readFileSync(f, 'utf8')
+    const eager = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'static')].map((c) => path.join(DIST, c))]
+    const everywhere = [...closure(HOOK_BUNDLE, 'any')].map((c) => path.join(DIST, c))
+    // Non-vacuous: an empty or mis-named scan would otherwise pass for the wrong reason.
+    expect(everywhere.some((f) => text(f).includes('preserveNewlines')), 'no chunk holds html-to-text at all').toBe(true)
+    const hits = eager.flatMap((f) => markers.filter((m) => text(f).includes(m)).map((m) => `${path.basename(f)} holds ${m}`))
+    expect(hits, 'html-to-text code reached the hook eager set').toEqual([])
+  })
 })

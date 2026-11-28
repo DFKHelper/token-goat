@@ -152,7 +152,7 @@ describe('postBashHandler: curl HTML body cleaned via extractCleanText', () => {
       clearModuleCaches()
       invalidateConfigCache()
       // Precondition, not the oracle: calling the producer here only establishes that this fixture actually reaches the clip path. The assertions below are independent of it -- they check a byte ceiling, a leading notice and a closed fence, none of which extractCleanText computes.
-      expect(Buffer.byteLength(extractCleanText(PROSE_HEAVY_PAGE), 'utf-8')).toBeGreaterThan(20000)
+      expect(Buffer.byteLength(await extractCleanText(PROSE_HEAVY_PAGE), 'utf-8')).toBeGreaterThan(20000)
 
       const res = await postBashHandler(postEvent('curl -s https://example.com/long', PROSE_HEAVY_PAGE, 0, 'clip'))
       expect(res.hookType).toBe('rewriteOutput')
