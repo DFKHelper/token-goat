@@ -19,13 +19,22 @@ const ps = vi.hoisted(() => ({
   listedThrows: false,
   groupListed: { status: 0, stdout: '' } as PsRun,
   onRun: null as ((args: readonly string[], timeout: number) => void) | null,
+  killSignals: [] as (string | undefined)[],
+  timeOut: false,
+  timedOut: [] as string[],
 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
-  const scripted = ((file: string, args: readonly string[], opts?: { timeout?: number }) => {
+  const scripted = ((file: string, args: readonly string[], opts?: { timeout?: number; killSignal?: string }) => {
     if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
     ps.onRun?.(args, opts?.timeout ?? -1)
+    ps.killSignals.push(opts?.killSignal)
+    if (ps.timeOut) {
+      const signal = opts?.killSignal ?? 'SIGTERM'
+      ps.timedOut.push(signal)
+      return { status: null, stdout: '', stderr: '', pid: 0, output: [], signal, error: Object.assign(new Error('spawnSync ps ETIMEDOUT'), { code: 'ETIMEDOUT' }) }
+    }
     if (args.some((arg) => arg.includes('pgid='))) return { ...ps.groupListed, pid: 0, output: [], signal: null }
     if (args.includes('-A')) {
       const table = ps.tables.length > 1 ? ps.tables.shift() : ps.tables[0]
@@ -42,7 +51,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 })
 
 const { killProcessTree, killTokenCarriers } = await import('../src/process_tree.js')
-const { terminateProcessTree } = await import('../src/resident_process.js')
+const { queryProcessCommandLine, terminateProcessTree } = await import('../src/resident_process.js')
 
 const ROOT = 4000
 const CHILD = 4001
@@ -57,6 +66,9 @@ afterEach(() => {
   ps.listedThrows = false
   ps.groupListed = { status: 0, stdout: '' }
   ps.onRun = null
+  ps.killSignals = []
+  ps.timeOut = false
+  ps.timedOut = []
   Object.defineProperty(process, 'platform', realPlatform)
 })
 
@@ -243,6 +255,29 @@ describe('a ps run that lists no row for a pid re-probes that pid', () => {
     ps.listed = { status: 0, stdout: 'garbage here\n' }
     const clock = fakeClock()
     expect(stillRunning([101, 102, 103], { now: clock.now, pause: clock.pause }), 'unparseable output is a failed run').toEqual([101, 102, 103])
+  })
+})
+
+describe('every ps run ends a timed-out child with SIGKILL, so a ps that ignores SIGTERM cannot hold the wait', () => {
+  // Provenance: HAND-DERIVED from the spawnSync contract (a run past its timeout is ended with killSignal, SIGTERM unless set) and from the failed-run rule (a timed-out run is a failed run, so its pids read running or busy). Rows scripted through the ps mock; no process is spawned.
+  it('the default pass, the group probe and the command-line query pass killSignal SIGKILL to every ps run', () => {
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' })
+    vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill)
+    const clock = fakeClock()
+    stillRunning([101], { now: clock.now, pause: clock.pause })
+    groupHasLiveMember(4242, 500)
+    queryProcessCommandLine(4242)
+    expect(ps.killSignals.length, 'the rows ran ps').toBeGreaterThan(0)
+    expect([...new Set(ps.killSignals)], 'no ps run was left on the SIGTERM default').toEqual(['SIGKILL'])
+  })
+
+  it('a ps run that times out is ended with SIGKILL, and its pids read running or busy', () => {
+    vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill)
+    ps.timeOut = true
+    const clock = fakeClock()
+    expect(stillRunning([101, 102], { now: clock.now, pause: clock.pause }), 'a timed-out run is a failed run, so no pid it asked about reads gone').toEqual([101, 102])
+    expect(groupHasLiveMember(4242, 500), 'a timed-out group listing reads the group busy').toBe(true)
+    expect([...new Set(ps.timedOut)], 'each timed-out ps child was ended with SIGKILL').toEqual(['SIGKILL'])
   })
 })
 

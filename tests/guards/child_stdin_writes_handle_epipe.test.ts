@@ -96,7 +96,35 @@ function writesAreHandled(src: string): boolean {
   return receivers.length > 0 && receivers.every((r) => new RegExp(`\\b${r}\\.stdin[?!]?\\.on\\(['"]error['"]`).test(src))
 }
 
-/** Lines of every string or template literal that prints from a child script without reading stdin, in a test that imports a synchronous hand-off module. */
+/** Whether a call sits inside a stdin 'end' listener or a `for await` loop, where the input has already ended. */
+function endsInputListener(node: ts.Node): boolean {
+  for (let p: ts.Node | undefined = node.parent; p !== undefined; p = p.parent) {
+    if (ts.isForOfStatement(p) && p.awaitModifier !== undefined) return true
+    const [event] = ts.isCallExpression(p) ? p.arguments : []
+    if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && ['on', 'once'].includes(p.expression.name.text) && event !== undefined && ts.isStringLiteral(event) && event.text === 'end') return true
+  }
+  return false
+}
+
+/** Whether a stub script calls `process.exit` before its stdin ends: outside an 'end' listener or a `for await` loop, and before any synchronous read of fd 0 or /dev/stdin, which reads to EOF. A template with substitutions is not parsed, so any `process.exit(` in it counts. */
+function exitsBeforeInputEnds(node: ts.Node, sf: ts.SourceFile): boolean {
+  if (!ts.isStringLiteral(node) && !ts.isNoSubstitutionTemplateLiteral(node)) return /process\.exit\(/.test(node.getText(sf))
+  const script = ts.createSourceFile('stub.js', node.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const exits: ts.CallExpression[] = []
+  const syncReads: number[] = []
+  const visit = (n: ts.Node): void => {
+    if (ts.isCallExpression(n)) {
+      const callee = n.expression.getText(script)
+      if (callee === 'process.exit') exits.push(n)
+      if (/readFileSync$/.test(callee) && /^(0|['"]\/dev\/stdin['"])$/.test(n.arguments[0]?.getText(script) ?? '')) syncReads.push(n.getEnd())
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(script)
+  return exits.some((exit) => !endsInputListener(exit) && !syncReads.some((end) => end <= exit.getStart(script)))
+}
+
+/** Lines of every string or template literal that prints from a child script without reading stdin, or that exits before its stdin ends, in a test that imports a synchronous hand-off module. */
 function unreadStubLines(file: string, src: string, handOffs: ReadonlySet<string>): number[] {
   const imported = [...src.matchAll(IMPORT)].map((m) => path.resolve(path.dirname(file), m[1] ?? '').replace(/\.js$/, ''))
   if (!imported.some((t) => handOffs.has(t)) || writesAreHandled(src)) return []
@@ -105,7 +133,7 @@ function unreadStubLines(file: string, src: string, handOffs: ReadonlySet<string
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
       const text = node.getText(sf)
-      if (PRINTS.test(text) && !READS_STDIN.test(text)) lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1)
+      if (PRINTS.test(text) && (!READS_STDIN.test(text) || exitsBeforeInputEnds(node, sf))) lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1)
     }
     ts.forEachChild(node, visit)
   }
@@ -153,7 +181,7 @@ function stubsGivenPayloadLines(file: string, src: string): number[] {
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
       const text = node.getText(sf)
-      if ((PRINTS.test(text) || SHELL_ECHO.test(text)) && !READS_STDIN.test(text) && reachedBy(node, reached, declared)) lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1)
+      if ((PRINTS.test(text) || SHELL_ECHO.test(text)) && (!READS_STDIN.test(text) || exitsBeforeInputEnds(node, sf)) && reachedBy(node, reached, declared)) lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1)
     }
     ts.forEachChild(node, visit)
   }
@@ -206,7 +234,7 @@ describe('child process stdin writes in tests', () => {
     expect(offenders).toEqual([])
   })
 
-  it('flags a non-reading stub only in a test that imports a synchronous hand-off, so the stub scan above cannot pass vacuously', () => {
+  it('flags a stub that does not read stdin or exits before it ends, only in a test that imports a synchronous hand-off, so the stub scan above cannot pass vacuously', () => {
     const handOffs = new Set([path.join(SRC, 'hook')])
     const file = path.join(TESTS, 'a.test.ts')
     const imp = "import { run } from '../src/hook.js'\n"
@@ -217,6 +245,10 @@ describe('child process stdin writes in tests', () => {
     expect(flagged(stub)).toEqual([])
     expect(flagged(`import { run } from '../src/other.js'\n${stub}`)).toEqual([])
     expect(flagged(`${imp}const script = "process.stdin.resume(); process.stdout.write('{}')"\n`)).toEqual([])
+    expect(flagged(`${imp}const script = "process.stdin.resume(); process.stdout.write('{}'); process.exit(0)"\n`), 'exits with stdin unread').toEqual([2])
+    expect(flagged(`${imp}const script = "process.stdin.on('end', () => { process.stdout.write('{}'); process.exit(0) })"\n`), 'exits inside the end listener').toEqual([])
+    expect(flagged(`${imp}const script = "const s = require('fs').readFileSync(0, 'utf8'); process.stdout.write(s); process.exit(0)"\n`), 'reads fd 0 to EOF before exiting').toEqual([])
+    expect(flagged(`${imp}const script = "process.stdout.write('{}'); process.exit(0); process.stdin.resume()"\n`), 'exits before the stdin read it names').toEqual([2])
     expect(flagged(`${imp}${stub}child.stdin!.on('error', () => undefined)\nchild.stdin!.end('{}')\n`)).toEqual([])
     expect(flagged(`${imp}const s = 'x'\nconst t = \`process.stdout.write(\${s})\`\n`)).toEqual([3])
   })
@@ -239,6 +271,7 @@ describe('child process stdin writes in tests', () => {
     expect(reached("const stubPath = 'x.js'", `fs.writeFileSync(stubPath, "${stub}")`, 'spawnSync(process.execPath, [stubPath], { input: \'{}\' })')).toEqual([1])
     expect(reached("const script = \"echo '{}'\"", "spawnSync('sh', ['-c', script], { input: '{}' })")).toEqual([0])
     expect(reached(`const script = "process.stdin.resume(); ${stub}"`, "spawnSync(process.execPath, ['-e', script], { input: '{}' })")).toEqual([])
+    expect(reached(`const script = "process.stdin.resume(); ${stub}; process.exit(0)"`, "spawnSync(process.execPath, ['-e', script], { input: '{}' })"), 'exits with the payload unread').toEqual([0])
     expect(reached("const script = \"cat >/dev/null; echo '{}'\"", "spawnSync('sh', ['-c', script], { input: '{}' })")).toEqual([])
     expect(reached(`const script = "${stub}"`, "spawnSync(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })")).toEqual([])
     expect(reached(`const script = "${stub}"`, "spawnSync(process.execPath, ['-e', script], { input: '{}', stdio: ['inherit', 'pipe', 'pipe'] })")).toEqual([])
