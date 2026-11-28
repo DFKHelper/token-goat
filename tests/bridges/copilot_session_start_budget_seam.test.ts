@@ -50,7 +50,7 @@ it('runs the handler and returns its context under the longest seam budget, what
   const entry = join(fixture.root, 'context-entry.cjs')
   const ran = join(fixture.root, 'handler.ran')
   const response = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'SEAM CONTEXT' } }
-  writeFileSync(entry, `require('node:fs').writeFileSync(${JSON.stringify(ran)}, 'x')\nprocess.stdout.write(${JSON.stringify(JSON.stringify(response))})\n`)
+  writeFileSync(entry, `process.stdin.resume(); process.stdin.on('end', () => { require('node:fs').writeFileSync(${JSON.stringify(ran)}, 'x'); process.stdout.write(${JSON.stringify(JSON.stringify(response))}) })\n`)
   const run = spawnSync(process.execPath, [fixture.shim, 'sessionStart', entry], {
     cwd: fixture.project,
     input: JSON.stringify({ sessionId: 's1', cwd: fixture.project }),

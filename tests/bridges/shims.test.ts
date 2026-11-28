@@ -226,8 +226,7 @@ describe('the Claude Code shim cannot block a tool call by failing', () => {
     const entry = join(dir, 'token-goat.mjs')
     // The child prints a decision AND fails. Exiting non-zero with no output would be caught by the empty-stdout guard too, so this is the only shape that isolates the exit-status check: a token-goat that crashed halfway through printing must not have its half-decision honoured.
     const deny = JSON.stringify({ decision: 'deny', reason: 'half-written' })
-    writeFileSync(entry, `process.stdout.write(${JSON.stringify(deny)})
-process.exit(1)
+    writeFileSync(entry, `process.stdin.resume(); process.stdin.on('end', () => { process.stdout.write(${JSON.stringify(deny)}); process.exit(1) })
 `)
 
     const { status, out } = runShim(['pre_tool_use', entry], '{"tool_name":"Read","tool_input":{"file_path":"x"}}')
@@ -293,7 +292,7 @@ describe('bridge hook shims try the resident hook server first', () => {
     const clientLog = join(dir, 'client-calls.log')
     const hookLibLog = join(dir, 'hooklib-calls.log')
     const entryPath = join(dir, 'token-goat.cjs')
-    writeFileSync(entryPath, `require('fs').writeFileSync(${JSON.stringify(spawnedMarker)}, 'spawned')\nprocess.stdout.write('{}')\n`, 'utf8')
+    writeFileSync(entryPath, `process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync(${JSON.stringify(spawnedMarker)}, 'spawned'); process.stdout.write('{}') })\n`, 'utf8')
     if (client !== 'none') writeFileSync(join(dir, 'token-goat-hook-client.mjs'), fakeModule('relayViaServer', 'FROM-RESIDENT-SERVER via mjs', clientLog), 'utf8')
     if (client === 'both') writeFileSync(join(dir, 'token-goat-hook-client.cjs'), fakeModule('relayViaServer', 'FROM-RESIDENT-SERVER via cjs', clientLog, 'cjs'), 'utf8')
     writeFileSync(join(dir, 'token-goat-hook.mjs'), fakeModule('relayInProcess', 'FROM-HOOK-LIBRARY', hookLibLog), 'utf8')

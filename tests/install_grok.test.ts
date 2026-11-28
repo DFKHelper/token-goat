@@ -275,9 +275,9 @@ describe('GROK_HOOK_SCRIPT', () => {
     const cwd = mkIsolated()
     const scriptPath = process.platform === 'win32' ? path.join(cwd, 'token-goat.cmd') : path.join(cwd, 'token-goat')
     if (process.platform === 'win32') {
-      fs.writeFileSync(scriptPath, '@echo off\r\nexit /b 1\r\n', 'utf8')
+      fs.writeFileSync(scriptPath, '@echo off\r\nfindstr "^" >nul\r\nexit /b 1\r\n', 'utf8')
     } else {
-      fs.writeFileSync(scriptPath, '#!/bin/sh\nexit 1\n', 'utf8')
+      fs.writeFileSync(scriptPath, '#!/bin/sh\ncat >/dev/null\nexit 1\n', 'utf8')
       fs.chmodSync(scriptPath, 0o755)
     }
     const env = { ...process.env, PATH: cwd + path.delimiter + (process.env['PATH'] ?? '') }
