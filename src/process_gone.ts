@@ -25,7 +25,8 @@ export interface TreeEndSeam {
 function psRows(args: readonly string[], budgetMs: number): string[][] | null {
   // A spent budget is a failed run: a zero spawnSync timeout means no timeout at all, so the call never reaches spawnSync.
   if (budgetMs <= 0) return null
-  const run = spawnSync('ps', args, { encoding: 'utf8', timeout: Math.ceil(budgetMs), windowsHide: true })
+  // SIGKILL, not SIGTERM: a ps that ignores SIGTERM would hold the call past its timeout.
+  const run = spawnSync('ps', args, { encoding: 'utf8', timeout: Math.ceil(budgetMs), killSignal: 'SIGKILL', windowsHide: true })
   if (run.error !== undefined || run.status !== 0 || typeof run.stdout !== 'string') return null
   const rows = run.stdout.split('\n').map((line) => line.trim().split(/\s+/)).filter((row) => row[0] !== '')
   return rows.every((row) => /^\d+$/.test(row[0] ?? '')) ? rows : null
