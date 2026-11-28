@@ -2,7 +2,7 @@ import type * as ChildProcessModule from 'node:child_process'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { stillRunning, type TreeEndSeam } from '../src/process_gone.js'
+import { groupHasLiveMember, stillRunning, type TreeEndSeam } from '../src/process_gone.js'
 import type { TokenCarrierLookup } from '../src/process_tree.js'
 
 // `ps` answers a scripted process table for `ps -A` (one table per call, the last one repeating), a row per pid asked for `ps -p` (102 a zombie) unless `listed` scripts that run, and the group rows for `ps -A -o pid=,pgid=,stat=` from `groupListed`.
@@ -18,12 +18,14 @@ const ps = vi.hoisted(() => ({
   listed: null as PsRun | null,
   listedThrows: false,
   groupListed: { status: 0, stdout: '' } as PsRun,
+  onRun: null as ((args: readonly string[], timeout: number) => void) | null,
 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const scripted = ((file: string, args: readonly string[], opts?: { timeout?: number }) => {
     if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
+    ps.onRun?.(args, opts?.timeout ?? -1)
     if (args.some((arg) => arg.includes('pgid='))) return { ...ps.groupListed, pid: 0, output: [], signal: null }
     if (args.includes('-A')) {
       const table = ps.tables.length > 1 ? ps.tables.shift() : ps.tables[0]
@@ -54,6 +56,7 @@ afterEach(() => {
   ps.listed = null
   ps.listedThrows = false
   ps.groupListed = { status: 0, stdout: '' }
+  ps.onRun = null
   Object.defineProperty(process, 'platform', realPlatform)
 })
 
@@ -159,17 +162,66 @@ describe('the token carrier pass cap', () => {
   })
 })
 
-describe('a ps run that lists no row for a pid reads that pid as gone', () => {
-  // Provenance: HAND-DERIVED from the rule in the brief (a ps run that succeeded and listed no row for a pid makes it gone; a failed or unparseable run keeps every pid running), with the rows scripted through the ps mock.
+describe('a ps run that lists no row for a pid re-probes that pid', () => {
+  // Provenance: HAND-DERIVED from kill(2) (signal 0 answers ESRCH only for a pid that no longer exists, and EPERM for one owned by another user) and from the ps row rules; a failed or unparseable run keeps every pid running. Rows scripted through the ps mock.
   const allKilledOk = (): void => {
     vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill)
   }
 
-  it('a successful ps run without a row for a pid, or with a zombie row, reads those pids as gone', () => {
+  /** Signal 0 to pid 101 succeeds on the first probe and answers as scripted on the re-probe that follows a ps run which listed no row for it. */
+  const reprobeAnswers = (answer: 'esrch' | 'eperm'): void => {
+    let probes = 0
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid !== 101 || signal !== 0) return true
+      probes++
+      if (probes === 1) return true
+      if (answer === 'esrch') throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+      throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+    }) as typeof process.kill)
+  }
+
+  it('a successful ps run that lists a zombie reads it as gone, and re-probes a pid it lists no row for', () => {
     allKilledOk()
     ps.listed = { status: 0, stdout: '103 S\n102 Z\n' }
     const clock = fakeClock()
-    expect(stillRunning([101, 102, 103], { now: clock.now, pause: clock.pause }), 'pid 101 has no row and 102 is a zombie, so only 103 is running').toEqual([103])
+    expect(stillRunning([101, 102, 103], { now: clock.now, pause: clock.pause }), 'pid 101 has no row but still answers signal 0, so it runs; 102 is a zombie, so only 101 and 103 are running').toEqual([101, 103])
+  })
+
+  it('an unlisted pid whose re-probe answers EPERM reads as running', () => {
+    reprobeAnswers('eperm')
+    ps.listed = { status: 0, stdout: '' }
+    const clock = fakeClock()
+    expect(stillRunning([101], { now: clock.now, pause: clock.pause }), 'EPERM on the re-probe means the pid exists under another user, so it is running').toEqual([101])
+  })
+
+  it('an unlisted pid whose re-probe answers ESRCH reads as gone', () => {
+    reprobeAnswers('esrch')
+    ps.listed = { status: 0, stdout: '' }
+    const clock = fakeClock()
+    expect(stillRunning([101], { now: clock.now, pause: clock.pause }), 'ESRCH on the re-probe is the exit race: the pid is gone').toEqual([])
+  })
+
+  it('a group probe after a ps run that spent the whole budget gets no time and reads busy without a second ps run', () => {
+    reprobeAnswers('esrch')
+    ps.listed = { status: 0, stdout: '' }
+    const clock = fakeClock()
+    const runs: string[][] = []
+    const budgets: number[] = []
+    ps.onRun = (args, timeout) => {
+      runs.push([...args])
+      clock.spend(timeout)
+    }
+    const seam: TreeEndSeam = {
+      now: clock.now,
+      pause: clock.pause,
+      groupBusy: (pgid, budget) => {
+        budgets.push(budget)
+        return groupHasLiveMember(pgid, budget)
+      },
+    }
+    expect(stillRunning([101], seam), 'the group of 101 is busy: its probe had no budget left to read the group').toEqual([101])
+    expect(budgets, 'the group probe was handed the 0 ms the ps run left').toEqual([0])
+    expect(runs.filter((args) => args.some((arg) => arg.includes('pgid='))), 'no ps run listed the group').toEqual([])
   })
 
   it('a ps run that exits non-zero keeps every pid it was asked about running', () => {
