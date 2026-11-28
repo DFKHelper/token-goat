@@ -764,7 +764,7 @@ function withFakeTokenGoat(cwd: string, jsonStdout: string): NodeJS.ProcessEnv {
 function withFakeHookOutput(cwd: string, response: string): NodeJS.ProcessEnv {
   installStartupOwner(cwd)
   const entryPath = path.join(cwd, 'fake-hook-output.js')
-  fs.writeFileSync(entryPath, `process.stdout.write(${JSON.stringify(response)})\n`, 'utf8')
+  fs.writeFileSync(entryPath, `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(response)}))\n`, 'utf8')
   return { ...process.env, ...CLOCKLESS_SESSION_START, [SHIM_ENTRY_ENV]: entryPath }
 }
 
@@ -776,7 +776,7 @@ function writeFakeEntry(cwd: string): { entryPath: string; capturePath: string }
   const captureLiteral = JSON.stringify(capturePath)
   fs.writeFileSync(
     entryPath,
-    `require('fs').writeFileSync(${captureLiteral}, JSON.stringify(process.argv.slice(2)))\nprocess.stdout.write('{}')\n`,
+    `process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync(${captureLiteral}, JSON.stringify(process.argv.slice(2))); process.stdout.write('{}') })\n`,
     'utf8',
   )
   return { entryPath, capturePath }
@@ -839,7 +839,7 @@ describe('COPILOT_CLI_HOOK_SCRIPT', () => {
     const fixture = treeFixture()
     const entry = path.join(fixture.root, 'fake-entry.js')
     const capturePath = path.join(fixture.root, 'captured-argv.json')
-    fs.writeFileSync(entry, `require('fs').writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(process.argv.slice(2)))\nprocess.stdout.write('{}')\n`, 'utf8')
+    fs.writeFileSync(entry, `process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(process.argv.slice(2))); process.stdout.write('{}') })\n`, 'utf8')
     const sessionId = 'forwards-session-start'
     const result = await runTreeShim({ fixture, entry, quietLimitMs: 20_000, payload: { sessionId, cwd: fixture.project } }).done
     await assertTreeDead(fixture)
@@ -856,7 +856,7 @@ describe('COPILOT_CLI_HOOK_SCRIPT', () => {
     const fixture = treeFixture()
     const entry = path.join(fixture.root, 'fake-hook-output.js')
     const response = JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'ROUTING GATE' } })
-    fs.writeFileSync(entry, `process.stdout.write(${JSON.stringify(response)})\n`, 'utf8')
+    fs.writeFileSync(entry, `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(response)}))\n`, 'utf8')
     const sessionId = 'surfaces-session-start-context'
     const result = await runTreeShim({ fixture, entry, quietLimitMs: 20_000, payload: { sessionId, cwd: fixture.project } }).done
     await assertTreeDead(fixture)
@@ -965,7 +965,7 @@ describe('COPILOT_CLI_HOOK_SCRIPT', () => {
     const entryPath = path.join(cwd, 'slow-entry.js')
     fs.writeFileSync(
       entryPath,
-      `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500)\nprocess.stdout.write(JSON.stringify({ decision: 'block', reason: 'slow but decided' }))\n`,
+      `process.stdin.resume(); process.stdin.on('end', () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500); process.stdout.write(JSON.stringify({ decision: 'block', reason: 'slow but decided' })) })\n`,
       'utf8',
     )
     const scriptPath = path.join(cwd, 'shim.js')

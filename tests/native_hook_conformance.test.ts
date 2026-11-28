@@ -221,7 +221,7 @@ describe('data directory', () => {
   })
 
   /** ASCII-only JSON of what a Node process sees for `names` and os.homedir(), so it survives any console encoding in between. */
-  const PROBE = `const e = {}; for (const n of process.argv.slice(2)) e[n] = process.env[n] ?? null; const s = JSON.stringify({ env: e, homedir: require('os').homedir() }); process.stdout.write(s.replace(/[^\\x00-\\x7f]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\\n')`
+  const PROBE = `process.stdin.resume(); process.stdin.on('end', () => { const e = {}; for (const n of process.argv.slice(2)) e[n] = process.env[n] ?? null; const s = JSON.stringify({ env: e, homedir: require('os').homedir() }); process.stdout.write(s.replace(/[^\\x00-\\x7f]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\\n') })`
 
   it.runIf(WIN)('decodes an environment value holding an unpaired surrogate the way Node does', () => {
     // Node's own spawn cannot put a lone surrogate into a child's environment (it encodes the string as UTF-8 first), so PowerShell, whose strings are raw UTF-16, sets it.
@@ -655,7 +655,7 @@ describe.runIf(NATIVE_TARGET)('the registered command of every host and event', 
     const bundle = path.join(registered, 'bundle')
     const target = path.join(bundle, 'native', `${process.platform}-${process.arch}`)
     fs.mkdirSync(target, { recursive: true })
-    fs.writeFileSync(path.join(bundle, 'token-goat.mjs'), "process.stdout.write('{}')\n")
+    fs.writeFileSync(path.join(bundle, 'token-goat.mjs'), "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{}'))\n")
     fs.copyFileSync(bin, path.join(target, WIN ? 'tg-hook.exe' : 'tg-hook'))
     process.argv[1] = path.join(bundle, 'token-goat.mjs')
     process.env['TOKEN_GOAT_NATIVE_HOOKS'] = '1'

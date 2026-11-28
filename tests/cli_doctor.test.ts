@@ -1651,7 +1651,7 @@ describe('cli_doctor', () => {
 
     it('returns fail when the hook does not return valid JSON on stdout', () => {
       const scriptPath = path.join(tempDir, 'token-goat-shim.js')
-      fs.writeFileSync(scriptPath, "process.stdout.write('not json')")
+      fs.writeFileSync(scriptPath, "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('not json'))")
       const configPath = path.join(tempDir, 'token-goat.json')
       writeConfig(configPath, {
         preToolUse: [{ type: 'command', command: `"${process.execPath}" "${scriptPath}"`, timeoutSec: 60 }],
@@ -1668,7 +1668,7 @@ describe('cli_doctor', () => {
       const mockedSpawnSync = spawnSync as unknown as ReturnType<typeof vi.fn>
       mockedSpawnSync.mockClear()
       const stubPath = path.join(tempDir, 'instant-hook.js')
-      fs.writeFileSync(stubPath, "process.stdout.write('{}')")
+      fs.writeFileSync(stubPath, "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{}'))")
       const scriptPath = path.join(tempDir, 'token-goat-shim.js')
       fs.writeFileSync(scriptPath, COPILOT_CLI_HOOK_SCRIPT)
       const configPath = path.join(tempDir, 'token-goat.json')
@@ -1714,7 +1714,7 @@ describe('cli_doctor', () => {
     // HAND-DERIVED: the installed shim is compared with the script this build's installer writes. The config command runs a stub that answers '{}', so the launch checks pass without spawning the real bundle, and the shim file on its own decides between ok and the drift warning.
     function writeStubbedInstall(shimText: string): { configPath: string; scriptPath: string } {
       const stubPath = path.join(tempDir, 'stub-hook.js')
-      fs.writeFileSync(stubPath, "process.stdout.write('{}')")
+      fs.writeFileSync(stubPath, "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{}'))")
       const scriptPath = path.join(tempDir, 'token-goat-shim.js')
       fs.writeFileSync(scriptPath, shimText)
       const configPath = path.join(tempDir, 'token-goat.json')
@@ -1752,7 +1752,7 @@ describe('cli_doctor', () => {
       fs.mkdirSync(hooksDir, { recursive: true })
       const marker = path.join(tempDir, 'repo', 'ran.txt')
       const hook = path.join(hooksDir, 'hook.js')
-      fs.writeFileSync(hook, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran'); process.stdout.write('{}')`)
+      fs.writeFileSync(hook, `process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran'); process.stdout.write('{}') })`)
       const scriptPath = path.join(hooksDir, 'token-goat-shim.cjs')
       fs.writeFileSync(scriptPath, COPILOT_CLI_HOOK_SCRIPT)
       const configPath = path.join(hooksDir, 'token-goat.json')
@@ -1819,7 +1819,7 @@ describe('cli_doctor', () => {
       const hooksDir = path.join(tempDir, 'hooks')
       fs.mkdirSync(hooksDir, { recursive: true })
       const legacy = path.join(hooksDir, 'token-goat-shim.js')
-      fs.writeFileSync(legacy, "process.stdout.write('{}')")
+      fs.writeFileSync(legacy, "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{}'))")
       const configPath = path.join(hooksDir, 'token-goat.json')
       writeConfig(configPath, { preToolUse: [{ type: 'command', command: `"${process.execPath}" "${legacy}" preToolUse`, timeoutSec: 60 }] })
 
