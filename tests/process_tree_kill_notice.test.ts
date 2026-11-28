@@ -1,4 +1,4 @@
-// A failed tree kill is reported on stderr, except when the failure is the root already being gone, which is not one. The tree helper (taskkill on Windows, ps on POSIX) is forced to answer by standing in for it in the spawnSync seam the module already calls; every other spawnSync goes to the real one. Provenance: HAND-DERIVED for the rule (a failed kill is reported once; a vanished root is silent). FORMAT-DERIVED for the status: 128 is taskkill's "process not found" exit, from Microsoft's taskkill documentation (learn.microsoft.com, windows-commands/taskkill) and the Windows error ERROR_WAIT_NO_CHILDREN (128). The status cases are Windows-only because they are taskkill's codes; the stand-in there is a live child, so the only thing that differs from a vanished root is the status the helper reports.
+// A failed tree kill is reported on stderr, and a root observed gone is a success whatever status the helper gave. The tree helper (taskkill on Windows, ps on POSIX) is forced to answer by standing in for it in the spawnSync seam the module already calls; every other spawnSync goes to the real one. Provenance: HAND-DERIVED for the rule (a failed kill is reported once; a vanished root is silent). FORMAT-DERIVED for the status: 128 is taskkill's "process not found" exit, from Microsoft's taskkill documentation (learn.microsoft.com, windows-commands/taskkill) and the Windows error ERROR_WAIT_NO_CHILDREN (128). The status cases are Windows-only because they are taskkill's codes; the stand-in there is a live child, so the probe sees a running root whatever status the helper reports.
 import type * as ChildProcessModule from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -61,8 +61,8 @@ describe('a failed tree kill is reported once', () => {
 })
 
 describe.skipIf(process.platform !== 'win32')('taskkill statuses', () => {
-  it('status 128 (process not found) prints nothing', () => {
-    expect(killWith(128).written, 'a vanished root was reported as a failed kill').toEqual([])
+  it('status 128 (process not found) on a root still running is reported, not taken as ended', () => {
+    expect(killWith(128).written, 'a 128 answer on a running root went unreported').toHaveLength(1)
   })
 
   it('status 128 still ends a root that is alive, through its handle', () => {

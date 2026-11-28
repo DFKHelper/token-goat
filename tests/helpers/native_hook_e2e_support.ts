@@ -410,7 +410,7 @@ export function endLaunched(sb: Sandbox): void {
     const ended = killProcessTree(child.pid)
     if (ended.ok) continue
     child.kill('SIGKILL')
-    if (!ended.gone) failed.push(child.pid)
+    failed.push(child.pid)
   }
   if (failed.length > 0) throw new Error(`could not end the launched hook client tree of pid ${failed.join(', ')}`)
 }

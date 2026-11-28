@@ -16,11 +16,10 @@ const MAX_FREEZE_PASSES = 64
 // The signals that end a CLI run from outside. SIGHUP is the terminal closing; on Windows Node emulates it for a console close, and SIGTERM is never delivered there.
 const OWNER_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP']
 
-/** The outcome of ending a tree: `ok` is false only when a live tree could not be ended with certainty, with the reason in `note`; `gone` marks the one failure where the root no longer exists (taskkill status 128, "process not found"), so the caller prints nothing about it, but the root is still ended through its handle, which does nothing to an exited child. */
+/** The outcome of ending a tree: `ok` is false only when a live tree could not be ended with certainty, with the reason in `note`. */
 export interface KillResult {
   ok: boolean
   note?: string
-  gone?: boolean
 }
 
 function taskkillPath(): string {
@@ -71,8 +70,11 @@ export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {})
   if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return { ok: true }
   if (process.platform === 'win32') {
     const result = spawnSync(taskkillPath(), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: HELPER_TIMEOUT_MS })
-    if (result.status === 0) return { ok: true }
-    return { ok: false, note: `taskkill ended with ${result.status === null ? (result.error?.message ?? 'no status') : `status ${result.status}`}`, gone: result.status === 128 }
+    // Whatever taskkill answered, the tree counts as ended only once the root is observed gone.
+    const survivors = stillRunning([pid], seam)
+    if (survivors.length === 0) return { ok: true }
+    const status = result.status === null ? (result.error?.message ?? 'no status') : `status ${result.status}`
+    return { ok: false, note: `taskkill ended with ${status}, and pid ${survivors.join(', ')} still running` }
   }
   signalPid(pid, 'SIGSTOP')
   let rootFailure: string | undefined
@@ -203,7 +205,7 @@ export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exited
     if (!Number.isInteger(pid) || ppid !== root || created === undefined || !Number.isFinite(created)) continue
     if (created < spawnedAt || created > exitedAt) continue
     const killed = killProcessTree(pid)
-    if (!killed.ok && killed.gone !== true) result = killed
+    if (!killed.ok) result = killed
   }
   return result
 }
@@ -299,8 +301,7 @@ export function spawnOwned(file: string, args: string[], options: SpawnOptions):
     }
     const result = killProcessTree(child.pid)
     if (result.ok || ended) return
-    // A root that was already gone by the time taskkill ran is not a failure worth a line, but taskkill may also say that of a root that still runs, so the handle is ended either way.
-    if (result.gone !== true) process.stderr.write(`[token-goat: could not end the process tree of pid ${child.pid}: ${result.note ?? 'unknown reason'}]\n`)
+    process.stderr.write(`[token-goat: could not end the process tree of pid ${child.pid}: ${result.note ?? 'unknown reason'}]\n`)
     // A tree kill that failed reached nothing (taskkill unreachable or wedged), so a caller waiting on the child's exit would wait for ever; the handle Node owns ends the root itself and cannot hit a reused pid, which a signal to the bare pid could.
     child.kill('SIGKILL')
   }

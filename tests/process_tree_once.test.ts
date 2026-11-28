@@ -136,18 +136,17 @@ describe.skipIf(process.platform === 'win32')('a tree that is forking while it i
   })
 })
 
-describe.skipIf(process.platform !== 'win32')('a failed taskkill is reported, not retried with a bare pid kill', () => {
-  it('returns the failure and signals no pid itself', async () => {
+describe.skipIf(process.platform !== 'win32')('a taskkill of a pid that is gone is confirmed by the liveness probe', () => {
+  it('returns success once the pid is observed gone, and signals no pid itself', async () => {
     const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true })
     children.push(gone)
     await new Promise<void>((resolve) => gone.once('close', () => resolve()))
     const kill = vi.spyOn(process, 'kill')
     const result = killProcessTree(gone.pid)
-    const signalled = kill.mock.calls.length
+    const signalled = kill.mock.calls.filter(([, signal]) => signal !== 0).length
     vi.restoreAllMocks()
-    expect(result.ok, 'taskkill of a pid that is gone reported success').toBe(false)
-    expect(result.note).toMatch(/taskkill/)
-    expect(signalled, 'the failure was papered over with a bare process.kill').toBe(0)
+    expect(result.ok, 'taskkill of a pid that is gone was not confirmed as ended').toBe(true)
+    expect(signalled, 'the tree end was papered over with a bare process.kill').toBe(0)
   })
 })
 

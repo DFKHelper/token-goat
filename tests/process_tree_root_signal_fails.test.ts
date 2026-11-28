@@ -51,7 +51,6 @@ describe('a root that refuses a signal', () => {
     expect(result.ok, 'a root that refused the signal was read as ended').toBe(false)
     expect(result.note).toContain('EPERM')
     expect(result.note).toContain(String(ROOT_PID))
-    expect(result.gone, 'a refusing root is alive, not gone').toBeUndefined()
   })
 
   it('EPERM on the root does not stop the descendants from being stopped and killed', () => {
