@@ -1436,7 +1436,7 @@ describe('cli_doctor', () => {
 
       it('resolves a direct node.exe entry from PATH before probing', async () => {
         const stubPath = path.join(tempDir, 'direct-path-hook.js')
-        fs.writeFileSync(stubPath, "process.stdout.write('{}')")
+        fs.writeFileSync(stubPath, "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{}'))")
         const scriptPath = path.join(tempDir, 'token-goat-shim.js')
         fs.writeFileSync(scriptPath, COPILOT_CLI_HOOK_SCRIPT)
         const configPath = path.join(tempDir, 'token-goat.json')
@@ -1546,7 +1546,7 @@ describe('cli_doctor', () => {
 
     it('probes direct exec and args without a shell and returns valid JSON', async () => {
       const stubPath = path.join(tempDir, 'direct-hook.js')
-      fs.writeFileSync(stubPath, "process.stdout.write('{}')")
+      fs.writeFileSync(stubPath, "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{}'))")
       const scriptPath = path.join(tempDir, 'token-goat-shim.js')
       fs.writeFileSync(scriptPath, COPILOT_CLI_HOOK_SCRIPT)
       const configPath = path.join(tempDir, 'token-goat.json')
