@@ -104,15 +104,23 @@ export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {})
   // Deepest first, root last; every member is stopped, so the order only matters for tidiness. A member is killed only if the last listing, taken just before, still shows it under the root: one that left the table or was reparented is not proven ours.
   const proven = new Set(lastTable === null ? [] : descendantsOf(pid, lastTable))
   const signalled: number[] = []
+  const unproven: number[] = []
   for (const p of [...frozen].reverse()) {
-    if (p !== pid && !proven.has(p)) continue
+    if (p !== pid && !proven.has(p)) {
+      unproven.push(p)
+      continue
+    }
     signalled.push(p)
     const failure = signalPid(p, 'SIGKILL')
     if (p === pid) rootFailure = failure
   }
-  // The tree is not ended while a member the kill reached is still seen running, so it is named here.
-  const survivors = stillRunning(signalled, seam)
-  if (survivors.length > 0) note = `${survivors.length === 1 ? 'pid' : 'pids'} ${survivors.join(', ')} still running after SIGKILL${note === undefined ? '' : `; ${note}`}`
+  // Every frozen member is verified: proven ones were killed; unproven ones are resumed, not killed, and named.
+  for (const p of unproven) signalPid(p, 'SIGCONT')
+  const survivors = stillRunning([...signalled, ...unproven], seam)
+  const killedLeft = survivors.filter((p) => signalled.includes(p))
+  const resumedLeft = survivors.filter((p) => unproven.includes(p))
+  if (killedLeft.length > 0) note = `${killedLeft.length === 1 ? 'pid' : 'pids'} ${killedLeft.join(', ')} still running after SIGKILL${note === undefined ? '' : `; ${note}`}`
+  if (resumedLeft.length > 0) note = `${resumedLeft.length === 1 ? 'pid' : 'pids'} ${resumedLeft.join(', ')} stopped but not proven ours, resumed and running${note === undefined ? '' : `; ${note}`}`
   // The root's last signal decides: one that refused the stop but took the kill is ended. A root that refuses the kill (EPERM) is still running, so the caller must not read this as an ended tree.
   if (rootFailure !== undefined) note = `pid ${pid} could not be signalled (${rootFailure})${note === undefined ? '' : `; ${note}`}`
   return note === undefined ? { ok: true } : { ok: false, note }
@@ -169,8 +177,10 @@ const procLookup: TokenCarrierLookup = { list: pidsCarryingToken, carries: procC
 /** Ends every process carrying *token*: stop each new one so it cannot fork, repeat, then kill all and report ok only once each killed member is seen gone (a SIGKILLed process is still running until it has exited); each signal follows a fresh identity read, so a pid that stopped carrying the token or cannot be read gets none. */
 export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLookup, seam: TreeEndSeam = {}): KillResult {
   const stopped = new Set<number>()
+  let lastFound: number[] = []
   for (let pass = 0; pass < MAX_FREEZE_PASSES; pass++) {
     const fresh = io.list(token, stopped)
+    lastFound = fresh
     if (fresh.length === 0) break
     for (const pid of fresh) {
       if (io.carries(pid, token) !== true) continue
@@ -185,8 +195,10 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLo
     killed.push(pid)
   }
   const survivors = stillRunning(killed, seam)
-  if (survivors.length === 0) return { ok: true }
-  return { ok: false, note: `${survivors.length === 1 ? 'pid' : 'pids'} ${survivors.join(', ')} still running after SIGKILL` }
+  const notes: string[] = []
+  if (survivors.length > 0) notes.push(`${survivors.length === 1 ? 'pid' : 'pids'} ${survivors.join(', ')} still running after SIGKILL`)
+  if (lastFound.length > 0) notes.push(`${lastFound.length === 1 ? 'pid' : 'pids'} ${lastFound.join(', ')} still found after ${MAX_FREEZE_PASSES} passes, so more may be unseen`)
+  return notes.length === 0 ? { ok: true } : { ok: false, note: notes.join('; ') }
 }
 
 /** Windows: ends exited-shell children by ppid and start. limit: grandchildren; revisit-when: job object. */

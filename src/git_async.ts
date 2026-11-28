@@ -57,7 +57,7 @@ export function runGitAsync(args: string[], opts: RunGitAsyncOptions = {}): Prom
     const stop = (why: 'timeout' | 'overflow' | 'abort'): void => {
       if (cause !== undefined || settled) return
       cause = why
-      // Synchronous on purpose: OwnedChild.kill is shared with the exit hooks, which cannot wait, and this runs only on a timeout, overflow or abort; a wedged helper costs one HELPER_TIMEOUT_MS (10 s): taskkill is one call on win32, and on POSIX a timed-out ps ends the walk, so only MAX_FREEZE_PASSES (64) ps calls that each answer, in milliseconds in practice, can add to it.
+      // Sync: shared with exit hooks. Bound: HELPER_TIMEOUT_MS per helper call (at most 64 passes), plus GONE_BUDGET_MS.
       owned.kill()
       if (exited) finish(null, null)
     }

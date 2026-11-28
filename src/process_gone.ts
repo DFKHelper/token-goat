@@ -9,35 +9,58 @@ export function sleepSync(ms: number): void {
 // taskkill and ps are local utilities that answer in milliseconds; the bound only keeps a wedged one from holding the caller.
 export const HELPER_TIMEOUT_MS = 10_000
 
-// Checks a killed member gets to be seen gone before the tree end names it as still running.
-const GONE_CHECKS = 20
+// Total wall-clock budget, probes and pauses together, for a killed member to be seen gone.
+const GONE_BUDGET_MS = 500
 const GONE_PAUSE_MS = 25
 
-/** Injected probes for the tree end: `isGone` reads one pid, `pause` waits between checks; both default to the real ones. */
+/** Injected probes for the tree end: `isGone` reads one pid, `pause` waits ms, `now` reads the clock in ms. */
 export interface TreeEndSeam {
   isGone?: (pid: number) => boolean
-  pause?: () => void
+  pause?: (ms: number) => void
+  now?: () => number
 }
 
-/** Whether a signalled member has ended: signal 0 finds no process, or it is a zombie (killed, not yet reaped). */
-function memberGone(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+/** Pids still running: signal 0 finds no process, or `ps` lists one as a zombie (killed, not reaped). */
+function stillAlive(pids: readonly number[], budgetMs: number): number[] {
+  const alive = pids.filter((pid) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+    }
+  })
+  if (alive.length === 0) return alive
+  // budgetMs is above zero at every call (stillRunning stops at zero), and a zero spawnSync timeout means no timeout at all.
+  const listed = spawnSync('ps', ['-o', 'pid=,stat=', '-p', alive.join(',')], { encoding: 'utf8', timeout: Math.ceil(budgetMs), windowsHide: true })
+  const zombies = new Set<number>()
+  for (const line of typeof listed.stdout === 'string' ? listed.stdout.split('\n') : []) {
+    const [pid, stat] = line.trim().split(/\s+/)
+    if (stat?.startsWith('Z') === true) zombies.add(Number(pid))
   }
-  const listed = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, windowsHide: true })
-  return listed.status === 0 && typeof listed.stdout === 'string' && listed.stdout.trim().startsWith('Z')
+  return alive.filter((pid) => !zombies.has(pid))
 }
 
-/** The pids still running after the bounded checks; a pause follows each round that still sees one alive. */
+/** The pids still running: the injected `isGone` per pid, else one bounded `ps` call for the whole pass. */
+function probeAlive(pids: readonly number[], seam: TreeEndSeam, budgetMs: number): number[] {
+  const { isGone } = seam
+  if (isGone === undefined) return stillAlive(pids, budgetMs)
+  return pids.filter((pid) => !isGone(pid))
+}
+
+/** The pids still running once GONE_BUDGET_MS of wall-clock time is spent; each pass probes only what is still alive. */
 export function stillRunning(pids: readonly number[], seam: TreeEndSeam = {}): number[] {
-  const isGone = seam.isGone ?? memberGone
-  const pause = seam.pause ?? (() => sleepSync(GONE_PAUSE_MS))
-  let alive = pids.filter((pid) => !isGone(pid))
-  for (let check = 0; alive.length > 0 && check < GONE_CHECKS; check++) {
-    pause()
-    alive = alive.filter((pid) => !isGone(pid))
+  const now = seam.now ?? (() => performance.now())
+  const pause = seam.pause ?? ((ms: number) => sleepSync(ms))
+  const deadline = now() + GONE_BUDGET_MS
+  let alive = probeAlive(pids, seam, GONE_BUDGET_MS)
+  while (alive.length > 0) {
+    const left = deadline - now()
+    if (left <= 0) break
+    pause(Math.min(GONE_PAUSE_MS, left))
+    const rest = deadline - now()
+    if (rest <= 0) break
+    alive = probeAlive(alive, seam, rest)
   }
   return alive
 }
