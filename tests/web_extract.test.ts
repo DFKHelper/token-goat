@@ -43,32 +43,32 @@ describe('looksLikeHtml', () => {
 })
 
 describe('extractCleanText', () => {
-  it('strips script and style content entirely', () => {
+  it('strips script and style content entirely', async () => {
     const html = '<html><head><style>body{color:red}</style><script>evil()</script></head><body><p>Real text</p></body></html>'
-    const result = extractCleanText(html)
+    const result = await extractCleanText(html)
     expect(result).toContain('Real text')
     expect(result).not.toContain('evil()')
     expect(result).not.toContain('color:red')
   })
 
-  it('drops images entirely instead of rendering alt text as a placeholder', () => {
+  it('drops images entirely instead of rendering alt text as a placeholder', async () => {
     const html = '<body><p>Before</p><img src="x.png" alt="a photo"><p>After</p></body>'
-    const result = extractCleanText(html)
+    const result = await extractCleanText(html)
     expect(result).toContain('Before')
     expect(result).toContain('After')
     expect(result).not.toContain('a photo')
   })
 
-  it('keeps link text but drops the href URL', () => {
+  it('keeps link text but drops the href URL', async () => {
     const html = '<body><a href="https://example.com/very-long-tracking-url">Click here</a></body>'
-    const result = extractCleanText(html)
+    const result = await extractCleanText(html)
     expect(result).toContain('Click here')
     expect(result).not.toContain('https://example.com')
   })
 
-  it('trims leading and trailing whitespace from the result', () => {
+  it('trims leading and trailing whitespace from the result', async () => {
     const html = '<body>   <p>content</p>   </body>'
-    const result = extractCleanText(html)
+    const result = await extractCleanText(html)
     expect(result).toBe(result.trim())
     expect(result).toBe('content')
   })

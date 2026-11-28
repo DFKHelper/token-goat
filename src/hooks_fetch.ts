@@ -102,7 +102,7 @@ export function preFetchHandler(event: HookEvent): HookOutput {
   }
 }
 
-export function postFetchHandler(event: HookEvent): HookOutput {
+export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
   try {
     // Deliberately resolved WITHOUT requiring a session id (unlike the caching path below): the injection scan's contract per README ("every fetched page is scanned for attack patterns") is unconditional, but relay.ts's sessionId derivation falls back to '' for any harness that doesn't send session_id/sessionId on the wire (see its own comment) -- a call from such a harness must still get scanned, even though it has nothing to cache against.
     const urlCtx = resolveWebFetchUrl(event);
@@ -139,7 +139,7 @@ export function postFetchHandler(event: HookEvent): HookOutput {
     const wfCfg = loadConfig().webfetch;
     if (wfCfg.compress_bodies && body.length >= wfCfg.compress_min_bytes && looksLikeHtml(body)) {
       try {
-        storedBody = extractCleanText(body);
+        storedBody = await extractCleanText(body);
       } catch {
         storedBody = body;
       }

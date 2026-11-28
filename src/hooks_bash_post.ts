@@ -430,7 +430,7 @@ function maybeStripAnsiOnly(output: string): HookOutput | null {
 }
 
 // A `curl` GET of an HTML page is the one Bash shape hooks_fetch.ts's WebFetch path already solves and this surface never reached: the harness's delivery cap (see delivery_cap.ts) truncates a Bash result long before article text past the `<head>`/inline CSS/`<script>` preamble arrives, so the model can pay the full cap and still receive zero article content. Modelled on maybeStripAnsiOnly above, but this pass is lossy (extractCleanText drops markup, not just display-only bytes) so, unlike that one, it appends a recall notice pointing at the raw cached copy and prices that notice's own bytes in the net-benefit gate.
-function maybeFoldCurlHtml(cmd: string, output: string, id: string): HookOutput | null {
+async function maybeFoldCurlHtml(cmd: string, output: string, id: string): Promise<HookOutput | null> {
   if (!isCurlGetCommand(cmd) || !looksLikeHtml(output)) return null
   let cfg: { enabled: boolean; disabled_filters: string[] }
   try {
@@ -441,7 +441,7 @@ function maybeFoldCurlHtml(cmd: string, output: string, id: string): HookOutput 
   if (!cfg.enabled || cfg.disabled_filters.includes('curl-html')) return null
   let cleaned: string
   try {
-    cleaned = extractCleanText(output)
+    cleaned = await extractCleanText(output)
   } catch {
     return null
   }
@@ -952,7 +952,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       }
     }
     // A curl of an HTML page is folded before the ansi-only pass, since the ansi pass alone cannot help a page that carries no escape codes at all.
-    const curlHtmlFold = optedOut ? null : maybeFoldCurlHtml(cmd, output, id)
+    const curlHtmlFold = optedOut ? null : await maybeFoldCurlHtml(cmd, output, id)
     if (curlHtmlFold !== null) return curlHtmlFold
     // Deliberately after the delta hint, which keeps its existing priority: a hook returns one channel, and the delta is only reachable on a rerun whose output actually changed. Every other cached command -- including the colourised build runs `isBuildCommand` routes here -- reaches this line, so this is where most escape bytes are removed.
     const ansiOnly = optedOut ? null : maybeStripAnsiOnly(output)
