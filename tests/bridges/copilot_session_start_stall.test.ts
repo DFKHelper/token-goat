@@ -371,6 +371,7 @@ describe('Copilot shared-shim SessionStart deadline', { timeout: 0 }, () => {
       vi.useFakeTimers()
       try {
         const stdin = new PassThrough()
+        stdin.on('error', () => undefined)
         const object = JSON.stringify(copilotPayload('p'))
         const promise = loadReader(stdin)(0)
         let outcome: Outcome = { state: 'pending' }

@@ -22,13 +22,19 @@ import { HARNESS_HOOK_PAYLOADS } from './fixtures/harness_hook_payloads.js'
 const WIN = process.platform === 'win32'
 const SPECIAL_DIR = `tg q'x $y %z% (a) & é`
 
-const STAND_EXE = `const code = process.env.TG_TEST_EXIT === '2' ? 2 : 0
+const STAND_EXE = `process.stdin.resume()
+process.stdin.on('end', () => {
+const code = process.env.TG_TEST_EXIT === '2' ? 2 : 0
 process.stdout.write(JSON.stringify(code === 2 ? { route: 'exe', decision: 'block' } : { route: 'exe' }))
 process.exitCode = code
+})
 `
-const STAND_SHIM = `const code = process.env.TG_TEST_EXIT === '2' ? 2 : 0
+const STAND_SHIM = `process.stdin.resume()
+process.stdin.on('end', () => {
+const code = process.env.TG_TEST_EXIT === '2' ? 2 : 0
 process.stdout.write(JSON.stringify(code === 2 ? { route: 'node', decision: 'block' } : { route: 'node' }))
 process.exitCode = code
+})
 `
 
 function shellProgram(

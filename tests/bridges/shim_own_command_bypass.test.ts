@@ -30,7 +30,7 @@ function writeFakeEntry(cwd: string): { entryPath: string; invokedPath: string }
   const invokedPath = join(cwd, 'invoked.txt')
   writeFileSync(
     entryPath,
-    `require('fs').writeFileSync(${JSON.stringify(invokedPath)}, 'yes')\nprocess.stdout.write('{"hookSpecificOutput":{"additionalContext":"reached real entry"}}')\n`,
+    `process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync(${JSON.stringify(invokedPath)}, 'yes'); process.stdout.write('{"hookSpecificOutput":{"additionalContext":"reached real entry"}}') })\n`,
     'utf8',
   )
   return { entryPath, invokedPath }

@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 // HAND-DERIVED: the old cap was 3000 ms, so an entry that works for 4.5 s before answering is over it by construction, on any machine speed, and well under every harness cap below; the spin is a busy loop so the time passes whatever the scheduler does.
-const SLOW_ENTRY = "const until = Date.now() + 4500\nwhile (Date.now() < until);\nprocess.stdout.write(JSON.stringify({ decision: 'block', reason: 'slow but decided' }))\n"
+const SLOW_ENTRY = "process.stdin.resume()\nprocess.stdin.on('end', () => {\nconst until = Date.now() + 4500\nwhile (Date.now() < until);\nprocess.stdout.write(JSON.stringify({ decision: 'block', reason: 'slow but decided' }))\n})\n"
 
 function runShim(script: string, args: string[]): { status: number | null; stdout: string } {
   const dir = mkdtempSync(join(tmpdir(), 'tg-shim-cap-'))

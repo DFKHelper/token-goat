@@ -57,7 +57,7 @@ function setupPoisonedEntryWithRealHookLib(_cwd: string): { entryPath: string; m
     const markerLiteral = JSON.stringify(markerPath)
     writeFileSync(
       entryPath,
-      `require('fs').writeFileSync(${markerLiteral}, 'spawned')\nprocess.stdout.write('{}')\n`,
+      `process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync(${markerLiteral}, 'spawned'); process.stdout.write('{}') })\n`,
       'utf8',
     )
     // Enforce the expansion above rather than trusting it: a surviving `~` segment does not fail here, it fails much later as an opaque "Failed to load url ...%7E1..." collection error for the entire file.

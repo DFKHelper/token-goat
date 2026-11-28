@@ -232,7 +232,7 @@ function writeFakeEntry(cwd: string, jsonStdout = '{}'): { entryPath: string; ca
   const bodyLiteral = JSON.stringify(jsonStdout)
   fs.writeFileSync(
     entryPath,
-    `require('fs').writeFileSync(${captureLiteral}, JSON.stringify(process.argv.slice(2)))\nprocess.stdout.write(${bodyLiteral})\n`,
+    `process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync(${captureLiteral}, JSON.stringify(process.argv.slice(2))); process.stdout.write(${bodyLiteral}) })\n`,
     'utf8',
   )
   return { entryPath, capturePath }
