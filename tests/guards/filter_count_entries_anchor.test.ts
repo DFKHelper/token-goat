@@ -7,10 +7,11 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { COUNTED_GROUPS } from '../../src/filter_counts.js'
+import { codeHalf } from '../helpers/code_half.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-/** The source with every full-line comment (`//`, `/*`, ` *`) removed, so an anchor that survives only in a comment is not found. */
+/** The source with comments cut; string and regex contents stay, since a rule name may be a string or a regex. */
 function codeOf(source: string): string {
   return source
     .split('\n')
@@ -18,6 +19,7 @@ function codeOf(source: string): string {
       const t = line.trimStart()
       return !(t.startsWith('//') || t.startsWith('/*') || t.startsWith('*'))
     })
+    .map((line) => codeHalf(line).live)
     .join('\n')
 }
 

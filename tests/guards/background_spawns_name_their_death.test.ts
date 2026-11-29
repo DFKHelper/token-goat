@@ -8,18 +8,18 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { pinnedPopulation } from './population.js'
+import { codeHalf } from '../helpers/code_half.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = path.join(HERE, '..', '..', 'src')
 
 const OWNER_COMMENT = /\/\/\s*owner:.*\bdies when\b/
 
-/** The code half of a line: a trailing `//` comment and a whole-line comment are cut off, so prose that mentions `detached` or `.unref()` never matches. */
+/** The code half of a line: comments are cut and string contents blanked, so prose or a string that mentions `detached` never matches. */
 function codeOf(line: string): string {
   const trimmed = line.trim()
   if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return ''
-  const at = line.search(/\s\/\/\s/)
-  return at === -1 ? line : line.slice(0, at)
+  return codeHalf(line).code
 }
 
 /** Names this file binds to a child process: assigned from a spawning call, or declared with the ChildProcess type. A timer's `.unref()` is a different thing (it only stops the timer holding the loop open) and is not matched. */

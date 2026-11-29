@@ -34,19 +34,42 @@ function scannedDocs(): string[] {
   return ['README.md', ...docs]
 }
 
-/** The claims in one file's lines. A claim wrapped onto the next line is read from the pair, and counts once, on the line it starts. */
+/** The claims in one file's lines, read paragraph by paragraph: a paragraph is a run of lines up to a blank line. */
 function claimsIn(file: string, lines: readonly string[]): Claim[] {
   const claims: Claim[] = []
-  lines.forEach((text, index) => {
-    const joined = `${text} ${lines[index + 1] ?? ''}`
-    for (const match of joined.matchAll(COUNT_RE)) {
-      const start = match.index!
-      if (start >= text.length) continue
-      const end = start + match[0].length
-      if (!OCR_LINE_RE.test(end <= text.length ? text : joined)) continue
-      claims.push({ file, line: index + 1, count: Number(match[1]) })
+  let first = 0
+  while (first < lines.length) {
+    if (lines[first]!.trim() === '') {
+      first++
+      continue
     }
-  })
+    let last = first
+    while (last + 1 < lines.length && lines[last + 1]!.trim() !== '') last++
+    claims.push(...claimsInParagraph(file, lines.slice(first, last + 1), first))
+    first = last + 1
+  }
+  return claims
+}
+
+/** The claims that start in one paragraph, counted once on the line they start; a claim that crosses a break is read against the whole paragraph. */
+function claimsInParagraph(file: string, paragraph: readonly string[], offset: number): Claim[] {
+  const joined = paragraph.join(' ')
+  const starts: number[] = []
+  let at = 0
+  for (const text of paragraph) {
+    starts.push(at)
+    at += text.length + 1
+  }
+  const claims: Claim[] = []
+  for (const match of joined.matchAll(COUNT_RE)) {
+    const start = match.index!
+    const end = start + match[0].length
+    let line = 0
+    while (line + 1 < starts.length && starts[line + 1]! <= start) line++
+    const text = paragraph[line]!
+    if (!OCR_LINE_RE.test(end <= starts[line]! + text.length ? text : joined)) continue
+    claims.push({ file, line: offset + line + 1, count: Number(match[1]) })
+  }
   return claims
 }
 
@@ -102,6 +125,16 @@ describe('claimsIn reads a claim wrapped onto the next line', () => {
   it('does not count a wrapped claim whose pair names no OCR', () => {
     // HAND-DERIVED: a non-OCR figure split across a break is not an OCR claim.
     expect(claimsIn('docs/x.md', ['The parser knows 12', 'languages of its own.'])).toEqual([])
+  })
+  it('reads a claim wrapped over three lines of one paragraph, counted on the line it starts', () => {
+    // HAND-DERIVED: the number starts the second line, the OCR word sits on the first, and no blank line separates them.
+    expect(claimsIn('docs/x.md', ['Text recognition runs on tesseract and', 'supports 16', 'languages for each build.'])).toEqual([
+      { file: 'docs/x.md', line: 2, count: 16 },
+    ])
+  })
+  it('does not read a claim across a blank line', () => {
+    // HAND-DERIVED: the blank line ends the paragraph, so the OCR word above it does not reach the claim below.
+    expect(claimsIn('docs/x.md', ['Text recognition runs on tesseract.', '', 'It supports 16', 'languages.'])).toEqual([])
   })
   it('does not borrow OCR from the next line for a claim that ends on its own line', () => {
     // HAND-DERIVED: the claim ends on line one, which names no OCR, so the next line's OCR does not count it.

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { pinnedPopulation } from './population.js'
+import { codeHalf, type CodeHalf } from '../helpers/code_half.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const TESTS_DIR = path.join(HERE, '..')
@@ -41,8 +42,6 @@ const ALLOWED: readonly Allowed[] = [
   { file: 'resident_process.test.ts', text: 'terminateProcessTree(pid, true)', reason: 'the refusal cases: pids 0, 1, -1 and this process and its parent must be refused, so nothing is signalled' },
   { file: 'process_kill_waits_for_death.test.ts', text: 'terminateProcessTree(TARGET', reason: 'TARGET is a made-up pid, and every row installs the kill_spy process.kill stand-in before the call, so no real signal is sent' },
   { file: 'process_tree_liveness_budget.test.ts', text: 'terminateProcessTree(ROOT, true)', reason: 'ROOT is a made-up pid, and posixGroupKill installs the process.kill spy, the linux platform override and the clock before the one call, so no real signal is sent' },
-  { file: 'guards/src_kill_sites_ratchet.test.ts', text: "killSitesIn('const q", reason: 'a string literal handed to killSitesIn, which parses its text and never runs it, so no process is signalled' },
-  { file: 'guards/src_kill_sites_ratchet.test.ts', text: "killSitesIn('// process.kill", reason: 'a comment-only string handed to killSitesIn, which counts it as zero sites and never runs it, so no process is signalled' },
 ]
 
 /** This file's own planted bad sites are text, not kills. */
@@ -50,12 +49,21 @@ const SELF = 'guards/tests_do_not_signal_recorded_pids.test.ts'
 
 const CODE_EXT = /\.(?:ts|mts|mjs|cjs|js)$/
 
-/** The code half of a line: a whole-line comment and a trailing ` // ...` comment are cut off, so prose that mentions a kill never matches. */
+/** The code half of a line (string contents blanked): a kill inside a string or a comment never matches. */
 function codeOf(line: string): string {
+  return halvesOf(line).code
+}
+
+/** The text half of a line (string contents kept): call arguments and module names are read from it. */
+function textOf(line: string): string {
+  return halvesOf(line).text
+}
+
+/** Both halves of a line with comments cut and spellings folded; a whole-line comment has neither half. */
+function halvesOf(line: string): CodeHalf {
   const trimmed = line.trim()
-  if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return ''
-  const at = line.search(/\s\/\/\s/)
-  return normalizeSpelling(at === -1 ? line : line.slice(0, at))
+  if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return { code: '', text: '', live: '' }
+  return codeHalf(normalizeSpelling(line))
 }
 
 /** Spellings that reach the same member without changing what is called: `globalThis.process`, a parenthesised cast `(process as X)` or `(<X>process)`, a non-null `(process!)`, and optional chaining (`process?.kill`, `process.kill?.(...)`). They are folded onto the plain form, so every rule below sees one spelling. */
@@ -76,7 +84,7 @@ function callText(lines: readonly string[], i: number, from: number): string {
   let quote = ''
   let text = ''
   for (let n = i; n < lines.length; n++) {
-    const code = n === i ? codeOf(lines[n]!).slice(from) : codeOf(lines[n]!)
+    const code = n === i ? textOf(lines[n]!).slice(from) : textOf(lines[n]!)
     for (let c = 0; c < code.length; c++) {
       const ch = code[c]!
       if (quote !== '') {
@@ -189,7 +197,7 @@ const PROCESS_MODULE = String.raw`(?:require|import)\(\s*['"](?:node:)?process['
 function processNames(lines: readonly string[]): string[] {
   const names = new Set<string>(['process'])
   for (const line of lines) {
-    const code = codeOf(line)
+    const code = textOf(line)
     for (const m of code.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[\w.<>]+\s*)?=\s*(?:await\s+)?(?:process|${PROCESS_MODULE})(?:\s+as\s+[\w.]+)?\s*(?:;|$)`, 'g'))) names.add(m[1]!)
     for (const m of code.matchAll(/\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*['"](?:node:)?process['"]/g)) names.add(m[1]!)
   }
@@ -211,7 +219,7 @@ function killAliases(lines: readonly string[], procs: readonly string[]): Set<st
   const source = anyOf(procs)
   const destructure = new RegExp(String.raw`\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?(?:${source}\b(?!\.)|${PROCESS_MODULE})`, 'g')
   const decl = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*${source}\.kill\s*(?:;|$)`, 'gm')
-  const code = lines.map(codeOf).join('\n')
+  const code = lines.map(textOf).join('\n')
   for (const m of code.matchAll(destructure)) fromBraces(m[1]!)
   for (const m of code.matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?process['"]/g)) fromBraces(m[1]!.replace(/\bkill\s+as\s+/, 'kill:'))
   for (const m of code.matchAll(decl)) names.add(m[1]!)
@@ -233,7 +241,7 @@ function spawnAliases(lines: readonly string[]): string[] {
       if (key !== undefined && SPAWN_NAMES.includes(key) && local !== undefined && local !== '') names.add(local)
     }
   }
-  const code = lines.map(codeOf).join('\n')
+  const code = lines.map(textOf).join('\n')
   for (const m of code.matchAll(new RegExp(String.raw`\bimport\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*${CHILD_PROCESS_MODULE}`, 'g'))) fromBraces(m[1]!, /\s+as\s+/)
   for (const m of code.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?(?:require|import)\(\s*${CHILD_PROCESS_MODULE}\s*\)`, 'g'))) fromBraces(m[1]!, /:/)
   const promisified = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:[A-Za-z_$][\w$]*\.)?promisify\(\s*(?:[A-Za-z_$][\w$]*\.)?${anyOf([...SPAWN_NAMES, ...names])}\s*\)`, 'g')
@@ -367,15 +375,18 @@ function flaggedSites(file: string, source: string): string[] {
     if (!isHandlePid(bareTarget(args[0] ?? ''), handles)) flag(i)
   }
   lines.forEach((line, i) => {
-    const code = codeOf(line)
+    const { code, text } = halvesOf(line)
     for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])${proc}\.kill\(`, 'g'))) checkKill(i, m.index + m[0].length - 1)
     for (const name of aliases) {
       for (const m of code.matchAll(new RegExp(`(?:^|[^\\w$.])${name.replace(/\$/g, '\\$')}\\(`, 'g'))) checkKill(i, m.index + m[0].length - 1)
     }
-    for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])${proc}\[\s*([^\]]*?)\s*\]\(`, 'g'))) {
-      const literal = /^(['"`])(.*)\1$/.exec(m[1]!)
-      if (literal === null) flag(i)
-      else if (literal[2] === 'kill') checkKill(i, m.index + m[0].length - 1)
+    if (new RegExp(String.raw`(?:^|[^\w$.])${proc}\[(?!\s*['"\`])[^\]]*\]\(`).test(code)) flag(i)
+    // A string key is blank in the code half, so the quote closes where the code half says and the text half names the key.
+    for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])${proc}\[\s*(['"\`])`, 'g'))) {
+      const open = m.index + m[0].length - 1
+      const close = code.indexOf(m[1]!, open + 1)
+      const tail = close === -1 ? null : /^\s*\]\(/.exec(code.slice(close + 1))
+      if (tail !== null && text.slice(open + 1, close) === 'kill') checkKill(i, close + 1 + tail[0].length - 1)
     }
     if (new RegExp(String.raw`(?:^|[^\w$.])${proc}\.kill\.(?:call|apply|bind)\(`).test(code)) flag(i)
     for (const m of [...code.matchAll(spawnCalls), ...code.matchAll(inPlace)]) {
@@ -390,8 +401,9 @@ function flaggedSites(file: string, source: string): string[] {
       const args = splitArgs(callText(lines, i, m.index + m[0].length - 1))
       if (!isHandlePid(bareTarget(args[0] ?? ''), handles)) flag(i)
     }
-    for (const m of code.matchAll(/['"`]taskkill(?:\.exe)?['"`]/g)) {
+    for (const m of text.matchAll(/(['"`])taskkill(?:\.exe)?\1/g)) {
       // A literal is a program only as the first argument, the first element of an array, or the file/command/cmd property of an object, so `run(['taskkill', ...])` and `run({ file: 'taskkill' })` of any helper count and a later `'taskkill'` such as a git search term does not.
+      if (code.charAt(m.index) !== m[1]) continue
       if (!/(?:[([]|\b(?:file|command|cmd)\s*:)\s*$/.test(code.slice(0, m.index))) continue
       const open = enclosingParen(lines, i, m.index)
       if (open === undefined) continue

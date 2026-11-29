@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { pinnedPopulation } from './population.js'
+import { codeHalf, type CodeHalf } from '../helpers/code_half.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.join(HERE, '..', '..')
@@ -51,29 +52,11 @@ function walk(dir: string, rel: string, out: string[]): void {
   }
 }
 
-/** Index of the first `//` outside a quoted or template literal on one line, or -1. */
-function commentStart(line: string): number {
-  let quote: string | null = null
-  for (let i = 0; i < line.length; i++) {
-    const ch = line.charAt(i)
-    if (quote !== null) {
-      if (ch === '\\') i++
-      else if (ch === quote) quote = null
-    } else if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch
-    } else if (ch === '/' && line.charAt(i + 1) === '/') {
-      return i
-    }
-  }
-  return -1
-}
-
-/** The code half of a line: a whole-line comment and a trailing `//` comment are cut off, so prose that names a kill never counts. */
-function codeOf(line: string): string {
+/** Both halves of a line (see code_half.ts) with the optional-chaining spellings folded; a whole-line comment has neither. */
+function halvesOf(line: string): CodeHalf {
   const trimmed = line.trim()
-  if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return ''
-  const at = commentStart(line)
-  return (at === -1 ? line : line.slice(0, at)).replace(/\bglobalThis\.process\b/g, 'process').replace(/\?\.\(/g, '(').replace(/\?\./g, '.')
+  if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return { code: '', text: '', live: '' }
+  return codeHalf(line.replace(/\bglobalThis\.process\b/g, 'process').replace(/\?\.\(/g, '(').replace(/\?\./g, '.'))
 }
 
 /** The contents of every quoted or template literal on one code line. */
@@ -136,10 +119,16 @@ function sendsSignal(code: string, match: RegExpMatchArray): boolean {
 }
 
 /** True when one code line holds a kill site of any of the four shapes. */
-function isSite(code: string, procs: readonly string[], aliases: readonly string[]): boolean {
+function isSite(half: CodeHalf, procs: readonly string[], aliases: readonly string[]): boolean {
+  const { code, text } = half
   const proc = procs.join('|')
-  for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])(?:${proc})(?:\.kill|\[\s*(['"])kill\1\s*\])\(`, 'g'))) {
+  for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])(?:${proc})\.kill\(`, 'g'))) {
     if (sendsSignal(code, m)) return true
+  }
+  // The code half blanks a bracket key, so it finds the shape; the text half names the key.
+  const killKey = new RegExp(String.raw`^(?:^|[^\w$.])(?:${proc})\[\s*(['"])kill\1\s*\]\($`)
+  for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])(?:${proc})\[\s*(['"])\s*\1\s*\]\(`, 'g'))) {
+    if (killKey.test(text.slice(m.index, m.index + m[0].length)) && sendsSignal(code, m)) return true
   }
   if (aliases.length > 0) {
     for (const m of code.matchAll(new RegExp(String.raw`(?:^|[^\w$.])(?:${aliases.join('|')})\(`, 'g'))) {
@@ -150,7 +139,7 @@ function isSite(code: string, procs: readonly string[], aliases: readonly string
     const receiver = /([A-Za-z_$][\w$]*)$/.exec(code.slice(0, m.index))?.[1]
     if (m[1] !== undefined || receiver === undefined || !procs.includes(receiver)) return true
   }
-  const literals = literalsOf(code)
+  const literals = literalsOf(text)
   if (literals.some((l) => /^taskkill(?:\.exe)?(?:\s+\/|$)/i.test(l) || l === '/PID')) return true
   return literals.some((l) => /^(?:\S*\/)?kill(?:\s+(?:-|\$|\d)|$)/.test(l))
 }
@@ -161,8 +150,8 @@ function killSitesIn(source: string): Site[] {
   const aliases = killAliases(source, procs)
   const sites: Site[] = []
   source.split(/\r?\n/).forEach((raw, i) => {
-    const code = codeOf(raw)
-    if (code !== '' && isSite(code, procs, aliases)) sites.push({ line: i + 1, text: raw.trim() })
+    const half = halvesOf(raw)
+    if (half.code !== '' && isSite(half, procs, aliases)) sites.push({ line: i + 1, text: raw.trim() })
   })
   return sites
 }
