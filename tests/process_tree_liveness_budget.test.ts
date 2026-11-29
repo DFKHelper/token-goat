@@ -157,6 +157,27 @@ describe('a POSIX tree end accounts for every member it froze', () => {
   })
 })
 
+describe('a token carrier stopped by the pass is resumed when it can no longer be read as ours', () => {
+  // HAND-DERIVED: the carrier was frozen while readable, then its environ became unreadable, so it is not proven ours: it is resumed, not killed, and named (brief item 2).
+  it('a stopped carrier not proven ours at the kill is resumed and named, never killed or counted ok', () => {
+    const sent: string[] = []
+    const io: TokenCarrierLookup = {
+      list: (_token, already) => (already.has(2001) ? [] : [2001]),
+      carries: () => (sent.includes('2001 SIGSTOP') ? undefined : true),
+      signal: (pid, signal) => {
+        sent.push(`${pid} ${signal}`)
+        return undefined
+      },
+    }
+    const result = killTokenCarriers('token', io, { isGone: () => true, pause: () => {} })
+    expect(sent, 'the carrier was not frozen first').toContain('2001 SIGSTOP')
+    expect(sent, 'the carrier left stopped was not resumed').toContain('2001 SIGCONT')
+    expect(sent, 'a carrier not proven ours was killed').not.toContain('2001 SIGKILL')
+    expect(result.ok, 'a carrier left stopped was reported ok').toBe(false)
+    expect(result.note, 'the note does not name the resumed carrier').toContain('pid 2001 stopped but not proven ours')
+  })
+})
+
 describe('the token carrier pass cap', () => {
   it('reaching the cap with carriers still found is a note naming them, not ok', () => {
     let listed = 0
