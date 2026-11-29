@@ -260,9 +260,15 @@ function judgeDaemonIdentity(pid: number, opts: StopWorkerOptions): DaemonIdenti
 }
 
 /** End process `pid`, alone or with its tree, and refuse this process and its parent on either path. On Windows `process.kill` is TerminateProcess, so no handler in the daemon runs and the git it holds is left running; the tree goes with it through taskkill (resident_process.ts::terminateProcessTree, because process_tree.ts must stay out of the hook bundle), and a taskkill that did not end it falls back to the bare kill. Elsewhere SIGTERM reaches the daemon's own handler, which drains and reaps what it started. Returns 'refused' for this process or its parent, 'denied' when the kill was denied (EPERM: the process is still running and this stop did not end it, an elevated worker or one owned by another user), and 'ended' otherwise; a process that exited first (ESRCH) still counts as ended. */
-function endDaemon(pid: number, scope: 'tree' | 'single'): 'ended' | 'refused' | 'denied' {
+function endDaemon(pid: number, scope: 'tree' | 'single', recheck: () => DaemonIdentity): 'ended' | 'refused' | 'denied' {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return 'refused'
   if (scope === 'tree' && process.platform === 'win32' && terminateProcessTree(pid, true)) return 'ended'
+  // The pid may have been reused after the tree kill, so re-judge it before the bare kill.
+  if (scope === 'tree' && process.platform === 'win32') {
+    const identity = recheck()
+    if (identity === 'other' || identity === 'gone') return 'ended'
+    if (identity === 'unknown') return 'denied'
+  }
   try {
     process.kill(pid)
   } catch (err) {
@@ -296,12 +302,13 @@ type StopOutcome = 'unproven' | 'dead' | 'not-a-worker' | 'refused' | 'ended' | 
 function endLeaseHolder(pid: number, opts: StopWorkerOptions): StopOutcome {
   // Even a lease can name a reused pid (the daemon crashed inside the heartbeat window, or the pid file is a fresh claim over a dead one), so the command line decides, and only a confirmed worker loses its tree.
   const identity = judgeDaemonIdentity(pid, opts)
+  const recheck = (): DaemonIdentity => judgeDaemonIdentity(pid, opts)
   // 'unknown' is the query itself failing (the program missing, ENOENT, as `ps` is on a minimal image; a timeout; or an unexpected exit status) or the system showing no command line for the process (an elevated worker asked from a normal shell), which proves nothing about who owns the pid. This point is reached only for a live pid with a lease proof (a fresh heartbeat naming it, or a pid file younger than the startup grace), so the stop ends that one process, with no tree: failing closed would make `worker stop` do nothing wherever `ps` is missing, and the tree kill is kept for a confirmed worker.
   switch (identity) {
     case 'worker':
-      return endDaemon(pid, 'tree')
+      return endDaemon(pid, 'tree', recheck)
     case 'unknown':
-      return endDaemon(pid, 'single')
+      return endDaemon(pid, 'single', recheck)
     case 'other':
     case 'gone':
       return 'not-a-worker'
@@ -395,7 +402,7 @@ export function dataDirWriteRefusal(dir: string): unknown {
 /** Kill a daemon {@link startDetachedWorker} spawned but cannot keep, and drop the parent's reference to it so the calling process can exit. */
 function discardSpawnedWorker(child: ChildProcess, pid: number): void {
   // This process just started the child, so the number is its own and nothing it could hold needs a tree kill yet.
-  endDaemon(pid, 'single')
+  endDaemon(pid, 'single', () => judgeDaemonIdentity(pid, {}))
   // owner: none, the daemon was killed just above; dies when that kill lands, and the unref only lets the caller exit.
   child.unref()
 }
