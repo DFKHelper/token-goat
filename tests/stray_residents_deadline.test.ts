@@ -79,11 +79,14 @@ describe('what upgrade ends', () => {
 
 describe('retireStrayResidents second POSIX pass', () => {
   // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits. process.kill is replaced, so no signal is sent.
-  async function retireOnPosixWithDeadlineSpent() {
+  async function retireOnPosixWithDeadlineSpent(options: { groupKill: 'accepted' | 'refused' } = { groupKill: 'accepted' }) {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
     let clock = 0
     const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+      if (pid < 0 && options.groupKill === 'refused') throw new Error('ESRCH: no such process group')
+      return true
+    })
     spies.alive.mockImplementation(() => {
       clock += 60_000
       return true
@@ -100,20 +103,38 @@ describe('retireStrayResidents second POSIX pass', () => {
     }
   }
 
-  it('sends each pid its own SIGKILL, and no tree kill, once the total deadline is spent', async () => {
+  it('sends each pid a SIGKILL to its group, and no tree kill, once the total deadline is spent', async () => {
     const { report, kills, secondPassKills } = await retireOnPosixWithDeadlineSpent()
 
     expect(secondPassKills).toEqual([])
-    expect(kills).toEqual(PIDS.map((pid) => [pid, 'SIGKILL']))
+    expect(kills).toEqual(PIDS.map((pid) => [-pid, 'SIGKILL']))
     expect(report.survivors).toEqual(PIDS)
   })
 
-  it('sends a pid still alive after SIGTERM its own SIGKILL past the deadline, with one pid in the table', async () => {
+  it('sends a pid still alive after SIGTERM a SIGKILL to its group past the deadline, with one pid in the table', async () => {
     // HAND-DERIVED: (a) one matched pid that SIGTERM did not end; the deadline is spent before the second pass starts.
     spies.table.mockReturnValue([row(PIDS[0]!, workerLine())])
 
     const { kills } = await retireOnPosixWithDeadlineSpent()
 
-    expect(kills).toEqual([[PIDS[0], 'SIGKILL']])
+    expect(kills).toEqual([[-PIDS[0]!, 'SIGKILL']])
+  })
+
+  it('sends the pid its own SIGKILL when the group SIGKILL throws, past the deadline', async () => {
+    // HAND-DERIVED: (b) one matched pid whose group kill is refused (no such group); the pid itself is the fallback.
+    spies.table.mockReturnValue([row(PIDS[0]!, workerLine())])
+
+    const { kills } = await retireOnPosixWithDeadlineSpent({ groupKill: 'refused' })
+
+    expect(kills).toEqual([[-PIDS[0]!, 'SIGKILL'], [PIDS[0], 'SIGKILL']])
+  })
+
+  it('sends no kill to process.ppid past the deadline', async () => {
+    // HAND-DERIVED: (c) one matched row whose pid is this process's parent; the tree kill refuses it, so the direct kill must too.
+    spies.table.mockReturnValue([row(process.ppid, workerLine())])
+
+    const { kills } = await retireOnPosixWithDeadlineSpent()
+
+    expect(kills).toEqual([])
   })
 })
