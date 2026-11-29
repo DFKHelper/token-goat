@@ -1,6 +1,7 @@
 /** Ends the token-goat resident processes of this install that no pid file or reachable hook server names any more, and every other worker and hook server running this launcher under any data directory. A 2.9.30 worker daemon never exits on idle, and a reclaimed pid-file slot never signalled the daemon it replaced, so those daemons piled up with nothing left that could stop them: `worker stop` and `upgrade` act only on the pid-file pid and on hook servers that answer. The match is by command line (see resident_process.ts), against the process table doctor already reads. */
 
 import { readAllProcesses } from './cli_doctor_process.js'
+import { decideOutcome, type Identity, type KillFacts, type KillOutcome } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
 import { type CommandLineQuery, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, terminateProcessTree, zombiePids, type ResidentKind } from './resident_process.js'
 import { daemonEntryScript, pidAlive } from './worker_lifecycle.js'
@@ -86,12 +87,13 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
   return { pids: others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds)).map((p) => p.processId), hidden: others.filter(hidesItsCommandLine).map((p) => p.processId) }
 }
 
-/** Whether *pid* is, in a fresh list, a resident of `opts.kinds`: 'other' when it is listed as another program or is gone, 'unknown' when the list cannot be read or hides its command line. */
-function identityNow(pid: number, opts: RetireOptions): 'resident' | 'other' | 'unknown' {
+/** Who *pid* is in a fresh list: 'ours' when it is a resident of `opts.kinds`, 'unknown' when the list cannot be read or hides its command line, otherwise 'reused' when something still runs under the number and 'exited' when nothing does. */
+function identityNow(pid: number, opts: RetireOptions): Identity {
   const fresh = matchingPids(opts)
   if (typeof fresh === 'string') return 'unknown'
-  if (fresh.pids.includes(pid)) return 'resident'
-  return fresh.hidden.includes(pid) ? 'unknown' : 'other'
+  if (fresh.pids.includes(pid)) return 'ours'
+  if (fresh.hidden.includes(pid)) return 'unknown'
+  return running([pid], false).length > 0 ? 'reused' : 'exited'
 }
 
 /** Ends every running resident process of this install matching `opts.kinds` except this one, with its children. Windows: `taskkill /T /F`. POSIX: SIGTERM, then SIGKILL for whatever is still alive after the grace, chosen from a fresh process list so a pid the OS reused in the meantime is never killed. */
@@ -103,35 +105,36 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
   const confirmed = matchingPids(opts)
   if (typeof confirmed === 'string') return { retired: [], survivors: [], unreadable: confirmed }
   const found = listed.pids.filter((pid) => confirmed.pids.includes(pid))
-  // Only a pid hidden in the later list stays unconfirmed: one the first list could not judge and the second can is a process that changed. A recheck below that comes back hidden or fails adds its pid here.
-  const unconfirmed = [...confirmed.hidden]
+  // Every pid below gets its facts here and one outcome from decideOutcome at the end, so no list can disagree with another. A pid hidden in the later list is unconfirmed; one the first list showed and the second no longer does is a process that changed, and is not claimed as ended.
+  const facts = new Map<number, KillFacts>()
+  for (const pid of confirmed.hidden) facts.set(pid, { signalled: false, deadlinePassed: false, latest: 'unknown', aliveAfter: true })
+  for (const pid of listed.pids) if (!found.includes(pid)) facts.set(pid, { signalled: false, deadlinePassed: false, latest: 'reused', aliveAfter: true })
   // Each Windows kill is a taskkill of up to the per-call bound, and the list reached hundreds of daemons in the field: past one such bound in total the rest are reported, not waited on.
   const deadline = Date.now() + (opts.deadlineMs ?? PROCESS_QUERY_TIMEOUT_MS)
   // The second list can be seconds old by the time a later pid's turn comes: a pid the OS reused since is not ours, so its own command line is read again right before its kill.
   const recheck = opts.queryCommandLine ?? (opts.readCommandLine !== undefined ? lineReaderAsQuery(opts.readCommandLine) : process.platform === 'win32' ? queryProcessCommandLine : null)
   const entry = daemonEntryScript()
   const signalled: number[] = []
-  const notTried: number[] = []
   for (const pid of found) {
     if (Date.now() >= deadline) {
-      notTried.push(pid)
+      facts.set(pid, { signalled: false, deadlinePassed: true, latest: 'ours', aliveAfter: true })
       continue
     }
     if (recheck !== null) {
       const latest = recheck(pid)
-      // A failed query and an empty line (the system hiding it) are no evidence, not a stranger: the pid is neither signalled nor dropped from the report. Only a pid that is gone, or whose line is another program's (the reuse this re-read exists for), is skipped silently.
-      if (latest.status === 'gone') continue
-      if (latest.status === 'failed' || latest.commandLine.trim() === '') {
-        unconfirmed.push(pid)
+      // A failed query and an empty line (the system hiding it) are no evidence, not a stranger: the pid is neither signalled nor dropped from the report. Only a pid that is gone, or whose line is another program's (the reuse this re-read exists for), is skipped.
+      const seen: Identity = latest.status === 'gone' ? 'exited' : latest.status === 'failed' || latest.commandLine.trim() === '' ? 'unknown' : isResidentOfInstall(latest.commandLine, entry, opts.kinds) ? 'ours' : 'reused'
+      if (seen !== 'ours') {
+        facts.set(pid, { signalled: false, deadlinePassed: false, latest: seen, aliveAfter: seen !== 'exited' })
         continue
       }
-      if (!isResidentOfInstall(latest.commandLine, entry, opts.kinds)) continue
     }
     terminateProcessTree(pid, process.platform === 'win32')
     signalled.push(pid)
+    facts.set(pid, { signalled: true, deadlinePassed: false, latest: 'ours', aliveAfter: true })
   }
   let remaining = await stillAlive(signalled, process.platform === 'win32' ? KILL_GRACE_MS : TERM_GRACE_MS)
-  // A pid reused by another program after an earlier end is not ours: reported as neither ended nor a survivor.
+  // A pid reused by another program after an earlier end is not ours: reported as neither ended nor a survivor. Its liveness is read once here, so waiting for the others never waits on it.
   const notOurs: number[] = []
   if (remaining.length > 0 && process.platform !== 'win32') {
     const again = matchingPids(opts)
@@ -142,9 +145,9 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
       if (waited) {
         const identity = identityNow(pid, opts)
         // Gone at re-check: not signalled; stillAlive below drops it from remaining, so it counts as ended.
-        if (identity !== 'resident') {
-          if (identity === 'unknown') unconfirmed.push(pid)
-          else if (running([pid], false).length > 0) notOurs.push(pid)
+        if (identity !== 'ours') {
+          facts.set(pid, { signalled: true, deadlinePassed: false, latest: identity, aliveAfter: true })
+          if (identity === 'reused' && running([pid], false).length > 0) notOurs.push(pid)
           continue
         }
       }
@@ -169,7 +172,14 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     }
     remaining = await stillAlive(remaining.filter((pid) => !notOurs.includes(pid)), KILL_GRACE_MS)
   }
-  return { retired: signalled.filter((pid) => !remaining.includes(pid) && !notOurs.includes(pid)), survivors: [...remaining, ...notTried], notTried, unconfirmed }
+  const outcomes = new Map<KillOutcome, number[]>()
+  for (const [pid, fact] of facts) {
+    const aliveAfter = fact.signalled ? remaining.includes(pid) || notOurs.includes(pid) : fact.aliveAfter
+    const outcome = decideOutcome({ ...fact, aliveAfter })
+    outcomes.set(outcome, [...(outcomes.get(outcome) ?? []), pid])
+  }
+  const notTried = outcomes.get('notTried') ?? []
+  return { retired: outcomes.get('retired') ?? [], survivors: [...(outcomes.get('survivor') ?? []), ...notTried], notTried, unconfirmed: outcomes.get('unconfirmed') ?? [] }
 }
 
 /** One line saying what {@link retireStrayResidents} did, or null when it found nothing to say. */

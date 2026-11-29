@@ -326,6 +326,7 @@
     ["src/inline_symbol_answer.ts","Specialized Subsystems"],
     ["src/install_index.ts","Specialized Subsystems"],
     ["src/jsonc_text.ts","Specialized Subsystems"],
+    ["src/kill_verdict.ts","Specialized Subsystems"],
     ["src/known_roots.ts","Specialized Subsystems"],
     ["src/language_specs.ts","Specialized Subsystems"],
     ["src/lazy_module.ts","Specialized Subsystems"],
