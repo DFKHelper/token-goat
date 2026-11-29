@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# Pre-commit secret scan, silent on success.
-#
-# Mirrors the `secrets` job in .github/workflows/ci.yml: same binary, same
-# config, same flags, so a commit that passes here cannot be the one that turns
-# that job red. It was the last CI gate with no local counterpart -- lint,
-# typecheck and the suites all had one, and a secret is the single thing worst
-# suited to being caught only after it has been pushed, because by then it is
-# in the remote's history and rotating the credential is the only real fix.
-#
-# Missing binary is a hard failure, not a skip. A skip would restore exactly the
-# gap this closes while reporting success, and the install is two commands.
+# Pre-commit secret scan of the staged index, silent on success.
+
+# Mirrors the CI `secrets` job: same binary, config and flags, so a passing commit cannot redden it.
+
+# A missing binary is a hard failure, never a skip: a skip would reopen the gap this closes.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -27,15 +21,13 @@ fi
 source "$(git rev-parse --show-toplevel)/.lefthook-scripts/tmp-base.sh"
 LOG="$(mktemp "${TMP_BASE}/token-goat-secrets.XXXXXX")"
 
-if gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner >"$LOG" 2>&1; then
+# Scans the staged index, the content this commit records; unstaged edits are not part of it.
+if gitleaks git . --staged --config=.gitleaks.toml --redact --exit-code 1 --no-banner >"$LOG" 2>&1; then
   rm -f -- "$LOG"
   exit 0
 fi
 
-# --redact is already on, so findings print their location without the secret
-# itself. Kept on disk as well as printed for the same reason run-guards.sh
-# does it: a failure here blocks the commit, and the log outliving the hook run
-# is what makes it inspectable afterwards.
+# --redact keeps the secret out of the output; the log stays on disk after the hook run for inspection.
 echo "pre-commit: gitleaks FOUND SOMETHING (full output below; log: $LOG)"
 cat "$LOG"
 exit 1

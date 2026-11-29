@@ -163,7 +163,8 @@ export function runChecked(root, name, leg, cmd, env = process.env) {
   const before = store && !recordOff(env) ? treeId(root) : null
   // The guard suite reads the built bundle, which the tree id does not see, so its record is keyed by the bundle hash the test legs use.
   const base = before ? keyParts(root, leg, env) : null
-  const parts = base && name === GUARDS_CHECK ? { ...base, dist: distHash(root) } : base
+  const keyed = (keyBase) => (keyBase && name === GUARDS_CHECK ? { ...keyBase, dist: distHash(root) } : keyBase)
+  const parts = keyed(base)
   if (before && parts && store && !reuseOff(env) && isGreen(store, before, parts, name)) {
     process.stdout.write(`pre-push: reused green ${name} (same tree ${before.slice(0, 12)}, ${leg}, ${process.platform}, node ${process.version})\n`)
     return 0
@@ -173,7 +174,8 @@ export function runChecked(root, name, leg, cmd, env = process.env) {
   if (res.status !== 0) return res.status ?? 1
   if (before && parts && store && treeId(root) === before) {
     try {
-      recordGreen(store, before, parts, [name])
+      // globalSetup can rebuild a stale dist/ during the run, so the record names the bundle left after it
+      recordGreen(store, before, keyed(base), [name])
     } catch {
       // a record that cannot be written only costs a re-run
     }
