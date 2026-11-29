@@ -142,7 +142,7 @@ describe('local hook tiers cover every CI check', () => {
     expect(
       localTierText(),
       'CI scans for committed secrets and no local hook tier does -- a credential would only be caught after it reached the remote',
-    ).toContain('gitleaks dir .')
+    ).toContain('gitleaks git . --staged')
   })
 
   it('passes the same gitleaks config and flags in both places', () => {

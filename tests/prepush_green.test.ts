@@ -285,6 +285,25 @@ describe('test file reuse', () => {
     expect(splitGreen(guardFile, readEntries(store), tree, keys('win'), keys(STATIC_LEG)).keep).toEqual(guardFile)
   })
 
+  it('records a guard run under the bundle the run left on disk, not the stale one hashed before it', () => {
+    write('.gitignore', 'ran.txt\nignored.txt\n.green-store/\ndist/\n')
+    write('dist/x.mjs', 'old')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'bundle')
+    const bundle = path.join(root, 'dist', 'x.mjs').replace(/\\/g, '/')
+    // Stands in for the globalSetup rebuild, which replaces a stale bundle while the guard run is in progress
+    const cmd = counterCmd(`;(await import('node:fs')).writeFileSync(${JSON.stringify(bundle)}, 'new')\n`)
+    const tree = treeId(root) ?? ''
+    const guardFile = ['tests/guards/g.test.ts']
+    const keys = (leg: string) => keyParts(root, leg, envWith())
+    expect(runChecked(root, 'guards', STATIC_LEG, cmd, envWith())).toBe(0)
+    expect(runs()).toBe(1)
+    write('dist/x.mjs', 'new')
+    expect(splitGreen(guardFile, readEntries(store), tree, keys('win'), keys(STATIC_LEG)).reused).toEqual(guardFile)
+    write('dist/x.mjs', 'old')
+    expect(splitGreen(guardFile, readEntries(store), tree, keys('win'), keys(STATIC_LEG)).reused).toEqual([])
+  })
+
   it('keys a record by the checkout root, so another worktree never honours it', () => {
     const tree = 'a'.repeat(40)
     recordGreen(store, tree, parts('win'), ['tests/a.test.ts'])
