@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { pinnedPopulation } from './population.js'
+import { codeHalf } from '../helpers/code_half.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = path.join(HERE, '..', '..', 'src')
@@ -24,12 +25,11 @@ function sourceFiles(dir: string): string[] {
   })
 }
 
-/** The code half of a line: a whole-line comment is dropped and a trailing `//` comment is cut off, so prose that names a cmdlet or a helper never matches. */
+/** Comments cut outside literals; string contents kept, so a shell named in a string still counts. */
 function codeOf(line: string): string {
   const trimmed = line.trim()
   if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return ''
-  const at = line.search(/\s\/\/\s/)
-  return at === -1 ? line : line.slice(0, at)
+  return codeHalf(line).text
 }
 
 /** Whether the line at `index` carries an exemption, itself or on the line above. */
