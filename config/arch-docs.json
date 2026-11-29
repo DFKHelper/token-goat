@@ -310,6 +310,7 @@
     ["src/hook_ipc.ts","Specialized Subsystems"],
     ["src/hook_latency.ts","Specialized Subsystems"],
     ["src/hook_lib.ts","Specialized Subsystems"],
+    ["src/hook_watchdog.ts","Specialized Subsystems"],
     ["src/hook_server.ts","Specialized Subsystems"],
     ["src/html_query.ts","Specialized Subsystems"],
     ["src/import_export_extract.ts","Specialized Subsystems"],

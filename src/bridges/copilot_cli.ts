@@ -4,7 +4,7 @@ import { COPILOT_CLI_TOOL_NAME_MAP } from '../copilot_tool_names.js'
 import { ownGet } from '../own_lookup.js'
 import { foldToolName } from '../tool_name_fold.js'
 import { COPILOT_SESSION_START_HELPERS } from './copilot_session_start.js'
-import { SHIM_MAX_BUFFER_CONST, shimFallbackTimeoutConst } from './shim_common.js'
+import { SHIM_MAX_BUFFER_CONST, SHIM_WATCHDOG, shimFallbackTimeoutConst } from './shim_common.js'
 import { SHIM_TRY_SERVER } from './shim_try_server.js'
 import { MATERIALIZE_SHRUNK_IMAGE_JS } from './shrink_block.js'
 
@@ -291,6 +291,8 @@ ${SHIM_TRY_SERVER}
 // process spawn entirely. Returns undefined (triggering the spawnSync fallback below)
 // when entryPath is absent, the sibling file doesn't exist (an older install predating
 // this file), or anything else goes wrong -- this must never throw.
+${SHIM_WATCHDOG}
+
 async function tryInProcess(entryPath, tgEvent, canonical, harness) {
   let timer
   const cutOff = new Promise((resolve) => {
@@ -300,6 +302,7 @@ async function tryInProcess(entryPath, tgEvent, canonical, harness) {
     return await Promise.race([tryInProcessRoutes(entryPath, tgEvent, canonical, harness), cutOff])
   } finally {
     clearTimeout(timer)
+    await shimClaimAnswer()
   }
 }
 
@@ -320,6 +323,9 @@ async function tryInProcessRoutes(entryPath, tgEvent, canonical, harness) {
     const hookLibPath = path.join(path.dirname(entryPath), 'token-goat-hook.mjs')
     if (!require('node:fs').existsSync(hookLibPath)) return undefined
     const mod = await import(pathToFileURL(hookLibPath).href)
+    // Abandoned means the shim is already answering from its fallback ladder; a worker armed now would fire after that answer.
+    if (shimAbandoned) return undefined
+    shimArmWatchdog(mod)
     return await mod.relayInProcess(tgEvent, canonical)
   } catch {
     return undefined

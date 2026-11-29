@@ -30,8 +30,8 @@ function srcTypeScriptFiles(): readonly string[] {
     what: 'TypeScript modules under src/',
     items: found.sort(),
     floor: 540,
-    // Moved 586 -> 587 when src/kill_verdict.ts (rec1-t1) was added (measured: 587 modules).
-    ceiling: 587,
+    // Moved 586 -> 587 when src/kill_verdict.ts (rec1-t1) was added (measured: 587 modules). Moved 587 -> 588 when src/hook_watchdog.ts (rec1-t3) was added (measured: 588 modules).
+    ceiling: 588,
     mustIncludeExact: ['src/parser_types.ts'],
   })
 }

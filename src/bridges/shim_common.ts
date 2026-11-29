@@ -43,8 +43,30 @@ const VALID_HOOK_EVENTS = new Set([
 
 export { SHIM_TRY_SERVER } from './shim_try_server.js'
 
+/** How long a process whose answer the watchdog owns waits for the worker to write `{}` and kill it, before ending itself with exit 0 and no output. The worker needs microseconds after winning the flag (a write retried at most 50 times, then the kill), so 1.5 s covers a starved host; it stays inside Grok's 5 s host timeout after Grok's 3 s shim deadline. Writing nothing is deliberate: the worker may already have written `{}`. */
+export const SHIM_WATCHDOG_PARK_MS = 1_500
+
+/** The shim side of the hook watchdog (hook_watchdog.ts): arm after the hook library import unless the shim's own timer already abandoned the call, and claim the one answer before the shim writes anything. Needs `shimAbandoned` from {@link shimFallbackTimeoutConst}; shared by every shim that calls the hook library in process. */
+export const SHIM_WATCHDOG = `let shimWatchdog
+function shimArmWatchdog(mod) {
+  if (typeof mod.armHookWatchdog === 'function') shimWatchdog = mod.armHookWatchdog()
+}
+// disarm() only ends the worker asynchronously, so the answer is claimed first; a lost claim means the worker is writing its own '{}' and ends the process, so this script parks and writes nothing. The park is bounded by a timer that is not unref'd, in case the worker died after taking the flag.
+async function shimClaimAnswer() {
+  const watchdog = shimWatchdog
+  if (!watchdog) return
+  if (watchdog.claimAnswer()) {
+    watchdog.disarm()
+    return
+  }
+  setTimeout(() => process.exit(0), ${SHIM_WATCHDOG_PARK_MS})
+  await new Promise(() => {})
+}`
+
 /** `tryInProcess()`: the resident server, then the in-process `dist/token-goat-hook.mjs` fast path. Requires {@link SHIM_TRY_SERVER} alongside it. */
-export const SHIM_TRY_IN_PROCESS = `// Attempts the in-process hook call: import()s dist/token-goat-hook.mjs (a sibling of
+export const SHIM_TRY_IN_PROCESS = `${SHIM_WATCHDOG}
+
+// Attempts the in-process hook call: import()s dist/token-goat-hook.mjs (a sibling of
 // the baked token-goat entry path, built with zero load-time side effects -- unlike
 // the CLI entry, which runs the full argv-parsing CLI as a side effect of being
 // loaded) and calls its exported relayInProcess() directly, avoiding a second node
@@ -63,6 +85,7 @@ async function tryInProcess(entryPath, eventName, input, harnessWaitMs) {
     return await Promise.race([tryInProcessRoutes(entryPath, eventName, input, harnessWaitMs), cutOff])
   } finally {
     clearTimeout(timer)
+    await shimClaimAnswer()
   }
 }
 
@@ -75,6 +98,9 @@ async function tryInProcessRoutes(entryPath, eventName, input, harnessWaitMs) {
     const hookLibPath = path.join(path.dirname(entryPath), 'token-goat-hook.mjs')
     if (!require('node:fs').existsSync(hookLibPath)) return undefined
     const mod = await import(pathToFileURL(hookLibPath).href)
+    // Abandoned means the shim is already answering from its fallback ladder; a worker armed now would fire after that answer.
+    if (shimAbandoned) return undefined
+    shimArmWatchdog(mod)
     return await mod.relayInProcess(eventName, payload, harnessWaitMs)
   } catch {
     return undefined
@@ -93,6 +119,9 @@ export const SHIM_SPAWN_LADDER = `    const res = entryPath
 
 // FORMAT-DERIVED per harness from the hook timeout its docs or install writer names: Claude Code 30 s for UserPromptSubmit and 600 s elsewhere (https://code.claude.com/docs/en/hooks, the timeout field; token-goat writes no timeout on its entries), Codex 600 s (codex_install.ts), Copilot 60 s (HOOK_TIMEOUT_SEC in copilot_cli_install.ts), Grok 5 s default (its hooks doc, cited in grok.ts), Kimi 30 s default (docs/en/customization/hooks.md, cited in kimi.ts), OpenClaw 15 s for before_tool_call (DEFAULT_MODIFYING_HOOK_TIMEOUT_MS_BY_HOOK in src/plugins/hooks.ts of github.com/openclaw/openclaw, main), and none for pi (the extension runner in packages/coding-agent/src/core/extensions/runner.ts of github.com/badlogic/pi-mono awaits a handler with no timer) or opencode (Plugin.trigger in packages/opencode/src/plugin/index.ts of github.com/anomalyco/opencode awaits it the same way), so those two hosts are bounded only by this cap and a hung hook would freeze the agent until it expires. `relay` is the block shared by opencode and OpenClaw, so it takes the smaller of the two. Each cap is the fallback's whole budget, so it sits under the smallest timeout the harness applies to any event token-goat registers, and well over the cold start of a loaded machine.
 export const SHIM_FALLBACK_TIMEOUT_MS = { claudecode: 20_000, codex: 45_000, copilot: 45_000, grok: 3_000, kimi: 20_000, pi: 20_000, relay: 10_000 } as const
+
+/** The timeout the install writes into a host's own hook config, for a host whose hook is not run through a shim that carries {@link SHIM_FALLBACK_TIMEOUT_MS}; the watchdog (hook_watchdog.ts) fires under it. Hosts with no entry here (qwen, vscode) have no timeout recorded in this repo. */
+export const HOST_HOOK_TIMEOUT_MS = { antigravity: 30_000 } as const
 
 /** End-to-end deadline for SessionStart in the shared Copilot/VS Code shim; ours, not the host's (the generated hook config gives Copilot 60 s), and equal to DEFAULT_BUDGET_MS in native/tg-hook/src/startup_entry.rs. */
 export const SHIM_SESSION_START_TIMEOUT_MS = 10_000
