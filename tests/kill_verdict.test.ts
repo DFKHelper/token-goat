@@ -1,4 +1,4 @@
-/** decideOutcome gives each pid exactly one outcome, and the outcome groups cover the input set. Provenance: HAND-DERIVED. Every tuple below is read off the rule "a signalled pid that is gone is retired; an unsignalled pid is never retired" independently of the implementation, and the exited-root tuples follow the same rule for a child killed or skipped after a re-read. */
+/** decideOutcome gives each pid exactly one outcome, and the outcome groups cover the input set. Provenance: HAND-DERIVED. Every tuple below is read off the rule "a signalled pid that is gone is retired unless a later reading proved another program; an unsignalled pid is never retired" independently of the implementation, and the exited-root tuples follow the same rule for a child killed or skipped after a re-read. */
 import { describe, expect, it } from 'vitest'
 
 import { decideOutcome, type Identity, type KillFacts, type KillOutcome } from '../src/kill_verdict.js'
@@ -14,7 +14,7 @@ describe('decideOutcome', () => {
   const rows: readonly (readonly [string, KillFacts, KillOutcome])[] = [
     ['signalled and gone is retired', facts(true, false, 'ours', false), 'retired'],
     ['signalled, then found exited and gone is retired', facts(true, false, 'exited', false), 'retired'],
-    ['signalled, then found reused but gone is retired', facts(true, false, 'reused', false), 'retired'],
+    ['signalled, then found reused and gone is notOurs, never retired', facts(true, false, 'reused', false), 'notOurs'],
     ['signalled, then unknown but gone is retired', facts(true, false, 'unknown', false), 'retired'],
     ['signalled and still alive is a survivor', facts(true, false, 'ours', true), 'survivor'],
     ['signalled, found exited yet alive is a survivor', facts(true, false, 'exited', true), 'survivor'],

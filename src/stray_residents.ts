@@ -88,8 +88,7 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
 }
 
 /** Who *pid* is in a fresh list: 'ours' when it is a resident of `opts.kinds`, 'unknown' when the list cannot be read or hides its command line, otherwise 'reused' when something still runs under the number and 'exited' when nothing does. */
-function identityNow(pid: number, opts: RetireOptions): Identity {
-  const fresh = matchingPids(opts)
+function identityIn(fresh: MatchingPids | string, pid: number): Identity {
   if (typeof fresh === 'string') return 'unknown'
   if (fresh.pids.includes(pid)) return 'ours'
   if (fresh.hidden.includes(pid)) return 'unknown'
@@ -143,7 +142,9 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     let waited = false
     for (const pid of mine) {
       if (waited) {
-        const identity = identityNow(pid, opts)
+        // Past the deadline no table is read: a pid after an earlier end is left alone, not judged on a stale list.
+        if (Date.now() >= deadline) continue
+        const identity = identityIn(matchingPids(opts), pid)
         // Gone at re-check: not signalled; stillAlive below drops it from remaining, so it counts as ended.
         if (identity !== 'ours') {
           facts.set(pid, { signalled: true, deadlinePassed: false, latest: identity, aliveAfter: true })
@@ -169,6 +170,12 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
         terminateProcessTree(pid, true)
         waited = true
       }
+    }
+    // Not shown as ours here (reused in the TERM grace, or unreadable list): judged after the signals, never signalled.
+    for (const pid of remaining.filter((candidate) => !mine.includes(candidate))) {
+      const identity = identityIn(again, pid)
+      facts.set(pid, { signalled: true, deadlinePassed: false, latest: identity, aliveAfter: true })
+      if (identity === 'reused') notOurs.push(pid)
     }
     remaining = await stillAlive(remaining.filter((pid) => !notOurs.includes(pid)), KILL_GRACE_MS)
   }
