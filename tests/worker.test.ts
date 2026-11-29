@@ -27,13 +27,13 @@ import { claimsToBeWorker, STAND_IN_LAUNCHER, workerCommandLine } from './helper
 // The identity lookup stopWorker makes before it ends a pid-file pid; a test whose stand-in is a bare pid number sets it to report a confirmed worker, the rest take the real query.
 const identity = vi.hoisted(() => ({ query: null as ((pid: number) => ResidentProcess.CommandLineQuery) | null }))
 // The Windows tree kill: unset, it is the real terminateProcessTree; the win32 rows set it to an in-process fake so no taskkill runs.
-const tree = vi.hoisted(() => ({ terminate: null as ((pid: number, force: boolean) => boolean) | null }))
+const tree = vi.hoisted(() => ({ terminate: null as ((pid: number, force: boolean, outcome?: { taskkillOk?: boolean }) => boolean) | null }))
 vi.mock('../src/resident_process.js', async (importOriginal) => {
   const actual = await importOriginal<typeof ResidentProcess>()
   return {
     ...actual,
     queryProcessCommandLine: (pid: number) => (identity.query ?? actual.queryProcessCommandLine)(pid),
-    terminateProcessTree: (pid: number, force: boolean) => (tree.terminate ?? actual.terminateProcessTree)(pid, force),
+    terminateProcessTree: (pid: number, force: boolean, outcome?: { taskkillOk?: boolean }) => (tree.terminate ?? actual.terminateProcessTree)(pid, force, outcome),
   }
 })
 
@@ -492,18 +492,26 @@ describe('stopWorker on win32 when the tree kill did not confirm the worker gone
   })
 
   // The first identity query judges the lease holder a confirmed worker; every later one is the re-check, answered with `recheck`.
-  function stopAfterFailedTreeKill(recheck: ResidentProcess.CommandLineQuery) {
-    const treeKill = vi.fn((_pid: number, _force: boolean) => false)
+  function stopAfterFailedTreeKill(recheck: ResidentProcess.CommandLineQuery, taskkillOk?: boolean) {
+    const order: string[] = []
+    const treeKill = vi.fn((_pid: number, _force: boolean, outcome?: { taskkillOk?: boolean }) => {
+      order.push('tree-kill')
+      if (outcome !== undefined) outcome.taskkillOk = taskkillOk
+      return false
+    })
     tree.terminate = treeKill
     fs.writeFileSync(workerPidPath(DIR), `${MISMATCHED_WORKER_PID}\n`)
     writeWorkerHeartbeat(DIR, MISMATCHED_WORKER_PID)
     let queries = 0
-    const queryCommandLine = (): ResidentProcess.CommandLineQuery => (queries++ === 0 ? confirmedWorker() : recheck)
+    const queryCommandLine = (): ResidentProcess.CommandLineQuery => {
+      order.push('query')
+      return queries++ === 0 ? confirmedWorker() : recheck
+    }
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
     try {
       const result = stopWorkerDetailed(DIR, undefined, { queryCommandLine })
       const bareKills = killSpy.mock.calls.filter(([pid, signal]) => pid === MISMATCHED_WORKER_PID && signal !== 0)
-      return { result, treeKill, bareKills, queries }
+      return { result, treeKill, bareKills, queries, order }
     } finally {
       killSpy.mockRestore()
     }
@@ -511,34 +519,56 @@ describe('stopWorker on win32 when the tree kill did not confirm the worker gone
 
   // HAND-DERIVED: the re-check answers another program, so the stop ends the lease without a bare kill (brief rule a).
   it('(a) ends without a bare kill when the re-check names another program', () => {
-    const { result, treeKill, bareKills, queries } = stopAfterFailedTreeKill({ status: 'found', commandLine: 'node unrelated-tool.js' })
-    expect(treeKill, 'the win32 tree kill was not attempted first').toHaveBeenCalledWith(MISMATCHED_WORKER_PID, true)
+    const { result, treeKill, bareKills, queries, order } = stopAfterFailedTreeKill({ status: 'found', commandLine: 'node unrelated-tool.js' })
+    expect(treeKill, 'the win32 tree kill was not attempted first').toHaveBeenCalledWith(MISMATCHED_WORKER_PID, true, expect.anything())
     expect(bareKills, 'a bare kill reached a pid the re-check judged another program').toEqual([])
     expect(queries, 'the identity was not re-judged after the failed tree kill').toBe(2)
+    expect(order, 'the identity re-check ran before the tree kill').toEqual(['query', 'tree-kill', 'query'])
     expect(result, 'a stop whose re-check named another program was not reported ended').toEqual({ stopped: true, leftRunning: null })
   })
 
   // HAND-DERIVED: the re-check finds no process, so the stop ends without a bare kill (brief rule b).
   it('(b) ends without a bare kill when the re-check finds the pid gone', () => {
-    const { result, queries, bareKills } = stopAfterFailedTreeKill({ status: 'gone' })
+    const { result, queries, bareKills, order } = stopAfterFailedTreeKill({ status: 'gone' })
     expect(bareKills, 'a bare kill reached a pid the re-check found gone').toEqual([])
     expect(queries, 'the identity was not re-judged after the failed tree kill').toBe(2)
+    expect(order, 'the identity re-check ran before the tree kill').toEqual(['query', 'tree-kill', 'query'])
     expect(result, 'a stop whose re-check found the pid gone was not reported ended').toEqual({ stopped: true, leftRunning: null })
   })
 
   // HAND-DERIVED: a failed re-check proves nothing, so no bare kill and the stop reports the worker left running (brief rule c).
   it('(c) sends no bare kill and reports left running when the re-check cannot judge the pid', () => {
-    const { result, queries, bareKills } = stopAfterFailedTreeKill({ status: 'failed' })
+    const { result, queries, bareKills, order } = stopAfterFailedTreeKill({ status: 'failed' })
     expect(bareKills, 'a bare kill reached a pid whose identity the re-check could not judge').toEqual([])
     expect(queries, 'the identity was not re-judged after the failed tree kill').toBe(2)
+    expect(order, 'the identity re-check ran before the tree kill').toEqual(['query', 'tree-kill', 'query'])
     expect(result, 'an unjudged pid was not reported left running with its pid file kept').toEqual({ stopped: false, leftRunning: MISMATCHED_WORKER_PID })
     expect(fs.existsSync(workerPidPath(DIR)), 'the pid file of an unjudged live pid was removed').toBe(true)
   })
 
   // HAND-DERIVED: the re-check confirms this install's worker, so the bare kill is sent exactly once as before (must-not-flip).
   it('still sends the one bare kill when the re-check confirms a worker', () => {
-    const { result, bareKills } = stopAfterFailedTreeKill(confirmedWorker())
+    const { result, bareKills, order } = stopAfterFailedTreeKill(confirmedWorker())
     expect(bareKills, 'a confirmed worker was not ended by the bare kill after the re-check').toHaveLength(1)
+    expect(order, 'the identity re-check ran before the tree kill').toEqual(['query', 'tree-kill', 'query'])
+    expect(result, 'a confirmed worker whose bare kill landed was not reported ended').toEqual({ stopped: true, leftRunning: null })
+  })
+
+  // HAND-DERIVED: taskkill exited 0 and the pid still answers, so the pid was reused after the kill: the stop ends with no re-check and no bare kill (brief win32 must-flip a).
+  it('(e) ends with no re-check and no bare kill when taskkill exited 0 and the pid still answers', () => {
+    const { result, treeKill, bareKills, queries, order } = stopAfterFailedTreeKill({ status: 'found', commandLine: 'node unrelated-tool.js' }, true)
+    expect(treeKill, 'the win32 tree kill was not attempted first').toHaveBeenCalledWith(MISMATCHED_WORKER_PID, true, expect.anything())
+    expect(bareKills, 'a bare kill reached a pid whose taskkill had exited 0').toEqual([])
+    expect(queries, 'the identity was re-judged after a taskkill that exited 0').toBe(1)
+    expect(order, 'a re-check ran after a taskkill that exited 0').toEqual(['query', 'tree-kill'])
+    expect(result, 'a stop whose taskkill exited 0 was not reported ended').toEqual({ stopped: true, leftRunning: null })
+  })
+
+  // HAND-DERIVED: taskkill exited non-zero, so the bare kill path stays as before and a confirmed worker is bare-killed once (brief win32 must-not-flip).
+  it('(f) still sends one bare kill when taskkill exited non-zero and the re-check confirms a worker', () => {
+    const { result, bareKills, order } = stopAfterFailedTreeKill(confirmedWorker(), false)
+    expect(bareKills, 'a confirmed worker whose taskkill exited non-zero was not bare-killed once').toHaveLength(1)
+    expect(order, 'the identity re-check ran before the tree kill').toEqual(['query', 'tree-kill', 'query'])
     expect(result, 'a confirmed worker whose bare kill landed was not reported ended').toEqual({ stopped: true, leftRunning: null })
   })
 })

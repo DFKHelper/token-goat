@@ -259,11 +259,14 @@ function judgeDaemonIdentity(pid: number, opts: StopWorkerOptions): DaemonIdenti
   return isResidentOfInstall(answer.commandLine, opts.entryScript ?? daemonEntryScript(), ['worker']) ? 'worker' : 'other'
 }
 
-/** End process `pid`, alone or with its tree, and refuse this process and its parent on either path. On Windows `process.kill` is TerminateProcess, so no handler in the daemon runs and the git it holds is left running; the tree goes with it through taskkill (resident_process.ts::terminateProcessTree, because process_tree.ts must stay out of the hook bundle), and a taskkill that did not end it falls back to the bare kill. Elsewhere SIGTERM reaches the daemon's own handler, which drains and reaps what it started. Returns 'refused' for this process or its parent, 'denied' when the kill was denied (EPERM: the process is still running and this stop did not end it, an elevated worker or one owned by another user), and 'ended' otherwise; a process that exited first (ESRCH) still counts as ended. */
+/** End process `pid`, alone or with its tree, and refuse this process and its parent on either path. On Windows `process.kill` is TerminateProcess, so no handler in the daemon runs and the git it holds is left running; the tree goes with it through taskkill (resident_process.ts::terminateProcessTree, because process_tree.ts must stay out of the hook bundle), and a taskkill that exited non-zero falls back to the re-check and the bare kill, while one that exited 0 is trusted (a pid still answering after it was reused, so it is left alone). Elsewhere SIGTERM reaches the daemon's own handler, which drains and reaps what it started. Returns 'refused' for this process or its parent, 'denied' when the kill was denied (EPERM: the process is still running and this stop did not end it, an elevated worker or one owned by another user), and 'ended' otherwise; a process that exited first (ESRCH) still counts as ended. */
 function endDaemon(pid: number, scope: 'tree' | 'single', recheck: () => DaemonIdentity): 'ended' | 'refused' | 'denied' {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return 'refused'
-  if (scope === 'tree' && process.platform === 'win32' && terminateProcessTree(pid, true)) return 'ended'
-  // The pid may have been reused after the tree kill, so re-judge it before the bare kill.
+  const treeKill: { taskkillOk?: boolean } = {}
+  if (scope === 'tree' && process.platform === 'win32' && terminateProcessTree(pid, true, treeKill)) return 'ended'
+  // A pid still answering after taskkill exited 0 was reused by another process, so the stop ends here: no re-check, no bare kill.
+  if (scope === 'tree' && process.platform === 'win32' && treeKill.taskkillOk === true) return 'ended'
+  // The pid may have been reused after a failed tree kill, so re-judge it before the bare kill.
   if (scope === 'tree' && process.platform === 'win32') {
     const identity = recheck()
     if (identity === 'other' || identity === 'gone') return 'ended'
