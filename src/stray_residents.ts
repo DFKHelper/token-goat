@@ -127,9 +127,16 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     const again = matchingPids(opts)
     const mine = typeof again === 'string' ? [] : remaining.filter((pid) => again.pids.includes(pid))
     for (const pid of mine) {
-      // Past the deadline the rest stay as survivors: only their SIGTERM went out.
-      if (Date.now() >= deadline) break
-      terminateProcessTree(pid, true)
+      // Past the deadline a pid still alive gets its own SIGKILL, without the tree walk or ps.
+      if (Date.now() >= deadline) {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          // Gone or refused: the liveness check below reads which, and keeps a live pid as a survivor.
+        }
+      } else {
+        terminateProcessTree(pid, true)
+      }
     }
     remaining = await stillAlive(remaining, KILL_GRACE_MS)
   }

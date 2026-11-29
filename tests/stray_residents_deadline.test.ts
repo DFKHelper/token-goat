@@ -78,11 +78,12 @@ describe('what upgrade ends', () => {
 })
 
 describe('retireStrayResidents second POSIX pass', () => {
-  it('issues no second-pass kill once the total deadline is spent', async () => {
-    // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits.
+  // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits. process.kill is replaced, so no signal is sent.
+  async function retireOnPosixWithDeadlineSpent() {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
     let clock = 0
     const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
     spies.alive.mockImplementation(() => {
       clock += 60_000
       return true
@@ -90,13 +91,29 @@ describe('retireStrayResidents second POSIX pass', () => {
     Object.defineProperty(process, 'platform', { value: 'linux' })
     try {
       const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1_000, readCommandLine: workerLine })
-
       const secondPassKills = spies.terminate.mock.calls.filter((call) => (call as unknown as unknown[])[1] === true)
-      expect(secondPassKills).toEqual([])
-      expect(report.survivors).toEqual(PIDS)
+      return { report, kills: [...kill.mock.calls], secondPassKills }
     } finally {
       Object.defineProperty(process, 'platform', realPlatform!)
       now.mockRestore()
+      kill.mockRestore()
     }
+  }
+
+  it('sends each pid its own SIGKILL, and no tree kill, once the total deadline is spent', async () => {
+    const { report, kills, secondPassKills } = await retireOnPosixWithDeadlineSpent()
+
+    expect(secondPassKills).toEqual([])
+    expect(kills).toEqual(PIDS.map((pid) => [pid, 'SIGKILL']))
+    expect(report.survivors).toEqual(PIDS)
+  })
+
+  it('sends a pid still alive after SIGTERM its own SIGKILL past the deadline, with one pid in the table', async () => {
+    // HAND-DERIVED: (a) one matched pid that SIGTERM did not end; the deadline is spent before the second pass starts.
+    spies.table.mockReturnValue([row(PIDS[0]!, workerLine())])
+
+    const { kills } = await retireOnPosixWithDeadlineSpent()
+
+    expect(kills).toEqual([[PIDS[0], 'SIGKILL']])
   })
 })
