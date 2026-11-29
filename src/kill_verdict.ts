@@ -17,11 +17,11 @@ export interface KillFacts {
   readonly aliveAfter: boolean
 }
 
-/** The one outcome of a pid. A signalled pid that is gone is retired whatever the later readings said; one still running is a survivor unless it is proven another program or unprovable. An unsignalled pid is never retired, and an unsignalled 'ours' (which no caller produces) fails to 'notTried', the outcome that reports it as left running. */
+/** The one outcome of a pid. A signalled pid that is gone is retired unless a later reading proved another program; one still running is a survivor unless it is proven another program or unprovable. An unsignalled pid is never retired, and an unsignalled 'ours' (which no caller produces) fails to 'notTried', the outcome that reports it as left running. */
 export function decideOutcome(facts: KillFacts): KillOutcome {
   if (facts.signalled) {
-    if (!facts.aliveAfter) return 'retired'
     if (facts.latest === 'reused') return 'notOurs'
+    if (!facts.aliveAfter) return 'retired'
     return facts.latest === 'unknown' ? 'unconfirmed' : 'survivor'
   }
   if (facts.deadlinePassed) return 'notTried'

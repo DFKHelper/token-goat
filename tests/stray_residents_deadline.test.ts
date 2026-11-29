@@ -79,16 +79,16 @@ describe('what upgrade ends', () => {
 
 describe('retireStrayResidents second POSIX pass', () => {
   // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits. process.kill is replaced, so no signal is sent.
-  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number; isAlive?: (pid: number) => boolean } = {}) {
+  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number; isAlive?: (pid: number) => boolean; clock?: { ms: number } } = {}) {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
-    let clock = 0
-    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const clock = options.clock ?? { ms: 0 }
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock.ms)
     const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
       if (pid < 0 && options.groupKill === 'refused') throw new Error('ESRCH: no such process group')
       return true
     })
     spies.alive.mockImplementation((pid: number) => {
-      clock += 60_000
+      clock.ms += 60_000
       return options.isAlive?.(pid) ?? true
     })
     Object.defineProperty(process, 'platform', { value: 'linux' })
@@ -189,5 +189,41 @@ describe('retireStrayResidents second POSIX pass', () => {
     const { kills } = await retireOnPosix()
 
     expect(kills).toEqual([])
+  })
+
+  it('judges a pid reused during the TERM grace as another program: not force-ended, not a survivor', async () => {
+    // HAND-DERIVED: three matched pids; the OS gives pid 2 to another program after the TERM wait, so the list read before the forced ends no longer shows it.
+    let listReads = 0
+    spies.table.mockImplementation(() => {
+      listReads += 1
+      return PIDS.map((processId) => row(processId, processId === PIDS[1] && listReads > 2 ? 'node C:/elsewhere/other.js --worker-daemon' : workerLine()))
+    })
+    try {
+      const { report, secondPassKills } = await retireOnPosix({ deadlineMs: 1e12 })
+
+      expect(secondPassKills.map((call) => (call as unknown as number[])[0]), 'a pid reused during the TERM grace was force-ended').toEqual([PIDS[0], PIDS[2]])
+      expect(report.survivors, 'a pid reused during the TERM grace is listed as a survivor of this install').not.toContain(PIDS[1])
+      expect(report.retired, 'a pid reused during the TERM grace is reported as ended').not.toContain(PIDS[1])
+    } finally {
+      spies.table.mockReturnValue(PIDS.map((processId) => row(processId, workerLine())))
+    }
+  })
+
+  it('reads no process table and signals no pid past the deadline once an earlier forced end has waited', async () => {
+    // HAND-DERIVED: three matched pids; the first forced end moves the clock past the deadline, so the pids after it are neither re-judged nor signalled.
+    const clock = { ms: 0 }
+    spies.table.mockClear()
+    spies.terminate.mockImplementation((pid: number, force: boolean) => {
+      if (force && pid === PIDS[0]) clock.ms = 1e13
+      return true
+    })
+    try {
+      const { kills } = await retireOnPosix({ deadlineMs: 1e12, clock })
+
+      expect(spies.table.mock.calls.length, 'a process table was read past the deadline').toBe(3)
+      expect(kills, 'a pid past the deadline was signalled after an earlier forced end waited').toEqual([])
+    } finally {
+      spies.terminate.mockImplementation(() => true)
+    }
   })
 })
