@@ -1,0 +1,135 @@
+// Checks the GitHub description's figures against README.md and src/ocr_languages.ts before a release.
+
+import { spawn, spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { isMainModule } from './is-main-module.mjs'
+
+const REPO = 'DFKHelper/token-goat'
+const GH_TIMEOUT_MS = 20_000
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// README.md's own filter figure; tests/guards/filter_count_readme_sync.test.ts pins it to the real count.
+const README_FILTER_RE = /\*\*(\d+)\+\*\*\s+filter\s*&\s*interception rules/
+const DESCRIPTION_FILTER_RE = /(\d+)\+?\s+filter\s*&\s*interception rules/
+// Only "OCR languages" counts: a bare "languages" figure in a description names tree-sitter languages instead.
+const DESCRIPTION_OCR_RE = /(\d+)\+?\s+OCR\s+languages/i
+const SHIPPED_OCR_RE = /SUPPORTED_OCR_LANG_CODES = \[([\s\S]*?)\] as const/
+
+export function readmeFilterCount(readme) {
+  const match = README_FILTER_RE.exec(readme)
+  if (!match) throw new Error('README.md no longer states the "NNN+ filter & interception rules" figure')
+  return Number(match[1])
+}
+
+function shippedOcrCount(source) {
+  const match = SHIPPED_OCR_RE.exec(source)
+  if (!match) throw new Error('src/ocr_languages.ts has no SUPPORTED_OCR_LANG_CODES array')
+  return [...match[1].matchAll(/'[^']+'/g)].length
+}
+
+export function findMismatches({ readmeFilters, descriptionFilters, descriptionOcr, shippedOcr }) {
+  const problems = []
+  if (descriptionFilters === undefined) {
+    problems.push(`the description states no "NNN+ filter & interception rules" figure; README.md states ${readmeFilters}+`)
+  } else if (descriptionFilters !== readmeFilters) {
+    problems.push(`the description states ${descriptionFilters}+ filter & interception rules; README.md states ${readmeFilters}+`)
+  }
+  if (descriptionOcr !== undefined && descriptionOcr !== shippedOcr) {
+    problems.push(`the description states ${descriptionOcr} OCR languages; src/ocr_languages.ts lists ${shippedOcr}`)
+  }
+  return problems
+}
+
+// Ends the gh process tree; gh starts no children, but a POSIX group kill covers any that appear.
+function endTree(child) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true })
+    return
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch (err) {
+    if (err.code !== 'ESRCH') throw err
+  }
+}
+
+function runGhRepoView() {
+  return new Promise((resolve) => {
+    const child = spawn('gh', ['repo', 'view', REPO, '--json', 'description'], {
+      cwd: ROOT,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    let stdout = ''
+    let exited = false
+    let timedOut = false
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk
+    })
+    const timer = setTimeout(() => {
+      timedOut = true
+      if (!exited) endTree(child)
+    }, GH_TIMEOUT_MS)
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      const reason = err.code === 'ENOENT' ? 'gh is not installed or not on PATH' : `gh could not start (${err.code ?? 'unknown error'})`
+      resolve({ ok: false, reason })
+    })
+    child.on('close', (code) => {
+      exited = true
+      clearTimeout(timer)
+      if (timedOut) resolve({ ok: false, reason: `gh repo view did not finish within ${GH_TIMEOUT_MS / 1000} s` })
+      else if (code !== 0) resolve({ ok: false, reason: `gh repo view exited ${code}; run gh auth status` })
+      else resolve({ ok: true, stdout })
+    })
+  })
+}
+
+async function main() {
+  const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  const shippedOcr = shippedOcrCount(readFileSync(path.join(ROOT, 'src', 'ocr_languages.ts'), 'utf8'))
+  const readmeFilters = readmeFilterCount(readme)
+
+  const view = await runGhRepoView()
+  if (!view.ok) {
+    console.log(`not verified: ${view.reason}`)
+    return 0
+  }
+  let description
+  try {
+    description = JSON.parse(view.stdout).description
+  } catch {
+    console.log('not verified: gh repo view returned output that is not JSON')
+    return 0
+  }
+  if (typeof description !== 'string') {
+    console.log('not verified: gh repo view returned no description field')
+    return 0
+  }
+
+  const filterMatch = DESCRIPTION_FILTER_RE.exec(description)
+  const ocrMatch = DESCRIPTION_OCR_RE.exec(description)
+  const problems = findMismatches({
+    readmeFilters,
+    descriptionFilters: filterMatch ? Number(filterMatch[1]) : undefined,
+    descriptionOcr: ocrMatch ? Number(ocrMatch[1]) : undefined,
+    shippedOcr,
+  })
+  if (problems.length === 0) {
+    const ocrNote = ocrMatch ? `states ${ocrMatch[1]} OCR languages, matching src/ocr_languages.ts` : 'states no OCR language count'
+    console.log(`ok: description states ${readmeFilters}+ filter & interception rules, matching README.md; ${ocrNote}`)
+    return 0
+  }
+  for (const problem of problems) console.log(`mismatch: ${problem}`)
+  console.log(`Update it in the same release with: gh repo edit ${REPO} --description "<text>"`)
+  return 1
+}
+
+if (isMainModule(import.meta.url)) {
+  process.exitCode = await main()
+}
