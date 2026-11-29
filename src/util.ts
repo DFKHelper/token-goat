@@ -153,7 +153,8 @@ export function runGit(args: string[], opts: RunGitOptions = {}): GitResult {
   const timeout = gitTimeoutMs(opts.timeoutMs)
   const result = spawnSync(gitExecutable(), gitInvocation(args), {
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-    ...(timeout !== undefined ? { timeout, killSignal: 'SIGKILL' } : {}),
+    // graceful: git removes its lock files on SIGTERM
+    ...(timeout !== undefined ? { timeout, killSignal: 'SIGTERM' } : {}),
     ...(opts.input !== undefined ? { input: opts.input } : {}),
     env: gitSpawnEnv(),
     encoding: 'utf-8',

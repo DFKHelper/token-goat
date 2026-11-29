@@ -18,7 +18,7 @@ const SUBST = '__TG_SUBST__'
 const MAX_DEPTH = 8
 
 type Level = 'absent' | 'present' | 'unknown'
-type Kill = 'absent' | 'sigkill' | 'other' | 'unknown'
+type Kill = 'absent' | 'sigkill' | 'graceful' | 'other' | 'unknown'
 interface Facts { readonly timeout: Level; readonly kill: Kill }
 interface Checked { readonly file: string; readonly line: number; readonly name: string; readonly risky: boolean }
 interface Scope { readonly decls: ReadonlyMap<string, ReadonlyArray<ts.Expression | undefined>> }
@@ -26,9 +26,9 @@ interface Scope { readonly decls: ReadonlyMap<string, ReadonlyArray<ts.Expressio
 const NONE: Facts = { timeout: 'absent', kill: 'absent' }
 const UNKNOWN: Facts = { timeout: 'unknown', kill: 'unknown' }
 
-/** A call is risky when it may time out and is not known to end its child with SIGKILL. */
+/** A call is risky when it may time out and no SIGKILL or justified graceful SIGTERM ends its child. */
 function isRisky(f: Facts): boolean {
-  return f.timeout !== 'absent' && f.kill !== 'sigkill'
+  return f.timeout !== 'absent' && f.kill !== 'sigkill' && f.kill !== 'graceful'
 }
 
 /** Every binding in the file by name: its initializer, or undefined for a parameter, a destructured name or a bare declaration. */
@@ -123,10 +123,30 @@ function constantString(expr: ts.Expression, scope: Scope, depth: number): strin
   return only === undefined ? undefined : constantString(only, scope, depth + 1)
 }
 
-/** The signal a killSignal value names: 'SIGKILL' or the number 9 is sigkill; any other known value is other. */
+const GRACEFUL_TAIL = /\/\/\s*graceful:\s*\S/
+const GRACEFUL_LINE = /^\/\/\s*graceful:\s*\S/
+
+/** The `// graceful: <reason>` after the literal on its line, or a comment line of that form directly above it. */
+function hasGracefulComment(expr: ts.StringLiteralLike): boolean {
+  const sf = expr.getSourceFile()
+  const { line, character } = sf.getLineAndCharacterOfPosition(expr.getStart(sf))
+  const lines = sf.text.split('\n')
+  const above = line > 0 ? (lines[line - 1] ?? '').trim() : ''
+  return GRACEFUL_TAIL.test((lines[line] ?? '').slice(character)) || GRACEFUL_LINE.test(above)
+}
+
+/** SIGTERM is graceful only as a killSignal property's value, with a justified comment on that line; SIGKILL is sigkill. */
+function stringSignal(expr: ts.StringLiteralLike): Kill {
+  if (expr.text === 'SIGKILL') return 'sigkill'
+  if (expr.text !== 'SIGTERM') return 'other'
+  const direct = ts.isPropertyAssignment(expr.parent) && expr.parent.initializer === expr
+  return direct && hasGracefulComment(expr) ? 'graceful' : 'other'
+}
+
+/** SIGKILL or 9 is sigkill; SIGTERM is graceful only with a justified comment; any other value is other. */
 function killFacts(expr: ts.Expression | undefined, scope: Scope, depth: number): Kill[] {
   if (expr === undefined || depth > MAX_DEPTH) return ['unknown']
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return [expr.text === 'SIGKILL' ? 'sigkill' : 'other']
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return [stringSignal(expr)]
   if (ts.isNumericLiteral(expr)) return [Number(expr.text) === 9 ? 'sigkill' : 'other']
   if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr)) {
     return killFacts(expr.expression, scope, depth + 1)
@@ -151,6 +171,9 @@ function isObjectAssign(call: ts.CallExpression): boolean {
 function calleeName(call: ts.CallExpression): string | undefined {
   const callee = call.expression
   if (ts.isIdentifier(callee)) return callee.text
+  if (ts.isElementAccessExpression(callee)) {
+    return ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression.text : undefined
+  }
   return ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined
 }
 
@@ -272,6 +295,24 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     ['an Object.assign with a same-file SIGKILL object', ["const o = { timeout: 500, killSignal: 'SIGKILL' }", "spawnSync('ps', [], Object.assign({ shell: true }, o))"], false],
     ['a template-embedded call with SIGKILL', ["const shim = `const r = spawnSync(process.execPath, [p], { timeout: 500, killSignal: 'SIGKILL' })`"], false],
     ['a two-argument call whose second argument is an array', ["spawnSync('ps', ['-A'])"], false],
+    // HAND-DERIVED: (a) a timed call with no killSignal is risky; written from this guard's contract, not its code.
+    ['(a) a timed spawnSync with no killSignal', ["spawnSync('ps', [], { timeout: 500 })"], true],
+    // HAND-DERIVED: (b) SIGTERM with no graceful comment is risky; no reason is stated for it.
+    ['(b) SIGTERM with no graceful comment', ["spawnSync('ps', [], { timeout: 500, killSignal: 'SIGTERM' })"], true],
+    // HAND-DERIVED: (b) SIGTERM with a graceful comment on the line above is not risky.
+    ['(b) SIGTERM with a graceful comment on the line above', ['// graceful: the child cleans up on SIGTERM', "spawnSync('ps', [], { timeout: 500, killSignal: 'SIGTERM' })"], false],
+    // HAND-DERIVED: (b) SIGTERM with a graceful comment after it on the same line is not risky.
+    ['(b) SIGTERM with a graceful comment on the same line', ['spawnSync(', "  'ps',", '  [],', "  { timeout: 500, killSignal: 'SIGTERM' }, // graceful: the child cleans up on SIGTERM", ')'], false],
+    // HAND-DERIVED: (b) a graceful comment that states no reason does not make SIGTERM acceptable.
+    ['(b) SIGTERM with a graceful comment that states no reason', ['// graceful:', "spawnSync('ps', [], { timeout: 500, killSignal: 'SIGTERM' })"], true],
+    // HAND-DERIVED: (b) a graceful comment two lines above is not on the line above, so it does not count.
+    ['(b) SIGTERM with a graceful comment two lines above', ['// graceful: the child cleans up on SIGTERM', 'const x = 1', "spawnSync('ps', [], { timeout: 500, killSignal: 'SIGTERM' })"], true],
+    // HAND-DERIVED: (b) SIGTERM reached through a constant is not accepted: the comment must sit on the killSignal line.
+    ['(b) SIGTERM through a constant with a graceful comment above the constant', ['// graceful: the child cleans up on SIGTERM', "const KILL = 'SIGTERM'", "spawnSync('ps', [], { timeout: 500, killSignal: KILL })"], true],
+    // HAND-DERIVED: (c) a spawn call through element access with a string-literal name is seen, and risky with no killSignal.
+    ['(c) element access with a string-literal name and a timeout', ["cp['spawnSync']('ps', [], { timeout: 500 })"], true],
+    // HAND-DERIVED: (c) the same element-access call with SIGKILL is not risky.
+    ['(c) element access with a string-literal name and SIGKILL', ["cp['spawnSync']('ps', [], { timeout: 500, killSignal: 'SIGKILL' })"], false],
   ]
 
   it.each(SAMPLES.map(([name, lines, flagged]) => [name, lines.join('\n'), flagged] as const))('classifies a sample: %s', (_name, source, flagged) => {
