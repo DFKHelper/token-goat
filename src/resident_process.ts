@@ -167,11 +167,12 @@ export function zombiePids(pids: readonly number[], cheapOnly: boolean): number[
   return res.error !== undefined || typeof res.stdout !== 'string' ? [] : zombiesInPsRows(res.stdout)
 }
 
-/** Ends process `pid` and its children. Windows: `taskkill /T /F`, which is always forceful, so it is true only once the pid is observed gone. POSIX: the signal to the process group the detached daemon leads, else to the pid alone; SIGTERM unless `force`. A `force` kill on POSIX is true only once the pid is observed gone; otherwise true when the OS accepted the request, not when the process is already gone. */
-export function terminateProcessTree(pid: number, force: boolean): boolean {
+/** Ends process `pid` and its children. Windows: `taskkill /T /F`, which is always forceful, so it is true only once the pid is observed gone. POSIX: the signal to the process group the detached daemon leads, else to the pid alone; SIGTERM unless `force`. A `force` kill on POSIX is true only once the pid is observed gone; otherwise true when the OS accepted the request, not when the process is already gone. On Windows `outcome.taskkillOk` is set to whether taskkill ran and exited 0. */
+export function terminateProcessTree(pid: number, force: boolean, outcome?: { taskkillOk?: boolean }): boolean {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false
   if (process.platform === 'win32') {
-    spawnSync(windowsSystem32Exe('taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+    const taskkill = spawnSync(windowsSystem32Exe('taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+    if (outcome !== undefined) outcome.taskkillOk = taskkill.error === undefined && taskkill.status === 0
     return endedAfterKill(pid)
   }
   const signal = force ? 'SIGKILL' : 'SIGTERM'
