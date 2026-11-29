@@ -139,10 +139,12 @@ describe('local hook tiers cover every CI check', () => {
     expect(ciText, 'ci.yml no longer runs a gitleaks scan; this guard mirrors that job and must be revisited').toContain(
       'gitleaks dir .',
     )
+    // CI scans the whole tree, so a local tier must too: the staged scan does not stand in for it.
     expect(
       localTierText(),
-      'CI scans for committed secrets and no local hook tier does -- a credential would only be caught after it reached the remote',
-    ).toContain('gitleaks git . --staged')
+      'CI scans the whole tree and no local hook tier does -- a secret already in an unchanged file passes every local tier and fails CI after the push',
+    ).toContain('gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner')
+    expect(localTierText(), 'pre-commit keeps the fast staged-only scan').toContain('gitleaks git . --staged')
   })
 
   it('passes the same gitleaks config and flags in both places', () => {

@@ -2,8 +2,7 @@
 # Single entry point for all pre-push checks. Typecheck, ts-checks and the Windows suite run concurrently; the WSL (Linux) suite follows the Windows suite unless PREPUSH_PARALLEL_WSL=1 starts it at once, and it runs only when wsl-gate.sh says so (TG_PREPUSH_WSL=1 or a pushed path listed in wsl-paths.txt) and the Windows leg passed. Each suite leg runs the tests the pushed range touches plus every guard test, cut to a time budget with the cut files printed (prepush-focus.sh, scripts/prepush-select.mjs), and the full suite in any doubt; PREPUSH_FULL=1 forces the full leg, and CI runs the full suite after the push. The WSL leg runs from its own Linux-side copy in a separate VM, so its files and node_modules never overlap the Windows run; both suites then share the workstation's CPU, which is why serial is the default: concurrent, they were slower and flaky.
 set -euo pipefail
 
-# Always anchor to git root so this script works whether lefthook invokes it
-# in-place or copies it to a temp location.
+# Anchored to the git root, so this works whether lefthook runs it in place or from a temp copy.
 SCRIPT_DIR="$(git rev-parse --show-toplevel)/.lefthook-scripts"
 source "$SCRIPT_DIR/tmp-base.sh"
 source "$SCRIPT_DIR/wsl-gate.sh"
@@ -221,6 +220,14 @@ fi
 
 run_check typecheck bash "$SCRIPT_DIR/run-typecheck.sh"
 run_check ts-checks bash "$SCRIPT_DIR/run-ts-checks.sh"
+# CI's secret scan over the tracked files only: a copy of the index, so ignored local files stay out.
+run_check secrets-tree bash -c '
+  command -v gitleaks >/dev/null 2>&1 || { echo "pre-push: gitleaks is not installed, so the secret scan cannot run. Install it, then push again (see the Install gitleaks step in .github/workflows/ci.yml)."; exit 1; }
+  cd "$1" || exit 1
+  d="$(mktemp -d "$2/tg-tracked-scan.XXXXXX")" || exit 1
+  trap '"'"'rm -rf -- "$d"'"'"' EXIT; trap '"'"'exit 130'"'"' INT TERM HUP
+  git checkout-index -a --prefix="$d/" && (cd "$d" && gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner)
+' _ "$ROOT_DIR" "$TMP_BASE"
 start_suite_leg tests win "$SCRIPT_DIR/run-test.sh"
 # Default is serial, as before: a measured concurrent run took 2150 s against 1423 s serial and failed 21 Windows and 2 Linux test files under the shared CPU. PREPUSH_PARALLEL_WSL=1 starts the WSL leg now instead of after the Windows suite.
 if [[ "$WSL_RUN" -eq 1 && "${PREPUSH_PARALLEL_WSL:-0}" == "1" ]]; then
@@ -231,15 +238,16 @@ fi
 FAIL=0
 HARD_FIRED=""
 
-# Lint, typecheck and the Windows suite finish first; the WSL leg starts only when all three passed, since a red push would otherwise pay for the whole second suite.
-wait_legs typecheck ts-checks tests
-# A lint or typecheck the hard stop ended was never verified, so the push fails.
-if [[ -n "${STOPPED[typecheck]:-}" || -n "${STOPPED[ts-checks]:-}" ]]; then FAIL=1; fi
+# Lint, typecheck, secret scan and Windows suite finish first; WSL starts only when all four passed.
+wait_legs typecheck ts-checks secrets-tree tests
+# A lint, typecheck or secret scan the hard stop ended was never verified, so the push fails.
+if [[ -n "${STOPPED[typecheck]:-}" || -n "${STOPPED[ts-checks]:-}" || -n "${STOPPED[secrets-tree]:-}" ]]; then FAIL=1; fi
 # A passing check's log is dropped, so what it reused is printed here.
 if cap_tail_left; then cap_bounded grep -h '^pre-push: reused' "$LOG_DIR/typecheck.log" "$LOG_DIR/ts-checks.log"; fi
 [[ -z "${FAILED[tests]:-}" ]]     || { report_failure tests; FAIL=1; }
 [[ -z "${FAILED[typecheck]:-}" ]] || { report_failure typecheck; FAIL=1; }
 [[ -z "${FAILED[ts-checks]:-}" ]] || { report_failure ts-checks; FAIL=1; }
+[[ -z "${FAILED[secrets-tree]:-}" ]] || { report_failure secrets-tree; FAIL=1; }
 record_leg_outcome tests win
 report_cut win
 

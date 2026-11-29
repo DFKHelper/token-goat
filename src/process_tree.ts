@@ -249,7 +249,7 @@ export function killChildrenOfExitedRootOutcomes(root: number, spawnedAt: number
   const outcomes = new Map<number, KillOutcome>()
   const rows = deps.rows()
   if (rows === null) return { result: { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }, outcomes }
-  let result: KillResult = { ok: true }
+  const notes = new Set<string>()
   let waited = false
   for (const [pid, ppid, created] of rows) {
     if (pid === undefined || !Number.isInteger(pid) || ppid !== root || created === undefined || !Number.isFinite(created)) continue
@@ -260,16 +260,16 @@ export function killChildrenOfExitedRootOutcomes(root: number, spawnedAt: number
       if (recheck !== 'same') {
         const latest: Identity = recheck === 'unreadable' ? 'unknown' : recheck
         outcomes.set(pid, decideOutcome({ signalled: false, deadlinePassed: false, latest, aliveAfter: latest !== 'exited' }))
-        if (recheck === 'unreadable') result = { ok: false, note: 'the process list could not be re-read, so a later child of the exited shell was not ended' }
+        if (recheck === 'unreadable') notes.add('the process list could not be re-read, so a later child of the exited shell was not ended')
         continue
       }
     }
     const killed = deps.kill(pid)
     waited = true
     outcomes.set(pid, decideOutcome({ signalled: true, deadlinePassed: false, latest: 'ours', aliveAfter: !killed.ok }))
-    if (!killed.ok) result = killed
+    if (!killed.ok) notes.add(killed.note ?? 'a child of the exited shell could not be ended')
   }
-  return { result, outcomes }
+  return { result: notes.size === 0 ? { ok: true } : { ok: false, note: [...notes].join('; ') }, outcomes }
 }
 
 /** A child started by {@link spawnOwned}: `kill` ends its whole tree now (at most once, and never after the child has exited), `release` drops the parent-side hooks once the child has finished. */

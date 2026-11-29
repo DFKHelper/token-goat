@@ -87,4 +87,15 @@ describe('killChildrenOfExitedRootOutcomes', () => {
     expect(result.ok).toBe(false)
     expect(outcomes.size).toBe(0)
   })
+
+  // HAND-DERIVED: two children whose kills both fail; each failure note must reach the result.
+  it('keeps the note of every failed kill, not only the last', () => {
+    const deps: ExitedRootDeps = { rows: () => [[11, 10, 5], [12, 10, 6]], recheck: () => 'same', kill: (pid) => ({ ok: false, note: pid === 11 ? 'first denied' : 'second denied' }) }
+
+    const { result } = killChildrenOfExitedRootOutcomes(10, 0, 100, deps)
+
+    expect(result.ok).toBe(false)
+    expect(result.note, 'the first failure is not lost to the second').toContain('first denied')
+    expect(result.note, 'the second failure is reported too').toContain('second denied')
+  })
 })
