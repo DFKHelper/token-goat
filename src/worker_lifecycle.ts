@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 import { dataDir } from './constants.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
+import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
 import { type CommandLineQuery, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, terminateProcessTree } from './resident_process.js'
@@ -241,8 +242,8 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
   }
 }
 
-/** Which kind of process a pid file's pid is right now: this install's worker daemon, some other live process, no process, or unknown because the query failed or the system showed no command line for a process that exists. */
-type DaemonIdentity = 'worker' | 'other' | 'gone' | 'unknown'
+/** Which kind of process a pid file's pid is right now (kill_verdict.ts::Identity): this install's worker daemon ('ours'), another live program ('reused'), no process ('exited'), or 'unknown' because the query failed or the system showed no command line for a process that exists. */
+type DaemonIdentity = Identity
 
 export interface StopWorkerOptions {
   /** Looks up one pid's command line, telling a gone process from a failed query; defaults to resident_process.ts::queryProcessCommandLine. */
@@ -254,12 +255,12 @@ export interface StopWorkerOptions {
 /** A pid file is a claim, not proof: after a crash the number can belong to an unrelated process, so the pid is ended only when its command line is this install's `--worker-daemon` (the check retireDisplacedWorker makes). A failed query is its own answer and is never read as "gone"; a process that exists but shows an empty command line (Windows hides it from a normal shell when the process is elevated) proves nothing about who it is, so it is never read as another program either. */
 function judgeDaemonIdentity(pid: number, opts: StopWorkerOptions): DaemonIdentity {
   const answer = (opts.queryCommandLine ?? queryProcessCommandLine)(pid)
-  if (answer.status !== 'found') return answer.status === 'gone' ? 'gone' : 'unknown'
+  if (answer.status !== 'found') return answer.status === 'gone' ? 'exited' : 'unknown'
   if (answer.commandLine.trim() === '') return 'unknown'
-  return isResidentOfInstall(answer.commandLine, opts.entryScript ?? daemonEntryScript(), ['worker']) ? 'worker' : 'other'
+  return isResidentOfInstall(answer.commandLine, opts.entryScript ?? daemonEntryScript(), ['worker']) ? 'ours' : 'reused'
 }
 
-/** End process `pid`, alone or with its tree, and refuse this process and its parent on either path. On Windows `process.kill` is TerminateProcess, so no handler in the daemon runs and the git it holds is left running; the tree goes with it through taskkill (resident_process.ts::terminateProcessTree, because process_tree.ts must stay out of the hook bundle), and a taskkill that exited non-zero falls back to the re-check and the bare kill, while one that exited 0 re-judges a pid still answering (it may be reused): an other or gone pid ends the stop, a worker or unknown one is denied and never bare-killed.Elsewhere SIGTERM reaches the daemon's own handler, which drains and reaps what it started. Returns 'refused' for this process or its parent, 'denied' when the kill was denied (EPERM: the process is still running and this stop did not end it, an elevated worker or one owned by another user), and 'ended' otherwise; a process that exited first (ESRCH) still counts as ended. */
+/** End process `pid`, alone or with its tree, and refuse this process and its parent on either path. On Windows `process.kill` is TerminateProcess, so no handler in the daemon runs and the git it holds is left running; the tree goes with it through taskkill (resident_process.ts::terminateProcessTree, because process_tree.ts must stay out of the hook bundle), and a taskkill that exited non-zero falls back to the re-check and the bare kill, while one that exited 0 re-judges a pid still answering (it may be reused): a reused or exited pid ends the stop, an ours or unknown one is denied and never bare-killed.Elsewhere SIGTERM reaches the daemon's own handler, which drains and reaps what it started. Returns 'refused' for this process or its parent, 'denied' when the kill was denied (EPERM: the process is still running and this stop did not end it, an elevated worker or one owned by another user), and 'ended' otherwise; a process that exited first (ESRCH) still counts as ended. */
 function endDaemon(pid: number, scope: 'tree' | 'single', recheck: () => DaemonIdentity): 'ended' | 'refused' | 'denied' {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return 'refused'
   const treeKill: { taskkillOk?: boolean } = {}
@@ -267,12 +268,12 @@ function endDaemon(pid: number, scope: 'tree' | 'single', recheck: () => DaemonI
   // A pid still answering after taskkill exited 0 may have been reused, so it is judged but never killed.
   if (scope === 'tree' && process.platform === 'win32' && treeKill.taskkillOk === true) {
     const identity = recheck()
-    return identity === 'other' || identity === 'gone' ? 'ended' : 'denied'
+    return identity === 'reused' || identity === 'exited' ? 'ended' : 'denied'
   }
   // The pid may have been reused after a failed tree kill, so re-judge it before the bare kill.
   if (scope === 'tree' && process.platform === 'win32') {
     const identity = recheck()
-    if (identity === 'other' || identity === 'gone') return 'ended'
+    if (identity === 'reused' || identity === 'exited') return 'ended'
     if (identity === 'unknown') return 'denied'
   }
   try {
@@ -311,12 +312,12 @@ function endLeaseHolder(pid: number, opts: StopWorkerOptions): StopOutcome {
   const recheck = (): DaemonIdentity => judgeDaemonIdentity(pid, opts)
   // 'unknown' is the query itself failing (the program missing, ENOENT, as `ps` is on a minimal image; a timeout; or an unexpected exit status) or the system showing no command line for the process (an elevated worker asked from a normal shell), which proves nothing about who owns the pid. This point is reached only for a live pid with a lease proof (a fresh heartbeat naming it, or a pid file younger than the startup grace), so the stop ends that one process, with no tree: failing closed would make `worker stop` do nothing wherever `ps` is missing, and the tree kill is kept for a confirmed worker.
   switch (identity) {
-    case 'worker':
+    case 'ours':
       return endDaemon(pid, 'tree', recheck)
     case 'unknown':
       return endDaemon(pid, 'single', recheck)
-    case 'other':
-    case 'gone':
+    case 'reused':
+    case 'exited':
       return 'not-a-worker'
     default:
       return assertNever(identity)

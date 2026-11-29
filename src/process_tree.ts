@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import { decideOutcome, type Identity, type KillOutcome } from './kill_verdict.js'
 import { HELPER_TIMEOUT_MS, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 
@@ -220,17 +221,34 @@ function windowsProcessRows(): number[][] | null {
   return listed.stdout.split('\n').map((line) => line.trim().split(' ').map(Number))
 }
 
-/** Re-reads a child: 'same', 'gone', or 'unreadable' when the listing cannot be read. */
-function recheckChild(pid: number, root: number, created: number): 'same' | 'gone' | 'unreadable' {
+/** Re-reads a child: 'same' when it is still the child listed, 'exited' when no process holds its pid, 'reused' when another process now does (a different parent or creation time), or 'unreadable' when the listing cannot be read. */
+function recheckChild(pid: number, root: number, created: number): 'same' | 'exited' | 'reused' | 'unreadable' {
   const rows = windowsProcessRows()
   if (rows === null) return 'unreadable'
-  return rows.some(([p, parent, time]) => p === pid && parent === root && time === created) ? 'same' : 'gone'
+  const row = rows.find(([p]) => p === pid)
+  if (row === undefined) return 'exited'
+  return row[1] === root && row[2] === created ? 'same' : 'reused'
 }
+
+/** What {@link killChildrenOfExitedRoot} reads and does; the defaults are the real process table, re-read and tree kill, and a test swaps them to drive the per-pid outcomes. */
+export interface ExitedRootDeps {
+  readonly rows: () => number[][] | null
+  readonly recheck: (pid: number, root: number, created: number) => ReturnType<typeof recheckChild>
+  readonly kill: (pid: number) => KillResult
+}
+
+const DEFAULT_EXITED_ROOT_DEPS: ExitedRootDeps = { rows: windowsProcessRows, recheck: recheckChild, kill: killProcessTree }
 
 /** Windows: ends exited-shell children by ppid and start. limit: grandchildren; revisit-when: job object. */
 export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exitedAt: number): KillResult {
-  const rows = windowsProcessRows()
-  if (rows === null) return { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }
+  return killChildrenOfExitedRootOutcomes(root, spawnedAt, exitedAt).result
+}
+
+/** {@link killChildrenOfExitedRoot} with the one outcome each child pid landed in (kill_verdict.ts::decideOutcome), read through `deps`. */
+export function killChildrenOfExitedRootOutcomes(root: number, spawnedAt: number, exitedAt: number, deps: ExitedRootDeps = DEFAULT_EXITED_ROOT_DEPS): { readonly result: KillResult; readonly outcomes: ReadonlyMap<number, KillOutcome> } {
+  const outcomes = new Map<number, KillOutcome>()
+  const rows = deps.rows()
+  if (rows === null) return { result: { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }, outcomes }
   let result: KillResult = { ok: true }
   let waited = false
   for (const [pid, ppid, created] of rows) {
@@ -238,18 +256,20 @@ export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exited
     if (created < spawnedAt || created > exitedAt) continue
     // Once an earlier end has waited, a later pid may have exited and been reused: its creation time must still match.
     if (waited) {
-      const recheck = recheckChild(pid, root, created)
-      if (recheck === 'unreadable') {
-        result = { ok: false, note: 'the process list could not be re-read, so a later child of the exited shell was not ended' }
+      const recheck = deps.recheck(pid, root, created)
+      if (recheck !== 'same') {
+        const latest: Identity = recheck === 'unreadable' ? 'unknown' : recheck
+        outcomes.set(pid, decideOutcome({ signalled: false, deadlinePassed: false, latest, aliveAfter: latest !== 'exited' }))
+        if (recheck === 'unreadable') result = { ok: false, note: 'the process list could not be re-read, so a later child of the exited shell was not ended' }
         continue
       }
-      if (recheck === 'gone') continue
     }
-    const killed = killProcessTree(pid)
+    const killed = deps.kill(pid)
     waited = true
+    outcomes.set(pid, decideOutcome({ signalled: true, deadlinePassed: false, latest: 'ours', aliveAfter: !killed.ok }))
     if (!killed.ok) result = killed
   }
-  return result
+  return { result, outcomes }
 }
 
 /** A child started by {@link spawnOwned}: `kill` ends its whole tree now (at most once, and never after the child has exited), `release` drops the parent-side hooks once the child has finished. */
