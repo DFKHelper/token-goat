@@ -30,7 +30,8 @@ describe('built hook bundle converts an HTML WebFetch body', () => {
       session_id: 'bundle-html-fetch-' + Math.random().toString(36).slice(2),
       tool_response: { bytes: Buffer.byteLength(PAGE), code: 200, codeText: 'OK', durationMs: 42, result: PAGE, url },
     })
-    expect(out).toContain('Converted sentence.')
+    // The sentence ends after one period; a doubled period is not the converted text.
+    expect(out).toMatch(/Converted sentence[.](?![.])/)
     expect(out).toContain('item')
     expect(out).not.toContain('<div>')
     expect(out).not.toContain('<p>')

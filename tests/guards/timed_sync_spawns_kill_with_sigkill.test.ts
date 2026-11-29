@@ -21,7 +21,10 @@ type Level = 'absent' | 'present' | 'unknown'
 type Kill = 'absent' | 'sigkill' | 'graceful' | 'other' | 'unknown'
 interface Facts { readonly timeout: Level; readonly kill: Kill }
 interface Checked { readonly file: string; readonly line: number; readonly name: string; readonly risky: boolean }
-interface Scope { readonly decls: ReadonlyMap<string, ReadonlyArray<ts.Expression | undefined>> }
+interface Scope {
+  readonly decls: ReadonlyMap<string, ReadonlyArray<ts.Expression | undefined>>
+  readonly timedAssigned: ReadonlySet<string>
+}
 
 const NONE: Facts = { timeout: 'absent', kill: 'absent' }
 const UNKNOWN: Facts = { timeout: 'unknown', kill: 'unknown' }
@@ -34,16 +37,37 @@ function isRisky(f: Facts): boolean {
 /** Every binding in the file by name: its initializer, or undefined for a parameter, a destructured name or a bare declaration. */
 function buildScope(sf: ts.SourceFile): Scope {
   const decls = new Map<string, Array<ts.Expression | undefined>>()
+  const timedAssigned = new Set<string>()
   const add = (name: string, init: ts.Expression | undefined): void => {
     decls.set(name, [...(decls.get(name) ?? []), init])
   }
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) add(node.name.text, node.initializer)
     else if ((ts.isParameter(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name)) add(node.name.text, undefined)
+    else if (ts.isBinaryExpression(node) && isAssignmentKind(node.operatorToken.kind)) {
+      const owner = timeoutOwner(node.left)
+      if (owner !== undefined) timedAssigned.add(owner)
+    }
     ts.forEachChild(node, visit)
   }
   visit(sf)
-  return { decls }
+  return { decls, timedAssigned }
+}
+
+function isAssignmentKind(kind: ts.SyntaxKind): boolean {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment
+}
+
+/** The identifier `o` of an assignment target `o.timeout` or `o['timeout']`; undefined for any other target. */
+function timeoutOwner(target: ts.Expression): string | undefined {
+  if (ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && target.name.text === 'timeout') {
+    return target.expression.text
+  }
+  if (ts.isElementAccessExpression(target) && ts.isIdentifier(target.expression)
+    && ts.isStringLiteralLike(target.argumentExpression) && target.argumentExpression.text === 'timeout') {
+    return target.expression.text
+  }
+  return undefined
 }
 
 function factsOf(expr: ts.Expression, scope: Scope, depth: number): Facts[] {
@@ -60,7 +84,9 @@ function factsOf(expr: ts.Expression, scope: Scope, depth: number): Facts[] {
     if (expr.text === 'undefined') return [NONE]
     const inits = scope.decls.get(expr.text)
     if (inits === undefined) return [UNKNOWN]
-    return inits.flatMap((init) => (init === undefined ? [UNKNOWN] : factsOf(init, scope, depth + 1)))
+    const facts = inits.flatMap((init) => (init === undefined ? [UNKNOWN] : factsOf(init, scope, depth + 1)))
+    // Any later `<id>.timeout =` in the file may set the timeout, so the options object counts as timed.
+    return scope.timedAssigned.has(expr.text) ? facts.map((f): Facts => ({ timeout: 'present', kill: f.kill })) : facts
   }
   if (ts.isCallExpression(expr) && isObjectAssign(expr)) return foldArguments(expr.arguments, scope, depth + 1)
   return [UNKNOWN]
@@ -123,16 +149,41 @@ function constantString(expr: ts.Expression, scope: Scope, depth: number): strin
   return only === undefined ? undefined : constantString(only, scope, depth + 1)
 }
 
-const GRACEFUL_TAIL = /\/\/\s*graceful:\s*\S/
 const GRACEFUL_LINE = /^\/\/\s*graceful:\s*\S/
 
 /** The `// graceful: <reason>` after the literal on its line, or a comment line of that form directly above it. */
 function hasGracefulComment(expr: ts.StringLiteralLike): boolean {
   const sf = expr.getSourceFile()
-  const { line, character } = sf.getLineAndCharacterOfPosition(expr.getStart(sf))
-  const lines = sf.text.split('\n')
-  const above = line > 0 ? (lines[line - 1] ?? '').trim() : ''
-  return GRACEFUL_TAIL.test((lines[line] ?? '').slice(character)) || GRACEFUL_LINE.test(above)
+  const line = sf.getLineAndCharacterOfPosition(expr.getStart(sf)).line
+  return commentsOf(sf).some((c) => {
+    if (!GRACEFUL_LINE.test(sf.text.slice(c.pos, c.end))) return false
+    const commentLine = sf.getLineAndCharacterOfPosition(c.pos).line
+    if (commentLine === line) return c.pos >= expr.end
+    if (commentLine !== line - 1) return false
+    const lineStart = sf.getPositionOfLineAndCharacter(commentLine, 0)
+    return sf.text.slice(lineStart, c.pos).trim() === ''
+  })
+}
+
+const commentsByFile = new WeakMap<ts.SourceFile, readonly ts.CommentRange[]>()
+
+/** Every comment in the file, read from the trivia around each token; a `//` inside a string is not one. */
+function commentsOf(sf: ts.SourceFile): readonly ts.CommentRange[] {
+  const known = commentsByFile.get(sf)
+  if (known !== undefined) return known
+  const out: ts.CommentRange[] = []
+  const walk = (node: ts.Node): void => {
+    for (const child of node.getChildren(sf)) {
+      // A comment on the token's own line is trailing trivia; a comment on a later line is leading trivia.
+      const leading = ts.getLeadingCommentRanges(sf.text, child.pos) ?? []
+      const trailing = ts.getTrailingCommentRanges(sf.text, child.end) ?? []
+      out.push(...leading, ...trailing)
+      walk(child)
+    }
+  }
+  walk(sf)
+  commentsByFile.set(sf, out)
+  return out
 }
 
 /** SIGTERM is graceful only as a killSignal property's value, with a justified comment on that line; SIGKILL is sigkill. */
@@ -168,27 +219,54 @@ function isObjectAssign(call: ts.CallExpression): boolean {
     && callee.expression.text === 'Object' && callee.name.text === 'assign'
 }
 
-function calleeName(call: ts.CallExpression): string | undefined {
-  const callee = call.expression
-  if (ts.isIdentifier(callee)) return callee.text
-  if (ts.isElementAccessExpression(callee)) {
-    return ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression.text : undefined
+/** The name an expression reaches: a sync name through a file-local alias, a property name, or a string element. */
+function namedCallee(expr: ts.Expression, scope: Scope, depth: number): string | undefined {
+  if (depth > MAX_DEPTH) return undefined
+  if (ts.isIdentifier(expr)) {
+    const names = (scope.decls.get(expr.text) ?? []).flatMap((init) => {
+      const name = init === undefined ? undefined : namedCallee(init, scope, depth + 1)
+      return name === undefined ? [] : [name]
+    })
+    return names.find((name) => SPAWN_NAMES.has(name)) ?? expr.text
   }
-  return ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined
+  if (ts.isElementAccessExpression(expr)) {
+    return ts.isStringLiteralLike(expr.argumentExpression) ? expr.argumentExpression.text : undefined
+  }
+  return ts.isPropertyAccessExpression(expr) ? expr.name.text : undefined
+}
+
+function calleeName(call: ts.CallExpression, scope: Scope): string | undefined {
+  const callee = call.expression
+  if (ts.isPropertyAccessExpression(callee) && (callee.name.text === 'call' || callee.name.text === 'apply')) {
+    return namedCallee(callee.expression, scope, 0)
+  }
+  return namedCallee(callee, scope, 0)
+}
+
+/** The spawn's arguments: `.call` drops its thisArg, `.apply` reads its array; undefined when unreadable. */
+function spawnArgs(call: ts.CallExpression): ts.Expression[] | undefined {
+  const callee = call.expression
+  if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'call') return call.arguments.slice(1)
+  if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'apply') {
+    const list = call.arguments[1]
+    return list !== undefined && ts.isArrayLiteralExpression(list) ? [...list.elements] : undefined
+  }
+  return [...call.arguments]
 }
 
 /** The options argument: after the command for execSync, after the file and args otherwise (an array in that slot is the args). */
-function optionsOf(call: ts.CallExpression): ts.Expression | undefined {
-  const args = call.arguments
-  if (calleeName(call) === 'execSync') return args[1]
+function optionsOf(name: string, args: ReadonlyArray<ts.Expression>): ts.Expression | undefined {
+  if (name === 'execSync') return args[1]
   if (args.length >= 3) return args[2]
   const second = args[1]
   return second === undefined || ts.isArrayLiteralExpression(second) ? undefined : second
 }
 
-function callFacts(call: ts.CallExpression, scope: Scope): Facts[] {
-  if (call.arguments.some((a) => ts.isSpreadElement(a))) return [UNKNOWN]
-  const options = optionsOf(call)
+function callFacts(call: ts.CallExpression, name: string, scope: Scope): Facts[] {
+  const args = spawnArgs(call)
+  const spread = call.arguments.some((a) => ts.isSpreadElement(a)) || args?.some((a) => ts.isSpreadElement(a))
+  if (args === undefined || spread) return [UNKNOWN]
+  const options = optionsOf(name, args)
   return options === undefined ? [NONE] : factsOf(options, scope, 0)
 }
 
@@ -203,9 +281,9 @@ function scanAst(sf: ts.SourceFile, file: string, lineBase: number, out: Checked
   }
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
-      const name = calleeName(node)
+      const name = calleeName(node, scope)
       if (name !== undefined && SPAWN_NAMES.has(name)) {
-        out.push({ file, line: lineOf(node), name, risky: callFacts(node, scope).some(isRisky) })
+        out.push({ file, line: lineOf(node), name, risky: callFacts(node, name, scope).some(isRisky) })
       }
     } else if (ts.isNoSubstitutionTemplateLiteral(node)) {
       scanTemplate(node.text, node)
@@ -313,6 +391,24 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     ['(c) element access with a string-literal name and a timeout', ["cp['spawnSync']('ps', [], { timeout: 500 })"], true],
     // HAND-DERIVED: (c) the same element-access call with SIGKILL is not risky.
     ['(c) element access with a string-literal name and SIGKILL', ["cp['spawnSync']('ps', [], { timeout: 500, killSignal: 'SIGKILL' })"], false],
+    // HAND-DERIVED: (a) a graceful marker inside a string literal on the SIGTERM line is text, not a comment, so the call is risky.
+    ['(a) SIGTERM with a graceful marker inside a string literal on the same line', ["spawnSync('ps', [], { timeout: 500, killSignal: 'SIGTERM', env: { NOTE: '// graceful: cleanup' } })"], true],
+    // HAND-DERIVED: (b) an identifier bound to spawnSync is a spawn call, so a timeout with no killSignal is risky.
+    ['(b) an aliased spawnSync with a timeout and no SIGKILL', ['const f = spawnSync', "f('ps', [], { timeout: 500 })"], true],
+    // HAND-DERIVED: (c) spawnSync.call takes its options as the fourth argument, after the thisArg, so a timeout with no SIGKILL is risky.
+    ['(c) spawnSync.call with a timeout and no SIGKILL', ["spawnSync.call(null, 'ps', [], { timeout: 500 })"], true],
+    // HAND-DERIVED: (d) a timeout assigned to the options variable after its initializer, with no killSignal, is risky.
+    ['(d) a timeout assigned after the options initializer, no SIGKILL', ['const o = {}', 'o.timeout = 5000', "spawnSync('ps', [], o)"], true],
+    // HAND-DERIVED: (a) a graceful marker in a string on the line above is code, not a comment, so the SIGTERM call is risky.
+    ['(a) SIGTERM with a graceful marker in a string on the line above', ["const NOTE = '// graceful: cleanup'", "spawnSync('ps', [], { timeout: 500, killSignal: 'SIGTERM' })"], true],
+    // HAND-DERIVED: (b) an aliased spawnSync with a timeout and SIGKILL is not risky.
+    ['(b) an aliased spawnSync with a timeout and SIGKILL', ['const f = spawnSync', "f('ps', [], { timeout: 500, killSignal: 'SIGKILL' })"], false],
+    // HAND-DERIVED: (c) spawnSync.apply reads its options from the array, so a timeout with no SIGKILL is risky.
+    ['(c) spawnSync.apply with a timeout and no SIGKILL', ["spawnSync.apply(null, ['ps', [], { timeout: 500 }])"], true],
+    // HAND-DERIVED: (c) spawnSync.call with a timeout and SIGKILL is not risky.
+    ['(c) spawnSync.call with a timeout and SIGKILL', ["spawnSync.call(null, 'ps', [], { timeout: 500, killSignal: 'SIGKILL' })"], false],
+    // HAND-DERIVED: (d) a timeout assigned after the initializer does not undo a SIGKILL set in the initializer.
+    ['(d) a timeout assigned after an initializer that sets SIGKILL', ["const o = { killSignal: 'SIGKILL' }", 'o.timeout = 5000', "spawnSync('ps', [], o)"], false],
   ]
 
   it.each(SAMPLES.map(([name, lines, flagged]) => [name, lines.join('\n'), flagged] as const))('classifies a sample: %s', (_name, source, flagged) => {
