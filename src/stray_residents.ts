@@ -127,12 +127,19 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     const again = matchingPids(opts)
     const mine = typeof again === 'string' ? [] : remaining.filter((pid) => again.pids.includes(pid))
     for (const pid of mine) {
-      // Past the deadline a pid still alive gets its own SIGKILL, without the tree walk or ps.
+      // Past the deadline: SIGKILL the pid's group, then the pid, with the tree kill's refusals and no ps.
       if (Date.now() >= deadline) {
-        try {
-          process.kill(pid, 'SIGKILL')
-        } catch {
-          // Gone or refused: the liveness check below reads which, and keeps a live pid as a survivor.
+        if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
+          try {
+            process.kill(-pid, 'SIGKILL')
+          } catch {
+            // Not a group leader (or the group is gone): signal the pid itself.
+            try {
+              process.kill(pid, 'SIGKILL')
+            } catch {
+              // Gone or refused: the liveness check below reads which, and keeps a live pid as a survivor.
+            }
+          }
         }
       } else {
         terminateProcessTree(pid, true)
