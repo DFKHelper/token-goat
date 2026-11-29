@@ -6,11 +6,11 @@ import type * as DoctorProcessModule from '../src/cli_doctor_process.js'
 import type * as ResidentProcessModule from '../src/resident_process.js'
 import type * as WorkerLifecycleModule from '../src/worker_lifecycle.js'
 
-const spies = vi.hoisted(() => ({ terminate: vi.fn((_pid: number, _force: boolean) => true), table: vi.fn(), alive: vi.fn(() => false) }))
+const spies = vi.hoisted(() => ({ terminate: vi.fn((_pid: number, _force: boolean) => true), table: vi.fn(), alive: vi.fn((_pid: number) => false) }))
 
 vi.mock('../src/cli_doctor_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof DoctorProcessModule>()), readAllProcesses: spies.table }))
 vi.mock('../src/resident_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof ResidentProcessModule>()), terminateProcessTree: spies.terminate, zombiePids: () => [] }))
-vi.mock('../src/worker_lifecycle.js', async (importOriginal) => ({ ...(await importOriginal<typeof WorkerLifecycleModule>()), pidAlive: () => spies.alive() }))
+vi.mock('../src/worker_lifecycle.js', async (importOriginal) => ({ ...(await importOriginal<typeof WorkerLifecycleModule>()), pidAlive: (pid: number) => spies.alive(pid) }))
 
 const { daemonEntryScript } = await import('../src/worker_lifecycle.js')
 const { UPGRADE_RESIDENT_KINDS, describeRetirement, retireStrayResidents } = await import('../src/stray_residents.js')
@@ -79,7 +79,7 @@ describe('what upgrade ends', () => {
 
 describe('retireStrayResidents second POSIX pass', () => {
   // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits. process.kill is replaced, so no signal is sent.
-  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number } = {}) {
+  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number; isAlive?: (pid: number) => boolean } = {}) {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
     let clock = 0
     const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
@@ -87,9 +87,9 @@ describe('retireStrayResidents second POSIX pass', () => {
       if (pid < 0 && options.groupKill === 'refused') throw new Error('ESRCH: no such process group')
       return true
     })
-    spies.alive.mockImplementation(() => {
+    spies.alive.mockImplementation((pid: number) => {
       clock += 60_000
-      return true
+      return options.isAlive?.(pid) ?? true
     })
     Object.defineProperty(process, 'platform', { value: 'linux' })
     try {
@@ -130,7 +130,44 @@ describe('retireStrayResidents second POSIX pass', () => {
       const { report, secondPassKills } = await retireOnPosix({ deadlineMs: 1e12 })
 
       expect(secondPassKills.map((call) => (call as unknown as number[])[0]), 'a reused pid was force-ended after the earlier end waited').toEqual([PIDS[0], PIDS[2]])
-      expect(report.survivors, 'the reused pid is reported as a survivor of this install').toEqual([PIDS[0], PIDS[2]])
+      expect(report.survivors, 'a reused pid is listed as a survivor of this install').toEqual([PIDS[0], PIDS[2]])
+      expect(report.retired, 'a reused pid is reported as ended').toEqual([])
+    } finally {
+      spies.terminate.mockImplementation(() => true)
+    }
+  })
+
+  it('a pid judged another program after an earlier forced end is absent from retired and from the printed text', async () => {
+    // HAND-DERIVED: the same three pids as the row above; pid 2 is reused by another program after the first forced end.
+    spies.terminate.mockImplementation((pid: number, force: boolean) => {
+      if (force && pid === PIDS[0]) spies.table.mockReturnValue(PIDS.map((processId) => row(processId, processId === PIDS[1] ? 'node C:/elsewhere/other.js --worker-daemon' : workerLine())))
+      return true
+    })
+    try {
+      const { report } = await retireOnPosix({ deadlineMs: 1e12 })
+
+      expect(report.retired, 'the reused pid was reported as ended').not.toContain(PIDS[1])
+      expect(describeRetirement(report) ?? '', 'the reused pid was named in the printed report').not.toContain(String(PIDS[1]))
+    } finally {
+      spies.terminate.mockImplementation(() => true)
+    }
+  })
+
+  it('counts a pid gone at re-check as ended, and signals it no more, once an earlier forced end has waited', async () => {
+    // HAND-DERIVED: three matched pids that outlive SIGTERM; the first forced end removes pid 2 from the table and makes it gone, while pids 1 and 3 stay alive.
+    let gone = false
+    spies.terminate.mockImplementation((pid: number, force: boolean) => {
+      if (force && pid === PIDS[0]) {
+        gone = true
+        spies.table.mockReturnValue(PIDS.filter((processId) => processId !== PIDS[1]).map((processId) => row(processId, workerLine())))
+      }
+      return true
+    })
+    try {
+      const { report, secondPassKills } = await retireOnPosix({ deadlineMs: 1e12, isAlive: (pid) => !(gone && pid === PIDS[1]) })
+
+      expect(secondPassKills.map((call) => (call as unknown as number[])[0]), 'a pid gone at re-check was signalled').toEqual([PIDS[0], PIDS[2]])
+      expect(report.retired, 'a pid gone at re-check was not counted as ended').toEqual([PIDS[1]])
     } finally {
       spies.terminate.mockImplementation(() => true)
     }

@@ -2,7 +2,7 @@ import type * as ChildProcessModule from 'node:child_process'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const stub = vi.hoisted(() => ({ listing: '', ended: [] as number[], afterEnd: undefined as (() => void) | undefined }))
+const stub = vi.hoisted(() => ({ listing: '', failRead: false, ended: [] as number[], afterEnd: undefined as (() => void) | undefined }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
@@ -12,7 +12,7 @@ vi.mock('node:child_process', async (importOriginal) => {
       stub.afterEnd?.()
       return { status: 0, signal: null, output: [], pid: 0, stdout: '', stderr: '' }
     }
-    return { status: 0, signal: null, output: [], pid: 0, stdout: stub.listing, stderr: '' }
+    return { status: stub.failRead ? 1 : 0, signal: null, output: [], pid: 0, stdout: stub.listing, stderr: '' }
   }) as unknown as typeof real.spawnSync
   return { ...real, spawnSync: answering }
 })
@@ -25,6 +25,7 @@ const EXITED = 1_010_000
 
 afterEach(() => {
   stub.listing = ''
+  stub.failRead = false
   stub.ended = []
   stub.afterEnd = undefined
 })
@@ -65,5 +66,16 @@ describe.skipIf(process.platform !== 'win32')(
     }
     killChildrenOfExitedRoot(ROOT, SPAWNED, EXITED)
     expect(stub.ended, 'a reused pid was ended without a fresh creation-time check').toEqual([611])
+  })
+
+  it('a later child whose re-read fails is left alone and the end is reported as not ok', () => {
+    stub.listing = `613 ${ROOT} ${SPAWNED}\n614 ${ROOT} ${SPAWNED + 500}\n`
+    // Ending 613 waits; the listing cannot be read again before 614's turn.
+    stub.afterEnd = () => {
+      stub.failRead = true
+    }
+    const result = killChildrenOfExitedRoot(ROOT, SPAWNED, EXITED)
+    expect(stub.ended, 'a child whose re-read failed was ended').toEqual([613])
+    expect(result.ok, 'a later child was left unchecked but the end reported ok').toBe(false)
   })
 })

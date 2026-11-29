@@ -131,22 +131,24 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     signalled.push(pid)
   }
   let remaining = await stillAlive(signalled, process.platform === 'win32' ? KILL_GRACE_MS : TERM_GRACE_MS)
+  // A pid reused by another program after an earlier end is not ours: reported as neither ended nor a survivor.
+  const notOurs: number[] = []
   if (remaining.length > 0 && process.platform !== 'win32') {
     const again = matchingPids(opts)
     const mine = typeof again === 'string' ? [] : remaining.filter((pid) => again.pids.includes(pid))
     // Once an earlier end has waited, the list above is stale: each later pid is judged again right before its signal.
     let waited = false
-    const notOurs: number[] = []
     for (const pid of mine) {
       if (waited) {
         const identity = identityNow(pid, opts)
+        // Gone at re-check: not signalled; stillAlive below drops it from remaining, so it counts as ended.
         if (identity !== 'resident') {
           if (identity === 'unknown') unconfirmed.push(pid)
-          else notOurs.push(pid)
+          else if (running([pid], false).length > 0) notOurs.push(pid)
           continue
         }
       }
-      // Past the deadline: SIGKILL the pid's group, then the pid, with the tree kill's refusals and no ps.
+      // Past the deadline: SIGKILL the pid's group, then the pid; this branch reads no process table itself.
       if (Date.now() >= deadline) {
         if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
           try {
@@ -167,7 +169,7 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     }
     remaining = await stillAlive(remaining.filter((pid) => !notOurs.includes(pid)), KILL_GRACE_MS)
   }
-  return { retired: signalled.filter((pid) => !remaining.includes(pid)), survivors: [...remaining, ...notTried], notTried, unconfirmed }
+  return { retired: signalled.filter((pid) => !remaining.includes(pid) && !notOurs.includes(pid)), survivors: [...remaining, ...notTried], notTried, unconfirmed }
 }
 
 /** One line saying what {@link retireStrayResidents} did, or null when it found nothing to say. */
