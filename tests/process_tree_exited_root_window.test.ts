@@ -2,13 +2,14 @@ import type * as ChildProcessModule from 'node:child_process'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const stub = vi.hoisted(() => ({ listing: '', ended: [] as number[] }))
+const stub = vi.hoisted(() => ({ listing: '', ended: [] as number[], afterEnd: undefined as (() => void) | undefined }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const answering = ((file: string, ...rest: unknown[]) => {
     if (file.toLowerCase().endsWith('taskkill.exe')) {
       stub.ended.push(Number((rest[0] as string[])[3]))
+      stub.afterEnd?.()
       return { status: 0, signal: null, output: [], pid: 0, stdout: '', stderr: '' }
     }
     return { status: 0, signal: null, output: [], pid: 0, stdout: stub.listing, stderr: '' }
@@ -25,6 +26,7 @@ const EXITED = 1_010_000
 afterEach(() => {
   stub.listing = ''
   stub.ended = []
+  stub.afterEnd = undefined
 })
 
 // The Windows branch ends children through taskkill, so the rows run only where that is the real call.
@@ -53,5 +55,15 @@ describe.skipIf(process.platform !== 'win32')(
     stub.listing = `609 ${ROOT} ${EXITED + 1}\n610 ${ROOT + 1} ${SPAWNED + 5}\n`
     killChildrenOfExitedRoot(ROOT, SPAWNED, EXITED)
     expect(stub.ended, 'a child outside the window or of another parent was ended').toEqual([])
+  })
+
+  it('a later child whose pid was reused during an earlier end is left alone', () => {
+    stub.listing = `611 ${ROOT} ${SPAWNED}\n612 ${ROOT} ${SPAWNED + 500}\n`
+    // Ending 611 waits; by the time 612 is its turn, its pid belongs to a process created at another time.
+    stub.afterEnd = () => {
+      stub.listing = `611 ${ROOT} ${SPAWNED}\n612 ${ROOT} ${SPAWNED + 5000}\n`
+    }
+    killChildrenOfExitedRoot(ROOT, SPAWNED, EXITED)
+    expect(stub.ended, 'a reused pid was ended without a fresh creation-time check').toEqual([611])
   })
 })

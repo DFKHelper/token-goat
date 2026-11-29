@@ -36,6 +36,7 @@ const ALLOWED: readonly Allowed[] = [
     reason: 'a spy forwarding the SIGKILL the product sends to a descendant it found itself; names no pid',
   },
   { file: 'process_tree_win32_confirms_death.test.ts', text: 'killProcessTree(TREE, seam)', reason: 'TREE is a made-up pid, taskkill is a spawnSync stand-in that returns a scripted status, and the liveness probe is injected through the seam, so no real process is signalled' },
+  { file: 'process_tree_win32_confirms_death.test.ts', text: 'terminateProcessTree(TREE, true, outcome)', reason: 'TREE is a made-up pid, taskkill is a spawnSync stand-in with a scripted status, and process.kill is stubbed to throw ESRCH for the liveness probe, so no real process is signalled' },
   { file: 'process_tree_win32_confirms_death.test.ts', text: 'terminateProcessTree(TREE, true)', reason: 'TREE is a made-up pid and taskkill is a spawnSync stand-in; the one row that reaches the default probe stubs process.kill and Atomics.wait, so no real process is signalled' },
   { file: 'resident_process.test.ts', text: 'terminateProcessTree(pid, true)', reason: 'the refusal cases: pids 0, 1, -1 and this process and its parent must be refused, so nothing is signalled' },
   { file: 'process_kill_waits_for_death.test.ts', text: 'terminateProcessTree(TARGET', reason: 'TARGET is a made-up pid, and every row installs the kill_spy process.kill stand-in before the call, so no real signal is sent' },

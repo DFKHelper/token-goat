@@ -86,6 +86,14 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
   return { pids: others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds)).map((p) => p.processId), hidden: others.filter(hidesItsCommandLine).map((p) => p.processId) }
 }
 
+/** Whether *pid* is, in a fresh list, a resident of `opts.kinds`: 'other' when it is listed as another program or is gone, 'unknown' when the list cannot be read or hides its command line. */
+function identityNow(pid: number, opts: RetireOptions): 'resident' | 'other' | 'unknown' {
+  const fresh = matchingPids(opts)
+  if (typeof fresh === 'string') return 'unknown'
+  if (fresh.pids.includes(pid)) return 'resident'
+  return fresh.hidden.includes(pid) ? 'unknown' : 'other'
+}
+
 /** Ends every running resident process of this install matching `opts.kinds` except this one, with its children. Windows: `taskkill /T /F`. POSIX: SIGTERM, then SIGKILL for whatever is still alive after the grace, chosen from a fresh process list so a pid the OS reused in the meantime is never killed. */
 export async function retireStrayResidents(opts: RetireOptions): Promise<RetireReport> {
   const listed = matchingPids(opts)
@@ -126,7 +134,18 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
   if (remaining.length > 0 && process.platform !== 'win32') {
     const again = matchingPids(opts)
     const mine = typeof again === 'string' ? [] : remaining.filter((pid) => again.pids.includes(pid))
+    // Once an earlier end has waited, the list above is stale: each later pid is judged again right before its signal.
+    let waited = false
+    const notOurs: number[] = []
     for (const pid of mine) {
+      if (waited) {
+        const identity = identityNow(pid, opts)
+        if (identity !== 'resident') {
+          if (identity === 'unknown') unconfirmed.push(pid)
+          else notOurs.push(pid)
+          continue
+        }
+      }
       // Past the deadline: SIGKILL the pid's group, then the pid, with the tree kill's refusals and no ps.
       if (Date.now() >= deadline) {
         if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
@@ -143,9 +162,10 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
         }
       } else {
         terminateProcessTree(pid, true)
+        waited = true
       }
     }
-    remaining = await stillAlive(remaining, KILL_GRACE_MS)
+    remaining = await stillAlive(remaining.filter((pid) => !notOurs.includes(pid)), KILL_GRACE_MS)
   }
   return { retired: signalled.filter((pid) => !remaining.includes(pid)), survivors: [...remaining, ...notTried], notTried, unconfirmed }
 }

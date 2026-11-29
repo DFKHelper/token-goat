@@ -115,4 +115,15 @@ describe('terminateProcessTree on Windows reads the same liveness as the tree en
     expect(endResident(), 'a root still running after taskkill was reported ended').toBe(false)
     expect(stderr.mock.calls.map((call) => String(call[0])).join('')).toContain(`pid ${TREE} still running`)
   })
+
+  it('a taskkill that exits 0 is recorded as taskkillOk in the outcome', () => {
+    forced.status = 0
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (signal === 0) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+      return true
+    }) as typeof process.kill)
+    const outcome: { taskkillOk?: boolean } = {}
+    expect(terminateProcessTree(TREE, true, outcome)).toBe(true)
+    expect(outcome.taskkillOk, 'a taskkill that exited 0 was not recorded as ok').toBe(true)
+  })
 })
