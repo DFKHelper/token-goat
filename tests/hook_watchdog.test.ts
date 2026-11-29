@@ -163,6 +163,15 @@ describe('a hook stalled inside one synchronous call is ended at its deadline wi
     expect(run.status === 0 && run.signal === null, 'a stalled hook ends abnormally: exit 1 or a signal').toBe(false)
   })
 
+  // Source: src/hook_watchdog.ts WATCHDOG_SOURCE writes `'{}'` with fs.writeSync(1) before `process.kill(process.pid, 'SIGKILL')`; the POSIX harness sees a signal death, not exit 1 (the file header says so).
+  it.skipIf(process.platform === 'win32')('on POSIX the watchdog writes its `{}` line to stdout, then the stalled process dies by SIGKILL', async () => {
+    const run = await runHook('fs')
+    expect(run.log, 'the stall was reached').toContain('delay-begin')
+    expect(run.stdout, 'the watchdog wrote its answer line before it killed the process').toBe('{}')
+    expect(run.signal, 'the process was ended by the watchdog\'s SIGKILL, not a clean exit').toBe('SIGKILL')
+    expect(run.status, 'no exit status: a signal ended it').toBeNull()
+  })
+
   it('ends a blocking DatabaseSync call', async () => {
     const run = await runHook('db')
     expect(run.log, 'the stall was reached').toContain('delay-begin db')
