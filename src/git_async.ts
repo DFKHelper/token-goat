@@ -57,7 +57,7 @@ export function runGitAsync(args: string[], opts: RunGitAsyncOptions = {}): Prom
     const stop = (why: 'timeout' | 'overflow' | 'abort'): void => {
       if (cause !== undefined || settled) return
       cause = why
-      // Sync: shared with exit hooks. Bound: HELPER_TIMEOUT_MS per helper call (at most 64 passes), plus GONE_BUDGET_MS.
+      // Sync: shared with exit hooks. Bound: 64 passes x HELPER_TIMEOUT_MS (POSIX), plus GONE_BUDGET_MS.
       owned.kill()
       if (exited) finish(null, null)
     }

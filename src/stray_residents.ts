@@ -126,7 +126,11 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
   if (remaining.length > 0 && process.platform !== 'win32') {
     const again = matchingPids(opts)
     const mine = typeof again === 'string' ? [] : remaining.filter((pid) => again.pids.includes(pid))
-    for (const pid of mine) terminateProcessTree(pid, true)
+    for (const pid of mine) {
+      // Past the deadline the rest stay as survivors: only their SIGTERM went out.
+      if (Date.now() >= deadline) break
+      terminateProcessTree(pid, true)
+    }
     remaining = await stillAlive(remaining, KILL_GRACE_MS)
   }
   return { retired: signalled.filter((pid) => !remaining.includes(pid)), survivors: [...remaining, ...notTried], notTried, unconfirmed }

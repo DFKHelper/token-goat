@@ -4,11 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as DoctorProcessModule from '../src/cli_doctor_process.js'
 import type * as ResidentProcessModule from '../src/resident_process.js'
+import type * as WorkerLifecycleModule from '../src/worker_lifecycle.js'
 
-const spies = vi.hoisted(() => ({ terminate: vi.fn(() => true), table: vi.fn() }))
+const spies = vi.hoisted(() => ({ terminate: vi.fn(() => true), table: vi.fn(), alive: vi.fn(() => false) }))
 
 vi.mock('../src/cli_doctor_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof DoctorProcessModule>()), readAllProcesses: spies.table }))
-vi.mock('../src/resident_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof ResidentProcessModule>()), terminateProcessTree: spies.terminate }))
+vi.mock('../src/resident_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof ResidentProcessModule>()), terminateProcessTree: spies.terminate, zombiePids: () => [] }))
+vi.mock('../src/worker_lifecycle.js', async (importOriginal) => ({ ...(await importOriginal<typeof WorkerLifecycleModule>()), pidAlive: () => spies.alive() }))
 
 const { daemonEntryScript } = await import('../src/worker_lifecycle.js')
 const { UPGRADE_RESIDENT_KINDS, describeRetirement, retireStrayResidents } = await import('../src/stray_residents.js')
@@ -23,6 +25,7 @@ const killed = (): number[] => spies.terminate.mock.calls.map((call) => (call as
 
 beforeEach(() => {
   spies.terminate.mockClear()
+  spies.alive.mockReturnValue(false)
   spies.table.mockReturnValue(PIDS.map((processId) => row(processId, workerLine())))
 })
 
@@ -71,5 +74,29 @@ describe('what upgrade ends', () => {
     await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, deadlineMs: 1e12, readCommandLine: (pid) => lines.get(pid) ?? null })
 
     expect(killed()).toEqual([PIDS[0], PIDS[1]])
+  })
+})
+
+describe('retireStrayResidents second POSIX pass', () => {
+  it('issues no second-pass kill once the total deadline is spent', async () => {
+    // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits.
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    let clock = 0
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    spies.alive.mockImplementation(() => {
+      clock += 60_000
+      return true
+    })
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    try {
+      const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1_000, readCommandLine: workerLine })
+
+      const secondPassKills = spies.terminate.mock.calls.filter((call) => (call as unknown as unknown[])[1] === true)
+      expect(secondPassKills).toEqual([])
+      expect(report.survivors).toEqual(PIDS)
+    } finally {
+      Object.defineProperty(process, 'platform', realPlatform!)
+      now.mockRestore()
+    }
   })
 })
