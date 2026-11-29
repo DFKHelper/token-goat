@@ -41,6 +41,8 @@ const ALLOWED: readonly Allowed[] = [
   { file: 'resident_process.test.ts', text: 'terminateProcessTree(pid, true)', reason: 'the refusal cases: pids 0, 1, -1 and this process and its parent must be refused, so nothing is signalled' },
   { file: 'process_kill_waits_for_death.test.ts', text: 'terminateProcessTree(TARGET', reason: 'TARGET is a made-up pid, and every row installs the kill_spy process.kill stand-in before the call, so no real signal is sent' },
   { file: 'process_tree_liveness_budget.test.ts', text: 'terminateProcessTree(ROOT, true)', reason: 'ROOT is a made-up pid, and posixGroupKill installs the process.kill spy, the linux platform override and the clock before the one call, so no real signal is sent' },
+  { file: 'guards/src_kill_sites_ratchet.test.ts', text: "killSitesIn('const q", reason: 'a string literal handed to killSitesIn, which parses its text and never runs it, so no process is signalled' },
+  { file: 'guards/src_kill_sites_ratchet.test.ts', text: "killSitesIn('// process.kill", reason: 'a comment-only string handed to killSitesIn, which counts it as zero sites and never runs it, so no process is signalled' },
 ]
 
 /** This file's own planted bad sites are text, not kills. */
