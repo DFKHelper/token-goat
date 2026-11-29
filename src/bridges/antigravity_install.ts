@@ -10,12 +10,13 @@ import { ensureDirRecordingCreation, hasCreatedConfig, recordCreatedConfig, remo
 import { removeHookTargetFile } from '../purge.js'
 import { stripBom } from '../jsonc_text.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
+import { HOST_HOOK_TIMEOUT_MS } from './shim_common.js'
 
 /** The hook name token-goat's entries live under in its plugin's hooks.json; any other name there is left alone. */
 const HOOK_NAME = 'token-goat'
 const PLUGIN_DIR_NAME = 'token-goat'
 const SHIM_FILE = 'token-goat-hook.cmd'
-const HOOK_TIMEOUT_SECONDS = 30
+const HOOK_TIMEOUT_SECONDS = HOST_HOOK_TIMEOUT_MS.antigravity / 1000
 /** Present in every shim this bridge writes, and in nothing a user would plausibly write: what lets uninstall delete the shim and not a same-named file of someone else's. */
 const SHIM_MARKER = '--harness antigravity'
 

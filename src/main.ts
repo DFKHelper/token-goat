@@ -7,5 +7,5 @@ import { installEpipeGuard } from './process_util.js'
 installEpipeGuard()
 
 void runCliViaServer(process.argv).then(async (served) => {
-  if (!served) await (await import('./cli.js')).run()
+  if (!served) await (await import('./cli.js')).run(process.argv, { armHookWatchdog: true })
 })

@@ -18,6 +18,7 @@ import { setTranscriptPath } from './session.js'
 import { HOOK_PROBE_ENV, recordStat } from './stats.js'
 import { readStdinJson } from './stdin_json.js'
 import { shouldSuppressDuplicateVscodeHook } from './vscode_duplicate.js'
+import { NATIVE_FALLBACK_ENV, writeHookStdout } from './hook_watchdog.js'
 
 // Side-effect imports: each registers its handlers with the hook registry; hooks_recovery goes first so its advisory handlers run before any that ends the dispatch loop.
 import './hooks_recovery.js'
@@ -169,8 +170,7 @@ export interface RelayInProcessOptions {
   detail?: string
 }
 
-/** The environment variable native/tg-hook sets on the Node command it falls back to, naming why the server did not answer (tg-hook's fallback.rs `REASON_ENV`). */
-export const NATIVE_FALLBACK_ENV = 'TOKEN_GOAT_NATIVE_FALLBACK'
+export { NATIVE_FALLBACK_ENV }
 
 /** `native-fallback:<reason>` when this call is the Node command the native client fell back to, else undefined (a Node-form hook, or a call no hook made). The reason is checked for shape before it reaches the database, since any process can set the variable. */
 export function nativeFallbackDetail(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -288,13 +288,17 @@ async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: n
 
 /** Run the hook for `eventName` and write the wire JSON response to stdout. Reads stdin, then delegates to {@link relayInProcess} for everything else, and prints its result. This function never throws. A stdin read failure (timeout, oversized payload, or -- the common real case on Windows -- a caller that string-interpolated a raw backslash path into the JSON text instead of escaping it, so `JSON.parse` rejects) degrades to an *empty* payload (`{}` as a parsed object) rather than abandoning the call outright: the event name is already known from `eventName` (a CLI arg, never part of the unparseable stdin), so every handler still runs with all-fields-missing input and gets the same chance to apply its own graceful fallback that "field omitted" already gives it (e.g. session_start's `sessionStartHandler` falls back to `GENERIC_REMINDER` when `cwd` is missing -- see hooks_session_start.ts). Treating a malformed payload as strictly worse than a merely incomplete one produced a silent `{"hookType":"pass"}`-shaped `{}` with zero diagnostics, indistinguishable from "no hook registered for this event," even though the event itself was perfectly identifiable and every handler was fully able to degrade gracefully. Only a genuinely unknown/invalid `eventName` -- which no fallback can route -- still short-circuits straight to the bare pass-through `{}` below. */
 export async function relay(eventName: string): Promise<void> {
+  // Through the shared claim-then-write (hook_watchdog.ts): the watchdog writes `{}` itself once its deadline passes, so a late answer must not follow it, and a hook that did answer disarms it.
+  const answer = (text: string): void => {
+    writeHookStdout(text)
+  }
   try {
     if (!isHookEventName(eventName)) {
       // Still a pass on stdout -- the cardinal rule above holds and a hook must never wedge the tool call. But this branch is a wiring mistake, not a runtime hazard: a settings.json left behind by an older build, a hand-edited entry, or a bridge shim passing its own spelling means every hook for that event does nothing at all. Nothing failed, nothing was logged, and the exit code stayed 0, so image shrinking, read dedup and the dirty-queue enqueue all quietly stopped while the index went stale with no way to see why. Say so on stderr, where normalizePayload already reports a bad payload and where the harness will not mistake it for the response.
       console.error(
         `[relay] unknown hook event ${echoedValue(eventName)}; nothing ran. Valid events: ${HOOK_EVENTS.join(', ')}`,
       )
-      process.stdout.write('{}')
+      answer('{}')
       return
     }
     let rawPayload: unknown
@@ -303,9 +307,9 @@ export async function relay(eventName: string): Promise<void> {
     } catch {
       rawPayload = {}
     }
-    process.stdout.write(await relayInProcess(eventName, rawPayload))
+    answer(await relayInProcess(eventName, rawPayload))
   } catch {
     // Pass-through on every remaining failure path — a hook must never block Claude Code.
-    process.stdout.write('{}')
+    answer('{}')
   }
 }

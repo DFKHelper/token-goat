@@ -23,6 +23,7 @@ import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { foregroundDownloadDeferred, offlineEmbedNotice, WARM_COMMAND } from './embed_preflight.js'
 import { rerunWithEnvProxy } from './env_proxy.js'
 import { allowReadOnlyIndex, getDb, limitDbWaitsForHook } from './db.js'
+import { armHookWatchdog, writeHookStdout } from './hook_watchdog.js'
 import { pruneDeletedFiles, removeFileFromIndex } from './index_prune.js'
 import { recordIndexedRoot } from './indexed_roots.js'
 import { recordKnownRootThrottled } from './known_roots.js'
@@ -1121,8 +1122,15 @@ export function applyExitOverride(command: Command): void {
   for (const sub of command.commands) applyExitOverride(sub)
 }
 
+/** The value of `--harness` (or `--harness=`) on a `hook` command line, which sizes the watchdog's cap before cmdHook has put it in the environment. */
+function hookHarnessFlag(argv: readonly string[]): string | undefined {
+  const at = argv.findIndex((a) => a === '--harness' || a.startsWith('--harness='))
+  if (at === -1) return undefined
+  return argv[at]!.startsWith('--harness=') ? argv[at]!.slice('--harness='.length) : argv[at + 1]
+}
+
 /** Parse `argv` and dispatch. Sets `process.exitCode`; callers (main.ts) should let the process exit naturally so buffered stdout flushes first. */
-export async function run(argv: string[] = process.argv): Promise<void> {
+export async function run(argv: string[] = process.argv, options: { armHookWatchdog?: boolean } = {}): Promise<void> {
   // `--worker-daemon` is how startDetachedWorker's spawned child is invoked (see worker_lifecycle.ts::startDetachedWorker): `spawn(node, [thisModule, '--worker-daemon'])`, i.e. always argv[2]. It is not a registered commander option or command anywhere in buildProgram, so it must be intercepted here, before parseAsync ever sees argv -- otherwise commander rejects it as an unknown option and the freshly-spawned daemon child exits immediately, silently disabling the entire detached background-indexing feature (`token-goat worker start`). Checking only argv[2] (rather than "anywhere in argv") avoids hijacking an unrelated command that merely carries that literal string as one of its own arguments, e.g. `token-goat grep -- --worker-daemon`.
   if (argv[2] === '--worker-daemon') {
     runDetachedWorkerDaemon({ claimSlot: argv.length === 4 && argv[3] === '--claim-worker' })
@@ -1137,6 +1145,8 @@ export async function run(argv: string[] = process.argv): Promise<void> {
   const isHookCommand = attemptedCommandName(argv) === 'hook'
   const stdoutBytesAtStart = stdoutBytesWritten()
   if (isHookCommand) installHookFailOpenHandlers(stdoutBytesAtStart)
+  // Only the bin entry (main.ts) passes the option: run() is also called in-process by the hook server, batch serve and tests, where an armed worker would SIGKILL a long-lived process. Armed first, so the worker's start overlaps everything below and a stall in any sync call after it (config load, database open) is bounded. A no-op under the native client's fallback.
+  if (isHookCommand && options.armHookWatchdog === true) armHookWatchdog({ harness: hookHarnessFlag(argv) })
   let program: Command
   try {
     // Any command that reads or indexes a file can reach a synchronous parse, and the regex language adapters live behind a dynamic import so the hook path never compiles them (see loadRegexExtractors). Load them once here rather than at each of the call sites below it.
@@ -1198,7 +1208,8 @@ function installHookFailOpenHandlers(stdoutBytesAtStart: number): void {
     try {
       err(`token-goat: hook failed open: ${formatCommandError(e)}`)
       if (stdoutBytesWritten() === stdoutBytesAtStart) {
-        process.stdout.write('{}', () => process.exit(0))
+        // False: the watchdog fired and is ending the process with its own `{}`.
+        writeHookStdout('{}', () => process.exit(0))
         return
       }
     } catch {
@@ -1220,6 +1231,6 @@ function endHookFailOpen(stdoutBytesAtStart: number): void {
   const code = process.exitCode
   if (code === undefined || code === 0) return
   err(`token-goat: hook failed open: exit code ${String(code)} replaced with 0 so the tool call goes ahead`)
-  if (stdoutBytesWritten() === stdoutBytesAtStart) process.stdout.write('{}')
+  if (stdoutBytesWritten() === stdoutBytesAtStart) writeHookStdout('{}')
   process.exitCode = 0
 }
