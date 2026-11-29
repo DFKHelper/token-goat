@@ -174,7 +174,7 @@ function pidsCarryingToken(token: string, already: ReadonlySet<number>): number[
 
 const procLookup: TokenCarrierLookup = { list: pidsCarryingToken, carries: procCarries, signal: signalPid }
 
-/** Ends every process carrying *token*: stop each new one so it cannot fork, repeat, then kill all and report ok only once each killed member is seen gone (a SIGKILLed process is still running until it has exited); each signal follows a fresh identity read, so a pid that stopped carrying the token or cannot be read gets none. */
+/** Ends every process carrying *token*: stop each new one so it cannot fork, repeat, then kill all and report ok only once each killed member is seen gone (a SIGKILLed process is still running until it has exited); each signal follows a fresh identity read, so a pid that stopped carrying the token or cannot be read gets no kill: it is resumed and reported, never left frozen. */
 export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLookup, seam: TreeEndSeam = {}): KillResult {
   const stopped = new Set<number>()
   let lastFound: number[] = []
@@ -189,13 +189,20 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLo
     }
   }
   const killed: number[] = []
+  const unproven: number[] = []
   for (const pid of stopped) {
-    if (io.carries(pid, token) !== true) continue
+    if (io.carries(pid, token) !== true) {
+      unproven.push(pid)
+      continue
+    }
     io.signal(pid, 'SIGKILL')
     killed.push(pid)
   }
+  // A stopped member not proven ours is resumed, not killed, so it is not left frozen.
+  for (const pid of unproven) io.signal(pid, 'SIGCONT')
   const survivors = stillRunning(killed, seam)
   const notes: string[] = []
+  if (unproven.length > 0) notes.push(`${unproven.length === 1 ? 'pid' : 'pids'} ${unproven.join(', ')} stopped but not proven ours, resumed and not killed`)
   if (survivors.length > 0) notes.push(`${survivors.length === 1 ? 'pid' : 'pids'} ${survivors.join(', ')} still running after SIGKILL`)
   if (lastFound.length > 0) notes.push(`${lastFound.length === 1 ? 'pid' : 'pids'} ${lastFound.join(', ')} still found after ${MAX_FREEZE_PASSES} passes, so more may be unseen`)
   return notes.length === 0 ? { ok: true } : { ok: false, note: notes.join('; ') }

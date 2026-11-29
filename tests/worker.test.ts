@@ -554,14 +554,24 @@ describe('stopWorker on win32 when the tree kill did not confirm the worker gone
     expect(result, 'a confirmed worker whose bare kill landed was not reported ended').toEqual({ stopped: true, leftRunning: null })
   })
 
-  // HAND-DERIVED: taskkill exited 0 and the pid still answers, so the pid was reused after the kill: the stop ends with no re-check and no bare kill (brief win32 must-flip a).
-  it('(e) ends with no re-check and no bare kill when taskkill exited 0 and the pid still answers', () => {
+  // HAND-DERIVED: taskkill exited 0 and the re-check names another program, so the pid was reused: it is judged once and the stop ends with no bare kill (brief win32 must-not-flip).
+  it('(e) ends with no bare kill when taskkill exited 0 and the re-check names another program', () => {
     const { result, treeKill, bareKills, queries, order } = stopAfterFailedTreeKill({ status: 'found', commandLine: 'node unrelated-tool.js' }, true)
     expect(treeKill, 'the win32 tree kill was not attempted first').toHaveBeenCalledWith(MISMATCHED_WORKER_PID, true, expect.anything())
     expect(bareKills, 'a bare kill reached a pid whose taskkill had exited 0').toEqual([])
-    expect(queries, 'the identity was re-judged after a taskkill that exited 0').toBe(1)
-    expect(order, 'a re-check ran after a taskkill that exited 0').toEqual(['query', 'tree-kill'])
-    expect(result, 'a stop whose taskkill exited 0 was not reported ended').toEqual({ stopped: true, leftRunning: null })
+    expect(queries, 'the identity was not re-judged after a taskkill that exited 0').toBe(2)
+    expect(order, 'the identity re-check ran before the tree kill').toEqual(['query', 'tree-kill', 'query'])
+    expect(result, 'a stop whose re-check named another program was not reported ended').toEqual({ stopped: true, leftRunning: null })
+  })
+
+  // HAND-DERIVED: taskkill exited 0 and the re-check still finds this install's worker, so the stop is denied with no bare kill and the pid file kept (brief win32 must-flip a).
+  it('(g) is denied with no bare kill when taskkill exited 0 and the re-check still finds a worker', () => {
+    const { result, bareKills, queries, order } = stopAfterFailedTreeKill(confirmedWorker(), true)
+    expect(bareKills, 'a bare kill reached a worker whose taskkill had exited 0').toEqual([])
+    expect(queries, 'the identity was not re-judged after a taskkill that exited 0').toBe(2)
+    expect(order, 'the identity re-check ran before the tree kill').toEqual(['query', 'tree-kill', 'query'])
+    expect(result, 'a worker whose taskkill exited 0 was reported stopped').toEqual({ stopped: false, leftRunning: MISMATCHED_WORKER_PID })
+    expect(fs.existsSync(workerPidPath(DIR)), 'the pid file of a re-judged live worker was removed').toBe(true)
   })
 
   // HAND-DERIVED: taskkill exited non-zero, so the bare kill path stays as before and a confirmed worker is bare-killed once (brief win32 must-not-flip).
