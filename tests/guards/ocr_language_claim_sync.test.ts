@@ -34,6 +34,22 @@ function scannedDocs(): string[] {
   return ['README.md', ...docs]
 }
 
+/** The claims in one file's lines. A claim wrapped onto the next line is read from the pair, and counts once, on the line it starts. */
+function claimsIn(file: string, lines: readonly string[]): Claim[] {
+  const claims: Claim[] = []
+  lines.forEach((text, index) => {
+    const joined = `${text} ${lines[index + 1] ?? ''}`
+    for (const match of joined.matchAll(COUNT_RE)) {
+      const start = match.index!
+      if (start >= text.length) continue
+      const end = start + match[0].length
+      if (!OCR_LINE_RE.test(end <= text.length ? text : joined)) continue
+      claims.push({ file, line: index + 1, count: Number(match[1]) })
+    }
+  })
+  return claims
+}
+
 function findClaims(): Claim[] {
   const claims: Claim[] = []
   const docs = pinnedPopulation({
@@ -43,13 +59,7 @@ function findClaims(): Claim[] {
     mustIncludeExact: ['README.md', 'docs/security.md'],
   })
   for (const file of docs) {
-    const lines = fs.readFileSync(path.join(ROOT, file), 'utf8').split(/\r?\n/)
-    lines.forEach((text, index) => {
-      if (!OCR_LINE_RE.test(text)) return
-      for (const match of text.matchAll(COUNT_RE)) {
-        claims.push({ file, line: index + 1, count: Number(match[1]) })
-      }
-    })
+    claims.push(...claimsIn(file, fs.readFileSync(path.join(ROOT, file), 'utf8').split(/\r?\n/)))
   }
   return claims
 }
@@ -73,5 +83,28 @@ describe('OCR language count / docs sync', () => {
         `${SHIPPED_COUNT}. Change the number on that line to ${SHIPPED_COUNT}, or add or remove the language in the source.`
       ).toBe(SHIPPED_COUNT)
     }
+  })
+})
+
+describe('claimsIn reads a claim wrapped onto the next line', () => {
+  it('counts a wrapped OCR claim once, on the line it starts', () => {
+    // HAND-DERIVED: the wrap is written from the rule (number, line break, noun), not from the matcher.
+    expect(claimsIn('docs/x.md', ['OCR runs through tesseract and supports 16', 'languages in this build.'])).toEqual([
+      { file: 'docs/x.md', line: 1, count: 16 },
+    ])
+  })
+  it('reads a wrapped claim whose OCR noun sits on the second line', () => {
+    // HAND-DERIVED: the OCR word is on the line after the number, as the rule allows.
+    expect(claimsIn('docs/x.md', ['Text recognition supports 9', 'OCR languages.'])).toEqual([
+      { file: 'docs/x.md', line: 1, count: 9 },
+    ])
+  })
+  it('does not count a wrapped claim whose pair names no OCR', () => {
+    // HAND-DERIVED: a non-OCR figure split across a break is not an OCR claim.
+    expect(claimsIn('docs/x.md', ['The parser knows 12', 'languages of its own.'])).toEqual([])
+  })
+  it('does not borrow OCR from the next line for a claim that ends on its own line', () => {
+    // HAND-DERIVED: the claim ends on line one, which names no OCR, so the next line's OCR does not count it.
+    expect(claimsIn('docs/x.md', ['The parser knows 12 languages', 'OCR is optional.'])).toEqual([])
   })
 })

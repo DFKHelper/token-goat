@@ -1,5 +1,6 @@
 // tg-no-regex-preload
 /** Ratchet on the kill sites in src/. Every kill should go through src/process_tree.ts (spawnOwned, its tree kill) or src/resident_process.ts (terminateProcessTree), where the verdict state machine in src/kill_verdict.ts judges the target. A kill written anywhere else skips that judgement and can end a process that the pid no longer belongs to. This scan counts, per src file, the lines that hold a kill by shape: a process.kill with a signal other than 0 (or none) reached through a process alias or a destructured kill; a `.kill(` on anything that is not the process object (a child handle); a taskkill program or its `/PID` argv flag; a kill command line (`kill -9`, `kill --`, `kill $pid`). A signal-0 probe, a comment and prose do not count. Each file is pinned to its exact count, so a rise fails with the file and line and a fall fails until the pin is lowered in the same commit. Provenance: HAND-DERIVED from the shapes above; the pins are read off the tree on 2026-11-29. What the scan cannot see: a kill held in a variable or called through a helper (terminateProcessTree and killProcessTree are sanctioned routes and are not counted), a process object passed as a value, and a kill command assembled from parts. */
+// Blind spots accepted: a kill in a variable or built from parts; Stop-Process message text (cli_doctor_process.ts:76).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -50,11 +51,28 @@ function walk(dir: string, rel: string, out: string[]): void {
   }
 }
 
-/** The code half of a line: a whole-line comment and a trailing ` // ...` are cut off, so prose that names a kill never counts. */
+/** Index of the first `//` outside a quoted or template literal on one line, or -1. */
+function commentStart(line: string): number {
+  let quote: string | null = null
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charAt(i)
+    if (quote !== null) {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = null
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+    } else if (ch === '/' && line.charAt(i + 1) === '/') {
+      return i
+    }
+  }
+  return -1
+}
+
+/** The code half of a line: a whole-line comment and a trailing `//` comment are cut off, so prose that names a kill never counts. */
 function codeOf(line: string): string {
   const trimmed = line.trim()
   if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return ''
-  const at = line.search(/\s\/\/\s/)
+  const at = commentStart(line)
   return (at === -1 ? line : line.slice(0, at)).replace(/\bglobalThis\.process\b/g, 'process').replace(/\?\.\(/g, '(').replace(/\?\./g, '.')
 }
 
@@ -212,5 +230,15 @@ describe('src kill-site ratchet', () => {
       'const kill = (x: number) => x',
     ]
     expect(killSitesIn(good.join('\n'))).toEqual([])
+  })
+
+  it('cuts a trailing comment only outside a literal, so a kill after `//` inside a string still counts', () => {
+    // Provenance: HAND-DERIVED from the literal and comment rule; the planted lines are written from the rule, not from the matcher.
+    expect(killSitesIn('const msg = "see // docs"; process.kill(pid)').map((s) => s.line)).toEqual([1])
+    expect(killSitesIn("const msg = 'see // docs'; process.kill(pid)").map((s) => s.line)).toEqual([1])
+    expect(killSitesIn('const t = `a // b`; process.kill(pid)').map((s) => s.line)).toEqual([1])
+    expect(killSitesIn('const q = "say \\"//\\""; process.kill(pid)').map((s) => s.line)).toEqual([1])
+    expect(killSitesIn('// process.kill(pid)')).toEqual([])
+    expect(killSitesIn("const msg = 'see // docs' // process.kill(pid, 'SIGKILL')")).toEqual([])
   })
 })
