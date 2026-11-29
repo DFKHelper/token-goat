@@ -211,7 +211,7 @@ async function cmdSemantic(query: string | undefined, more: string[], opts: { li
   }
   // --warm is a download the user asked for now, so on a machine whose proxy this process's fetch would go around, the command runs again in a child that goes through it (env_proxy.ts rerunWithEnvProxy).
   if (opts.warm === true) {
-    const code = rerunWithEnvProxy(spawnSync)
+    const code = rerunWithEnvProxy(spawnSync) // untimed: rerunWithEnvProxy calls it without a timeout (env_proxy.ts)
     if (code !== null) {
       process.exitCode = code
       return
@@ -683,7 +683,7 @@ async function cmdDoctor(opts: { context?: boolean; json?: boolean; repair?: boo
   }
   if (opts.repair === true || opts.fix === true) {
     // A repair downloads what is missing, now, so it runs again through the machine's proxy as `semantic --warm` does.
-    const code = rerunWithEnvProxy(spawnSync)
+    const code = rerunWithEnvProxy(spawnSync) // untimed: rerunWithEnvProxy calls it without a timeout (env_proxy.ts)
     if (code !== null) {
       process.exitCode = code
       return

@@ -10,7 +10,7 @@ import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powers
 
 export type { TreeEndSeam } from './process_gone.js'
 
-// At most 64 passes, each one ps bounded by HELPER_TIMEOUT_MS; a pass finding nothing new ends the walk.
+// At most 64 passes, each reading the process table (ps, or /proc); a pass finding nothing new ends the walk.
 const MAX_FREEZE_PASSES = 64
 
 // The signals that end a CLI run from outside. SIGHUP is the terminal closing; on Windows Node emulates it for a console close, and SIGTERM is never delivered there.

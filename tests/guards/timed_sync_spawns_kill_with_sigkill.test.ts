@@ -24,6 +24,7 @@ interface Checked { readonly file: string; readonly line: number; readonly name:
 interface Scope {
   readonly decls: ReadonlyMap<string, ReadonlyArray<ts.Expression | undefined>>
   readonly timedAssigned: ReadonlySet<string>
+  readonly mutated: ReadonlySet<string>
 }
 
 const NONE: Facts = { timeout: 'absent', kill: 'absent' }
@@ -38,6 +39,7 @@ function isRisky(f: Facts): boolean {
 function buildScope(sf: ts.SourceFile): Scope {
   const decls = new Map<string, Array<ts.Expression | undefined>>()
   const timedAssigned = new Set<string>()
+  const mutated = new Set<string>()
   const add = (name: string, init: ts.Expression | undefined): void => {
     decls.set(name, [...(decls.get(name) ?? []), init])
   }
@@ -47,11 +49,14 @@ function buildScope(sf: ts.SourceFile): Scope {
     else if (ts.isBinaryExpression(node) && isAssignmentKind(node.operatorToken.kind)) {
       const owner = timeoutOwner(node.left)
       if (owner !== undefined) timedAssigned.add(owner)
+    } else if (ts.isCallExpression(node) && isObjectAssign(node) && node.arguments[0] !== undefined && ts.isIdentifier(node.arguments[0])) {
+      // Object.assign writes its keys into the first argument, and no rule here follows those writes.
+      mutated.add(node.arguments[0].text)
     }
     ts.forEachChild(node, visit)
   }
   visit(sf)
-  return { decls, timedAssigned }
+  return { decls, timedAssigned, mutated }
 }
 
 function isAssignmentKind(kind: ts.SyntaxKind): boolean {
@@ -82,6 +87,7 @@ function factsOf(expr: ts.Expression, scope: Scope, depth: number): Facts[] {
   if (ts.isArrayLiteralExpression(expr) || expr.kind === ts.SyntaxKind.NullKeyword) return [NONE]
   if (ts.isIdentifier(expr)) {
     if (expr.text === 'undefined') return [NONE]
+    if (scope.mutated.has(expr.text)) return [UNKNOWN]
     const inits = scope.decls.get(expr.text)
     if (inits === undefined) return [UNKNOWN]
     const facts = inits.flatMap((init) => (init === undefined ? [UNKNOWN] : factsOf(init, scope, depth + 1)))
@@ -150,13 +156,14 @@ function constantString(expr: ts.Expression, scope: Scope, depth: number): strin
 }
 
 const GRACEFUL_LINE = /^\/\/\s*graceful:\s*\S/
+const UNTIMED_LINE = /^\/\/\s*untimed:\s*\S/
 
-/** The `// graceful: <reason>` after the literal on its line, or a comment line of that form directly above it. */
-function hasGracefulComment(expr: ts.StringLiteralLike): boolean {
+/** A `// <tag>: <reason>` comment (tagLine) after the node on its line, or directly above it. */
+function hasTagComment(expr: ts.Node, tagLine: RegExp): boolean {
   const sf = expr.getSourceFile()
   const line = sf.getLineAndCharacterOfPosition(expr.getStart(sf)).line
   return commentsOf(sf).some((c) => {
-    if (!GRACEFUL_LINE.test(sf.text.slice(c.pos, c.end))) return false
+    if (!tagLine.test(sf.text.slice(c.pos, c.end))) return false
     const commentLine = sf.getLineAndCharacterOfPosition(c.pos).line
     if (commentLine === line) return c.pos >= expr.end
     if (commentLine !== line - 1) return false
@@ -191,7 +198,7 @@ function stringSignal(expr: ts.StringLiteralLike): Kill {
   if (expr.text === 'SIGKILL') return 'sigkill'
   if (expr.text !== 'SIGTERM') return 'other'
   const direct = ts.isPropertyAssignment(expr.parent) && expr.parent.initializer === expr
-  return direct && hasGracefulComment(expr) ? 'graceful' : 'other'
+  return direct && hasTagComment(expr, GRACEFUL_LINE) ? 'graceful' : 'other'
 }
 
 /** SIGKILL or 9 is sigkill; SIGTERM is graceful only with a justified comment; any other value is other. */
@@ -270,6 +277,28 @@ function callFacts(call: ts.CallExpression, name: string, scope: Scope): Facts[]
   return options === undefined ? [NONE] : factsOf(options, scope, 0)
 }
 
+/** A node that names a sync spawn: an identifier, or the string key of an element access such as `cp['spawnSync']`. */
+function spawnNameNode(node: ts.Node): ts.Identifier | ts.StringLiteralLike | undefined {
+  if (ts.isIdentifier(node) && SPAWN_NAMES.has(node.text)) return node
+  if (ts.isStringLiteralLike(node) && SPAWN_NAMES.has(node.text) && ts.isElementAccessExpression(node.parent) && node.parent.argumentExpression === node) return node
+  return undefined
+}
+
+function isCalleeOf(expr: ts.Expression): boolean {
+  return ts.isCallExpression(expr.parent) && expr.parent.expression === expr
+}
+
+/** Whether the call scan already follows a sync name: a direct call (also through `.call`, `.apply` or an element access), a same-file variable whose calls it follows by name, a plain import or binding of the same name, or an object key. Any other use is a violation, so a renamed, wrapped or passed-on spawn cannot slip past. */
+function isAccountedName(named: ts.Identifier | ts.StringLiteralLike): boolean {
+  const p = named.parent
+  if (ts.isCallExpression(p)) return p.expression === named
+  if (ts.isElementAccessExpression(p)) return p.argumentExpression === named && isCalleeOf(p)
+  if (ts.isPropertyAccessExpression(p)) return p.name === named ? isCalleeOf(p) : (p.name.text === 'call' || p.name.text === 'apply') && isCalleeOf(p)
+  if (ts.isVariableDeclaration(p)) return true
+  if (ts.isImportSpecifier(p) || ts.isBindingElement(p)) return p.name === named && p.propertyName === undefined
+  return ts.isPropertyAssignment(p) && p.name === named
+}
+
 /** Walks one parsed file; a template literal's text is parsed as a fragment and walked with its own scope. */
 function scanAst(sf: ts.SourceFile, file: string, lineBase: number, out: Checked[]): void {
   const scope = buildScope(sf)
@@ -290,6 +319,9 @@ function scanAst(sf: ts.SourceFile, file: string, lineBase: number, out: Checked
     } else if (ts.isTemplateExpression(node)) {
       scanTemplate(node.templateSpans.reduce((text, span) => `${text}${SUBST}${span.literal.text}`, node.head.text), node)
     }
+    const named = spawnNameNode(node)
+    // Ruling 36: an indirect reference passes only with an untimed reason, not a graceful one.
+    if (named !== undefined && !isAccountedName(named)) out.push({ file, line: lineOf(node), name: named.text, risky: !hasTagComment(named, UNTIMED_LINE) })
     ts.forEachChild(node, visit)
   }
   visit(sf)
@@ -409,6 +441,34 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     ['(c) spawnSync.call with a timeout and SIGKILL', ["spawnSync.call(null, 'ps', [], { timeout: 500, killSignal: 'SIGKILL' })"], false],
     // HAND-DERIVED: (d) a timeout assigned after the initializer does not undo a SIGKILL set in the initializer.
     ['(d) a timeout assigned after an initializer that sets SIGKILL', ["const o = { killSignal: 'SIGKILL' }", 'o.timeout = 5000', "spawnSync('ps', [], o)"], false],
+    // HAND-DERIVED: (e) spelling 1: Object.assign writes a timeout into the options binding the call reads; the binding is unresolved.
+    ['(e) Object.assign sets a timeout on the options binding', ["const o = { shell: true }", 'Object.assign(o, { timeout: 500 })', 'spawnSync(c, a, o)'], true],
+    // HAND-DERIVED: (e) spelling 2: a destructuring binding renames spawnSync, so its calls are not followed.
+    ['(e) a destructured spawnSync renamed to run', ['const { spawnSync: run } = cp', "run('ps', [], { timeout: 500 })"], true],
+    // HAND-DERIVED: (e) spelling 3: an import specifier renames spawnSync, so its calls are not followed.
+    ['(e) an import of spawnSync renamed to run', ["import { spawnSync as run } from 'node:child_process'", "run('ps', [], { timeout: 500 })"], true],
+    // HAND-DERIVED: (e) spelling 4: a parenthesized property access callee is not a direct call of the sync name.
+    ['(e) a parenthesized cp.spawnSync callee', ['(cp.spawnSync)(c, a, { timeout: 5 })'], true],
+    // HAND-DERIVED: (e) spelling 5: a comma expression wraps the property access callee.
+    ['(e) a comma-expression cp.spawnSync callee', ['(0, cp.spawnSync)(c, a, { timeout: 5 })'], true],
+    // HAND-DERIVED: (e) spelling 6: spawnSync.bind(null) is a bound function, not a direct call.
+    ['(e) spawnSync.bind(null) callee', ['spawnSync.bind(null)(c, a, { timeout: 5 })'], true],
+    // HAND-DERIVED: (e) spelling 7: spawnSync passed as a value to Reflect.apply.
+    ['(e) spawnSync passed to Reflect.apply', ['Reflect.apply(spawnSync, null, [c, a, { timeout: 5 }])'], true],
+    // HAND-DERIVED: (e) negative control: a plain import and a direct timed call with SIGKILL must pass; the plain name is not renamed.
+    ['(e) control: a plain import, then a direct timed call with SIGKILL', ["import { spawnSync } from 'node:child_process'", "spawnSync('ps', [], { timeout: 500, killSignal: 'SIGKILL' })"], false],
+    // HAND-DERIVED: (a) an untimed comment on the line above an indirect reference passes; its reason names the call site without a timeout.
+    ['(a) an indirect reference with an untimed comment on the line above', ['// untimed: rerunWithEnvProxy calls it without a timeout (env_proxy.ts)', 'rerunWithEnvProxy(spawnSync)'], false],
+    // HAND-DERIVED: (a) an untimed comment after the indirect reference on its own line passes.
+    ['(a) an indirect reference with an untimed comment after it on its line', ['rerunWithEnvProxy(spawnSync) // untimed: env_proxy.ts calls it without a timeout'], false],
+    // HAND-DERIVED: (a) an untimed comment two lines above is not on the line above, so it does not count.
+    ['(a) an indirect reference with an untimed comment two lines above', ['// untimed: rerunWithEnvProxy calls it without a timeout (env_proxy.ts)', 'const x = 1', 'rerunWithEnvProxy(spawnSync)'], true],
+    // HAND-DERIVED: (a) untimed text inside a string literal on the line above is text, not a comment, so the reference stays risky.
+    ['(a) an indirect reference with untimed text inside a string on the line above', ["const NOTE = '// untimed: rerunWithEnvProxy calls it without a timeout'", 'rerunWithEnvProxy(spawnSync)'], true],
+    // HAND-DERIVED: (a) a direct call that sets a timeout stays risky with an untimed comment above it; the comment exempts indirect references only.
+    ['(a) a direct timed spawnSync with an untimed comment on the line above', ['// untimed: rerunWithEnvProxy calls it without a timeout (env_proxy.ts)', "spawnSync('ps', [], { timeout: 500 })"], true],
+    // HAND-DERIVED: (a) ruling 36 passes an indirect reference only with an untimed comment; a graceful comment on it does not exempt it.
+    ['(a) an indirect reference with a graceful comment on the line above stays risky', ['// graceful: the child cleans up on SIGTERM', 'rerunWithEnvProxy(spawnSync)'], true],
   ]
 
   it.each(SAMPLES.map(([name, lines, flagged]) => [name, lines.join('\n'), flagged] as const))('classifies a sample: %s', (_name, source, flagged) => {
