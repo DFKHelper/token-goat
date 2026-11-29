@@ -330,12 +330,19 @@ describe('installer writes are contained by construction', () => {
         })
       }
 
-      it(`still installs ${spec.label} into a clean clone (in-band control)`, { timeout: 60_000 }, () => {
-        const r = cleanControl(spec)
+    }
+
+    // Rows with identical install arguments run the same install, so one clean-clone control covers each argument list.
+    const controlGroups = new Map<string, Spec[]>()
+    for (const spec of SPECS) controlGroups.set(spec.args.join(' '), [...(controlGroups.get(spec.args.join(' ')) ?? []), spec])
+    for (const group of controlGroups.values()) {
+      const labels = group.map((s) => s.label).join(', ')
+      it(`still installs ${labels} into a clean clone (in-band control)`, { timeout: 60_000 }, () => {
+        const r = cleanControl(group[0]!)
 
         expect(
           r.ok,
-          `${spec.label}: the containment refusal above is only evidence if the same flag succeeds on a ` +
+          `${labels}: the containment refusal above is only evidence if the same flag succeeds on a ` +
             `clean clone. It did not: ${r.detail}. A false refusal here is a real bug -- the shared ` +
             'Claude hook shim is a legitimate USER-scope write made during a PROJECT-scope run, and ' +
             'confining it broke `install -p` once already.',
