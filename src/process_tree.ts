@@ -10,7 +10,7 @@ import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powers
 
 export type { TreeEndSeam } from './process_gone.js'
 
-// The most "list the descendants, stop the new ones" passes a tree gets before it is killed as found. Every stopped process is frozen (it cannot fork), so the set only grows through a process not yet stopped, and a pass that finds nothing new ends the loop: the cap is a count, not a clock, and a pass costs one `ps`.
+// At most 64 passes, each one ps bounded by HELPER_TIMEOUT_MS; a pass finding nothing new ends the walk.
 const MAX_FREEZE_PASSES = 64
 
 // The signals that end a CLI run from outside. SIGHUP is the terminal closing; on Windows Node emulates it for a console close, and SIGTERM is never delivered there.
