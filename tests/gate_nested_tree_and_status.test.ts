@@ -148,7 +148,7 @@ describe('a pid that no longer proves to be ours receives no signal', () => {
     expect(sent).toEqual(['101 SIGSTOP', '102 SIGSTOP', '101 SIGKILL', '102 SIGKILL'])
   })
 
-  it('a pid whose token changed between the listing and the signal is not signalled', () => {
+  it('a pid whose token changed between the listing and the signal is resumed, never killed', () => {
     const reads = new Map<number, number>()
     const { lookup: l, sent } = lookup((pid) => {
       const n = (reads.get(pid) ?? 0) + 1
@@ -157,8 +157,9 @@ describe('a pid that no longer proves to be ours receives no signal', () => {
     })
     killTokenCarriers(TOKEN, l, NO_WAIT)
     expect(sent, '102 carried the token for the stop and another at the kill').toEqual(
-      ['101 SIGSTOP', '102 SIGSTOP', '101 SIGKILL'],
+      ['101 SIGSTOP', '102 SIGSTOP', '101 SIGKILL', '102 SIGCONT'],
     )
+    expect(sent).not.toContain('102 SIGKILL')
   })
 
   it('a pid whose environment cannot be read is not signalled', () => {
