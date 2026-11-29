@@ -220,10 +220,11 @@ function windowsProcessRows(): number[][] | null {
   return listed.stdout.split('\n').map((line) => line.trim().split(' ').map(Number))
 }
 
-/** Whether a fresh listing still shows *pid* as a child of *root* created at *created*; a listing that cannot be read answers no. */
-function stillChildOfRoot(pid: number, root: number, created: number): boolean {
+/** Re-reads a child: 'same', 'gone', or 'unreadable' when the listing cannot be read. */
+function recheckChild(pid: number, root: number, created: number): 'same' | 'gone' | 'unreadable' {
   const rows = windowsProcessRows()
-  return rows !== null && rows.some(([p, parent, time]) => p === pid && parent === root && time === created)
+  if (rows === null) return 'unreadable'
+  return rows.some(([p, parent, time]) => p === pid && parent === root && time === created) ? 'same' : 'gone'
 }
 
 /** Windows: ends exited-shell children by ppid and start. limit: grandchildren; revisit-when: job object. */
@@ -236,7 +237,14 @@ export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exited
     if (pid === undefined || !Number.isInteger(pid) || ppid !== root || created === undefined || !Number.isFinite(created)) continue
     if (created < spawnedAt || created > exitedAt) continue
     // Once an earlier end has waited, a later pid may have exited and been reused: its creation time must still match.
-    if (waited && !stillChildOfRoot(pid, root, created)) continue
+    if (waited) {
+      const recheck = recheckChild(pid, root, created)
+      if (recheck === 'unreadable') {
+        result = { ok: false, note: 'the process list could not be re-read, so a later child of the exited shell was not ended' }
+        continue
+      }
+      if (recheck === 'gone') continue
+    }
     const killed = killProcessTree(pid)
     waited = true
     if (!killed.ok) result = killed
