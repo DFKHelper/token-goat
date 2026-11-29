@@ -208,22 +208,37 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLo
   return notes.length === 0 ? { ok: true } : { ok: false, note: notes.join('; ') }
 }
 
-/** Windows: ends exited-shell children by ppid and start. limit: grandchildren; revisit-when: job object. */
-export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exitedAt: number): KillResult {
+/** The Windows process table as rows of pid, parent pid and creation time in Unix ms, or null when PowerShell cannot list it. */
+function windowsProcessRows(): number[][] | null {
   const script = "Get-CimInstance Win32_Process | Where-Object { $_.CreationDate } | ForEach-Object { " +
     "[string]$_.ProcessId + ' ' + $_.ParentProcessId + ' ' + " +
     "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"
   const listed = spawnSync(windowsPowerShellPath(), powerShellTextQueryArgs(script), {
     encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   })
-  if (listed.status !== 0 || typeof listed.stdout !== 'string')
-    return { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }
+  if (listed.status !== 0 || typeof listed.stdout !== 'string') return null
+  return listed.stdout.split('\n').map((line) => line.trim().split(' ').map(Number))
+}
+
+/** Whether a fresh listing still shows *pid* as a child of *root* created at *created*; a listing that cannot be read answers no. */
+function stillChildOfRoot(pid: number, root: number, created: number): boolean {
+  const rows = windowsProcessRows()
+  return rows !== null && rows.some(([p, parent, time]) => p === pid && parent === root && time === created)
+}
+
+/** Windows: ends exited-shell children by ppid and start. limit: grandchildren; revisit-when: job object. */
+export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exitedAt: number): KillResult {
+  const rows = windowsProcessRows()
+  if (rows === null) return { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }
   let result: KillResult = { ok: true }
-  for (const line of listed.stdout.split('\n')) {
-    const [pid, ppid, created] = line.trim().split(' ').map(Number)
-    if (!Number.isInteger(pid) || ppid !== root || created === undefined || !Number.isFinite(created)) continue
+  let waited = false
+  for (const [pid, ppid, created] of rows) {
+    if (pid === undefined || !Number.isInteger(pid) || ppid !== root || created === undefined || !Number.isFinite(created)) continue
     if (created < spawnedAt || created > exitedAt) continue
+    // Once an earlier end has waited, a later pid may have exited and been reused: its creation time must still match.
+    if (waited && !stillChildOfRoot(pid, root, created)) continue
     const killed = killProcessTree(pid)
+    waited = true
     if (!killed.ok) result = killed
   }
   return result
