@@ -1,4 +1,6 @@
 pre-commit:
+  # Legs run side by side. None reads stdin (see pre-push), and a lost green.json update costs only a re-run.
+  parallel: true
   commands:
     # Refuses staged multi-line comments (the repo keeps comments single-line), read from the staged blob.
     merged-comments:
