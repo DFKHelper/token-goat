@@ -27,6 +27,7 @@ import {
   uninstallSkill,
 } from '../src/install.js'
 import { CANONICAL_SKILL_MD } from '../src/canonical_skill.js'
+import { withSkillHash } from '../src/canonical_skill_hash.js'
 import { checkStrayClaudeMdBlocks } from '../src/cli_doctor_platforms.js'
 import { buildGuidanceBody } from '../src/bridges/guidance_block.js'
 
@@ -169,7 +170,7 @@ describe('installSkill', () => {
   it('installs the checked-in canonical skill text without regenerating a stub', () => {
     installSkill()
     const content = fs.readFileSync(skillPath(), 'utf8')
-    expect(content).toBe(CANONICAL_SKILL_MD)
+    expect(content).toBe(withSkillHash(CANONICAL_SKILL_MD))
   })
 
   // Regression: the gate listed only code-shaped commands, and named `config-get file KEY` while naming no JSON/YAML command at all -- so the omission read as a deliberate boundary ("config has a command, structured data does not") rather than a gap, and a manifest lookup routed to a full file read. Asserted on the shared body so all four surfaces are covered at once.

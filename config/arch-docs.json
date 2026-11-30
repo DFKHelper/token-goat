@@ -214,6 +214,7 @@
     ["src/cache_session_commands.ts","Specialized Subsystems"],
     ["src/call_streak.ts","Specialized Subsystems"],
     ["src/canonical_skill.ts","Specialized Subsystems"],
+    ["src/canonical_skill_hash.ts","Specialized Subsystems"],
     ["src/capabilities.ts","Specialized Subsystems"],
     ["src/change_claim.ts","Specialized Subsystems"],
     ["src/claude_config_dir.ts","Specialized Subsystems"],
