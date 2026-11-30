@@ -28,7 +28,7 @@ interface Pin {
 const PINNED: Readonly<Record<string, Pin>> = {
   'src/bash_runner.ts': { count: 3, reason: 'owned.kill() ends a spawned shell tree on timeout (295, 358) and on output overflow (373)' },
   'src/bridges/copilot_session_start.ts': { count: 3, reason: 'embedded helper script kills its own group and root pid on failure (278, 291); shim kills its owner on error (383)' },
-  'src/bridges/hermes_plugin.ts': { count: 2, reason: 'hermes_plugin.ts::pluginSource (_reap): the taskkill fallback when no Windows job holds the child, then proc.kill() of its direct child' },
+  'src/bridges/hermes_plugin.ts': { count: 3, reason: 'hermes_plugin.ts::pluginSource (_reap): the taskkill fallback when no Windows job holds the child (line 117), os.killpg of the POSIX child group (line 119), then proc.kill() of its direct child (line 123)' },
   'src/cli_doctor_harness_perf.ts': { count: 1, reason: 'owned Defender-query child is killed when its timer fires (145)' },
   'src/git_async.ts': { count: 1, reason: 'owned git child is ended on timeout, overflow or abort (61)' },
   'src/hook_selftest.ts': { count: 4, reason: 'self-test ends a job tree: taskkill of a live pid (135, 136), group SIGKILL (139), child handle (142)' },
@@ -119,7 +119,7 @@ function sendsSignal(code: string, match: RegExpMatchArray): boolean {
   return argsAt(code, match.index! + match[0].length - 1)[1] !== '0'
 }
 
-/** True when one code line holds a kill site of any of the four shapes. */
+/** True when one code line holds a kill site of any of the five shapes (os.killpg included). */
 function isSite(half: CodeHalf, procs: readonly string[], aliases: readonly string[]): boolean {
   const { code, text } = half
   const proc = procs.join('|')
@@ -142,6 +142,8 @@ function isSite(half: CodeHalf, procs: readonly string[], aliases: readonly stri
     // A `process` read off another object (`migrate.process.kill`) is not the global one the direct pattern reads, so it counts when it signals.
     if (code.charAt(m.index - receiver.length - 1) === '.' && sendsSignal(code, m)) return true
   }
+  // The Python plugin source is a template string, so os.killpg (which signals a whole process group) is read from the text half.
+  if (/(?:^|[^\w$.])os\.killpg\(/.test(text)) return true
   const literals = literalsOf(text)
   if (literals.some((l) => /^taskkill(?:\.exe)?(?:\s+\/|$)/i.test(l) || l === '/PID')) return true
   return literals.some((l) => /(?:^|[;&|(]\s*)(?:\S*\/)?kill(?:\s+(?:-|\$|\d)|$)/.test(l))

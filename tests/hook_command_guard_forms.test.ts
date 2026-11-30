@@ -440,6 +440,24 @@ describe('the early async-marker forwarding is built only for events that can be
   }
 })
 
+describe('a cmd hook path keeps ^ & and space, and refuses a percent pair', () => {
+  // FORMAT-DERIVED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd
+  const ARGV = ['/x/tg-hook', '--', '/x/node', '/x/shim.cjs', 'pre_tool_use', '/x/e.mjs']
+
+  it('keeps the caret, ampersand and space inside the quoted PowerShell script', () => {
+    const line = buildGuardedCommand({
+      shell: 'cmd', native: ['C:/x ^& y/tg-hook', ...ARGV.slice(1)], safe: '{"a":true}', marker: '/x/hook-broken.json',
+    })
+    expect(line).toContain("'C:/x ^& y/tg-hook'")
+  })
+
+  it('refuses a percent pair in a path word instead of writing a command cmd.exe rewrites', () => {
+    expect(() => buildGuardedCommand({
+      shell: 'cmd', native: ['C:/x %PROBE_X% y/tg-hook', ...ARGV.slice(1)], safe: '{"a":true}', marker: '/x/hook-broken.json',
+    })).toThrow(/percent sign/)
+  })
+})
+
 describe('the cmd form answers when PowerShell cannot be started', () => {
   const ARGV = ['/x/tg-hook', '--', '/x/node', '/x/shim.cjs', 'pre_tool_use', '/x/e.mjs']
   const cmdLine = (safe: string): string =>

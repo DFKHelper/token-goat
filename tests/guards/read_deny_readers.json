@@ -85,9 +85,9 @@
     "reason": "no source path: the generated shim reads its hook payload from stdin (fd 0), never a file path or stored index text"
   },
   "bridges/hermes_install.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: the HERMES_HOME config.yaml the installer edits, never project files"
+    "reason": "own state: the HERMES_HOME config.yaml the installer edits and the shim and plugin files it compares, never project files"
   },
   "bridges/jetbrains_install.ts": {
     "reads": 5,

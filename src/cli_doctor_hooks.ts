@@ -47,6 +47,7 @@ import { installAntigravity, isAntigravityRewriteDue } from './bridges/antigravi
 import { disableVscodeClaudeHooks, vscodeHooksInstalled, vscodeRunsTokenGoatClaudeHooks } from './bridges/vscode_install.js'
 import { VSCODE_CLAUDE_HOOKS_TURNED_OFF_TEXT } from './cli_doctor_platforms.js'
 import { assertHookEntryAllowed } from './install_entry.js'
+import { HermesConfigParseError, hermesStatus, refreshHermesFiles } from './bridges/hermes_install.js'
 
 export function shimIsCurrent(scriptPath: string, expected: string): boolean {
   try {
@@ -294,6 +295,17 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     }
   } catch (e) {
     errors.push(`Failed to repair VS Code chat.useClaudeHooks: ${extractErrorMessage(e)}`)
+  }
+
+  // 15. Hermes Agent: rewrites a stale shim or plugin of a fully wired install, never config.yaml; doctor reports a broken one.
+  try {
+    const hermes = hermesStatus()
+    if (hermes.hookCommands.length > 0 && hermes.shimPresent && hermes.pluginPresent && hermes.pluginEnabled && !hermes.filesCurrent) {
+      assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
+      if (refreshHermesFiles()) repairs.push('Repaired Hermes Agent shim and plugin')
+    }
+  } catch (e) {
+    if (!(e instanceof HermesConfigParseError)) errors.push(`Failed to repair Hermes Agent: ${extractErrorMessage(e)}`)
   }
 
   return { repairs, errors }

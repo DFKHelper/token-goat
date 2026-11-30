@@ -25,8 +25,9 @@ import {
   undoCreatedOnFailure,
 } from './created_configs.js'
 import { HERMES_HOOK_SCRIPT, hermesHookCommandFor } from './hermes.js'
+import { placeHermesEntries, removeHermesEntries } from './hermes_config_edit.js'
 import { HERMES_EVENT_TO_TG } from './hermes_hooks.js'
-import { hermesPluginSource, HERMES_PLUGIN_YAML } from './hermes_plugin.js'
+import { hermesPluginSource, HERMES_PLUGIN_YAML, pluginTextWithoutPins } from './hermes_plugin.js'
 import { SHIM_FILE } from './shim_common.js'
 
 /** Name the plugin is installed under, the `plugins.enabled` entry, and its directory under `<home>/plugins/`. */
@@ -257,30 +258,64 @@ function assertRewriteKeepsComments(configPath: string, next: YamlMap, refusal: 
   }
 }
 
+/** The config text install writes for `next`. A file with comments takes a line edit that keeps every line; any other takes the dump rewrite, checked for dropped values. */
+function installConfigText(configPath: string, next: YamlMap, desired: HookTable): string {
+  const original = fs.existsSync(configPath) ? readConfigText(configPath) : ''
+  if (hasComment(original)) {
+    const placed = placeHermesEntries(original, next, desired, PLUGIN_NAME)
+    if (placed !== undefined) return placed
+    throw new HermesConfigRefusedError(configPath, dumpYaml({ plugins: { enabled: [PLUGIN_NAME] }, hooks: desired }, { lineWidth: -1 }), 'merge')
+  }
+  assertRewriteKeepsComments(configPath, next, { action: 'merge', entries: { plugins: { enabled: [PLUGIN_NAME] }, hooks: desired } })
+  return dumpYaml(next, { lineWidth: -1 })
+}
+
+/** The config text uninstall writes for `stripped`: a comment-bearing file loses only token-goat's lines, any other takes the dump rewrite checked for dropped values. */
+function uninstallConfigText(configPath: string, stripped: YamlMap, ours: YamlMap): string {
+  const original = readConfigText(configPath)
+  if (hasComment(original)) {
+    const removed = removeHermesEntries(original, stripped, asMap(ours['hooks']) ?? {}, 'plugins' in ours ? PLUGIN_NAME : undefined)
+    if (removed !== undefined) return removed
+    throw new HermesConfigRefusedError(configPath, dumpYaml(ours, { lineWidth: -1 }), 'remove')
+  }
+  assertRewriteKeepsComments(configPath, stripped, { action: 'remove', entries: ours })
+  return dumpYaml(stripped, { lineWidth: -1 })
+}
+
 function installHermesFiles(paths: HermesPaths): HermesInstallResult {
   const desired = desiredHooks(paths.shimPath)
   const config = readConfig(paths.configPath)
   const next = rebuildConfig(paths.configPath, config, paths.shimPath, desired)
   const configChanged = JSON.stringify(next) !== JSON.stringify(config)
-  if (configChanged) assertRewriteKeepsComments(paths.configPath, next, { action: 'merge', entries: { plugins: { enabled: [PLUGIN_NAME] }, hooks: desired } })
+  const configText = configChanged ? installConfigText(paths.configPath, next, desired) : ''
 
-  ensureDirSync(path.dirname(paths.shimPath))
-  const shimChanged = writeIfDifferent(paths.shimPath, HERMES_HOOK_SCRIPT, true)
-  ensureDirSync(paths.pluginDir)
-  const yamlChanged = writeIfDifferent(paths.pluginYamlPath, HERMES_PLUGIN_YAML, true)
-  // Pin the plugin to the Node binary and token-goat entry running this install, as the hook command pins its entry.
-  const initChanged = writeIfDifferent(paths.pluginInitPath, hermesPluginSource({ node: process.execPath, entry: process.argv[1] ?? '' }), true)
+  const filesChanged = writeHermesFiles(paths)
   if (configChanged) {
     ensureDirSync(path.dirname(paths.configPath))
     backupFile(paths.configPath)
-    atomicWriteText(paths.configPath, dumpYaml(next, { lineWidth: -1 }))
+    atomicWriteText(paths.configPath, configText)
   }
   return {
     configPath: paths.configPath,
     shimPath: paths.shimPath,
     pluginDir: paths.pluginDir,
-    alreadyInstalled: !configChanged && !shimChanged && !yamlChanged && !initChanged,
+    alreadyInstalled: !configChanged && !filesChanged,
   }
+}
+
+/** Writes the shim, the plugin manifest and the plugin's `__init__.py`; true when any of them changed. */
+function writeHermesFiles(paths: HermesPaths): boolean {
+  // writeIfDifferent creates each file's directory before it writes, so no ensureDirSync is needed here.
+  const shimChanged = writeIfDifferent(paths.shimPath, HERMES_HOOK_SCRIPT, true)
+  const yamlChanged = writeIfDifferent(paths.pluginYamlPath, HERMES_PLUGIN_YAML, true)
+  // Pin the plugin to the Node binary and token-goat entry running this install, as the hook command pins its entry.
+  const initChanged = writeIfDifferent(paths.pluginInitPath, pinnedPluginSource(), true)
+  return shimChanged || yamlChanged || initChanged
+}
+
+/** Rewrites the shim and plugin files, not config.yaml: a repair cannot re-add an entry the user removed. */
+export function refreshHermesFiles(): boolean {
+  return writeHermesFiles(hermesPaths())
 }
 
 /** Install the Hermes integration: the shim, the plugin files, and token-goat's entries in config.yaml. */
@@ -300,7 +335,8 @@ function removeCreatedFile(file: string): void {
 /** The config text install wrote over the pre-install backup, or undefined when desiredHooks refuses the shim path. */
 function installedConfigText(paths: HermesPaths, backup: string): string | undefined {
   try {
-    return dumpYaml(rebuildConfig(backup, readConfig(backup), paths.shimPath, desiredHooks(paths.shimPath)), { lineWidth: -1 })
+    const desired = desiredHooks(paths.shimPath)
+    return installConfigText(backup, rebuildConfig(backup, readConfig(backup), paths.shimPath, desired), desired)
   } catch {
     return undefined
   }
@@ -330,9 +366,9 @@ export function uninstallHermes(): boolean {
     const config = readConfig(paths.configPath)
     const stripped = rebuildConfig(paths.configPath, config, paths.shimPath)
     if (JSON.stringify(stripped) !== JSON.stringify(config)) {
-      assertRewriteKeepsComments(paths.configPath, stripped, { action: 'remove', entries: tokenGoatEntries(paths.configPath, config, paths.shimPath) })
+      const text = uninstallConfigText(paths.configPath, stripped, tokenGoatEntries(paths.configPath, config, paths.shimPath))
       backupFile(paths.configPath)
-      atomicWriteText(paths.configPath, dumpYaml(stripped, { lineWidth: -1 }))
+      atomicWriteText(paths.configPath, text)
     }
   }
   removeCreatedFile(paths.shimPath)
@@ -344,7 +380,41 @@ export function uninstallHermes(): boolean {
   return existed
 }
 
-/** What `doctor` and the leftover check read: the shim, the token-goat hook commands config.yaml wires, and the plugin's files and enabled entry. Read only. */
+/** The plugin's `__init__.py` as this process writes it: pinned to the Node binary and token-goat entry running it. */
+function pinnedPluginSource(): string {
+  return hermesPluginSource({ node: process.execPath, entry: process.argv[1] ?? '' })
+}
+
+// limit: 1 MiB per own file read whole; revisit-when: a shipped Hermes shim or plugin file passes 1 MiB.
+const OWN_FILE_MAX_BYTES = 1024 * 1024
+
+/** The UTF-8 text of `file`, or undefined when it cannot be read or is over the size cap: the one reader the presence checks share. */
+function readOwnText(file: string): string | undefined {
+  try {
+    if (fs.statSync(file).size > OWN_FILE_MAX_BYTES) return undefined
+    return fs.readFileSync(file, 'utf-8')
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether `file` holds exactly `text`. The size check runs first so a file of another size is never read whole. */
+function fileHolds(file: string, text: string): boolean {
+  try {
+    if (fs.statSync(file).size !== Buffer.byteLength(text)) return false
+    return readOwnText(file) === text
+  } catch {
+    return false
+  }
+}
+
+/** Whether `__init__.py` holds `text` apart from its pins, so another node or entry still reads as current. */
+function pluginHolds(file: string, text: string): boolean {
+  const current = readOwnText(file)
+  return current !== undefined && pluginTextWithoutPins(current) === pluginTextWithoutPins(text)
+}
+
+/** What `doctor` and the leftover check read: the shim, the token-goat hook commands config.yaml wires, and the plugin's files and enabled entry. `filesCurrent` is true only when the shim and plugin files hold this build's text, the plugin's pin lines aside. Read only. */
 export interface HermesStatus {
   shimPath: string
   shimPresent: boolean
@@ -352,6 +422,7 @@ export interface HermesStatus {
   pluginDir: string
   pluginPresent: boolean
   pluginEnabled: boolean
+  filesCurrent: boolean
   configPath: string
 }
 
@@ -377,6 +448,9 @@ export function hermesStatus(): HermesStatus {
     pluginDir: paths.pluginDir,
     pluginPresent: fs.existsSync(paths.pluginYamlPath) && fs.existsSync(paths.pluginInitPath),
     pluginEnabled: Array.isArray(enabled) && enabled.includes(PLUGIN_NAME),
+    filesCurrent: fileHolds(paths.shimPath, HERMES_HOOK_SCRIPT)
+      && fileHolds(paths.pluginYamlPath, HERMES_PLUGIN_YAML)
+      && pluginHolds(paths.pluginInitPath, pinnedPluginSource()),
     configPath: paths.configPath,
   }
 }
