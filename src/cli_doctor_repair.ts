@@ -58,6 +58,33 @@ export function repairBlocker(key: string, effectiveCfg: Config, projectInfo: Re
 }
 
 /** Automatically repairs known issues such as restrictive security posture and missing semantic models due to offline rollout. */
+/** Ends the strays of this install that a doctor --fix leaves running when no upgrade runs, keeping the live pid-file worker and every answering hook server, and only residents that name this data directory. */
+async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]; notices: string[]; errors: string[] }> {
+  const { retireStrayResidents, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
+  const { readPidFile, daemonEntryScript } = await import('./worker_lifecycle.js')
+  const { serverStatuses } = await import('./hook_client.js')
+  const { isResidentOfInstall, queryProcessCommandLine } = await import('./resident_process.js')
+  const live = new Map<number, string>()
+  const workerPid = readPidFile(dir)
+  // A pid file names the live worker only while its pid still runs this install's worker; a dead or reused pid is a stray candidate.
+  if (workerPid !== null) {
+    const query = queryProcessCommandLine(workerPid)
+    if (query.status === 'found' && isResidentOfInstall(query.commandLine, daemonEntryScript(), ['worker'])) {
+      live.set(workerPid, 'worker named by the pid file')
+    }
+  }
+  for (const server of await serverStatuses(dir)) live.set(server.pid, 'hook server')
+  const report = await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, skip: [...live.keys()], dataDir: dir })
+  const notTried = report.notTried ?? []
+  const repairs = report.retired.map((pid) => `Ended stray token-goat background process pid ${pid}; no pid file or live hook server names it.`)
+  const notices = [...live].map(([pid, label]) => `Kept live: ${label}, pid ${pid}.`)
+  for (const pid of report.unconfirmed ?? []) notices.push(`Left unconfirmed: pid ${pid} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+  for (const pid of notTried) notices.push(`Left running: pid ${pid}, past the time limit for ending processes; run doctor --fix again.`)
+  if (report.unreadable !== undefined) notices.push(`Could not read the process list (${displaySafeText(report.unreadable)}), so no stray was looked for.`)
+  const errors = report.survivors.filter((pid) => !notTried.includes(pid)).map((pid) => `Could not end stray pid ${pid}; end it yourself.`)
+  return { repairs, notices, errors }
+}
+
 export async function runDoctorRepair(opts?: {
   dataDir?: string | undefined
   configPath?: string | undefined
@@ -278,7 +305,8 @@ export async function runDoctorRepair(opts?: {
     // Non-fatal if queue or db unavailable
   }
 
-  // 7. Check for pending updates and upgrade if available. A development checkout is reported, never replaced: installing from the registry would overwrite the developer's own build. Offline or an unreachable registry installs nothing and is not an error, since the rest of the repair still ran.
+  // 7. Check for pending updates and upgrade if available. A development checkout is reported, never replaced: installing from the registry would overwrite the developer's own build. Offline or an unreachable registry installs nothing and is not an error, since the rest of the repair still ran. performUpgrade retires the strays itself, so this repair runs the retirement only when no upgrade ran: never twice.
+  let upgradeRan = false
   try {
     const upgrade = await import('./cli_upgrade.js')
     const update = await upgrade.checkUpdateStatus(2500)
@@ -286,12 +314,24 @@ export async function runDoctorRepair(opts?: {
     if (decision === 'dev-checkout') {
       repairs.push(`Update available (v${update.current} -> v${update.latest}). This token-goat runs from a development checkout, so it was not replaced; run: ${upgrade.DEV_CHECKOUT_ADVICE}`)
     } else if (decision === 'install') {
+      upgradeRan = true
       const outcome = await upgrade.performUpgrade()
       if (outcome.ok) repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
       else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
     }
   } catch (e) {
     errors.push(`Upgrade check failed: ${e instanceof Error ? e.message : String(e)}`)
+  }
+
+  if (!upgradeRan) {
+    try {
+      const strays = await retireStraysKeepingLive(opts?.dataDir ?? defaultDataDir())
+      repairs.push(...strays.repairs)
+      notices.push(...strays.notices)
+      errors.push(...strays.errors)
+    } catch (e) {
+      errors.push(`Stray check failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
   }
 
   return { repairs, errors, notices, ...(checkedIntegrity === undefined ? {} : { checkedIntegrity }) }

@@ -3,7 +3,7 @@
 import { readAllProcesses } from './cli_doctor_process.js'
 import { decideOutcome, type Identity, type KillFacts, type KillOutcome } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
-import { type CommandLineQuery, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, terminateProcessTree, zombiePids, type ResidentKind } from './resident_process.js'
+import { type CommandLineQuery, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, residentDataDir, sameDataDir, terminateProcessTree, zombiePids, type ResidentKind } from './resident_process.js'
 import { daemonEntryScript, pidAlive } from './worker_lifecycle.js'
 
 /** What `upgrade` (and `doctor --fix`, through performUpgrade) ends: both resident kinds, since both hold the replaced files open. */
@@ -12,6 +12,8 @@ export const UPGRADE_RESIDENT_KINDS: readonly ResidentKind[] = ['worker', 'hook-
 export interface RetireOptions {
   /** Which resident processes to end. */
   readonly kinds: readonly ResidentKind[]
+  /** When set, a resident is ours only if its command line names this data directory: one naming another is left alone, and one naming none is unconfirmed. */
+  readonly dataDir?: string
   /** Pids to leave alone: the daemon the pid file names, which the caller has just stopped on purpose. */
   readonly skip?: readonly number[]
   /** Total time the sequential kill calls may take before the rest are left alone; defaults to the one-call bound, resident_process.ts::PROCESS_QUERY_TIMEOUT_MS. */
@@ -76,6 +78,14 @@ interface MatchingPids {
   readonly hidden: number[]
 }
 
+/** Which data directory a resident line serves, judged against `opts.dataDir`: 'ours', 'elsewhere', or 'unlabelled' (its line names none). Without `opts.dataDir` every resident is ours. */
+function homeOf(cmd: string, opts: RetireOptions): 'ours' | 'elsewhere' | 'unlabelled' {
+  if (opts.dataDir === undefined) return 'ours'
+  const named = residentDataDir(cmd)
+  if (named === null) return 'unlabelled'
+  return sameDataDir(named, opts.dataDir) ? 'ours' : 'elsewhere'
+}
+
 /** The pids of this install's resident processes of `opts.kinds` that are running now, other than this process and `opts.skip`, and apart from them the node processes whose command line is hidden; the reason instead when the process list cannot be read. */
 function matchingPids(opts: RetireOptions): MatchingPids | string {
   const table = readAllProcesses()
@@ -84,7 +94,9 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
   const skip = new Set([process.pid, ...(opts.skip ?? [])])
   // Deliberately every token-goat resident that runs THIS launcher, whatever its TOKEN_GOAT_HOME: an upgrade replaces the files all of them run from, and on Windows they hold native modules open and block the replacement; they restart on demand.
   const others = table.filter((p) => !skip.has(p.processId))
-  return { pids: others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds)).map((p) => p.processId), hidden: others.filter(hidesItsCommandLine).map((p) => p.processId) }
+  const residents = others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds))
+  const unlabelled = residents.filter((p) => homeOf(p.commandLine, opts) === 'unlabelled')
+  return { pids: residents.filter((p) => homeOf(p.commandLine, opts) === 'ours').map((p) => p.processId), hidden: [...others.filter(hidesItsCommandLine), ...unlabelled].map((p) => p.processId) }
 }
 
 /** Who *pid* is in a fresh list: 'ours' for a resident of `opts.kinds`, 'unknown' when unreadable or hidden. */
@@ -143,7 +155,8 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
       // A failed query or hidden line is no evidence, not a stranger: skip only a pid that is gone or reused.
 
       // The pid is neither signalled nor dropped from the report; reuse is what this re-read exists for.
-      const seen: Identity = latest.status === 'gone' ? 'exited' : latest.status === 'failed' || latest.commandLine.trim() === '' ? 'unknown' : isResidentOfInstall(latest.commandLine, entry, opts.kinds) ? 'ours' : 'reused'
+      const home = latest.status === 'found' && isResidentOfInstall(latest.commandLine, entry, opts.kinds) ? homeOf(latest.commandLine, opts) : 'not-resident'
+      const seen: Identity = latest.status === 'gone' ? 'exited' : latest.status === 'failed' || latest.commandLine.trim() === '' ? 'unknown' : home === 'ours' ? 'ours' : home === 'unlabelled' ? 'unknown' : 'reused'
       if (seen !== 'ours') {
         facts.set(pid, { signalled: false, deadlinePassed: false, latest: seen, aliveAfter: seen !== 'exited' })
         continue

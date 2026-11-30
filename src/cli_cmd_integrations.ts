@@ -100,7 +100,7 @@ export function registerIntegrationCommands(
   worker.command('status').description('check if the indexer is running').action(guard(handlers.cmdWorkerStatus))
 
   const hookServer = program.command('hook-server').description('resident processes that answer hook calls and read-only commands without starting Node for each one')
-  hookServer.command('run', { hidden: true }).description('serve one slot (started automatically by the first hook call)').option('--slot <n>', 'which slot to serve', '0').action(guard(handlers.cmdHookServerRun))
+  hookServer.command('run', { hidden: true }).description('serve one slot (started automatically by the first hook call)').option('--slot <n>', 'which slot to serve', '0').option('--data-dir <dir>', 'data directory this server serves; named so doctor can confirm it').action(guard(handlers.cmdHookServerRun))
   hookServer.command('status').description('list the running hook servers').option('-j, --json', 'output as JSON').action(guard(handlers.cmdHookServerStatus))
   hookServer.command('stop').description('stop every running hook server (the next hook call starts a fresh one)').action(guard(handlers.cmdHookServerStop))
 }

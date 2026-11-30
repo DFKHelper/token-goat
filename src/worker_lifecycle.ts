@@ -660,7 +660,7 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
   const cwd = fs.existsSync(os.tmpdir()) ? os.tmpdir() : dir
   const child: ChildProcess = spawn(
     process.execPath,
-    [daemonEntryScript(), '--worker-daemon'],
+    [daemonEntryScript(), '--worker-daemon', '--data-dir', dir],
     {
       cwd,
       // owner: none, the daemon outlives its launcher on purpose; dies when its pid file or data directory is gone, when it sits idle, or on `worker stop` (runWorkerLoop, runDetachedWorkerDaemon).
