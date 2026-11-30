@@ -29,7 +29,7 @@ describe('worker daemon model', () => {
     expect(result.violation, 'the mirror of the code must break no invariant').toBeNull()
     expect(result.exhaustive, 'the search must run out of states before the depth bound').toBe(true)
     expect(result.depth, 'deepest level expanded').toBeLessThan(DEPTH)
-    expect({ states: result.states, depth: result.depth }, 'explored state count and depth').toEqual({ states: 19060, depth: 21 })
+    expect({ states: result.states, depth: result.depth }, 'explored state count and depth').toEqual({ states: 18690, depth: 21 })
   })
 
   it('every rule fires somewhere in the clean exploration, so a clean result is not an empty one', () => {
@@ -99,5 +99,12 @@ describe('worker daemon model', () => {
         "10. hook2 claim [hook.claim-create]: the exclusive create finds the pid file, judge its owner",
       ]
     `)
+  })
+
+  // HAND-DERIVED: the displaced note is the model's own record of workers a reclaim replaced; only the retire rule ends them.
+  it('a rule set that never retires a displaced worker leaves it running past its successor, flagged on I4', () => {
+    const result = explore(modelOf({ ...GOOD_RULES, name: 'no-retire-displaced', retireDisplaced: false }), DEPTH)
+
+    expect(result.violation?.invariant, 'a displaced worker still running once its successor owns the pid file must be flagged on I4').toBe('I4')
   })
 })
