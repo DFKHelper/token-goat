@@ -64,6 +64,18 @@ jobs:
           chmod +x gitleaks
       - name: Scan for committed secrets
         run: ./gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner
+      # The tree scan above sees only the final state, so a secret a commit adds and a later commit deletes passes it. This scans every commit the push or pull request adds.
+      - name: Scan the commits in the push or pull request for committed secrets
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # A zero base is a branch's first push, with no earlier commit to name, so the whole history of the head is scanned.
+          if [[ "$BASE_SHA" =~ ^0+$ ]]; then range="$HEAD_SHA"; else range="$BASE_SHA..$HEAD_SHA"; fi
+          # gitleaks exits 0 on a range git cannot read, so the range is listed first: an unreadable base fails the job.
+          git rev-list "$range" >/dev/null
+          ./gitleaks git . --log-opts="$range" --config=.gitleaks.toml --redact --exit-code 1 --no-banner --verbose
 
   # The test jobs build native/tg-hook only for their own host, so the arm64 and musl targets a release ships would otherwise first compile in the release workflow. `cargo check` type-checks the crate for each of them without linking, so this needs no cross linker and takes seconds; the target list is the one scripts/verify-native-dist.mjs names.
   native-targets:

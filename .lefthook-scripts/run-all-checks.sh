@@ -22,6 +22,7 @@ fi
 
 PIDS=()
 WSL_PID=""
+SECRETS_DIR=""
 declare -A START=() END=() PID_OF=() FAILED=() ABORTED=() STOPPED=() GREEN_TREE_OF=() GREEN_FOCUS_OF=()
 
 run_check() {
@@ -202,6 +203,8 @@ cleanup() {
   done
   # Side by side and polled: after a stop to the tail deadline, otherwise for the cleanup room the budget keeps.
   cap_kill_all "${CAP_TAIL_END:-$((SECONDS + ${STOP_CLEANUP_S:-0}))}" "${live[@]}"
+  # A stopped secret scan skipped its exit trap, so its scratch copy is removed here after the kill.
+  if [[ -n "$SECRETS_DIR" && -e "$SECRETS_DIR" ]]; then cap_bounded rm -rf -- "$SECRETS_DIR"; fi
   cap_reaper_notice
 }
 trap cleanup EXIT
@@ -220,14 +223,9 @@ fi
 
 run_check typecheck bash "$SCRIPT_DIR/run-typecheck.sh"
 run_check ts-checks bash "$SCRIPT_DIR/run-ts-checks.sh"
-# CI's secret scan over the tracked files only: a copy of the index, so ignored local files stay out.
-run_check secrets-tree bash -c '
-  command -v gitleaks >/dev/null 2>&1 || { echo "pre-push: gitleaks is not installed, so the secret scan cannot run. Install it, then push again (see the Install gitleaks step in .github/workflows/ci.yml)."; exit 1; }
-  cd "$1" || exit 1
-  d="$(mktemp -d "$2/tg-tracked-scan.XXXXXX")" || exit 1
-  trap '"'"'rm -rf -- "$d"'"'"' EXIT; trap '"'"'exit 130'"'"' INT TERM HUP
-  git checkout-index -a --prefix="$d/" && (cd "$d" && gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner)
-' _ "$ROOT_DIR" "$TMP_BASE"
+# The secret scan (secrets-push.sh) runs as one leg; cleanup removes SECRETS_DIR if a stop ends it first.
+SECRETS_DIR="$(mktemp -d "$TMP_BASE/token-goat-secrets.$$.XXXXXX")"
+run_check secrets bash -c 'printf "%s" "$1" | bash "$2/secrets-push.sh" "$3" "$4"' _ "$PUSH_STDIN" "$SCRIPT_DIR" "$ROOT_DIR" "$SECRETS_DIR"
 start_suite_leg tests win "$SCRIPT_DIR/run-test.sh"
 # Default is serial, as before: a measured concurrent run took 2150 s against 1423 s serial and failed 21 Windows and 2 Linux test files under the shared CPU. PREPUSH_PARALLEL_WSL=1 starts the WSL leg now instead of after the Windows suite.
 if [[ "$WSL_RUN" -eq 1 && "${PREPUSH_PARALLEL_WSL:-0}" == "1" ]]; then
@@ -239,15 +237,15 @@ FAIL=0
 HARD_FIRED=""
 
 # Lint, typecheck, secret scan and Windows suite finish first; WSL starts only when all four passed.
-wait_legs typecheck ts-checks secrets-tree tests
+wait_legs typecheck ts-checks secrets tests
 # A lint, typecheck or secret scan the hard stop ended was never verified, so the push fails.
-if [[ -n "${STOPPED[typecheck]:-}" || -n "${STOPPED[ts-checks]:-}" || -n "${STOPPED[secrets-tree]:-}" ]]; then FAIL=1; fi
+if [[ -n "${STOPPED[typecheck]:-}" || -n "${STOPPED[ts-checks]:-}" || -n "${STOPPED[secrets]:-}" ]]; then FAIL=1; fi
 # A passing check's log is dropped, so what it reused is printed here.
 if cap_tail_left; then cap_bounded grep -h '^pre-push: reused' "$LOG_DIR/typecheck.log" "$LOG_DIR/ts-checks.log"; fi
 [[ -z "${FAILED[tests]:-}" ]]     || { report_failure tests; FAIL=1; }
 [[ -z "${FAILED[typecheck]:-}" ]] || { report_failure typecheck; FAIL=1; }
 [[ -z "${FAILED[ts-checks]:-}" ]] || { report_failure ts-checks; FAIL=1; }
-[[ -z "${FAILED[secrets-tree]:-}" ]] || { report_failure secrets-tree; FAIL=1; }
+[[ -z "${FAILED[secrets]:-}" ]] || { report_failure secrets; FAIL=1; }
 record_leg_outcome tests win
 report_cut win
 
