@@ -1,4 +1,7 @@
-/** doctor --fix without an upgrade ends this install's strays through retireStrayResidents, keeps the pid-file worker and the answering hook server, and signals nothing hidden, foreign, unlabelled or another home's resident. Driven through runDoctorRepair and runDoctorAndExit. PROVENANCE: FORMAT-DERIVED from src/cli_doctor_process.ts::readWindowsProcesses, which maps a null CommandLine to '' and keeps the Name; 'node.exe' is the Windows daemon executable name. HAND-DERIVED: the other install's launcher path, the other home and the browser row are synthetic command lines chosen to be no resident of this install. Pids sit above Linux pid_max and macOS 99999, so no real process holds one. */
+/** No upgrade: doctor --fix ends own strays (retireStrayResidents via runDoctorRepair, runDoctorAndExit). */
+// Kept: pid-file worker, answering hook server. Never signalled: hidden, foreign, unlabelled, other-home lines.
+/** PROVENANCE: FORMAT-DERIVED from src/cli_doctor_process.ts::readWindowsProcesses (null CommandLine is ''). */
+/** HAND-DERIVED: foreign command lines are synthetic; pids exceed Linux pid_max and macOS 99999. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
@@ -142,7 +145,7 @@ describe('doctor --fix without an upgrade', () => {
     seedUpdateCheck('999.0.0')
     spies.table.mockReturnValue([row(STRAY, workerLine)])
     lines.set(STRAY, workerLine)
-    // The real performUpgrade runs; its npm install is stubbed to fail, so the rest of the upgrade stays out of the row.
+    // The real performUpgrade runs with its npm install stubbed to fail, so the rest of the upgrade stays out.
     spies.spawn.mockReturnValueOnce({ status: 1, error: undefined })
 
     const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
@@ -212,6 +215,15 @@ describe('doctor --fix without an upgrade', () => {
     expect(residentDataDir(`${workerLine} --data-dir C:/h`)).toBe('C:/h')
     expect(residentDataDir(`${workerLine} --data-dir "C:/My Homes/x"`)).toBe('C:/My Homes/x')
     expect(residentDataDir(workerLine)).toBeNull()
+  })
+
+  // Provenance: HAND-DERIVED from src/constants.ts:30 and the unquoted argv POSIX `ps -ww -o args=` prints.
+  it('reads an unquoted data directory that holds a space to the end of the line or the next flag', () => {
+    const home = '/Users/a/Library/Application Support/token-goat'
+    const other = '/Users/a/Library/Application Support/other'
+    expect(residentDataDir(`${workerLine} --data-dir ${home}`)).toBe(home)
+    expect(residentDataDir(`${workerLine} --data-dir ${home} --slot 0`)).toBe(home)
+    expect(sameDataDir(residentDataDir(`${workerLine} --data-dir ${other}`) ?? '', home)).toBe(false)
   })
 })
 

@@ -221,7 +221,7 @@ function windowsProcessRows(): number[][] | null {
   return listed.stdout.split('\n').map((line) => line.trim().split(' ').map(Number))
 }
 
-/** Re-reads a child: 'same', 'exited' (no process holds its pid), 'reused' or 'unreadable' (listing failed). */
+/** Re-reads a child: 'same' if still the listed child, 'exited', 'reused', 'unreadable' (listing failed). */
 
 // 'reused' means another process now holds the pid: a different parent or creation time.
 function recheckChild(pid: number, root: number, created: number): 'same' | 'exited' | 'reused' | 'unreadable' {
