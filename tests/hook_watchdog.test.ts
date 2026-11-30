@@ -1,4 +1,10 @@
-/** The hook watchdog (src/hook_watchdog.ts) ends a hook stalled inside one synchronous call, answering the pass-through `{}` once. Each case spawns the built bundle's `hook` command with a preload that injects the stall, and waits on the child's exit event; nothing asserts elapsed time. A stall that was never reached would make a case vacuous, so each asserts the preload logged the stall's start and never its end (the process was ended inside it). Provenance: the preload's held-stall patterns (an `Atomics.wait` inside a patched `fs.readFileSync`/`openSync` under the data dir, and inside a `DatabaseSync` constructor for a `.db` under it) are CAPTURE: they are the shapes of the probe C:/tgwt/sm_out/rec1_t0/runner/fault.mjs (cases a and b) that reproduced the hang on the built bundle before the watchdog; TOKEN_GOAT_HOOK_DEADLINE_AT is FORMAT-DERIVED from src/read_deny.ts::hookDeadlineAt. The payload is HAND-DERIVED from the Read pre_tool_use shape tests/hook_path_waits_bounded.test.ts sends. */
+/** The hook watchdog ends a stalled hook and answers `{}` once; each case waits on the child's exit event. */
+
+// Nothing asserts elapsed time.
+
+// A stall never reached would make a case vacuous, so each asserts its start was logged, not its end.
+
+// The process is ended inside the stall, so its end is never logged.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -15,6 +21,8 @@ import { GROK_HOOK_SCRIPT } from '../src/bridges/grok.js'
 import { KIMI_HOOK_SCRIPT } from '../src/bridges/kimi.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { BUNDLE } from './helpers/bundle.js'
+
+/** Provenance CAPTURE: stall patterns, from the probe C:/tgwt/sm_out/rec1_t0/runner/fault.mjs cases a, b. */
 
 // Plain JavaScript, written to a file the child preloads. TG_FAULT: fs | db | late-write | count-workers.
 const PRELOAD_SOURCE = [
@@ -125,9 +133,16 @@ afterEach(() => {
 
 interface HookRun { stdout: string; status: number | null; signal: NodeJS.Signals | null; log: string }
 
-/** Runs the built hook once under `fault` and resolves on its exit event. TOKEN_GOAT_HOOK_DEADLINE_AT is set far out so the watchdog arms: the preload's gated worker (every fault but count-workers) ignores it and fires when the hook reaches the point under test, and the count-workers rows must never reach it however slow the start. */
+/** Runs the built hook once under `fault`; resolves on its exit event, with the watchdog armed. */
+
+// TOKEN_GOAT_HOOK_DEADLINE_AT is set far out so the watchdog arms.
+
+// The gated worker (every fault but count-workers) fires at the point under test.
+
+// count-workers rows must never reach that point, however slow their start.
 function runHook(fault: string, extraEnv: NodeJS.ProcessEnv = {}, deadlineInMs = 600_000): Promise<HookRun> {
   const payload = { session_id: 'watchdog-case', tool_name: 'Read', tool_input: { file_path: path.join(repo, 'tsconfig.json') }, cwd: repo }
+  /** The payload is HAND-DERIVED from the Read pre_tool_use shape in tests/hook_path_waits_bounded.test.ts. */
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     TOKEN_GOAT_HOME: tgHome,
@@ -154,6 +169,7 @@ function runHook(fault: string, extraEnv: NodeJS.ProcessEnv = {}, deadlineInMs =
   })
 }
 
+/** TOKEN_GOAT_HOOK_DEADLINE_AT is FORMAT-DERIVED from src/read_deny.ts::hookDeadlineAt. */
 describe('a hook stalled inside one synchronous call is ended at its deadline with `{}`', () => {
   it('ends a blocking sync fs call under the data dir', async () => {
     const run = await runHook('fs')
@@ -163,7 +179,9 @@ describe('a hook stalled inside one synchronous call is ended at its deadline wi
     expect(run.status === 0 && run.signal === null, 'a stalled hook ends abnormally: exit 1 or a signal').toBe(false)
   })
 
-  // Source: src/hook_watchdog.ts WATCHDOG_SOURCE writes `'{}'` with fs.writeSync(1) before `process.kill(process.pid, 'SIGKILL')`; the POSIX harness sees a signal death, not exit 1 (the file header says so).
+  // WATCHDOG_SOURCE (src/hook_watchdog.ts) writes '{}' then SIGKILLs: POSIX shows a signal death.
+
+  // It writes with fs.writeSync(1) before process.kill(process.pid, 'SIGKILL'): no exit 1 on POSIX.
   it.skipIf(process.platform === 'win32')('on POSIX the watchdog writes its `{}` line to stdout, then the stalled process dies by SIGKILL', async () => {
     const run = await runHook('fs')
     expect(run.log, 'the stall was reached').toContain('delay-begin')
@@ -172,7 +190,7 @@ describe('a hook stalled inside one synchronous call is ended at its deadline wi
     expect(run.status, 'no exit status: a signal ended it').toBeNull()
   })
 
-  // On Windows the watchdog's SIGKILL is TerminateProcess, which the harness sees as exit status 1 with no signal (the file header says so).
+  // On Windows the SIGKILL is TerminateProcess: the harness sees exit status 1, with no signal.
   it.skipIf(process.platform !== 'win32')('on Windows the watchdog writes its `{}` line, then the stalled process exits with status 1', async () => {
     const run = await runHook('fs')
     expect(run.log, 'the stall was reached').toContain('delay-begin')
@@ -189,7 +207,7 @@ describe('a hook stalled inside one synchronous call is ended at its deadline wi
   })
 
   it('stays silent and kills nothing when the hook had already claimed its own answer', async () => {
-    // The preload swaps the hook's answer for `{"own":1}` and holds the process past the deadline, so a `{}` from the watchdog would show.
+    // The preload swaps the answer for {"own":1} and holds past the deadline, so a watchdog {} shows.
     const run = await runHook('late-write')
     expect(run.log, 'the hook wrote its answer, then held past the deadline').toContain('answer-written')
     expect(run.log, 'the hold ran to its end: nothing ended the process inside it').toContain('delay-end write')
@@ -209,7 +227,9 @@ describe('a hook stalled inside one synchronous call is ended at its deadline wi
 
 describe('arming is the process entry\'s call, never the library\'s', () => {
   it('run([\'hook\', ...]) called in-process, as a test, a batch server or a hook server does, creates no watchdog worker', async () => {
-    // An armed watchdog in a long-lived process would SIGKILL it at the deadline whenever the hook path ended without an answer write (`--help` prints help and writes none).
+    // An armed watchdog would SIGKILL a long-lived process at the deadline; --help writes no answer.
+
+    // Any hook path that ends without an answer write lets the watchdog fire at the deadline.
     const { run } = await import('../src/cli.js')
     resetHookWatchdog()
     try {
@@ -240,16 +260,20 @@ describe('arming is the process entry\'s call, never the library\'s', () => {
 })
 
 describe('a shim script is a hook process and arms the hook library around relayInProcess only', () => {
-  // HAND-DERIVED: the fake hook library stands in for dist/token-goat-hook.mjs and logs the order of the shim's calls into it.
+  // HAND-DERIVED: a fake hook library stands in for dist/token-goat-hook.mjs and logs the shim's calls.
   type FakeLib = 'claims' | 'loses-every-race' | 'takes-flag-and-dies' | 'import-waits-for-the-answer'
-  // 'claims': the claim is granted. 'loses-every-race': the worker wins the flag, so a claim is refused, and a disarm (terminate() is asynchronous) leaves it free to win too; it writes its `{}` and kills the process 150 ms later, as the real worker does. 'import-waits-for-the-answer': the library's import resolves only once the shim has written, i.e. after the shim's own timer abandoned the call.
+  // Modes: claims; loses-every-race (worker wins the flag, writes {}, kills at 150 ms); import-waits.
+
+  // A disarm (terminate() is asynchronous) leaves the flag free too, as the real worker does.
+
+  // import-waits: the import resolves only once the shim has written, after its own timer gave up.
   const shimOrder = (script: string, eventName: string, lib: FakeLib = 'claims'): { calls: string[]; stdout: string; status: number | null } => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shim-watchdog-'))
     try {
       const log = path.join(dir, 'calls.log')
       const note = (word: string): string => `fs.appendFileSync(${JSON.stringify(log)}, '${word}\\n')`
       const fire = `let owned = false; const fire = () => { if (owned) return; owned = true; fs.writeSync(1, '{}'); setTimeout(() => process.kill(process.pid, 'SIGKILL'), 150) }`
-      // 'takes-flag-and-dies': the worker took the flag, then died before its write and kill; nothing ever answers.
+      // takes-flag-and-dies: the worker took the flag, then died before its write; nothing answers.
       const dog = lib === 'loses-every-race'
         ? `{ claimAnswer: () => { ${note('claim')}; fire(); return false }, disarm: () => { ${note('disarm')}; fire() } }`
         : lib === 'takes-flag-and-dies'
@@ -278,7 +302,9 @@ describe('a shim script is a hook process and arms the hook library around relay
     }
   }
 
-  // Claude Code, Codex, Grok and Kimi each embed the one SHIM_TRY_IN_PROCESS text (claudecode.ts:38, codex.ts:56, grok.ts:34, kimi.ts:54); Copilot embeds SHIM_WATCHDOG beside its own tryInProcess (copilot_cli.ts:294). Every row runs all five.
+  // Four hosts embed SHIM_TRY_IN_PROCESS and Copilot SHIM_WATCHDOG; every row runs all five.
+
+  // Sources: claudecode.ts:38, codex.ts:56, grok.ts:34, kimi.ts:54; copilot_cli.ts:294 (SHIM_WATCHDOG).
   const shims = [['Claude Code', CLAUDECODE_HOOK_SCRIPT, 'pre_tool_use'], ['Codex', CODEX_HOOK_SCRIPT, 'pre_tool_use'], ['Grok', GROK_HOOK_SCRIPT, 'pre_tool_use'], ['Kimi', KIMI_HOOK_SCRIPT, 'pre_tool_use'], ['Copilot CLI', COPILOT_CLI_HOOK_SCRIPT, 'preToolUse']] as const
 
   it.each(shims)('the %s shim arms, relays, then claims the answer and disarms before writing it', (_name, script, eventName) => {
@@ -414,11 +440,15 @@ describe('arming', () => {
   })
 
   it('caps by harness when the shim gave no deadline, grok under claude code', () => {
-    // HAND-DERIVED from SHIM_FALLBACK_TIMEOUT_MS (grok 3 s, claude code 20 s), a 1 s margin (a third of the cap at most) and 100 ms of uptime.
+    // HAND-DERIVED from SHIM_FALLBACK_TIMEOUT_MS (grok 3 s, claude code 20 s), a 1 s margin, 100 ms uptime.
+
+    // The margin is a third of the cap at most.
     expect(watchdogDelayMs({ TOKEN_GOAT_HARNESS_OVERRIDE: 'grok' }, 0, 100)).toBe(1_900)
     expect(watchdogDelayMs({}, 0, 100)).toBe(18_900)
     expect(watchdogDelayMs({ TOKEN_GOAT_HARNESS_OVERRIDE: 'not-a-harness' }, 0, 100)).toBe(18_900)
-    // antigravity: the 30 s its installer writes into the host's hook config (antigravity_install.ts); qwen and vscode record none, so they stay on the fallback.
+    // antigravity: 30 s from its installer (antigravity_install.ts); qwen and vscode record none.
+
+    // Qwen and vscode, which record none, stay on the fallback.
     expect(watchdogDelayMs({ TOKEN_GOAT_HARNESS_OVERRIDE: 'antigravity' }, 0, 100)).toBe(28_900)
     expect(watchdogDelayMs({ TOKEN_GOAT_HARNESS_OVERRIDE: 'qwen' }, 0, 100)).toBe(18_900)
     expect(watchdogDelayMs({ TOKEN_GOAT_HARNESS_OVERRIDE: 'vscode' }, 0, 100)).toBe(18_900)

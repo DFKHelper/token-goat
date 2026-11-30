@@ -87,7 +87,9 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
   return { pids: others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds)).map((p) => p.processId), hidden: others.filter(hidesItsCommandLine).map((p) => p.processId) }
 }
 
-/** Who *pid* is in a fresh list: 'ours' when it is a resident of `opts.kinds`, 'unknown' when the list cannot be read or hides its command line, otherwise 'reused' when something still runs under the number and 'exited' when nothing does. */
+/** Who *pid* is in a fresh list: 'ours' for a resident of `opts.kinds`, 'unknown' when unreadable or hidden. */
+
+// 'reused' when something else still runs under the number; 'exited' when nothing does.
 function identityIn(fresh: MatchingPids | string, pid: number): Identity {
   if (typeof fresh === 'string') return 'unknown'
   if (fresh.pids.includes(pid)) return 'ours'
@@ -104,16 +106,29 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
   const confirmed = matchingPids(opts)
   if (typeof confirmed === 'string') return { retired: [], survivors: [], unreadable: confirmed }
   const found = listed.pids.filter((pid) => confirmed.pids.includes(pid))
-  // Every pid below gets its facts here and one outcome from decideOutcome at the end, so no list can disagree with another. A pid hidden in the later list is unconfirmed; one the first list showed and the second no longer does is a process that changed, and is not claimed as ended.
+  // Each Windows kill is a taskkill up to the per-call bound; past one bound in total the rest go unwaited.
+
+  // The list reached hundreds of daemons in the field, which is why the total is bounded.
+  const deadline = Date.now() + (opts.deadlineMs ?? PROCESS_QUERY_TIMEOUT_MS)
+  // Every pid gets one outcome from decideOutcome, so no list can disagree with another.
+
+  // A pid hidden in the later list is unconfirmed.
+
+  // A pid the first list showed and the second dropped has changed: never signalled, never retired.
   const facts = new Map<number, KillFacts>()
   for (const pid of confirmed.hidden) facts.set(pid, { signalled: false, deadlinePassed: false, latest: 'unknown', aliveAfter: true })
   for (const pid of listed.pids) {
     if (found.includes(pid)) continue
+    // Past the deadline no table is read: the pid is reported as not tried.
+
+    // The found pids below are handled the same way.
+    if (Date.now() >= deadline) {
+      facts.set(pid, { signalled: false, deadlinePassed: true, latest: 'unknown', aliveAfter: true })
+      continue
+    }
     const latest = identityIn(confirmed, pid)
     facts.set(pid, { signalled: false, deadlinePassed: false, latest, aliveAfter: latest !== 'exited' })
   }
-  // Each Windows kill is a taskkill of up to the per-call bound, and the list reached hundreds of daemons in the field: past one such bound in total the rest are reported, not waited on.
-  const deadline = Date.now() + (opts.deadlineMs ?? PROCESS_QUERY_TIMEOUT_MS)
   // The second list can be seconds old by the time a later pid's turn comes: a pid the OS reused since is not ours, so its own command line is read again right before its kill.
   const recheck = opts.queryCommandLine ?? (opts.readCommandLine !== undefined ? lineReaderAsQuery(opts.readCommandLine) : process.platform === 'win32' ? queryProcessCommandLine : null)
   const entry = daemonEntryScript()
@@ -125,7 +140,9 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     }
     if (recheck !== null) {
       const latest = recheck(pid)
-      // A failed query and an empty line (the system hiding it) are no evidence, not a stranger: the pid is neither signalled nor dropped from the report. Only a pid that is gone, or whose line is another program's (the reuse this re-read exists for), is skipped.
+      // A failed query or hidden line is no evidence, not a stranger: skip only a pid that is gone or reused.
+
+      // The pid is neither signalled nor dropped from the report; reuse is what this re-read exists for.
       const seen: Identity = latest.status === 'gone' ? 'exited' : latest.status === 'failed' || latest.commandLine.trim() === '' ? 'unknown' : isResidentOfInstall(latest.commandLine, entry, opts.kinds) ? 'ours' : 'reused'
       if (seen !== 'ours') {
         facts.set(pid, { signalled: false, deadlinePassed: false, latest: seen, aliveAfter: seen !== 'exited' })
@@ -137,7 +154,9 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     facts.set(pid, { signalled: true, deadlinePassed: false, latest: 'ours', aliveAfter: true })
   }
   let remaining = await stillAlive(signalled, process.platform === 'win32' ? KILL_GRACE_MS : TERM_GRACE_MS)
-  // A pid reused by another program after an earlier end is not ours: reported as neither ended nor a survivor. Its liveness is read once here, so waiting for the others never waits on it.
+  // A pid reused after an earlier end is neither ended nor a survivor; its liveness is read once here.
+
+  // So waiting for the others never waits on it.
   const notOurs: number[] = []
   if (remaining.length > 0 && process.platform !== 'win32') {
     const again = matchingPids(opts)
@@ -146,7 +165,7 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     let waited = false
     for (const pid of mine) {
       if (waited) {
-        // Past the deadline no table is read: a pid after an earlier end is left alone, not judged on a stale list.
+        // Past the deadline no table is read: a later pid is left alone, not judged on a stale list.
         if (Date.now() >= deadline) continue
         const identity = identityIn(matchingPids(opts), pid)
         // Gone at re-check: not signalled; stillAlive below drops it from remaining, so it counts as ended.
@@ -176,7 +195,7 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
         waited = true
       }
     }
-    // Not shown as ours here (reused in the TERM grace, or unreadable list): judged after the signals, never signalled.
+    // Not shown as ours here (reused in the TERM grace, or unreadable): judged after, never signalled.
     for (const pid of remaining.filter((candidate) => !mine.includes(candidate))) {
       const identity = identityIn(again, pid)
       facts.set(pid, { signalled: true, deadlinePassed: false, latest: identity, aliveAfter: true })

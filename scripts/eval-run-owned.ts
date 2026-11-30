@@ -74,7 +74,7 @@ export interface SurvivorIo {
   readonly kill: (pid: number, signal: NodeJS.Signals | 0) => void
 }
 
-const realIo: SurvivorIo = { platform: process.platform, query: (file, args, options) => spawnSync(file, args, options), kill: (pid, signal) => process.kill(pid, signal) }
+const realIo: SurvivorIo = { platform: process.platform, query: (file, args, options) => spawnSync(file, args, { ...options, killSignal: 'SIGKILL' }), kill: (pid, signal) => process.kill(pid, signal) }
 
 /** Ends the processes an exited root left behind, which spawnOwned's kill cannot reach once the root is gone (it never signals a pid that has exited). POSIX: the root led its own process group, which outlives it while any member runs, so one SIGKILL to the group ends them; a probe first skips a group that no longer exists, and a group recycled between the probe and the kill is the residual. Windows: the process table is listed once and `selectSurvivors` picks the survivors by recorded parent pid inside the root's lifetime window. */
 export function endSurvivors(rootPid: number | undefined, spawnedAt: number, exitedAt: number, io: SurvivorIo = realIo): void {

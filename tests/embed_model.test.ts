@@ -11,6 +11,7 @@ import { _resetDataDirCacheForTesting } from '../src/constants.js'
 import { DEFAULT_MODEL, PINNED_MODEL_REVISION, ensureModelFiles, modelDir } from '../src/embed_model.js'
 import { clearModuleCaches } from '../src/reset.js'
 
+/** Fixture wordpiece/tokenizer.json.gz: CAPTURE, Xenova/bge-small-en-v1.5 tokenizer.json (PROVENANCE.tsv). */
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 /** The real pinned tokenizer.json, unzipped from the fixture the oracle test also reads. */

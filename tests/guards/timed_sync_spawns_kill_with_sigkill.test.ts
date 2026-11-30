@@ -1,4 +1,6 @@
-// Guard: a timed spawnSync, execFileSync or execSync in src/ sets killSignal SIGKILL; unknown options fail closed.
+// Guard: a timed spawnSync, execFileSync or execSync in src/ or scripts/ sets killSignal SIGKILL;
+
+// Unknown options fail closed.
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +13,7 @@ import { pinnedPopulation } from './population.js'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..', '..')
 const SRC = path.join(REPO, 'src')
+const SCRIPTS = path.join(REPO, 'scripts')
 
 const SPAWN_NAMES = new Set(['spawnSync', 'execFileSync', 'execSync'])
 const SPAWN_WORD = /\b(?:spawnSync|execFileSync|execSync)\b/
@@ -25,7 +28,7 @@ interface Checked { readonly file: string; readonly line: number; readonly name:
 interface Binding { readonly init: ts.Expression | undefined; readonly owner: ts.Node }
 interface Scope {
   readonly decls: ReadonlyMap<string, ReadonlyArray<Binding>>
-  /** The identifiers whose `.timeout` is assigned, and those passed first to Object.assign; each resolves to the binding it names. */
+  /** Identifiers whose `.timeout` is assigned or first passed to Object.assign, resolved to their binding. */
   readonly timedRefs: ReadonlyArray<ts.Identifier>
   readonly mutatedRefs: ReadonlyArray<ts.Identifier>
 }
@@ -38,7 +41,7 @@ function isRisky(f: Facts): boolean {
   return f.timeout !== 'absent' && f.kill !== 'sigkill' && f.kill !== 'graceful'
 }
 
-/** The nearest enclosing node that opens a binding scope: a function, a block, a loop head, a catch clause, a case block or the file. */
+/** The nearest enclosing node that opens a binding scope: a function, block, loop, catch, case or the file. */
 function scopeOf(node: ts.Node): ts.Node {
   let at = node.parent
   while (!(ts.isFunctionLike(at) || ts.isBlock(at) || ts.isSourceFile(at) || ts.isCaseBlock(at) || ts.isCatchClause(at)
@@ -46,7 +49,7 @@ function scopeOf(node: ts.Node): ts.Node {
   return at
 }
 
-/** The bindings a reference reaches: those of the nearest enclosing scope that declares its name, or undefined when none does. */
+/** The bindings a reference reaches: the nearest enclosing scope declaring its name, or undefined. */
 function bindingsOf(scope: Scope, ref: ts.Identifier): ReadonlyArray<Binding> | undefined {
   const named = scope.decls.get(ref.text)
   if (named === undefined) return undefined
@@ -57,12 +60,14 @@ function bindingsOf(scope: Scope, ref: ts.Identifier): ReadonlyArray<Binding> | 
   }
 }
 
-/** True when one of `refs` resolves to a binding in `bound`: a reference reaches the binding it names, not a same-named one in another scope. */
+/** True when a ref resolves to a binding in `bound`: a same-named binding in another scope does not count. */
 function reachesSame(scope: Scope, refs: ReadonlyArray<ts.Identifier>, bound: ReadonlyArray<Binding>): boolean {
   return refs.some((ref) => (bindingsOf(scope, ref) ?? []).some((b) => bound.includes(b)))
 }
 
-/** Every binding in the file by name and scope: its initializer, or undefined for a parameter, a destructured name or a bare declaration. */
+/** Every binding by name and scope: its initializer, or undefined for a parameter or destructured name. */
+
+// A bare declaration has no initializer either.
 function buildScope(sf: ts.SourceFile): Scope {
   const decls = new Map<string, Binding[]>()
   const timedRefs: ts.Identifier[] = []
@@ -118,7 +123,7 @@ function factsOf(expr: ts.Expression, scope: Scope, depth: number): Facts[] {
     if (bound === undefined) return [UNKNOWN]
     if (reachesSame(scope, scope.mutatedRefs, bound)) return [UNKNOWN]
     const facts = bound.flatMap((b) => (b.init === undefined ? [UNKNOWN] : factsOf(b.init, scope, depth + 1)))
-    // Any later `<id>.timeout =` that reaches this binding may set the timeout, so the options object counts as timed.
+    // Any later `<id>.timeout =` reaching this binding may set the timeout: the options object counts as timed.
     return reachesSame(scope, scope.timedRefs, bound) ? facts.map((f): Facts => ({ timeout: 'present', kill: f.kill })) : facts
   }
   if (ts.isCallExpression(expr) && isObjectAssign(expr)) return foldArguments(expr.arguments, scope, depth + 1)
@@ -360,30 +365,43 @@ function scanSource(text: string, file: string): Checked[] {
   return out
 }
 
-function sourceFiles(dir: string): string[] {
+const isTsSource = (name: string): boolean => name.endsWith('.ts') && !name.endsWith('.d.ts')
+const isScriptSource = (name: string): boolean => /\.(?:ts|mjs|js)$/.test(name) && !name.endsWith('.d.ts')
+const repoPath = (abs: string): string => path.relative(REPO, abs).split(path.sep).join('/')
+
+function sourceFiles(dir: string, isSource: (name: string) => boolean): string[] {
   const out: string[] = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) out.push(...sourceFiles(full))
-    else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) out.push(full)
+    if (entry.isDirectory()) out.push(...sourceFiles(full, isSource))
+    else if (isSource(entry.name)) out.push(full)
   }
   return out
 }
 
-// Not seen: an aliased function name, a call built from a string, a spawn outside a .ts file under src/.
+// Not seen: an aliased function name, a call built from a string, a spawn outside the scanned files.
+
+// Scanned: src/ .ts files, and scripts/ .ts, .mjs and .js files.
 function scanTree(): Checked[] {
   // Measured 585 src .ts files on 2026-11-28; the floor sits well below so ordinary churn cannot fire it.
-  const files = pinnedPopulation({
+  const src = pinnedPopulation({
     what: 'src/**/*.ts files',
-    items: sourceFiles(SRC).map((abs) => path.relative(REPO, abs).split(path.sep).join('/')),
+    items: sourceFiles(SRC, isTsSource).map(repoPath),
     floor: 400,
     mustInclude: ['src/process_util.ts', 'src/bridges/shim_common.ts'],
   })
-  return files.flatMap((rel) => scanSource(readFileSync(path.join(REPO, rel), 'utf8'), rel))
+  // Measured 57 scripts/ source files on 2026-11-30; the floor sits well below so churn cannot fire it.
+  const scripts = pinnedPopulation({
+    what: 'scripts/**/*.{ts,mjs,js} files',
+    items: sourceFiles(SCRIPTS, isScriptSource).map(repoPath),
+    floor: 40,
+    mustInclude: ['scripts/build-stamp.mjs', 'scripts/check-repo-description.mjs'],
+  })
+  return [...src, ...scripts].flatMap((rel) => scanSource(readFileSync(path.join(REPO, rel), 'utf8'), rel))
 }
 
 describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKILL', () => {
-  it('has no call in src/ that sets a timeout without killSignal SIGKILL', () => {
+  it('has no call in src/ or scripts/ that sets a timeout without killSignal SIGKILL', () => {
     const bad = scanTree().filter((c) => c.risky).map((c) => `${c.file}:${c.line}  ${c.name}`)
     expect(bad, `these calls time out with the default SIGTERM, which a child that ignores it outlives; set killSignal: 'SIGKILL' beside timeout`).toEqual([])
   })
@@ -392,7 +410,7 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     const checked = scanTree()
     const files = new Set(checked.map((c) => c.file))
     expect(checked.length).toBeGreaterThanOrEqual(40)
-    for (const known of ['src/process_util.ts', 'src/cli_doctor.ts', 'src/bridges/shim_common.ts']) {
+    for (const known of ['src/process_util.ts', 'src/cli_doctor.ts', 'src/bridges/shim_common.ts', 'scripts/build-stamp.mjs']) {
       expect(files.has(known), `${known} has a spawn call and the scan did not see it`).toBe(true)
     }
   })
@@ -410,7 +428,7 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     ['a killSignal named by a constant holding SIGTERM', ['const KILL = "SIGTERM"', "spawnSync('ps', [], { timeout: 500, killSignal: KILL })"], true],
     ['a timeout inherited from a spread of a same-file object', ['const base = { timeout: 500 }', "spawnSync('ps', [], { ...base })"], true],
     ['a named options variable that sets a timeout', ['const opts = { timeout: 500 }', "spawnSync('ps', [], opts)"], true],
-    // HAND-DERIVED: the timed assignment and the Object.assign target are parameters of other functions, not the options object the call reads.
+    // HAND-DERIVED: the timed write and Object.assign target are other functions' parameters, not this call's.
     ['a timed assignment to a same-named parameter in another function does not time this options object', ['function arm(o: { timeout?: number }) { o.timeout = 500 }', 'function run() { const o = { encoding: "utf8" }; spawnSync("ps", [], o) }'], false],
     ['an Object.assign into a same-named parameter in another function does not make this options object unknown', ['function merge(o: object) { Object.assign(o, { encoding: "utf8" }) }', 'function run() { const o = { timeout: 500, killSignal: "SIGKILL" }; spawnSync("ps", [], o) }'], false],
     ['an Object.assign that sets a timeout and no killSignal', ["spawnSync('ps', [], Object.assign({ shell: true }, { timeout: 500 }))"], true],
@@ -499,11 +517,11 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     ['(a) a direct timed spawnSync with an untimed comment on the line above', ['// untimed: rerunWithEnvProxy calls it without a timeout (env_proxy.ts)', "spawnSync('ps', [], { timeout: 500 })"], true],
     // HAND-DERIVED: (a) ruling 36 passes an indirect reference only with an untimed comment; a graceful comment on it does not exempt it.
     ['(a) an indirect reference with a graceful comment on the line above stays risky', ['// graceful: the child cleans up on SIGTERM', 'rerunWithEnvProxy(spawnSync)'], true],
-    // HAND-DERIVED: (f) a same-named options binding in another function is not this call's options, so this SIGKILL call is not risky.
+    // HAND-DERIVED: (f) a same-named options binding in another function is not this call's; not risky.
     ['(f) a same-named binding in another function does not flag a SIGKILL call', ['function a() {', "  const opts = { timeout: 500, killSignal: 'SIGKILL' }", "  return spawnSync('ps', [], opts)", '}', 'function b() {', '  const opts = { timeout: 1000 }', '  return opts', '}'], false],
-    // HAND-DERIVED: (f) a file-scope options object is what a call in a function reads, so its SIGKILL is not risky.
+    // HAND-DERIVED: (f) a file-scope options object read by a function call with SIGKILL is not risky.
     ['(f) a file-scope SIGKILL options object read from a function is not risky', ["const opts = { timeout: 500, killSignal: 'SIGKILL' }", 'function a() {', "  return spawnSync('ps', [], opts)", '}'], false],
-    // HAND-DERIVED: (f) an inner options binding with no killSignal hides an outer SIGKILL one of the same name, so the call is risky.
+    // HAND-DERIVED: (f) an inner options binding with no killSignal hides an outer SIGKILL: risky.
     ['(f) an inner untimed binding hides an outer SIGKILL binding of the same name', ["const opts = { timeout: 500, killSignal: 'SIGKILL' }", 'function a() {', '  const opts = { timeout: 500 }', "  return spawnSync('ps', [], opts)", '}'], true],
   ]
 

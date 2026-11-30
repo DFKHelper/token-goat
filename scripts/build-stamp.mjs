@@ -12,7 +12,7 @@ export const UNKNOWN_STAMP = 'unknown'
 /** The short commit of `root`'s checkout, or `unknown` when there is no git, no .git (a source tarball) or no commit yet. Never throws: a build must not fail for want of an identity. */
 export function shortCommit(root) {
   try {
-    const res = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 10_000, windowsHide: true })
+    const res = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL', windowsHide: true })
     const sha = res.status === 0 ? res.stdout.trim() : ''
     return /^[0-9a-f]{4,40}$/.test(sha) ? sha : UNKNOWN_STAMP
   } catch {

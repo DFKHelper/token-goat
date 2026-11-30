@@ -1,4 +1,6 @@
-/** scripts/check-repo-description.mjs compares the GitHub description's figures with README.md and src/ocr_languages.ts. The figures below are chosen by hand, not read from the repo, so the test does not depend on the live counts. */
+/** Checks check-repo-description.mjs figures against README.md and src/ocr_languages.ts; hand-chosen. */
+
+// Not read from the repo, so the test does not depend on the live counts.
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +11,7 @@ import { endTree, findMismatches, main, readmeFilterCount, runGhRepoView } from 
 
 const README = fileURLToPath(new URL('../README.md', import.meta.url))
 
-// A stand-in gh child: records the signals it was sent, never a real process. HAND-DERIVED: the pid is a fixed number, not a live one.
+// A stand-in gh child that records the signals sent to it; no real process. HAND-DERIVED: fixed pid.
 const fakeChild = () => {
   const kills: string[] = []
   return { pid: 4242, kills, kill: (sig: string) => kills.push(sig) }
@@ -64,7 +66,7 @@ describe('main exit code when gh verifies the description', () => {
   })
 })
 
-// A stand-in gh child: an emitter whose stdout stays open until the test closes it. HAND-DERIVED: the pid is fixed and nothing is spawned.
+// A stand-in gh child whose stdout stays open until the test closes it. HAND-DERIVED: fixed pid, no spawn.
 const ghStub = () => Object.assign(new EventEmitter(), { pid: 4242, stdout: Object.assign(new EventEmitter(), { setEncoding: () => undefined }) })
 
 describe('runGhRepoView after gh exits', () => {
@@ -82,6 +84,18 @@ describe('runGhRepoView after gh exits', () => {
     expect(endTreeImpl, 'the timeout signalled a pid that gh had already reaped').not.toHaveBeenCalled()
     child.emit('close', 0)
     await pending
+  })
+
+  it('settles once gh has exited, even while its stdout stays open', async () => {
+    vi.useFakeTimers()
+    const child = ghStub()
+    let settled: unknown = null
+    void runGhRepoView({ spawnImpl: () => child, endTreeImpl: vi.fn(() => null) }).then((result) => {
+      settled = result
+    })
+    child.emit('exit', 0, null)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(settled, 'gh had exited and its stdout never closed, yet the wait did not settle').toEqual({ ok: true, stdout: '' })
   })
 
   it('holds SIGINT and SIGTERM listeners only while gh runs', async () => {

@@ -1122,7 +1122,9 @@ export function applyExitOverride(command: Command): void {
   for (const sub of command.commands) applyExitOverride(sub)
 }
 
-/** The value of `--harness` (or `--harness=`) on a `hook` command line, which sizes the watchdog's cap before cmdHook has put it in the environment. */
+/** The value of `--harness` (or `--harness=`) on a `hook` command line; sizes the watchdog cap. */
+
+// Read before cmdHook has put the harness in the environment.
 export function hookHarnessFlag(argv: readonly string[]): string | undefined {
   const at = argv.findIndex((a) => a === '--harness' || a.startsWith('--harness='))
   if (at === -1) return undefined
@@ -1148,7 +1150,13 @@ export async function run(argv: string[] = process.argv, options: { armHookWatch
   const isHookCommand = attemptedCommandName(argv) === 'hook'
   const stdoutBytesAtStart = stdoutBytesWritten()
   if (isHookCommand) installHookFailOpenHandlers(stdoutBytesAtStart)
-  // Only the bin entry (main.ts) passes the option: run() is also called in-process by the hook server, batch serve and tests, where an armed worker would SIGKILL a long-lived process. Armed first, so the worker's start overlaps everything below and a stall in any sync call after it (config load, database open) is bounded. A no-op under the native client's fallback.
+  // Only the bin entry (main.ts) passes this option: run() is also called in-process by the hook server,
+
+  // batch serve and tests, where an armed worker would SIGKILL a long-lived process.
+
+  // Armed first, so a stall in a sync call after it (config load, database open) is bounded.
+
+  // A no-op under the native client's fallback.
   if (isHookCommand && options.armHookWatchdog === true) armHookWatchdog({ harness: hookHarnessFlag(argv) })
   let program: Command
   try {
@@ -1215,7 +1223,7 @@ export function installHookFailOpenHandlers(stdoutBytesAtStart: number): void {
     }
     try {
       if (stdoutBytesWritten() === stdoutBytesAtStart) {
-        // False: the watchdog fired and is ending the process with its own `{}`.
+        // Nothing was written yet, so the safe `{}` goes out before the process exits.
         writeHookStdout('{}', () => process.exit(0))
         return
       }

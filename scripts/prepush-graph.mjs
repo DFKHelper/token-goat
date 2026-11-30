@@ -102,7 +102,7 @@ export function setupsReached(importers, changed) {
 /** @param {string} root @returns {Map<string, string>} repo-relative path -> text for every tracked code file under src, tests and scripts (fixtures included, as graph nodes); `git ls-files` lists them, so nothing walks the disk, and a git call that fails or times out throws to the caller */
 export function readSources(root) {
   const sources = new Map()
-  const listed = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', ...ROOTS], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS }).split('\0')
+  const listed = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', ...ROOTS], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).split('\0')
   for (const p of listed) {
     // git ls-files lists a file deleted from the working tree until the deletion is staged; it is not read.
     if (p !== '' && CODE_FILE.test(p) && existsSync(path.join(root, p))) sources.set(p, readFileSync(path.join(root, p), 'utf8'))

@@ -6,6 +6,7 @@ import type * as DoctorProcessModule from '../src/cli_doctor_process.js'
 import type * as ResidentProcessModule from '../src/resident_process.js'
 import type * as WorkerLifecycleModule from '../src/worker_lifecycle.js'
 
+/** Fixtures are HAND-DERIVED: rows in the shape cli_doctor_process.ts::ProcessInfo declares. */
 const spies = vi.hoisted(() => ({ terminate: vi.fn((_pid: number, _force: boolean) => true), table: vi.fn(), alive: vi.fn((_pid: number) => false) }))
 
 vi.mock('../src/cli_doctor_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof DoctorProcessModule>()), readAllProcesses: spies.table }))
@@ -18,6 +19,7 @@ const { UPGRADE_RESIDENT_KINDS, describeRetirement, retireStrayResidents } = awa
 /** Above Linux pid_max (4194304) and macOS 99999, so no real process holds one; none is signalled either, since the kill above is replaced. */
 const PIDS = [4_200_001, 4_200_002, 4_200_003]
 
+/** Command lines: `node <launcher> --worker-daemon`, as resident_process.ts::isResidentOfInstall documents. */
 const workerLine = (): string => `node ${daemonEntryScript()} --worker-daemon`
 const hookServerLine = (): string => `node ${daemonEntryScript()} hook-server run --slot 1`
 const row = (processId: number, commandLine: string) => ({ processId, parentProcessId: 1, name: 'node', commandLine })
@@ -46,6 +48,19 @@ describe('retireStrayResidents deadline', () => {
     expect(killed()).toEqual(PIDS)
     expect(report.notTried).toEqual([])
     expect(report.retired).toEqual(PIDS)
+  })
+
+  it('does not probe a pid missing from the second list once the deadline has passed', async () => {
+    // The first list shows three pids; the second drops the first, which would need a probe to judge.
+
+    // A probe the deadline forbids would be needed to judge it.
+    spies.alive.mockClear()
+    spies.table.mockReturnValueOnce(PIDS.map((processId) => row(processId, workerLine())))
+    spies.table.mockReturnValueOnce(PIDS.slice(1).map((processId) => row(processId, workerLine())))
+    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 0 })
+
+    expect(spies.alive, 'a pid past the deadline was probed').not.toHaveBeenCalledWith(PIDS[0])
+    expect(report.notTried).toEqual(PIDS)
   })
 })
 
@@ -192,7 +207,9 @@ describe('retireStrayResidents second POSIX pass', () => {
   })
 
   it('judges a pid reused during the TERM grace as another program: not force-ended, not a survivor', async () => {
-    // HAND-DERIVED: three matched pids; the OS gives pid 2 to another program after the TERM wait, so the list read before the forced ends no longer shows it.
+    // HAND-DERIVED: three pids; after the TERM wait the OS gives pid 2 to another program.
+
+    // The list read before the forced ends no longer shows it.
     let listReads = 0
     spies.table.mockImplementation(() => {
       listReads += 1
@@ -210,7 +227,9 @@ describe('retireStrayResidents second POSIX pass', () => {
   })
 
   it('reads no process table and signals no pid past the deadline once an earlier forced end has waited', async () => {
-    // HAND-DERIVED: three matched pids; the first forced end moves the clock past the deadline, so the pids after it are neither re-judged nor signalled.
+    // HAND-DERIVED: three pids; the first forced end passes the deadline, so later pids go unjudged.
+
+    // The pids after it are neither re-judged nor signalled.
     const clock = { ms: 0 }
     spies.table.mockClear()
     spies.terminate.mockImplementation((pid: number, force: boolean) => {
