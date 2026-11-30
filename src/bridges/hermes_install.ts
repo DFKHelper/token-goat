@@ -467,18 +467,25 @@ export function isHermesInstalled(): boolean {
 }
 
 /** The token-goat hook entries config.yaml wires, in the shape the doctor's native-wiring check reads. An unparseable config.yaml has none to read; doctor reports that file separately. */
-export function wiredHermesHookWords(): WiredHookEntry[] {
+export function wiredHermesHookWords(): { entries: WiredHookEntry[]; refusal?: string } {
   let commands: string[]
   try {
     commands = hermesStatus().hookCommands
   } catch (err) {
-    if (err instanceof HermesConfigParseError) return []
+    if (err instanceof HermesConfigParseError) return { entries: [] }
     throw err
   }
-  // No wired entry means no Hermes row: returning here keeps doctor's output for a machine without Hermes unchanged, since computing the expected commands below throws for a home path cmd.exe cannot hold (a percent sign).
-  if (commands.length === 0) return []
+  // No wired entry means no Hermes row: returning here keeps doctor's output for a machine without Hermes unchanged.
+  if (commands.length === 0) return { entries: [] }
   const shimPath = hermesPaths().shimPath
-  const expected = new Set([...HERMES_EVENT_TO_TG.values()].map((tgEvent) => hermesHookCommandFor(shimPath, tgEvent)))
   const shell: HookShell = process.platform === 'win32' ? 'cmd' : 'sh'
-  return commands.map((command) => ({ words: splitHookCommand(command, shell), current: expected.has(command) }))
+  let expected: Set<string>
+  try {
+    expected = new Set([...HERMES_EVENT_TO_TG.values()].map((tgEvent) => hermesHookCommandFor(shimPath, tgEvent)))
+  } catch (err) {
+    // A home path cmd.exe cannot hold leaves nothing to compare against; doctor reports it instead of throwing.
+    if (err instanceof HookCommandRewriteError) return { entries: [], refusal: err.message }
+    throw err
+  }
+  return { entries: commands.map((command) => ({ words: splitHookCommand(command, shell), current: expected.has(command) })) }
 }

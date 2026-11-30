@@ -30,6 +30,8 @@ export interface NativeWiring {
   readonly harnesses: readonly string[]
   /** Each token-goat hook entry wired there. */
   readonly entries: readonly WiredHookEntry[]
+  /** Why the entries cannot be judged on this machine, e.g. a home path cmd.exe cannot hold. */
+  readonly refusal?: string
 }
 
 /** What this build would wire, decided without writing anything. */
@@ -86,7 +88,7 @@ export function nativeWirings(): NativeWiring[] {
     { label: 'Codex', install: 'token-goat install --codex', harnesses: ['codex'], entries: wiredCodexHookWords() },
     { label: 'Grok CLI', install: 'token-goat install --grok', harnesses: ['grok'], entries: wiredGrokHookWords() },
     { label: 'Kimi Code', install: 'token-goat install --kimi', harnesses: ['kimi'], entries: wiredKimiHookWords() },
-    { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], entries: wiredHermesHookWords() },
+    { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], ...wiredHermesHookWords() },
     { label: 'Copilot CLI (user)', install: 'token-goat install --copilot', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords() },
     { label: 'Copilot CLI (project)', install: 'token-goat install --copilot --local', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }) },
   ]
@@ -121,6 +123,9 @@ export function formatNativeCounts(counts: ReadonlyMap<string, NativeHookCounts>
 
 /** The row for one harness scope, or null when nothing of token-goat's is wired there. */
 export function checkNativeHookWiring(wiring: NativeWiring, avail: NativeAvailability, counts: ReadonlyMap<string, NativeHookCounts>, selftest: (bin: string) => NativeSelftest = nativeSelftest): DoctorResult | null {
+  if (wiring.refusal !== undefined) {
+    return { name: `Native hooks (${wiring.label})`, status: 'warn', message: `${displaySafeText(wiring.refusal)}; the hook entries cannot be checked on this home path; ${formatNativeCounts(counts, wiring.harnesses)}` }
+  }
   if (wiring.entries.length === 0) return null
   const name = `Native hooks (${wiring.label})`
   const total = wiring.entries.length
