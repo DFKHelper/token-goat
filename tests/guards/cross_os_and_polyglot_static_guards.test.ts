@@ -133,7 +133,8 @@ function nodeScriptParseErrors(file: string, source: string): string[] {
 
 describe('cross-OS and polyglot static checks', () => {
   it('parses every lefthook shell script with Bash', () => {
-    const scripts = pinnedFiles(path.join(ROOT, '.lefthook-scripts'), '.sh', 16, 16)
+    // Measured 17 .sh files: secrets-push.sh (the pushed-range secret scan) is the 17th, raised from 16.
+    const scripts = pinnedFiles(path.join(ROOT, '.lefthook-scripts'), '.sh', 17, 17)
     const bash = process.platform === 'win32' ? resolveWindowsBash() : 'bash'
     expect(bash, 'Bash is required to validate the shell scripts').not.toBeNull()
     for (const file of scripts) {

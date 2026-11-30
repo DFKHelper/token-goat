@@ -144,6 +144,12 @@ describe('local hook tiers cover every CI check', () => {
       localTierText(),
       'CI scans the whole tree and no local hook tier does -- a secret already in an unchanged file passes every local tier and fails CI after the push',
     ).toContain('gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner')
+    // A range scan is one `gitleaks git` run given a --log-opts range and the shared config, on a single line. Matched by that shape, not by one spelling, so the script and CI may order their words differently: a tree scan of the final state misses a secret that a later commit deletes.
+    const RANGE_SCAN = /gitleaks\s+git\b[^\n]*--log-opts[= ][^\n]*--config=\.gitleaks\.toml/
+    expect(RANGE_SCAN.test(ciText), 'ci.yml scans only the final tree, so a secret a commit adds and a later commit deletes passes CI').toBe(true)
+    expect(RANGE_SCAN.test(localTierText()), 'no local tier scans the commits a push adds, so a push can carry a secret a later commit removes').toBe(true)
+    // Negative control: the tree scan carries the same flags and config and must not satisfy the range shape.
+    expect(RANGE_SCAN.test('gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner')).toBe(false)
     expect(localTierText(), 'pre-commit keeps the fast staged-only scan').toContain('gitleaks git . --staged')
   })
 

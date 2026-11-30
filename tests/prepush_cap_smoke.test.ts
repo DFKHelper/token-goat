@@ -1,6 +1,6 @@
 /** The pre-push hard stop's pure pieces: the stop value read from the environment (scripts/prepush-budget.mjs), the planned files a stopped leg did not finish (scripts/prepush-failed.mjs unfinishedFiles), and the owed record written beside the failed-store. The shell side runs for real below: the watchdog and kill_tree sourced alone, and the whole hook over stub legs. */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
-import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -237,7 +237,10 @@ const hookGitTemplate = (): string => {
   const tpl = mkdtempSync(path.join(tmpdir(), 'tg-prepush-hookgit-'))
   try {
     expect(spawnSync('git', ['init', '-q'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
-    expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
+    // The secrets leg scans HEAD's tree, so the commit carries the repo's gitleaks config (the leg fails without it).
+    copyFileSync(fileURLToPath(new URL('../.gitleaks.toml', import.meta.url)), path.join(tpl, '.gitleaks.toml'))
+    expect(spawnSync('git', ['add', '--', '.gitleaks.toml'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
+    expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init'], { cwd: tpl, timeout: SPAWN_TIMEOUT_MS }).status).toBe(0)
   } catch (e) {
     // A failed init or commit leaves hookGitDir unset, so the afterAll below would never remove this directory.
     rmSync(tpl, { recursive: true, force: true })
@@ -312,6 +315,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
     mkdirSync(stubs)
     cpSync(path.join(REPO, '.lefthook-scripts'), path.join(dir, '.lefthook-scripts'), { recursive: true })
     cpSync(path.join(REPO, 'scripts'), path.join(dir, 'scripts'), { recursive: true })
+    // `gitleaks git .` reads the config from the working tree, as in a real checkout.
+    cpSync(path.join(REPO, '.gitleaks.toml'), path.join(dir, '.gitleaks.toml'))
     for (const leg of LEGS) {
       writeFileSync(path.join(dir, '.lefthook-scripts', leg.file), stubSource(leg, leg.leg === 'wsl-test'))
     }
@@ -486,6 +491,38 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.out).toContain('stopped the wsl leg after')
     expect(r.out).toMatch(/wsl=aborted/)
     expect(r.status, r.out).toBe(1)
+  })
+
+  // The secret scan's scratch copy is made under TMPDIR, and a stop that kills the scan skips its own EXIT trap, so run-all-checks.sh must remove the copy after the kill. The gitleaks stub records the scratch dirs it finds, then fires the stop, so the scan is running when the stop comes.
+  hookRow('a hard stop during the secret scan removes the scan scratch copy it left behind', () => {
+    const bin = path.join(dir, 'secretbin')
+    const tmp = path.join(dir, 'tmp')
+    const found = path.join(stubs, 'secrets.dirs')
+    mkdirSync(bin)
+    const gitleaks = path.join(bin, 'gitleaks')
+    writeFileSync(
+      gitleaks,
+      [
+        '#!/usr/bin/env bash',
+        'for d in "$TMPDIR"/token-goat-secrets.*; do [ -e "$d" ] && basename "$d"; done > "$STUB_DIR/secrets.dirs"',
+        'hard_pid="$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
+        'kill -TERM "$hard_pid"',
+        'sleep 60',
+        '',
+      ].join('\n'),
+    )
+    chmodSync(gitleaks, 0o755)
+    const r = runHook({ PATH: `${slash(bin)}${path.delimiter}${process.env.PATH ?? ''}` })
+    expect(r.timedOut, r.out).toBe(false)
+    // The stop fired, and the push fails because a stopped scan was never verified. cap_report_stop has no line for a stopped secrets leg, so the row does not assert one.
+    expect(r.out).toContain(`hard stop at ${HOOK_STOP_S}s`)
+    expect(r.status, r.out).not.toBe(0)
+    const names = existsSync(found) ? readFileSync(found, 'utf8').split('\n').filter((n) => n !== '') : []
+    expect(names, `the secret scan never ran in a scratch copy, so the row proves nothing\n${r.out}`).not.toEqual([])
+    for (const name of names) {
+      expect(name.startsWith('token-goat-secrets.')).toBe(true)
+      expect(existsSync(path.join(tmp, name)), `the stopped secret scan left ${name} behind in TMPDIR`).toBe(false)
+    }
   })
 
   // Windows only: a taskkill stub on PATH ends nothing, so each stopped leg survives its kill. The hook must report them by pid and return at the allowance.
