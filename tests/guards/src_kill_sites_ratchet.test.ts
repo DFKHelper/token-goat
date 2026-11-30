@@ -146,13 +146,52 @@ function isSite(half: CodeHalf, procs: readonly string[], aliases: readonly stri
   return literals.some((l) => /(?:^|[;&|(]\s*)(?:\S*\/)?kill(?:\s+(?:-|\$|\d)|$)/.test(l))
 }
 
+/** The code left on one line once block comments are cut, and whether a block comment is still open at its end. Quotes are tracked so a `/*` inside a literal opens nothing. */
+function outsideBlocks(line: string, inBlock: boolean): { rest: string; open: boolean } {
+  let rest = ''
+  let open = inBlock
+  let quote: string | undefined
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charAt(i)
+    if (open) {
+      if (ch === '*' && line.charAt(i + 1) === '/') {
+        open = false
+        i++
+      }
+      continue
+    }
+    if (quote !== undefined) {
+      if (ch === '\\') {
+        rest += ch + line.charAt(i + 1)
+        i++
+        continue
+      }
+      if (ch === quote) quote = undefined
+    } else if (ch === '/' && line.charAt(i + 1) === '*') {
+      open = true
+      rest += ' '
+      i++
+      continue
+    } else if (ch === '/' && line.charAt(i + 1) === '/') {
+      return { rest: rest + line.slice(i), open: false }
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+    }
+    rest += ch
+  }
+  return { rest, open }
+}
+
 /** The kill sites in one file's source, one entry per line that holds at least one kill shape. */
 function killSitesIn(source: string): Site[] {
   const procs = processNames(source)
   const aliases = killAliases(source, procs)
   const sites: Site[] = []
+  let open = false
   source.split(/\r?\n/).forEach((raw, i) => {
-    const half = halvesOf(raw)
+    const cut = outsideBlocks(raw, open)
+    open = cut.open
+    const half = halvesOf(cut.rest)
     if (half.code !== '' && isSite(half, procs, aliases)) sites.push({ line: i + 1, text: raw.trim() })
   })
   return sites
@@ -240,5 +279,11 @@ describe('src kill-site ratchet', () => {
     expect(killSitesIn("execSync('echo ok && kill -9 4242')").map((s) => s.line), 'a kill after && in a shell literal').toEqual([1])
     expect(killSitesIn("execSync('echo kill -9')"), 'kill as an argument of echo is not a kill command').toEqual([])
     expect(killSitesIn("migrate.process.kill(pid, 0)"), 'a signal-0 probe through another object is not a kill').toEqual([])
+  })
+
+  it('skips every line of a block comment, including interior lines with no leading star', () => {
+    // Provenance: HAND-DERIVED from the comment rule (review F14); the planted block is written from the rule, not from the matcher.
+    const block = ['/*', "  process.kill(pid, 'SIGKILL')", '*/', "process.kill(pid, 'SIGKILL')"]
+    expect(killSitesIn(block.join('\n')).map((s) => s.line), 'only the live kill after the block closes is a site').toEqual([4])
   })
 })

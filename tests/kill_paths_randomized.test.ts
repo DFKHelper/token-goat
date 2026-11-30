@@ -119,6 +119,23 @@ interface RetireStats {
   unreadable: number
 }
 
+/** The process.kill stand-in for one seed. A signal to a pid outside the table is recorded as not ours before it throws, so a caller that swallows the error still fails I1. */
+function killStandIn(w: World, seed: number, rng: SeededRng, killOkP: number): typeof process.kill {
+  return ((pid: number, signal?: string | number) => {
+    const target = Math.abs(pid)
+    if (!w.procs.has(target)) {
+      if (signal !== 0 && signal !== undefined) w.signals.push({ pid: target, legit: false, via: pid < 0 ? 'group' : 'pid', clock: w.clock })
+      throw new Error(`seed ${seed}: a signal reached a pid that is no fake process: ${pid}`)
+    }
+    if (signal === 0 || signal === undefined) return true
+    // The past-deadline branch sends its group and pid kills back to back, with nothing awaited between them, so the table does not change between two of them.
+    if (pid < 0 && rng.bool(0.3)) throw new Error('ESRCH: no such process group')
+    if (w.procs.get(target)?.alive !== true) throw new Error('ESRCH: no such process')
+    w.signal(target, pid < 0 ? 'group' : 'pid', killOkP)
+    return true
+  }) as typeof process.kill
+}
+
 async function runRetireSeed(seed: number): Promise<RetireStats> {
   const rng = seededRng(seed)
   const w = new World(rng, rng.pick([0, 0.1, 0.3, 0.6]))
@@ -173,16 +190,7 @@ async function runRetireSeed(seed: number): Promise<RetireStats> {
 
   const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
   const now = vi.spyOn(Date, 'now').mockImplementation(() => w.clock)
-  const kill = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
-    const target = Math.abs(pid)
-    if (!w.procs.has(target)) throw new Error(`seed ${seed}: a signal reached a pid that is no fake process: ${pid}`)
-    if (signal === 0 || signal === undefined) return true
-    // The past-deadline branch sends its group and pid kills back to back, with nothing awaited between them, so the table does not change between two of them.
-    if (pid < 0 && rng.bool(0.3)) throw new Error('ESRCH: no such process group')
-    if (w.procs.get(target)?.alive !== true) throw new Error('ESRCH: no such process')
-    w.signal(target, pid < 0 ? 'group' : 'pid', killOkP)
-    return true
-  }) as typeof process.kill)
+  const kill = vi.spyOn(process, 'kill').mockImplementation(killStandIn(w, seed, rng, killOkP))
   Object.defineProperty(process, 'platform', { value: platform })
   let report: Awaited<ReturnType<typeof retireStrayResidents>>
   try {
@@ -368,6 +376,16 @@ describe('retireStrayResidents under seeded interleavings', () => {
       for (const key of ['reuses', 'exits', 'hides', 'notTried', 'unconfirmed', 'retired', 'survivors', 'unreadable'] as const) total[key] += s[key]
     }
     for (const [key, count] of Object.entries(total)) expect(count, `no seed produced ${key}`).toBeGreaterThan(0)
+  })
+
+  it('records a signal to a pid outside the table before the stand-in throws, so a caller that swallows the error still fails I1', () => {
+    // Provenance: HAND-DERIVED from the stand-in's contract (review F17); the absent pid is written from the rule, not read off the code.
+    const w = new World(seededRng(1), 0)
+    w.add(BASE, oursLine(), false, true)
+    const kill = killStandIn(w, 1, seededRng(2), 1)
+    expect(() => kill(BASE + 555, 'SIGKILL'), 'the stand-in still refuses the absent pid').toThrow(/no fake process/)
+    expect(() => kill(BASE + 556, 0), 'a liveness probe of an absent pid is refused too').toThrow(/no fake process/)
+    expect(w.signals.map((s) => [s.pid, s.legit]), 'the absent pid is recorded as a signal that was not ours, the probe is not').toEqual([[BASE + 555, false]])
   })
 })
 

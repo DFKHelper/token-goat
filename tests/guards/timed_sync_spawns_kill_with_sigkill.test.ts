@@ -25,8 +25,9 @@ interface Checked { readonly file: string; readonly line: number; readonly name:
 interface Binding { readonly init: ts.Expression | undefined; readonly owner: ts.Node }
 interface Scope {
   readonly decls: ReadonlyMap<string, ReadonlyArray<Binding>>
-  readonly timedAssigned: ReadonlySet<string>
-  readonly mutated: ReadonlySet<string>
+  /** The identifiers whose `.timeout` is assigned, and those passed first to Object.assign; each resolves to the binding it names. */
+  readonly timedRefs: ReadonlyArray<ts.Identifier>
+  readonly mutatedRefs: ReadonlyArray<ts.Identifier>
 }
 
 const NONE: Facts = { timeout: 'absent', kill: 'absent' }
@@ -56,11 +57,16 @@ function bindingsOf(scope: Scope, ref: ts.Identifier): ReadonlyArray<Binding> | 
   }
 }
 
+/** True when one of `refs` resolves to a binding in `bound`: a reference reaches the binding it names, not a same-named one in another scope. */
+function reachesSame(scope: Scope, refs: ReadonlyArray<ts.Identifier>, bound: ReadonlyArray<Binding>): boolean {
+  return refs.some((ref) => (bindingsOf(scope, ref) ?? []).some((b) => bound.includes(b)))
+}
+
 /** Every binding in the file by name and scope: its initializer, or undefined for a parameter, a destructured name or a bare declaration. */
 function buildScope(sf: ts.SourceFile): Scope {
   const decls = new Map<string, Binding[]>()
-  const timedAssigned = new Set<string>()
-  const mutated = new Set<string>()
+  const timedRefs: ts.Identifier[] = []
+  const mutatedRefs: ts.Identifier[] = []
   const add = (name: string, init: ts.Expression | undefined, at: ts.Node): void => {
     decls.set(name, [...(decls.get(name) ?? []), { init, owner: scopeOf(at) }])
   }
@@ -69,15 +75,15 @@ function buildScope(sf: ts.SourceFile): Scope {
     else if ((ts.isParameter(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name)) add(node.name.text, undefined, node)
     else if (ts.isBinaryExpression(node) && isAssignmentKind(node.operatorToken.kind)) {
       const owner = timeoutOwner(node.left)
-      if (owner !== undefined) timedAssigned.add(owner)
+      if (owner !== undefined) timedRefs.push(owner)
     } else if (ts.isCallExpression(node) && isObjectAssign(node) && node.arguments[0] !== undefined && ts.isIdentifier(node.arguments[0])) {
       // Object.assign writes its keys into the first argument, and no rule here follows those writes.
-      mutated.add(node.arguments[0].text)
+      mutatedRefs.push(node.arguments[0])
     }
     ts.forEachChild(node, visit)
   }
   visit(sf)
-  return { decls, timedAssigned, mutated }
+  return { decls, timedRefs, mutatedRefs }
 }
 
 function isAssignmentKind(kind: ts.SyntaxKind): boolean {
@@ -85,13 +91,13 @@ function isAssignmentKind(kind: ts.SyntaxKind): boolean {
 }
 
 /** The identifier `o` of an assignment target `o.timeout` or `o['timeout']`; undefined for any other target. */
-function timeoutOwner(target: ts.Expression): string | undefined {
+function timeoutOwner(target: ts.Expression): ts.Identifier | undefined {
   if (ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && target.name.text === 'timeout') {
-    return target.expression.text
+    return target.expression
   }
   if (ts.isElementAccessExpression(target) && ts.isIdentifier(target.expression)
     && ts.isStringLiteralLike(target.argumentExpression) && target.argumentExpression.text === 'timeout') {
-    return target.expression.text
+    return target.expression
   }
   return undefined
 }
@@ -108,12 +114,12 @@ function factsOf(expr: ts.Expression, scope: Scope, depth: number): Facts[] {
   if (ts.isArrayLiteralExpression(expr) || expr.kind === ts.SyntaxKind.NullKeyword) return [NONE]
   if (ts.isIdentifier(expr)) {
     if (expr.text === 'undefined') return [NONE]
-    if (scope.mutated.has(expr.text)) return [UNKNOWN]
     const bound = bindingsOf(scope, expr)
     if (bound === undefined) return [UNKNOWN]
+    if (reachesSame(scope, scope.mutatedRefs, bound)) return [UNKNOWN]
     const facts = bound.flatMap((b) => (b.init === undefined ? [UNKNOWN] : factsOf(b.init, scope, depth + 1)))
-    // Any later `<id>.timeout =` in the file may set the timeout, so the options object counts as timed.
-    return scope.timedAssigned.has(expr.text) ? facts.map((f): Facts => ({ timeout: 'present', kill: f.kill })) : facts
+    // Any later `<id>.timeout =` that reaches this binding may set the timeout, so the options object counts as timed.
+    return reachesSame(scope, scope.timedRefs, bound) ? facts.map((f): Facts => ({ timeout: 'present', kill: f.kill })) : facts
   }
   if (ts.isCallExpression(expr) && isObjectAssign(expr)) return foldArguments(expr.arguments, scope, depth + 1)
   return [UNKNOWN]
@@ -404,6 +410,9 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     ['a killSignal named by a constant holding SIGTERM', ['const KILL = "SIGTERM"', "spawnSync('ps', [], { timeout: 500, killSignal: KILL })"], true],
     ['a timeout inherited from a spread of a same-file object', ['const base = { timeout: 500 }', "spawnSync('ps', [], { ...base })"], true],
     ['a named options variable that sets a timeout', ['const opts = { timeout: 500 }', "spawnSync('ps', [], opts)"], true],
+    // HAND-DERIVED: the timed assignment and the Object.assign target are parameters of other functions, not the options object the call reads.
+    ['a timed assignment to a same-named parameter in another function does not time this options object', ['function arm(o: { timeout?: number }) { o.timeout = 500 }', 'function run() { const o = { encoding: "utf8" }; spawnSync("ps", [], o) }'], false],
+    ['an Object.assign into a same-named parameter in another function does not make this options object unknown', ['function merge(o: object) { Object.assign(o, { encoding: "utf8" }) }', 'function run() { const o = { timeout: 500, killSignal: "SIGKILL" }; spawnSync("ps", [], o) }'], false],
     ['an Object.assign that sets a timeout and no killSignal', ["spawnSync('ps', [], Object.assign({ shell: true }, { timeout: 500 }))"], true],
     ['a conditional with a branch that sets a timeout and no killSignal', ["spawnSync('ps', [], flag ? { timeout: 500, killSignal: 'SIGKILL' } : { timeout: 500 })"], true],
     ['a computed key the scanner cannot read', ['function f(k: string) { return spawnSync("ps", [], { [k]: 500 }) }'], true],

@@ -198,7 +198,7 @@ function loseClaim(s: ModelState, h: number): ModelState {
 
 function claimed(s: ModelState, h: number): ModelState {
   const w = s.hooks[h]!.w
-  const named: ModelState = { ...withWorker(s, w, { status: 'running', hb: 'grace' }), pid: w, note: [] }
+  const named: ModelState = { ...withWorker(s, w, { status: 'running', hb: 'grace' }), pid: w }
   return withHook(named, h, { pc: 'done' })
 }
 
@@ -315,7 +315,7 @@ export function successors(s: ModelState, rules: RuleSet): Step[] {
 }
 
 export interface Invariant {
-  readonly id: 'I1' | 'I2' | 'I3'
+  readonly id: 'I1' | 'I2' | 'I3' | 'I4'
   readonly text: string
   /** The reason the state breaks the invariant, or null when it holds. */
   readonly check: (s: ModelState) => string | null
@@ -345,6 +345,16 @@ export const INVARIANTS: readonly Invariant[] = [
       const over = s.hooks.findIndex((h) => h.steps > HOOK_STEP_BOUND)
       if (over >= 0) return `hook${over} took more than ${HOOK_STEP_BOUND} steps`
       return null
+    },
+  },
+  {
+    id: 'I4',
+    text: 'no worker the displaced note names still runs once its successor owns the pid file',
+    check: (s) => {
+      const owner = s.pid
+      if (owner < 0 || !s.workers[owner]!.owned) return null
+      const left = s.note.filter((p) => alive(s, p))
+      return left.length > 0 ? `worker${owner} owns the pid file and displaced worker${left[0]} still runs` : null
     },
   },
 ]
