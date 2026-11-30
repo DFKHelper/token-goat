@@ -8,6 +8,7 @@ import { CLAUDECODE_HOOK_SCRIPT } from './bridges/claudecode.js'
 import { LEGACY_SHIM_FILE, SHIM_FILE, legacyShimForwarder } from './bridges/shim_common.js'
 import { buildGuidanceBlock } from './bridges/guidance_block.js'
 import { CANONICAL_SKILL_MD } from './canonical_skill.js'
+import { withSkillHash } from './canonical_skill_hash.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { compareSemver } from './cli_upgrade.js'
 import { assertHookEntryAllowed } from './install_entry.js'
@@ -39,7 +40,7 @@ import {
 } from './bridges/created_configs.js'
 import { isReferenced, removeHookTargetFile } from './purge.js'
 import { assertWriteInScope, withInstallScope } from './bridges/project_scope_guard.js'
-import { atomicWriteText, backupFile, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor, stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util.js'
+import { atomicWriteText, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor, stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util.js'
 import { commandHookFields, isOwnHookEntry } from './util_config.js'
 import { stripBom } from './jsonc_text.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -778,9 +779,9 @@ export function findStrayClaudeMdBlocks(searchRoot?: string): string[] {
 
 // --- token-goat skill writer --- README documents ~/.claude/skills/token-goat/SKILL.md as part of the base install too -- "the same routing guidance in skill form", run under the same wantsClaudeCodeBase gate as the CLAUDE.md block above, never by a scoped harness flag. Unlike CLAUDE.md, this directory belongs entirely to token-goat (nothing else writes into it), so install/uninstall can write/remove the whole file rather than patching a delimited region.
 
-// The whole skill, frontmatter `description` included, is CANONICAL_SKILL_MD, generated from src/canonical_skill.md by `npm run skill:canonical`; edit the .md, never this writer. Its description stays separate from the Kimi skill's shared line in bridges/guidance_block.ts on purpose: it must fit the 240-character limit of the skill collection the file is synced into, and it names `/token-goat audit`; tests/skill_description_shared.test.ts keeps the two opening with the same routing pitch. The allowed-tools frontmatter keeps Copilot-style loaders from body-scanning the skill prose and mistaking quoted command names for implicit tool identifiers. It MUST list real harness tool identifiers, not token-goat subcommands: loaders validate every entry against their tool registry and warn on each miss, so a subcommand list here produces one "Unknown tool name in the tool allowlist" warning per entry. token-goat itself runs through the shell tool.
+// The whole skill, frontmatter `description` included, is CANONICAL_SKILL_MD plus the sha256 that skillMdContent embeds (withSkillHash), generated from src/canonical_skill.md by `npm run skill:canonical`; edit the .md, never this writer. Its description stays separate from the Kimi skill's shared line in bridges/guidance_block.ts on purpose: it must fit the 240-character limit of the skill collection the file is synced into, and it names `/token-goat audit`; tests/skill_description_shared.test.ts keeps the two opening with the same routing pitch. The allowed-tools frontmatter keeps Copilot-style loaders from body-scanning the skill prose and mistaking quoted command names for implicit tool identifiers. It MUST list real harness tool identifiers, not token-goat subcommands: loaders validate every entry against their tool registry and warn on each miss, so a subcommand list here produces one "Unknown tool name in the tool allowlist" warning per entry. token-goat itself runs through the shell tool.
 function skillMdContent(): string {
-  return CANONICAL_SKILL_MD
+  return withSkillHash(CANONICAL_SKILL_MD)
 }
 
 /** Absolute path to the token-goat skill directory, `~/.claude/skills/token-goat`, or with `'project'` the `.claude/skills/token-goat` under the working directory. */
@@ -833,7 +834,7 @@ function installSkillScoped(scope: HookScope): SkillInstallResult {
   const skillContent = skillMdContent()
   if (existing === skillContent) return { path: p, alreadyInstalled: true }
   recordCreatedBy([skillDir(scope)], () => ensureDirSync(skillDir(scope)))
-  backupFile(p)
+  // Not backed up: skillMdContent() is the whole file, so a reinstall rewrites everything a backup would hold.
   atomicWriteText(p, skillContent)
   return { path: p, alreadyInstalled: false }
 }
