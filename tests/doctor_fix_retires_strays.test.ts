@@ -16,6 +16,7 @@ import { runDoctorAndExit, runDoctorRepair } from '../src/cli_doctor.js'
 import * as cliUpgrade from '../src/cli_upgrade.js'
 import { INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END } from '../src/cli_doctor_guidance.js'
 import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
+import { serverKeyPath } from '../src/hook_ipc.js'
 import { residentDataDir, sameDataDir } from '../src/resident_process.js'
 import { daemonEntryScript, workerPidPath } from '../src/worker_lifecycle.js'
 import { clearUpdateCheck, seedUpdateCheck } from './helpers/update-check.js'
@@ -137,11 +138,53 @@ describe('doctor --fix without an upgrade', () => {
     expect(result.errors).toEqual([])
   })
 
+  it('ends no hook server when the server key file is absent, and says nothing about it', async () => {
+    const liveHook = `${hookLine} --slot 0 --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(HOOK, liveHook)])
+    lines.set(HOOK, liveHook)
+    // No key file means the sweep is conclusive with no statuses, yet the hook server is still a candidate.
+    spies.servers.mockResolvedValue([])
+    expect(fs.existsSync(serverKeyPath(dataHome))).toBe(false)
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).not.toContain(HOOK)
+    expect(result.notices.some((n) => n.startsWith('Kept hook servers'))).toBe(false)
+    expect(result.errors).toEqual([])
+  })
+
   it('never ends another install\'s worker whose data directory continues past a bare word', async () => {
     // Install A's data dir is dataHome; install B's is "<dataHome> --x", which its worker line names unquoted.
     const otherInstall = `${workerLine} --data-dir ${dataHome} --x`
     spies.table.mockReturnValue([row(STRAY, otherInstall)])
     lines.set(STRAY, otherInstall)
+
+    await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).not.toContain(STRAY)
+  })
+
+  it('signals no hook server that started during the sweep, even one that wrote its key there', async () => {
+    const latePid = 4_200_039
+    const late = `${hookLine} --slot 1 --data-dir ${dataHome}`
+    spies.table.mockReturnValue([])
+    // A server of ours starts during the sweep: it writes its key and joins the process table after doctor read the table.
+    spies.servers.mockImplementation(async () => {
+      fs.writeFileSync(serverKeyPath(dataHome), 'key')
+      spies.table.mockReturnValue([row(latePid, late)])
+      lines.set(latePid, late)
+      return []
+    })
+
+    await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).not.toContain(latePid)
+  })
+
+  it('never ends our worker when a flag follows its unquoted data directory, since that line names another directory', async () => {
+    const withFlag = `${workerLine} --data-dir ${dataHome} --slot`
+    spies.table.mockReturnValue([row(STRAY, withFlag)])
+    lines.set(STRAY, withFlag)
 
     await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
@@ -291,18 +334,18 @@ describe('doctor --fix without an upgrade', () => {
   })
 
   // Provenance: HAND-DERIVED from src/constants.ts:30 and the unquoted argv POSIX `ps -ww -o args=` prints.
-  it('reads an unquoted data directory that holds a space to the end of the line or the next flag', () => {
+  it('reads an unquoted data directory that holds a space to the end of the line', () => {
     const home = '/Users/a/Library/Application Support/token-goat'
     const other = '/Users/a/Library/Application Support/other'
     expect(residentDataDir(`${workerLine} --data-dir ${home}`)).toBe(home)
-    expect(residentDataDir(`${workerLine} --data-dir ${home} --slot 0`)).toBe(home)
+    expect(residentDataDir(`${workerLine} --data-dir ${home} --slot 0`)).toBe(`${home} --slot 0`)
     expect(sameDataDir(residentDataDir(`${workerLine} --data-dir ${other}`) ?? '', home)).toBe(false)
   })
 
-  it('reads a bare word after an unquoted data directory as part of the path, and ends at a flag of ours', () => {
+  it('reads a flag or a bare word after an unquoted data directory as part of the path, so it is not ours', () => {
     expect(residentDataDir(`${workerLine} --data-dir /home/u/a --x`)).toBe('/home/u/a --x')
-    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --claim-worker`)).toBe('/home/u/a')
-    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --slot 2`)).toBe('/home/u/a')
+    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --claim-worker`)).toBe('/home/u/a --claim-worker')
+    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --slot 2`)).toBe('/home/u/a --slot 2')
   })
 })
 
