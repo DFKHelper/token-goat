@@ -1,7 +1,13 @@
 /** scripts/check-repo-description.mjs compares the GitHub description's figures with README.md and src/ocr_languages.ts. The figures below are chosen by hand, not read from the repo, so the test does not depend on the live counts. */
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { endTree, findMismatches } from '../scripts/check-repo-description.mjs'
+import { endTree, findMismatches, main, readmeFilterCount, runGhRepoView } from '../scripts/check-repo-description.mjs'
+
+const README = fileURLToPath(new URL('../README.md', import.meta.url))
 
 // A stand-in gh child: records the signals it was sent, never a real process. HAND-DERIVED: the pid is a fixed number, not a live one.
 const fakeChild = () => {
@@ -24,6 +30,71 @@ describe('findMismatches', () => {
     expect(findMismatches({ readmeFilters: 300, descriptionOcr: 12, shippedOcr: 12 })).toEqual([
       'the description states no "NNN+ filter & interception rules" figure; README.md states 300+',
     ])
+  })
+})
+
+// Stand-in gh reader, not a real call. HAND-DERIVED: 1 is never README's count; the match case reads README.
+describe('main exit code when gh cannot verify the description', () => {
+  const unverified = (reason: string) => async () => ({ ok: false, reason })
+  const answered = (stdout: string) => async () => ({ ok: true, stdout })
+
+  it('exits 1 when gh is absent, so an unverified description is never a pass', async () => {
+    expect(await main({ viewRepo: unverified('gh is not installed or not on PATH') })).toBe(1)
+  })
+
+  it('exits 1 when gh exits non-zero', async () => {
+    expect(await main({ viewRepo: unverified('gh repo view exited 1; run gh auth status') })).toBe(1)
+  })
+
+  it('exits 1 when gh returns output that is not JSON', async () => {
+    expect(await main({ viewRepo: answered('not json') })).toBe(1)
+  })
+})
+
+describe('main exit code when gh verifies the description', () => {
+  it('exits 0 when the description states the README filter figure', async () => {
+    const figure = readmeFilterCount(readFileSync(README, 'utf8'))
+    const description = `Surgical companion that ships ${figure}+ filter & interception rules`
+    expect(await main({ viewRepo: async () => ({ ok: true, stdout: JSON.stringify({ description }) }) })).toBe(0)
+  })
+
+  it('exits 1 when the description states a wrong filter figure', async () => {
+    const description = 'Surgical companion that ships 1+ filter & interception rules'
+    expect(await main({ viewRepo: async () => ({ ok: true, stdout: JSON.stringify({ description }) }) })).toBe(1)
+  })
+})
+
+// A stand-in gh child: an emitter whose stdout stays open until the test closes it. HAND-DERIVED: the pid is fixed and nothing is spawned.
+const ghStub = () => Object.assign(new EventEmitter(), { pid: 4242, stdout: Object.assign(new EventEmitter(), { setEncoding: () => undefined }) })
+
+describe('runGhRepoView after gh exits', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('sends no signal once gh has exited, even while its stdout stays open', async () => {
+    vi.useFakeTimers()
+    const child = ghStub()
+    const endTreeImpl = vi.fn(() => null)
+    const pending = runGhRepoView({ spawnImpl: () => child, endTreeImpl })
+    child.emit('exit', 0, null)
+    vi.advanceTimersByTime(30_000)
+    expect(endTreeImpl, 'the timeout signalled a pid that gh had already reaped').not.toHaveBeenCalled()
+    child.emit('close', 0)
+    await pending
+  })
+
+  it('holds SIGINT and SIGTERM listeners only while gh runs', async () => {
+    const intBefore = process.listenerCount('SIGINT')
+    const termBefore = process.listenerCount('SIGTERM')
+    const child = ghStub()
+    const pending = runGhRepoView({ spawnImpl: () => child, endTreeImpl: vi.fn(() => null) })
+    expect(process.listenerCount('SIGINT')).toBe(intBefore + 1)
+    expect(process.listenerCount('SIGTERM')).toBe(termBefore + 1)
+    child.emit('close', 0)
+    await pending
+    expect(process.listenerCount('SIGINT'), 'a SIGINT listener outlived the child').toBe(intBefore)
+    expect(process.listenerCount('SIGTERM'), 'a SIGTERM listener outlived the child').toBe(termBefore)
   })
 })
 

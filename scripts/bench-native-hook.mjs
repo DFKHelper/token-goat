@@ -66,6 +66,7 @@ async function main() {
   const shim = path.join(base, '.claude', 'hooks', 'token-goat-shim.cjs')
   if (!fs.existsSync(shim)) throw new Error(`no shim at ${shim}`)
 
+  // owner: main, which stops it in its finally block; dies when hook-server stop or that block's kill ends it.
   server = spawn(process.execPath, [BUNDLE, 'hook-server', 'run', '--slot', '0'], { cwd: base, env, stdio: 'ignore' })
   const deadline = Date.now() + 30_000
   while (!statuses().some((s) => s.slot === 0)) {

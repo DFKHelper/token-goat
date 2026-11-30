@@ -111,7 +111,7 @@ function failure(code: string, message: string): NodeJS.ErrnoException {
 export function runOwned(command: string, args: string[], options: OwnedOptions): Promise<OwnedRun> {
   return new Promise((resolve) => {
     const spawnedAt = Date.now()
-    // owner: runOwned; the root and its tree end through owned.kill on a stop and a survivor of an exited root through endSurvivors on a later stop, and a survivor on the normal-exit path ends only when it closes its pipe or a stop reaches it; detached only gives the root its own process group on POSIX.
+    // owner: runOwned's caller; dies when the root exits or a stop ends its tree (survivors: see the header).
     const owned = spawnOwned(command, args, { cwd: options.cwd, env: options.env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
     const { child } = owned
     let exitedAt: number | undefined

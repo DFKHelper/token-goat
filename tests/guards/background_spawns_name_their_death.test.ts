@@ -108,6 +108,14 @@ function sourceFiles(): readonly string[] {
   return pinnedPopulation({ what: 'TypeScript files under src/', items, floor: 400, mustInclude: ['worker_lifecycle.ts', 'hook_client.ts', 'bridges/copilot_session_start.ts', 'process_tree.ts'] })
 }
 
+const SCRIPTS_DIR = path.join(HERE, '..', '..', 'scripts')
+
+/** The .mjs and .ts scripts the repo ships. The .d.mts typing stubs hold no code, so they are not in the population. */
+function scriptFiles(): readonly string[] {
+  const items = fs.readdirSync(SCRIPTS_DIR, { recursive: true, encoding: 'utf8' }).filter((rel) => /\.(?:mjs|ts)$/.test(rel)).map((rel) => rel.split(path.sep).join('/'))
+  return pinnedPopulation({ what: 'JavaScript and TypeScript files under scripts/', items, floor: 55, mustInclude: ['check-repo-description.mjs', 'lint-shards.mjs'] })
+}
+
 describe('every detached or unref\'d child names who owns it and what ends it', () => {
   it('flags a detached spawn with no owner comment', () => {
     const src = ["import { spawn } from 'node:child_process'", "const child = spawn('x', [], { detached: true })", 'child.unref()'].join('\n')
@@ -180,6 +188,16 @@ describe('every detached or unref\'d child names who owns it and what ends it', 
   it('finds every site in src/ owned', () => {
     const unowned = sourceFiles().flatMap((rel) => unownedSites(`src/${rel}`, fs.readFileSync(path.join(SRC_DIR, rel), 'utf8')))
     expect(unowned, 'a detached or unref\'d child with no `// owner: ... dies when ...` comment on its line or the line above').toEqual([])
+  })
+
+  it('finds every plain spawn in scripts/ owned or routed through spawnOwned', () => {
+    const unowned = scriptFiles().flatMap((rel) => unownedPlainSpawns(`scripts/${rel}`, fs.readFileSync(path.join(SCRIPTS_DIR, rel), 'utf8')))
+    expect(unowned, 'a child started with spawn or fork in scripts/ that carries no `// owner: ... dies when ...` comment on its line or the line above').toEqual([])
+  })
+
+  it('finds every site in scripts/ owned', () => {
+    const unowned = scriptFiles().flatMap((rel) => unownedSites(`scripts/${rel}`, fs.readFileSync(path.join(SCRIPTS_DIR, rel), 'utf8')))
+    expect(unowned, 'a detached or unref\'d child in scripts/ with no `// owner: ... dies when ...` comment on its line or the line above').toEqual([])
   })
 
   it('is looking at the sites that exist: each launcher is seen by the scan', () => {

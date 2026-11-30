@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           # A zero base is a branch's first push, with no earlier commit to name, so the whole history of the head is scanned.
           if [[ "$BASE_SHA" =~ ^0+$ ]]; then range="$HEAD_SHA"; else range="$BASE_SHA..$HEAD_SHA"; fi
-          # gitleaks exits 0 on a range git cannot read, so the range is listed first: an unreadable base fails the job.
+          # git rev-list exits non-zero on a range it cannot read, so an unreadable base fails the job before gitleaks runs.
           git rev-list "$range" >/dev/null
           ./gitleaks git . --log-opts="$range" --config=.gitleaks.toml --redact --exit-code 1 --no-banner --verbose
 
