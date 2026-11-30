@@ -215,6 +215,7 @@ export function checkHermesIntegration(readStatus: () => HermesStatus = hermesSt
   if (status.hookCommands.length === 0) problems.push(`${displaySafeText(status.configPath)} wires no token-goat hook`)
   if (!status.pluginPresent) problems.push(`the plugin files are missing from ${displaySafeText(status.pluginDir)}`)
   if (!status.pluginEnabled) problems.push('plugins.enabled does not list token-goat')
+  if (status.shimPresent && status.pluginPresent && !status.filesCurrent) problems.push('the shim or plugin files differ from this build')
   if (problems.length > 0) {
     return { name: 'Hermes Agent', status: 'warn', message: `${problems.join('; ')}; run ${fencedCommand('token-goat install --hermes')}, then restart Hermes.` }
   }

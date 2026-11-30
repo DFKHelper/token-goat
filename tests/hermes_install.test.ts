@@ -96,24 +96,86 @@ describe('installHermes / uninstallHermes', () => {
     expect(files.map((f) => fs.readFileSync(f))).toEqual(first)
   })
 
-  it('refuses a config whose comments a rewrite would drop, leaving it unchanged, and names the hooks', () => {
+  it('installs a commented config and keeps every original line in order, comments included', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = `# my hooks, kept by hand\n${PROBE_CONFIG}# trailing note\n`
+    fs.writeFileSync(configPath, original)
+    installHermes()
+    const outLines = fs.readFileSync(configPath, 'utf8').split('\n')
+    let j = 0
+    for (const line of original.split('\n')) {
+      while (j < outLines.length && outLines[j] !== line) j += 1
+      expect(j < outLines.length, `original line kept in order: ${line}`).toBe(true)
+      j += 1
+    }
+    expect(readYaml(configPath).hooks as object).toHaveProperty('pre_tool_call')
+    expect(fs.readFileSync(configPath, 'utf8')).toContain(hermesHookCommandFor(shimPath, 'pre_tool_use'))
+    expect(fs.existsSync(shimPath)).toBe(true)
+  })
+
+  it('a commented config installs and uninstalls back to its original bytes', () => {
     fs.mkdirSync(home, { recursive: true })
     const original = `# my hooks, kept by hand\n${PROBE_CONFIG}`
     fs.writeFileSync(configPath, original)
+    installHermes()
+    expect(uninstallHermes()).toBe(true)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+    expect(fs.existsSync(shimPath)).toBe(false)
+  })
+
+  it('a commented config with no final newline installs and uninstalls back to its original bytes', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = `# my hooks, kept by hand\n${PROBE_CONFIG.replace(/\n$/, '')}`
+    expect(original.endsWith('\n')).toBe(false)
+    fs.writeFileSync(configPath, original)
+    installHermes()
+    expect(uninstallHermes()).toBe(true)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+  })
+
+  it('without a backup, a commented config with no final newline still uninstalls to its original bytes', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = `# my hooks, kept by hand\n${PROBE_CONFIG.replace(/\n$/, '')}`
+    fs.writeFileSync(configPath, original)
+    installHermes()
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+    expect(uninstallHermes()).toBe(true)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+  })
+
+  it('without a backup, a user line identical to a token-goat line placed before token-goat\'s block survives uninstall', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `# my hooks, kept by hand\nother:\n  items:\n    - token-goat\n${PROBE_CONFIG}`)
+    installHermes()
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+    expect(uninstallHermes()).toBe(true)
+    const after = readYaml(configPath)
+    expect((after.other as { items: unknown[] }).items).toEqual(['token-goat'])
+    expect((after.plugins as { enabled: unknown[] }).enabled).toEqual(['tgprobe'])
+  })
+
+  it('a refused uninstall leaves Hermes fully wired and its message names the manual step', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `# my hooks, kept by hand\n${PROBE_CONFIG}`)
+    installHermes()
+    const lines = fs.readFileSync(configPath, 'utf8').split('\n')
+    const shim = lines.findIndex((line) => line.includes('token-goat-shim'))
+    const timeout = lines.findIndex((line, i) => i > shim && /timeout: \d+$/.test(line))
+    expect(timeout).toBeGreaterThan(-1)
+    lines[timeout] = `${lines[timeout]} # tuned`
+    fs.writeFileSync(configPath, lines.join('\n'))
+    const edited = fs.readFileSync(configPath, 'utf8')
     let caught: unknown
     try {
-      installHermes()
+      uninstallHermes()
     } catch (err) {
       caught = err
     }
     expect(caught).toBeInstanceOf(HermesConfigRefusedError)
-    const snippet = (caught as HermesConfigRefusedError).snippet
-    expect(snippet).toContain('pre_tool_call:')
-    expect(snippet).toContain('command:')
-    expect(snippet).toContain('token-goat')
-    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
-    expect(fs.existsSync(shimPath)).toBe(false)
-    expect(fs.existsSync(pluginDir)).toBe(false)
+    expect((caught as Error).message).toContain('Remove these token-goat hook entries')
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(edited)
+    expect(fs.existsSync(shimPath)).toBe(true)
+    expect(fs.existsSync(pluginDir)).toBe(true)
   })
 
   it('writes each hook command equal to hermesHookCommandFor for its token-goat event', () => {
@@ -151,6 +213,23 @@ describe('installHermes / uninstallHermes', () => {
     expect(() => installHermes()).toThrow(HermesConfigParseError)
     expect(fs.readFileSync(configPath, 'utf8')).toBe('plugins: [\n')
     expect(fs.existsSync(shimPath)).toBe(false)
+  })
+
+  it('a commented config with token-goat\'s block pasted twice is refused by uninstall and left byte-identical', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `# my hooks, kept by hand\n${PROBE_CONFIG}`)
+    installHermes()
+    const lines = fs.readFileSync(configPath, 'utf8').split('\n')
+    const shim = lines.findIndex((line) => line.includes('token-goat-shim'))
+    const timeout = lines.findIndex((line, i) => i > shim && /timeout: \d+$/.test(line))
+    expect(timeout).toBeGreaterThan(-1)
+    lines.splice(timeout + 1, 0, '    # pasted again', ...lines.slice(shim, timeout + 1))
+    const pasted = lines.join('\n')
+    fs.writeFileSync(configPath, pasted)
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+
+    expect(() => uninstallHermes()).toThrow(HermesConfigRefusedError)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(pasted)
   })
 
   it('uninstall with no backup strips only token-goat entries and keeps the user hook', () => {
@@ -219,17 +298,18 @@ describe('installHermes / uninstallHermes', () => {
     expect(fs.readFileSync(configPath, 'utf8')).toContain('a # b')
   })
 
-  it('a quote that follows a colon without a space is not a scalar start, so a real comment after it still refuses (herm27 item 5)', () => {
+  it('a quote that follows a colon without a space is not a scalar start, so install keeps a real comment after it (herm27 item 5)', () => {
     fs.mkdirSync(home, { recursive: true })
     fs.writeFileSync(configPath, `plugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n    - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"\n      timeout: 20\nnotes: a :'b # c'\n`)
-    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+    expect(() => installHermes()).not.toThrow()
     expect(fs.readFileSync(configPath, 'utf8')).toContain("notes: a :'b # c'")
   })
 
-  it('a quote after a comma in a block scalar does not hide a real comment, so install refuses', () => {
+  it('a quote after a comma in a block scalar keeps its real comment, so install writes', () => {
     fs.mkdirSync(home, { recursive: true })
     fs.writeFileSync(configPath, `plugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n    - command: a, 'b # keep\n      timeout: 20\n`)
-    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+    expect(() => installHermes()).not.toThrow()
+    expect(fs.readFileSync(configPath, 'utf8')).toContain("- command: a, 'b # keep\n")
   })
 
   it('a quote after a comma inside a flow collection is a scalar, so a # in it is not a comment', () => {
@@ -238,22 +318,34 @@ describe('installHermes / uninstallHermes', () => {
     expect(() => installHermes()).not.toThrow()
   })
 
-  it('an apostrophe after a space in a plain scalar still refuses on its real comment', () => {
+  it('an apostrophe after a space in a plain scalar keeps its real comment, so install writes', () => {
     fs.mkdirSync(home, { recursive: true })
     fs.writeFileSync(configPath, `hooks:\n  pre_tool_call:\n    - command: don 't # keep\n      timeout: 20\n`)
-    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+    expect(() => installHermes()).not.toThrow()
+    expect(fs.readFileSync(configPath, 'utf8')).toContain("- command: don 't # keep\n")
   })
 
-  it('a real comment after a plain scalar still refuses the rewrite', () => {
+  it('a real comment after a plain scalar is kept by install, which adds token-goat beside it', () => {
     fs.mkdirSync(home, { recursive: true })
     fs.writeFileSync(configPath, `plugins:\n  enabled:\n    - tgprobe # kept by hand\n`)
-    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+    expect(() => installHermes()).not.toThrow()
+    expect(fs.readFileSync(configPath, 'utf8')).toContain('    - tgprobe # kept by hand\n    - token-goat\n')
   })
 
-  it('a real comment after an apostrophe in a plain scalar still refuses', () => {
+  it('a real comment after an apostrophe in a plain scalar is kept by install', () => {
     fs.mkdirSync(home, { recursive: true })
     fs.writeFileSync(configPath, `hooks:\n  pre_tool_call:\n    - command: echo it's # kept\n      timeout: 20\n`)
+    expect(() => installHermes()).not.toThrow()
+    expect(fs.readFileSync(configPath, 'utf8')).toContain("- command: echo it's # kept\n")
+  })
+
+  it('refuses a commented config the line edit cannot place, and leaves it byte-identical', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = '# my hooks, kept by hand\nhooks: {}\n'
+    fs.writeFileSync(configPath, original)
     expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+    expect(fs.existsSync(shimPath)).toBe(false)
   })
 })
 
@@ -290,8 +382,8 @@ describe('install --hermes and uninstall --hermes through the built bundle', () 
     }
   })
 
-  it('install --hermes refuses a commented config.yaml: exits non-zero, prints the snippet, leaves the file byte-identical', () => {
-    const { root, project, env } = makeBundleProject('tg-hermes-refuse-')
+  it('install --hermes keeps every line of a commented config.yaml and exits 0', () => {
+    const { root, project, env } = makeBundleProject('tg-hermes-commented-')
     try {
       const hermes = path.join(root, 'hermes')
       const config = path.join(hermes, 'config.yaml')
@@ -299,10 +391,9 @@ describe('install --hermes and uninstall --hermes through the built bundle', () 
       const original = `# my hooks, kept by hand\n${PROBE_CONFIG}`
       fs.writeFileSync(config, original)
       const res = bundleTg(project, { ...env, HERMES_HOME: hermes }, ['install', '--dev', '--hermes'])
-      expect(res.status).not.toBe(0)
-      expect(res.stderr).toContain('pre_tool_call:')
-      expect(fs.readFileSync(config, 'utf8')).toBe(original)
-      expect(fs.existsSync(path.join(hermes, 'hooks'))).toBe(false)
+      expect(res.status, res.stderr).toBe(0)
+      expect(fs.readFileSync(config, 'utf8').startsWith('# my hooks, kept by hand\n')).toBe(true)
+      expect(fs.existsSync(path.join(hermes, 'hooks'))).toBe(true)
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

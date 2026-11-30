@@ -2,7 +2,7 @@
 
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { denyOutput, emitRewrite, emitRewriteWithContext, extractToolResponseField, getCwd, getFilePath, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, passOutput } from './hooks_common.js'
+import { contextOutput, denyOutput, emitRewrite, emitRewriteWithContext, extractToolResponseField, getCwd, getFilePath, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, passOutput } from './hooks_common.js'
 import { type HookEvent, registerHook, sessionStateKey } from './hook_registry.js'
 import { applyHintTracking, classifyReadHint, logSuppressedDetection, meetsSavingsFloor } from './hint_stats.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, toDisplayPath } from './paths.js'
@@ -463,7 +463,8 @@ function hermesReadOutput(event: HookEvent, rewrite: HookOutput | null, out: Hoo
   const text = rereadDenyText(normalized, prior)
   // The structural hint and the dedup text travel together: the plugin appends one context string after the result.
   const context = [contextOf(rewrite), contextOf(out), text].filter((part) => part !== '').join('\n\n')
-  if (rewrite === null) return quietContextOutput(context, [displaySafePath(normalized)])
+  // The dedup text is the re-read deny's text, and quiet hours never silence a deny: not quiet-gated.
+  if (rewrite === null) return contextOutput(context, [displaySafePath(normalized)])
   return rewrite.hookType === 'rewriteOutput' ? { ...rewrite, context } : rewrite
 }
 

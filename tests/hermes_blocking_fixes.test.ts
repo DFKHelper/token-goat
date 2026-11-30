@@ -79,11 +79,33 @@ describe('Hermes uninstall keeps what the user wrote (B1, B2, B3, pycache)', () 
     expect(text).not.toContain(SHIM_FILE)
   })
 
-  it('a comment the user added to a created config makes uninstall refuse, not drop it', () => {
+  it('a comment the user added to a created config survives uninstall, and only token-goat lines go', () => {
     installHermes()
     fs.appendFileSync(configPath, '# keep me\n')
+    uninstallHermes()
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('# keep me\n')
+  })
+
+  it('uninstall of a commented config removes only token-goat lines when the user wrote comments around them', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, '# my model\nmodel:\n  default: test-model\n')
+    installHermes()
+    const installed = fs.readFileSync(configPath, 'utf8')
+    const hooksAt = installed.indexOf('\nhooks:\n') + 1
+    fs.writeFileSync(configPath, `${installed.slice(0, hooksAt)}# note above\n${installed.slice(hooksAt)}# note below\n`)
+    uninstallHermes()
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('# my model\nmodel:\n  default: test-model\n# note above\n# note below\n')
+  })
+
+  it('uninstall refuses a commented config whose token-goat lines were reflowed, and changes nothing', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, '# my model\nmodel:\n  default: test-model\n')
+    installHermes()
+    const reflowed = fs.readFileSync(configPath, 'utf8').replace(/timeout: (\d+)/, 'timeout: $1 # tuned')
+    fs.writeFileSync(configPath, reflowed)
     expect(() => uninstallHermes()).toThrow(HermesConfigRefusedError)
-    expect(fs.readFileSync(configPath, 'utf8')).toContain('# keep me')
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(reflowed)
+    expect(fs.existsSync(path.join(home, 'hooks', SHIM_FILE))).toBe(true)
   })
 
   it('a date-like scalar makes install refuse before a re-dump changes its text', () => {
@@ -133,11 +155,13 @@ describe('Hermes config comment scan (item 3)', () => {
     fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  it('an apostrophe inside a plain scalar does not hide the comment after it', () => {
+  it('an apostrophe inside a plain scalar does not hide the comment after it, so install keeps it', () => {
     const before = "note: don 't # keep this\nmodel:\n  default: test-model\n"
     fs.writeFileSync(configPath, before)
-    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
-    expect(fs.readFileSync(configPath, 'utf8')).toBe(before)
+    expect(() => installHermes()).not.toThrow()
+    const after = fs.readFileSync(configPath, 'utf8')
+    expect(after).toContain("note: don 't # keep this\n")
+    expect(after).toContain('token-goat')
   })
 
   it('a comment-like run inside a single-quoted scalar is not a comment', () => {

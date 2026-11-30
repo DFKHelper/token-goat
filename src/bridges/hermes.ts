@@ -2,7 +2,10 @@
 import { nativeHookBinary, nativeHookCommandLine } from '../native_hook.js'
 import { hookCommandFor } from '../util.js'
 import { shimFailOpen, SHIM_RESOLVE_ENTRY } from './shim_fail_open.js'
-import { SHIM_REQUIRES, shimFallbackTimeoutConst } from './shim_common.js'
+import { SHIM_REQUIRES } from './shim_common.js'
+
+// Child timeout for the shim's own token-goat run. The shim and the plugin each spawn token-goat directly, so neither timeout nests in the other.
+export const HERMES_SHIM_TIMEOUT_MS = 12_000
 
 /** Node source for the Hermes Agent hook shim. Hermes passes its event name as argv[2]; the shim maps it to a token-goat event, forwards the payload to `token-goat hook <event>` with TOKEN_GOAT_HARNESS_OVERRIDE=hermes, and answers in Hermes's contract. A second copy of the translation lives in src/bridges/hermes_hooks.ts; tests/hermes_hooks.test.ts pins both. */
 export const HERMES_HOOK_SCRIPT = `#!/usr/bin/env node
@@ -21,7 +24,7 @@ ${shimFailOpen(`''`)}
 const EVENTS = { pre_tool_call: 'pre_tool_use', pre_llm_call: 'user_prompt_submit', pre_tool_use: 'pre_tool_use', user_prompt_submit: 'user_prompt_submit' }
 // Hermes tool_input key -> token-goat key, per tool; reversed when a rewrite comes back. Keep in step with hermes_hooks.ts.
 const KEYS = { read_file: { path: 'file_path' }, patch: { path: 'file_path' }, write_file: { path: 'file_path' }, search_files: { file_glob: 'glob' } }
-${shimFallbackTimeoutConst('hermes')}
+const SHIM_FALLBACK_TIMEOUT_MS = ${HERMES_SHIM_TIMEOUT_MS}
 const SHIM_MAX_BUFFER_BYTES = 32 * 1024 * 1024
 
 function isObject(value) {
@@ -71,10 +74,13 @@ function main() {
   const forward = prompted ? JSON.stringify(Object.assign({}, payload, { prompt: payload.extra.user_message })) : input
   const env = Object.assign({}, process.env, { TOKEN_GOAT_HARNESS_OVERRIDE: 'hermes' })
   const entryPath = process.argv[3]
+  // No baked entry: fail open with no action. A shell spawn here ran whatever token-goat PATH held, outside the timeout.
+  if (!entryPath) {
+    console.error('token-goat: this Hermes hook has no token-goat entry baked in; run token-goat install --hermes to fix it')
+    return
+  }
   const opts = { input: forward, encoding: 'utf8', env, timeout: SHIM_FALLBACK_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: SHIM_MAX_BUFFER_BYTES }
-  const res = entryPath
-    ? spawnSync(process.execPath, [entryPath, 'hook', tgEvent], opts)
-    : spawnSync('token-goat hook ' + tgEvent, Object.assign({ shell: true }, opts))
+  const res = spawnSync(process.execPath, [entryPath, 'hook', tgEvent], opts)
   if (res.status !== 0 || !res.stdout) return
   const out = translate(tgEvent, payload && payload.tool_name, res.stdout)
   if (out.exit === 2) {

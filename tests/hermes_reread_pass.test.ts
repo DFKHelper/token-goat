@@ -2,8 +2,9 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { HERMES_HASH_MAX_BYTES, hermesRereadKey, hermesRereadPass, hermesRereadPathKey, preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
@@ -262,5 +263,69 @@ describe('a Hermes Grep on a fully read doc answers as it does on Claude Code (h
     expect(claude.hookType).toBe('deny')
     expect(hermes.hookType).toBe(claude.hookType)
     expect(asHook(hermes.sid, () => wasHintShown(hermesRereadPathKey(file)))).toBe(false)
+  })
+})
+
+describe('quiet hours do not silence the Hermes re-read text (follow-up item 1)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    saveConfig(defaultConfig())
+    invalidateConfigCache()
+  })
+
+  it('a whole re-read of an unchanged file at 23:00 in quiet hours: Claude Code denies, Hermes carries the same dedup text', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 1, 23, 0))
+    const quiet = defaultConfig()
+    quiet.hints.quiet_hours = '22:00-06:00'
+    saveConfig(quiet)
+    invalidateConfigCache()
+
+    const body = '{"a": 1}\n'
+    const { root, file } = project('content.json', body)
+    const sid = newSession()
+    const claudeRaw = { cwd: root }
+    asHook(sid, () => preReadHandler({ ...readEvent(sid, root, file), raw: claudeRaw }))
+    asHook(sid, () => postReadHandler({ ...readResult(sid, root, file, body), raw: { ...claudeRaw, tool_response: { content: body, total_lines: 2 } } }))
+    const claude = asHook(sid, () => preReadHandler({ ...readEvent(sid, root, file), raw: claudeRaw }))
+    expect(claude.hookType).toBe('deny')
+
+    const hermes = secondReadPost('content.json', body)
+    expect(hermes.hookType).toBe('context')
+    expect(JSON.stringify(hermes)).toMatch(/was already read this session \(1 read\)/)
+  })
+})
+
+describe('a Hermes re-read spelled another way still counts as a prior read (follow-up item 2)', () => {
+  function spelledSecondRead(name: string, body: string, spell: (root: string, file: string) => string): { pre: ReturnType<typeof preReadHandler>; post: ReturnType<typeof postReadHandler> } {
+    const { root, file } = project(name, body)
+    const sid = newSession()
+    const spelled = spell(root, file)
+    asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    const pre = asHook(sid, () => preReadHandler(readEvent(sid, root, spelled)))
+    const post = asHook(sid, () => postReadHandler(readResult(sid, root, spelled, body)))
+    return { pre, post }
+  }
+
+  it('a relative spelling of a file first read by its absolute path passes with the re-read text', () => {
+    const body = '{"a": 1}\n'
+    const { pre, post } = spelledSecondRead('content.json', body, (root, file) => path.relative(root, file))
+    expect(pre.hookType).toBe('pass')
+    expect(JSON.stringify(post)).toMatch(/was already read this session/)
+  })
+
+  it('a ./ spelling of a file first read by its absolute path passes with the re-read text', () => {
+    const body = '{"a": 1}\n'
+    const { pre, post } = spelledSecondRead('content.json', body, (root, file) => './' + path.relative(root, file))
+    expect(pre.hookType).toBe('pass')
+    expect(JSON.stringify(post)).toMatch(/was already read this session/)
+  })
+
+  it.runIf(process.platform === 'win32')('a backslash spelling of a file first read by its forward-slash path passes with the re-read text', () => {
+    const body = '{"a": 1}\n'
+    const { pre, post } = spelledSecondRead('content.json', body, (_root, file) => file.replace(/\//g, '\\'))
+    expect(pre.hookType).toBe('pass')
+    expect(JSON.stringify(post)).toMatch(/was already read this session/)
   })
 })
