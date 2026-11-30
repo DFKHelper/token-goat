@@ -316,6 +316,8 @@ export async function runDoctorRepair(opts?: {
     } else if (decision === 'install') {
       upgradeRan = true
       const outcome = await upgrade.performUpgrade()
+      // Without npm, performUpgrade returns before its own retirement, so the repair below retires instead.
+      if (outcome.ok === false && outcome.noNpm === true) upgradeRan = false
       if (outcome.ok) repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
       else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
     }

@@ -13,7 +13,7 @@ import { runDoctorAndExit, runDoctorRepair } from '../src/cli_doctor.js'
 import * as cliUpgrade from '../src/cli_upgrade.js'
 import { INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END } from '../src/cli_doctor_guidance.js'
 import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
-import { residentDataDir } from '../src/resident_process.js'
+import { residentDataDir, sameDataDir } from '../src/resident_process.js'
 import { daemonEntryScript, workerPidPath } from '../src/worker_lifecycle.js'
 import { clearUpdateCheck, seedUpdateCheck } from './helpers/update-check.js'
 
@@ -154,6 +154,50 @@ describe('doctor --fix without an upgrade', () => {
     expect(result.notices.some((n) => n.startsWith('Kept live'))).toBe(false)
   })
 
+  it('runs the retirement once when doctor --fix finds no npm, since performUpgrade returns before its own retirement', async () => {
+    vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
+    vi.spyOn(cliUpgrade, 'performUpgrade').mockResolvedValue({ ok: false, message: 'npm was not found', noNpm: true })
+    seedUpdateCheck('999.0.0')
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, stray)])
+    lines.set(STRAY, stray)
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+    expect(result.errors).toContain('Upgrade to v999.0.0 failed: npm was not found')
+  })
+
+  it.each([
+    ['names another home', `${workerLine} --data-dir ${path.join(os.tmpdir(), '.tg-other-home')}`],
+    ['is empty', ''],
+  ])('does not signal a POSIX pid whose command line %s at the re-check', async (_label, reread) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    try {
+      const stray = `${workerLine} --data-dir ${dataHome}`
+      spies.table.mockReturnValue([row(STRAY, stray)])
+      lines.set(STRAY, reread)
+
+      await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+      expect(killed()).toEqual([])
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  it.each(['.', '""'])('treats a relative or empty --data-dir value (%s) as unknown and signals nothing', async (value) => {
+    const stray = `${workerLine} --data-dir ${value}`
+    spies.table.mockReturnValue([row(STRAY, stray)])
+    lines.set(STRAY, stray)
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([])
+    expect(result.notices).toContain(`Left unconfirmed: pid ${STRAY} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+  })
+
   it('signals nothing when doctor runs without --fix', async () => {
     const stray = `${workerLine} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(STRAY, stray)])
@@ -168,5 +212,26 @@ describe('doctor --fix without an upgrade', () => {
     expect(residentDataDir(`${workerLine} --data-dir C:/h`)).toBe('C:/h')
     expect(residentDataDir(`${workerLine} --data-dir "C:/My Homes/x"`)).toBe('C:/My Homes/x')
     expect(residentDataDir(workerLine)).toBeNull()
+  })
+})
+
+describe('data-directory matching', () => {
+  const backslashed = (dir: string): string => dir.split('/').join(String.fromCharCode(92))
+
+  it.runIf(process.platform === 'win32')('treats a Windows data directory as the same home regardless of drive-letter case', () => {
+    expect(sameDataDir('C:/X/home', 'c:/x/home')).toBe(true)
+  })
+
+  it.runIf(process.platform === 'win32')('treats forward and back slashes in a Windows data directory as the same home', () => {
+    expect(sameDataDir('C:/X/home', backslashed('C:/X/home'))).toBe(true)
+  })
+
+  it.runIf(process.platform === 'win32')('treats a prefix sibling as another home and a trailing slash as the same one', () => {
+    expect(sameDataDir('C:/x', 'C:/x2')).toBe(false)
+    expect(sameDataDir('C:/x/', 'C:/x')).toBe(true)
+  })
+
+  it.runIf(process.platform !== 'win32')('keeps a POSIX backslash inside a name, so it is not read as a separator', () => {
+    expect(sameDataDir('/h/a/b', backslashed('/h/a/b'))).toBe(false)
   })
 })

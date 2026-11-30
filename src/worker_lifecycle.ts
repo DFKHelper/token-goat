@@ -11,7 +11,7 @@ import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
-import { type CommandLineQuery, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, terminateProcessTree } from './resident_process.js'
+import { type CommandLineQuery, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, sameDataDir, terminateProcessTree } from './resident_process.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
 
 /** Options shared by the in-thread and detached worker entry points. */
@@ -462,11 +462,6 @@ export function claimCurrentWorker(dir: string): boolean {
 /** Absolute path to the note a claim leaves for the daemon it installs: one line per pid whose slot it took over, `<pid> <epoch ms> <data dir>`. */
 export function displacedWorkerPath(dir: string): string {
   return `${workerPidPath(dir)}.displaced`
-}
-
-function sameDataDir(a: string, b: string): boolean {
-  const resolve = (d: string): string => (process.platform === 'win32' ? path.resolve(d).toLowerCase() : path.resolve(d))
-  return resolve(a) === resolve(b)
 }
 
 /** The pids in the note that a claim for `dir` wrote less than `maxAgeMs` before `nowMs`: a note outliving its claim, written for another data dir, or in the old pid-only format names nothing, since its pid may long since belong to an unrelated process. */

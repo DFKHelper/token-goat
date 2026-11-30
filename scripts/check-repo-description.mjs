@@ -125,8 +125,11 @@ export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree } = {})
     })
     const timer = setTimeout(() => {
       timedOut = true
-      if (!exited) killNote = endTreeImpl(child)
-      else finish(exitCode)
+      if (!exited) {
+        killNote = endTreeImpl(child)
+        // A tree kill may emit no 'exit', so the wait settles after the bounded stdout grace.
+        drain = setTimeout(() => finish(null), STDOUT_CLOSE_MS)
+      } else finish(exitCode)
     }, GH_TIMEOUT_MS)
     child.on('error', (err) => {
       const reason = err.code === 'ENOENT' ? 'gh is not installed or not on PATH' : `gh could not start (${err.code ?? 'unknown error'})`

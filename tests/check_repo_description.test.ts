@@ -98,6 +98,23 @@ describe('runGhRepoView after gh exits', () => {
     expect(settled, 'gh had exited and its stdout never closed, yet the wait did not settle').toEqual({ ok: true, stdout: '' })
   })
 
+  it('settles and releases its listeners when the timeout kills a gh that never exits', async () => {
+    vi.useFakeTimers()
+    const child = ghStub()
+    const intBefore = process.listenerCount('SIGINT')
+    const termBefore = process.listenerCount('SIGTERM')
+    const endTreeImpl = vi.fn(() => null)
+    let settled: unknown = null
+    void runGhRepoView({ spawnImpl: () => child, endTreeImpl }).then((result) => {
+      settled = result
+    })
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    expect(endTreeImpl).toHaveBeenCalledTimes(1)
+    expect(settled, 'the timeout killed gh, which never emitted exit, yet the wait did not settle').toMatchObject({ ok: false })
+    expect(process.listenerCount('SIGINT'), 'a SIGINT listener outlived the timed-out wait').toBe(intBefore)
+    expect(process.listenerCount('SIGTERM'), 'a SIGTERM listener outlived the timed-out wait').toBe(termBefore)
+  })
+
   it('holds SIGINT and SIGTERM listeners only while gh runs', async () => {
     const intBefore = process.listenerCount('SIGINT')
     const termBefore = process.listenerCount('SIGTERM')

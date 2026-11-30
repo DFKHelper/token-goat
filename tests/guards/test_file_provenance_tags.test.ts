@@ -9,8 +9,8 @@ import { pinnedPopulation } from './population.js'
 
 const TESTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TAG = /CAPTURE|FORMAT-DERIVED|HAND-DERIVED/
-// A file-reading call whose argument list names a fixtures path, e.g. readFileSync(path.join(HERE, 'fixtures', ...)).
-const FIXTURE_READ = /(readFileSync|readFile|readdirSync|readJson|createReadStream)\([^)]*fixtures/
+// Reads a fixture: a file-read call naming a fixtures path, or a readFixture/loadFixture-style helper call.
+const FIXTURE_READ = /(readFileSync|readFile|readdirSync|readJson|createReadStream)\([^)]*fixtures|\b(read|load|open|get)\w*[Ff]ixture\w*\(/
 const HEADER_LINES = 40
 // Header-tagged files that must stay header-tagged: losing the tag drops them from the population and fails mustInclude.
 const PINNED_HEADER_FILES = ['tests/hook_watchdog.test.ts', 'tests/stray_residents_deadline.test.ts']
@@ -63,5 +63,8 @@ describe('provenance tags on test files', () => {
     expect(headerHasTag('/** HAND-DERIVED from the spec */\n')).toBe(true)
     expect(readsFixture("fs.readFileSync(path.join(HERE, 'fixtures', 'a.gz'))")).toBe(true)
     expect(readsFixture("fs.readFileSync(path.join(HERE, 'data', 'a.json'))")).toBe(false)
+    expect(readsFixture("const text = readFixture('a.json')")).toBe(true)
+    expect(readsFixture("const text = loadFixtureText('a.json')")).toBe(true)
+    expect(readsFixture('const count = fixtureCount(rows)')).toBe(false)
   })
 })

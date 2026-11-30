@@ -83,7 +83,8 @@ export function residentDataDir(cmd: string): string | null {
 
 /** True when two data-directory spellings name one directory (resolved; case ignored on Windows, as foldForMatch does). */
 export function sameDataDir(a: string, b: string): boolean {
-  return foldForMatch(path.resolve(a)) === foldForMatch(path.resolve(b))
+  const key = (dir: string): string => (process.platform === 'win32' ? foldForMatch(path.resolve(dir)) : path.resolve(dir))
+  return key(a) === key(b)
 }
 
 /** What asking the system for one process's command line found: the line (empty when the process exists but the system would not show it), that no such process exists, or that the question itself failed. A reader that folds the last two into one null is the bug class that let a failed query pass as a dead process. */
