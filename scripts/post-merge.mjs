@@ -356,6 +356,7 @@ function runWindowsPowerShell(script, input) {
   const options = {
     encoding: 'utf8',
     timeout: 15_000,
+    killSignal: 'SIGKILL',
     windowsHide: true,
     maxBuffer: 16 * 1024 * 1024,
   }

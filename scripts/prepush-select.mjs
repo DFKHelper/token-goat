@@ -239,7 +239,7 @@ export function planText({ fill, deadlineAtMs }) {
 
 /** @param {string} root @param {string} sub directory under root @param {(name: string) => boolean} keep @returns {string[]} repo-relative test files tracked in or below sub, listed with `git ls-files` so nothing walks the disk; a git call that fails or times out throws, and the leg runs in full */
 function listTests(root, sub, keep) {
-  const listed = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', sub], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS }).split('\0')
+  const listed = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', sub], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).split('\0')
   return listed.filter((p) => p !== '' && TEST_FILE.test(p) && keep(p)).sort()
 }
 
@@ -257,7 +257,7 @@ export function onEveryRemote(git, sha, pushed = '') {
 
 function main() {
   const [root, leg, headSha, pushFile, store, deferFile, pushedRemote = '', planFile = ''] = process.argv.slice(2)
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS })
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' })
   // One read of the import graph serves both the importer and the setup seams for the same modules.
   const seams = importSeams((modules) => importReach(root, modules))
   const result = decideSelection({

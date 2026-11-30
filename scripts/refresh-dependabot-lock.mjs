@@ -19,7 +19,7 @@ function fail(message) {
 }
 
 function run(file, args, options = {}) {
-  return execFileSync(file, args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options })
+  return execFileSync(file, args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options, killSignal: 'SIGKILL' })
 }
 
 /** The npm ecosystem's own cooldown, read rather than hardcoded, so changing the policy in one place changes it here too. */

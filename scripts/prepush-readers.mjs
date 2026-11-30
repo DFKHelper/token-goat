@@ -19,7 +19,7 @@ const REGEX_AFTER = /[(,=:[!&|?{};+\-*%<>~^]$/
 
 /** @param {string} root @returns {string[]} every tracked path under tests, listed with `git ls-files` so nothing walks the disk */
 function trackedUnderTests(root) {
-  return execFileSync('git', ['ls-files', '-z', 'tests'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS }).split('\0').filter((p) => p !== '' && existsSync(path.join(root, p)))
+  return execFileSync('git', ['ls-files', '-z', 'tests'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).split('\0').filter((p) => p !== '' && existsSync(path.join(root, p)))
 }
 
 /** @param {string} root @returns {Map<string, string>} repo-relative path -> text of every tracked test file outside tests/fixtures, listed with `git ls-files` so nothing walks the disk */

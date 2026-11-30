@@ -9,6 +9,8 @@ import { isMainModule } from './is-main-module.mjs'
 
 const REPO = 'DFKHelper/token-goat'
 const GH_TIMEOUT_MS = 20_000
+// limit: how long gh's stdout may stay open after gh exits; revisit-when: a real gh run is seen to need longer.
+const STDOUT_CLOSE_MS = 2_000
 const KILL_TIMEOUT_MS = 5_000
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -44,8 +46,15 @@ export function findMismatches({ readmeFilters, descriptionFilters, descriptionO
   return problems
 }
 
-// Ends the gh process tree; gh starts no children, but a POSIX group kill covers any that appear. Returns null when the tree was ended, or why it was not: taskkill is bounded, and when it fails the gh child itself is killed as a last resort.
-export function endTree(child, { platform = process.platform, run = spawnSync } = {}) {
+// A timed call ends its child with SIGKILL: the default SIGTERM is ignored by a child that traps it.
+const spawnKilledSync = (file, args, options) => spawnSync(file, args, { ...options, killSignal: 'SIGKILL' })
+
+// Ends the gh process tree (POSIX group kill, or taskkill); null when ended, else why it was not.
+
+// gh starts no children, but the group kill covers any that appear.
+
+// taskkill is bounded; when it fails, the gh child itself is killed as a last resort.
+export function endTree(child, { platform = process.platform, run = spawnKilledSync } = {}) {
   if (platform === 'win32') {
     const result = run('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
       windowsHide: true,
@@ -81,16 +90,32 @@ export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree } = {})
     })
     let stdout = ''
     let exited = false
+    let exitCode = null
     let timedOut = false
     let killNote = null
+    let done = false
+    let drain = null
     // A signal ends the gh tree and settles the wait; release() removes both listeners at settle.
     const onSignal = (signal) => {
       killNote = endTreeImpl(child)
-      resolve({ ok: false, reason: `interrupted by ${signal}${killNote ? `; ${killNote}` : ''}` })
+      settle({ ok: false, reason: `interrupted by ${signal}${killNote ? `; ${killNote}` : ''}` })
     }
     const release = () => {
       process.off('SIGINT', onSignal)
       process.off('SIGTERM', onSignal)
+    }
+    // The one way the wait ends: timers and listeners are released, and a later event finds it already settled.
+    const settle = (result) => {
+      done = true
+      clearTimeout(timer)
+      clearTimeout(drain)
+      release()
+      resolve(result)
+    }
+    const finish = (code) => {
+      if (timedOut) settle({ ok: false, reason: `gh repo view did not finish within ${GH_TIMEOUT_MS / 1000} s${killNote ? `; ${killNote}` : ''}` })
+      else if (code !== 0) settle({ ok: false, reason: `gh repo view exited ${code}; run gh auth status` })
+      else settle({ ok: true, stdout })
     }
     process.on('SIGINT', onSignal)
     process.on('SIGTERM', onSignal)
@@ -101,24 +126,23 @@ export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree } = {})
     const timer = setTimeout(() => {
       timedOut = true
       if (!exited) killNote = endTreeImpl(child)
+      else finish(exitCode)
     }, GH_TIMEOUT_MS)
     child.on('error', (err) => {
-      clearTimeout(timer)
-      release()
       const reason = err.code === 'ENOENT' ? 'gh is not installed or not on PATH' : `gh could not start (${err.code ?? 'unknown error'})`
-      resolve({ ok: false, reason })
+      settle({ ok: false, reason })
     })
-    // gh has been reaped once 'exit' fires, even while a grandchild holds stdout open and 'close' waits.
-    child.on('exit', () => {
+    // gh is reaped at 'exit'; a stdout-holding grandchild blocks 'close', so settle after a bounded wait.
+
+    // Output read by then is used; a truncated JSON body fails in main(), so it still exits 1.
+    child.on('exit', (code) => {
       exited = true
+      exitCode = code
+      if (!done) drain = setTimeout(() => finish(code), STDOUT_CLOSE_MS)
     })
     child.on('close', (code) => {
       exited = true
-      clearTimeout(timer)
-      release()
-      if (timedOut) resolve({ ok: false, reason: `gh repo view did not finish within ${GH_TIMEOUT_MS / 1000} s${killNote ? `; ${killNote}` : ''}` })
-      else if (code !== 0) resolve({ ok: false, reason: `gh repo view exited ${code}; run gh auth status` })
-      else resolve({ ok: true, stdout })
+      finish(code)
     })
   })
 }

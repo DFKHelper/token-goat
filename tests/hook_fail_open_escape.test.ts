@@ -1,4 +1,8 @@
-/** installHookFailOpenHandlers: when err() throws, the safe `{}` answer must still go out before exit 0. HAND-DERIVED: stderr is stubbed to throw, and the uncaughtException listener is captured rather than registered, so no real process event fires. */
+/** installHookFailOpenHandlers: when err() throws, `{}` still goes out before exit 0. */
+
+// HAND-DERIVED: stderr is stubbed to throw; the uncaughtException listener is captured, not registered.
+
+// So no real process event fires.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { installHookFailOpenHandlers } from '../src/cli.js'

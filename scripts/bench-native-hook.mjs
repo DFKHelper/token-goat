@@ -50,7 +50,7 @@ Object.assign(env, {
 })
 
 function cli(args, extra = {}) {
-  return spawnSync(process.execPath, [BUNDLE, ...args], { cwd: base, env: { ...env, ...extra }, encoding: 'utf8', timeout: 120_000 })
+  return spawnSync(process.execPath, [BUNDLE, ...args], { cwd: base, env: { ...env, ...extra }, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' })
 }
 
 function statuses() {

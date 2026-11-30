@@ -221,7 +221,9 @@ function windowsProcessRows(): number[][] | null {
   return listed.stdout.split('\n').map((line) => line.trim().split(' ').map(Number))
 }
 
-/** Re-reads a child: 'same' when it is still the child listed, 'exited' when no process holds its pid, 'reused' when another process now does (a different parent or creation time), or 'unreadable' when the listing cannot be read. */
+/** Re-reads a child: 'same', 'exited' (no process holds its pid), 'reused' or 'unreadable' (listing failed). */
+
+// 'reused' means another process now holds the pid: a different parent or creation time.
 function recheckChild(pid: number, root: number, created: number): 'same' | 'exited' | 'reused' | 'unreadable' {
   const rows = windowsProcessRows()
   if (rows === null) return 'unreadable'
@@ -230,7 +232,9 @@ function recheckChild(pid: number, root: number, created: number): 'same' | 'exi
   return row[1] === root && row[2] === created ? 'same' : 'reused'
 }
 
-/** What {@link killChildrenOfExitedRoot} reads and does; the defaults are the real process table, re-read and tree kill, and a test swaps them to drive the per-pid outcomes. */
+/** Reads and kills for killChildrenOfExitedRoot; defaults: the real process table (re-read) and tree kill. */
+
+// A test swaps them to drive the per-pid outcomes.
 export interface ExitedRootDeps {
   readonly rows: () => number[][] | null
   readonly recheck: (pid: number, root: number, created: number) => ReturnType<typeof recheckChild>
@@ -244,7 +248,9 @@ export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exited
   return killChildrenOfExitedRootOutcomes(root, spawnedAt, exitedAt).result
 }
 
-/** {@link killChildrenOfExitedRoot} with the one outcome each child pid landed in (kill_verdict.ts::decideOutcome), read through `deps`. */
+/** killChildrenOfExitedRoot, returning each child pid's decideOutcome verdict, read through deps. */
+
+// Each verdict is kill_verdict.ts::decideOutcome's.
 export function killChildrenOfExitedRootOutcomes(root: number, spawnedAt: number, exitedAt: number, deps: ExitedRootDeps = DEFAULT_EXITED_ROOT_DEPS): { readonly result: KillResult; readonly outcomes: ReadonlyMap<number, KillOutcome> } {
   const outcomes = new Map<number, KillOutcome>()
   const rows = deps.rows()
