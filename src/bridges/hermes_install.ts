@@ -475,6 +475,8 @@ export function wiredHermesHookWords(): WiredHookEntry[] {
     if (err instanceof HermesConfigParseError) return []
     throw err
   }
+  // No wired entry means no Hermes row: returning here keeps doctor's output for a machine without Hermes unchanged, since computing the expected commands below throws for a home path cmd.exe cannot hold (a percent sign).
+  if (commands.length === 0) return []
   const shimPath = hermesPaths().shimPath
   const expected = new Set([...HERMES_EVENT_TO_TG.values()].map((tgEvent) => hermesHookCommandFor(shimPath, tgEvent)))
   const shell: HookShell = process.platform === 'win32' ? 'cmd' : 'sh'
