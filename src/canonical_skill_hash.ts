@@ -27,9 +27,11 @@ export function withSkillHash(canonical: string): string {
   const line = lines[index] ?? ''
   const close = line.lastIndexOf(' -->')
   if (close < 0) throw new Error('generated marker line does not end in " -->"')
-  lines[index] = `${line.slice(0, close)}${HASH_FIELD}${HASH_PLACEHOLDER}${line.slice(close)}`
+  // A re-stamp drops the sha256 field a previous stamp left, so the marker never carries two.
+  const unhashed = line.slice(0, close).replace(/ sha256=\S*$/, '')
+  lines[index] = `${unhashed}${HASH_FIELD}${HASH_PLACEHOLDER}${line.slice(close)}`
   const marked = lines.join('\n')
-  const start = lineStart(lines, index) + close + HASH_FIELD.length
+  const start = lineStart(lines, index) + unhashed.length + HASH_FIELD.length
   const digest = createHash('sha256').update(marked, 'utf8').digest('hex')
   return marked.slice(0, start) + digest + marked.slice(start + HASH_LEN)
 }
