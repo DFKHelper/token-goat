@@ -260,7 +260,7 @@ function judgeDaemonIdentity(pid: number, opts: StopWorkerOptions): DaemonIdenti
   return isResidentOfInstall(answer.commandLine, opts.entryScript ?? daemonEntryScript(), ['worker']) ? 'ours' : 'reused'
 }
 
-/** End process `pid`, alone or with its tree, and refuse this process and its parent on either path. On Windows `process.kill` is TerminateProcess, so no handler in the daemon runs and the git it holds is left running; the tree goes with it through taskkill (resident_process.ts::terminateProcessTree, because process_tree.ts must stay out of the hook bundle), and a taskkill that exited non-zero falls back to the re-check and the bare kill, while one that exited 0 re-judges a pid still answering (it may be reused): a reused or exited pid ends the stop, an ours or unknown one is denied and never bare-killed.Elsewhere SIGTERM reaches the daemon's own handler, which drains and reaps what it started. Returns 'refused' for this process or its parent, 'denied' when the kill was denied (EPERM: the process is still running and this stop did not end it, an elevated worker or one owned by another user), and 'ended' otherwise; a process that exited first (ESRCH) still counts as ended. */
+/** End pid (or its tree): 'refused' for this or its parent, 'denied' on EPERM, else 'ended', ESRCH too. */
 function endDaemon(pid: number, scope: 'tree' | 'single', recheck: () => DaemonIdentity): 'ended' | 'refused' | 'denied' {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return 'refused'
   const treeKill: { taskkillOk?: boolean } = {}

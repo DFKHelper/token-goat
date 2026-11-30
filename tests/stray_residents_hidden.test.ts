@@ -68,6 +68,16 @@ describe('retireStrayResidents over a process whose command line is hidden', () 
     expect(describeRetirement(report)).toContain(`pid ${LISTED}`)
   })
 
+  it('reports a pid the first list showed and the second list hides as unconfirmed, never as another program', async () => {
+    spies.table.mockReturnValueOnce([listedWorker(LISTED)]).mockReturnValueOnce([hiddenNode(LISTED)])
+
+    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
+
+    expect(spies.terminate).not.toHaveBeenCalled()
+    expect(report.retired).toEqual([])
+    expect(report.unconfirmed).toEqual([LISTED])
+  })
+
   it('stays silent for an operating-system row with no command line, and for a pid that is gone', async () => {
     spies.table.mockReturnValue([systemRow(SYSTEM), listedWorker(LISTED)])
 

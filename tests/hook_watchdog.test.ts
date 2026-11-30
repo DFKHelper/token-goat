@@ -172,6 +172,15 @@ describe('a hook stalled inside one synchronous call is ended at its deadline wi
     expect(run.status, 'no exit status: a signal ended it').toBeNull()
   })
 
+  // On Windows the watchdog's SIGKILL is TerminateProcess, which the harness sees as exit status 1 with no signal (the file header says so).
+  it.skipIf(process.platform !== 'win32')('on Windows the watchdog writes its `{}` line, then the stalled process exits with status 1', async () => {
+    const run = await runHook('fs')
+    expect(run.log, 'the stall was reached').toContain('delay-begin')
+    expect(run.stdout, 'the watchdog wrote its answer line before it ended the process').toBe('{}')
+    expect(run.status, 'the watchdog self-kill on Windows exits with status 1').toBe(1)
+    expect(run.signal, 'no signal name on Windows').toBeNull()
+  })
+
   it('ends a blocking DatabaseSync call', async () => {
     const run = await runHook('db')
     expect(run.log, 'the stall was reached').toContain('delay-begin db')
