@@ -57,10 +57,13 @@ export function checkMcpProcessHealth(processes: readonly ProcessInfo[] | Proces
   const nodeProcesses = processes.filter((process) => process.name.toLowerCase() === 'node.exe')
   const chromeLaunchers = nodeProcesses.filter((process) => /npx-cli\.js.*chrome-devtools-mcp/i.test(process.commandLine))
   const playwrightLaunchers = nodeProcesses.filter((process) => /npx-cli\.js.*@playwright[\\/]mcp/i.test(process.commandLine))
+  // A row with no command line is no evidence: an empty line is what Windows reports for a process it will not inspect (a live token-goat daemon among them), and a detached daemon's parent has always exited. Such a row is named as not judged, never classed as a stranger.
+  const unjudged = nodeProcesses.filter((process) => process.commandLine.trim() === '')
   const orphanedNodeProcesses = nodeProcesses.filter(
-    (process) => !byPid.has(process.parentProcessId) && !isTokenGoatResidentProcess(process.commandLine),
+    (process) => process.commandLine.trim() !== '' && !byPid.has(process.parentProcessId) && !isTokenGoatResidentProcess(process.commandLine),
   )
   const launchers = chromeLaunchers.length + playwrightLaunchers.length
+  const notJudged = unjudged.length === 0 ? '' : ` ${unjudged.length} node process${unjudged.length === 1 ? ' whose' : 'es whose'} command line Windows did not return ${unjudged.length === 1 ? 'was' : 'were'} not judged (pid ${unjudged.map((p) => p.processId).join(', ')}).`
 
   if (launchers > 2 || orphanedNodeProcesses.length > 0) {
     const details: string[] = []
@@ -73,11 +76,12 @@ export function checkMcpProcessHealth(processes: readonly ProcessInfo[] | Proces
     return {
       name: 'MCP process health',
       status: 'warn',
-      message: `${details.join('; ')} detected. None of these are token-goat's own processes -- they are host-managed Node/MCP processes left by closed terminal or CLI sessions; confirm what each one is (the name shown above is a starting point) before stopping it with Stop-Process -Id <PID>.`,
+      message: `${details.join('; ')} detected. None of these are token-goat's own processes -- they are host-managed Node/MCP processes left by closed terminal or CLI sessions; confirm what each one is (the name shown above is a starting point) before stopping it with Stop-Process -Id <PID>.${notJudged}`,
     }
   }
 
-  return { name: 'MCP process health', status: 'ok', message: 'no duplicate MCP launchers or orphaned Node processes detected' }
+  const okMessage = 'no duplicate MCP launchers or orphaned Node processes detected'
+  return { name: 'MCP process health', status: 'ok', message: unjudged.length === 0 ? okMessage : `${okMessage}.${notJudged}` }
 }
 
 function runProcessListCommand(): string {

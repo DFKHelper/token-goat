@@ -88,6 +88,18 @@ describe('cli_doctor', () => {
       expect(result.message).toContain('1 orphaned Node process')
     })
 
+    it('does not class a node process whose command line Windows hides as an orphan', () => {
+      // Dogfood 2026-11-30: the live worker daemon (pid 29764) came back from Win32_Process with no CommandLine and no ExecutablePath while its owner still read, so its row carried commandLine ''. An empty line is no evidence about the process, and its parent had exited, as every detached daemon's does. The old rule read the missing line as "not a token-goat resident", so doctor advised Stop-Process against the live daemon.
+      const result = checkMcpProcessHealth([
+        { processId: 1, parentProcessId: 0, name: 'copilot.exe', commandLine: '' },
+        { processId: 29764, parentProcessId: 16676, name: 'node.exe', commandLine: '' },
+      ])
+
+      expect(result.status, result.message).toBe('ok')
+      expect(result.message).not.toMatch(/\d+ orphaned|Stop-Process/)
+      expect(result.message, 'the hidden row is named as not judged, never as a stranger').toMatch(/not judged \(pid 29764\)/)
+    })
+
     it("does not report token-goat's own detached indexing daemon as an orphan", () => {
       // The daemon is spawned detached on purpose, so it has no live parent from the moment it starts. Flagging it fired this warning on nearly every install, and the advice attached to it -- terminate the orphan -- would stop incremental indexing.
       const result = checkMcpProcessHealth([
