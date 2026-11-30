@@ -19,6 +19,7 @@ import {
   isWorkerRunning,
   readDisplacedPids,
   retireDisplacedWorker,
+  startDetachedWorker,
   workerPidPath,
   workerStampPath,
   writeDrainHeartbeat,
@@ -154,7 +155,7 @@ describe('conformance: the model rules and the code they are read from', () => {
       expect(claimWorkerPidFile(dir, process.pid), 'first claim of an empty slot').toBe(true)
       expect(claimWorkerPidFile(dir, CLAIMANT), 'second claim of a slot held by a live owner').toBe(false)
       expect(pidOnDisk(dir), 'the slot names the first claimant').toBe(String(process.pid))
-      expect(new WorkerAlreadyRunningError(), 'the refusal startDetachedWorker raises for that second claim').toBeInstanceOf(Error)
+      expect(() => startDetachedWorker({ dataDir: dir }), 'the refusal startDetachedWorker raises for that second claim').toThrow(WorkerAlreadyRunningError)
     })
   })
 

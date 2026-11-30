@@ -138,10 +138,12 @@ function isSite(half: CodeHalf, procs: readonly string[], aliases: readonly stri
   for (const m of code.matchAll(/\.kill(\.(?:call|apply|bind))?\(/g)) {
     const receiver = /([A-Za-z_$][\w$]*)$/.exec(code.slice(0, m.index))?.[1]
     if (m[1] !== undefined || receiver === undefined || !procs.includes(receiver)) return true
+    // A `process` read off another object (`migrate.process.kill`) is not the global one the direct pattern reads, so it counts when it signals.
+    if (code.charAt(m.index - receiver.length - 1) === '.' && sendsSignal(code, m)) return true
   }
   const literals = literalsOf(text)
   if (literals.some((l) => /^taskkill(?:\.exe)?(?:\s+\/|$)/i.test(l) || l === '/PID')) return true
-  return literals.some((l) => /^(?:\S*\/)?kill(?:\s+(?:-|\$|\d)|$)/.test(l))
+  return literals.some((l) => /(?:^|[;&|(]\s*)(?:\S*\/)?kill(?:\s+(?:-|\$|\d)|$)/.test(l))
 }
 
 /** The kill sites in one file's source, one entry per line that holds at least one kill shape. */
@@ -229,5 +231,14 @@ describe('src kill-site ratchet', () => {
     expect(killSitesIn('const q = "say \\"//\\""; process.kill(pid)').map((s) => s.line)).toEqual([1])
     expect(killSitesIn('// process.kill(pid)')).toEqual([])
     expect(killSitesIn("const msg = 'see // docs' // process.kill(pid, 'SIGKILL')")).toEqual([])
+  })
+
+  it('counts a process kill reached through another object, and a kill command after a shell separator', () => {
+    // Provenance: HAND-DERIVED from the shapes above (review F13 and F15); each planted line is written from the rule, not from the matcher.
+    expect(killSitesIn("migrate.process.kill(pid,'SIGKILL')").map((s) => s.line), 'migrate.process.kill is a kill site').toEqual([1])
+    expect(killSitesIn("sh -c 'sleep 5; kill -9 $pid'").map((s) => s.line), 'a kill after a semicolon in a shell literal').toEqual([1])
+    expect(killSitesIn("execSync('echo ok && kill -9 4242')").map((s) => s.line), 'a kill after && in a shell literal').toEqual([1])
+    expect(killSitesIn("execSync('echo kill -9')"), 'kill as an argument of echo is not a kill command').toEqual([])
+    expect(killSitesIn("migrate.process.kill(pid, 0)"), 'a signal-0 probe through another object is not a kill').toEqual([])
   })
 })

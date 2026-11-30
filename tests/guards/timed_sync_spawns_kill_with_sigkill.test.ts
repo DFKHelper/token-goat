@@ -21,8 +21,10 @@ type Level = 'absent' | 'present' | 'unknown'
 type Kill = 'absent' | 'sigkill' | 'graceful' | 'other' | 'unknown'
 interface Facts { readonly timeout: Level; readonly kill: Kill }
 interface Checked { readonly file: string; readonly line: number; readonly name: string; readonly risky: boolean }
+/** One declaration of a name: its initializer, and the scope node (function, block, file) that holds it. */
+interface Binding { readonly init: ts.Expression | undefined; readonly owner: ts.Node }
 interface Scope {
-  readonly decls: ReadonlyMap<string, ReadonlyArray<ts.Expression | undefined>>
+  readonly decls: ReadonlyMap<string, ReadonlyArray<Binding>>
   readonly timedAssigned: ReadonlySet<string>
   readonly mutated: ReadonlySet<string>
 }
@@ -35,17 +37,36 @@ function isRisky(f: Facts): boolean {
   return f.timeout !== 'absent' && f.kill !== 'sigkill' && f.kill !== 'graceful'
 }
 
-/** Every binding in the file by name: its initializer, or undefined for a parameter, a destructured name or a bare declaration. */
+/** The nearest enclosing node that opens a binding scope: a function, a block, a loop head, a catch clause, a case block or the file. */
+function scopeOf(node: ts.Node): ts.Node {
+  let at = node.parent
+  while (!(ts.isFunctionLike(at) || ts.isBlock(at) || ts.isSourceFile(at) || ts.isCaseBlock(at) || ts.isCatchClause(at)
+    || ts.isForStatement(at) || ts.isForInStatement(at) || ts.isForOfStatement(at))) at = at.parent
+  return at
+}
+
+/** The bindings a reference reaches: those of the nearest enclosing scope that declares its name, or undefined when none does. */
+function bindingsOf(scope: Scope, ref: ts.Identifier): ReadonlyArray<Binding> | undefined {
+  const named = scope.decls.get(ref.text)
+  if (named === undefined) return undefined
+  for (let at: ts.Node = ref.parent; ; at = at.parent) {
+    const here = named.filter((b) => b.owner === at)
+    if (here.length > 0) return here
+    if (ts.isSourceFile(at)) return undefined
+  }
+}
+
+/** Every binding in the file by name and scope: its initializer, or undefined for a parameter, a destructured name or a bare declaration. */
 function buildScope(sf: ts.SourceFile): Scope {
-  const decls = new Map<string, Array<ts.Expression | undefined>>()
+  const decls = new Map<string, Binding[]>()
   const timedAssigned = new Set<string>()
   const mutated = new Set<string>()
-  const add = (name: string, init: ts.Expression | undefined): void => {
-    decls.set(name, [...(decls.get(name) ?? []), init])
+  const add = (name: string, init: ts.Expression | undefined, at: ts.Node): void => {
+    decls.set(name, [...(decls.get(name) ?? []), { init, owner: scopeOf(at) }])
   }
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) add(node.name.text, node.initializer)
-    else if ((ts.isParameter(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name)) add(node.name.text, undefined)
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) add(node.name.text, node.initializer, node)
+    else if ((ts.isParameter(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name)) add(node.name.text, undefined, node)
     else if (ts.isBinaryExpression(node) && isAssignmentKind(node.operatorToken.kind)) {
       const owner = timeoutOwner(node.left)
       if (owner !== undefined) timedAssigned.add(owner)
@@ -88,9 +109,9 @@ function factsOf(expr: ts.Expression, scope: Scope, depth: number): Facts[] {
   if (ts.isIdentifier(expr)) {
     if (expr.text === 'undefined') return [NONE]
     if (scope.mutated.has(expr.text)) return [UNKNOWN]
-    const inits = scope.decls.get(expr.text)
-    if (inits === undefined) return [UNKNOWN]
-    const facts = inits.flatMap((init) => (init === undefined ? [UNKNOWN] : factsOf(init, scope, depth + 1)))
+    const bound = bindingsOf(scope, expr)
+    if (bound === undefined) return [UNKNOWN]
+    const facts = bound.flatMap((b) => (b.init === undefined ? [UNKNOWN] : factsOf(b.init, scope, depth + 1)))
     // Any later `<id>.timeout =` in the file may set the timeout, so the options object counts as timed.
     return scope.timedAssigned.has(expr.text) ? facts.map((f): Facts => ({ timeout: 'present', kill: f.kill })) : facts
   }
@@ -150,8 +171,8 @@ function propertyKey(name: ts.PropertyName, scope: Scope): string | undefined {
 function constantString(expr: ts.Expression, scope: Scope, depth: number): string | undefined {
   if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text
   if (!ts.isIdentifier(expr) || depth > MAX_DEPTH) return undefined
-  const inits = scope.decls.get(expr.text)
-  const only = inits?.length === 1 ? inits[0] : undefined
+  const bound = bindingsOf(scope, expr)
+  const only = bound?.length === 1 ? bound[0]?.init : undefined
   return only === undefined ? undefined : constantString(only, scope, depth + 1)
 }
 
@@ -213,9 +234,9 @@ function killFacts(expr: ts.Expression | undefined, scope: Scope, depth: number)
     return [...killFacts(expr.whenTrue, scope, depth + 1), ...killFacts(expr.whenFalse, scope, depth + 1)]
   }
   if (ts.isIdentifier(expr)) {
-    const inits = scope.decls.get(expr.text)
-    if (inits === undefined) return ['unknown']
-    return inits.flatMap((init) => killFacts(init, scope, depth + 1))
+    const bound = bindingsOf(scope, expr)
+    if (bound === undefined) return ['unknown']
+    return bound.flatMap((b) => killFacts(b.init, scope, depth + 1))
   }
   return ['unknown']
 }
@@ -230,8 +251,8 @@ function isObjectAssign(call: ts.CallExpression): boolean {
 function namedCallee(expr: ts.Expression, scope: Scope, depth: number): string | undefined {
   if (depth > MAX_DEPTH) return undefined
   if (ts.isIdentifier(expr)) {
-    const names = (scope.decls.get(expr.text) ?? []).flatMap((init) => {
-      const name = init === undefined ? undefined : namedCallee(init, scope, depth + 1)
+    const names = (bindingsOf(scope, expr) ?? []).flatMap((b) => {
+      const name = b.init === undefined ? undefined : namedCallee(b.init, scope, depth + 1)
       return name === undefined ? [] : [name]
     })
     return names.find((name) => SPAWN_NAMES.has(name)) ?? expr.text
@@ -469,6 +490,12 @@ describe('a timed spawnSync, execFileSync or execSync ends its child with SIGKIL
     ['(a) a direct timed spawnSync with an untimed comment on the line above', ['// untimed: rerunWithEnvProxy calls it without a timeout (env_proxy.ts)', "spawnSync('ps', [], { timeout: 500 })"], true],
     // HAND-DERIVED: (a) ruling 36 passes an indirect reference only with an untimed comment; a graceful comment on it does not exempt it.
     ['(a) an indirect reference with a graceful comment on the line above stays risky', ['// graceful: the child cleans up on SIGTERM', 'rerunWithEnvProxy(spawnSync)'], true],
+    // HAND-DERIVED: (f) a same-named options binding in another function is not this call's options, so this SIGKILL call is not risky.
+    ['(f) a same-named binding in another function does not flag a SIGKILL call', ['function a() {', "  const opts = { timeout: 500, killSignal: 'SIGKILL' }", "  return spawnSync('ps', [], opts)", '}', 'function b() {', '  const opts = { timeout: 1000 }', '  return opts', '}'], false],
+    // HAND-DERIVED: (f) a file-scope options object is what a call in a function reads, so its SIGKILL is not risky.
+    ['(f) a file-scope SIGKILL options object read from a function is not risky', ["const opts = { timeout: 500, killSignal: 'SIGKILL' }", 'function a() {', "  return spawnSync('ps', [], opts)", '}'], false],
+    // HAND-DERIVED: (f) an inner options binding with no killSignal hides an outer SIGKILL one of the same name, so the call is risky.
+    ['(f) an inner untimed binding hides an outer SIGKILL binding of the same name', ["const opts = { timeout: 500, killSignal: 'SIGKILL' }", 'function a() {', '  const opts = { timeout: 500 }', "  return spawnSync('ps', [], opts)", '}'], true],
   ]
 
   it.each(SAMPLES.map(([name, lines, flagged]) => [name, lines.join('\n'), flagged] as const))('classifies a sample: %s', (_name, source, flagged) => {

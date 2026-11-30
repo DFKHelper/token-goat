@@ -387,6 +387,8 @@ function flaggedSites(file: string, source: string): string[] {
       const close = code.indexOf(m[1]!, open + 1)
       const tail = close === -1 ? null : /^\s*\]\(/.exec(code.slice(close + 1))
       if (tail !== null && text.slice(open + 1, close) === 'kill') checkKill(i, close + 1 + tail[0].length - 1)
+      // A key of several pieces (`'ki' + 'll'`) is not one literal, so it fails closed as a call of unknown name.
+      else if (tail === null && /^(['"`])[^\]]*\]\s*\(/.test(text.slice(open))) flag(i)
     }
     if (new RegExp(String.raw`(?:^|[^\w$.])${proc}\.kill\.(?:call|apply|bind)\(`).test(code)) flag(i)
     for (const m of [...code.matchAll(spawnCalls), ...code.matchAll(inPlace)]) {
@@ -517,6 +519,15 @@ describe('the scan', () => {
     ['Stop-Process at the start of an exec string', ['execSync(`Stop-Process -Id ${pid}`)'], 1],
   ]
   it.each(MISSED_FORMS)('flags %s', (_name, source, line) => {
+    expect(flaggedSites('a.ts', source.join('\n')).map((s) => s.split(':')[1])).toEqual([String(line)])
+  })
+
+  // HAND-DERIVED: review F50 of this guard; a string key built from pieces reaches the same kill, and the literal-key rule read only the first piece.
+  const CONCAT_KEY_FORMS: ReadonlyArray<readonly [string, readonly string[], number]> = [
+    ['a kill key built by concatenation', ["process['ki' + 'll'](pid, 'SIGKILL')"], 1],
+    ['a kill key built by concatenation, second piece first', ["process['' + 'kill'](pid)"], 1],
+  ]
+  it.each(CONCAT_KEY_FORMS)('flags %s', (_name, source, line) => {
     expect(flaggedSites('a.ts', source.join('\n')).map((s) => s.split(':')[1])).toEqual([String(line)])
   })
 
