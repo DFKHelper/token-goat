@@ -77,7 +77,7 @@ function srcTsFiles(): Map<string, string> {
     what: 'TypeScript files under src/',
     items: [...all.keys()],
     floor: 400,
-    mustInclude: ['copilot_home.ts', 'bridges/kimi_install.ts', 'bridges/registry.ts'],
+    mustInclude: ['copilot_home.ts', 'bridges/kimi_install.ts', 'bridges/hermes_install.ts', 'bridges/registry.ts'],
   })
   return all
 }
@@ -95,7 +95,7 @@ describe('isolate-home pins every host config-home variable src reads', () => {
     for (const source of srcTsFiles().values()) {
       for (const m of source.matchAll(HOST_VAR_LITERAL)) literals.add(m[2]!)
     }
-    expect([...literals]).toEqual(expect.arrayContaining(['CODEX_HOME', 'COPILOT_HOME', 'KIMI_CODE_HOME', 'CLAUDE_CONFIG_DIR']))
+    expect([...literals]).toEqual(expect.arrayContaining(['CODEX_HOME', 'COPILOT_HOME', 'KIMI_CODE_HOME', 'HERMES_HOME', 'CLAUDE_CONFIG_DIR']))
   })
 
   it('every host variable src reads is deleted or assigned by isolate-home', () => {

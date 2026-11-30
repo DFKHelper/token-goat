@@ -10,6 +10,7 @@ import { CLAUDECODE_HOOK_SCRIPT } from '../src/bridges/claudecode.js'
 import { CODEX_HOOK_SCRIPT } from '../src/bridges/codex.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { GROK_HOOK_SCRIPT } from '../src/bridges/grok.js'
+import { HERMES_HOOK_SCRIPT } from '../src/bridges/hermes.js'
 import { KIMI_HOOK_SCRIPT } from '../src/bridges/kimi.js'
 import { shimFailOpen } from '../src/bridges/shim_fail_open.js'
 import { nativeWirings } from '../src/cli_doctor_native.js'
@@ -22,7 +23,7 @@ import { buildNative } from './helpers/native_bin.js'
 
 const WIN = process.platform === 'win32'
 const EXE = WIN ? '.exe' : ''
-const SHIMS: Record<AdapterHarness, string> = { claudecode: CLAUDECODE_HOOK_SCRIPT, codex: CODEX_HOOK_SCRIPT, grok: GROK_HOOK_SCRIPT, kimi: KIMI_HOOK_SCRIPT, copilot_cli: COPILOT_CLI_HOOK_SCRIPT }
+const SHIMS: Record<AdapterHarness, string> = { claudecode: CLAUDECODE_HOOK_SCRIPT, codex: CODEX_HOOK_SCRIPT, grok: GROK_HOOK_SCRIPT, hermes: HERMES_HOOK_SCRIPT, kimi: KIMI_HOOK_SCRIPT, copilot_cli: COPILOT_CLI_HOOK_SCRIPT }
 const TABLE = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'native', 'tg-hook', 'safe_answers.json'), 'utf8')) as Record<string, { noop: string; events: Record<string, string> }>
 
 /** The events each harness is run on: every event the safe-answer table singles out, plus one ordinary pre-tool event in the harness's own spelling. */
@@ -372,7 +373,7 @@ describe('the Node shims', () => {
   describe.each(ADAPTER_HARNESSES)('%s shim fail-open handlers', (harness) => {
     const event = harness === 'copilot_cli' ? 'agentStop' : 'pre_tool_use'
     const safe = noopFor(harness, event)
-    const expr = harness === 'grok' ? "(process.argv[2] === 'pre_tool_use' ? '{\"decision\":\"allow\"}' : '{}')" : harness === 'kimi' ? "''" : harness === 'copilot_cli' ? '(process.argv[2] === \'agentStop\' ? \'{"decision":"allow"}\' : \'{}\')' : "'{}'"
+    const expr = harness === 'grok' ? "(process.argv[2] === 'pre_tool_use' ? '{\"decision\":\"allow\"}' : '{}')" : harness === 'kimi' ? "''" : harness === 'copilot_cli' ? '(process.argv[2] === \'agentStop\' ? \'{"decision":"allow"}\' : \'{}\')' : JSON.stringify(safe)
 
     it.each([
       ['an uncaught exception', 'setTimeout(() => { throw new Error("boom") }, 0)'],
@@ -391,5 +392,13 @@ describe('the Node shims', () => {
       expect(res.status, res.stderr).toBe(0)
       expect(res.stdout).toBe('{"first":1}')
     })
+  })
+
+  it('the hermes shim itself fails open when an error fires after it has answered nothing', async () => {
+    sandbox()
+    const shim = write('hooks/hermes-shim.cjs', SHIMS.hermes)
+    const trigger = write('throw-later.cjs', 'setTimeout(() => { throw new Error("boom") }, 0)\n')
+    const res = await run(process.execPath, ['-r', trigger, shim, 'nosuch_event'], '')
+    expectAnswer(res, noopFor('hermes', 'pre_tool_use'))
   })
 })

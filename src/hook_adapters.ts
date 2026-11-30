@@ -1,6 +1,7 @@
 /** What each harness's hook shim decides around a token-goat hook call, in TypeScript, for the resident hook server's harness-aware protocol (HARNESS_PROTOCOL_VERSION in hook_ipc.ts). A client speaking it carries no harness logic: it names the harness and the event argument it was run with, and the server answers with exactly the stdout bytes and exit code that harness's installed Node shim would have produced. The shims (src/bridges/claudecode.ts, codex.ts, grok.ts, kimi.ts, copilot_cli.ts) keep their own embedded copies, because an installed shim reaches the server through the v1 client, which returns the relay's raw output and leaves the translation to the shim; translating twice is not harmless (a Grok deny answered twice becomes an allow). Nothing but tests/native_hook_adapter_equivalence.test.ts holds the two copies together: it runs every installed shim and this module on the same payloads and requires identical bytes, so a change to either side belongs in both. */
 import * as crypto from 'node:crypto'
 
+import { hermesPromptInput, hermesToolName, hermesTranslate } from './bridges/hermes_hooks.js'
 import { materializeShrunkImageFile } from './bridges/vscode_hooks.js'
 import { COPILOT_CLI_TOOL_NAME_MAP } from './copilot_tool_names.js'
 import { ownGet } from './own_lookup.js'
@@ -8,7 +9,7 @@ import { foldToolName } from './tool_name_fold.js'
 import { HOOK_EVENTS } from './types.js'
 
 /** The harnesses that run a token-goat Node shim. The others call `token-goat hook <event>` directly (Gemini, Qwen, and Antigravity through a one-line launcher in its plugin directory), ride Claude Code's wiring (Cursor), or host token-goat in-process (opencode, pi, OpenClaw). */
-export const ADAPTER_HARNESSES = ['claudecode', 'codex', 'grok', 'kimi', 'copilot_cli'] as const
+export const ADAPTER_HARNESSES = ['claudecode', 'codex', 'grok', 'kimi', 'copilot_cli', 'hermes'] as const
 export type AdapterHarness = (typeof ADAPTER_HARNESSES)[number]
 
 export function isAdapterHarness(name: unknown): name is AdapterHarness {
@@ -482,7 +483,26 @@ const copilotCli: Adapter = {
   },
 }
 
-const ADAPTERS: Readonly<Record<AdapterHarness, Adapter>> = { claudecode, codex, grok, kimi, copilot_cli: copilotCli }
+// Hermes answers with an exit code, not a JSON message: a deny is exit 2 with the reason in stdout, which the shim writes to stderr.
+const hermes: Adapter = {
+  unknown: '',
+  events: HOOK_EVENTS,
+  lost: () => '',
+  async run(req, io) {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'hermes'
+    if (!HOOK_EVENT_SET.has(req.event)) return done('')
+    try {
+      const stdout = await relayAsShim(req.event, hermesPromptInput(req.input), io, req.harnessWaitMs)
+      if (stdout === undefined) return done('')
+      const answer = hermesTranslate(req.event, hermesToolName(req.input), stdout)
+      return done(answer.stdout, answer.exit)
+    } catch {
+      return done('')
+    }
+  },
+}
+
+const ADAPTERS: Readonly<Record<AdapterHarness, Adapter>> = { claudecode, codex, grok, kimi, copilot_cli: copilotCli, hermes }
 
 /** Run one hook call the way `harness`'s installed shim would. Never throws: a failure answers what that shim prints on failure. */
 export async function runAdapter(harness: AdapterHarness, req: AdapterRequest, io: AdapterIo): Promise<AdapterResult> {

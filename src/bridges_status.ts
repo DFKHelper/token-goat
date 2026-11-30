@@ -246,6 +246,21 @@ export const BRIDGE_CAPABILITY_MATRIX: readonly BridgeCapabilityRow[] = [
     ],
   },
   {
+    harness: 'hermes',
+    label: 'Hermes Agent',
+    sourceFile: 'src/bridges/hermes_install.ts, src/bridges/hermes_hooks.ts (HERMES_EVENT_TO_TG), src/bridges/hermes.ts (HERMES_HOOK_SCRIPT)',
+    verification: 'documented',
+    verificationNote:
+      "Event names and the tool-name mapping are transcribed from the comments in src/bridges/hermes_hooks.ts, which cite Hermes's shell_hooks.py; that upstream source was not re-read for this row, and no run against a Hermes binary is recorded here.",
+    implemented: new Set(['pre_tool_use', 'post_tool_use', 'user_prompt_submit']),
+    reasons: [
+      {
+        events: ['post_tool_use_failure', 'post_compact', 'pre_compact', 'notification', 'stop', 'subagent_start', 'subagent_stop', 'session_start'],
+        reason: 'Hermes shell hooks map only pre_tool_call and pre_llm_call (HERMES_EVENT_TO_TG in src/bridges/hermes_hooks.ts), so no other token-goat event has a Hermes hook to wire',
+      },
+    ],
+  },
+  {
     harness: 'antigravity',
     label: 'Antigravity CLI (agy)',
     sourceFile: 'src/bridges/antigravity_install.ts (ANTIGRAVITY_HOOK_EVENTS), src/bridges/antigravity_hooks.ts, src/hooks_cli.ts (antigravityToCanonicalWire)',

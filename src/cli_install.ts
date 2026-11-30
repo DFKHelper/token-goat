@@ -4,13 +4,14 @@ import * as path from 'path'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { getSessionId } from './session.js'
 import { displaySafePath, displaySafeText, displaySafeJson } from './paths.js'
-import { installHooks, isInstalled, uninstallHooks, installClaudeMd, uninstallClaudeMd, findStrayClaudeMdBlocks, installSkill, uninstallSkill, settingsPath } from './install.js'
+import { installHooks, uninstallHooks, installClaudeMd, uninstallClaudeMd, findStrayClaudeMdBlocks, installSkill, uninstallSkill } from './install.js'
 import type { HookScope } from './install.js'
 import { assertHookEntryAllowed } from './install_entry.js'
 import { installCodex, isCodexInstalled, uninstallCodex } from './bridges/codex_install.js'
 import { installGemini, isGeminiInstalled, uninstallGemini } from './bridges/gemini_install.js'
 import { installQwen, isQwenInstalled, uninstallQwen } from './bridges/qwen_install.js'
 import { installKimi, isKimiInstalled, uninstallKimi } from './bridges/kimi_install.js'
+import { HermesConfigParseError, HermesConfigRefusedError, installHermes, isHermesInstalled, uninstallHermes } from './bridges/hermes_install.js'
 import { installPi, isPiInstalled, uninstallPi } from './bridges/pi_install.js'
 import { installOpencode, isOpencodeInstalled, uninstallOpencode } from './bridges/opencode_install.js'
 import { installOpenclaw, isOpenclawInstalled, uninstallOpenclaw } from './bridges/openclaw_install.js'
@@ -115,7 +116,7 @@ function wantsClaudeCodeBase(opts: {
 }
 
 /** Harnesses whose config lives only under the user's home: they have no project-scope form, so a project-scope uninstall must never remove them as part of `--all`. */
-const USER_ONLY_HARNESSES = ['codex', 'gemini', 'qwen', 'kimi', 'openclaw', 'opencode', 'grok', 'antigravity', 'zed'] as const
+const USER_ONLY_HARNESSES = ['codex', 'gemini', 'qwen', 'kimi', 'hermes', 'openclaw', 'opencode', 'grok', 'antigravity', 'zed'] as const
 
 /** Write `pregen.json` in `dir` with the skill names: owner-only, by atomic rename. */
 export function writePregenIndex(dir: string, names: readonly string[]): void {
@@ -481,13 +482,23 @@ export async function cmdInstall(opts: {
     if (duplicateNote !== null) out(duplicateNote)
   }
 
-  // --hermes writes nothing new: Hermes delegates to `claude -p '<task>'`, which loads the same Claude Code settings.json installHooks() just wrote (forced above by wantsClaudeCodeBase, since --hermes genuinely depends on it). There is no separate Hermes config file to patch, so this is a verification-only flag -- run the same isInstalled() check `doctor` uses and report whether the hooks Hermes will inherit are really there.
+  // --hermes is additive on top of the Claude Code base install above: Hermes reads its own config.yaml, so its hook entries, shim and plugin are written here. A refused or unparseable config.yaml stops Hermes alone, with the snippet to paste, and writes nothing.
   if (opts.hermes === true) {
-    out(
-      isInstalled(scope)
-        ? `Hermes integration verified: token-goat hooks are present in ${settingsPath(scope)}.`
-        : `Hermes integration NOT verified: token-goat hooks are missing from ${settingsPath(scope)}.`,
-    )
+    let hermesResult: ReturnType<typeof installHermes> | undefined
+    try {
+      hermesResult = installHermes()
+    } catch (e) {
+      if (!(e instanceof HermesConfigRefusedError || e instanceof HermesConfigParseError)) throw e
+      err(formatCommandError(`Hermes Agent was not installed: ${e.message}`))
+      if (e instanceof HermesConfigRefusedError) err(`Add these entries to the config by hand, then run install --hermes again:\n${e.snippet}`)
+      process.exitCode = 1
+    }
+    if (hermesResult?.alreadyInstalled === true) {
+      out(`Hermes Agent integration already installed → ${displaySafePath(hermesResult.configPath)}`)
+    } else if (hermesResult !== undefined) {
+      out(`Installed token-goat Hermes Agent integration → ${displaySafePath(hermesResult.configPath)}, ${displaySafePath(hermesResult.shimPath)}, ${displaySafePath(hermesResult.pluginDir)}`)
+    }
+    if (hermesResult !== undefined) printBridgeVerificationNotice('hermes')
   }
 
   // Pre-generate compacts for all installed skills.
@@ -621,11 +632,12 @@ export async function cmdUninstall(opts: {
   }
 
   // --codex/--gemini/--pi/--openclaw/--copilot/--opencode are each additive on both install and uninstall (README: "Add --codex ... to also strip those integrations"), so they run on top of the base uninstall above rather than replacing it. --local or -p/--project (pi, copilot) narrows removal to the project-local scope only; without it, the uninstaller cleans up wherever the integration actually is (global and/or local) instead of requiring the caller to remember which scope it was originally installed with.
-  const removals: Array<{ flag: boolean; run: () => boolean; label: string }> = [
+  const removals: Array<{ flag: boolean; run: () => boolean; label: string; failure?: 'report' }> = [
     { flag: opts.codex === true, run: uninstallCodex, label: 'Codex CLI integration' },
     { flag: opts.gemini === true, run: uninstallGemini, label: 'Gemini CLI integration' },
     { flag: opts.qwen === true, run: uninstallQwen, label: 'Qwen Code integration' },
     { flag: opts.kimi === true, run: uninstallKimi, label: 'Kimi Code integration' },
+    { flag: opts.hermes === true, run: uninstallHermes, label: 'Hermes Agent integration', failure: 'report' },
     { flag: opts.pi === true, run: () => (localScope ? uninstallPi({ local: true }) : uninstallPi()), label: 'pi extension' },
     { flag: opts.openclaw === true, run: uninstallOpenclaw, label: 'OpenClaw integration' },
     { flag: opts.copilot === true, run: () => (localScope ? uninstallCopilotCli({ local: true }) : uninstallCopilotCli()), label: 'Copilot CLI integration' },
@@ -640,10 +652,17 @@ export async function cmdUninstall(opts: {
     { flag: opts.neovim === true, run: () => uninstallNeovim({ project: opts.project === true }), label: 'Neovim Lua integration' },
     { flag: opts.aider === true, run: () => uninstallAider({ project: opts.project === true }), label: 'Aider coding conventions' },
   ]
+  // Hermes is reported, not aborted: its refused rewrite must not stop the rest of the uninstall. Other removals still throw.
   for (const removal of removals) {
     if (!removal.flag) continue
-    const removed = removal.run()
-    out(removed ? `Removed token-goat ${removal.label}.` : `No token-goat ${removal.label} to remove.`)
+    try {
+      const removed = removal.run()
+      out(removed ? `Removed token-goat ${removal.label}.` : `No token-goat ${removal.label} to remove.`)
+    } catch (err) {
+      if (removal.failure !== 'report') throw err
+      out(`Could not remove the token-goat ${removal.label}: ${displaySafeText(err instanceof Error ? err.message : String(err))}`)
+      process.exitCode = 1
+    }
   }
   // Only a user-scope install turns chat.useClaudeHooks off, so it comes back once no user-scope VS Code hooks are left to duplicate; a project-scope uninstall with the user-scope hooks still in place keeps it off.
   if (opts.vscode === true && !vscodeHooksInstalled() && restoreVscodeClaudeHooks()) out(VSCODE_CLAUDE_HOOKS_RESTORED_NOTE)
@@ -668,11 +687,6 @@ export async function cmdUninstall(opts: {
     out(`NOTE: token-goat is still registered in Visual Studio ${otherScope} scope. Run ${fencedCommand('token-goat uninstall --visualstudio' + (otherScope === 'project' ? ' --project' : ''))} to remove it too.`)
   }
 
-  // --hermes removes no files: Hermes shares the Claude Code hook entries uninstallHooks() above already stripped, so this only exists for CLI symmetry with the other harness flags (README's uninstall table lists --hermes alongside the rest).
-  if (opts.hermes === true) {
-    out('No separate Hermes integration to remove (it shares the Claude Code hook entries).')
-  }
-
   if (opts.purge === true) process.exitCode = await runPurge()
 }
 
@@ -688,6 +702,7 @@ export function leftoverIntegrations(opts: {
   gemini?: boolean
   qwen?: boolean
   kimi?: boolean
+  hermes?: boolean
   pi?: boolean
   openclaw?: boolean
   copilot?: boolean
@@ -706,6 +721,7 @@ export function leftoverIntegrations(opts: {
     { skipped: opts.gemini !== true, present: isGeminiInstalled, flag: '--gemini', label: 'Gemini CLI integration' },
     { skipped: opts.qwen !== true, present: isQwenInstalled, flag: '--qwen', label: 'Qwen Code integration' },
     { skipped: opts.kimi !== true, present: isKimiInstalled, flag: '--kimi', label: 'Kimi Code integration' },
+    { skipped: opts.hermes !== true, present: isHermesInstalled, flag: '--hermes', label: 'Hermes Agent integration' },
     { skipped: opts.pi !== true, present: () => isPiInstalled() || isPiInstalled({ local: true }), flag: '--pi', label: 'pi extension' },
     { skipped: opts.openclaw !== true, present: isOpenclawInstalled, flag: '--openclaw', label: 'OpenClaw integration' },
     {

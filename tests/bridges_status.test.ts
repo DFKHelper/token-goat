@@ -40,13 +40,16 @@ function rowFor(harness: string): BridgeCapabilityRow {
 }
 
 describe('BRIDGE_CAPABILITY_MATRIX (static data)', () => {
-  it('covers exactly the real bridge modules -- excludes hermes (no install-writer) and generic (fallback, not a harness)', () => {
+  it('covers exactly the real bridge modules -- includes hermes (install-writer in bridges/hermes_install.ts) and excludes generic (fallback, not a harness)', () => {
     const harnesses = BRIDGE_CAPABILITY_MATRIX.map((r) => r.harness).sort()
     expect(harnesses).toEqual(
-      ['antigravity', 'claudecode', 'codex', 'copilot_cli', 'gemini', 'grok', 'kimi', 'openclaw', 'opencode', 'pi', 'qwen', 'visualstudio', 'vscode'].sort(),
+      ['antigravity', 'claudecode', 'codex', 'copilot_cli', 'gemini', 'grok', 'hermes', 'kimi', 'openclaw', 'opencode', 'pi', 'qwen', 'visualstudio', 'vscode'].sort(),
     )
-    expect(harnesses).not.toContain('hermes')
     expect(harnesses).not.toContain('generic')
+  })
+
+  it('the hermes row wires exactly the three events Hermes shell hooks map', () => {
+    expect([...rowFor('hermes').implemented].sort()).toEqual(['post_tool_use', 'pre_tool_use', 'user_prompt_submit'])
   })
 
   it('every row is internally consistent: implemented is a subset of HOOK_EVENTS, and every reasons entry only cites events NOT in implemented', () => {

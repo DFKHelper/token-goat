@@ -187,9 +187,21 @@ describe('harness detection', () => {
       expect(detectHarness()).toBe('codex')
     })
 
-    it('prefers hermes over claudecode when both signals are present', () => {
+    it('a Claude Code run with HERMES_HOME exported is claudecode, not hermes (item 4)', () => {
+      process.env['HERMES_HOME'] = '/home/hermes'
+      process.env['CLAUDE_CODE_VERSION'] = '1.0'
+      expect(detectHarness()).toBe('claudecode')
+    })
+
+    it('prefers claudecode over hermes when both signals are present (item 4)', () => {
       process.env['HERMES_SESSION_ID'] = 'h-1'
       process.env['CLAUDE_CODE_VERSION'] = '1.0'
+      expect(detectHarness()).toBe('claudecode')
+    })
+
+    it('a Hermes session with a bare ANTHROPIC_API_KEY is still hermes', () => {
+      process.env['HERMES_SESSION_ID'] = 'h-1'
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-test'
       expect(detectHarness()).toBe('hermes')
     })
 
@@ -233,14 +245,14 @@ describe('harness detection', () => {
         expect(hasClaudeCodeEnvSignal({})).toBe(false)
       })
 
-      it('leaves detectHarness unchanged: a bare ANTHROPIC_API_KEY still answers claudecode, and Hermes still wins over CLAUDE_CODE_VERSION', () => {
+      it('a bare ANTHROPIC_API_KEY still answers claudecode, and Claude Code wins over HERMES_HOME (item 4)', () => {
         process.env['ANTHROPIC_API_KEY'] = 'sk-ant-test'
         expect(detectHarness()).toBe('claudecode')
         delete process.env['ANTHROPIC_API_KEY']
         process.env['HERMES_HOME'] = '/tmp/hermes'
         process.env['CLAUDE_CODE_VERSION'] = '1.0'
         expect(hasClaudeCodeEnvSignal()).toBe(true)
-        expect(detectHarness()).toBe('hermes')
+        expect(detectHarness()).toBe('claudecode')
       })
     })
 

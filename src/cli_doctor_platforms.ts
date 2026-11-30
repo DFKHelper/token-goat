@@ -8,6 +8,7 @@ import { findStrayClaudeMdBlocks, type HookEventGaps } from './install.js'
 import { hasManagedServer, isResidueServersJson } from './bridges/mcp_servers_json.js'
 import { visualStudioManagedEntry } from './bridges/visualstudio_install.js'
 import { zedManagedEntry } from './bridges/zed_install.js'
+import { HermesConfigParseError, hermesStatus, type HermesStatus } from './bridges/hermes_install.js'
 import { copilotMcpConfigPath } from './bridges/copilot_mcp_install.js'
 import type { DoctorResult } from './doctor_result.js'
 import { displaySafeText, normalizePath } from './paths.js'
@@ -196,6 +197,31 @@ export function checkVisualStudio(mcpPaths: readonly string[], alsoReadPaths: re
     name: 'Visual Studio',
     status: 'ok',
     message: `MCP server registered in ${found.map((e) => displaySafeText(e.mcpPath)).join(', ')}. Visual Studio runs no token-goat hooks: it gets the MCP tools and instructions only, and only once the token-goat tools are ticked in the chat Tools picker.`,
+  }
+}
+
+/** The Hermes Agent integration: the token-goat hook entries config.yaml wires, the shim, and the plugin's files and plugins.enabled entry. Null when none of them exist, so a user without Hermes adds no row. */
+export function checkHermesIntegration(readStatus: () => HermesStatus = hermesStatus): DoctorResult | null {
+  let status: HermesStatus
+  try {
+    status = readStatus()
+  } catch (err) {
+    if (!(err instanceof HermesConfigParseError)) throw err
+    return { name: 'Hermes Agent', status: 'warn', message: `${err.message} Fix that file, then run ${fencedCommand('token-goat install --hermes')}.` }
+  }
+  if (!status.shimPresent && status.hookCommands.length === 0 && !status.pluginPresent && !status.pluginEnabled) return null
+  const problems: string[] = []
+  if (!status.shimPresent) problems.push(`the shim ${displaySafeText(status.shimPath)} is missing`)
+  if (status.hookCommands.length === 0) problems.push(`${displaySafeText(status.configPath)} wires no token-goat hook`)
+  if (!status.pluginPresent) problems.push(`the plugin files are missing from ${displaySafeText(status.pluginDir)}`)
+  if (!status.pluginEnabled) problems.push('plugins.enabled does not list token-goat')
+  if (problems.length > 0) {
+    return { name: 'Hermes Agent', status: 'warn', message: `${problems.join('; ')}; run ${fencedCommand('token-goat install --hermes')}, then restart Hermes.` }
+  }
+  return {
+    name: 'Hermes Agent',
+    status: 'ok',
+    message: `${status.hookCommands.length} token-goat ${status.hookCommands.length === 1 ? 'hook' : 'hooks'} wired in ${displaySafeText(status.configPath)}; plugin ${displaySafeText(status.pluginDir)} present and listed in plugins.enabled`,
   }
 }
 

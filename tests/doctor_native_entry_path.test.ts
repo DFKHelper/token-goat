@@ -19,6 +19,8 @@ vi.mock('node:os', async (importOriginal) => {
 import { codexConfigPath } from '../src/bridges/codex_install.js'
 import { copilotCliConfigPath } from '../src/bridges/copilot_cli_install.js'
 import { grokConfigPath } from '../src/bridges/grok_install.js'
+import { hermesHomeDir } from '../src/bridges/hermes_install.js'
+import { SHIM_FILE } from '../src/bridges/shim_common.js'
 import { kimiConfigPath } from '../src/bridges/kimi_install.js'
 import { dataDir } from '../src/constants.js'
 import { hookPointerPath } from '../src/hook_pointer.js'
@@ -52,6 +54,7 @@ beforeEach(() => {
   vi.stubEnv('TOKEN_GOAT_NATIVE_HOOKS', '0')
   vi.stubEnv('CODEX_HOME', path.join(TMP, 'home', '.codex'))
   vi.stubEnv('KIMI_CODE_HOME', path.join(TMP, 'home', '.kimi-code'))
+  vi.stubEnv('HERMES_HOME', path.join(TMP, 'home', '.hermes'))
 })
 
 afterEach(() => {
@@ -91,12 +94,14 @@ interface ScopeFixture {
   shell: HookShell
   harness: NativeHarness
   write: (command: string) => void
+  /** The shim path install writes into this host's hook, read per test: Hermes matches only its own resolved path. */
+  shim?: () => string
 }
 
 const windows = process.platform === 'win32'
 
 /** Every `nativeWirings()` label, written out so the parameterized rows below are statically known. */
-const SCOPE_LABELS = ['Claude Code (user)', 'Claude Code (project)', 'Codex', 'Grok CLI', 'Kimi Code', 'Copilot CLI (user)', 'Copilot CLI (project)']
+const SCOPE_LABELS = ['Claude Code (user)', 'Claude Code (project)', 'Codex', 'Grok CLI', 'Kimi Code', 'Hermes Agent', 'Copilot CLI (user)', 'Copilot CLI (project)']
 
 /** One fixture per `nativeWirings()` label; each writes through the real path function its reader reads. */
 const SCOPES: Record<string, ScopeFixture> = {
@@ -115,6 +120,13 @@ const SCOPES: Record<string, ScopeFixture> = {
     shell: windows ? 'cmd' : 'sh',
     harness: 'kimi',
     write: (c) => writeText(kimiConfigPath(), stringify({ hooks: [{ event: 'PreToolUse', command: c }] })),
+  },
+  // config.yaml is written as JSON, which js-yaml loads: YAML is a superset of JSON.
+  'Hermes Agent': {
+    shell: windows ? 'cmd' : 'sh',
+    harness: 'hermes',
+    write: (c) => writeJson(path.join(hermesHomeDir(), 'config.yaml'), { hooks: { pre_tool_call: [{ command: c }] } }),
+    shim: () => path.join(hermesHomeDir(), 'hooks', SHIM_FILE),
   },
   'Copilot CLI (user)': { shell: windows ? 'cmd' : 'sh', harness: 'copilot_cli', write: (c) => writeJson(copilotCliConfigPath(), copilotHooks(c)) },
   'Copilot CLI (project)': {
@@ -355,7 +367,7 @@ describe('checkNativeHooks runs the entry check for every harness scope', () => 
     const scope = SCOPES[label]
     if (scope === undefined) throw new Error(`no fixture for ${label}`)
     const missing = path.join(TMP, 'gone', 'token-goat.mjs')
-    const command = nativeHookCommandLine(scope.shell, BIN, scope.harness, SHIM, 'PreToolUse', missing)
+    const command = nativeHookCommandLine(scope.shell, BIN, scope.harness, scope.shim?.() ?? SHIM, 'PreToolUse', missing)
     if (command === undefined) throw new Error('no native command line')
     scope.write(command)
     const rows = checkNativeHooks(path.join(TMP, 'no-stats.db')).filter((r) => r.name === `Native hook entry (${label})`)

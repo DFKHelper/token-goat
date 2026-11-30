@@ -314,7 +314,7 @@ afterAll(() => {
   }
 })
 
-/** A realistic wire payload for `harness` at a tool-scoped event, reusing real fixture shapes already established for each harness's payload format in tests/hooks_cli.test.ts (Codex/Gemini/grok tool-name remapping), not invented from scratch. Every harness other than codex/gemini/grok normalizes as a plain claudecode-shaped canonical payload: see harnessForNormalization() in src/relay.ts, which only special-cases those three -- copilot_cli/pi/opencode/openclaw/hermes/generic all fall through to the 'claude' branch (passthrough), because by the time `token-goat hook <event>` itself is invoked, each of those harnesses' own bridge/shim has already remapped its native payload into this canonical shape (confirmed for copilot_cli directly against COPILOT_CLI_HOOK_SCRIPT's own remapToolInput()). */
+/** A realistic wire payload for `harness` at a tool-scoped event, reusing real fixture shapes already established for each harness's payload format in tests/hooks_cli.test.ts (Codex/Gemini/grok tool-name remapping), not invented from scratch. Every harness other than codex/gemini/grok normalizes as a plain claudecode-shaped canonical payload: see harnessForNormalization() in src/relay.ts, which only special-cases those three -- copilot_cli/pi/opencode/openclaw/generic all fall through to the 'claude' branch (passthrough), because by the time `token-goat hook <event>` itself is invoked, each of those harnesses' own bridge/shim has already remapped its native payload into this canonical shape (confirmed for copilot_cli directly against COPILOT_CLI_HOOK_SCRIPT's own remapToolInput()). */
 function toolPayload(harness: HarnessName, sessionId: string, filePath: string): Record<string, unknown> {
   if (harness === 'codex') {
     // Real fixture from tests/hooks_cli.test.ts ("remaps Codex snake_case tool names to PascalCase").
@@ -371,8 +371,8 @@ describe('hook-event x harness bundle matrix (real bundle, non-crash coverage)',
 })
 
 describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', () => {
-  // claudecode/grok/hermes/gemini/generic have no bridge/shim that reshapes serializeOutput's own {decision:'block', reason} wire JSON on their DEFAULT install path: claudecode/hermes always, and grok absent an explicit `install --grok` (see the note above claudecodeFamilyEvents()), read ~/.claude/settings.json's `token-goat hook <event>` command directly with no wrapper script; gemini_install.ts wires the same command directly into ~/.gemini/settings.json with no shim file either (confirmed against gemini-cli's own BeforeTool contract in tests/relay.test.ts's "relay Gemini deny wire format" suite, which -- unlike grok -- documents 'block' as an accepted alias for 'deny'); generic is the raw-CLI fallback with no bridge at all. For these five on their default path, the raw bundle response IS the harness's expected wire shape. `install --grok`'s own shim (GROK_HOOK_SCRIPT, src/bridges/grok.ts) instead translates this 'block' shape into Grok's documented '{"decision":"deny",...}' -- verified separately in tests/install_grok.test.ts, not exercised here.
-  const RAW_PASSTHROUGH_HARNESSES: HarnessName[] = ['claudecode', 'grok', 'hermes', 'gemini', 'qwen', 'generic']
+  // claudecode/grok/gemini/generic have no bridge/shim that reshapes serializeOutput's own {decision:'block', reason} wire JSON on their DEFAULT install path: claudecode always, and grok absent an explicit `install --grok` (see the note above claudecodeFamilyEvents()), read ~/.claude/settings.json's `token-goat hook <event>` command directly with no wrapper script; gemini_install.ts wires the same command directly into ~/.gemini/settings.json with no shim file either (confirmed against gemini-cli's own BeforeTool contract in tests/relay.test.ts's "relay Gemini deny wire format" suite, which -- unlike grok -- documents 'block' as an accepted alias for 'deny'); generic is the raw-CLI fallback with no bridge at all. For these five on their default path, the raw bundle response IS the harness's expected wire shape. `install --grok`'s own shim (GROK_HOOK_SCRIPT, src/bridges/grok.ts) instead translates this 'block' shape into Grok's documented '{"decision":"deny",...}' -- verified separately in tests/install_grok.test.ts, not exercised here. hermes is not here: its read-dedup goes through the plugin's transform_tool_result, and a Hermes read-dedup deny is not taken (Ruling 23). Its row below asserts that instead.
+  const RAW_PASSTHROUGH_HARNESSES: HarnessName[] = ['claudecode', 'grok', 'gemini', 'qwen', 'generic']
 
   for (const harness of RAW_PASSTHROUGH_HARNESSES) {
     it(`${harness}: denies a re-read of an already-read large file via raw {decision:'block'} JSON`, () => {
@@ -392,6 +392,20 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
       expect(parsed.reason ?? '').toContain('was already read this session')
     })
   }
+
+  it('hermes: a second whole-file re-read is not a block (Ruling 23: the read-dedup deny is not taken on Hermes)', () => {
+    const sessionId = 'matrix-deny-hermes'
+    const filePath = path.join(dataBase, `${sessionId}-large.bin`)
+    writeBackdated(filePath, 'x'.repeat(60 * 1024))
+    const env = tgEnv('hermes')
+    const payload = toolPayload('hermes', sessionId, filePath)
+    const first = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
+    expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    const second = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
+    expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
+    const parsed = JSON.parse(second.stdout) as { decision?: string }
+    expect(parsed.decision).not.toBe('block')
+  })
 
   it('codex: the real CODEX_HOOK_SCRIPT shim forwards a bundle deny unchanged (a plain decision/reason deny has no hookSpecificOutput field to reshape)', () => {
     // CODEX_TOOL_NAME_MAP (src/hooks_cli.ts) has no 'Read' entry, so a tool_name of 'Read' passes through normalizePayload's codex branch unmapped -- i.e. unchanged -- reaching the canonical Read handler exactly as claudecode's own payload would. This lets the shim test exercise a confirmed-real code path without guessing at Codex's actual native read-tool name (not established in any existing fixture).

@@ -53,7 +53,7 @@ import type { IntegrityCheckResult } from './db_integrity.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
 import type { DoctorResult } from './doctor_result.js'
 import { type ProcessInfo, checkMcpProcessHealth, readWindowsProcesses, checkWorkerRunning } from './cli_doctor_process.js'
-import { checkGlobalMcpConfig, checkVscodeUserScopeHooks, checkVscodeClaudeHooks, checkClaudeHookEvents, checkClaudeHooksGone, checkVisualStudio, checkZed, checkCursor, checkStrayClaudeMdBlocks, checkVscodeProjectMcp } from './cli_doctor_platforms.js'
+import { checkGlobalMcpConfig, checkVscodeUserScopeHooks, checkVscodeClaudeHooks, checkClaudeHookEvents, checkClaudeHooksGone, checkVisualStudio, checkZed, checkCursor, checkStrayClaudeMdBlocks, checkVscodeProjectMcp, checkHermesIntegration } from './cli_doctor_platforms.js'
 import { checkInstructionGates, checkHarnessCacheEfficiency } from './cli_doctor_guidance.js'
 import { checkHarnessSessionStorage, checkAntivirusExclusionPosture, startWindowsDefenderExclusionQuery } from './cli_doctor_harness_perf.js'
 import { repairBlocker, runDoctorRepair } from './cli_doctor_repair.js'
@@ -908,6 +908,8 @@ function collectDoctorRows(
   for (const result of checkNativeHooks(path.join(actualDataDir, 'global.db'))) results.push(result)
   const codexShimResult = checkHookShim('Codex', codexHookScriptPath(), CODEX_HOOK_SCRIPT, 'token-goat install --codex', wiredCodexHookWords().flatMap((e) => e.words))
   if (codexShimResult) results.push(codexShimResult)
+  const hermesResult = checkHermesIntegration()
+  if (hermesResult) results.push(hermesResult)
   const vscodeHooksResult = checkVscodeClaudeHooks(
     vscodeUsesClaudeHooks(),
     claudeHooksInstalledAnyScope(),

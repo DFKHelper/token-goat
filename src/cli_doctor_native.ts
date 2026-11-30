@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { wiredCodexHookWords } from './bridges/codex_install.js'
 import { wiredCopilotHookWords } from './bridges/copilot_cli_install.js'
 import { wiredGrokHookWords } from './bridges/grok_install.js'
+import { wiredHermesHookWords } from './bridges/hermes_install.js'
 import { wiredKimiHookWords } from './bridges/kimi_install.js'
 import { SHIM_FILE_WORD } from './cli_doctor_hooks.js'
 import { nativeHooksEnabled } from './config.js'
@@ -85,6 +86,7 @@ export function nativeWirings(): NativeWiring[] {
     { label: 'Codex', install: 'token-goat install --codex', harnesses: ['codex'], entries: wiredCodexHookWords() },
     { label: 'Grok CLI', install: 'token-goat install --grok', harnesses: ['grok'], entries: wiredGrokHookWords() },
     { label: 'Kimi Code', install: 'token-goat install --kimi', harnesses: ['kimi'], entries: wiredKimiHookWords() },
+    { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], entries: wiredHermesHookWords() },
     { label: 'Copilot CLI (user)', install: 'token-goat install --copilot', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords() },
     { label: 'Copilot CLI (project)', install: 'token-goat install --copilot --local', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }) },
   ]

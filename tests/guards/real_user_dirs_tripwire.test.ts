@@ -17,6 +17,7 @@ import { copilotMcpConfigPath } from '../../src/bridges/copilot_mcp_install.js'
 import { cursorMcpPath } from '../../src/bridges/cursor_install.js'
 import { geminiSettingsPath } from '../../src/bridges/gemini_install.js'
 import { grokHookScriptPath } from '../../src/bridges/grok_install.js'
+import { hermesHomeDir } from '../../src/bridges/hermes_install.js'
 import { jetbrainsUserMcpPath } from '../../src/bridges/jetbrains_install.js'
 import { kimiAgentsPath, kimiSkillDir } from '../../src/bridges/kimi_install.js'
 import { neovimUserConfigPath } from '../../src/bridges/neovim_install.js'
@@ -85,6 +86,7 @@ const RESOLVERS: ReadonlyArray<readonly [string, () => string]> = [
   ['grokConfigPath', grokConfigPath],
   ['kimiHome', kimiHome],
   ['kimiConfigPath', kimiConfigPath],
+  ['hermesHomeDir', hermesHomeDir],
   ['antigravityPluginsDir', antigravityPluginsDir],
   ['antigravityHooksPath', antigravityHooksPath],
   ['aiderUserConventionsPath', aiderUserConventionsPath],
@@ -162,6 +164,7 @@ const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
   'src/bridges/cursor_install.ts': 1,
   'src/bridges/detect_ecosystems.ts': 1,
   'src/bridges/gemini_install.ts': 1,
+  'src/bridges/hermes_install.ts': 3,
   'src/bridges/jetbrains_install.ts': 2,
   'src/bridges/neovim_install.ts': 1,
   'src/bridges/openclaw.ts': 2,
