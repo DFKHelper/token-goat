@@ -75,7 +75,7 @@ afterEach(() => {
   }
 })
 
-/** Every rule of the model: a case below, or the reason it has none here. A rule missing from this table fails the coverage test. */
+/** Each model rule: a case below or why it has none. A rule missing from this table fails the coverage test. */
 const COVERAGE: Record<RuleId, string> = {
   'hook.check-live': 'case: ensureWorkerAlive gives up on a fresh heartbeat and asks for a worker otherwise',
   'hook.upgrade-stop': 'reason: the branch ends a live process through stopWorker and a process-list query, so a run here would signal a real pid; tests/worker.test.ts drives it with a decoy',
