@@ -596,8 +596,10 @@ export async function cmdUninstall(opts: {
   const skippedUserOnly: string[] = []
   if (opts.all === true) {
     for (const key of USER_ONLY_HARNESSES) {
-      if (opts.project === true && opts[key] !== true) skippedUserOnly.push(key)
-      else opts[key] = true
+      // Hermes is named in the NOTE only when it is installed, so a machine without it sees the same NOTE as before the Hermes host existed.
+      if (opts.project === true && opts[key] !== true) {
+        if (key !== 'hermes' || isHermesInstalled()) skippedUserOnly.push(key)
+      } else opts[key] = true
     }
     opts.pi = true
     opts.copilot = true

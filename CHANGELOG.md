@@ -12,8 +12,12 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **The opencode plugin loads on opencode v2 as well as v1.** opencode v2 refused the generated file with "Plugin must export a default definition with an id and an effect or setup function", so the token-goat hooks never ran there. The file now has a default export that carries `server()` for v1 and `setup()` for v2, and the v2 hooks relay the same events as v1. An older v1-only file is replaced on `install --opencode` or `doctor --fix`. Reported in #65.
 - **`doctor` no longer reports a FAIL for hook calls that were answered busy under lane contention.** Those calls get their own non-fail row, and the `Hook fallback` FAIL counts each failed hook call once, however many of its routes failed; a call that gave the safe answer with no route failure to show still counts. Busy answers are counted in a separate `busy` object in `hook-broken.json`, so a burst of them no longer pushes a real route failure out of the notice. An unusable hook lane folder is counted in its own `laneDir` object and a non-fail `Hook lane folder` row, never as a route failure. A notice with neither a `busy` nor a `laneDir` object, whose count does not match the calls in its window (an older format), reports its route failures as at least that many, never its raw count. A clean hook call no longer rewrites `hook-broken.json` when it has nothing to drop.
 
+- **The parser fingerprint was regenerated, so upgrading reindexes once.** Recent edits to `src/util.ts`, one of the shared extraction-decision sources, moved the digest. Files whose stamp no longer matches are reparsed on first use after upgrading.
+- **`doctor` and `uninstall` on a machine without Hermes Agent print exactly what they printed before Hermes support.** `doctor` no longer fails when the home path holds a percent sign, and `uninstall --all --project` no longer names Hermes in its user-scope note unless Hermes is installed.
+
 ### Added
 
+- **Hermes Agent is a supported host.** `install --hermes` wires token-goat's hooks and a plugin into Hermes's `config.yaml`, keeping the user's comments; the plugin adds the read-dedup hint on a second `read_file`, and `doctor` reports the Hermes wiring. Upgrade and install refresh a stale shim and plugin only for a fully wired setup.
 - **`doctor --repair --dev` registers a git checkout build as the hook entry, as `install --dev` does.** `post-merge` passes it when it refreshes a checkout.
 
 ### Changed
