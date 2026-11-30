@@ -25,6 +25,7 @@ const spies = vi.hoisted(() => ({
   table: vi.fn(),
   query: vi.fn(),
   servers: vi.fn(),
+  conclusive: vi.fn((): boolean => true),
   spawn: vi.fn(),
 }))
 
@@ -34,7 +35,12 @@ vi.mock('../src/resident_process.js', async (importOriginal) => ({
   terminateProcessTree: spies.terminate,
   queryProcessCommandLine: spies.query,
 }))
-vi.mock('../src/hook_client.js', async (importOriginal) => ({ ...(await importOriginal<typeof HookClientModule>()), serverStatuses: spies.servers }))
+vi.mock('../src/hook_client.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof HookClientModule>()),
+  serverStatuses: spies.servers,
+  // Stands in for the slot sweep: `servers` holds the slots that answered, `conclusive` whether every slot settled.
+  serverStatusSweep: async (dir?: string) => ({ statuses: await spies.servers(dir), conclusive: spies.conclusive() }),
+}))
 vi.mock('node:child_process', async (importOriginal) => ({ ...(await importOriginal<typeof ChildProcessModule>()), spawnSync: spies.spawn }))
 
 const [STRAY, LIVE, HOOK, HIDDEN, FOREIGN, UNRELATED, OTHER_HOME, UNLABELLED] = [4_200_031, 4_200_032, 4_200_033, 4_200_034, 4_200_035, 4_200_036, 4_200_037, 4_200_038]
@@ -55,6 +61,7 @@ beforeEach(() => {
   spies.terminate.mockClear()
   spies.table.mockReset().mockReturnValue([])
   spies.servers.mockReset().mockResolvedValue([])
+  spies.conclusive.mockReturnValue(true)
   spies.spawn.mockReset().mockReturnValue({ status: 0, error: undefined })
   lines = new Map<number, string>()
   spies.query.mockReset().mockImplementation((pid: number) => {
@@ -113,6 +120,32 @@ describe('doctor --fix without an upgrade', () => {
     expect(result.notices).toContain(`Kept live: worker named by the pid file, pid ${LIVE}.`)
     expect(result.notices).toContain(`Kept live: hook server, pid ${HOOK}.`)
     expect(result.errors).toEqual([])
+  })
+
+  it.each(['refused', 'lost'])('keeps a live hook server whose status exchange was %s, and never signals it', async () => {
+    const liveHook = `${hookLine} --slot 0 --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(HOOK, liveHook)])
+    lines.set(HOOK, liveHook)
+    // queryServers drops a slot that answered neither served nor absent, so the server is in no status list.
+    spies.servers.mockResolvedValue([])
+    spies.conclusive.mockReturnValue(false)
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).not.toContain(HOOK)
+    expect(result.notices).toContain('Kept hook servers: a slot did not answer its status check, so no hook server was ended; run doctor --fix again.')
+    expect(result.errors).toEqual([])
+  })
+
+  it('never ends another install\'s worker whose data directory continues past a bare word', async () => {
+    // Install A's data dir is dataHome; install B's is "<dataHome> --x", which its worker line names unquoted.
+    const otherInstall = `${workerLine} --data-dir ${dataHome} --x`
+    spies.table.mockReturnValue([row(STRAY, otherInstall)])
+    lines.set(STRAY, otherInstall)
+
+    await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).not.toContain(STRAY)
   })
 
   it('keeps the pid-file worker when its first command-line query fails, and never signals it', async () => {
@@ -264,6 +297,12 @@ describe('doctor --fix without an upgrade', () => {
     expect(residentDataDir(`${workerLine} --data-dir ${home}`)).toBe(home)
     expect(residentDataDir(`${workerLine} --data-dir ${home} --slot 0`)).toBe(home)
     expect(sameDataDir(residentDataDir(`${workerLine} --data-dir ${other}`) ?? '', home)).toBe(false)
+  })
+
+  it('reads a bare word after an unquoted data directory as part of the path, and ends at a flag of ours', () => {
+    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --x`)).toBe('/home/u/a --x')
+    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --claim-worker`)).toBe('/home/u/a')
+    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --slot 2`)).toBe('/home/u/a')
   })
 })
 

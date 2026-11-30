@@ -7,6 +7,8 @@ import type * as HookIpcModule from '../src/hook_ipc.js'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { dataDir } from '../src/constants.js'
+
 // Under vitest the client runs from src/, where no built launcher sits beside it and startServer returns before spawning. Only the launcher path is redirected, to a file that exists; the spawn is faked so nothing really starts.
 const state = vi.hoisted(() => ({
   launcher: '',
@@ -64,7 +66,7 @@ describe('hook server autostart working directory', () => {
     expect(await callServer({ kind: 'status' })).toBeUndefined()
     expect(spawn).toHaveBeenCalledTimes(1)
     const [, argv, opts] = vi.mocked(spawn).mock.calls[0] as unknown as [string, string[], { cwd?: unknown }]
-    expect(argv).toEqual([state.launcher, 'hook-server', 'run', '--slot', '0'])
+    expect(argv).toEqual([state.launcher, 'hook-server', 'run', '--slot', '0', '--data-dir', dataDir()])
     expect(opts.cwd).toBe(os.tmpdir())
     expect(opts.cwd).not.toBe(process.cwd())
   })

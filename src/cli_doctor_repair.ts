@@ -61,7 +61,7 @@ export function repairBlocker(key: string, effectiveCfg: Config, projectInfo: Re
 async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]; notices: string[]; errors: string[] }> {
   const { retireStrayResidents, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
   const { readPidFile, daemonEntryScript } = await import('./worker_lifecycle.js')
-  const { serverStatuses } = await import('./hook_client.js')
+  const { serverStatusSweep } = await import('./hook_client.js')
   const { isResidentOfInstall, queryProcessCommandLine } = await import('./resident_process.js')
   const live = new Map<number, string>()
   const workerPid = readPidFile(dir)
@@ -74,11 +74,15 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
       live.set(workerPid, 'worker named by the pid file')
     }
   }
-  for (const server of await serverStatuses(dir)) live.set(server.pid, 'hook server')
-  const report = await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, skip: [...live.keys()], dataDir: dir })
+  const sweep = await serverStatusSweep(dir)
+  for (const server of sweep.statuses) live.set(server.pid, 'hook server')
+  // An unsettled slot may hide a live server whose pid is not in `live`, so no hook server is ended this run.
+  const kinds = sweep.conclusive ? UPGRADE_RESIDENT_KINDS : UPGRADE_RESIDENT_KINDS.filter((kind) => kind !== 'hook-server')
+  const report = await retireStrayResidents({ kinds, skip: [...live.keys()], dataDir: dir })
   const notTried = report.notTried ?? []
   const repairs = report.retired.map((pid) => `Ended stray token-goat background process pid ${pid}; no pid file or live hook server names it.`)
   const notices = [...live].map(([pid, label]) => `Kept live: ${label}, pid ${pid}.`)
+  if (!sweep.conclusive) notices.push('Kept hook servers: a slot did not answer its status check, so no hook server was ended; run doctor --fix again.')
   for (const pid of report.unconfirmed ?? []) notices.push(`Left unconfirmed: pid ${pid} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
   for (const pid of notTried) notices.push(`Left running: pid ${pid}, past the time limit for ending processes; run doctor --fix again.`)
   if (report.unreadable !== undefined) notices.push(`Could not read the process list (${displaySafeText(report.unreadable)}), so no stray was looked for.`)

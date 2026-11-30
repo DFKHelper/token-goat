@@ -75,12 +75,15 @@ export function isResidentOfInstall(cmd: string, entryScript: string, kinds: rea
   return kinds.includes(kind[1] === undefined ? 'hook-server' : 'worker')
 }
 
+/** A flag our own spawns can put after --data-dir: `hook-server run --slot N` (hook_client.ts) and the bridge's `--claim-worker`. It ends an unquoted value; any other ` --word` belongs to the path. */
+const FLAG_AFTER_DATA_DIR = /\s--(?:slot|claim-worker)(?=[\s=]|$)/
+
 /** The --data-dir a resident line names, or null; read it only from a line isResidentOfInstall accepts. */
 export function residentDataDir(cmd: string): string | null {
-  // Unquoted: runs to the next --flag or the end of the line, since ps prints argv unquoted.
+  // Unquoted: runs to the end of the line or to a flag of ours, since ps prints argv unquoted and a path may hold a space and a word.
   const named = /\s--data-dir\s+(?:"([^"]+)"|'([^']+)'|([^\s"'][^\r\n]*))/.exec(cmd)
   if (named === null) return null
-  const [unquoted = ''] = (named[3] ?? '').split(/\s+--[A-Za-z][\w-]*(?:[\s=]|$)/)
+  const [unquoted = ''] = (named[3] ?? '').split(FLAG_AFTER_DATA_DIR)
   return named[1] ?? named[2] ?? unquoted.trimEnd()
 }
 
