@@ -215,7 +215,7 @@ describe('stray resident processes on the built bundle', () => {
   )
 
   it(
-    'upgrade ends this install workers under every data home and leaves a worker of another launcher alone',
+    'upgrade ends this install workers and leaves a worker of another data home or another launcher alone',
     async () => {
       const inA = startWorker()
       const inB = startWorker({}, { launcher, env: envB })
@@ -227,10 +227,9 @@ describe('stray resident processes on the built bundle', () => {
 
       const upgrade = await runAsync(['upgrade'])
       expect(upgrade.stdout + upgrade.stderr, 'upgrade must reach the install step through the fake npm').toContain('npm install failed')
-      expect(upgrade.stdout, `upgrade output: ${upgrade.stdout}${upgrade.stderr}`).toMatch(new RegExp(`Ended [0-9]+ other token-goat background process.*pid[^)]*\\b${inB}\\b`))
-
       await waitFor('the home A daemon to be gone', 30000, () => !alive(inA))
-      await waitFor('the home B daemon to be gone', 30000, () => !alive(inB))
+      // A worker under another data home carries another install id, so it is left running.
+      expect(alive(inB), 'a worker under another data home must survive').toBe(true)
       expect(alive(otherInstall), 'a worker that runs another launcher must survive').toBe(true)
     },
     STRAY_TEST_TIMEOUT_MS,

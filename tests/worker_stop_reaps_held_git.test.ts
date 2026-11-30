@@ -12,7 +12,7 @@ import { appendReconcileRequest } from '../src/dirty_queue.js'
 import { killProcessTree } from '../src/process_tree.js'
 import { queryProcessCommandLine } from '../src/resident_process.js'
 import { gitExecutable, gitInvocation } from '../src/util.js'
-import { readPidFile, stopWorker, workerErrorLogPath, workerPidPath } from '../src/worker_lifecycle.js'
+import { readPidFile, stopWorker, stopWorkerDetailed, workerErrorLogPath, workerPidPath } from '../src/worker_lifecycle.js'
 import { BUNDLE, bundleTg, makeBundleProject } from './helpers/bundle.js'
 import { listProcesses } from './helpers/copilot_session_start_tree.js'
 import { findGlobalDb } from './helpers/find_global_db.js'
@@ -400,31 +400,12 @@ describe('stopping a pid-file pid', () => {
     expect(fs.existsSync(workerPidPath(dir)), 'the pid file naming this process was left as a live lease').toBe(false)
   })
 
-  it('falls back to a bare kill, not a tree kill, when the command-line lookup fails', async () => {
-    const { daemon, dir, pid } = recordedStandIn(process.platform === 'win32' ? GRANDCHILD_LAUNCHER : IDLE_LAUNCHER, 'tg-stop-failed-query-')
-    // The bare awaits below (ping's first line, the exit) have no bound of their own: a stand-in that never prints or never exits fails by the test's default cap, which is acceptable as a failure bound and never decides a pass.
-    const exited = new Promise<void>((resolve) => daemon.once('exit', () => resolve()))
-    // Windows: ping prints once it runs, which is the event that the grandchild (outside the daemon kill-on-close job) exists to record and later look for.
-    if (process.platform === 'win32') {
-      const printed = new Promise<void>((resolve) => daemon.stdout?.once('data', () => resolve()))
-      await printed
-      const table = listProcesses()
-      for (const [childPid, args] of descendantsOf(pid, table)) {
-        recorded.set(childPid, args)
-        pipeHeld.add(childPid)
-      }
-      // Checked before the kill, so a miss fails here instead of leaving ping running for an hour.
-      expect([...recorded.values()].some((args) => GRANDCHILD_PROCESS.test(args)), 'calibration: the grandchild was recorded').toBe(true)
-    }
-
+  it('leaves the process running, and says so, when the command-line lookup fails', () => {
+    const { daemon, dir, pid } = recordedStandIn(IDLE_LAUNCHER, 'tg-stop-failed-query-')
     claimAsWorker(dir, pid)
-    expect(stopWorker(dir, undefined, { queryCommandLine: () => ({ status: 'failed' }) }), 'a failed lookup was read as a gone process and nothing was signalled').toBe(true)
-
-    await exited
-    if (process.platform === 'win32') {
-      const ping = [...recorded].find(([, args]) => GRANDCHILD_PROCESS.test(args))
-      expect(survivors().some((line) => line.startsWith(`${ping?.[0]}: `)), 'the grandchild was ended: the fallback took the tree').toBe(true)
-    }
+    expect(stopWorkerDetailed(dir, undefined, { queryCommandLine: () => ({ status: 'failed' }) }), 'an unidentified pid was ended or not reported').toEqual({ stopped: false, leftRunning: pid })
+    expect(daemon.exitCode === null && daemon.signalCode === null, 'a pid whose identity is unknown was signalled').toBe(true)
+    expect(fs.existsSync(workerPidPath(dir)), 'the pid file of a worker left running was removed').toBe(true)
   })
 })
 

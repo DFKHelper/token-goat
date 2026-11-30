@@ -59,7 +59,8 @@ export function repairBlocker(key: string, effectiveCfg: Config, projectInfo: Re
 
 /** Ends this install's strays when no upgrade runs; keeps the live worker, hook servers and other data dirs. */
 async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]; notices: string[]; errors: string[] }> {
-  const { retireStrayResidents, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
+  const { retireStrayResidents, unreadableNotice, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
+  const { sweepInstallId } = await import('./resident_process.js')
   const { readPidFile, daemonEntryScript } = await import('./worker_lifecycle.js')
   const { serverStatusSweep } = await import('./hook_client.js')
   const { serverKeyPath } = await import('./hook_ipc.js')
@@ -84,14 +85,16 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   for (const server of sweep.statuses) live.set(server.pid, 'hook server')
   // No key at the start: a hook server exits alone. Unsettled: a slot may hide one. Either way none is ended then.
   const kinds = sweep.conclusive && keyAtStart ? UPGRADE_RESIDENT_KINDS : UPGRADE_RESIDENT_KINDS.filter((kind) => kind !== 'hook-server')
-  const report = await retireStrayResidents({ kinds, skip: [...live.keys()], dataDir: dir, candidates })
+  const id = sweepInstallId(dir)
+  const report = await retireStrayResidents({ kinds, skip: [...live.keys()], installId: id.installId, pidFileWorker: () => readPidFile(dir), candidates })
   const notTried = report.notTried ?? []
   const repairs = report.retired.map((pid) => `Ended stray token-goat background process pid ${pid}; no pid file or live hook server names it.`)
   const notices = [...live].map(([pid, label]) => `Kept live: ${label}, pid ${pid}.`)
+  if (id.notice !== null) notices.push(id.notice)
   if (!sweep.conclusive) notices.push('Kept hook servers: a slot did not answer its status check, so no hook server was ended; run doctor --fix again.')
-  for (const pid of report.unconfirmed ?? []) notices.push(`Left unconfirmed: pid ${pid} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+  for (const pid of report.unconfirmed ?? []) notices.push(`Left unconfirmed: pid ${pid} may be a token-goat process, but its command line is hidden, unreadable, or carries no install id.`)
   for (const pid of notTried) notices.push(`Left running: pid ${pid}, past the time limit for ending processes; run doctor --fix again.`)
-  if (report.unreadable !== undefined) notices.push(`Could not read the process list (${displaySafeText(report.unreadable)}), so no stray was looked for.`)
+  if (report.unreadable !== undefined) notices.push(unreadableNotice(report.unreadable))
   const errors = report.survivors.filter((pid) => !notTried.includes(pid)).map((pid) => `Could not end stray pid ${pid}; end it yourself.`)
   return { repairs, notices, errors }
 }

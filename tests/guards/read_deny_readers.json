@@ -730,9 +730,9 @@
     "reason": "fixed path: /proc/<pid>/environ matched against an owner token, never a project file"
   },
   "resident_process.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
-    "reason": "own state: token-goat pid, lock, shim and config files"
+    "reason": "own state: token-goat pid, lock, shim and config files, and the install-id file in the data directory"
   },
   "resume.ts": {
     "reads": 1,

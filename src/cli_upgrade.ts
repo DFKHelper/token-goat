@@ -371,7 +371,7 @@ export type UpgradeOutcome = { ok: true } | { ok: false; message: string; noNpm?
 
 const MANUAL_INSTALL = 'npm install -g token-goat@latest'
 
-/** Installs the latest token-goat globally, then re-runs `token-goat install` from the NEW copy so hooks and bridge manifests match the code now installed. Never exits the process: `doctor --fix` calls this mid-repair. The worker and the resident hook servers are stopped first, because on Windows the native modules they hold open from the global install make npm's replace fail with EPERM; the next hook restarts both from the new copy. Resident processes of this install that neither the pid file nor a hook-server socket names (strays left by 2.9.30 daemons that never idled out) are ended the same way, as is every other worker and hook server that runs this install's launcher, whatever its TOKEN_GOAT_HOME: they run files the upgrade replaces and, on Windows, hold them open. */
+/** Installs token-goat@latest after stopping residents (Windows locks their modules: EPERM); never exits. */
 export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm()): Promise<UpgradeOutcome> {
   if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself.`, noNpm: true }
   let stoppedPid: number[] = []
@@ -382,6 +382,7 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     const tracked = readPidFile(dataDir())
     const { stopped, leftRunning } = stopWorkerDetailed()
     if (stopped && tracked !== null) stoppedPid = [tracked]
+    if (leftRunning !== null) stoppedPid = [...stoppedPid, leftRunning]
     // The install is what was asked for and the denied worker was already beyond this account's reach, so the upgrade goes on and says what it leaves behind.
     if (leftRunning !== null) console.error(`${workerLeftRunningNote(leftRunning)} The upgrade continues; that worker keeps running the previous version until it is stopped.`)
   } catch {
@@ -390,7 +391,12 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
   try {
     // Whatever the pid file and the hook servers' sockets no longer name is a stray that holds the same native modules open, and nothing else stops it.
     const { retireStrayResidents, describeRetirement, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
-    const note = describeRetirement(await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, skip: stoppedPid }))
+    const { sweepInstallId } = await import('./resident_process.js')
+    const { readPidFile } = await import('./worker_lifecycle.js')
+    const id = sweepInstallId(dataDir())
+    if (id.notice !== null) console.log(id.notice)
+    // The pid file's worker stays even with this install id: a denied or unidentified stop left it running.
+    const note = describeRetirement(await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, skip: stoppedPid, installId: id.installId, pidFileWorker: () => readPidFile(dataDir()) }))
     if (note !== null) console.log(note)
   } catch {
     // The process list is best effort: the install below reports any lock a stray still holds.

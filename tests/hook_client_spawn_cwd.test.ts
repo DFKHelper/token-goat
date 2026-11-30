@@ -29,6 +29,7 @@ import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { callServer } from '../src/hook_client.js'
 import { markerPath } from '../src/hook_ipc.js'
+import { INSTALL_ID_FILE } from '../src/resident_process.js'
 
 /** The fake child: an emitter, so a test can deliver the 'error' event a real failed spawn emits after `spawn` returns. */
 class FakeChild extends EventEmitter {
@@ -66,7 +67,9 @@ describe('hook server autostart working directory', () => {
     expect(await callServer({ kind: 'status' })).toBeUndefined()
     expect(spawn).toHaveBeenCalledTimes(1)
     const [, argv, opts] = vi.mocked(spawn).mock.calls[0] as unknown as [string, string[], { cwd?: unknown }]
-    expect(argv).toEqual([state.launcher, 'hook-server', 'run', '--slot', '0', '--data-dir', dataDir()])
+    const id = fs.readFileSync(path.join(dataDir(), INSTALL_ID_FILE), 'utf8').trim()
+    expect(id).toMatch(/^[0-9a-f]{32}$/)
+    expect(argv).toEqual([state.launcher, 'hook-server', 'run', '--slot', '0', '--install-id', id, '--data-dir', dataDir()])
     expect(opts.cwd).toBe(os.tmpdir())
     expect(opts.cwd).not.toBe(process.cwd())
   })

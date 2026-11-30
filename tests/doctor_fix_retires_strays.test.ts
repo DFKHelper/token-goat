@@ -1,9 +1,10 @@
 /** No upgrade: doctor --fix ends own strays (retireStrayResidents via runDoctorRepair, runDoctorAndExit). */
-// Kept: pid-file worker, answering hook server. Never signalled: hidden, foreign, unlabelled, other-home lines.
+// Kept: pid-file worker, answering hook server. Never signalled: hidden, foreign, tokenless, other-id.
 /** PROVENANCE: FORMAT-DERIVED from src/cli_doctor_process.ts::readWindowsProcesses (null CommandLine is ''). */
 /** HAND-DERIVED: foreign command lines are synthetic; pids exceed Linux pid_max and macOS 99999. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -17,7 +18,8 @@ import * as cliUpgrade from '../src/cli_upgrade.js'
 import { INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END } from '../src/cli_doctor_guidance.js'
 import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
 import { serverKeyPath } from '../src/hook_ipc.js'
-import { residentDataDir, sameDataDir } from '../src/resident_process.js'
+import { INSTALL_ID_FILE, ownsInstallId, sameDataDir } from '../src/resident_process.js'
+import { dataDir } from '../src/constants.js'
 import { daemonEntryScript, workerPidPath } from '../src/worker_lifecycle.js'
 import { clearUpdateCheck, seedUpdateCheck } from './helpers/update-check.js'
 
@@ -25,6 +27,7 @@ const spies = vi.hoisted(() => ({
   terminate: vi.fn((_pid: number, _tree: boolean) => true),
   table: vi.fn(),
   query: vi.fn(),
+  start: vi.fn((_pid: number): string | null => null),
   servers: vi.fn(),
   conclusive: vi.fn((): boolean => true),
   spawn: vi.fn(),
@@ -35,6 +38,7 @@ vi.mock('../src/resident_process.js', async (importOriginal) => ({
   ...(await importOriginal<typeof ResidentProcessModule>()),
   terminateProcessTree: spies.terminate,
   queryProcessCommandLine: spies.query,
+  queryProcessStartTime: spies.start,
 }))
 vi.mock('../src/hook_client.js', async (importOriginal) => ({
   ...(await importOriginal<typeof HookClientModule>()),
@@ -50,11 +54,15 @@ const entry = daemonEntryScript()
 const workerLine = `node ${entry} --worker-daemon`
 const hookLine = `node ${entry} hook-server run`
 const foreignLine = 'node C:/other-install/dist/token-goat.mjs --worker-daemon'
-const row = (processId: number, commandLine: string, name = 'node') => ({ processId, parentProcessId: 1, name, commandLine })
+// The table start time and the signal-time re-read agree for every fixture process: no pid reuse.
+const START = '2026-11-30T10:00:00.0000000+00:00'
+const row = (processId: number, commandLine: string, name = 'node') => ({ processId, parentProcessId: 1, name, commandLine, startTime: START })
 const killed = (): number[] => spies.terminate.mock.calls.map(([pid]) => pid)
 
 let lines: Map<number, string>
 let dataHome: string
+let installId: string
+let otherId: string
 let userHome: string
 let projectRoot: string
 
@@ -64,6 +72,7 @@ beforeEach(() => {
   spies.servers.mockReset().mockResolvedValue([])
   spies.conclusive.mockReturnValue(true)
   spies.spawn.mockReset().mockReturnValue({ status: 0, error: undefined })
+  spies.start.mockReset().mockImplementation((pid: number) => (lines.has(pid) ? START : null))
   lines = new Map<number, string>()
   spies.query.mockReset().mockImplementation((pid: number) => {
     const line = lines.get(pid)
@@ -71,6 +80,9 @@ beforeEach(() => {
   })
   vi.spyOn(console, 'log').mockImplementation(() => undefined)
   dataHome = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-strays-data-'))
+  installId = randomBytes(16).toString('hex')
+  otherId = randomBytes(16).toString('hex')
+  fs.writeFileSync(path.join(dataHome, INSTALL_ID_FILE), installId)
   userHome = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-strays-home-'))
   projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-strays-root-'))
   vi.spyOn(process, 'cwd').mockReturnValue(projectRoot)
@@ -108,7 +120,7 @@ function firstLiveQueryAnswers(answer: { status: 'failed' } | { status: 'found';
 
 describe('doctor --fix without an upgrade', () => {
   it('ends the stray worker and keeps the pid-file worker and the answering hook server', async () => {
-    const stray = `${workerLine} --data-dir ${dataHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(STRAY, stray), row(LIVE, workerLine), row(HOOK, hookLine)])
     lines.set(STRAY, stray).set(LIVE, workerLine).set(HOOK, hookLine)
     fs.writeFileSync(workerPidPath(dataHome), String(LIVE))
@@ -124,7 +136,7 @@ describe('doctor --fix without an upgrade', () => {
   })
 
   it.each(['refused', 'lost'])('keeps a live hook server whose status exchange was %s, and never signals it', async () => {
-    const liveHook = `${hookLine} --slot 0 --data-dir ${dataHome}`
+    const liveHook = `${hookLine} --slot 0 --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(HOOK, liveHook)])
     lines.set(HOOK, liveHook)
     // queryServers drops a slot that answered neither served nor absent, so the server is in no status list.
@@ -139,7 +151,7 @@ describe('doctor --fix without an upgrade', () => {
   })
 
   it('ends no hook server when the server key file is absent, and says nothing about it', async () => {
-    const liveHook = `${hookLine} --slot 0 --data-dir ${dataHome}`
+    const liveHook = `${hookLine} --slot 0 --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(HOOK, liveHook)])
     lines.set(HOOK, liveHook)
     // No key file means the sweep is conclusive with no statuses, yet the hook server is still a candidate.
@@ -153,11 +165,14 @@ describe('doctor --fix without an upgrade', () => {
     expect(result.errors).toEqual([])
   })
 
-  it('never ends another install\'s worker whose data directory continues past a bare word', async () => {
-    // Install A's data dir is dataHome; install B's is "<dataHome> --x", which its worker line names unquoted.
-    const otherInstall = `${workerLine} --data-dir ${dataHome} --x`
-    spies.table.mockReturnValue([row(STRAY, otherInstall)])
-    lines.set(STRAY, otherInstall)
+  it.each([
+    ['another install\'s id', () => otherId],
+    ['our id short by one hex digit', () => installId.slice(0, -1)],
+    ['our id followed by more hex', () => `${installId}0`],
+  ])('never ends a worker whose install id is %s', async (_label, idOf) => {
+    const foreign = `${workerLine} --install-id ${idOf()} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, foreign)])
+    lines.set(STRAY, foreign)
 
     await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
@@ -166,7 +181,7 @@ describe('doctor --fix without an upgrade', () => {
 
   it('signals no hook server that started during the sweep, even one that wrote its key there', async () => {
     const latePid = 4_200_039
-    const late = `${hookLine} --slot 1 --data-dir ${dataHome}`
+    const late = `${hookLine} --slot 1 --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([])
     // A server of ours starts during the sweep: it writes its key and joins the process table after doctor read the table.
     spies.servers.mockImplementation(async () => {
@@ -181,10 +196,10 @@ describe('doctor --fix without an upgrade', () => {
     expect(killed()).not.toContain(latePid)
   })
 
-  it('never ends our worker when a flag follows its unquoted data directory, since that line names another directory', async () => {
-    const withFlag = `${workerLine} --data-dir ${dataHome} --slot`
-    spies.table.mockReturnValue([row(STRAY, withFlag)])
-    lines.set(STRAY, withFlag)
+  it('never ends a worker whose --install-id token has no value after it', async () => {
+    const valueless = `${workerLine} --install-id --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, valueless)])
+    lines.set(STRAY, valueless)
 
     await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
@@ -192,8 +207,8 @@ describe('doctor --fix without an upgrade', () => {
   })
 
   it('keeps the pid-file worker when its first command-line query fails, and never signals it', async () => {
-    const stray = `${workerLine} --data-dir ${dataHome}`
-    const liveLine = `${workerLine} --data-dir ${dataHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
+    const liveLine = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(STRAY, stray), row(LIVE, liveLine)])
     lines.set(STRAY, stray).set(LIVE, liveLine)
     fs.writeFileSync(workerPidPath(dataHome), String(LIVE))
@@ -207,8 +222,8 @@ describe('doctor --fix without an upgrade', () => {
   })
 
   it('keeps the pid-file worker when its first command line reads empty, and never signals it', async () => {
-    const stray = `${workerLine} --data-dir ${dataHome}`
-    const liveLine = `${workerLine} --data-dir ${dataHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
+    const liveLine = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(STRAY, stray), row(LIVE, liveLine)])
     lines.set(STRAY, stray).set(LIVE, liveLine)
     fs.writeFileSync(workerPidPath(dataHome), String(LIVE))
@@ -222,19 +237,19 @@ describe('doctor --fix without an upgrade', () => {
   })
 
   it('leaves a pid whose command line is hidden unconfirmed and never signals it', async () => {
-    const stray = `${workerLine} --data-dir ${dataHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(STRAY, stray), row(HIDDEN, '', 'node.exe')])
     lines.set(STRAY, stray)
 
     const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
     expect(killed()).toEqual([STRAY])
-    expect(result.notices).toContain(`Left unconfirmed: pid ${HIDDEN} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+    expect(result.notices).toContain(`Left unconfirmed: pid ${HIDDEN} may be a token-goat process, but its command line is hidden, unreadable, or carries no install id.`)
     expect(result.errors).toEqual([])
   })
 
   it('never signals a non-token-goat process or another install resident', async () => {
-    const stray = `${workerLine} --data-dir ${dataHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(UNRELATED, '"chrome.exe" --type=renderer', 'chrome.exe'), row(FOREIGN, foreignLine), row(STRAY, stray)])
     lines.set(UNRELATED, 'chrome.exe --type=renderer').set(FOREIGN, foreignLine).set(STRAY, stray)
 
@@ -243,41 +258,53 @@ describe('doctor --fix without an upgrade', () => {
     expect(killed()).toEqual([STRAY])
   })
 
-  it('never signals a resident of this launcher that serves another home, and leaves an unlabelled one unconfirmed', async () => {
+  it('never signals a resident of another install, and leaves a tokenless one unconfirmed', async () => {
     const otherHome = path.join(userHome, 'other-home')
-    const stray = `${workerLine} --data-dir ${dataHome}`
-    const otherLine = `${workerLine} --data-dir ${otherHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
+    const otherLine = `${workerLine} --install-id ${otherId} --data-dir ${otherHome}`
     spies.table.mockReturnValue([row(STRAY, stray), row(OTHER_HOME, otherLine), row(UNLABELLED, workerLine)])
     lines.set(STRAY, stray).set(OTHER_HOME, otherLine).set(UNLABELLED, workerLine)
 
     const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
     expect(killed()).toEqual([STRAY])
-    expect(result.notices).toContain(`Left unconfirmed: pid ${UNLABELLED} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+    expect(result.notices).toContain(`Left unconfirmed: pid ${UNLABELLED} may be a token-goat process, but its command line is hidden, unreadable, or carries no install id.`)
   })
 
   it('runs the retirement once on the upgrade path, inside performUpgrade, and not again from the repair', async () => {
     vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
     seedUpdateCheck('999.0.0')
-    spies.table.mockReturnValue([row(STRAY, workerLine)])
-    lines.set(STRAY, workerLine)
-    // The real performUpgrade runs with its npm install stubbed to fail, so the rest of the upgrade stays out.
-    spies.spawn.mockReturnValueOnce({ status: 1, error: undefined })
+    // performUpgrade reads the id from dataDir(), not dataHome: write a fresh one here, restore it after.
+    const upgradeIdFile = path.join(dataDir(), INSTALL_ID_FILE)
+    const priorId = fs.existsSync(upgradeIdFile) ? fs.readFileSync(upgradeIdFile, 'utf8') : null
+    const upgradeId = randomBytes(16).toString('hex')
+    fs.mkdirSync(dataDir(), { recursive: true })
+    fs.writeFileSync(upgradeIdFile, upgradeId)
+    try {
+      const stray = `${workerLine} --install-id ${upgradeId} --data-dir ${dataDir()}`
+      spies.table.mockReturnValue([row(STRAY, stray)])
+      lines.set(STRAY, stray)
+      // The real performUpgrade runs with its npm install stubbed to fail, so the rest stays out.
+      spies.spawn.mockReturnValueOnce({ status: 1, error: undefined })
 
-    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+      const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
-    expect(killed()).toEqual([STRAY])
-    expect(spies.table).toHaveBeenCalledTimes(2)
-    expect(spies.spawn).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['install']), expect.anything())
-    expect(result.errors.some((e) => e.startsWith('Upgrade to v999.0.0 failed'))).toBe(true)
-    expect(result.notices.some((n) => n.startsWith('Kept live'))).toBe(false)
+      expect(killed()).toEqual([STRAY])
+      expect(spies.table).toHaveBeenCalledTimes(2)
+      expect(spies.spawn).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['install']), expect.anything())
+      expect(result.errors.some((e) => e.startsWith('Upgrade to v999.0.0 failed'))).toBe(true)
+      expect(result.notices.some((n) => n.startsWith('Kept live'))).toBe(false)
+    } finally {
+      if (priorId === null) fs.rmSync(upgradeIdFile, { force: true })
+      else fs.writeFileSync(upgradeIdFile, priorId)
+    }
   })
 
   it('runs the retirement once when doctor --fix finds no npm, since performUpgrade returns before its own retirement', async () => {
     vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
     vi.spyOn(cliUpgrade, 'performUpgrade').mockResolvedValue({ ok: false, message: 'npm was not found', noNpm: true })
     seedUpdateCheck('999.0.0')
-    const stray = `${workerLine} --data-dir ${dataHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(STRAY, stray)])
     lines.set(STRAY, stray)
 
@@ -288,15 +315,15 @@ describe('doctor --fix without an upgrade', () => {
   })
 
   it.each([
-    ['names another home', `${workerLine} --data-dir ${path.join(os.tmpdir(), '.tg-other-home')}`],
-    ['is empty', ''],
+    ['names another install', () => `${workerLine} --install-id ${otherId} --data-dir ${dataHome}`],
+    ['is empty', () => ''],
   ])('does not signal a POSIX pid whose command line %s at the re-check', async (_label, reread) => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')
     Object.defineProperty(process, 'platform', { value: 'linux' })
     try {
-      const stray = `${workerLine} --data-dir ${dataHome}`
+      const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
       spies.table.mockReturnValue([row(STRAY, stray)])
-      lines.set(STRAY, reread)
+      lines.set(STRAY, reread())
 
       await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
@@ -306,19 +333,19 @@ describe('doctor --fix without an upgrade', () => {
     }
   })
 
-  it.each(['.', '""'])('treats a relative or empty --data-dir value (%s) as unknown and signals nothing', async (value) => {
-    const stray = `${workerLine} --data-dir ${value}`
-    spies.table.mockReturnValue([row(STRAY, stray)])
-    lines.set(STRAY, stray)
+  it('leaves a worker line with no --install-id unconfirmed and signals nothing', async () => {
+    const tokenless = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, tokenless)])
+    lines.set(STRAY, tokenless)
 
     const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
 
     expect(killed()).toEqual([])
-    expect(result.notices).toContain(`Left unconfirmed: pid ${STRAY} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+    expect(result.notices).toContain(`Left unconfirmed: pid ${STRAY} may be a token-goat process, but its command line is hidden, unreadable, or carries no install id.`)
   })
 
   it('signals nothing when doctor runs without --fix', async () => {
-    const stray = `${workerLine} --data-dir ${dataHome}`
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(STRAY, stray)])
     lines.set(STRAY, stray)
 
@@ -327,25 +354,15 @@ describe('doctor --fix without an upgrade', () => {
     expect(killed()).toEqual([])
   })
 
-  it('reads the data directory a resident names, bare or quoted, and none when it names none', () => {
-    expect(residentDataDir(`${workerLine} --data-dir C:/h`)).toBe('C:/h')
-    expect(residentDataDir(`${workerLine} --data-dir "C:/My Homes/x"`)).toBe('C:/My Homes/x')
-    expect(residentDataDir(workerLine)).toBeNull()
-  })
-
-  // Provenance: HAND-DERIVED from src/constants.ts:30 and the unquoted argv POSIX `ps -ww -o args=` prints.
-  it('reads an unquoted data directory that holds a space to the end of the line', () => {
-    const home = '/Users/a/Library/Application Support/token-goat'
-    const other = '/Users/a/Library/Application Support/other'
-    expect(residentDataDir(`${workerLine} --data-dir ${home}`)).toBe(home)
-    expect(residentDataDir(`${workerLine} --data-dir ${home} --slot 0`)).toBe(`${home} --slot 0`)
-    expect(sameDataDir(residentDataDir(`${workerLine} --data-dir ${other}`) ?? '', home)).toBe(false)
-  })
-
-  it('reads a flag or a bare word after an unquoted data directory as part of the path, so it is not ours', () => {
-    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --x`)).toBe('/home/u/a --x')
-    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --claim-worker`)).toBe('/home/u/a --claim-worker')
-    expect(residentDataDir(`${workerLine} --data-dir /home/u/a --slot 2`)).toBe('/home/u/a --slot 2')
+  // Provenance: FORMAT-DERIVED from the argv pair src/worker_lifecycle.ts:658 and src/hook_client.ts:142 pass.
+  it('owns a resident only when its --install-id token carries our exact id', () => {
+    const cmd = (token: string): string => `${workerLine} ${token} --data-dir ${dataHome}`
+    expect(ownsInstallId(cmd(`--install-id ${installId}`), installId)).toBe(true)
+    expect(ownsInstallId(cmd(`--install-id=${installId}`), installId)).toBe(true)
+    expect(ownsInstallId(cmd(`--install-id ${installId.slice(0, -1)}`), installId)).toBe(false)
+    expect(ownsInstallId(cmd(`--install-id ${installId}0`), installId)).toBe(false)
+    expect(ownsInstallId(cmd(`--install-id ${otherId}`), installId)).toBe(false)
+    expect(ownsInstallId(workerLine, installId)).toBe(false)
   })
 })
 

@@ -21,8 +21,12 @@ const { killChildrenOfExitedRootOutcomes } = await import('../src/process_tree.j
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200]
 const BASE = 4_200_000
 const ROOT = 4_300_000
+// HAND-DERIVED: a fixed install id in the 32-lowercase-hex shape INSTALL_ID_PATTERN accepts; no real install id is copied.
+const INSTALL_ID = '4b1e9c07a2d54f8e9c3a61b0d7f25e18'
 const STRANGER_LINE = 'node C:/elsewhere/other.js --worker-daemon'
-const oursLine = (): string => `node ${daemonEntryScript()} --worker-daemon`
+const oursLine = (): string => `node ${daemonEntryScript()} --worker-daemon --install-id ${INSTALL_ID}`
+/** The start time a fixture row reports; a reuse changes both fields it is built from, so a re-read after reuse differs. */
+const startOf = (p: Proc): string => `start-${p.created}-${p.token}`
 
 interface Proc {
   token: number
@@ -155,7 +159,7 @@ async function runRetireSeed(seed: number): Promise<RetireStats> {
   spies.table.mockImplementation(() => {
     w.chaos()
     if (rng.bool(listFailP)) return { reason: 'the process list could not be read' }
-    return [...w.procs].filter(([, p]) => p.alive).map(([processId, p]) => ({ processId, parentProcessId: 1, name: 'node', commandLine: p.hidden ? '' : p.line }))
+    return [...w.procs].filter(([, p]) => p.alive).map(([processId, p]) => ({ processId, parentProcessId: 1, name: 'node', commandLine: p.hidden ? '' : p.line, startTime: startOf(p) }))
   })
   spies.terminate.mockImplementation((pid: number) => {
     const before = w.clock
@@ -192,9 +196,14 @@ async function runRetireSeed(seed: number): Promise<RetireStats> {
   const now = vi.spyOn(Date, 'now').mockImplementation(() => w.clock)
   const kill = vi.spyOn(process, 'kill').mockImplementation(killStandIn(w, seed, rng, killOkP))
   Object.defineProperty(process, 'platform', { value: platform })
+  // The start re-read must never reach the real query: a fixture pid reports its row's start time while alive, null once gone.
+  const readStartTime = (pid: number): string | null => {
+    const proc = w.procs.get(pid)
+    return proc?.alive === true ? startOf(proc) : null
+  }
   let report: Awaited<ReturnType<typeof retireStrayResidents>>
   try {
-    report = await retireStrayResidents({ kinds: ['worker'], deadlineMs, queryCommandLine })
+    report = await retireStrayResidents({ kinds: ['worker'], installId: INSTALL_ID, deadlineMs, readStartTime, queryCommandLine })
   } finally {
     Object.defineProperty(process, 'platform', realPlatform!)
     now.mockRestore()

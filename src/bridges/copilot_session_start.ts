@@ -424,6 +424,7 @@ function superviseWindowsSessionStart({ args, env, payload, deadline }) {
           const workerEnv = Object.assign({}, process.env)
           delete workerEnv.TG_SESSION_START_DEFER_WORKER
           try {
+            // No --install-id here: a sweep treats it as unconfirmed; it ends as the daemon does.
             const worker = spawn(process.execPath, [args[0], '--worker-daemon', '--claim-worker'], {
               env: workerEnv, cwd: require('node:os').tmpdir(), windowsHide: true, stdio: 'ignore',
               // owner: none, the daemon outlives this shim on purpose; dies when its pid file or data directory is gone, when it sits idle, or on worker stop.

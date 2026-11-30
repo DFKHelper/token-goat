@@ -131,6 +131,7 @@ beforeEach(() => {
 
 afterEach(() => {
   identity.query = null
+  tree.terminate = null
   // The retry-count DB helpers (bumpRetryCount/clearRetryCount in worker.ts) open a connection to `${DIR}/global.db` as a side effect of any transient-read-failure requeue or successful read, even for tests that inject a fake in-memory index callback and never otherwise touch the DB. Close it before removing DIR, or the still-open WAL handle makes rmSync fail with EPERM on Windows -- same pattern as the explicit closeDb(projectDb) calls elsewhere in this file, just applied unconditionally here since any test may now trigger it indirectly.
   closeDb(path.join(DIR, 'global.db'))
   fs.rmSync(DIR, { recursive: true, force: true })
@@ -451,7 +452,8 @@ describe('stopWorker', () => {
       throw Object.assign(new Error(code), { code })
     })
     try {
-      expect(stopWorker(DIR, undefined, { queryCommandLine: () => ({ status: 'failed' }) })).toBe(ended)
+      tree.terminate = () => false
+      expect(stopWorker(DIR, undefined, claimsToBeWorker(STAND_IN_LAUNCHER))).toBe(ended)
       expect(killSpy.mock.calls.filter(([pid, signal]) => pid === MISMATCHED_WORKER_PID && signal !== 0)).toHaveLength(1)
       // A denied kill leaves a live worker, so its pid file must survive (else the next start spawns a second worker); a process that exited first leaves nothing to name.
       expect(fs.existsSync(workerPidPath(DIR))).toBe(!ended)
@@ -468,7 +470,8 @@ describe('stopWorker', () => {
       throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
     })
     try {
-      expect(stopWorkerDetailed(DIR, undefined, { queryCommandLine: () => ({ status: 'failed' }) })).toEqual({ stopped: false, leftRunning: MISMATCHED_WORKER_PID })
+      tree.terminate = () => false
+      expect(stopWorkerDetailed(DIR, undefined, claimsToBeWorker(STAND_IN_LAUNCHER))).toEqual({ stopped: false, leftRunning: MISMATCHED_WORKER_PID })
       expect(fs.readFileSync(workerPidPath(DIR), 'utf8').trim()).toBe(String(MISMATCHED_WORKER_PID))
       expect(workerLeftRunningNote(MISMATCHED_WORKER_PID)).toContain(`pid ${MISMATCHED_WORKER_PID}) left running`)
       expect(workerLeftRunningNote(MISMATCHED_WORKER_PID)).toContain('EPERM')
