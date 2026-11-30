@@ -367,13 +367,13 @@ export async function cmdUpgrade(
   console.log(`[✓] token-goat successfully updated.`)
 }
 
-export type UpgradeOutcome = { ok: true } | { ok: false; message: string }
+export type UpgradeOutcome = { ok: true } | { ok: false; message: string; noNpm?: true }
 
 const MANUAL_INSTALL = 'npm install -g token-goat@latest'
 
 /** Installs the latest token-goat globally, then re-runs `token-goat install` from the NEW copy so hooks and bridge manifests match the code now installed. Never exits the process: `doctor --fix` calls this mid-repair. The worker and the resident hook servers are stopped first, because on Windows the native modules they hold open from the global install make npm's replace fail with EPERM; the next hook restarts both from the new copy. Resident processes of this install that neither the pid file nor a hook-server socket names (strays left by 2.9.30 daemons that never idled out) are ended the same way, as is every other worker and hook server that runs this install's launcher, whatever its TOKEN_GOAT_HOME: they run files the upgrade replaces and, on Windows, hold them open. */
 export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm()): Promise<UpgradeOutcome> {
-  if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself.` }
+  if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself.`, noNpm: true }
   let stoppedPid: number[] = []
   try {
     const { stopWorkerDetailed, workerLeftRunningNote, readPidFile } = await import('./worker_lifecycle.js')

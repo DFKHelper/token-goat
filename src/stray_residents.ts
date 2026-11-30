@@ -1,5 +1,6 @@
 /** Ends the token-goat resident processes of this install that no pid file or reachable hook server names any more, and every other worker and hook server running this launcher under any data directory. A 2.9.30 worker daemon never exits on idle, and a reclaimed pid-file slot never signalled the daemon it replaced, so those daemons piled up with nothing left that could stop them: `worker stop` and `upgrade` act only on the pid-file pid and on hook servers that answer. The match is by command line (see resident_process.ts), against the process table doctor already reads. */
 
+import * as path from 'node:path'
 import { readAllProcesses } from './cli_doctor_process.js'
 import { decideOutcome, type Identity, type KillFacts, type KillOutcome } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
@@ -82,7 +83,8 @@ interface MatchingPids {
 function homeOf(cmd: string, opts: RetireOptions): 'ours' | 'elsewhere' | 'unlabelled' {
   if (opts.dataDir === undefined) return 'ours'
   const named = residentDataDir(cmd)
-  if (named === null) return 'unlabelled'
+  // A relative or empty value resolves against the caller's cwd, so it names no home: unknown, never ours.
+  if (named === null || !path.isAbsolute(named)) return 'unlabelled'
   return sameDataDir(named, opts.dataDir) ? 'ours' : 'elsewhere'
 }
 
@@ -142,7 +144,7 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     facts.set(pid, { signalled: false, deadlinePassed: false, latest, aliveAfter: latest !== 'exited' })
   }
   // The second list can be seconds old by the time a later pid's turn comes: a pid the OS reused since is not ours, so its own command line is read again right before its kill.
-  const recheck = opts.queryCommandLine ?? (opts.readCommandLine !== undefined ? lineReaderAsQuery(opts.readCommandLine) : process.platform === 'win32' ? queryProcessCommandLine : null)
+  const recheck = opts.queryCommandLine ?? (opts.readCommandLine !== undefined ? lineReaderAsQuery(opts.readCommandLine) : queryProcessCommandLine)
   const entry = daemonEntryScript()
   const signalled: number[] = []
   for (const pid of found) {
@@ -150,17 +152,15 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
       facts.set(pid, { signalled: false, deadlinePassed: true, latest: 'ours', aliveAfter: true })
       continue
     }
-    if (recheck !== null) {
-      const latest = recheck(pid)
-      // A failed query or hidden line is no evidence, not a stranger: skip only a pid that is gone or reused.
+    const latest = recheck(pid)
+    // A failed query or hidden line is no evidence, not a stranger: skip only a pid that is gone or reused.
 
-      // The pid is neither signalled nor dropped from the report; reuse is what this re-read exists for.
-      const home = latest.status === 'found' && isResidentOfInstall(latest.commandLine, entry, opts.kinds) ? homeOf(latest.commandLine, opts) : 'not-resident'
-      const seen: Identity = latest.status === 'gone' ? 'exited' : latest.status === 'failed' || latest.commandLine.trim() === '' ? 'unknown' : home === 'ours' ? 'ours' : home === 'unlabelled' ? 'unknown' : 'reused'
-      if (seen !== 'ours') {
-        facts.set(pid, { signalled: false, deadlinePassed: false, latest: seen, aliveAfter: seen !== 'exited' })
-        continue
-      }
+    // The pid is neither signalled nor dropped from the report; reuse is what this re-read exists for.
+    const home = latest.status === 'found' && isResidentOfInstall(latest.commandLine, entry, opts.kinds) ? homeOf(latest.commandLine, opts) : 'not-resident'
+    const seen: Identity = latest.status === 'gone' ? 'exited' : latest.status === 'failed' || latest.commandLine.trim() === '' ? 'unknown' : home === 'ours' ? 'ours' : home === 'unlabelled' ? 'unknown' : 'reused'
+    if (seen !== 'ours') {
+      facts.set(pid, { signalled: false, deadlinePassed: false, latest: seen, aliveAfter: seen !== 'exited' })
+      continue
     }
     terminateProcessTree(pid, process.platform === 'win32')
     signalled.push(pid)
