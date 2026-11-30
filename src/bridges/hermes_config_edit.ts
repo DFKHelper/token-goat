@@ -1,7 +1,7 @@
 /** Line edit of Hermes config.yaml: adds token-goat's hook entries and plugin name beside the lines already there, so every other line, comment and blank line survives byte-identical. */
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
-/** The lines a block key owns: from the key through its last content line indented deeper than it. Blank and comment lines never end the block. */
+/** A block key's lines: the key to its last deeper-indented content line. Blank/comment lines never end it. */
 function blockEnd(lines: string[], start: number, keyIndent: number): number {
   let end = start
   for (let i = start + 1; i < lines.length; i += 1) {

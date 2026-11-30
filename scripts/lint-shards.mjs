@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ESLINT = path.join(ROOT, 'node_modules', 'eslint', 'bin', 'eslint.js')
-// limit: at most 3 eslint processes at once, each holding a TypeScript program; revisit-when: a shard's measured peak memory falls below 500 MB.
+// limit: max 3 eslint processes at once (each holds a TS program); revisit-when: shard peak memory < 500 MB
 const MAX_SHARDS = 3
 const live = new Set()
 
@@ -17,7 +17,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   })
 }
 
-/** Runs eslint on one path and resolves with its exit code and captured output; a signal or spawn error counts as a failure. */
+/** Runs eslint on one path: resolves to exit code and output; a signal or spawn error is a failure. */
 function runShard(target) {
   return new Promise((resolve) => {
     let output = ''

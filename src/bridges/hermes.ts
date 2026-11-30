@@ -4,7 +4,7 @@ import { hookCommandFor } from '../util.js'
 import { shimFailOpen, SHIM_RESOLVE_ENTRY } from './shim_fail_open.js'
 import { SHIM_REQUIRES } from './shim_common.js'
 
-// Child timeout for the shim's own token-goat run. The shim and the plugin each spawn token-goat directly, so neither timeout nests in the other.
+// Child timeout for the shim's token-goat run; shim and plugin each spawn it directly, so timeouts never nest.
 export const HERMES_SHIM_TIMEOUT_MS = 12_000
 
 /** Node source for the Hermes Agent hook shim. Hermes passes its event name as argv[2]; the shim maps it to a token-goat event, forwards the payload to `token-goat hook <event>` with TOKEN_GOAT_HARNESS_OVERRIDE=hermes, and answers in Hermes's contract. A second copy of the translation lives in src/bridges/hermes_hooks.ts; tests/hermes_hooks.test.ts pins both. */

@@ -1122,9 +1122,7 @@ export function applyExitOverride(command: Command): void {
   for (const sub of command.commands) applyExitOverride(sub)
 }
 
-/** The value of `--harness` (or `--harness=`) on a `hook` command line; sizes the watchdog cap. */
-
-// Read before cmdHook has put the harness in the environment.
+/** `--harness` (or `--harness=`) value of a `hook` line; read before cmdHook sets env; sizes watchdog cap. */
 export function hookHarnessFlag(argv: readonly string[]): string | undefined {
   const at = argv.findIndex((a) => a === '--harness' || a.startsWith('--harness='))
   if (at === -1) return undefined
