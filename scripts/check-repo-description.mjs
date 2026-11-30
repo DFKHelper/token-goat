@@ -70,11 +70,12 @@ export function endTree(child, { platform = process.platform, run = spawnSync } 
   return null
 }
 
-function runGhRepoView() {
+export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree } = {}) {
   return new Promise((resolve) => {
-    const child = spawn('gh', ['repo', 'view', REPO, '--json', 'description'], {
+    const child = spawnImpl('gh', ['repo', 'view', REPO, '--json', 'description'], {
       cwd: ROOT,
       windowsHide: true,
+      // owner: main, which awaits it; dies when gh exits, the timeout ends it, or SIGINT or SIGTERM does.
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'ignore'],
     })
@@ -82,22 +83,39 @@ function runGhRepoView() {
     let exited = false
     let timedOut = false
     let killNote = null
+    // A signal ends the gh tree and settles the wait; release() removes both listeners at settle.
+    const onSignal = (signal) => {
+      killNote = endTreeImpl(child)
+      resolve({ ok: false, reason: `interrupted by ${signal}${killNote ? `; ${killNote}` : ''}` })
+    }
+    const release = () => {
+      process.off('SIGINT', onSignal)
+      process.off('SIGTERM', onSignal)
+    }
+    process.on('SIGINT', onSignal)
+    process.on('SIGTERM', onSignal)
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk) => {
       stdout += chunk
     })
     const timer = setTimeout(() => {
       timedOut = true
-      if (!exited) killNote = endTree(child)
+      if (!exited) killNote = endTreeImpl(child)
     }, GH_TIMEOUT_MS)
     child.on('error', (err) => {
       clearTimeout(timer)
+      release()
       const reason = err.code === 'ENOENT' ? 'gh is not installed or not on PATH' : `gh could not start (${err.code ?? 'unknown error'})`
       resolve({ ok: false, reason })
+    })
+    // gh has been reaped once 'exit' fires, even while a grandchild holds stdout open and 'close' waits.
+    child.on('exit', () => {
+      exited = true
     })
     child.on('close', (code) => {
       exited = true
       clearTimeout(timer)
+      release()
       if (timedOut) resolve({ ok: false, reason: `gh repo view did not finish within ${GH_TIMEOUT_MS / 1000} s${killNote ? `; ${killNote}` : ''}` })
       else if (code !== 0) resolve({ ok: false, reason: `gh repo view exited ${code}; run gh auth status` })
       else resolve({ ok: true, stdout })
@@ -105,26 +123,26 @@ function runGhRepoView() {
   })
 }
 
-async function main() {
+export async function main({ viewRepo = runGhRepoView } = {}) {
   const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
   const shippedOcr = shippedOcrCount(readFileSync(path.join(ROOT, 'src', 'ocr_languages.ts'), 'utf8'))
   const readmeFilters = readmeFilterCount(readme)
 
-  const view = await runGhRepoView()
+  const view = await viewRepo()
   if (!view.ok) {
     console.log(`not verified: ${view.reason}`)
-    return 0
+    return 1
   }
   let description
   try {
     description = JSON.parse(view.stdout).description
   } catch {
     console.log('not verified: gh repo view returned output that is not JSON')
-    return 0
+    return 1
   }
   if (typeof description !== 'string') {
     console.log('not verified: gh repo view returned no description field')
-    return 0
+    return 1
   }
 
   const filterMatch = DESCRIPTION_FILTER_RE.exec(description)

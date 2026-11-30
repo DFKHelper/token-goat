@@ -28,6 +28,7 @@ function runShard(target) {
       live.delete(child)
       resolve({ target, code, output: output + extra })
     }
+    // owner: runShard; dies when eslint exits, or when SIGINT or SIGTERM ends it through live.
     const child = spawn(process.execPath, [ESLINT, target], { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     live.add(child)
     child.stdout.on('data', (chunk) => { output += chunk })

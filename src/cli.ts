@@ -1206,17 +1206,21 @@ export async function run(argv: string[] = process.argv, options: { armHookWatch
 }
 
 /** The last line of defence for `token-goat hook`: an exception or rejection nothing caught, or a host that closed the pipe, ends as the safe `{}` answer (when no answer has been written yet) and exit 0, never as a crash code the host reads as a refusal. */
-function installHookFailOpenHandlers(stdoutBytesAtStart: number): void {
+export function installHookFailOpenHandlers(stdoutBytesAtStart: number): void {
   const escape = (e: unknown): void => {
     try {
       err(`token-goat: hook failed open: ${formatCommandError(e)}`)
+    } catch {
+      // stderr is gone; the answer below must still go out.
+    }
+    try {
       if (stdoutBytesWritten() === stdoutBytesAtStart) {
         // False: the watchdog fired and is ending the process with its own `{}`.
         writeHookStdout('{}', () => process.exit(0))
         return
       }
     } catch {
-      // stderr or stdout is gone; the exit below is all that is left to do.
+      // stdout is gone; the exit below is all that is left to do.
     }
     process.exit(0)
   }
