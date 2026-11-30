@@ -18,9 +18,7 @@ ${SHIM_RESOLVE_ENTRY}
 
 ${shimFailOpen(`''`)}
 
-// Hermes event name -> token-goat hook event. A token-goat name maps to itself: the native client passes the
-// event it was run with to this shim and to the resident server, which speaks token-goat names.
-// The pre_llm_call answer is a context object, see shell_hooks.py.
+// Hermes event -> token-goat event; token-goat names map to themselves. pre_llm_call answers a context object.
 const EVENTS = { pre_tool_call: 'pre_tool_use', pre_llm_call: 'user_prompt_submit', pre_tool_use: 'pre_tool_use', user_prompt_submit: 'user_prompt_submit' }
 // Hermes tool_input key -> token-goat key, per tool; reversed when a rewrite comes back. Keep in step with hermes_hooks.ts.
 const KEYS = { read_file: { path: 'file_path' }, patch: { path: 'file_path' }, write_file: { path: 'file_path' }, search_files: { file_glob: 'glob' } }

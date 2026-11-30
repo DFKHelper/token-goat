@@ -63,7 +63,7 @@ export function checkMcpProcessHealth(processes: readonly ProcessInfo[] | Proces
     (process) => process.commandLine.trim() !== '' && !byPid.has(process.parentProcessId) && !isTokenGoatResidentProcess(process.commandLine),
   )
   const launchers = chromeLaunchers.length + playwrightLaunchers.length
-  const notJudged = unjudged.length === 0 ? '' : ` ${unjudged.length} node process${unjudged.length === 1 ? ' whose' : 'es whose'} command line Windows did not return ${unjudged.length === 1 ? 'was' : 'were'} not judged (pid ${unjudged.map((p) => p.processId).join(', ')}).`
+  const notJudged = unjudged.length === 0 ? '' : ` ${unjudged.length} node process${unjudged.length === 1 ? ' whose' : 'es whose'} command line Windows did not return ${unjudged.length === 1 ? 'was' : 'were'} not judged (pid ${unjudged.map((p) => p.processId).join(', ')}). Do not stop ${unjudged.length === 1 ? 'it' : 'them'} on this evidence.`
 
   if (launchers > 2 || orphanedNodeProcesses.length > 0) {
     const details: string[] = []
@@ -76,7 +76,7 @@ export function checkMcpProcessHealth(processes: readonly ProcessInfo[] | Proces
     return {
       name: 'MCP process health',
       status: 'warn',
-      message: `${details.join('; ')} detected. None of these are token-goat's own processes -- they are host-managed Node/MCP processes left by closed terminal or CLI sessions; confirm what each one is (the name shown above is a starting point) before stopping it with Stop-Process -Id <PID>.${notJudged}`,
+      message: `${details.join('; ')} detected.${notJudged} None of these are token-goat's own processes -- they are host-managed Node/MCP processes left by closed terminal or CLI sessions; confirm what each one is (the name shown above is a starting point) before stopping it with Stop-Process -Id <PID>.`,
     }
   }
 

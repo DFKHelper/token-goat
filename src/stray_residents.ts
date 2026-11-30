@@ -155,6 +155,7 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
       // Past the deadline: SIGKILL the pid's group, then the pid; this branch reads no process table itself.
       if (Date.now() >= deadline) {
         if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
+          // limit: a pid reused after re-judge is not caught; revisit-when: pidfd or start-time check exists
           try {
             process.kill(-pid, 'SIGKILL')
           } catch {

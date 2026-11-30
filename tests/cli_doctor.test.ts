@@ -98,6 +98,16 @@ describe('cli_doctor', () => {
       expect(result.status, result.message).toBe('ok')
       expect(result.message).not.toMatch(/\d+ orphaned|Stop-Process/)
       expect(result.message, 'the hidden row is named as not judged, never as a stranger').toMatch(/not judged \(pid 29764\)/)
+
+      // A real orphan beside the hidden row: the advice still names the orphan, and the hidden pid never follows Stop-Process.
+      const mixed = checkMcpProcessHealth([
+        { processId: 1, parentProcessId: 0, name: 'copilot.exe', commandLine: '' },
+        { processId: 5, parentProcessId: 999, name: 'node.exe', commandLine: 'scripts/selfimprove-scheduler.mjs' },
+        { processId: 29764, parentProcessId: 16676, name: 'node.exe', commandLine: '' },
+      ])
+      expect(mixed.message).toContain('1 orphaned Node process')
+      expect(mixed.message).toMatch(/not judged \(pid 29764\)/)
+      expect(mixed.message.slice(mixed.message.indexOf('Stop-Process')), 'the hidden pid is never advised for Stop-Process').not.toMatch(/29764/)
     })
 
     it("does not report token-goat's own detached indexing daemon as an orphan", () => {
