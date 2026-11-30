@@ -2,6 +2,7 @@
 
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
+import * as path from 'node:path'
 
 import { groupHasLiveMember, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
@@ -72,6 +73,17 @@ export function isResidentOfInstall(cmd: string, entryScript: string, kinds: rea
   const kind = /^\s+(?:(--worker-daemon)|(hook-server\s+run))(?=\s|$)/.exec(tail)
   if (kind === null) return false
   return kinds.includes(kind[1] === undefined ? 'hook-server' : 'worker')
+}
+
+/** The data directory a resident's command line names with `--data-dir <dir>`, or null when it names none. Read it only from a line isResidentOfInstall accepts. */
+export function residentDataDir(cmd: string): string | null {
+  const named = /\s--data-dir\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cmd)
+  return named === null ? null : (named[1] ?? named[2] ?? named[3] ?? null)
+}
+
+/** True when two data-directory spellings name one directory (resolved; case ignored on Windows, as foldForMatch does). */
+export function sameDataDir(a: string, b: string): boolean {
+  return foldForMatch(path.resolve(a)) === foldForMatch(path.resolve(b))
 }
 
 /** What asking the system for one process's command line found: the line (empty when the process exists but the system would not show it), that no such process exists, or that the question itself failed. A reader that folds the last two into one null is the bug class that let a failed query pass as a dead process. */

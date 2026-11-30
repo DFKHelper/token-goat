@@ -1,0 +1,172 @@
+/** doctor --fix without an upgrade ends this install's strays through retireStrayResidents, keeps the pid-file worker and the answering hook server, and signals nothing hidden, foreign, unlabelled or another home's resident. Driven through runDoctorRepair and runDoctorAndExit. PROVENANCE: FORMAT-DERIVED from src/cli_doctor_process.ts::readWindowsProcesses, which maps a null CommandLine to '' and keeps the Name; 'node.exe' is the Windows daemon executable name. HAND-DERIVED: the other install's launcher path, the other home and the browser row are synthetic command lines chosen to be no resident of this install. Pids sit above Linux pid_max and macOS 99999, so no real process holds one. */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+import type * as ChildProcessModule from 'node:child_process'
+import type * as DoctorProcessModule from '../src/cli_doctor_process.js'
+import type * as HookClientModule from '../src/hook_client.js'
+import type * as ResidentProcessModule from '../src/resident_process.js'
+import { runDoctorAndExit, runDoctorRepair } from '../src/cli_doctor.js'
+import * as cliUpgrade from '../src/cli_upgrade.js'
+import { INSTRUCTION_GATE_BEGIN, INSTRUCTION_GATE_END } from '../src/cli_doctor_guidance.js'
+import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
+import { residentDataDir } from '../src/resident_process.js'
+import { daemonEntryScript, workerPidPath } from '../src/worker_lifecycle.js'
+import { clearUpdateCheck, seedUpdateCheck } from './helpers/update-check.js'
+
+const spies = vi.hoisted(() => ({
+  terminate: vi.fn((_pid: number, _tree: boolean) => true),
+  table: vi.fn(),
+  query: vi.fn(),
+  servers: vi.fn(),
+  spawn: vi.fn(),
+}))
+
+vi.mock('../src/cli_doctor_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof DoctorProcessModule>()), readAllProcesses: spies.table }))
+vi.mock('../src/resident_process.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof ResidentProcessModule>()),
+  terminateProcessTree: spies.terminate,
+  queryProcessCommandLine: spies.query,
+}))
+vi.mock('../src/hook_client.js', async (importOriginal) => ({ ...(await importOriginal<typeof HookClientModule>()), serverStatuses: spies.servers }))
+vi.mock('node:child_process', async (importOriginal) => ({ ...(await importOriginal<typeof ChildProcessModule>()), spawnSync: spies.spawn }))
+
+const [STRAY, LIVE, HOOK, HIDDEN, FOREIGN, UNRELATED, OTHER_HOME, UNLABELLED] = [4_200_031, 4_200_032, 4_200_033, 4_200_034, 4_200_035, 4_200_036, 4_200_037, 4_200_038]
+
+const entry = daemonEntryScript()
+const workerLine = `node ${entry} --worker-daemon`
+const hookLine = `node ${entry} hook-server run`
+const foreignLine = 'node C:/other-install/dist/token-goat.mjs --worker-daemon'
+const row = (processId: number, commandLine: string, name = 'node') => ({ processId, parentProcessId: 1, name, commandLine })
+const killed = (): number[] => spies.terminate.mock.calls.map(([pid]) => pid)
+
+let lines: Map<number, string>
+let dataHome: string
+let userHome: string
+let projectRoot: string
+
+beforeEach(() => {
+  spies.terminate.mockClear()
+  spies.table.mockReset().mockReturnValue([])
+  spies.servers.mockReset().mockResolvedValue([])
+  spies.spawn.mockReset().mockReturnValue({ status: 0, error: undefined })
+  lines = new Map<number, string>()
+  spies.query.mockReset().mockImplementation((pid: number) => {
+    const line = lines.get(pid)
+    return line === undefined ? { status: 'gone' } : { status: 'found', commandLine: line }
+  })
+  vi.spyOn(console, 'log').mockImplementation(() => undefined)
+  dataHome = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-strays-data-'))
+  userHome = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-strays-home-'))
+  projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-strays-root-'))
+  vi.spyOn(process, 'cwd').mockReturnValue(projectRoot)
+  vi.stubEnv('HOME', userHome)
+  vi.stubEnv('USERPROFILE', userHome)
+  vi.stubEnv('TOKEN_GOAT_EMBEDDINGS_ENABLED', undefined)
+  vi.stubEnv('TOKEN_GOAT_OFFLINE', undefined)
+  vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(userHome, '.claude'))
+  vi.stubEnv('COPILOT_HOME', path.join(userHome, '.copilot'))
+  fs.mkdirSync(path.join(userHome, '.claude'))
+  fs.writeFileSync(path.join(userHome, '.claude', 'CLAUDE.md'), `${INSTRUCTION_GATE_BEGIN}\nGate body\n${INSTRUCTION_GATE_END}\n`)
+  seedUpdateCheck()
+  setHookSelftestRunnerForTesting(() => ({ status: 0, stdout: '{}', stderr: '' }))
+})
+
+afterEach(() => {
+  setHookSelftestRunnerForTesting(undefined)
+  clearUpdateCheck()
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+  fs.rmSync(dataHome, { recursive: true, force: true })
+  fs.rmSync(userHome, { recursive: true, force: true })
+  fs.rmSync(projectRoot, { recursive: true, force: true })
+})
+
+describe('doctor --fix without an upgrade', () => {
+  it('ends the stray worker and keeps the pid-file worker and the answering hook server', async () => {
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, stray), row(LIVE, workerLine), row(HOOK, hookLine)])
+    lines.set(STRAY, stray).set(LIVE, workerLine).set(HOOK, hookLine)
+    fs.writeFileSync(workerPidPath(dataHome), String(LIVE))
+    spies.servers.mockResolvedValue([{ pid: HOOK, slot: 0, version: '0.0.0', startedAt: 1, lastUsedAt: 1, served: 0, errors: 0 }])
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+    expect(result.repairs).toContain(`Ended stray token-goat background process pid ${STRAY}; no pid file or live hook server names it.`)
+    expect(result.notices).toContain(`Kept live: worker named by the pid file, pid ${LIVE}.`)
+    expect(result.notices).toContain(`Kept live: hook server, pid ${HOOK}.`)
+    expect(result.errors).toEqual([])
+  })
+
+  it('leaves a pid whose command line is hidden unconfirmed and never signals it', async () => {
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, stray), row(HIDDEN, '', 'node.exe')])
+    lines.set(STRAY, stray)
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+    expect(result.notices).toContain(`Left unconfirmed: pid ${HIDDEN} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+    expect(result.errors).toEqual([])
+  })
+
+  it('never signals a non-token-goat process or another install resident', async () => {
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(UNRELATED, '"chrome.exe" --type=renderer', 'chrome.exe'), row(FOREIGN, foreignLine), row(STRAY, stray)])
+    lines.set(UNRELATED, 'chrome.exe --type=renderer').set(FOREIGN, foreignLine).set(STRAY, stray)
+
+    await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+  })
+
+  it('never signals a resident of this launcher that serves another home, and leaves an unlabelled one unconfirmed', async () => {
+    const otherHome = path.join(userHome, 'other-home')
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    const otherLine = `${workerLine} --data-dir ${otherHome}`
+    spies.table.mockReturnValue([row(STRAY, stray), row(OTHER_HOME, otherLine), row(UNLABELLED, workerLine)])
+    lines.set(STRAY, stray).set(OTHER_HOME, otherLine).set(UNLABELLED, workerLine)
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+    expect(result.notices).toContain(`Left unconfirmed: pid ${UNLABELLED} may be a token-goat process, but its command line is hidden, unreadable, or names no data directory.`)
+  })
+
+  it('runs the retirement once on the upgrade path, inside performUpgrade, and not again from the repair', async () => {
+    vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
+    seedUpdateCheck('999.0.0')
+    spies.table.mockReturnValue([row(STRAY, workerLine)])
+    lines.set(STRAY, workerLine)
+    // The real performUpgrade runs; its npm install is stubbed to fail, so the rest of the upgrade stays out of the row.
+    spies.spawn.mockReturnValueOnce({ status: 1, error: undefined })
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+    expect(spies.table).toHaveBeenCalledTimes(2)
+    expect(spies.spawn).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['install']), expect.anything())
+    expect(result.errors.some((e) => e.startsWith('Upgrade to v999.0.0 failed'))).toBe(true)
+    expect(result.notices.some((n) => n.startsWith('Kept live'))).toBe(false)
+  })
+
+  it('signals nothing when doctor runs without --fix', async () => {
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, stray)])
+    lines.set(STRAY, stray)
+
+    await runDoctorAndExit({ dataDir: dataHome, rootDir: projectRoot, processes: [] })
+
+    expect(killed()).toEqual([])
+  })
+
+  it('reads the data directory a resident names, bare or quoted, and none when it names none', () => {
+    expect(residentDataDir(`${workerLine} --data-dir C:/h`)).toBe('C:/h')
+    expect(residentDataDir(`${workerLine} --data-dir "C:/My Homes/x"`)).toBe('C:/My Homes/x')
+    expect(residentDataDir(workerLine)).toBeNull()
+  })
+})
