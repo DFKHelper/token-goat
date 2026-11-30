@@ -62,6 +62,8 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const { retireStrayResidents, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
   const { readPidFile, daemonEntryScript } = await import('./worker_lifecycle.js')
   const { serverStatusSweep } = await import('./hook_client.js')
+  const { serverKeyPath } = await import('./hook_ipc.js')
+  const { readAllProcesses } = await import('./cli_doctor_process.js')
   const { isResidentOfInstall, queryProcessCommandLine } = await import('./resident_process.js')
   const live = new Map<number, string>()
   const workerPid = readPidFile(dir)
@@ -74,11 +76,15 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
       live.set(workerPid, 'worker named by the pid file')
     }
   }
+  // Read before the sweep: a later server is no candidate; an earlier one answers the sweep.
+  const keyAtStart = fs.existsSync(serverKeyPath(dir))
+  const tableAtStart = readAllProcesses()
+  const candidates = Array.isArray(tableAtStart) ? tableAtStart.map((p) => p.processId) : []
   const sweep = await serverStatusSweep(dir)
   for (const server of sweep.statuses) live.set(server.pid, 'hook server')
-  // An unsettled slot may hide a live server whose pid is not in `live`, so no hook server is ended this run.
-  const kinds = sweep.conclusive ? UPGRADE_RESIDENT_KINDS : UPGRADE_RESIDENT_KINDS.filter((kind) => kind !== 'hook-server')
-  const report = await retireStrayResidents({ kinds, skip: [...live.keys()], dataDir: dir })
+  // No key at the start: a hook server exits alone. Unsettled: a slot may hide one. Either way none is ended then.
+  const kinds = sweep.conclusive && keyAtStart ? UPGRADE_RESIDENT_KINDS : UPGRADE_RESIDENT_KINDS.filter((kind) => kind !== 'hook-server')
+  const report = await retireStrayResidents({ kinds, skip: [...live.keys()], dataDir: dir, candidates })
   const notTried = report.notTried ?? []
   const repairs = report.retired.map((pid) => `Ended stray token-goat background process pid ${pid}; no pid file or live hook server names it.`)
   const notices = [...live].map(([pid, label]) => `Kept live: ${label}, pid ${pid}.`)

@@ -17,6 +17,8 @@ export interface RetireOptions {
   readonly dataDir?: string
   /** Pids to leave alone: the daemon the pid file names, which the caller has just stopped on purpose. */
   readonly skip?: readonly number[]
+  /** When set, only these pids may be signalled: a resident that appeared after the caller read the table is never ended. */
+  readonly candidates?: readonly number[]
   /** Total time the sequential kill calls may take before the rest are left alone; defaults to the one-call bound, resident_process.ts::PROCESS_QUERY_TIMEOUT_MS. */
   readonly deadlineMs?: number
   /** Reads one pid's command line, just before that pid is signalled; a pid whose line no longer matches is left alone. Defaults to the real query on Windows, where a kill list can run for seconds and the OS may reuse a pid meanwhile, and to none elsewhere, where a signal follows the second list at once. */
@@ -95,7 +97,7 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
   const entry = daemonEntryScript()
   const skip = new Set([process.pid, ...(opts.skip ?? [])])
   // Deliberately every token-goat resident that runs THIS launcher, whatever its TOKEN_GOAT_HOME: an upgrade replaces the files all of them run from, and on Windows they hold native modules open and block the replacement; they restart on demand.
-  const others = table.filter((p) => !skip.has(p.processId))
+  const others = table.filter((p) => !skip.has(p.processId) && (opts.candidates === undefined || opts.candidates.includes(p.processId)))
   const residents = others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds))
   const unlabelled = residents.filter((p) => homeOf(p.commandLine, opts) === 'unlabelled')
   return { pids: residents.filter((p) => homeOf(p.commandLine, opts) === 'ours').map((p) => p.processId), hidden: [...others.filter(hidesItsCommandLine), ...unlabelled].map((p) => p.processId) }
