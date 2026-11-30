@@ -1123,10 +1123,13 @@ export function applyExitOverride(command: Command): void {
 }
 
 /** The value of `--harness` (or `--harness=`) on a `hook` command line, which sizes the watchdog's cap before cmdHook has put it in the environment. */
-function hookHarnessFlag(argv: readonly string[]): string | undefined {
+export function hookHarnessFlag(argv: readonly string[]): string | undefined {
   const at = argv.findIndex((a) => a === '--harness' || a.startsWith('--harness='))
   if (at === -1) return undefined
-  return argv[at]!.startsWith('--harness=') ? argv[at]!.slice('--harness='.length) : argv[at + 1]
+  if (argv[at]!.startsWith('--harness=')) return argv[at]!.slice('--harness='.length)
+  // A flag where the value should be means `--harness` has no value; the next flag is not a harness name.
+  const value = argv[at + 1]
+  return value === undefined || value.startsWith('-') ? undefined : value
 }
 
 /** Parse `argv` and dispatch. Sets `process.exitCode`; callers (main.ts) should let the process exit naturally so buffered stdout flushes first. */

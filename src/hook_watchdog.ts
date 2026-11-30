@@ -2,6 +2,8 @@
 import { Worker } from 'node:worker_threads'
 import { HOST_HOOK_TIMEOUT_MS, SHIM_FALLBACK_TIMEOUT_MS, SHIM_WATCHDOG_PARK_MS } from './bridges/shim_common.js'
 import { ENV_KEYS } from './constants.js'
+import { recordStat } from './stats.js'
+import { extractErrorMessage } from './util.js'
 
 /** The environment variable native/tg-hook sets on the Node command it falls back to, naming why the server did not answer (tg-hook's fallback.rs `REASON_ENV`). relay.ts re-exports it. */
 export const NATIVE_FALLBACK_ENV = 'TOKEN_GOAT_NATIVE_FALLBACK'
@@ -17,18 +19,26 @@ const ARMED = 0
 const MAIN_WROTE = 1
 const FIRED = 2
 
+/** The worker's `{}` write retries on EAGAIN; each pause doubles up to the cap, so the retries end after about 1.1 s and a first write that lands never pauses. */
+const WRITE_RETRIES = 60
+const WRITE_BACKOFF_CAP_MS = 20
+
+/** setTimeout fires after 1 ms for any delay above 2^31 - 1, so a deadline past it is clamped to this. */
+const TIMER_MAX_MS = 2_147_483_647
+
 // Runs in the worker (CommonJS under `eval`). Writes `{}` and ends the process only if it wins the flag; a lost flag means the main thread has claimed the answer, and a kill could cut a pipe write that is still in flight, so the worker then ends itself and touches nothing.
-const WATCHDOG_SOURCE = `
+export const WATCHDOG_SOURCE = `
 const { workerData } = require('node:worker_threads')
 const fs = require('node:fs')
 const flag = new Int32Array(workerData.flag)
+const pause = new Int32Array(new SharedArrayBuffer(4))
 setTimeout(() => {
   if (Atomics.compareExchange(flag, 0, ${ARMED}, ${FIRED}) !== ${ARMED}) {
     process.exit(0)
     return
   }
-  for (let tries = 0; tries < 50; tries++) {
-    try { fs.writeSync(1, '{}'); break } catch (e) { if (!e || e.code !== 'EAGAIN') break }
+  for (let tries = 0; tries < ${WRITE_RETRIES}; tries++) {
+    try { fs.writeSync(1, '{}'); break } catch (e) { if (!e || e.code !== 'EAGAIN') break; Atomics.wait(pause, 0, 0, Math.min(${WRITE_BACKOFF_CAP_MS}, 1 << Math.min(tries, 5))) }
   }
   process.kill(process.pid, 'SIGKILL')
 }, workerData.delayMs)
@@ -60,7 +70,7 @@ function hostTimeoutFor(harness: string | undefined): number {
 export function watchdogDelayMs(env: NodeJS.ProcessEnv, now: number, uptimeMs: number = Math.round(process.uptime() * 1000)): number | undefined {
   if (env[NATIVE_FALLBACK_ENV] !== undefined) return undefined
   const raw = env['TOKEN_GOAT_HOOK_DEADLINE_AT']
-  if (raw !== undefined && /^[0-9]{1,15}$/.test(raw)) return Math.max(1, Number(raw) - now - WATCHDOG_DEADLINE_MARGIN_MS)
+  if (raw !== undefined && /^[0-9]{1,15}$/.test(raw)) return Math.min(TIMER_MAX_MS, Math.max(1, Number(raw) - now - WATCHDOG_DEADLINE_MARGIN_MS))
   const cap = hostTimeoutFor(env[ENV_KEYS.HARNESS_OVERRIDE])
   const margin = Math.min(WATCHDOG_MARGIN_MS, Math.floor(cap / 3))
   // The cap counts from process start, which module load has already spent part of.
@@ -87,7 +97,7 @@ export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefi
     })
     // owner: this hook process; dies when the hook disarms it, the process exits, or its own deadline ends the process.
     worker.unref()
-    worker.on('error', () => {})
+    worker.on('error', (err) => recordStat('hook_watchdog_worker_error', 0, 0, undefined, extractErrorMessage(err)))
     current = {
       claimAnswer: () => Atomics.compareExchange(cell, 0, ARMED, MAIN_WROTE) === ARMED,
       watchdogWon: () => Atomics.load(cell, 0) === FIRED,
@@ -122,5 +132,6 @@ export function currentHookWatchdog(): HookWatchdog | undefined {
 
 /** Forget the armed watchdog, for a test that arms one per case. */
 export function resetHookWatchdog(): void {
+  current?.disarm()
   current = undefined
 }
