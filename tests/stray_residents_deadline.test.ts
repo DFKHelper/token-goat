@@ -10,7 +10,7 @@ import type * as WorkerLifecycleModule from '../src/worker_lifecycle.js'
 const spies = vi.hoisted(() => ({ terminate: vi.fn((_pid: number, _force: boolean) => true), table: vi.fn(), alive: vi.fn((_pid: number) => false) }))
 
 vi.mock('../src/cli_doctor_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof DoctorProcessModule>()), readAllProcesses: spies.table }))
-vi.mock('../src/resident_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof ResidentProcessModule>()), terminateProcessTree: spies.terminate, zombiePids: () => [] }))
+vi.mock('../src/resident_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof ResidentProcessModule>()), terminateProcessTree: spies.terminate, zombiePids: () => [], queryProcessStartTime: () => START }))
 vi.mock('../src/worker_lifecycle.js', async (importOriginal) => ({ ...(await importOriginal<typeof WorkerLifecycleModule>()), pidAlive: (pid: number) => spies.alive(pid) }))
 
 const { daemonEntryScript } = await import('../src/worker_lifecycle.js')
@@ -20,9 +20,11 @@ const { UPGRADE_RESIDENT_KINDS, describeRetirement, retireStrayResidents } = awa
 const PIDS = [4_200_001, 4_200_002, 4_200_003]
 
 /** Command lines: `node <launcher> --worker-daemon`, as resident_process.ts::isResidentOfInstall documents. */
-const workerLine = (): string => `node ${daemonEntryScript()} --worker-daemon`
-const hookServerLine = (): string => `node ${daemonEntryScript()} hook-server run --slot 1`
-const row = (processId: number, commandLine: string) => ({ processId, parentProcessId: 1, name: 'node', commandLine })
+const ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+const START = '2026-11-30T10:00:00.0000000+00:00'
+const workerLine = (): string => `node ${daemonEntryScript()} --worker-daemon --install-id ${ID}`
+const hookServerLine = (): string => `node ${daemonEntryScript()} hook-server run --slot 1 --install-id ${ID}`
+const row = (processId: number, commandLine: string) => ({ processId, parentProcessId: 1, name: 'node', commandLine, startTime: START })
 const killed = (): number[] => spies.terminate.mock.calls.map((call) => (call as unknown as number[])[0]!)
 
 beforeEach(() => {
@@ -33,7 +35,7 @@ beforeEach(() => {
 
 describe('retireStrayResidents deadline', () => {
   it('signals nobody past the deadline and reports every match it left', async () => {
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 0 })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 0 })
 
     expect(spies.terminate).not.toHaveBeenCalled()
     expect(report.notTried).toEqual(PIDS)
@@ -43,7 +45,7 @@ describe('retireStrayResidents deadline', () => {
   })
 
   it('signals every match when the deadline does not pass', async () => {
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
 
     expect(killed()).toEqual(PIDS)
     expect(report.notTried).toEqual([])
@@ -57,7 +59,7 @@ describe('retireStrayResidents deadline', () => {
     spies.alive.mockClear()
     spies.table.mockReturnValueOnce(PIDS.map((processId) => row(processId, workerLine())))
     spies.table.mockReturnValueOnce(PIDS.slice(1).map((processId) => row(processId, workerLine())))
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 0 })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 0 })
 
     expect(spies.alive, 'a pid past the deadline was probed').not.toHaveBeenCalledWith(PIDS[0])
     expect(report.notTried).toEqual(PIDS)
@@ -68,14 +70,14 @@ describe('retireStrayResidents just before each kill', () => {
   it('skips a pid whose command line no longer matches this install, though the list showed it', async () => {
     // The table says all three are daemons; by the time the loop reaches the second, the OS has given its pid to an unrelated process.
     const lines = new Map<number, string>([[PIDS[0]!, workerLine()], [PIDS[1]!, 'node C:/elsewhere/other.js --worker-daemon'], [PIDS[2]!, workerLine()]])
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: (pid) => lines.get(pid) ?? null })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: (pid) => lines.get(pid) ?? null })
 
     expect(killed()).toEqual([PIDS[0], PIDS[2]])
     expect(report.retired).toEqual([PIDS[0], PIDS[2]])
   })
 
   it('skips a pid whose command line can no longer be read', async () => {
-    await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: () => null })
+    await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: () => null })
 
     expect(killed()).toEqual([])
   })
@@ -86,7 +88,7 @@ describe('what upgrade ends', () => {
     spies.table.mockReturnValue([row(PIDS[0]!, workerLine()), row(PIDS[1]!, hookServerLine()), row(PIDS[2]!, 'node C:/elsewhere/other.js hook-server run')])
     const lines = new Map<number, string>([[PIDS[0]!, workerLine()], [PIDS[1]!, hookServerLine()]])
 
-    await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, deadlineMs: 1e12, readCommandLine: (pid) => lines.get(pid) ?? null })
+    await retireStrayResidents({ installId: ID, kinds: UPGRADE_RESIDENT_KINDS, deadlineMs: 1e12, readCommandLine: (pid) => lines.get(pid) ?? null })
 
     expect(killed()).toEqual([PIDS[0], PIDS[1]])
   })
@@ -94,7 +96,7 @@ describe('what upgrade ends', () => {
 
 describe('retireStrayResidents second POSIX pass', () => {
   // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits. process.kill is replaced, so no signal is sent.
-  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number; isAlive?: (pid: number) => boolean; clock?: { ms: number } } = {}) {
+  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number; isAlive?: (pid: number) => boolean; clock?: { ms: number }; readStartTime?: (pid: number) => string | null } = {}) {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
     const clock = options.clock ?? { ms: 0 }
     const now = vi.spyOn(Date, 'now').mockImplementation(() => clock.ms)
@@ -108,7 +110,7 @@ describe('retireStrayResidents second POSIX pass', () => {
     })
     Object.defineProperty(process, 'platform', { value: 'linux' })
     try {
-      const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: options.deadlineMs ?? 1_000, readCommandLine: workerLine })
+      const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: options.deadlineMs ?? 1_000, readCommandLine: workerLine, readStartTime: options.readStartTime })
       const secondPassKills = spies.terminate.mock.calls.filter((call) => (call as unknown as unknown[])[1] === true)
       return { report, kills: [...kill.mock.calls], secondPassKills }
     } finally {
@@ -117,6 +119,22 @@ describe('retireStrayResidents second POSIX pass', () => {
       kill.mockRestore()
     }
   }
+
+  it('does not force-end a first pid whose start time changed since its match, though its id still names this install', async () => {
+    // HAND-DERIVED: PIDS[0] is reused after its first end: its line keeps this install's id, but its start time is a later one.
+    const LATER = '2026-11-30T10:05:00.0000000+00:00'
+    const reads = new Map<number, number>()
+    const { secondPassKills } = await retireOnPosix({
+      deadlineMs: 1e12,
+      readStartTime: (pid) => {
+        const n = (reads.get(pid) ?? 0) + 1
+        reads.set(pid, n)
+        return pid === PIDS[0] && n > 1 ? LATER : START
+      },
+    })
+
+    expect(secondPassKills.map((call) => (call as unknown as number[])[0]), 'a reused pid was force-ended after its start time changed').toEqual([PIDS[1], PIDS[2]])
+  })
 
   it('sends each pid a SIGKILL to its group, and no tree kill, once the total deadline is spent', async () => {
     const { report, kills, secondPassKills } = await retireOnPosix()

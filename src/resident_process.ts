@@ -1,6 +1,7 @@
 /** Recognising, reading and ending token-goat's own resident background processes (the worker daemon and the hook servers) by command line. A process counts only when its command line both names a resident entry (`--worker-daemon`, `hook-server run`) and names this install's launcher script, never on its name alone: a node process that is not ours must never be signalled. Imports only Node built-ins and the Windows helpers, so worker_lifecycle.ts can use it on a hook's eager path. */
 
 import { spawnSync } from 'node:child_process'
+import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -73,14 +74,6 @@ export function isResidentOfInstall(cmd: string, entryScript: string, kinds: rea
   const kind = /^\s+(?:(--worker-daemon)|(hook-server\s+run))(?=\s|$)/.exec(tail)
   if (kind === null) return false
   return kinds.includes(kind[1] === undefined ? 'hook-server' : 'worker')
-}
-
-/** The --data-dir a resident line names, or null; read it only from a line isResidentOfInstall accepts. Our spawns put --data-dir last (hook_client.ts, worker_lifecycle.ts), so an unquoted value runs to the end of the line. */
-export function residentDataDir(cmd: string): string | null {
-  // Unquoted: runs to the end of the line, since ps prints argv unquoted and a path may hold a space.
-  const named = /\s--data-dir\s+(?:"([^"]+)"|'([^']+)'|([^\s"'][^\r\n]*))/.exec(cmd)
-  if (named === null) return null
-  return named[1] ?? named[2] ?? (named[3] ?? '').trimEnd()
 }
 
 /** Whether two data-dir spellings name one directory: resolved; case-folded on Windows, as foldForMatch. */
@@ -211,4 +204,87 @@ function endedAfterKill(pid: number, groupBusy?: TreeEndSeam['groupBusy']): bool
   if (survivors.length === 0) return true
   process.stderr.write(`[token-goat: pid ${pid} still running after SIGKILL]\n`)
   return false
+}
+
+/** Whether `cmd` carries `--install-id <id>` (or `=<id>`) with exactly `id` as the whole value. */
+export function ownsInstallId(cmd: string, id: string): boolean {
+  if (!INSTALL_ID_PATTERN.test(id)) return false
+  return new RegExp(`(?:^|\\s)--install-id(?:\\s+|=)${id}(?=\\s|$)`).test(cmd)
+}
+
+/** Whether `cmd` carries an `--install-id` with any value: a resident with none is unconfirmed. */
+export function hasInstallIdToken(cmd: string): boolean {
+  return /(?:^|\s)--install-id(?:\s+|=)\S/.test(cmd)
+}
+
+/** The start time of `pid` as the system reports it, or null when gone or unreadable; equality only. */
+export function queryProcessStartTime(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  const win = process.platform === 'win32'
+  const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p -and $null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`
+  const res = win
+    ? spawnSync(windowsPowerShellPath(), powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+    : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+  if (res.error !== undefined || res.status !== 0) return null
+  const out = res.stdout.trim()
+  return out === '' ? null : out
+}
+
+/** The data-dir file holding the install id: 32 lowercase hex characters, written once, never replaced. */
+export const INSTALL_ID_FILE = 'install-id'
+/** The shape of an install id: 128 random bits as 32 lowercase hex characters. */
+export const INSTALL_ID_PATTERN = /^[0-9a-f]{32}$/
+
+export type InstallIdRead = { status: 'ok'; id: string } | { status: 'absent' } | { status: 'unknown'; reason: string }
+
+export function installIdPath(dir: string): string {
+  return path.join(dir, INSTALL_ID_FILE)
+}
+
+/** Reads the id without creating it: absent when no file exists, unknown when unreadable or malformed. */
+export function readInstallId(dir: string): InstallIdRead {
+  let text: string
+  try {
+    text = fs.readFileSync(installIdPath(dir), 'utf8')
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    return code === 'ENOENT' ? { status: 'absent' } : { status: 'unknown', reason: code ?? 'the file cannot be read' }
+  }
+  const id = text.trim()
+  return INSTALL_ID_PATTERN.test(id) ? { status: 'ok', id } : { status: 'unknown', reason: 'the file does not hold a 32-character lowercase hex id' }
+}
+
+/** Reads the id, creating it whole via a private file hard-linked into place; a malformed file is kept. */
+export function ensureInstallId(dir: string): InstallIdRead {
+  const current = readInstallId(dir)
+  if (current.status !== 'absent') return current
+  const id = crypto.randomBytes(16).toString('hex')
+  const staged = path.join(dir, `${INSTALL_ID_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`)
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(staged, `${id}\n`, { flag: 'wx' })
+    // limit: no hard links leaves the id unknown (residents unconfirmed); revisit-when: one is reported
+    fs.linkSync(staged, installIdPath(dir))
+    return { status: 'ok', id }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return { status: 'unknown', reason: (e as Error).message }
+    const raced = readInstallId(dir)
+    return raced.status === 'absent' ? { status: 'unknown', reason: 'the file vanished while it was being created' } : raced
+  } finally {
+    fs.rmSync(staged, { force: true })
+  }
+}
+
+/** The argv pair a resident spawn carries; empty when the id is unknown, so a sweep never ends it. */
+export function installIdArgs(dir: string): string[] {
+  const read = ensureInstallId(dir)
+  return read.status === 'ok' ? ['--install-id', read.id] : []
+}
+
+/** The id a sweep ends residents by (null when unreadable: none ended), and the notice for a bad file. */
+export function sweepInstallId(dir: string): { installId: string | null; notice: string | null } {
+  const read = readInstallId(dir)
+  if (read.status === 'ok') return { installId: read.id, notice: null }
+  if (read.status === 'absent') return { installId: null, notice: null }
+  return { installId: null, notice: 'Install id unreadable, so no stray was ended.' }
 }

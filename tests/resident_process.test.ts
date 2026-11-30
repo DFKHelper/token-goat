@@ -188,10 +188,11 @@ describe('zombie detection', () => {
 
 describe('parsePsProcessList', () => {
   it('reads pid, parent pid and the whole command line of each row', () => {
-    const rows = parsePsProcessList(['    1     0 /sbin/init splash', '12345   987 node /opt/token-goat/dist/token-goat.mjs --worker-daemon', '', 'garbage line'].join('\n'))
+    // Provenance: FORMAT-DERIVED from `ps -o pid=,ppid=,lstart=,args=` (procps-ng man); HAND-DERIVED rows.
+    const rows = parsePsProcessList(['    1     0 Mon Nov  2 09:00:00 2026 /sbin/init splash', '12345   987 Mon Nov 30 10:00:00 2026 node /opt/token-goat/dist/token-goat.mjs --worker-daemon', '', 'garbage line'].join('\n'))
     expect(rows).toEqual([
-      { processId: 1, parentProcessId: 0, name: 'init', commandLine: '/sbin/init splash' },
-      { processId: 12345, parentProcessId: 987, name: 'node', commandLine: 'node /opt/token-goat/dist/token-goat.mjs --worker-daemon' },
+      { processId: 1, parentProcessId: 0, name: 'init', commandLine: '/sbin/init splash', startTime: 'Mon Nov  2 09:00:00 2026' },
+      { processId: 12345, parentProcessId: 987, name: 'node', commandLine: 'node /opt/token-goat/dist/token-goat.mjs --worker-daemon', startTime: 'Mon Nov 30 10:00:00 2026' },
     ])
   })
 })

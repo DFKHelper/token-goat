@@ -34,6 +34,20 @@ describe('a live worker whose command line the system hides', () => {
     expect(fs.existsSync(workerPidPath(dataDir())), 'the pid file of a worker left running was removed').toBe(true)
   })
 
+  // Provenance: HAND-DERIVED from resident_process.ts CommandLineQuery: empty line and failed query = unknown.
+  it.each([
+    ['an empty command line', { status: 'found', commandLine: '' } as const],
+    ['a failed query', { status: 'failed' } as const],
+  ])('never signals the pid when the identity is unknown (%s), and reports why it is left running', (_name, answer) => {
+    undo = plantDeniedWorker(dataDir())
+    const result = stopWorkerDetailed(dataDir(), undefined, { queryCommandLine: () => answer })
+    const signals = vi.mocked(process.kill).mock.calls.filter(([, signal]) => signal !== 0)
+    expect(signals, 'an unidentified pid was signalled').toEqual([])
+    expect(result).toEqual({ stopped: false, leftRunning: DENIED_WORKER_PID })
+    expect(workerLeftRunningNote(DENIED_WORKER_PID), 'the note gives no reason for an unsignalled pid').toContain('would not show whose process')
+    expect(fs.existsSync(workerPidPath(dataDir())), 'the pid file of a worker left running was removed').toBe(true)
+  })
+
   it('makes `worker stop` exit 1 with the note and keeps the pid file', async () => {
     undo = plantDeniedWorker(dataDir())
     const stdout: string[] = []

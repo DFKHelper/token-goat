@@ -11,7 +11,7 @@ import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
-import { type CommandLineQuery, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, sameDataDir, terminateProcessTree } from './resident_process.js'
+import { type CommandLineQuery, installIdArgs, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, sameDataDir, terminateProcessTree } from './resident_process.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
 
 /** Options shared by the in-thread and detached worker entry points. */
@@ -294,7 +294,7 @@ export interface StopWorkerResult {
 
 /** The line `worker stop` prints when the kill was denied: the process is still running and still named by its pid file. */
 export function workerLeftRunningNote(pid: number): string {
-  return `Worker (pid ${pid}) left running: the operating system denied the stop (EPERM), so it is owned by another user or runs elevated. Its pid file was kept so a new worker is not started beside it; stop it from an account with the same rights.`
+  return `Worker (pid ${pid}) left running: it was not stopped, because the operating system denied the stop (EPERM: owned by another user or elevated) or the system would not show whose process it is, so it was not signalled. Its pid file was kept so a new worker is not started beside it; stop it from an account with the same rights.`
 }
 
 /** Kill the detached worker for this project, if one is running. Returns true when a live worker was found and signalled; false when no pid file existed, the recorded pid was already dead, it is alive but proves no worker lease (no fresh heartbeat naming it, and a pid file older than the startup grace), the lease holder is not this install's worker (a reused pid: left alone, and its pid file dropped as stale), or the kill was denied (EPERM: still running, see {@link stopWorkerDetailed}). The pid file is removed in the killed, dead and stale cases so the slate is clean afterwards, and left in place in the lease-less and the EPERM cases: a live worker the stop could not end must stay named, or the next start spawns a second one beside it. */
@@ -302,20 +302,20 @@ export function stopWorker(dir: string = dataDir(), expectedPid?: number, opts: 
   return stopWorkerDetailed(dir, expectedPid, opts).stopped
 }
 
-/** What stopWorkerDetailed did with a pid: no live lease and nothing to end ('dead'), a live pid with no lease proof, left alone ('unproven'), a lease holder that is not this install's worker, left alone ('not-a-worker'), this process or its parent, refused ('refused'), the worker ended ('ended'), or the kill denied ('denied'). */
-type StopOutcome = 'unproven' | 'dead' | 'not-a-worker' | 'refused' | 'ended' | 'denied'
+/** What stopWorkerDetailed did with a pid; 'unidentified' is a pid the system would not show, left alone. */
+type StopOutcome = 'unproven' | 'dead' | 'not-a-worker' | 'refused' | 'ended' | 'denied' | 'unidentified'
 
 /** The worker a lease proves, ended according to who the pid really is. */
 function endLeaseHolder(pid: number, opts: StopWorkerOptions): StopOutcome {
   // Even a lease can name a reused pid (the daemon crashed inside the heartbeat window, or the pid file is a fresh claim over a dead one), so the command line decides, and only a confirmed worker loses its tree.
   const identity = judgeDaemonIdentity(pid, opts)
   const recheck = (): DaemonIdentity => judgeDaemonIdentity(pid, opts)
-  // 'unknown' is the query itself failing (the program missing, ENOENT, as `ps` is on a minimal image; a timeout; or an unexpected exit status) or the system showing no command line for the process (an elevated worker asked from a normal shell), which proves nothing about who owns the pid. This point is reached only for a live pid with a lease proof (a fresh heartbeat naming it, or a pid file younger than the startup grace), so the stop ends that one process, with no tree: failing closed would make `worker stop` do nothing wherever `ps` is missing, and the tree kill is kept for a confirmed worker.
+  // 'unknown' (failed query, or no command line shown) proves nothing about the pid: kept and never signalled.
   switch (identity) {
     case 'ours':
       return endDaemon(pid, 'tree', recheck)
     case 'unknown':
-      return endDaemon(pid, 'single', recheck)
+      return 'unidentified'
     case 'reused':
     case 'exited':
       return 'not-a-worker'
@@ -352,6 +352,7 @@ export function stopWorkerDetailed(dir: string = dataDir(), expectedPid?: number
   // A denied kill leaves a live worker: its pid file stays, since removing it would let the next start spawn a second worker beside it.
   switch (outcome) {
     case 'denied':
+    case 'unidentified':
       return { stopped: false, leftRunning: pid }
     case 'unproven':
       return { stopped: false, leftRunning: null }
@@ -655,7 +656,7 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
   const cwd = fs.existsSync(os.tmpdir()) ? os.tmpdir() : dir
   const child: ChildProcess = spawn(
     process.execPath,
-    [daemonEntryScript(), '--worker-daemon', '--data-dir', dir],
+    [daemonEntryScript(), '--worker-daemon', ...installIdArgs(dir), '--data-dir', dir],
     {
       cwd,
       // owner: none, the daemon outlives its launcher on purpose; dies when its pid file or data directory is gone, when it sits idle, or on `worker stop` (runWorkerLoop, runDetachedWorkerDaemon).

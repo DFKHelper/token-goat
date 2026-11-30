@@ -8,7 +8,7 @@ import type * as ResidentProcessModule from '../src/resident_process.js'
 const spies = vi.hoisted(() => ({ terminate: vi.fn(() => true), table: vi.fn(), query: vi.fn() }))
 
 vi.mock('../src/cli_doctor_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof DoctorProcessModule>()), readAllProcesses: spies.table }))
-vi.mock('../src/resident_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof ResidentProcessModule>()), terminateProcessTree: spies.terminate, queryProcessCommandLine: spies.query }))
+vi.mock('../src/resident_process.js', async (importOriginal) => ({ ...(await importOriginal<typeof ResidentProcessModule>()), terminateProcessTree: spies.terminate, queryProcessCommandLine: spies.query, queryProcessStartTime: () => START }))
 
 const { daemonEntryScript } = await import('../src/worker_lifecycle.js')
 const { describeRetirement, retireStrayResidents } = await import('../src/stray_residents.js')
@@ -16,12 +16,14 @@ const { describeRetirement, retireStrayResidents } = await import('../src/stray_
 /** Above Linux pid_max (4194304) and macOS 99999, so no real process holds one; none is signalled either, since the kill above is replaced. */
 const [LISTED, HIDDEN, SYSTEM] = [4_200_011, 4_200_012, 4_200_013]
 
-const workerLine = (): string => `node ${daemonEntryScript()} --worker-daemon`
+const ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+const START = '2026-11-30T10:00:00.0000000+00:00'
+const workerLine = (): string => `node ${daemonEntryScript()} --worker-daemon --install-id ${ID}`
 // FORMAT-DERIVED from src/cli_doctor_process.ts::readWindowsProcesses, which maps a row whose CommandLine is not a string (null for a process the caller may not inspect) to commandLine '' and keeps its Name; the 'node.exe' name is a daemon's executable on Windows.
 const hiddenNode = (processId: number) => ({ processId, parentProcessId: 1, name: 'node.exe', commandLine: '' })
 // HAND-DERIVED: an operating-system process with no command line at all, which every Windows list carries and which is no resident of any install.
 const systemRow = (processId: number) => ({ processId, parentProcessId: 0, name: 'System', commandLine: '' })
-const listedWorker = (processId: number) => ({ processId, parentProcessId: 1, name: 'node', commandLine: workerLine() })
+const listedWorker = (processId: number) => ({ processId, parentProcessId: 1, name: 'node', commandLine: workerLine(), startTime: START })
 const killed = (): number[] => spies.terminate.mock.calls.map((call) => (call as unknown as number[])[0]!)
 
 beforeEach(() => {
@@ -34,7 +36,7 @@ describe('retireStrayResidents over a process whose command line is hidden', () 
   it('reports a hidden node process as unconfirmed, signals nobody, and says so in the note', async () => {
     spies.table.mockReturnValue([hiddenNode(HIDDEN)])
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
 
     expect(spies.terminate).not.toHaveBeenCalled()
     expect(report.unconfirmed).toEqual([HIDDEN])
@@ -48,7 +50,7 @@ describe('retireStrayResidents over a process whose command line is hidden', () 
   it('ends the listed worker beside a hidden one, and reports only the hidden one as unconfirmed', async () => {
     spies.table.mockReturnValue([listedWorker(LISTED), hiddenNode(HIDDEN)])
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
 
     expect(killed()).toEqual([LISTED])
     expect(report.retired).toEqual([LISTED])
@@ -60,7 +62,7 @@ describe('retireStrayResidents over a process whose command line is hidden', () 
   it('reports a pid whose command line turns hidden between the list and its kill, and does not signal it', async () => {
     spies.table.mockReturnValue([listedWorker(LISTED)])
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: () => '' })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: () => '' })
 
     expect(spies.terminate).not.toHaveBeenCalled()
     expect(report.retired).toEqual([])
@@ -71,7 +73,7 @@ describe('retireStrayResidents over a process whose command line is hidden', () 
   it('reports a pid the first list showed and the second list hides as unconfirmed, never as another program', async () => {
     spies.table.mockReturnValueOnce([listedWorker(LISTED)]).mockReturnValueOnce([hiddenNode(LISTED)])
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: workerLine })
 
     expect(spies.terminate).not.toHaveBeenCalled()
     expect(report.retired).toEqual([])
@@ -81,7 +83,7 @@ describe('retireStrayResidents over a process whose command line is hidden', () 
   it('stays silent for an operating-system row with no command line, and for a pid that is gone', async () => {
     spies.table.mockReturnValue([systemRow(SYSTEM), listedWorker(LISTED)])
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, readCommandLine: () => null })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, readCommandLine: () => null })
 
     expect(spies.terminate).not.toHaveBeenCalled()
     expect(report.unconfirmed ?? []).toEqual([])
@@ -94,7 +96,7 @@ describe('retireStrayResidents over a pid whose command line query failed', () =
   it('reports the pid as unconfirmed, signals nobody, and says so in the note', async () => {
     spies.table.mockReturnValue([listedWorker(LISTED)])
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, queryCommandLine: () => ({ status: 'failed' }) })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, queryCommandLine: () => ({ status: 'failed' }) })
 
     expect(spies.terminate).not.toHaveBeenCalled()
     expect(report.retired).toEqual([])
@@ -108,7 +110,7 @@ describe('retireStrayResidents over a pid whose command line query failed', () =
   it('stays silent for a pid the query says is gone', async () => {
     spies.table.mockReturnValue([listedWorker(LISTED)])
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12, queryCommandLine: () => ({ status: 'gone' }) })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12, queryCommandLine: () => ({ status: 'gone' }) })
 
     expect(spies.terminate).not.toHaveBeenCalled()
     expect(report.unconfirmed ?? []).toEqual([])
@@ -120,7 +122,7 @@ describe('retireStrayResidents over a pid whose command line query failed', () =
     spies.table.mockReturnValue([listedWorker(LISTED)])
     spies.query.mockReturnValue({ status: 'failed' })
 
-    const report = await retireStrayResidents({ kinds: ['worker'], deadlineMs: 1e12 })
+    const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: 1e12 })
 
     expect(spies.query).toHaveBeenCalledWith(LISTED)
     expect(spies.terminate).not.toHaveBeenCalled()

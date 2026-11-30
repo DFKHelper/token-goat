@@ -13,6 +13,8 @@ export interface ProcessInfo {
   parentProcessId: number
   name: string
   commandLine: string
+  /** The start time as queryProcessStartTime reports it for the pid; absent when the table showed none. */
+  startTime?: string
 }
 
 /** Why the process list could not be read, in words doctor prints as they are. `transient` marks the one failure that running doctor again later can cure: a query that timed out on a loaded machine. */
@@ -85,7 +87,7 @@ export function checkMcpProcessHealth(processes: readonly ProcessInfo[] | Proces
 }
 
 function runProcessListCommand(): string {
-  const command = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress'
+  const command = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{n='StartTime';e={if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null }}} | ConvertTo-Json -Compress"
   const result = spawnSync(windowsPowerShellPath(), powerShellTextQueryArgs(command), {
     encoding: 'utf8',
     timeout: PROCESS_LIST_TIMEOUT_MS,
@@ -146,6 +148,7 @@ export function readWindowsProcesses(runCommand: () => string = runProcessListCo
         parentProcessId: value['ParentProcessId'],
         name: value['Name'],
         commandLine: typeof value['CommandLine'] === 'string' ? value['CommandLine'] : '',
+        ...(typeof value['StartTime'] === 'string' ? { startTime: value['StartTime'] } : {}),
       }]
     })
   } catch (e) {
@@ -154,19 +157,19 @@ export function readWindowsProcesses(runCommand: () => string = runProcessListCo
   }
 }
 
-/** The rows of `ps -A -ww -o pid=,ppid=,args=`: a pid, a parent pid and the full command line, with no header. A row that does not start with two numbers is skipped. `name` is the basename of the first word of the command line. */
+/** Rows of `ps -A -ww -o pid=,ppid=,lstart=,args=`: pid, parent, 24-char start, command line; no header. */
 export function parsePsProcessList(stdout: string): ProcessInfo[] {
   return stdout.split(/\r?\n/).flatMap((line): ProcessInfo[] => {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S.*)$/.exec(line)
+    const m = /^\s*(\d+)\s+(\d+) (.{24}) (\S.*)$/.exec(line)
     if (m === null) return []
-    const commandLine = m[3] ?? ''
-    return [{ processId: Number(m[1]), parentProcessId: Number(m[2]), name: (commandLine.split(/\s+/)[0] ?? '').split('/').pop() ?? '', commandLine }]
+    const commandLine = m[4] ?? ''
+    return [{ processId: Number(m[1]), parentProcessId: Number(m[2]), name: (commandLine.split(/\s+/)[0] ?? '').split('/').pop() ?? '', commandLine, startTime: (m[3] ?? '').trim() }]
   })
 }
 
 /** Every running process on a POSIX host, or a {@link ProcessListFailure} when `ps` could not be read. */
 function readPosixProcesses(): ProcessInfo[] | ProcessListFailure {
-  const result = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,args='], { encoding: 'utf8', timeout: PROCESS_LIST_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024 })
+  const result = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,lstart=,args='], { encoding: 'utf8', timeout: PROCESS_LIST_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024 })
   if (result.error !== undefined) {
     const code = (result.error as NodeJS.ErrnoException).code
     return code === 'ETIMEDOUT' ? { reason: `ps did not finish within ${PROCESS_LIST_TIMEOUT_MS / 1000}s`, transient: true } : { reason: result.error.message }
