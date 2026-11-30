@@ -107,7 +107,11 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
   // Every pid below gets its facts here and one outcome from decideOutcome at the end, so no list can disagree with another. A pid hidden in the later list is unconfirmed; one the first list showed and the second no longer does is a process that changed, and is not claimed as ended.
   const facts = new Map<number, KillFacts>()
   for (const pid of confirmed.hidden) facts.set(pid, { signalled: false, deadlinePassed: false, latest: 'unknown', aliveAfter: true })
-  for (const pid of listed.pids) if (!found.includes(pid)) facts.set(pid, { signalled: false, deadlinePassed: false, latest: 'reused', aliveAfter: true })
+  for (const pid of listed.pids) {
+    if (found.includes(pid)) continue
+    const latest = identityIn(confirmed, pid)
+    facts.set(pid, { signalled: false, deadlinePassed: false, latest, aliveAfter: latest !== 'exited' })
+  }
   // Each Windows kill is a taskkill of up to the per-call bound, and the list reached hundreds of daemons in the field: past one such bound in total the rest are reported, not waited on.
   const deadline = Date.now() + (opts.deadlineMs ?? PROCESS_QUERY_TIMEOUT_MS)
   // The second list can be seconds old by the time a later pid's turn comes: a pid the OS reused since is not ours, so its own command line is read again right before its kill.

@@ -43,8 +43,9 @@ const VALID_HOOK_EVENTS = new Set([
 
 export { SHIM_TRY_SERVER } from './shim_try_server.js'
 
-/** How long a process whose answer the watchdog owns waits for the worker to write `{}` and kill it, before ending itself with exit 0 and no output. The worker needs microseconds after winning the flag (a write retried at most 50 times, then the kill), so 1.5 s covers a starved host; it stays inside Grok's 5 s host timeout after Grok's 3 s shim deadline. Writing nothing is deliberate: the worker may already have written `{}`. */
+/** Wait for the watchdog's kill; its worker retries `{}` at most 60 times. 1.5 s covers a starved host. */
 export const SHIM_WATCHDOG_PARK_MS = 1_500
+// Grok's 5 s host timeout bounds it; writing nothing is deliberate, as the worker may have written `{}`.
 
 /** The shim side of the hook watchdog (hook_watchdog.ts): arm after the hook library import unless the shim's own timer already abandoned the call, and claim the one answer before the shim writes anything. Needs `shimAbandoned` from {@link shimFallbackTimeoutConst}; shared by every shim that calls the hook library in process. */
 export const SHIM_WATCHDOG = `let shimWatchdog
