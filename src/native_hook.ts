@@ -17,7 +17,7 @@ import { registerReset } from './reset.js'
 import { withRetryOnLock } from './util.js'
 
 /** The harnesses whose installers can wire the native client, spelled as tg-hook's `--harness` takes them. */
-export type NativeHarness = 'claudecode' | 'codex' | 'grok' | 'kimi' | 'copilot_cli'
+export type NativeHarness = 'claudecode' | 'codex' | 'grok' | 'kimi' | 'copilot_cli' | 'hermes'
 
 /** How the harness runs a hook's command string: `sh` for a POSIX shell (Git Bash for Claude Code on Windows), `powershell` for `powershell -Command`, `cmd` for `cmd.exe /d /s /c`. */
 export type HookShell = 'sh' | 'powershell' | 'cmd'

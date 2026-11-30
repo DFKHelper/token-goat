@@ -1,4 +1,5 @@
 /** Harness payload normalization: translate harness-specific tool payloads to token-goat's canonical internal shape before dispatch. Ports the payload-normalization slice of Python's hooks_cli.py. Response denormalization and hook dispatch now live in relay.ts / hook_registry.ts. */
+import { hermesCanonicalPayload } from './bridges/hermes_hooks.js'
 import { canonicalizeCopilotMcpToolName } from './copilot_mcp_names.js'
 import { COPILOT_CLI_TOOL_NAME_MAP } from './copilot_tool_names.js'
 import { ownGet } from './own_lookup.js'
@@ -12,7 +13,7 @@ const _LOG = {
 }
 
 /** Harness identifier: the Claude Code harness variant token-goat is running under. Determines payload/response shape translation. */
-export type Harness = 'claude' | 'codex' | 'copilot_cli' | 'gemini' | 'grok' | 'kimi' | 'qwen' | 'vscode' | 'antigravity'
+export type Harness = 'claude' | 'codex' | 'copilot_cli' | 'gemini' | 'grok' | 'hermes' | 'kimi' | 'qwen' | 'vscode' | 'antigravity'
 
 /** Hook payload: unstructured dict from harness stdin. The raw shape is harness-specific (camelCase in Claude, snake_case in Codex/Gemini). normalize_payload translates to internal PascalCase shape before dispatch. */
 export type HookPayload = Record<string, unknown>
@@ -520,6 +521,10 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
     result[ANTIGRAVITY_TOOL_NAME_KEY] = toolName
     result['_tg_harness'] = harness
     return result
+  }
+
+  if (harness === 'hermes') {
+    return hermesCanonicalPayload(obj)
   }
 
   if (harness === 'kimi') {

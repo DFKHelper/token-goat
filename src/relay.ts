@@ -100,7 +100,7 @@ export function buildEvent(eventName: HookEventName, payload: unknown): HookEven
 
 /** Map the env-detected harness ({@link detectHarness}) onto {@link Harness}, the narrower harness identifier {@link normalizePayload} understands. Codex, Gemini, and Grok all need tool-name remapping (their harness-native names never match the canonical names registerHook(..., { toolName }) filters on -- Grok's entire wire payload is also camelCase rather than snake_case, handled in hooks_cli.ts's grok branch); 'claudecode' / 'opencode' / 'generic' payloads already use canonical tool names and pass through unchanged. Uses detectHarness() (uncached) rather than getHarnessName(): each hook invocation is a fresh, short-lived process, so there is no benefit to memoizing and no stale-cache risk to worry about. */
 function harnessForNormalization(): Harness {
-  // detectHarness() (bridges/registry.ts) can return 'gemini' (or 'hermes' / 'openclaw') via env-var detection -- it is the single canonical implementation, unioned with the harness set compact.ts used to detect separately. installGemini() (bridges/gemini_install.ts) wires `token-goat hook <event>` directly into ~/.gemini/settings.json (no shim process like Codex's, so no other layer sets a harness flag) -- the child process inherits Gemini CLI's own environment (GEMINI_API_KEY / GOOGLE_API_KEY), so detectHarness() resolving to 'gemini' here is what makes normalizePayload()'s 'gemini' branch in hooks_cli.ts reachable for a real Gemini CLI install. hermes/openclaw still have no bridge/payload-writer, so they fall through to 'claude' unchanged for now.
+  // detectHarness() (bridges/registry.ts) can return 'gemini' (or 'hermes' / 'openclaw') via env-var detection -- it is the single canonical implementation, unioned with the harness set compact.ts used to detect separately. installGemini() (bridges/gemini_install.ts) wires `token-goat hook <event>` directly into ~/.gemini/settings.json (no shim process like Codex's, so no other layer sets a harness flag) -- the child process inherits Gemini CLI's own environment (GEMINI_API_KEY / GOOGLE_API_KEY), so detectHarness() resolving to 'gemini' here is what makes normalizePayload()'s 'gemini' branch in hooks_cli.ts reachable for a real Gemini CLI install. openclaw still has no bridge/payload-writer, so it falls through to 'claude' unchanged for now.
   const detected = detectHarness()
   if (detected === 'codex') return 'codex'
   if (detected === 'gemini') return 'gemini'
@@ -115,6 +115,8 @@ function harnessForNormalization(): Harness {
   if (detected === 'vscode') return 'vscode'
   // Antigravity's install wires `token-goat hook <event> --harness antigravity` (antigravity_install.ts), which sets TOKEN_GOAT_HARNESS_OVERRIDE=antigravity. Its payload nests the tool call as `toolCall: {name, args}` with PascalCase argument keys, so without this branch no tool-scoped handler would ever match.
   if (detected === 'antigravity') return 'antigravity'
+  // Hermes Agent's shim (src/bridges/hermes.ts) sets TOKEN_GOAT_HARNESS_OVERRIDE=hermes; without this branch its `terminal`/`read_file` calls reach dispatch unrenamed and every tool-scoped deny is lost.
+  if (detected === 'hermes') return 'hermes'
   return 'claude'
 }
 

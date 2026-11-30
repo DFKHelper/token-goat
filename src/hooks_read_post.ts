@@ -10,7 +10,7 @@ import { canQuoteArg, leadWithCommand, quotedArg } from './hint_suggestion_guard
 import { indexServedBody, planServedElisions, type ServedBody, servedRunNotice } from './served_lines.js'
 import { IDENTICAL_READ_MIN_BODY_BYTES, statSize } from './util.js'
 import { loadConfig } from './config.js'
-import { exportSessionState, getCompactedAt, getFileServedOutputs, markFileTruncated, markHintShown, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
+import { epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
 import { getBashOutput, storeBashOutputSync } from './bash_output_cache.js'
 import { writeSessionManifest } from './compact.js'
 import { store as snapshotStore } from './snapshots.js'
@@ -39,7 +39,7 @@ import { readEvidenceFileText, recordEvidence } from './evidence_cache.js'
 import { foldDetail } from './code_fold.js'
 import { ALIGNED_LAYOUT_NOTE, type FoldLayout, foldDelivery, foldedSectionsCommand, foldingEnabled, pushWithheld } from './fold_delivery.js'
 import { isStructuralRewriteAccepted, planMarkdownOutline, planSourceSkeleton, type StructuralFold } from './fold_structure.js'
-import { isDiffableSource, isSessionArtifactFile, isSourceExtension, quietContextOutput, recordActualSlice, relPathWithinRoot } from './hooks_read.js'
+import { HERMES_HASH_MAX_BYTES, hermesRereadKey, hermesRereadPathKey, isDiffableSource, isHermesWholeFileRead, isSessionArtifactFile, isSourceExtension, quietContextOutput, recordActualSlice, relPathWithinRoot, rereadDenyText } from './hooks_read.js'
 
 /** Extract tool response text from a post_tool_use Read event. */
 function extractReadOutput(raw: Record<string, unknown>): string {
@@ -445,7 +445,33 @@ export function postReadHandler(event: HookEvent): HookOutput {
   if (deliveredRaw !== null) forgetFoldedWindow(event)
   recordReadAsServedOutput(event, deliveredRaw)
   recordLastReadShape(event, respText, outlined !== null ? 'outline' : skeletoned !== null ? 'skeleton' : folded !== null ? 'fold' : null)
+  if (event.raw['_tg_harness'] === 'hermes') return hermesReadOutput(event, rewrite, out)
   return rewrite ?? out
+}
+
+/** Hermes' answer for a Read. The transform_tool_result plugin appends this answer's context to the result, so Hermes gets the re-read text the pre side passed on (hooks_read.ts hermesRereadPass), the structural hint `out` when no re-read was passed, and a rewrite keeps its bytes. The file is hashed only when a re-read was passed on this path, so a first read never reads its bytes twice. */
+function hermesReadOutput(event: HookEvent, rewrite: HookOutput | null, out: HookOutput): HookOutput {
+  const filePath = getFilePath(event)
+  const normalized = filePath === undefined ? undefined : normalizePath(filePath)
+  if (normalized === undefined || !isHermesWholeFileRead(event) || !wasHintShown(hermesRereadPathKey(normalized))) return rewrite ?? out
+  if ((statSize(normalized) ?? 0) > HERMES_HASH_MAX_BYTES) return rewrite ?? out
+  const hash = onceCurrentFileHash(normalized)()
+  if (hash === null || !wasHintShown(hermesRereadKey(normalized, hash))) return rewrite ?? out
+  const entry = getSessionFileEntry(normalized)
+  // The pre side already booked this read, so the count now holds one more read than the ones the text quotes.
+  const prior = Math.max(1, (entry !== undefined ? epochReadCounts(entry).reads : 1) - 1)
+  const text = rereadDenyText(normalized, prior)
+  // The structural hint and the dedup text travel together: the plugin appends one context string after the result.
+  const context = [contextOf(rewrite), contextOf(out), text].filter((part) => part !== '').join('\n\n')
+  if (rewrite === null) return quietContextOutput(context, [displaySafePath(normalized)])
+  return rewrite.hookType === 'rewriteOutput' ? { ...rewrite, context } : rewrite
+}
+
+/** The context a HookOutput carries, or '' when it carries none; a pass or a deny carries none. */
+function contextOf(output: HookOutput | null): string {
+  if (output === null) return ''
+  if (output.hookType === 'context' || output.hookType === 'rewriteOutput') return output.context ?? ''
+  return ''
 }
 
 /** Keep how much of the file this Read handed over, for postEditHandler to book an Edit that follows a partial one (read_shape.ts). A rewrite names itself; otherwise a harness truncation, then a window that stops short of the file, the latter decided from the response's own placement of the window (`startLine`, `numLines`, `totalLines`) when it carries one, since a window asked for past the end still delivers the whole file, and from the request alone when it does not. Elided lines are not a shortfall: they were withheld because the model already holds them. */

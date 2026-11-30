@@ -71,6 +71,11 @@ const SHELL_TRUE_BY_DESIGN: ReadonlyMap<string, string> = new Map([
   ['bridges/grok.ts', 'Generated hook shim, same shape and same closed-Set check as claudecode.ts.'],
   ['bridges/kimi.ts', 'Generated hook shim, same shape and same closed-Set check as claudecode.ts.'],
   [
+    'bridges/hermes.ts',
+    'Generated hook shim, same shape as claudecode.ts: Windows runs the global token-goat .cmd only through a shell. ' +
+      'main() checks argv[2] with hasOwnProperty against EVENTS before the spawn, so the spawned text is one of its constant values.',
+  ],
+  [
     'bridges/copilot_cli.ts',
     'Generated hook shim. Reads its event from argv and now gates on hasOwnProperty rather than a ' +
       'bare map lookup, which eight Object.prototype names satisfied.',

@@ -1,0 +1,266 @@
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { HookEvent } from '../src/hook_registry.js'
+import { HERMES_HASH_MAX_BYTES, hermesRereadKey, hermesRereadPass, hermesRereadPathKey, preReadHandler } from '../src/hooks_read.js'
+import { postReadHandler } from '../src/hooks_read_post.js'
+import { normalizePath } from '../src/paths.js'
+import { markHintShown, onceCurrentFileHash, wasHintShown } from '../src/session.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
+
+// Provenance: the Hermes read result is HAND-DERIVED from the { content, total_lines } shape the B6 rows in tests/hermes_blocking_fixes.test.ts pin for read_file; the Read events carry the _tg_harness tag src/hooks_cli.ts sets for a Hermes call.
+const dirs: string[] = []
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+})
+
+function newSession(): string {
+  return `s-hermes-reread-${process.pid}-${Math.random().toString(36).slice(2)}`
+}
+
+/** One load and one save per hook call, as relay.ts runs each hook, so state one call writes is what the next call reads. */
+function asHook<T>(sid: string, handle: () => T): T {
+  loadSessionState(sid)
+  try {
+    return handle()
+  } finally {
+    saveSessionState(sid)
+  }
+}
+
+function project(name: string, body: string): { root: string; file: string } {
+  const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hermes-reread-')))
+  dirs.push(root)
+  const file = normalizePath(path.join(root, name))
+  fs.writeFileSync(file, body)
+  return { root, file }
+}
+
+function readEvent(sid: string, root: string, file: string): HookEvent {
+  return { eventName: 'pre_tool_use', toolName: 'Read', toolInput: { file_path: file }, sessionId: sid, agentId: undefined, raw: { cwd: root, _tg_harness: 'hermes' } }
+}
+
+function readResult(sid: string, root: string, file: string, body: string): HookEvent {
+  return {
+    eventName: 'post_tool_use',
+    toolName: 'Read',
+    toolInput: { file_path: file },
+    sessionId: sid,
+    agentId: undefined,
+    raw: { cwd: root, _tg_harness: 'hermes', tool_response: { content: body, total_lines: body.split('\n').length } },
+  }
+}
+
+/** A first Hermes read, then the pre hook of the second read: the answer the model gets for the re-read. */
+function secondReadPre(name: string, body: string): ReturnType<typeof preReadHandler> {
+  const { root, file } = project(name, body)
+  const sid = newSession()
+  asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+  asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+  return asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+}
+
+/** The post answer for the second Hermes read, the one that carries the read-dedup text on the result (herm27 item 7). */
+function secondReadPost(name: string, body: string): ReturnType<typeof postReadHandler> {
+  const { root, file } = project(name, body)
+  const sid = newSession()
+  asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+  asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+  asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+  return asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+}
+
+/** A Hermes Read with an explicit window (offset and limit), as the model asks for a range. */
+function rangedEvent(sid: string, root: string, file: string, offset: number, limit: number): HookEvent {
+  return { ...readEvent(sid, root, file), toolInput: { file_path: file, offset, limit } }
+}
+
+describe('Hermes re-reads take the pass answer on every refusal branch (Ruling 23, item 1)', () => {
+  it('a content.json re-read passes instead of denying', () => {
+    expect(secondReadPre('content.json', '{"a": 1}\n').hookType).toBe('pass')
+    expect(JSON.stringify(secondReadPost('content.json', '{"a": 1}\n'))).toMatch(/was already read this session/)
+  })
+
+  it('a .env re-read passes instead of denying', () => {
+    expect(secondReadPre('.env', 'TOKEN_A=1\n').hookType).toBe('pass')
+  })
+
+  it('a structured .json of 8 KB or more re-read passes instead of denying', () => {
+    const body = JSON.stringify({ items: Array.from({ length: 400 }, (_, i) => ({ id: i, name: `item-${i}` })) }, null, 1) + '\n'
+    expect(body.length).toBeGreaterThanOrEqual(8192)
+    expect(secondReadPre('data.json', body).hookType).toBe('pass')
+    expect(JSON.stringify(secondReadPost('data.json', body))).toMatch(/was already read this session/)
+  })
+})
+
+describe('an edit between Hermes reads clears the read-dedup marker (item 5)', () => {
+  it('a read after an edit carries no "already read, unchanged" hint', () => {
+    const body = Array.from({ length: 2000 }, (_, i) => `export const value${i} = ${i}`).join('\n') + '\n'
+    const { root, file } = project('module.ts', body)
+    const sid = newSession()
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    asHook(sid, () => hermesRereadPass(file))
+    const repeat = asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    expect(JSON.stringify(repeat)).toMatch(/was already read this session/)
+    const edited = body.replace('value0 = 0', 'value0 = 1')
+    fs.writeFileSync(file, edited)
+    const after = asHook(sid, () => postReadHandler(readResult(sid, root, file, edited)))
+    expect(JSON.stringify(after)).not.toMatch(/was already read this session/)
+  })
+})
+
+describe('Hermes re-reads of a structured .html of 8 KB or more take the pass answer (item 7)', () => {
+  it('a structured .html re-read passes instead of denying', () => {
+    const body = '<!doctype html><html><body>' + Array.from({ length: 300 }, (_, i) => `<p id="item-${i}">item ${i}</p>`).join('\n') + '</body></html>\n'
+    expect(body.length).toBeGreaterThanOrEqual(8192)
+    expect(secondReadPre('page.html', body).hookType).toBe('pass')
+    expect(JSON.stringify(secondReadPost('page.html', body))).toMatch(/was already read this session/)
+  })
+})
+
+/** A 30-line source, the shape where a served-range deny fires: lines 1..20 are served by the first ranged read. Markdown is not used: its re-read answer is a section hint (context) on every host. */
+function servedSource(): string {
+  return Array.from({ length: 30 }, (_, i) => `const x${i} = "${'x'.repeat(32)}";`).join('\n') + '\n'
+}
+
+/** The post answer for a ranged read that delivered `shown` of a 30-line file. */
+function shownResult(sid: string, root: string, file: string, shown: string): HookEvent {
+  return { ...readResult(sid, root, file, shown), raw: { cwd: root, _tg_harness: 'hermes', tool_response: { content: shown, total_lines: 30 } } }
+}
+
+describe('a Hermes ranged re-read of served lines is refused, as on other hosts (herm27 item 2)', () => {
+  it('a ranged re-read of served lines denies on Hermes, as it does on Claude Code', () => {
+    const body = servedSource()
+    const { root, file } = project('ranged.ts', body)
+    const sid = newSession()
+    asHook(sid, () => preReadHandler(rangedEvent(sid, root, file, 1, 20)))
+    asHook(sid, () => postReadHandler(shownResult(sid, root, file, body.split('\n').slice(0, 20).join('\n'))))
+    expect(asHook(sid, () => preReadHandler(rangedEvent(sid, root, file, 1, 20))).hookType).toBe('deny')
+  })
+
+  it('repeated ranged re-reads keep denying, so paging stays bounded', () => {
+    const body = servedSource()
+    const { root, file } = project('paged.ts', body)
+    const sid = newSession()
+    asHook(sid, () => preReadHandler(rangedEvent(sid, root, file, 1, 20)))
+    asHook(sid, () => postReadHandler(shownResult(sid, root, file, body.split('\n').slice(0, 20).join('\n'))))
+    for (const offset of [1, 5, 9, 13]) {
+      expect(asHook(sid, () => preReadHandler(rangedEvent(sid, root, file, offset, 4))).hookType).toBe('deny')
+    }
+  })
+
+  it('a whole-file re-read of the same .md is not refused (Ruling 23)', () => {
+    const body = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    expect(secondReadPre('whole.md', body).hookType).not.toBe('deny')
+  })
+})
+
+describe('a Hermes re-read of a file over the hash cap skips the dedup text (herm27 item 6)', () => {
+  it('a 1 MiB text file re-read carries no "already read" text on the result', () => {
+    const body = 'a line of text\n'.repeat(Math.ceil((1024 * 1024 + 1) / 15))
+    expect(Buffer.byteLength(body)).toBeGreaterThan(1024 * 1024)
+    const { root, file } = project('big.txt', body)
+    const sid = newSession()
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    asHook(sid, () => hermesRereadPass(file))
+    expect(JSON.stringify(asHook(sid, () => postReadHandler(readResult(sid, root, file, body))))).not.toMatch(/was already read this session/)
+  })
+})
+
+function longTs(): string {
+  return Array.from({ length: 300 }, (_, i) => `export const value${i} = ${i} // padding padding padding`).join('\n') + '\n'
+}
+
+describe('a Hermes ranged read after whole re-reads carries no re-read text (herm29 item 1)', () => {
+  it('the post answer of a ranged read of unseen lines has no already-read text', () => {
+    const body = longTs()
+    const { root, file } = project('ranged-after.ts', body)
+    const sid = newSession()
+    asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    expect(asHook(sid, () => preReadHandler(rangedEvent(sid, root, file, 200, 40))).hookType).not.toBe('deny')
+    const slice = body.split('\n').slice(199, 239).join('\n') + '\n'
+    const ranged = { ...readResult(sid, root, file, slice), toolInput: { file_path: file, offset: 200, limit: 40 } }
+    expect(JSON.stringify(asHook(sid, () => postReadHandler(ranged)))).not.toMatch(/was already read this session/)
+  })
+})
+
+describe('a Hermes whole re-read quotes the count of earlier reads on every pass path (herm29 item 2)', () => {
+  it('each of five whole re-reads quotes the reads before it', () => {
+    const body = longTs()
+    const { root, file } = project('counted.ts', body)
+    const sid = newSession()
+    const quoted: Array<string | null> = []
+    for (let read = 1; read <= 5; read++) {
+      const pre = asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+      expect(pre.hookType, `read ${read} pre`).not.toBe('deny')
+      const post = JSON.stringify(asHook(sid, () => postReadHandler(readResult(sid, root, file, body))))
+      quoted.push(/was already read this session \(([^)]*)\)/.exec(post)?.[1] ?? null)
+    }
+    expect(quoted).toEqual([null, '1 read', '2 reads', '3 reads', '4 reads'])
+  })
+})
+
+describe('the Hermes hash cap is checked on both sides of a re-read (herm29 item 3)', () => {
+  const overCap = (): string => 'a line of text\n'.repeat(Math.ceil((HERMES_HASH_MAX_BYTES + 1) / 15))
+
+  it('the pass side marks no content key for a re-read over the cap', () => {
+    const body = overCap()
+    const { root, file } = project('pre-cap.txt', body)
+    const sid = newSession()
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    asHook(sid, () => hermesRereadPass(file))
+    const hash = onceCurrentFileHash(file)()
+    if (hash === null) throw new Error('hash unavailable for the over-cap fixture')
+    expect(asHook(sid, () => wasHintShown(hermesRereadKey(file, hash)))).toBe(false)
+  })
+
+  it('the post side adds no already-read text over the cap even when both markers are set', () => {
+    const body = overCap()
+    const { root, file } = project('post-cap.txt', body)
+    const sid = newSession()
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
+    asHook(sid, () => {
+      const hash = onceCurrentFileHash(file)()
+      if (hash === null) throw new Error('hash unavailable for the over-cap fixture')
+      markHintShown(hermesRereadPathKey(file))
+      markHintShown(hermesRereadKey(file, hash))
+    })
+    expect(JSON.stringify(asHook(sid, () => postReadHandler(readResult(sid, root, file, body))))).not.toMatch(/was already read this session/)
+  })
+})
+
+describe('a Hermes Grep on a fully read doc answers as it does on Claude Code (herm29 item 5)', () => {
+  it('Grep of a whole-read .md gets the same hook answer on both hosts', () => {
+    const body = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    const { root, file } = project('grep-doc.md', body)
+    const answerFor = (harness: boolean): { hookType: string; sid: string } => {
+      const sid = newSession()
+      const raw = harness ? { cwd: root, _tg_harness: 'hermes' } : { cwd: root }
+      const read = readEvent(sid, root, file)
+      const grep: HookEvent = { eventName: 'pre_tool_use', toolName: 'Grep', toolInput: { path: file, pattern: 'line 3' }, sessionId: sid, agentId: undefined, raw }
+      asHook(sid, () => preReadHandler({ ...read, raw }))
+      asHook(sid, () => postReadHandler({ ...readResult(sid, root, file, body), raw: { ...raw, tool_response: { content: body, total_lines: 41 } } }))
+      // Four other reads push the doc out of the recently read set that protects it (isProtectedRecentRead, default 4).
+      for (let i = 1; i <= 4; i++) {
+        const other = path.join(root, `other-${i}.ts`)
+        fs.writeFileSync(other, `export const other${i} = ${i}\n`)
+        const otherRead = { ...readEvent(sid, root, other), raw }
+        asHook(sid, () => preReadHandler(otherRead))
+        asHook(sid, () => postReadHandler({ ...readResult(sid, root, other, `export const other${i} = ${i}\n`), raw: { ...raw, tool_response: { content: `export const other${i} = ${i}\n`, total_lines: 2 } } }))
+      }
+      return { hookType: asHook(sid, () => preReadHandler(grep)).hookType, sid }
+    }
+    const hermes = answerFor(true)
+    const claude = answerFor(false)
+    expect(claude.hookType).toBe('deny')
+    expect(hermes.hookType).toBe(claude.hookType)
+    expect(asHook(hermes.sid, () => wasHintShown(hermesRereadPathKey(file)))).toBe(false)
+  })
+})

@@ -108,6 +108,8 @@ const ADJUDICATED: Readonly<Record<string, string>> = {
   'hooks_edit.ts::postEditHandler': 'Wrapper over postEditHandlerInner. Interpolates nothing of its own.',
   'hooks_read.ts::preReadHandler': 'Wrapper over preReadHandlerInner. Interpolates nothing of its own.',
   'hooks_read_post.ts::postReadHandler': 'Wrapper over postReadHandlerInner. Interpolates nothing of its own.',
+  'hooks_read_post.ts::hermesReadOutput':
+    'Hermes-only re-read hint. Its text comes from rereadDenyText, the same builder the pre-read deny uses: the basename goes through displaySafePath, the surgicalHint names go through escapeHintName (drop-then-escape), the read count is an integer, and the recall id is a hexadecimal id from getFileServedOutputs. The path reaches the channel only as the displaySafePath correlator.',
   'image_shrink.ts::preReadImageHandler':
     'Wrapper that dispatches to finalizeShrinkResult, adjudicated above. Interpolates nothing of its own.',
 }

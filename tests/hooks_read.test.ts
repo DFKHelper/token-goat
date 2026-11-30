@@ -17,12 +17,13 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 const _testConfigPath = tempConfigPath('tg-hooks-read-config-test.toml')
 
 import type { HookEvent } from '../src/hook_registry.js'
+import type { HookOutput } from '../src/types.js'
 import { preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { buildLineDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionId, importSessionState, markCompacted } from '../src/session.js'
+import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
 import { saveSessionState, SESSIONS_SUBDIR } from '../src/session_store.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
 import { storeCompact, setSkillOutputsDirForTesting, contentHash } from '../src/skill_cache.js'
@@ -2742,8 +2743,7 @@ content here` },
     expect(result.hookType).toBe('pass')
   })
 
-  // Item 8: the memory-specific re-read deny is gone; memory files take the generic markdown path.
-  // HAND-DERIVED: a re-read of a memory file whose content changed on disk (no snapshot to diff) must not be hard-denied on the false premise that memory files never change mid-session.
+  // Item 8: the memory-specific re-read deny is gone; memory files take the generic markdown path. HAND-DERIVED: a re-read of a memory file whose content changed on disk (no snapshot to diff) must not be hard-denied on the false premise that memory files never change mid-session.
   it('a memory/MEMORY.md re-read after an outside change, with no snapshot, is not hard-denied', () => {
     pinProtectRecentReadsToZero()
     const dir = path.join(os.tmpdir(), `tg-mem-${process.pid}`)
@@ -4383,8 +4383,7 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       }
     })
 
-    // HAND-DERIVED: a 600-line function. Paging still locks inside it, but the hint must preserve
-    // the requested window rather than redirecting to the entire much-larger function.
+    // HAND-DERIVED: a 600-line function. Paging still locks inside it, but the hint must preserve the requested window rather than redirecting to the entire much-larger function.
     it('denies the 4th ranged read inside a much-larger indexed symbol with a window-sized command', () => {
       const p = path.join(os.tmpdir(), `tg-paging-inside-symbol-${process.pid}-${Math.random().toString(36).slice(2)}.ts`)
       const bodyLines = Array.from({ length: 598 }, (_, i) => `  step${i}()`).join('\n')
@@ -4460,8 +4459,7 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       expect(rFull.hookType).not.toBe('deny')
     })
 
-    // HAND-DERIVED: ten 30-line Python functions. Copilot's normalized wire shape must preserve
-    // a window-sized escape command and lock both adjusted retries, without post_tool_use.
+    // HAND-DERIVED: ten 30-line Python functions. Copilot's normalized wire shape must preserve a window-sized escape command and lock both adjusted retries, without post_tool_use.
     it('names the requested window in the paging deny and locks adjusted range retries', () => {
       const p = path.join(os.tmpdir(), `tg-paging-once-${process.pid}-${Math.random().toString(36).slice(2)}.py`)
       fs.writeFileSync(p, Array.from({ length: 10 }, (_, k) => ['def fn_' + k + '():', ...Array.from({ length: 29 }, (_, i) => '    v' + i + ' = ' + i)].join('\n')).join('\n') + '\n')
@@ -4658,5 +4656,63 @@ describe('the repeated-range deny falls back to file identity when there is no s
 
     const r2 = preReadHandler(makeHookEvent({ toolName: 'view', toolInput: { file_path: p, view_range: [15, 25] }, sessionId: 'test' }))
     expect(r2.hookType).not.toBe('deny')
+  })
+})
+
+// Hermes Agent's only blocking answer is exit 2, which would take the read away, so a second read of an unchanged doc file passes for Hermes and the plugin appends the read-dedup text to the result (Ruling 23). Other harnesses keep the deny.
+describe('a second read of an unchanged doc file, by harness', () => {
+  const content = 'alpha line for the dogfood\nsecond line\n'
+
+  function secondReadPre(p: string, harness: string | undefined): HookOutput {
+    recordFileRead(normalizePath(p))
+    const raw: Record<string, unknown> = harness === undefined ? {} : { _tg_harness: harness }
+    return preReadHandler({ ...readEvent(p), raw })
+  }
+
+  function firstReadPost(p: string, harness: string | undefined): void {
+    const raw: Record<string, unknown> = { tool_response: content }
+    if (harness !== undefined) raw['_tg_harness'] = harness
+    postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: undefined, raw })
+  }
+
+  it('passes the hermes re-read and appends the read-dedup text to its result', () => {
+    const cfg = defaultConfig()
+    cfg.hints.protect_recent_reads = 0
+    saveConfig(cfg)
+
+    const p = makeTmpFileNamed('hermes-reread.txt', content)
+    firstReadPost(p, 'hermes')
+    const pre = secondReadPre(p, 'hermes')
+    expect(pre.hookType).toBe('pass')
+
+    const post = postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: undefined, raw: { _tg_harness: 'hermes', tool_response: content } })
+    expect(post.hookType).toBe('context')
+    if (post.hookType === 'context') expect(post.context).toContain('was already read this session')
+  })
+
+  it('books a hermes re-read pass as a read, so the file read count rises', () => {
+    const cfg = defaultConfig()
+    cfg.hints.protect_recent_reads = 0
+    saveConfig(cfg)
+
+    const p = makeTmpFileNamed('hermes-reread-booked.txt', content)
+    firstReadPost(p, 'hermes')
+    const before = getSessionFileEntry(p)?.readCount ?? 0
+    const pre = preReadHandler({ ...readEvent(p), raw: { _tg_harness: 'hermes' } })
+    expect(pre.hookType).toBe('pass')
+    expect(getSessionFileEntry(p)?.readCount).toBe(before + 1)
+  })
+
+
+  it('keeps the deny for a harness that is not Hermes', () => {
+    const cfg = defaultConfig()
+    cfg.hints.protect_recent_reads = 0
+    saveConfig(cfg)
+
+    const p = makeTmpFileNamed('claude-reread.txt', content)
+    firstReadPost(p, undefined)
+    const pre = secondReadPre(p, undefined)
+    expect(pre.hookType).toBe('deny')
+    if (pre.hookType === 'deny') expect(pre.message).toContain('unchanged since last read')
   })
 })

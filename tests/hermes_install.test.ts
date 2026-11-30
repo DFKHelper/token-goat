@@ -1,0 +1,310 @@
+import { createHash } from 'node:crypto'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { dump as dumpYaml, load as loadYaml } from 'js-yaml'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { hermesHookCommandFor } from '../src/bridges/hermes.js'
+import { createdBackupsFor } from '../src/bridges/created_configs.js'
+import { HERMES_EVENT_TO_TG } from '../src/bridges/hermes_hooks.js'
+import {
+  HermesConfigParseError,
+  HermesConfigRefusedError,
+  hermesHomeDir,
+  installHermes,
+  uninstallHermes,
+} from '../src/bridges/hermes_install.js'
+import { SHIM_FALLBACK_TIMEOUT_MS, SHIM_FILE } from '../src/bridges/shim_common.js'
+import { bundleTg, makeBundleProject } from './helpers/bundle.js'
+
+// provenance: FORMAT-DERIVED from herm3 probe_report.md "Final config.yaml used" (C:/tgwt/hermes_probe), hook shape only.
+const PROBE_CONFIG = `plugins:
+  enabled:
+    - tgprobe
+hooks:
+  pre_tool_call:
+    - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"
+      matcher: "read_file"
+      timeout: 20
+`
+
+function sha256(file: string): string {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+}
+
+function readYaml(file: string): Record<string, unknown> {
+  return loadYaml(fs.readFileSync(file, 'utf8')) as Record<string, unknown>
+}
+
+describe('installHermes / uninstallHermes', () => {
+  let tmp: string
+  let home: string
+  let configPath: string
+  let shimPath: string
+  let pluginDir: string
+  let previousHome: string | undefined
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hermes-install-'))
+    home = path.join(tmp, 'hermes')
+    previousHome = process.env.HERMES_HOME
+    process.env.HERMES_HOME = home
+    configPath = path.join(home, 'config.yaml')
+    shimPath = path.join(home, 'hooks', SHIM_FILE)
+    pluginDir = path.join(home, 'plugins', 'token-goat')
+  })
+
+  afterEach(() => {
+    if (previousHome === undefined) delete process.env.HERMES_HOME
+    else process.env.HERMES_HOME = previousHome
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  it('fresh install then uninstall leaves no config, shim or plugin dir', () => {
+    installHermes()
+    expect(fs.existsSync(configPath)).toBe(true)
+    expect(fs.existsSync(shimPath)).toBe(true)
+    expect(fs.existsSync(pluginDir)).toBe(true)
+    uninstallHermes()
+    expect(fs.existsSync(configPath)).toBe(false)
+    expect(fs.existsSync(shimPath)).toBe(false)
+    expect(fs.existsSync(pluginDir)).toBe(false)
+  })
+
+  it('install then uninstall over an existing config restores its sha256 exactly', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, PROBE_CONFIG)
+    const before = sha256(configPath)
+    installHermes()
+    expect(sha256(configPath)).not.toBe(before)
+    uninstallHermes()
+    expect(sha256(configPath)).toBe(before)
+    expect(createdBackupsFor(configPath)).toEqual([])
+  })
+
+  it('a second install changes no byte', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, PROBE_CONFIG)
+    installHermes()
+    const files = [configPath, shimPath, path.join(pluginDir, 'plugin.yaml'), path.join(pluginDir, '__init__.py')]
+    const first = files.map((f) => fs.readFileSync(f))
+    const second = installHermes()
+    expect(second.alreadyInstalled).toBe(true)
+    expect(files.map((f) => fs.readFileSync(f))).toEqual(first)
+  })
+
+  it('refuses a config whose comments a rewrite would drop, leaving it unchanged, and names the hooks', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = `# my hooks, kept by hand\n${PROBE_CONFIG}`
+    fs.writeFileSync(configPath, original)
+    let caught: unknown
+    try {
+      installHermes()
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(HermesConfigRefusedError)
+    const snippet = (caught as HermesConfigRefusedError).snippet
+    expect(snippet).toContain('pre_tool_call:')
+    expect(snippet).toContain('command:')
+    expect(snippet).toContain('token-goat')
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+    expect(fs.existsSync(shimPath)).toBe(false)
+    expect(fs.existsSync(pluginDir)).toBe(false)
+  })
+
+  it('writes each hook command equal to hermesHookCommandFor for its token-goat event', () => {
+    installHermes()
+    const hooks = readYaml(configPath).hooks as Record<string, { command: string }[]>
+    for (const [hermesEvent, tgEvent] of HERMES_EVENT_TO_TG) {
+      expect(hooks[hermesEvent][0].command).toBe(hermesHookCommandFor(shimPath, tgEvent))
+    }
+  })
+
+  it('lists token-goat once in plugins.enabled and keeps the other plugin', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, PROBE_CONFIG)
+    installHermes()
+    installHermes()
+    expect((readYaml(configPath).plugins as { enabled: unknown[] }).enabled).toEqual(['tgprobe', 'token-goat'])
+  })
+
+  it('never writes hooks_auto_accept or HERMES_ACCEPT_HOOKS into config or shim', () => {
+    installHermes()
+    const pattern = /hooks_auto_accept|HERMES_ACCEPT_HOOKS/
+    expect(fs.readFileSync(configPath, 'utf8')).not.toMatch(pattern)
+    expect(fs.readFileSync(shimPath, 'utf8')).not.toMatch(pattern)
+  })
+
+  it('uses HERMES_HOME as the home, ahead of the platform default', () => {
+    expect(hermesHomeDir()).toBe(path.resolve(home))
+    installHermes()
+    expect(fs.existsSync(configPath)).toBe(true)
+  })
+
+  it('refuses an unparseable config before any write', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, 'plugins: [\n')
+    expect(() => installHermes()).toThrow(HermesConfigParseError)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('plugins: [\n')
+    expect(fs.existsSync(shimPath)).toBe(false)
+  })
+
+  it('uninstall with no backup strips only token-goat entries and keeps the user hook', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, PROBE_CONFIG)
+    installHermes()
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+    uninstallHermes()
+    const after = readYaml(configPath)
+    expect(Object.keys(after.hooks as Record<string, unknown>)).toEqual(['pre_tool_call'])
+    const kept = (after.hooks as Record<string, { command: string }[]>).pre_tool_call
+    expect(kept).toHaveLength(1)
+    expect(kept[0].command).toContain('deny_hook.py')
+    expect((after.plugins as { enabled: unknown[] }).enabled).toEqual(['tgprobe'])
+  })
+
+  it('uninstall keeps a user hook whose command only mentions token-goat', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, PROBE_CONFIG)
+    installHermes()
+    const config = readYaml(configPath) as { hooks: Record<string, { command: string; timeout: number }[]> }
+    config.hooks['pre_tool_call']!.push({ command: 'python -I /opt/notes/notify.py --project token-goat', timeout: 5 })
+    fs.writeFileSync(configPath, dumpYaml(config, { lineWidth: -1 }))
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+    uninstallHermes()
+    const commands = (readYaml(configPath).hooks as Record<string, { command: string }[]>)['pre_tool_call']!.map((h) => h.command)
+    expect(commands).toContain('python -I /opt/notes/notify.py --project token-goat')
+  })
+
+  it('the shim fallback cap for Hermes sits under the hook timeout Hermes is given', () => {
+    installHermes()
+    const timeoutSeconds = (readYaml(configPath).hooks as Record<string, { timeout: number }[]>)['pre_tool_call']![0]!.timeout
+    expect(SHIM_FALLBACK_TIMEOUT_MS.hermes).toBeLessThan(timeoutSeconds * 1000)
+  })
+
+  it('uninstall refusal names the token-goat entries to remove, never the install snippet', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const command = hermesHookCommandFor(shimPath, 'pre_tool_use')
+    fs.writeFileSync(
+      configPath,
+      `# my hooks, kept by hand\nplugins:\n  enabled:\n    - token-goat\nhooks:\n  pre_tool_call:\n    - command: ${JSON.stringify(command)}\n      timeout: 20\n`,
+    )
+    let caught: unknown
+    try {
+      uninstallHermes()
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(HermesConfigRefusedError)
+    const refusal = caught as HermesConfigRefusedError
+    expect(refusal.snippet).toContain(command)
+    expect(refusal.snippet).not.toContain('hooks: {}')
+    expect(refusal.message).toContain('Remove these')
+    expect(fs.readFileSync(configPath, 'utf8')).toContain('# my hooks, kept by hand')
+  })
+
+  it('a # inside a quoted scalar is not a comment, so install still writes', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(
+      configPath,
+      `plugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n    - command: "python -I C:/tgwt/hermes_probe/deny_hook.py --tag 'a # b'"\n      timeout: 20\n`,
+    )
+    expect(() => installHermes()).not.toThrow()
+    const commands = (readYaml(configPath).hooks as Record<string, { command: string }[]>)['pre_tool_call']!.map((h) => h.command)
+    expect(commands).toContain("python -I C:/tgwt/hermes_probe/deny_hook.py --tag 'a # b'")
+    expect(fs.readFileSync(configPath, 'utf8')).toContain('a # b')
+  })
+
+  it('a quote that follows a colon without a space is not a scalar start, so a real comment after it still refuses (herm27 item 5)', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `plugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n    - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"\n      timeout: 20\nnotes: a :'b # c'\n`)
+    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+    expect(fs.readFileSync(configPath, 'utf8')).toContain("notes: a :'b # c'")
+  })
+
+  it('a quote after a comma in a block scalar does not hide a real comment, so install refuses', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `plugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n    - command: a, 'b # keep\n      timeout: 20\n`)
+    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+  })
+
+  it('a quote after a comma inside a flow collection is a scalar, so a # in it is not a comment', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `plugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n    - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"\n      timeout: 20\nnotes: [a, 'b # c']\n`)
+    expect(() => installHermes()).not.toThrow()
+  })
+
+  it('an apostrophe after a space in a plain scalar still refuses on its real comment', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `hooks:\n  pre_tool_call:\n    - command: don 't # keep\n      timeout: 20\n`)
+    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+  })
+
+  it('a real comment after a plain scalar still refuses the rewrite', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `plugins:\n  enabled:\n    - tgprobe # kept by hand\n`)
+    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+  })
+
+  it('a real comment after an apostrophe in a plain scalar still refuses', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `hooks:\n  pre_tool_call:\n    - command: echo it's # kept\n      timeout: 20\n`)
+    expect(() => installHermes()).toThrow(HermesConfigRefusedError)
+  })
+})
+
+describe('the Hermes fixtures carry no local account directory', () => {
+  it('replaces the user name in every fixture under tests/fixtures/hermes', () => {
+    const dir = fileURLToPath(new URL('./fixtures/hermes/', import.meta.url))
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'))
+    expect(files.length).toBeGreaterThan(0)
+    for (const file of files) {
+      expect(fs.readFileSync(path.join(dir, file), 'utf8'), file).not.toMatch(/Users\\\\(?!user\\\\)/)
+    }
+  })
+})
+
+describe('install --hermes and uninstall --hermes through the built bundle', () => {
+  // The bundle gets a throwaway HOME and HERMES_HOME under its own temp root; spawnSync kills the child on timeout and reaps it on return.
+  it('uninstall --hermes returns config.yaml to the bytes it had before install --hermes', () => {
+    const { root, project, env } = makeBundleProject('tg-hermes-bundle-')
+    try {
+      const hermes = path.join(root, 'hermes')
+      const config = path.join(hermes, 'config.yaml')
+      fs.mkdirSync(hermes, { recursive: true })
+      fs.writeFileSync(config, PROBE_CONFIG)
+      const hermesEnv = { ...env, HERMES_HOME: hermes }
+      const before = sha256(config)
+      const installed = bundleTg(project, hermesEnv, ['install', '--dev', '--hermes'])
+      expect(installed.status, installed.stderr).toBe(0)
+      expect(sha256(config)).not.toBe(before)
+      const removed = bundleTg(project, hermesEnv, ['uninstall', '--hermes'])
+      expect(removed.status, removed.stderr).toBe(0)
+      expect(sha256(config)).toBe(before)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('install --hermes refuses a commented config.yaml: exits non-zero, prints the snippet, leaves the file byte-identical', () => {
+    const { root, project, env } = makeBundleProject('tg-hermes-refuse-')
+    try {
+      const hermes = path.join(root, 'hermes')
+      const config = path.join(hermes, 'config.yaml')
+      fs.mkdirSync(hermes, { recursive: true })
+      const original = `# my hooks, kept by hand\n${PROBE_CONFIG}`
+      fs.writeFileSync(config, original)
+      const res = bundleTg(project, { ...env, HERMES_HOME: hermes }, ['install', '--dev', '--hermes'])
+      expect(res.status).not.toBe(0)
+      expect(res.stderr).toContain('pre_tool_call:')
+      expect(fs.readFileSync(config, 'utf8')).toBe(original)
+      expect(fs.existsSync(path.join(hermes, 'hooks'))).toBe(false)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

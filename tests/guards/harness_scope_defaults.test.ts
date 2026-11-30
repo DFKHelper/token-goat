@@ -28,6 +28,8 @@ const EXPECTED: Readonly<Record<string, ScopeDefault>> = {
   Gemini: 'no-scope',
   Qwen: 'no-scope',
   Kimi: 'no-scope',
+  // Hermes config.yaml lives only under its own home, with no project form: see USER_ONLY_HARNESSES.
+  Hermes: 'no-scope',
   Opencode: 'no-scope',
   Openclaw: 'no-scope',
   Grok: 'no-scope',

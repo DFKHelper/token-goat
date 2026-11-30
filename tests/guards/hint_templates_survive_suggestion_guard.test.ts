@@ -378,6 +378,7 @@ const SAFE_BARE: ReadonlyArray<{ key: string; reason: string }> = [
   ...['tool_filters/helpers.ts::cut.from', 'tool_filters/helpers.ts::cut.to'].map((key) => ({ key, reason: 'a line number elidedLineRange computes from array lengths' })),
   { key: 'hooks_bash_post.ts::elidedLinesPointer(id, () => redactSecrets(output).text, untrusted)', reason: 'not an argument: the empty string or a whole newline-led `lines not shown:` line, whose own values are reviewed at tool_filters/helpers.ts' },
   { key: 'answer_router.ts::ANSWER_DELEGATE_LIMIT', reason: 'a numeric constant' },
+  { key: 'cli_install.ts::displaySafeText(err instanceof Error ? err.message : String(err))', reason: 'an error message in an out() sentence, not a runnable command: displaySafeText-sanitised prose after a colon that no shell parses' },
   { key: 'read_git.ts::suggestedRef', reason: '`HEAD~n` for a number n, or the fixed empty-tree hash' },
   { key: 'hooks_bash.ts::monitoringHint', reason: 'a flag string from the fixed MONITORING_COMMAND_PATTERNS table (src/hints/lang_patterns.ts)' },
   ...['answer_router.ts::command', 'answer_router.ts::cls.intent', 'bash_extractors.ts::fmt', 'hint_target.ts::format', 'hooks_read.ts::fmt', 'read_spec.ts::command', 'read_spec.ts::commandName', 'read_suggest.ts::command', 'read_symbol.ts::hit.command', 'cli_recall.ts::RECALL_COMMAND[hit.cacheType]', 'hooks_bash.ts::tgRead.sub'].map((key) => ({ key, reason: 'a command name (or `json`/`yaml` prefix) from a fixed set in the source, never user text' })),
@@ -517,7 +518,7 @@ describe('every heading echoed in an error or notice in src', () => {
 
 /** Source files whose `'token-goat …'` or `"token-goat …"` text is code rather than a sentence: the quote is a delimiter of the generated script, Lua or SQL it sits in. */
 const CODE_STRINGS: ReadonlyArray<{ file: string; reason: string }> = [
-  ...['bridges/claudecode.ts', 'bridges/codex.ts', 'bridges/copilot_cli.ts', 'bridges/grok.ts', 'bridges/kimi.ts', 'bridges/pi.ts', 'bridges/relay_block.ts'].map((file) => ({ file, reason: 'the JavaScript source of a generated hook bridge script, whose string literals and comments build the hook command' })),
+  ...['bridges/claudecode.ts', 'bridges/codex.ts', 'bridges/copilot_cli.ts', 'bridges/grok.ts', 'bridges/hermes.ts', 'bridges/kimi.ts', 'bridges/pi.ts', 'bridges/relay_block.ts'].map((file) => ({ file, reason: 'the JavaScript source of a generated hook bridge script, whose string literals and comments build the hook command' })),
   { file: 'bridges/neovim_install.ts', reason: 'Lua source written into the Neovim plugin, whose string literals build the command it runs' },
   { file: 'db.ts', reason: 'SQL comments in the schema text' },
 ]
@@ -585,6 +586,8 @@ const R = {
 
 /** The hand-quoted interpolations that stay, each keyed `file::source line` (the line the interpolated value starts on, trimmed): the quotes belong to the syntax of what the text is, or hold a value token-goat fixes or pins. A key names one line, so a new hand-quoted value elsewhere in the same file is not covered by it, and an entry whose line changes or goes away fails until it is updated or removed. An entry covers exactly `count` hand-quoted values on lines of that text in its file (default 1), so a second identical line is a new hit until the count is raised. */
 const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: number }> = [
+  // hermes_plugin.ts writes a Python string literal around the fixed fence tag token-goat owns.
+  { key: 'bridges/hermes_plugin.ts::FENCE_TAG = "${UNTRUSTED_TOOL_TAG}"', reason: R.generated },
   ...[
     'bash_extractors.ts::return `\'${s.replace(/\'/g, `\'\\\\\'\'`)}\'`',
     'bash_structural_index.ts::return `"${s}"`',

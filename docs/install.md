@@ -1,6 +1,6 @@
 ---
 title: "Install guide"
-description: "How to install, wire it into Claude Code, Codex, Gemini, Qwen, Kimi, opencode, OpenClaw, pi, Copilot, Grok, Antigravity, Cline or Cursor, and what lands on your machine."
+description: "How to install, wire it into Claude Code, Codex, Gemini, Qwen, Kimi, opencode, OpenClaw, pi, Copilot, Grok, Hermes Agent, Antigravity, Cline or Cursor, and what lands on your machine."
 image: /token-goat/assets/goat-social.png
 ---
 
@@ -288,6 +288,47 @@ token-goat install --grok
 The `--grok` flag patches Claude Code and additionally writes a standalone hook config at `~/.grok/hooks/token-goat.json` (global scope only — Grok's own project-scoped `<project>/.grok/hooks/*.json` requires a separate manual `/hooks-trust` grant this bridge can't perform for you) plus the shim it points at, `~/.grok/hooks/token-goat-shim.cjs`. The shim's only job is translating that one response shape: a token-goat `{"decision":"block",...}` deny becomes Grok's documented `{"decision":"deny",...}` (with exit code 2, matching Grok's own "explicit deny" convention), and every other event's response is forwarded through unmodified — Grok already sends the raw camelCase wire payload (`toolName`/`toolInput`/`sessionId`) token-goat's built-in `grok` harness detection (`GROK_SESSION_ID`, set on every hook subprocess Grok spawns) already normalizes correctly. That normalization maps every tool id registered in the grok 0.2.93 binary itself — both shell-tool spellings (`run_terminal_command` and `run_terminal_cmd`), `web_fetch`, `web_search`, `glob`, and the `hashline_*`/`*_concise` read/edit/grep variants — onto token-goat's internal tool names, so hooks fire regardless of which id a given Grok build sends.
 
 To remove: `token-goat uninstall --grok`.
+
+### Hermes Agent users
+
+```
+token-goat install --hermes
+```
+
+The `--hermes` flag writes the Hermes Agent integration on top of the Claude Code install. A bare `token-goat install` already sets up Claude Code, so this one command sets up both.
+
+Hermes keeps its files in its home directory. That is the `HERMES_HOME` directory when that variable is set. Otherwise it is `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` elsewhere. Below, `<home>` means that directory. The integration was checked against Hermes Agent v0.23.5. Other Hermes versions are not checked.
+
+What install changes:
+
+- `<home>/config.yaml` gets token-goat's hook entries under `hooks`, for the `pre_tool_call` and `pre_llm_call` events. It also gets `token-goat` added to `plugins.enabled`. Each hook entry has a 20 second timeout. When install changes an existing `config.yaml`, it first copies the old file to `config.yaml.bak.<timestamp>` in the same folder.
+- `<home>/hooks/token-goat-shim.cjs` is the script the hook commands run.
+- `<home>/plugins/token-goat/plugin.yaml` and `<home>/plugins/token-goat/__init__.py` are the plugin. The plugin is pinned to the Node.js binary and the token-goat copy that ran the install.
+
+Hermes asks you to approve each shell hook before it runs for the first time. In a terminal it shows `Allow this hook to run? [y/N]`. If you do not answer yes, the hook is skipped. token-goat does not approve hooks for you. A search of token-goat's source finds no Hermes consent setting that install writes.
+
+To remove it, run `token-goat uninstall --hermes`. That deletes the shim, the plugin files, and token-goat's entries in `config.yaml`. If `config.yaml` still holds exactly what install wrote, uninstall restores the backup bytes instead. Because `--hermes` shares its hook entries with Claude Code, uninstall also removes the Claude Code hooks, the `CLAUDE.md` block, and the skill.
+
+When install refuses to edit `config.yaml`:
+
+Install does not rewrite `config.yaml` when the rewrite would lose or change something. It refuses in three cases:
+
+- The file has a comment anywhere, meaning a `#` that is not inside quotes.
+- The file has a value that looks like a date, such as `published: 2026-11-30`, quoted or not.
+- Reading the rewritten file back would change a value.
+
+When it refuses, it writes nothing. It prints `Hermes Agent was not installed`, the reason, and a YAML snippet. Add the snippet's `hooks` entries and its `plugins: enabled` entry to `config.yaml` by hand. Then run `token-goat install --hermes` again. If the file already holds the entries, install reports that the Hermes Agent integration is already installed.
+
+What works on Hermes:
+
+- token-goat's read hooks run on Hermes `read_file` calls.
+- The first read of a file gets no read-dedup text.
+- A second whole-file read of the same file in the same session gets the read-dedup text appended to its result. The Hermes plugin appends the text. The read itself goes through.
+
+What does not work the same way:
+
+- A whole-file repeat read is not refused on Hermes for being a repeat; a read that any host refuses for its size or file type is still refused. Hermes has no blocking answer short of refusing the read, so token-goat appends the read-dedup text to the result instead. The file's bytes still reach the model, and the appended text says the file was already read this session.
+- A ranged read that asks for lines already served is still refused on Hermes, as on every other harness. The range lock is not a read-dedup deny, so the plugin does not convert it. A ranged read of lines not yet served passes with no re-read text on the result, even after whole-file re-reads.
 
 ### Aider users
 
@@ -611,7 +652,8 @@ Nothing is ever written to `~/.cursor/hooks.json` by `--cursor` -- see [Cursor u
 
 | Path | What |
 |------|------|
-| `~/.claude/settings.json` | No new entries beyond the base Claude Code install. Hermes delegates tasks to Claude Code via `claude -p '<task>'`, which loads hooks from this file normally. `token-goat install --hermes` verifies the hooks are present and reports the result. To remove the Hermes detection: `token-goat uninstall --hermes` (removes no files — Hermes shares the Claude Code hook entries). |
+| `~/.claude/settings.json` | The Claude Code hook entries a bare `token-goat install` writes. Hermes delegates tasks to Claude Code via `claude -p '<task>'`, which loads hooks from this file. `token-goat uninstall --hermes` removes them with the Claude Code `CLAUDE.md` block and skill. |
+| `<hermes home>/hooks/` and `<hermes home>/plugins/token-goat/` | The shim Hermes runs for its shell hooks, and the plugin (`plugin.yaml`, `__init__.py`) that answers `transform_tool_result` for reads. The hermes home is `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows. `uninstall --hermes` deletes both, along with the plugin's `__pycache__`. |
 
 **With `--openclaw`** (OpenClaw plugin)
 

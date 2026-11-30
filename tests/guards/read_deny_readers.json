@@ -79,6 +79,16 @@
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
+  "bridges/hermes.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "no source path: the generated shim reads its hook payload from stdin (fd 0), never a file path or stored index text"
+  },
+  "bridges/hermes_install.ts": {
+    "reads": 2,
+    "accessors": 0,
+    "reason": "own state: the HERMES_HOME config.yaml the installer edits, never project files"
+  },
   "bridges/jetbrains_install.ts": {
     "reads": 5,
     "accessors": 0,

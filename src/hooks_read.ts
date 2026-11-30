@@ -560,6 +560,57 @@ export function recordActualSlice(event: HookEvent, filePath: string, hashNow?: 
   }
 }
 
+/** The Hermes marker for a re-read the count-deny would block. postReadHandler (hooks_read_post.ts) reads it back after the read, once this pre side has passed the read. */
+export function hermesRereadKey(normalized: string, hash: string): string {
+  return 'hermes-reread:' + getCompactedAt() + ':' + foldPath(normalized) + ':' + hash
+}
+
+/** The read-dedup refusals, the only denies the Hermes chokepoint in preReadHandler turns into a pass. A range lock, a served-range breaker or a first-read deny is never in this set, so it stays a deny on Hermes. */
+const readDedupDenies = new WeakSet<HookOutput>()
+
+/** A read-dedup refusal: a deny that preReadHandler may pass on Hermes (see readDedupDenies). */
+function readDedupDeny(message: string): HookOutput {
+  const output = denyOutput(message)
+  readDedupDenies.add(output)
+  return output
+}
+
+// limit: 1 MiB hash cap on Hermes re-reads. revisit-when: a larger Hermes re-read needs dedup text.
+export const HERMES_HASH_MAX_BYTES = 1024 * 1024
+
+/** The Hermes marker for a path whose re-read was passed on, whatever its bytes. postReadHandler (hooks_read_post.ts) checks it before it hashes the file. */
+export function hermesRereadPathKey(normalized: string): string {
+  return 'hermes-reread-path:' + getCompactedAt() + ':' + foldPath(normalized)
+}
+
+/** The Hermes answer for a re-read the count-deny would block: no deny, because Hermes' only blocking answer is exit 2 and it would take the read away. The read proceeds and the marker is set against the file's bytes, so an edit makes it stale. Only Hermes calls it. */
+export function hermesRereadPass(normalized: string): HookOutput {
+  markHintShown(hermesRereadPathKey(normalized))
+  // Over the cap no hash is taken, so no key marks the bytes and the post side skips the dedup text too.
+  const hash = (statSize(normalized) ?? 0) > HERMES_HASH_MAX_BYTES ? null : onceCurrentFileHash(normalized)()
+  if (hash !== null) markHintShown(hermesRereadKey(normalized, hash))
+  return passOutput()
+}
+
+/** True for a Hermes Read of a whole file. A ranged Hermes read keeps the deny every other host gets, so the pass answer never lets a model page through lines it already holds. */
+export function isHermesWholeFileRead(event: HookEvent): boolean {
+  return event.toolName === 'Read' && event.raw['_tg_harness'] === 'hermes' && !readRequestedSliceWindow(event).isExplicitSlice
+}
+
+/** The Hermes pass for a whole-file read, booked as the read it is: the model gets the bytes, so the post side counts the reads before it from this booking. A Grep never takes this path (isHermesWholeFileRead). */
+export function hermesRereadPassFor(event: HookEvent, normalized: string): HookOutput {
+  recordActualRead(event, normalized)
+  return hermesRereadPass(normalized)
+}
+
+/** The read-dedup text for a re-read that quotes `reads` earlier reads. It is the count-deny's own text, so Hermes receives the text Claude Code receives on that deny, appended to the result. */
+export function rereadDenyText(normalized: string, reads: number): string {
+  const basename = displaySafePath(path.basename(normalized))
+  const hint = surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized))
+  const plural = reads === 1 ? 'read' : 'reads'
+  return (hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' was already read this session (' + reads + ' ' + plural + ').' + priorOutputRecallHint(normalized) + ' Do not attempt to re-read this file with shifted or different line ranges.').trimStart()
+}
+
 /** contextOutput, degraded to passOutput during hints.quiet_hours. Only the advisory/ informational hint paths (contextOutput -- lets the call proceed, injects a suggestion) are gated this way; correctness-relevant denyOutput blocks (truncation, oversized-file, reread-deny) are never suppressed by quiet hours. A hint that names a real heading or symbol passes its path as `correlators`, so hint-stats credits a follow-through on any part of that file, as it did when the hint printed a placeholder extractPathCorrelator strips. */
 export function quietContextOutput(context: string, correlators?: readonly string[]): HookOutput {
   if (isWithinQuietHours(loadConfig().hints.quiet_hours)) {
@@ -654,10 +705,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
   const onDisk = hostPathOfIndexKey(normalized)
   // One read of the file's bytes serves every hash check and the range record in this hook call; the next call makes its own.
   const hashNow = onceCurrentFileHash(normalized)
-  // Several gates can inspect the same preimage during one hook decision. Keep a bounded raw-byte
-  // copy for the hash/type scan and a decoded view for later text checks, rather than reopening the
-  // file for every gate. Large files that were already read as bytes are not retained past this
-  // decision's existing scan cap.
+  // Several gates can inspect the same preimage during one hook decision. Keep a bounded raw-byte copy for the hash/type scan and a decoded view for later text checks, rather than reopening the file for every gate. Large files that were already read as bytes are not retained past this decision's existing scan cap.
   let preimageBytes: Buffer | undefined
   let preimageText: string | undefined
   const readPreimageBytes = (): Buffer => {
@@ -682,8 +730,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
   const rangeKey = foldPath(normalized)
   let rangeIdentity: { size: number; mtimeMs: number } | undefined
   if (event.toolName !== 'Grep' && rangeSpan !== undefined && loadConfig().hints.reread_deny) {
-    // First-time ranged reads have no lock or served-range identity to validate, so skip stat/hash work until history exists.
-    // Lock sites fall back to statIdentity so a lock made without history still carries a fingerprint an edit can clear.
+    // First-time ranged reads have no lock or served-range identity to validate, so skip stat/hash work until history exists. Lock sites fall back to statIdentity so a lock made without history still carries a fingerprint an edit can clear.
     const hasRangeHistory = hasReadRangeHistory(rangeKey) ||
       getFileLineRanges(normalized).length > 0 ||
       getFileLineRangeIdentity(normalized) !== undefined
@@ -712,8 +759,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
     try {
       const cwd = getCwd(event) ?? process.cwd()
       const project = findProject(cwd) ?? makeProjectAt(cwd)
-      // Outside-project files cannot have project-scoped evidence; for in-project files the lazy
-      // reader also avoids opening bytes when no cached evidence exists for this exact path.
+      // Outside-project files cannot have project-scoped evidence; for in-project files the lazy reader also avoids opening bytes when no cached evidence exists for this exact path.
       if (relPathWithinRoot(project.root, normalized) !== null) {
         const evidence = findVerifiedFileEvidence(project.root, normalized, () => readEvidenceFileText(normalized))
         if (evidence !== null) {
@@ -952,16 +998,18 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
             // A genuine re-read of a large markdown file: prefer the same unchanged/diff snapshot machinery the isDocDiffable block further below uses, rather than re-emitting the (roughly 1.1KB median) heading tree that says nothing new. This branch is otherwise unreachable for markdown files large enough to trip the heading-tree intercept, since that intercept returns before isDocDiffable runs. Reuses that block's exact message shapes so the session-audit census (DENY_TEMPLATES in session_audit.ts) recognizes them as doc_unchanged_deny/doc_diff_deny rather than a new, invisible shape. recordStat stays session_hint/0 on every branch here (never diff_hint with a byte credit, unlike the isDocDiffable block) because these heading-tree denies are measured to be frequently routed around by a shell re-read anyway, so crediting withheld bytes would book a saving this path cannot back up.
             const snapDiff = loadSnapshotDiff(sessionStateKey(event), normalized, basename)
             if (snapDiff.kind === 'unchanged') {
+              if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
               recordActualRead(event, normalized)
               recordStat('session_hint', 0, 0)
-              return denyOutput(docSnapshotDenyText(normalized, basename, snapDiff))
+              return readDedupDeny(docSnapshotDenyText(normalized, basename, snapDiff))
             }
             if (snapDiff.kind === 'diff') {
               const diffBody = docSnapshotDenyText(normalized, basename, snapDiff)
               if (diffHintCredit(snapDiff.currentContent.length, diffBody) !== null) {
+                if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
                 recordActualRead(event, normalized)
                 recordStat('session_hint', 0, 0)
-                return denyOutput(diffBody)
+                return readDedupDeny(diffBody)
               }
             }
             // No snapshot, a snapshot too large/truncated for loadSnapshotDiff to use (kind 'none'), or a diff that doesn't clear the savings floor -- fall back to the heading tree below, unchanged.
@@ -1001,7 +1049,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
   if (/^\.improve-state-.*\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized)) {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
-    return denyOutput(
+    return readDedupDeny(
       'Orchestrator state already read this session. ' + sessionArtifactRecall(normalized),
     )
   }
@@ -1011,7 +1059,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
     const [quotedShown, quotedQuery] = quotedArgs(shown, '<path>')
-    return denyOutput(
+    return readDedupDeny(
       'This file was already read this session. Tool output spill files should not be re-read whole. ' +
       'Use `token-goat json-query ' + quotedShown + ' ' + quotedQuery + '` or `token-goat mcp-output --file ' + quotedShown + ' --json-query ' + quotedQuery + '` to extract what you need.',
     )
@@ -1021,7 +1069,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
   if (/^\.env(\.\w+)?$/.test(basename) && wasFileReadThisSession(normalized)) {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
-    return denyOutput(leadWithCommand(
+    return readDedupDeny(leadWithCommand(
       configGetCommand(shown, hintTarget(normalized, 'key').name),
       'to extract a specific variable',
       'This file was already read this session. Environment files rarely change mid-session.',
@@ -1036,7 +1084,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       if (wasFileTruncatedThisSession(normalized) && !artifactKnownChanged) {
         recordActualRead(event, normalized)
         recordStat('session_hint', 0, 0)
-        return denyOutput(
+        return readDedupDeny(
           'File was truncated on last read. ' + sessionArtifactRecall(normalized),
         )
       }
@@ -1045,7 +1093,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       if (snapDiff.kind === 'unchanged') {
         recordActualRead(event, normalized)
         recordStat('session_hint', 0, 0)
-        return denyOutput(snapshotDenyText(normalized, snapDiff, sessionArtifactRecall(normalized)))
+        return readDedupDeny(snapshotDenyText(normalized, snapDiff, sessionArtifactRecall(normalized)))
       }
       if (snapDiff.kind === 'diff') {
         const diffBody = snapshotDenyText(normalized, snapDiff, sessionArtifactRecall(normalized))
@@ -1053,14 +1101,14 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         if (artifactDiffCredit !== null) {
           recordActualRead(event, normalized)
           recordStat('session_hint', artifactDiffCredit, savedTokensFromBytes(artifactDiffCredit), undefined, 'artifact-snapshot-diff')
-          return denyOutput(diffBody)
+          return readDedupDeny(diffBody)
         }
       }
       // No snapshot or file too large — generic re-read denial, only for a file not known to have changed
       if (!artifactKnownChanged) {
         recordActualRead(event, normalized)
         recordStat('session_hint', 0, 0)
-        return denyOutput(
+        return readDedupDeny(
           'This file was already read this session. ' + sessionArtifactRecall(normalized),
         )
       }
@@ -1079,7 +1127,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         recordStat('session_hint', artifactDenyCredit, savedTokensFromBytes(artifactDenyCredit), undefined, 'artifact-large-deny')
         // A window too wide is named with its own size: the refusal otherwise reads exactly like the whole-file one, and a repeat of that text is cut to "Repeat refusal of this exact call" without the limit the retry has to fit under.
         const windowNote = windowBytes === undefined || window.limit === undefined || !Number.isFinite(windowBytes) ? '' : ' Lines ' + (window.offset ?? 1) + '-' + ((window.offset ?? 1) + window.limit - 1) + ' span ' + toKB(windowBytes) + 'KB.'
-        return denyOutput(
+        return readDedupDeny(
           label + ' is large (' + toKB(outputSize) + 'KB).' + windowNote + ' ' + sessionArtifactRecall(normalized) +
             ' A Read with `offset` and `limit` spanning under ' + toKB(TASK_OUTPUT_DENY_BYTES) + 'KB goes through.',
         )
@@ -1102,17 +1150,19 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       if (estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines) {
         recordActualRead(event, normalized)
         recordStat('session_hint', 0, 0)
-        return denyOutput(truncatedReadDenyMessage(normalized))
+        return readDedupDeny(truncatedReadDenyMessage(normalized))
       }
     }
 
     const sessionId = sessionStateKey(event)
     const snapDiff = loadSnapshotDiff(sessionId, normalized, basename)
 
+    // Hermes gets the read-dedup text appended to the result, never an exit-2 deny (hooks_read.ts hermesRereadPass, Ruling 23).
     if (snapDiff.kind === 'unchanged') {
+      if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
       recordActualRead(event, normalized)
       recordStat('session_hint', 0, 0)
-      return denyOutput(docSnapshotDenyText(normalized, basename, snapDiff))
+      return readDedupDeny(docSnapshotDenyText(normalized, basename, snapDiff))
     }
 
     if (snapDiff.kind === 'diff') {
@@ -1120,9 +1170,10 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
       const diffBody = docSnapshotDenyText(normalized, basename, snapDiff)
       const diffCredit = diffHintCredit(snapDiff.currentContent.length, diffBody)
       if (diffCredit !== null) {
+        if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
         recordActualRead(event, normalized)
         recordStat('diff_hint', diffCredit, savedTokensFromBytes(diffCredit))
-        return denyOutput(diffBody)
+        return readDedupDeny(diffBody)
       }
       // Diff is not a good savings — fall through to generic deny block below
     }
@@ -1219,12 +1270,13 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         recordStat('read_served_deny', blocked, savedTokensFromBytes(blocked))
         recordStat('session_hint', 0, 0)
         // No editAnywayHint here: this file was already read successfully this session (that's the whole premise of "already served"), so Read/Edit's precondition is already satisfied -- a plain Edit works fine without token-goat replace/write-file.
-        return denyOutput(
+        const alreadyServedMessage =
           'Every line of this file this read would return was already served in this session, byte for byte. ' +
           'Recall it with `token-goat bash-output ' + alreadyServed.id + '`, or pull just the part you need with ' +
           realSymbolReadHint(normalized, shown) + '.' +
-          ' Do not attempt to re-read this file with shifted or different line ranges.',
-        )
+          ' Do not attempt to re-read this file with shifted or different line ranges.'
+        // A ranged read locked its range above, and that lock stays a deny on Hermes; only a whole-file re-read is a read-dedup refusal.
+        return rangeSpan !== undefined ? denyOutput(alreadyServedMessage) : readDedupDeny(alreadyServedMessage)
       }
 
       const prevRanges = getFileLineRanges(normalized)
@@ -1333,7 +1385,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         if (estimateTruncatedLineCount(normalized) >= config.hints.truncated_read_min_lines) {
           recordStat('session_hint', rereadCredit, savedTokensFromBytes(rereadCredit), undefined, 'reread-truncated-deny')
           bookDenyIdentity('truncated')
-          return denyOutput(truncatedReadDenyMessage(normalized))
+          return readDedupDeny(truncatedReadDenyMessage(normalized))
         }
       }
 
@@ -1350,7 +1402,7 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
             : target.real
               ? addSectionReadReceipt(sectionOrRangeCommand(shown, target))
               : sectionOrRangeCommand(shown, target)
-        return denyOutput(leadWithCommand(
+        return readDedupDeny(leadWithCommand(
           nextStep,
           'to read one section',
           'Markdown file already read this session.' + priorOutputRecallHint(normalized),
@@ -1362,28 +1414,30 @@ function preReadHandlerInner(event: HookEvent): HookOutput {
         const hint = surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized, rereadBytes))
         recordStat('session_hint', rereadCredit, savedTokensFromBytes(rereadCredit), undefined, 'reread-structured-deny')
         bookDenyIdentity('structured')
-        return denyOutput((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' was already read this session (' + reads + ' ' + plural + ').' + priorOutputRecallHint(normalized)).trimStart())
+        return readDedupDeny((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' was already read this session (' + reads + ' ' + plural + ').' + priorOutputRecallHint(normalized)).trimStart())
       }
 
       // Count-based deny: 3rd+ read of source files — even small ones that the size threshold misses
       if (isSourceExt && fullReads >= 2 && !fileAlreadyDenied) {
+        if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
         markHintShown(fileRereadDenyKey)
         // read_count_deny carries the credit for this blocked read. Both it and session_hint map to SOURCE_HINT (see stats.ts's KIND_TO_SOURCE), so a second, non-zero session_hint row here would double the same blocked bytes into the by_source rollup that hint-stats reads -- one deny, one blocked read, one credit. session_hint is still recorded (at 0, 0) so this branch stays visible in its own per-kind breakdown.
         recordStat('read_count_deny', rereadCredit, savedTokensFromBytes(rereadCredit))
         recordStat('session_hint', 0, 0)
         bookDenyIdentity('source-count')
         // No editAnywayHint here: this branch only fires inside the wasFileReadThisSession block above, so a prior real Read already satisfied Read/Edit's precondition -- a plain Edit works fine.
-        return denyOutput((surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized)) + ' Tried to read this file ' + reads + ' times already.' + priorOutputRecallHint(normalized) + ' Do not attempt to re-read this file with shifted or different line ranges.').trimStart())
+        return readDedupDeny((surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized)) + ' Tried to read this file ' + reads + ' times already.' + priorOutputRecallHint(normalized) + ' Do not attempt to re-read this file with shifted or different line ranges.').trimStart())
       }
     }
 
     const hint = surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized))
     if (config.hints.reread_deny && !protectedRead && !knownChanged && !isSmallUnseenSlice && ((fullReads >= 1 && rereadBytes >= config.hints.reread_deny_min_bytes) || fullReads >= 2) && !fileAlreadyDenied) {
+      if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
       markHintShown(fileRereadDenyKey)
       recordStat('session_hint', rereadCredit, savedTokensFromBytes(rereadCredit), undefined, 'reread-count-deny')
       bookDenyIdentity('count')
       // No editAnywayHint here: this branch only fires inside the wasFileReadThisSession block above, so a prior real Read already satisfied Read/Edit's precondition -- a plain Edit works fine.
-      return denyOutput((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' was already read this session (' + reads + ' ' + plural + ').' + priorOutputRecallHint(normalized) + ' Do not attempt to re-read this file with shifted or different line ranges.').trimStart())
+      return readDedupDeny((hint + ' ' + sentenceStart(readSubject(normalized, hint)) + ' was already read this session (' + reads + ' ' + plural + ').' + priorOutputRecallHint(normalized) + ' Do not attempt to re-read this file with shifted or different line ranges.').trimStart())
     }
     // Only counted when the note actually reaches the caller -- quietContextOutput silently degrades to passOutput() during hints.quiet_hours, and recording unconditionally (as this used to) over-counted the ledger on every quiet-hours re-read that produced no visible output at all. Zero bytes, deliberately: this branch does NOT block the read. The note is appended and the Read still proceeds, so the file's full contents reach the model anyway and the hint text is spent on top of them -- crediting rereadCredit here booked the entire file as saved on the one path where nothing was. The event is still recorded (count, not bytes) because how often the soft note fires is worth knowing; what it is worth is separately measurable through hint-stats' acted-on tracking, which is the only thing that can tell whether the note ever changed what the model did next.
     const pagingWindow = readRequestedSliceWindow(event)
@@ -1609,8 +1663,12 @@ export function preReadHandler(event: HookEvent): HookOutput {
   // A host-denied path gets no diff, hint or snapshot: the call passes through to the host.
   if (target !== undefined && hookReadDenied(target, getCwd(event))) return passOutput()
   const before = event.toolName === 'Read' && target !== undefined ? getSessionFileEntry(target) : undefined
+  // Read before the inner decision records this call's own read, so a re-read is one the file was read for earlier.
+  const priorRead = isHermesWholeFileRead(event) && event.toolName === 'Read' && target !== undefined && wasFileReadThisSession(target)
   // Let the content-aware policy decide re-reads. A second count-only gate here bypasses changed-file checks, exact-output redirects, configuration, and the range/whole-file circuit breakers that prevent repeated denial loops.
-  const output = preReadHandlerInner(event)
+  let output = preReadHandlerInner(event)
+  // Ruling 23: Hermes has no blocking answer short of exit 2, so a re-read it asked for gets the read-dedup text on the result, never a deny.
+  if (output.hookType === 'deny' && priorRead && target !== undefined && readDedupDenies.has(output)) output = hermesRereadPassFor(event, normalizePath(target))
   // Every hint here names a token-goat command that reads the file itself, so on a path a deny or ask rule covers it would lead around the rule: Claude Code answers the call on its own.
   if (output.hookType !== 'pass' && target !== undefined && readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target])) return passOutput()
   // The re-read denies record the Read before refusing it; one that hands over neither the file nor a diff of it left the model holding what it held, so the read is taken back and a repeated refusal neither inflates the counts it quotes nor the manifest's re-read tally.
