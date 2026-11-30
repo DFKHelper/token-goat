@@ -75,13 +75,16 @@ export function isResidentOfInstall(cmd: string, entryScript: string, kinds: rea
   return kinds.includes(kind[1] === undefined ? 'hook-server' : 'worker')
 }
 
-/** The data directory a resident's command line names with `--data-dir <dir>`, or null when it names none. Read it only from a line isResidentOfInstall accepts. */
+/** The --data-dir a resident line names, or null; read it only from a line isResidentOfInstall accepts. */
 export function residentDataDir(cmd: string): string | null {
-  const named = /\s--data-dir\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cmd)
-  return named === null ? null : (named[1] ?? named[2] ?? named[3] ?? null)
+  // Unquoted: runs to the next --flag or the end of the line, since ps prints argv unquoted.
+  const named = /\s--data-dir\s+(?:"([^"]+)"|'([^']+)'|([^\s"'][^\r\n]*))/.exec(cmd)
+  if (named === null) return null
+  const [unquoted = ''] = (named[3] ?? '').split(/\s+--[A-Za-z][\w-]*(?:[\s=]|$)/)
+  return named[1] ?? named[2] ?? unquoted.trimEnd()
 }
 
-/** True when two data-directory spellings name one directory (resolved; case ignored on Windows, as foldForMatch does). */
+/** Whether two data-dir spellings name one directory: resolved; case-folded on Windows, as foldForMatch. */
 export function sameDataDir(a: string, b: string): boolean {
   const key = (dir: string): string => (process.platform === 'win32' ? foldForMatch(path.resolve(dir)) : path.resolve(dir))
   return key(a) === key(b)

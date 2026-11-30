@@ -366,7 +366,7 @@ function scanSource(text: string, file: string): Checked[] {
 }
 
 const isTsSource = (name: string): boolean => name.endsWith('.ts') && !name.endsWith('.d.ts')
-const isScriptSource = (name: string): boolean => /\.(?:ts|mjs|js)$/.test(name) && !name.endsWith('.d.ts')
+const isScriptSource = (name: string): boolean => /\.(?:ts|mts|cts|mjs|js)$/.test(name) && !/\.d\.(?:ts|mts|cts)$/.test(name)
 const repoPath = (abs: string): string => path.relative(REPO, abs).split(path.sep).join('/')
 
 function sourceFiles(dir: string, isSource: (name: string) => boolean): string[] {
@@ -381,7 +381,7 @@ function sourceFiles(dir: string, isSource: (name: string) => boolean): string[]
 
 // Not seen: an aliased function name, a call built from a string, a spawn outside the scanned files.
 
-// Scanned: src/ .ts files, and scripts/ .ts, .mjs and .js files.
+// Scanned: src/ .ts files, and scripts/ .ts, .mts, .cts, .mjs and .js files.
 function scanTree(): Checked[] {
   // Measured 585 src .ts files on 2026-11-28; the floor sits well below so ordinary churn cannot fire it.
   const src = pinnedPopulation({
@@ -392,7 +392,7 @@ function scanTree(): Checked[] {
   })
   // Measured 57 scripts/ source files on 2026-11-30; the floor sits well below so churn cannot fire it.
   const scripts = pinnedPopulation({
-    what: 'scripts/**/*.{ts,mjs,js} files',
+    what: 'scripts/**/*.{ts,mts,cts,mjs,js} files',
     items: sourceFiles(SCRIPTS, isScriptSource).map(repoPath),
     floor: 40,
     mustInclude: ['scripts/build-stamp.mjs', 'scripts/check-repo-description.mjs'],

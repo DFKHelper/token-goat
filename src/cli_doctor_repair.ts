@@ -57,8 +57,7 @@ export function repairBlocker(key: string, effectiveCfg: Config, projectInfo: Re
   return null
 }
 
-/** Automatically repairs known issues such as restrictive security posture and missing semantic models due to offline rollout. */
-/** Ends the strays of this install that a doctor --fix leaves running when no upgrade runs, keeping the live pid-file worker and every answering hook server, and only residents that name this data directory. */
+/** Ends this install's strays when no upgrade runs; keeps the live worker, hook servers and other data dirs. */
 async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]; notices: string[]; errors: string[] }> {
   const { retireStrayResidents, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
   const { readPidFile, daemonEntryScript } = await import('./worker_lifecycle.js')
@@ -66,7 +65,7 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const { isResidentOfInstall, queryProcessCommandLine } = await import('./resident_process.js')
   const live = new Map<number, string>()
   const workerPid = readPidFile(dir)
-  // A pid file names the live worker only while its pid still runs this install's worker; a dead or reused pid is a stray candidate.
+  // A pid file names the live worker only while its pid still runs this install's worker; else a stray.
   if (workerPid !== null) {
     const query = queryProcessCommandLine(workerPid)
     if (query.status === 'found' && isResidentOfInstall(query.commandLine, daemonEntryScript(), ['worker'])) {
@@ -85,6 +84,7 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   return { repairs, notices, errors }
 }
 
+/** Automatically repairs known issues (restrictive posture; semantic models missing after offline rollout). */
 export async function runDoctorRepair(opts?: {
   dataDir?: string | undefined
   configPath?: string | undefined
@@ -305,15 +305,17 @@ export async function runDoctorRepair(opts?: {
     // Non-fatal if queue or db unavailable
   }
 
-  // 7. Check for pending updates and upgrade if available. A development checkout is reported, never replaced: installing from the registry would overwrite the developer's own build. Offline or an unreachable registry installs nothing and is not an error, since the rest of the repair still ran. performUpgrade retires the strays itself, so this repair runs the retirement only when no upgrade ran: never twice.
+  // 7. Check for pending updates and upgrade if available; a dev checkout is reported, never replaced.
   let upgradeRan = false
   try {
     const upgrade = await import('./cli_upgrade.js')
+    // Offline or an unreachable registry installs nothing, not an error: the rest of the repair still ran.
     const update = await upgrade.checkUpdateStatus(2500)
     const decision = upgrade.currentUpgradeDecision(update)
     if (decision === 'dev-checkout') {
       repairs.push(`Update available (v${update.current} -> v${update.latest}). This token-goat runs from a development checkout, so it was not replaced; run: ${upgrade.DEV_CHECKOUT_ADVICE}`)
     } else if (decision === 'install') {
+      // performUpgrade retires strays itself, so retirement here runs only when no upgrade ran: never twice.
       upgradeRan = true
       const outcome = await upgrade.performUpgrade()
       // Without npm, performUpgrade returns before its own retirement, so the repair below retires instead.

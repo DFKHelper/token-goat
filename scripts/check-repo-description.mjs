@@ -141,7 +141,10 @@ export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree } = {})
     child.on('exit', (code) => {
       exited = true
       exitCode = code
-      if (!done) drain = setTimeout(() => finish(code), STDOUT_CLOSE_MS)
+      if (!done) {
+        clearTimeout(drain)
+        drain = setTimeout(() => finish(code), STDOUT_CLOSE_MS)
+      }
     })
     child.on('close', (code) => {
       exited = true

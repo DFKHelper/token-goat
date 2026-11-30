@@ -1150,14 +1150,9 @@ export async function run(argv: string[] = process.argv, options: { armHookWatch
   const isHookCommand = attemptedCommandName(argv) === 'hook'
   const stdoutBytesAtStart = stdoutBytesWritten()
   if (isHookCommand) installHookFailOpenHandlers(stdoutBytesAtStart)
-  // Only the bin entry (main.ts) passes this option: run() is also called in-process by the hook server,
-
-  // batch serve and tests, where an armed worker would SIGKILL a long-lived process.
-
-  // Armed first, so a stall in a sync call after it (config load, database open) is bounded.
-
-  // A no-op under the native client's fallback.
+  // Only main.ts passes it: in-process run() callers (hook server, batch serve, tests) would be SIGKILLed.
   if (isHookCommand && options.armHookWatchdog === true) armHookWatchdog({ harness: hookHarnessFlag(argv) })
+  // Armed first: the start overlaps all below, bounding a stall (config, database open); native fallback no-op.
   let program: Command
   try {
     // Any command that reads or indexes a file can reach a synchronous parse, and the regex language adapters live behind a dynamic import so the hook path never compiles them (see loadRegexExtractors). Load them once here rather than at each of the call sites below it.

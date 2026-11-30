@@ -1,4 +1,4 @@
-/** Test files that read a fixture carry a provenance tag, and pinned test headers keep theirs in the first 40 lines. */
+/** Test files that read a fixture carry a provenance tag; pinned headers keep it in the first 40 lines. */
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,10 +9,10 @@ import { pinnedPopulation } from './population.js'
 
 const TESTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TAG = /CAPTURE|FORMAT-DERIVED|HAND-DERIVED/
-// Reads a fixture: a file-read call naming a fixtures path, or a readFixture/loadFixture-style helper call.
-const FIXTURE_READ = /(readFileSync|readFile|readdirSync|readJson|createReadStream)\([^)]*fixtures|\b(read|load|open|get)\w*[Ff]ixture\w*\(/
+// Reads a fixture: a read call naming a fixtures path or FIXTURE_DIR, or a readFixture/loadFixture-style call.
+const FIXTURE_READ = /(readFileSync|readFile|readdirSync|readJson|createReadStream|cpSync)\([^)]*(fixtures|FIXTURES?_DIR)|\b(read|load|open|get)\w*[Ff]ixture\w*\(/
 const HEADER_LINES = 40
-// Header-tagged files that must stay header-tagged: losing the tag drops them from the population and fails mustInclude.
+// Header-tagged files that must keep their tag: losing it drops them from the population and fails mustInclude.
 const PINNED_HEADER_FILES = ['tests/hook_watchdog.test.ts', 'tests/stray_residents_deadline.test.ts']
 
 function headerHasTag(text: string): boolean {

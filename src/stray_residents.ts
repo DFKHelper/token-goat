@@ -13,7 +13,7 @@ export const UPGRADE_RESIDENT_KINDS: readonly ResidentKind[] = ['worker', 'hook-
 export interface RetireOptions {
   /** Which resident processes to end. */
   readonly kinds: readonly ResidentKind[]
-  /** When set, a resident is ours only if its command line names this data directory: one naming another is left alone, and one naming none is unconfirmed. */
+  /** With a dataDir, only a resident naming it is ours; another is left alone, none is unconfirmed. */
   readonly dataDir?: string
   /** Pids to leave alone: the daemon the pid file names, which the caller has just stopped on purpose. */
   readonly skip?: readonly number[]
@@ -79,7 +79,7 @@ interface MatchingPids {
   readonly hidden: number[]
 }
 
-/** Which data directory a resident line serves, judged against `opts.dataDir`: 'ours', 'elsewhere', or 'unlabelled' (its line names none). Without `opts.dataDir` every resident is ours. */
+/** Data dir vs `opts.dataDir`: 'ours', 'elsewhere', 'unlabelled' (names none); no dataDir means ours. */
 function homeOf(cmd: string, opts: RetireOptions): 'ours' | 'elsewhere' | 'unlabelled' {
   if (opts.dataDir === undefined) return 'ours'
   const named = residentDataDir(cmd)
