@@ -65,10 +65,12 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const { isResidentOfInstall, queryProcessCommandLine } = await import('./resident_process.js')
   const live = new Map<number, string>()
   const workerPid = readPidFile(dir)
-  // A pid file names the live worker only while its pid still runs this install's worker; else a stray.
+  // Kept unless the query proves the pid gone or another process: failed or empty evidence is unknown.
   if (workerPid !== null) {
     const query = queryProcessCommandLine(workerPid)
-    if (query.status === 'found' && isResidentOfInstall(query.commandLine, daemonEntryScript(), ['worker'])) {
+    if (query.status === 'failed' || (query.status === 'found' && query.commandLine.trim() === '')) {
+      live.set(workerPid, 'worker named by the pid file (command line unreadable, kept)')
+    } else if (query.status === 'found' && isResidentOfInstall(query.commandLine, daemonEntryScript(), ['worker'])) {
       live.set(workerPid, 'worker named by the pid file')
     }
   }

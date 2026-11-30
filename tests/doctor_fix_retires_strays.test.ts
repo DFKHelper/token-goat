@@ -88,6 +88,16 @@ afterEach(() => {
   fs.rmSync(projectRoot, { recursive: true, force: true })
 })
 
+/** The pid-file worker's first command-line query answers `answer`; later queries read the fixture lines. */
+function firstLiveQueryAnswers(answer: { status: 'failed' } | { status: 'found'; commandLine: string }): void {
+  let liveQueries = 0
+  spies.query.mockImplementation((pid: number) => {
+    if (pid === LIVE && liveQueries++ === 0) return answer
+    const line = lines.get(pid)
+    return line === undefined ? { status: 'gone' } : { status: 'found', commandLine: line }
+  })
+}
+
 describe('doctor --fix without an upgrade', () => {
   it('ends the stray worker and keeps the pid-file worker and the answering hook server', async () => {
     const stray = `${workerLine} --data-dir ${dataHome}`
@@ -102,6 +112,36 @@ describe('doctor --fix without an upgrade', () => {
     expect(result.repairs).toContain(`Ended stray token-goat background process pid ${STRAY}; no pid file or live hook server names it.`)
     expect(result.notices).toContain(`Kept live: worker named by the pid file, pid ${LIVE}.`)
     expect(result.notices).toContain(`Kept live: hook server, pid ${HOOK}.`)
+    expect(result.errors).toEqual([])
+  })
+
+  it('keeps the pid-file worker when its first command-line query fails, and never signals it', async () => {
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    const liveLine = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, stray), row(LIVE, liveLine)])
+    lines.set(STRAY, stray).set(LIVE, liveLine)
+    fs.writeFileSync(workerPidPath(dataHome), String(LIVE))
+    firstLiveQueryAnswers({ status: 'failed' })
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+    expect(result.notices).toContain(`Kept live: worker named by the pid file (command line unreadable, kept), pid ${LIVE}.`)
+    expect(result.errors).toEqual([])
+  })
+
+  it('keeps the pid-file worker when its first command line reads empty, and never signals it', async () => {
+    const stray = `${workerLine} --data-dir ${dataHome}`
+    const liveLine = `${workerLine} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(STRAY, stray), row(LIVE, liveLine)])
+    lines.set(STRAY, stray).set(LIVE, liveLine)
+    fs.writeFileSync(workerPidPath(dataHome), String(LIVE))
+    firstLiveQueryAnswers({ status: 'found', commandLine: '' })
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).toEqual([STRAY])
+    expect(result.notices).toContain(`Kept live: worker named by the pid file (command line unreadable, kept), pid ${LIVE}.`)
     expect(result.errors).toEqual([])
   })
 
