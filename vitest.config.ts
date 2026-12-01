@@ -10,7 +10,7 @@ import RetryVisibilityReporter from './tests/setup/retry-visibility-reporter.js'
 
 const cpus = os.cpus().length
 const memoryGb = os.totalmem() / 2 ** 30
-const sampledIdle = sampleIdleCpus(() => os.cpus(), 250)
+const sampledIdle = sampleIdleCpus(() => os.cpus(), 100)
 const idle = idleForRun(process.env, sampledIdle)
 const maxWorkers = resolveMaxWorkers(process.platform, cpus, memoryGb, idle)
 const width = resolveMaxWorkers(process.platform, cpus, memoryGb)

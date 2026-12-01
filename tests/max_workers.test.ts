@@ -3,7 +3,7 @@ import * as os from 'node:os'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { idleCpuCount, idleForRun, resolveMaxWorkers, sampleIdleCpus, ROOMY_CPUS, ROOMY_MEMORY_GB, WORKER_CEILING, WORKER_CEILING_WIN32 } from './setup/max-workers.js'
+import { idleCpuCount, idleForRun, medianIdleCpus, resolveMaxWorkers, sampleIdleCpus, ROOMY_CPUS, ROOMY_MEMORY_GB, WORKER_CEILING, WORKER_CEILING_WIN32 } from './setup/max-workers.js'
 
 // The assertions pin worker counts, so the caller's environment must not reach them: clear the two variables that change the resolved count and restore the caller's values afterwards.
 const HERMETIC_KEYS = ['TOKEN_GOAT_TEST_MAX_WORKERS', 'CI'] as const
@@ -165,5 +165,45 @@ describe('idleCpuCount', () => {
     if (idle === undefined) throw new Error('sampleIdleCpus returned no sample for the real machine')
     expect(idle).toBeGreaterThanOrEqual(0)
     expect(idle).toBeLessThanOrEqual(os.cpus().length)
+  })
+})
+
+// Provenance: HAND-DERIVED. 16 cores gain 16 ticks per window, so n fully idle cores read as n.
+describe('sampleIdleCpus takes the median of its windows', () => {
+  const CORES = 16
+  const TICKS = 16
+  // Frame k: cumulative ticks after window k; the first n cores gain idle ticks, the rest user ticks.
+  const scriptedReads = (idleCoresPerWindow: number[]) => {
+    let cores = Array.from({ length: CORES }, () => ({ user: 0, nice: 0, sys: 0, idle: 0, irq: 0 }))
+    const frames = [cores.map((times) => ({ times: { ...times } }))]
+    for (const idleCores of idleCoresPerWindow) {
+      cores = cores.map((times, i) =>
+        i < idleCores ? { ...times, idle: times.idle + TICKS } : { ...times, user: times.user + TICKS },
+      )
+      frames.push(cores.map((times) => ({ times: { ...times } })))
+    }
+    let next = 0
+    return () => {
+      const frame = frames[next]
+      if (frame === undefined) throw new Error('scripted reads exhausted')
+      next += 1
+      return frame
+    }
+  }
+
+  // The old single-sample code reads only the first window, so a spike there is what it sees.
+  it('ignores a busy spike in the first window', () => {
+    expect(sampleIdleCpus(scriptedReads([2, 16, 16]), 0)).toBe(16)
+  })
+
+  it('ignores a busy spike in the middle window', () => {
+    expect(sampleIdleCpus(scriptedReads([16, 2, 16]), 0)).toBe(16)
+  })
+
+  it('takes the median of the window counts, not their mean', () => {
+    expect(medianIdleCpus([16, 2, 16])).toBe(16)
+    expect(medianIdleCpus([undefined, 4, 8, 20])).toBe(8)
+    expect(medianIdleCpus([4, 8, 20, 40])).toBe(14)
+    expect(medianIdleCpus([undefined, undefined])).toBeUndefined()
   })
 })
