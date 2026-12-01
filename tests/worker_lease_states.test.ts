@@ -339,7 +339,7 @@ describe('stopWorkerDetailed: stop states', () => {
     writePid(dir, pid)
     writeHeartbeat(dir, pid)
 
-    expect(stopWorkerDetailed(dir, undefined, claimsToBeWorker()), 'stop state "confirmed worker" must report stopped').toEqual({ stopped: true, leftRunning: null })
+    expect(stopWorkerDetailed(dir, undefined, claimsToBeWorker(dir)), 'stop state "confirmed worker" must report stopped').toEqual({ stopped: true, leftRunning: null })
     await exited(child)
     expect(alive(pid), 'stop state "confirmed worker" must end the process').toBe(false)
     expect(fs.existsSync(workerPidPath(dir)), 'stop state "confirmed worker" must clear the pid file').toBe(false)

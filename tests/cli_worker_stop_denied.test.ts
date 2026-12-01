@@ -29,7 +29,7 @@ afterEach(() => {
 
 describe('worker stop when the operating system denies ending the worker', () => {
   it('fails with exit code 1 and puts the left-running note on stderr', async () => {
-    identity.commandLine = workerCommandLine(daemonEntryScript())
+    identity.commandLine = workerCommandLine(daemonEntryScript(), dataDir())
     undo = plantDeniedWorker(dataDir())
     const stdout: string[] = []
     const stderr: string[] = []

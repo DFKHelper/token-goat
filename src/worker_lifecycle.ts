@@ -11,7 +11,7 @@ import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
-import { type CommandLineQuery, installIdArgs, isResidentOfInstall, lineReaderAsQuery, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, sameDataDir, terminateProcessTree } from './resident_process.js'
+import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withoutOwnerToken } from './resident_process.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
 
 /** Options shared by the in-thread and detached worker entry points. */
@@ -217,7 +217,8 @@ export function ensureWorkerAlive(dir: string = dataDir()): void {
     stopWorker(dir, livePid)
     // The pid file naming anyone else now means another hook already replaced the daemon; spawning too would start a second one.
     const nowPid = readPidFile(dir)
-    if (nowPid !== null && nowPid !== livePid) return
+    // A daemon the stop could not confirm (no install id on its command line, a denied kill) is still alive under its pid file: it counts as alive, and no second worker is spawned beside it. After a confirmed kill the file is gone, so the spawn below proceeds.
+    if (nowPid !== null && (nowPid !== livePid || pidAlive(livePid))) return
   }
   // Keep ordinary liveness, throttling and upgrade checks inside the bounded canonical child. Only the actual spawn must move outside its strict job.
   if (process.env['TG_SESSION_START_DEFER_WORKER'] === '1') {
@@ -253,11 +254,20 @@ export interface StopWorkerOptions {
 }
 
 /** A pid file is a claim, not proof: after a crash the number can belong to an unrelated process, so the pid is ended only when its command line is this install's `--worker-daemon` (the check retireDisplacedWorker makes). A failed query is its own answer and is never read as "gone"; a process that exists but shows an empty command line (Windows hides it from a normal shell when the process is elevated) proves nothing about who it is, so it is never read as another program either. */
-function judgeDaemonIdentity(pid: number, opts: StopWorkerOptions): DaemonIdentity {
+function judgeDaemonIdentity(pid: number, opts: StopWorkerOptions, installId: string | null): DaemonIdentity {
   const answer = (opts.queryCommandLine ?? queryProcessCommandLine)(pid)
   if (answer.status !== 'found') return answer.status === 'gone' ? 'exited' : 'unknown'
   if (answer.commandLine.trim() === '') return 'unknown'
-  return isResidentOfInstall(answer.commandLine, opts.entryScript ?? daemonEntryScript(), ['worker']) ? 'ours' : 'reused'
+  const line = answer.commandLine
+  if (!isResidentOfInstall(line, opts.entryScript ?? daemonEntryScript(), ['worker'])) return 'reused'
+  if (installId !== null && ownsInstallId(line, installId)) return 'ours'
+  return hasInstallIdToken(line) ? 'reused' : 'unknown'
+}
+
+/** The install id this data directory's workers carry, or null when absent or unreadable. */
+function readInstallIdOrNull(dir: string): string | null {
+  const read = readInstallId(dir)
+  return read.status === 'ok' ? read.id : null
 }
 
 /** End pid (or its tree): 'refused' for this or its parent, 'denied' on EPERM, else 'ended', ESRCH too. */
@@ -306,10 +316,10 @@ export function stopWorker(dir: string = dataDir(), expectedPid?: number, opts: 
 type StopOutcome = 'unproven' | 'dead' | 'not-a-worker' | 'refused' | 'ended' | 'denied' | 'unidentified'
 
 /** The worker a lease proves, ended according to who the pid really is. */
-function endLeaseHolder(pid: number, opts: StopWorkerOptions): StopOutcome {
+function endLeaseHolder(pid: number, opts: StopWorkerOptions, installId: string | null): StopOutcome {
   // Even a lease can name a reused pid (the daemon crashed inside the heartbeat window, or the pid file is a fresh claim over a dead one), so the command line decides, and only a confirmed worker loses its tree.
-  const identity = judgeDaemonIdentity(pid, opts)
-  const recheck = (): DaemonIdentity => judgeDaemonIdentity(pid, opts)
+  const identity = judgeDaemonIdentity(pid, opts, installId)
+  const recheck = (): DaemonIdentity => judgeDaemonIdentity(pid, opts, installId)
   // 'unknown' (failed query, or no command line shown) proves nothing about the pid: kept and never signalled.
   switch (identity) {
     case 'ours':
@@ -344,7 +354,7 @@ export function stopWorkerDetailed(dir: string = dataDir(), expectedPid?: number
       break
     case 'heartbeat':
     case 'grace':
-      outcome = endLeaseHolder(pid, opts)
+      outcome = endLeaseHolder(pid, opts, readInstallIdOrNull(dir))
       break
     default:
       return assertNever(lease)
@@ -409,8 +419,8 @@ export function dataDirWriteRefusal(dir: string): unknown {
 
 /** Kill a daemon {@link startDetachedWorker} spawned but cannot keep, and drop the parent's reference to it so the calling process can exit. */
 function discardSpawnedWorker(child: ChildProcess, pid: number): void {
-  // This process just started the child, so the number is its own and nothing it could hold needs a tree kill yet.
-  endDaemon(pid, 'single', () => judgeDaemonIdentity(pid, {}))
+  // This process just started the child, so the pid is its own by handle: it is ended whatever its command line shows, and nothing it could hold needs a tree kill yet.
+  endDaemon(pid, 'single', () => 'ours')
   // owner: none, the daemon was killed just above; dies when that kill lands, and the unref only lets the caller exit.
   child.unref()
 }
@@ -654,6 +664,7 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
 
   // Never the caller's directory. The caller is usually a hook running inside the user's project, and on Windows a working directory is an open handle, so a daemon that inherited one kept a throwaway working copy undeletable for as long as it lived. The temp directory, where the hook server sits for the same reason, and not the data directory: `uninstall --purge` and a test's teardown delete that one right after `worker stop`, and a daemon still exiting from inside it made the delete fail. The data directory, created just above, only when TEMP names a directory that is gone, since a spawn into a missing directory starts nothing. (Kept out of the options object below: esbuild ships a comment written there in the hook bundle.)
   const cwd = fs.existsSync(os.tmpdir()) ? os.tmpdir() : dir
+  // installIdArgs creates the install id when the data directory has none, so every daemon started here carries it and `worker stop` can confirm it.
   const child: ChildProcess = spawn(
     process.execPath,
     [daemonEntryScript(), '--worker-daemon', ...installIdArgs(dir), '--data-dir', dir],
@@ -664,7 +675,7 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
       stdio: 'ignore',
       windowsHide: true,
       env: {
-        ...withEnvProxyEnabled(process.env),
+        ...withoutOwnerToken(withEnvProxyEnabled(process.env)),
         TG_WORKER_POLL_MS: String(pollIntervalMs),
         TG_WORKER_DATA_DIR: dir,
       },

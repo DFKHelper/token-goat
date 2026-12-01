@@ -11,6 +11,7 @@ import Database from '../src/sqlite_driver.js'
 import { BUNDLE, runBundle as sharedRunBundle, tgIsolatedEnv, type RunResult } from './helpers/bundle.js'
 import { isWorkerDaemonCommandLine, killAllIfCommandLine } from './helpers/kill_if_command_line.js'
 import { indexableDir } from './helpers/temp-config.js'
+import { installIdArgs } from '../src/resident_process.js'
 import { stopWorker, WORKER_STARTUP_GRACE_MS, workerPidPath } from '../src/worker_lifecycle.js'
 import { TEST_WORKER_IDLE_EXIT_MS } from './setup/resident-backstop.js'
 
@@ -233,7 +234,7 @@ describe('the built daemon retires on its own', () => {
       const dataBase = mkIsolated('tg-retire-e2e-race-')
       const dir = effectiveDataDir(dataBase)
       fs.mkdirSync(dir, { recursive: true })
-      const child = spawn(process.execPath, [BUNDLE, '--worker-daemon'], {
+      const child = spawn(process.execPath, [BUNDLE, '--worker-daemon', ...installIdArgs(dir)], {
         cwd: os.tmpdir(),
         env: { ...tgIsolatedEnv(dataBase, { TG_WORKER_POLL_MS: '200' }), TG_WORKER_DATA_DIR: dir },
         stdio: 'ignore',

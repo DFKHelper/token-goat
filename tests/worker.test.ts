@@ -22,6 +22,7 @@ import { pathEqClause } from '../src/sql_path.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
 import type * as Fingerprint from '../src/fingerprint.js'
 import type * as ResidentProcess from '../src/resident_process.js'
+import { ensureInstallId } from '../src/resident_process.js'
 import { claimsToBeWorker, STAND_IN_LAUNCHER, workerCommandLine } from './helpers/worker_identity.js'
 
 // The identity lookup stopWorker makes before it ends a pid-file pid; a test whose stand-in is a bare pid number sets it to report a confirmed worker, the rest take the real query.
@@ -83,7 +84,7 @@ let DIR: string
 
 /** A pid no process holds: with process.kill mocked it reads as alive, and it is neither this process nor its parent, which no stop path may signal. */
 const MISMATCHED_WORKER_PID = 313131
-const confirmedWorker = (): ResidentProcess.CommandLineQuery => ({ status: 'found', commandLine: workerCommandLine(daemonEntryScript()) })
+const confirmedWorker = (): ResidentProcess.CommandLineQuery => ({ status: 'found', commandLine: workerCommandLine(daemonEntryScript(), DIR) })
 
 function queueFile(dir: string): string {
   return path.join(dir, 'queue', 'dirty.txt')
@@ -121,6 +122,8 @@ function countFilesRows(dbPath: string, absPath: string): number {
 
 beforeEach(() => {
   DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-worker-'))
+  // A worker token-goat started carries this directory's install id, so the id exists before any stop reads it.
+  ensureInstallId(DIR)
   unreadablePaths.clear()
   // Permissive default so existing tests (which don't set blocked_roots) are unaffected; individual tests override as needed. indexing.* size/skip_dirs fields are set generously permissive too, so this fixture-sized test content never trips indexFileSync/ indexFileEmbeddings' size gates.
   vi.mocked(loadConfig).mockReturnValue({
@@ -396,7 +399,7 @@ describe('stopWorker', () => {
       return true
     })
 
-    const alive = stopWorker(DIR, undefined, claimsToBeWorker(STAND_IN_LAUNCHER))
+    const alive = stopWorker(DIR, undefined, claimsToBeWorker(DIR, STAND_IN_LAUNCHER))
 
     expect(alive).toBe(true)
     // The reclaimed pid file must survive stopWorker's cleanup untouched.
@@ -421,9 +424,10 @@ describe('stopWorker', () => {
 
   // The parent is the process that launched this one, so a pid file naming it (a reused number, a hand-edited file) must never lead to a signal even when the lease proofs pass and the identity answer says to end it. process.kill is a spy: a stop that did signal the parent is caught by the assertion, and the runner is not hurt by the failure it reports. HAND-DERIVED: the pid is process.ppid and the two answers are the two branches of judgeDaemonIdentity.
   it.each([
-    ['a confirmed worker (the tree scope)', { status: 'found', commandLine: workerCommandLine(STAND_IN_LAUNCHER) } as ResidentProcess.CommandLineQuery],
-    ['a failed identity query (the single scope)', { status: 'failed' } as ResidentProcess.CommandLineQuery],
-  ])('never signals the parent process when the pid file names it and the identity says %s', (_label, answer) => {
+    ['a confirmed worker (the tree scope)', (): ResidentProcess.CommandLineQuery => ({ status: 'found', commandLine: workerCommandLine(STAND_IN_LAUNCHER, DIR) })],
+    ['a failed identity query (the single scope)', (): ResidentProcess.CommandLineQuery => ({ status: 'failed' })],
+  ])('never signals the parent process when the pid file names it and the identity says %s', (_label, answerOf) => {
+    const answer = answerOf()
     fs.writeFileSync(workerPidPath(DIR), `${process.ppid}\n`)
     const asked: number[] = []
     const queryCommandLine = (pid: number): ResidentProcess.CommandLineQuery => {
@@ -453,7 +457,7 @@ describe('stopWorker', () => {
     })
     try {
       tree.terminate = () => false
-      expect(stopWorker(DIR, undefined, claimsToBeWorker(STAND_IN_LAUNCHER))).toBe(ended)
+      expect(stopWorker(DIR, undefined, claimsToBeWorker(DIR, STAND_IN_LAUNCHER))).toBe(ended)
       expect(killSpy.mock.calls.filter(([pid, signal]) => pid === MISMATCHED_WORKER_PID && signal !== 0)).toHaveLength(1)
       // A denied kill leaves a live worker, so its pid file must survive (else the next start spawns a second worker); a process that exited first leaves nothing to name.
       expect(fs.existsSync(workerPidPath(DIR))).toBe(!ended)
@@ -471,7 +475,7 @@ describe('stopWorker', () => {
     })
     try {
       tree.terminate = () => false
-      expect(stopWorkerDetailed(DIR, undefined, claimsToBeWorker(STAND_IN_LAUNCHER))).toEqual({ stopped: false, leftRunning: MISMATCHED_WORKER_PID })
+      expect(stopWorkerDetailed(DIR, undefined, claimsToBeWorker(DIR, STAND_IN_LAUNCHER))).toEqual({ stopped: false, leftRunning: MISMATCHED_WORKER_PID })
       expect(fs.readFileSync(workerPidPath(DIR), 'utf8').trim()).toBe(String(MISMATCHED_WORKER_PID))
       expect(workerLeftRunningNote(MISMATCHED_WORKER_PID)).toContain(`pid ${MISMATCHED_WORKER_PID}) left running`)
       expect(workerLeftRunningNote(MISMATCHED_WORKER_PID)).toContain('EPERM')

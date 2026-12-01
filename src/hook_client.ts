@@ -6,7 +6,7 @@ import * as os from 'node:os'
 
 import { dataDir } from './constants.js'
 import { envBool, envInt } from './env.js'
-import { installIdArgs } from './resident_process.js'
+import { installIdArgs, withoutOwnerToken } from './resident_process.js'
 import {
   configStamp,
   encodeFrame,
@@ -140,7 +140,7 @@ function startServer(slot: number): void {
   // The server is started in the temp directory, where it moves itself anyway (runHookServer), never in the calling hook's directory: on Windows a working directory is an open handle, and until the server's own chdir runs it would hold a throwaway project directory undeletable.
   try {
     // owner: none, the server outlives this hook on purpose; dies when idle for 30 minutes (3 for an overflow slot), when its key file is deleted, or when its build is replaced (runHookServer).
-    const child = spawn(process.execPath, [launcher, 'hook-server', 'run', '--slot', String(slot), ...installIdArgs(dataDir()), '--data-dir', dataDir()], { cwd: os.tmpdir(), detached: true, stdio: 'ignore', windowsHide: true })
+    const child = spawn(process.execPath, [launcher, 'hook-server', 'run', '--slot', String(slot), ...installIdArgs(dataDir()), '--data-dir', dataDir()], { cwd: os.tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env: withoutOwnerToken(process.env) })
     // A spawn that fails for want of that directory (TEMP naming one since deleted) reports it as an 'error' event after this returns, which the catch below never sees and which, unheard, would crash the hook that asked.
     child.on('error', () => undefined)
     // owner: none, the server outlives this hook on purpose; dies when idle for 30 minutes (3 for an overflow slot), when its key file is deleted, or when its build is replaced.
