@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **The parser fingerprint was regenerated, so upgrading reindexes once.** `src/util.ts` changed in bdb225050 and 74500e212 after the last refresh, and a commit that stages a covered source now needs its digest staged and a passing `--check-staged`.
 - **`doctor --fix` keeps the worker named by the pid file when its command line cannot be read, instead of ending it.** A failed or empty query is now unknown, not a stranger, and the notice says the line was unreadable.
 - **`doctor --fix` ends no hook server in a run where a slot's status check was refused, lost or still busy, and none when the server key file is missing.** A slot that did not settle may hide a live server, so every hook server is kept that run and the notice says so; with no key file a hook server exits by itself, so none is ended and there is no notice.
 - **`doctor --fix` ends only the residents this install started, matched by an install id.** Each install keeps a random id in an `install-id` file in its data directory and passes it to every worker and hook server it starts. A resident is ended only when its command line carries that exact id. A resident with no id, or a hidden command line, is reported as unconfirmed and left running. The match on the `--data-dir` text is gone.
