@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { resolveOnPath, resolveSpawnTarget } from '../src/process_util.js'
 import { gitExecutable } from '../src/util.js'
+import { extractVideoChapters } from '../src/video_chapters.js'
 
 describe.runIf(process.platform === 'win32')('no-shell PATH lookups treat a batch file as absent', () => {
   let root: string
@@ -72,5 +73,13 @@ describe.runIf(process.platform === 'win32')('no-shell PATH lookups treat a batc
     expect(path.isAbsolute(file), 'the answer is an absolute path, never the bare name').toBe(true)
     expect(path.basename(file), 'the not-found fallback is named git.exe, not the batch shim').toBe('git.exe')
     expect(path.basename(path.dirname(file)), 'the not-found fallback directory is used').toBe('token-goat-git-not-on-path')
+  })
+
+  it('names the batch file the ffprobe not-found error skipped, and why', () => {
+    process.env['PATH'] = dirWith('shims', ['ffprobe.cmd'])
+    let message = ''
+    try { extractVideoChapters('clip.mp4') } catch (err) { message = String(err) }
+    expect(message.toLowerCase(), 'the not-found message names the skipped batch file').toContain(path.join(root, 'shims', 'ffprobe.cmd').toLowerCase())
+    expect(message, 'the message says a batch file cannot be spawned without a shell').toContain('a batch file cannot be spawned without a shell')
   })
 })
