@@ -144,7 +144,7 @@ describe('runPrSlice', () => {
     expect(stdout).toContain('src/b.ts  +0 -5')
     expect(runGitMock).not.toHaveBeenCalled()
     const call = spawnSyncMock.mock.calls[2]
-    expect(call?.[0]).toBe('gh')
+    expect(call?.[0]).toBe((await import('../src/process_util.js')).resolveSpawnTarget('gh'))
     expect(call?.[1]).toEqual(['pr', 'view', '42', '--repo', 'acme/widgets', '--json', 'files'])
   })
 

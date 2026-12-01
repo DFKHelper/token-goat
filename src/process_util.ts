@@ -169,6 +169,11 @@ export function powershellHookLine(call: string): string {
   return `& ${call}${POWERSHELL_EXIT_SUFFIX}`
 }
 
+/** The PATH executable for `label`, or an absent path, so a win32 spawn never runs a cwd binary. */
+export function resolveSpawnTarget(label: string): string {
+  return resolveOnPath(label) ?? path.join(path.parse(process.execPath).root, `token-goat-${label}-not-on-path`, `${label}.exe`)
+}
+
 /** Resolve `label` to an executable **on PATH**, never one sitting in the current directory. */
 export function resolveOnPath(label: string): string | null {
   if (path.isAbsolute(label)) return existsSync(label) ? label : null
