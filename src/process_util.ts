@@ -5,6 +5,7 @@ import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import * as path from 'node:path'
 
+import { quotedArg } from './hint_suggestion_guard.js'
 import { foldPath } from './path_containment.js'
 
 export { sleepSync } from './process_gone.js'
@@ -104,11 +105,15 @@ export function installEntryPath(): string | undefined {
   return entry ? plainWindowsPath(entry) : undefined
 }
 
+/** A win32 path that cannot go in a hook command; its message names the path and the refused character. */
+export class UnquotablePathError extends Error {}
+
 /** Wraps a path in double quotes for embedding in a generated hook command line, after plainWindowsPath. */
 export function quoteShellPath(value: string): string {
   value = plainWindowsPath(value)
   // limit: win32 paths with $, backtick or quote are refused revisit-when: hook shell pinned per install
-  if (process.platform === 'win32' && /[$`"]/.test(value)) throw new Error(`path cannot be quoted safely for a hook command on win32: ${value}`)
+  const refused = process.platform === 'win32' ? /[$`"]/.exec(value) : null
+  if (refused !== null) throw new UnquotablePathError(`path cannot be quoted safely for a hook command on win32: ${value} contains ${quotedArg(refused[0])}`)
   if (process.platform === 'win32') return `"${value}"`
   return `"${value.replace(/[\\$`"]/g, '\\$&')}"`
 }

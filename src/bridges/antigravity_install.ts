@@ -136,6 +136,9 @@ export function installAntigravity(): AntigravityInstallResult {
   const hooksFile = readJsonObject(hooksPath, 'plugin hooks file', { strict: true, command: 'install' })
   const manifest = readJsonObject(manifestPath, 'plugin manifest', { strict: true, command: 'install' })
 
+  // Quoted values come first: a path that cannot be quoted refuses before any write.
+  const content = process.platform === 'win32' ? shimContent() : undefined
+  const desired = desiredHookEntry()
   let changed = false
   // Each level recorded separately, outermost first: on a machine with no agy, install creates all four and uninstall takes back whichever of them are left empty, rather than leaving a bare `~/.gemini/config` behind.
   for (const dir of [geminiDir(), geminiConfigDir(), antigravityPluginsDir(), pluginDir]) ensureDirRecordingCreation(dir)
@@ -146,8 +149,7 @@ export function installAntigravity(): AntigravityInstallResult {
     changed = true
   }
 
-  if (process.platform === 'win32') {
-    const content = shimContent()
+  if (content !== undefined) {
     const existing = readShim()
     if (existing !== content) {
       atomicWriteText(shimPath(), content)
@@ -156,7 +158,6 @@ export function installAntigravity(): AntigravityInstallResult {
     }
   }
 
-  const desired = desiredHookEntry()
   const current = hooksFile?.[HOOK_NAME]
   if (JSON.stringify(current) !== JSON.stringify(desired)) {
     writeJsonSettings(hooksPath, { ...(hooksFile ?? {}), [HOOK_NAME]: desired })
