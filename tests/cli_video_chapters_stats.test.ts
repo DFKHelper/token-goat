@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 
 import { describe, expect, it, vi, beforeAll, afterAll } from 'vitest'
 
+import { pointPathAtFfprobe } from './helpers/ffprobe_path.js'
+
 const spawnSyncMock = vi.fn()
 vi.mock('node:child_process', () => ({
   spawnSync: (...args: unknown[]) => spawnSyncMock(...args),
@@ -19,13 +21,16 @@ function ffprobeJson(): string {
 
 describe('`token-goat video-chapters` stat recording', () => {
   let root: string
+  let restorePath: () => void
 
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), 'tg-statrec-videochapters-'))
     writeFileSync(join(root, 'clip.mp4'), Buffer.from('not a real video, ffprobe is mocked'))
+    restorePath = pointPathAtFfprobe('found')
   })
 
   afterAll(() => {
+    restorePath()
     rmSync(root, { recursive: true, force: true })
   })
 

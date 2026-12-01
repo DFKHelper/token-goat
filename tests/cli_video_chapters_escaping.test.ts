@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi, beforeAll, afterAll } from 'vitest'
 
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
+import { pointPathAtFfprobe } from './helpers/ffprobe_path.js'
 
 const spawnSyncMock = vi.fn()
 vi.mock('node:child_process', () => ({
@@ -30,13 +31,16 @@ describe('video-chapters escapes ffprobe-supplied titles', () => {
   let root: string
   let stdout: string[]
   let stdoutSpy: WriteSpy
+  let restorePath: () => void
 
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), 'tg-videochapters-escaping-'))
     writeFileSync(join(root, 'clip.mp4'), Buffer.from('not a real video, ffprobe is mocked'))
+    restorePath = pointPathAtFfprobe('found')
   })
 
   afterAll(() => {
+    restorePath()
     rmSync(root, { recursive: true, force: true })
   })
 
