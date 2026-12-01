@@ -305,7 +305,7 @@ describe('doctor with a global.db whose header is intact but whose pages are mal
 
   // HAND-DERIVED: kill(2) documents EPERM as the error for a signal the caller may not send to a process that exists; the worker is planted by tests/helpers/denied_worker.ts.
   it('--repair leaves the file in place and says the worker is left running when the stop is denied', async () => {
-    identity.commandLine = workerCommandLine(daemonEntryScript())
+    identity.commandLine = workerCommandLine(daemonEntryScript(), path.dirname(dbFile))
     const undo = plantDeniedWorker(path.dirname(dbFile))
     try {
       const result = await runDoctorRepair({ dataDir: path.dirname(dbFile), rootDir: root })

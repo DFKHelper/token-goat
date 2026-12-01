@@ -26,7 +26,7 @@ afterEach(() => {
 
 describe('performUpgrade when the operating system denies ending the worker', () => {
   it('names the worker it could not stop, and carries on with the install', async () => {
-    identity.commandLine = workerCommandLine(daemonEntryScript())
+    identity.commandLine = workerCommandLine(daemonEntryScript(), dataDir())
     undo = plantDeniedWorker(dataDir())
     const errors: string[] = []
     vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errors.push(a.map(String).join(' ')) })

@@ -206,6 +206,14 @@ function endedAfterKill(pid: number, groupBusy?: TreeEndSeam['groupBusy']): bool
   return false
 }
 
+/** Each owned Linux child carries this variable with a comma-separated chain of per-spawn tokens (outermost owner first), so an orphan is still found and a nested runner's tree is also found by the outer owner. Lives here, not in process_tree.ts, so a hook's detached spawn can drop it without that module joining the eager bundle. */
+export const OWNER_TOKEN_VAR = 'TOKEN_GOAT_OWNED_BY'
+
+/** A copy of `env` without the owner token, so a child meant to outlive its launcher survives it. */
+export function withoutOwnerToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => key !== OWNER_TOKEN_VAR))
+}
+
 /** Whether `cmd` carries `--install-id <id>` (or `=<id>`) with exactly `id` as the whole value. */
 export function ownsInstallId(cmd: string, id: string): boolean {
   if (!INSTALL_ID_PATTERN.test(id)) return false

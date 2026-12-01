@@ -7,6 +7,7 @@ import * as path from 'node:path'
 
 import { decideOutcome, type Identity, type KillOutcome } from './kill_verdict.js'
 import { HELPER_TIMEOUT_MS, stillRunning, type TreeEndSeam } from './process_gone.js'
+import { OWNER_TOKEN_VAR } from './resident_process.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 
 export type { TreeEndSeam } from './process_gone.js'
@@ -126,9 +127,6 @@ export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {})
   if (rootFailure !== undefined) note = `pid ${pid} could not be signalled (${rootFailure})${note === undefined ? '' : `; ${note}`}`
   return note === undefined ? { ok: true } : { ok: false, note }
 }
-
-// Each owned Linux child carries this variable with a comma-separated chain of per-spawn tokens (outermost owner first), so an orphan is still found and a nested runner's tree is also found by the outer owner.
-const OWNER_TOKEN_VAR = 'TOKEN_GOAT_OWNED_BY'
 
 /** Whether a /proc/<pid>/environ image carries *token* in its owner chain. */
 export function environCarriesToken(environ: Buffer, token: string): boolean {

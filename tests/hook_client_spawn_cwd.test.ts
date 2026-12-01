@@ -82,4 +82,21 @@ describe('hook server autostart working directory', () => {
     const enoent = Object.assign(new Error(`spawn ${process.execPath} ENOENT`), { code: 'ENOENT' })
     expect(() => child.emit('error', enoent)).not.toThrow()
   })
+
+  // Provenance: HAND-DERIVED. TOKEN_GOAT_OWNED_BY is the owner chain src/process_tree.ts stamps on owned children; a server that kept it would be ended with its launcher's tree.
+  it('starts the server without the owner token its launcher carries', async () => {
+    const saved = process.env['TOKEN_GOAT_OWNED_BY']
+    process.env['TOKEN_GOAT_OWNED_BY'] = 'fx3d-owner-token'
+    try {
+      expect(await callServer({ kind: 'status' })).toBeUndefined()
+      expect(spawn).toHaveBeenCalledTimes(1)
+      const [, , opts] = vi.mocked(spawn).mock.calls[0] as unknown as [string, string[], { env?: NodeJS.ProcessEnv }]
+      expect(opts.env).toBeDefined()
+      expect(opts.env?.['TOKEN_GOAT_OWNED_BY']).toBeUndefined()
+      expect(opts.env?.['PATH'] ?? opts.env?.['Path']).toBeDefined()
+    } finally {
+      if (saved === undefined) delete process.env['TOKEN_GOAT_OWNED_BY']
+      else process.env['TOKEN_GOAT_OWNED_BY'] = saved
+    }
+  })
 })

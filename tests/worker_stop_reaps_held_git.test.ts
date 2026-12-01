@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, type TestContext } from 'vitest'
 
 import { appendReconcileRequest } from '../src/dirty_queue.js'
 import { killProcessTree } from '../src/process_tree.js'
-import { queryProcessCommandLine } from '../src/resident_process.js'
+import { installIdArgs, queryProcessCommandLine } from '../src/resident_process.js'
 import { gitExecutable, gitInvocation } from '../src/util.js'
 import { readPidFile, stopWorker, stopWorkerDetailed, workerErrorLogPath, workerPidPath } from '../src/worker_lifecycle.js'
 import { BUNDLE, bundleTg, makeBundleProject } from './helpers/bundle.js'
@@ -312,7 +312,7 @@ const IDLE_LAUNCHER = 'setInterval(() => undefined, 1 << 30)'
 function startStandIn(dir: string, body: string): { daemon: ChildProcess; launcher: string } {
   const launcher = path.join(dir, 'launcher.js')
   fs.writeFileSync(launcher, body)
-  const daemon = spawn(process.execPath, [launcher, '--worker-daemon'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  const daemon = spawn(process.execPath, [launcher, '--worker-daemon', ...installIdArgs(dir)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
   standIns.push(daemon)
   expect(daemon.pid, 'spawning the stand-in daemon produced no pid').toBeDefined()
   daemon.stdout?.resume()
@@ -395,7 +395,7 @@ describe('stopping a pid-file pid', () => {
     fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
 
     // The lookup is injected to confirm a worker, so only the refusal of the caller's own pid stands between this test runner and the kill.
-    expect(stopWorker(dir, undefined, claimsToBeWorker()), 'stopWorker reported it stopped its own process').toBe(false)
+    expect(stopWorker(dir, undefined, claimsToBeWorker(dir)), 'stopWorker reported it stopped its own process').toBe(false)
 
     expect(fs.existsSync(workerPidPath(dir)), 'the pid file naming this process was left as a live lease').toBe(false)
   })
