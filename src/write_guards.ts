@@ -1,6 +1,7 @@
 /** Content checks behind the Write/Edit pre-hook (hooks_write.ts): syntax, safety, and partial-view guards. No file or session state is read here; Python source is parsed with the standard-library AST over stdin. */
 
 import { spawnSync } from 'node:child_process'
+import * as os from 'node:os'
 import * as path from 'node:path'
 
 import type * as tsType from 'typescript'
@@ -273,7 +274,9 @@ const PYTHON_AST_SCRIPT = [
 function pythonSyntaxIssue(content: string): SyntaxIssue | null {
   const commands = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python']
   for (const command of commands) {
+    // win32 resolves a bare python name in the cwd first: run the check from a neutral directory
     const result = spawnSync(command, ['-I', '-c', PYTHON_AST_SCRIPT], {
+      cwd: os.tmpdir(),
       encoding: 'utf8',
       input: content,
       maxBuffer: 1024 * 1024,

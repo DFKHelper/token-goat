@@ -107,6 +107,8 @@ export function installEntryPath(): string | undefined {
 /** Wraps a path in double quotes for embedding in a generated hook command line, after plainWindowsPath. */
 export function quoteShellPath(value: string): string {
   value = plainWindowsPath(value)
+  // limit: win32 paths with $, backtick or quote are refused revisit-when: hook shell pinned per install
+  if (process.platform === 'win32' && /[$`"]/.test(value)) throw new Error(`path cannot be quoted safely for a hook command on win32: ${value}`)
   if (process.platform === 'win32') return `"${value}"`
   return `"${value.replace(/[\\$`"]/g, '\\$&')}"`
 }

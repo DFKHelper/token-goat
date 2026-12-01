@@ -1479,6 +1479,17 @@ describe('quoteShellPath / hookCommandFor path escaping', () => {
     })
   })
 
+  it.each([
+    ['a dollar sign', 'C:\\Users\\$name\\shim.js'],
+    ['a backtick', 'C:\\Users\\name`x\\shim.js'],
+    ['a double quote', 'C:\\Users\\name"x\\shim.js'],
+  ])('refuses a win32 path with %s, since no double-quoted form survives every hook shell', (_label, value) => {
+    withPlatform('win32', () => {
+      expect(() => quoteShellPath(value)).toThrow('cannot be quoted')
+      expect(() => hookCommandFor(value, 'pre_tool_use')).toThrow('cannot be quoted')
+    })
+  })
+
   it('hookCommandFor escapes a literal double quote in scriptPath and entryPath on POSIX instead of letting it break out of the quoted argument', () => {
     withPlatform('linux', () => {
       const originalArgv1 = process.argv[1]
