@@ -55,11 +55,27 @@ export function idleCpuCount(before: readonly { times: CpuTimes }[], after: read
   return ticked === 0 ? undefined : (idle / ticked) * before.length
 }
 
-// Samples os.cpus() across a short window with a synchronous wait, because vitest reads maxWorkers while it loads its config. The window is a measurement interval, not a deadline anything waits on.
+const IDLE_SAMPLE_COUNT = 3
+
+// Median of the defined samples; an undefined sample carries no information and is left out.
+export function medianIdleCpus(samples: readonly (number | undefined)[]): number | undefined {
+  const known = samples.filter((s): s is number => s !== undefined).sort((a, b) => a - b)
+  if (known.length === 0) return undefined
+  const mid = Math.floor(known.length / 2)
+  return known.length % 2 === 1 ? known[mid] : (known[mid - 1]! + known[mid]!) / 2
+}
+
+// Median of IDLE_SAMPLE_COUNT windows, so one spike or lull cannot set the width; sync for config load.
 export function sampleIdleCpus(read: () => { times: CpuTimes }[], windowMs: number): number | undefined {
-  const before = read()
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, windowMs)
-  return idleCpuCount(before, read())
+  const samples: (number | undefined)[] = []
+  let before = read()
+  for (let i = 0; i < IDLE_SAMPLE_COUNT; i += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, windowMs)
+    const after = read()
+    samples.push(idleCpuCount(before, after))
+    before = after
+  }
+  return medianIdleCpus(samples)
 }
 
 // The idle narrowing protects a shared workstation from taking every core other sessions use. A CI runner is dedicated to its job, and its sample is taken while that job's own install and build still run, so it reads busy and would cut a shard to one worker. The sample is still taken and logged; CI simply does not apply it.
