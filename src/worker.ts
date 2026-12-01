@@ -6,7 +6,7 @@ import * as path from 'node:path'
 
 import { dataDir, globalDbPath } from './constants.js'
 import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
-import { assetEmbedSha, disabledStampCount, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
+import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 import { DutyCycleThrottle, resolveBacklogMaxCores } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
@@ -451,6 +451,8 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
     try {
       // Register this file's project root as sweepable before any gate below can skip the file: a drain that finds everything fresh still proves the project has rows worth sweeping. See recordKnownRootThrottled.
       recordKnownRootThrottled(absPath, dir, dbPath)
+      // Before the gates below: an unchanged secret file returns at the embed gate and keeps its old chunks.
+      dropExcludedSecretChunks(dbPath, absPath)
       // Skip-eligibility must be checked UNCONDITIONALLY, before the parseUnchanged sha-gate: a file that becomes skip-eligible purely from a config change (same sha) would otherwise never reach indexFileSync's purge at all, leaving symbols/refs/files rows stale forever. Guard on ixCfg !== undefined for tests that mock loadConfig with a partial { worker: {...} } shape. One config read per file serves the skip check and the embed gates below: each loadConfig() opens and fingerprints config.toml and .token-goat.toml, and three of them per file were most of the file opens a drain of unchanged files made.
       const loadedCfg = loadConfig()
       const ixCfg = loadedCfg.indexing

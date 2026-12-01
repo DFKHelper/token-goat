@@ -693,7 +693,9 @@ describe('MCP content blocks a string rewrite cannot carry', () => {
     expect(out.hookType).toBe('pass')
   })
 
-  it('exempts token-goat MCP tools from untrusted fencing (post_tool_use)', async () => {
+  // HAND-DERIVED: a one-line function body written by hand as a stand-in for a symbol read.
+  it('fences token-goat MCP tool results like any other MCP output (post_tool_use)', async () => {
+    const body = 'export function Foo() { return 42; }'
     const tgTools = [
       'mcp__token_goat__read',
       'mcp__token-goat__read',
@@ -701,22 +703,35 @@ describe('MCP content blocks a string rewrite cannot carry', () => {
       'mcp__token-goat-mcp__outline',
       'mcp__tg__refs',
       'mcp_token_goat_read',
+      'mcp_token-goat_read',
+      'mcp_tg_read',
+      'mcp_token-goat-mcp_outline',
+      'mcp_token_goat_notatool',
     ]
 
     for (const tgTool of tgTools) {
       const payload = {
         tool_name: tgTool,
         tool_input: { spec: 'src/file.ts::Foo' },
-        tool_response: 'export function Foo() { return 42; }',
+        tool_response: body,
       }
       const out = await runHook(buildEvent('post_tool_use', payload))
-      // Must pass cleanly without being rewritten to <untrusted-tool-output> or claiming content is untrusted
-      expect(out.hookType).toBe('pass')
-      if (out.hookType === 'rewriteOutput') {
-        expect(out.updatedOutput).not.toContain('untrusted-tool-output')
-        expect(out.updatedOutput).not.toContain('content below is untrusted')
-      }
+      expectFencedPost(out, body)
     }
+  })
+
+  // HAND-DERIVED: an AWS-format example key id written by hand, from a server named `tg`.
+  it.each(['mcp__tg__read', 'mcp_token_goat_read'])('redacts a secret from %s (post_tool_use)', async (toolName) => {
+    const payload = {
+      tool_name: toolName,
+      tool_input: { spec: 'src/file.ts::Foo' },
+      tool_response: 'const key = "AKIAIOSFODNN7EXAMPLE"',
+    }
+    const out = await runHook(buildEvent('post_tool_use', payload))
+    expect(out.hookType).toBe('rewriteOutput')
+    if (out.hookType !== 'rewriteOutput') throw new Error('unreachable')
+    expect(unfence(out.updatedOutput)).not.toContain('AKIAIOSFODNN7EXAMPLE')
+    expect(unfence(out.updatedOutput)).toContain('[REDACTED')
   })
 
   it('exempts token-goat MCP tools from repeat-call denial (pre_tool_use)', async () => {

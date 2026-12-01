@@ -10,10 +10,12 @@ import { getDb } from './db.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { loadConfig } from './config.js'
 import type { IndexingConfig } from './config.js'
-import { redactIfDotenv } from './dotenv_redact.js'
+import { isDotenvPath, redactIfDotenv } from './dotenv_redact.js'
+import { isSecretFileName } from './secret_file_names.js'
 import { redactSecrets } from './secret_redact.js'
 import { chunkFile, deleteFileEmbeddings, indexFile as embedIndexFile } from './embeddings.js'
 import { buildEmbeddingBoundaries } from './embedding_boundaries.js'
+import { EMBED_FINGERPRINT } from './embed_fingerprint.js'
 import { isEmbeddableDocument, extractEmbeddableDocumentText, isDocumentRefusal, isTransientDocumentRefusal } from './doc_embed_extract.js'
 import { MAX_DOCUMENT_WORK_MILLIS } from './document_refusal.js'
 import { fingerprintContent } from './fingerprint.js'
@@ -757,6 +759,14 @@ export function maxChunksEmbedSha(sha: string, maxChunks: number): string {
   return `${MAX_CHUNKS_EMBED_SHA_PREFIX}${maxChunks}:${sha}`
 }
 
+/** Prefix used to stamp `files.embed_sha` when {@link indexFileEmbeddings} skipped a file because its name marks it as holding credentials (see isSecretFileName in secret_file_names.ts). Bears {@link EMBED_FINGERPRINT} for the reason {@link ASSET_EMBED_SHA_PREFIX} bears its set id: the name rule is compiled in rather than configured, and secret_file_names.ts is one of the sources the embed fingerprint hashes, so a release that changes the rule changes every stamp taken under the old one and each such file is judged again. A bare sha is the value a real embed writes too, and would leave a file the new rule allows skipped for good. */
+export const SECRET_EMBED_SHA_PREFIX = 'secret:'
+
+/** The embed_sha value {@link indexFileEmbeddings} stamps for `sha` when the file is secret-named. */
+export function secretEmbedSha(sha: string): string {
+  return `${SECRET_EMBED_SHA_PREFIX}${EMBED_FINGERPRINT}:${sha}`
+}
+
 /** Apply `maxChunks` to the rows a just-finished embed actually wrote, dropping them and stamping the over-cap marker when it went over. Returns whether it did, so the caller can skip its own stamp. The cheap count taken before embedding cannot decide this on its own. It cuts with `chunkFile`'s char budget, and `indexFile` re-cuts with the model's tokenizer before inserting whenever the embedding deps are present -- the branch that exists precisely when this cap matters. The token cut is strictly the finer of the two: it flushes on a token budget as well as a char one, it sub-splits any single line past that budget, and it stops merging below-floor chunks ("a short vector costs one more row", as the flush in embeddings.ts puts it). So the pre-count is a lower bound, and a file can clear a 600-chunk ceiling on the coarse cut and store several hundred more than that on the fine one. The pre-count is kept because it is free and its rejections are all correct; it is just not the last word. Counting stored rows is also what makes this agree with `selectUnembeddableChunkFiles` (embed_backfill.ts), which sweeps on exactly this measure. When the two used different measures they could reach opposite verdicts on one file, and which one won came down to whether that sweep's version ledger had been stamped yet. */
 function enforceStoredChunkCap(db: SqliteDatabase, filePath: string, sha: string | undefined, maxChunks: number): boolean {
   // No sha means stampEmbedSha is a no-op, so there would be no marker to record the verdict. Dropping the rows anyway would leave the file looking un-embedded and send the next pass straight back through the same inference, so leave it alone and let the embed_backfill sweep take it.
@@ -833,7 +843,7 @@ export function indexedPathSpellingIsStale(storedPath: string, absPath: string):
   return false
 }
 
-/** The shared read side of the embed-freshness gate used by both worker.ts::makeIndexer and cli.ts's bulk index loop. Returns true when the file's stored `embed_sha` already represents the correct terminal embedding state for the CURRENT environment, so re-running indexFileEmbeddings would do no useful work and can be skipped: - embeddings config-disabled: fresh only when stored is the `disabled:` marker for this sha. - enabled + a bare sha match: fresh (the file was really embedded, or was empty / policy-skipped with nothing to embed -- both are terminal regardless of deps). - enabled but deps currently unavailable: an `unavailable:` marker for this sha is also fresh, so an unchanged file is not re-entered on every worker drain while deps stay missing. - enabled + deps available: an `unavailable:` (or `disabled:`) marker is NOT fresh, forcing the real first embed now that it can finally succeed. - enabled + an `oversize:` marker: fresh only while `symbolOnlyKb` still matches the threshold the marker was stamped under, so raising `indexing.large_file_symbol_only_kb` re-examines the file instead of leaving it permanently skipped. See {@link OVERSIZE_EMBED_SHA_PREFIX}. `symbolOnlyKb` is the caller's current `indexing.large_file_symbol_only_kb`. Pass 0 when no config is in hand: config validation floors that key at 1, so 0 matches no stamped marker and the file is re-examined rather than assumed current, which is the safe direction. */
+/** The shared read side of the embed-freshness gate used by both worker.ts::makeIndexer and cli.ts's bulk index loop. Returns true when the file's stored `embed_sha` already represents the correct terminal embedding state for the CURRENT environment, so re-running indexFileEmbeddings would do no useful work and can be skipped: - embeddings config-disabled: fresh only when stored is the `disabled:` marker for this sha. - enabled + a bare sha match: fresh (the file was really embedded, or was empty / policy-skipped with nothing to embed -- both are terminal regardless of deps). - enabled but deps currently unavailable: an `unavailable:` marker for this sha is also fresh, so an unchanged file is not re-entered on every worker drain while deps stay missing. - enabled + deps available: an `unavailable:` (or `disabled:`) marker is NOT fresh, forcing the real first embed now that it can finally succeed. - enabled + an `oversize:` marker: fresh only while `symbolOnlyKb` still matches the threshold the marker was stamped under, so raising `indexing.large_file_symbol_only_kb` re-examines the file instead of leaving it permanently skipped. See {@link OVERSIZE_EMBED_SHA_PREFIX}. - a `secret:` marker, whatever the embeddings and deps state: fresh only when it equals {@link secretEmbedSha} for this sha. The marker bears the embed fingerprint, so a changed secret-name rule is a mismatch and the file is judged again. See {@link SECRET_EMBED_SHA_PREFIX}. `symbolOnlyKb` is the caller's current `indexing.large_file_symbol_only_kb`. Pass 0 when no config is in hand: config validation floors that key at 1, so 0 matches no stamped marker and the file is re-examined rather than assumed current, which is the safe direction. */
 export function isEmbedFresh(
   storedEmbedSha: string | undefined,
   sha: string,
@@ -843,6 +853,8 @@ export function isEmbedFresh(
   maxChunksPerFile = 0,
 ): boolean {
   if (storedEmbedSha === undefined) return false
+  // Before the disabled branch because whether a file is secret-named does not depend on whether embeddings are on. Fresh only under the fingerprint the stamp was taken with: isSecretFileName and isDotenvPath are both hashed into it, so a changed name rule is a mismatch and indexFileEmbeddings judges the file again. Any other secret: value, a foreign fingerprint included, is stale.
+  if (storedEmbedSha.startsWith(SECRET_EMBED_SHA_PREFIX)) return storedEmbedSha === secretEmbedSha(sha)
   if (!embeddingsEnabled) return storedEmbedSha === disabledEmbedSha(sha)
   if (storedEmbedSha === sha) return true
   if (!depsAvailable && storedEmbedSha === unavailableEmbedSha(sha)) return true
@@ -854,6 +866,16 @@ export function isEmbedFresh(
   // Not a parameter the way symbolOnlyKb is: the document work clock is a compiled-in constant, not a config value, so there is no caller who could know a different one. It is compared rather than ignored so that changing it in a later release invalidates every stamp taken under the old one.
   if (storedEmbedSha === timeoutEmbedSha(sha, MAX_DOCUMENT_WORK_MILLIS)) return true
   return false
+}
+
+/** Secret-named files never embedded; dotenv files stay, redacted before chunking. */
+function isEmbedExcludedSecretFile(filePath: string): boolean {
+  return isSecretFileName(filePath) && !isDotenvPath(filePath)
+}
+
+/** Drop chunks an earlier version left for a secret file; unchanged files skip indexFileEmbeddings. */
+export function dropExcludedSecretChunks(dbPath: string, filePath: string): void {
+  if (isEmbedExcludedSecretFile(filePath)) deleteFileEmbeddings(getDb(dbPath), filePath)
 }
 
 /** `sha`, when provided, is stamped into `files.embed_sha` after {@link embedIndexFile} commits successfully -- tracked separately from `files.sha` (the parse-freshness gate) so a crash or thrown error mid-embedding never gets masked by the parse-sha gate: the embed_sha column is left at its previous (stale/empty) value on any early return or thrown error below, so a later touch of byte-identical content still re-triggers embedding instead of being permanently sha-gate-skipped. See makeIndexer in worker.ts for the read side of this gate. */
@@ -928,6 +950,13 @@ export async function indexFileEmbeddings(
     } catch (err) {
       onError?.(err)
     }
+    return
+  }
+  // Secret-named files are not embedded, so no chunk can carry their text; dotenv files are redacted and stay. The stamp bears the embed fingerprint, which hashes the name rule, so a changed rule re-opens the verdict; see SECRET_EMBED_SHA_PREFIX.
+  if (isEmbedExcludedSecretFile(filePath)) {
+    const db = getDb(dbPath)
+    deleteFileEmbeddings(db, filePath)
+    stampEmbedSha(db, filePath, sha, secretEmbedSha)
     return
   }
   let content: string

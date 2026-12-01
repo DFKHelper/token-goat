@@ -108,7 +108,7 @@ function toolInputFor(toolName: string): Record<string, unknown> {
 }
 
 /** The tools whose handler composes a replacement result. Pinned by name so a handler that stopped reaching its rewrite branch fails by name, and so is a new one that starts rewriting: a bare `rewrote > 0` floor would stay green while any single handler dropped out, because the others would hold the count up -- which is how Grep once sat in this guard contributing nothing while carrying a real leak. The remaining registered tools (Read, Glob, Write, Edit, MultiEdit, NotebookEdit, Skill) hint or annotate but never substitute a tool result, so they have no rewrite branch to reach. */
-const REWRITING_TOOLS = ['Agent', 'Bash', 'BashOutput', 'ExitPlanMode', 'Grep', 'Task', 'TaskOutput', 'WebFetch', 'WebSearch', 'mcp__server__query', 'task']
+const REWRITING_TOOLS = ['Agent', 'Bash', 'BashOutput', 'ExitPlanMode', 'Grep', 'Task', 'TaskOutput', 'WebFetch', 'WebSearch', 'mcp__server__query', 'mcp_token_goat_', 'mcp_token-goat_', 'mcp_tg_', 'mcp_token_goat_mcp_', 'mcp_token-goat-mcp_', 'task']
 
 describe('no post_tool_use handler rewrites a tool result into text carrying a credential', () => {
   // One test per tool rather than one loop over all of them: each test is a fraction of the work, so a slow machine spends its time budget on one handler at a time instead of on the whole registry at once.

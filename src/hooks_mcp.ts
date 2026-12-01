@@ -40,14 +40,17 @@ const TOKEN_GOAT_MCP_TOOL_NAMES = new Set([
   'retrieve_text',
 ])
 
-/** Returns true if the tool belongs to token-goat's own local MCP server. Token-goat is a local companion process indexing the user's workspace files, not an external third-party remote API. Its tool results must not be fenced as untrusted remote payloads, which triggers prompt-injection refusals in LLMs. */
+/** Server names of token-goat's own MCP server, in the `mcp__` and `mcp_` name forms. */
+const TOKEN_GOAT_MCP_SERVER_NAMES: readonly string[] = ['token_goat', 'token-goat', 'tg', 'token_goat_mcp', 'token-goat-mcp']
+
+/** True for token-goat's own MCP tools: they skip the pre-call hook and caching, not redaction or fencing. */
 export function isTokenGoatMcpTool(toolName: string): boolean {
   const lower = toolName.toLowerCase()
   let rest = lower
   if (rest.startsWith('mcp__')) {
     rest = rest.slice(5)
   } else if (rest.startsWith('mcp_')) {
-    rest = rest.slice(4)
+    return isTokenGoatSingleUnderscoreName(rest.slice(4))
   } else {
     if (lower.startsWith('token_goat_') || lower.startsWith('token-goat-') || lower.startsWith('tg_')) {
       const tool = lower.replace(/^(token_goat_|token-goat-|tg_)/, '')
@@ -70,14 +73,18 @@ export function isTokenGoatMcpTool(toolName: string): boolean {
     }
   }
 
-  const isTgServer =
-    server === 'token_goat' ||
-    server === 'token-goat' ||
-    server === 'tg' ||
-    server === 'token_goat_mcp' ||
-    server === 'token-goat-mcp'
+  return TOKEN_GOAT_MCP_SERVER_NAMES.includes(server) && TOKEN_GOAT_MCP_TOOL_NAMES.has(tool)
+}
 
-  return isTgServer && TOKEN_GOAT_MCP_TOOL_NAMES.has(tool)
+/** Whether `<server>_<tool>` (after `mcp_`) is token-goat's: the server name may hold an underscore. */
+function isTokenGoatSingleUnderscoreName(rest: string): boolean {
+  return TOKEN_GOAT_MCP_SERVER_NAMES.some((server) => rest.startsWith(`${server}_`) && TOKEN_GOAT_MCP_TOOL_NAMES.has(rest.slice(server.length + 1)))
+}
+
+/** Whether a tool name is under token-goat's own MCP server, whatever the tool: its output is always fenced. */
+export function isTokenGoatServerMcpName(toolName: string): boolean {
+  const lower = toolName.toLowerCase()
+  return TOKEN_GOAT_MCP_SERVER_NAMES.some((server) => lower.startsWith(`mcp_${server}_`))
 }
 
 // Defined in hooks_common.ts alongside extractToolResultText, whose output the rule is about, and re-exported here because this module was its only caller for a while.
@@ -103,7 +110,7 @@ function preMcpHandler(event: HookEvent): HookOutput {
 
 function postMcpHandler(event: HookEvent): HookOutput {
   const toolName = getToolName(event)
-  if (!toolName || !toolName.startsWith('mcp__') || isTokenGoatMcpTool(toolName)) return passOutput()
+  if (!toolName || !(toolName.startsWith('mcp__') || isTokenGoatServerMcpName(toolName))) return passOutput()
   const toolInput = getToolInput(event)
   const resultText = extractToolResultText(event.raw)
   if (!resultText) return passOutput()
@@ -125,7 +132,8 @@ function postMcpHandler(event: HookEvent): HookOutput {
   // Unconditional: an MCP result is a remote server's output by provenance, so it is fenced whether or not the eight deliberately-narrow patterns matched. It used to pass through unfenced on a clean scan, which meant any payload those patterns miss reached the model unmarked -- the fence's whole job is to survive a miss. The scan result now only decides whether the notice names pattern(s).
   const passOrFence = (): HookOutput => fenced()
 
-  if (!event.sessionId) return passOrFence()
+  // token-goat's own tools skip the session cache, dedup and compression; redaction and fencing still apply.
+  if (!event.sessionId || isTokenGoatMcpTool(toolName)) return passOrFence()
   // An in-band MCP error is a valid response, not a cacheable one - never let a transient or now-resolved failure block every later identical retry.
   if (isMcpErrorResponse(event.raw)) return passOrFence()
   const readOnly = isMcpReadOnly(toolName, toolInput)
@@ -206,6 +214,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
   return passOrFence()
 }
 
-// Both handlers no-op unless the tool name starts with `mcp__` (preMcpHandler via isMcpReadOnly, postMcpHandler via its own startsWith check), so declaring that prefix lets installHooks narrow the settings.json matcher without losing them.
+// The pre handler takes `mcp__` names; the post handler also takes token-goat's `mcp_<server>_` names.
+const POST_MCP_TOOL_PATTERN = [MCP_TOOL_PATTERN, ...TOKEN_GOAT_MCP_SERVER_NAMES.map((server) => `^mcp_${server}_`)].join('|')
 registerHook('pre_tool_use', preMcpHandler, { toolPattern: MCP_TOOL_PATTERN })
-registerHook('post_tool_use', postMcpHandler, { toolPattern: MCP_TOOL_PATTERN })
+registerHook('post_tool_use', postMcpHandler, { toolPattern: POST_MCP_TOOL_PATTERN })

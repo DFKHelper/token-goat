@@ -16,7 +16,7 @@ import { fenceUntrusted } from './untrusted_fence.js'
 import { requireTrackedFiles } from './repomap.js'
 import { collectWalkIndexFiles, MAX_FILES_SCANNED_FORCED } from './walk_index.js'
 import { dataDir, ENV_KEYS, globalDbPath, VERSION } from './constants.js'
-import { assetEmbedSha, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
+import { assetEmbedSha, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
 import { withDeclaredSkipScopeRoot } from './skip_scope.js'
 import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
@@ -367,6 +367,8 @@ export async function cmdIndex(
     paintProgress('scanning')
     // Key on the same canonical absolute-normalized path every reader resolves to via resolveIndexPath. requireTrackedFiles returns path.join(root, rel), so a relative root (the natural `token-goat index .`) yields relative paths; normalizePath alone would store a relative key that no reader can match.
     const key = resolveIndexPath(f)
+    // Before any gate or skip below, as makeIndexer does: an unchanged secret-named file is skipped, and a skip would keep the chunks an earlier version embedded for it.
+    dropExcludedSecretChunks(dbPath, key)
     // worker.blocked_roots (set via `token-goat project exclude`) excludes a path prefix from indexing entirely -- skip before the language check so a blocked file is never touched.
     if (isUnderBlockedRoot(key, blockedRoots)) {
       // Purge rather than skip. A file indexed before its root was blocked would otherwise keep its symbols, bodies and embeddings forever: a plain skip leaves the rows it wrote behind, and no other pass removes them (pruning is existence-based, and an excluded file is still on disk). Same treatment isParseSkipEligible already gives a file excluded by skip_dirs.
