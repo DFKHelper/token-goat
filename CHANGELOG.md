@@ -21,6 +21,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 - **The parser and embed fingerprints were regenerated, so upgrading reindexes once, and the next index run re-embeds each embedded file once.** `src/secret_file_names.ts` now decides which files are embedded, so it is hashed into the embed fingerprint, and a file skipped as secret-named is stamped with that fingerprint: when the secret-name rule changes, those files are judged again under the new rule, and the chunks an earlier version left for a secret-named file are removed when it is reindexed. Files whose stamp no longer matches are reparsed on first use after upgrading.
 - **`doctor` and `uninstall` on a machine without Hermes Agent print exactly what they printed before Hermes support.** `doctor` no longer fails when the home path holds a percent sign, and `uninstall --all --project` no longer names Hermes in its user-scope note unless Hermes is installed.
+- **A batch-only ffprobe is named in its not-found error.** When the only ffprobe on PATH is a .cmd or .bat shim, the error names that file and says a batch file cannot be spawned without a shell.
 
 ### Added
 

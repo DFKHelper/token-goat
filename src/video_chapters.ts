@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 
-import { resolveOnPath } from './process_util.js'
+import { batchSkipNote, resolveOnPath } from './process_util.js'
 
 let _ffprobePath: string | null | undefined
 
@@ -62,7 +62,7 @@ interface FfprobeOutput {
 export function extractVideoChapters(file: string): VideoChaptersResult {
   const ffprobe = ffprobePath()
   if (ffprobe === null) {
-    throw new Error('ffprobe not found on PATH; video-chapters requires ffmpeg (install ffmpeg and ensure ffprobe is on PATH)')
+    throw new Error(`ffprobe not found on PATH${batchSkipNote('ffprobe')}; video-chapters requires ffmpeg (install ffmpeg and ensure ffprobe is on PATH)`)
   }
 
   const res = spawnSync(

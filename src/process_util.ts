@@ -211,6 +211,14 @@ export function resolveOnPath(label: string, hits: PathHits = 'any'): string | n
   return null
 }
 
+/** The clause naming the batch file that no-shell skipped for label, or '' when there is none. */
+export function batchSkipNote(label: string): string {
+  if (resolveOnPath(label, 'no-shell') !== null) return ''
+  const hit = resolveOnPath(label)
+  if (hit === null || !BATCH_FILE.test(hit)) return ''
+  return ` (skipped ${hit}: a batch file cannot be spawned without a shell)`
+}
+
 /** Run `resolved`, a program {@link resolveOnPath} found, with `args` and no shell. A Windows `.cmd` or `.bat` shim, which is what a global npm install puts on PATH, cannot be spawned directly (Node refuses batch files with EINVAL since 20.12 and 21.7), so it runs through System32's cmd.exe by absolute path, never a bare `cmd.exe` the current directory could supply. `/s /c` strips the first and last quote on the line and runs the rest, so the line is quoted whole around words each encoded by {@link windowsCmdQuoteArg} and passed verbatim; passed as separate arguments instead, the two quotes stripped were the ones around the shim's path, and a shim in a directory with a space in its path ran as the path up to the space. */
 export function spawnResolvedSync(resolved: string, args: readonly string[], callerOptions: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
   // The kill signal is forced after the caller's options, so a timed call always ends its child with SIGKILL.
