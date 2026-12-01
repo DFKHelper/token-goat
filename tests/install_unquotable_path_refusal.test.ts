@@ -52,8 +52,12 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path holding
     rmSync(scratch, { recursive: true, force: true })
   })
 
-  it('refuses before any write, printing the character and no stack trace', async () => {
-    await cmdInstall({ antigravity: true })
+  it.each([
+    { host: 'antigravity', options: { antigravity: true } },
+    { host: 'gemini', options: { gemini: true } },
+    { host: 'qwen', options: { qwen: true } },
+  ])('refuses $host before any write, printing the character and no stack trace', async ({ options }) => {
+    await cmdInstall(options)
     expect(process.exitCode, 'the refusal sets a failing exit code').toBe(1)
     expect(output, 'the refusal says the path cannot be quoted').toContain('cannot be quoted')
     expect(output, 'the refusal names the offending character').toContain("'$'")

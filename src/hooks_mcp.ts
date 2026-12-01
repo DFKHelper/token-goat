@@ -40,6 +40,7 @@ const TOKEN_GOAT_MCP_TOOL_NAMES = new Set([
   'retrieve_text',
 ])
 
+// token-goat's own MCP output is fenced too, because it can echo untrusted file text.
 /** Server names of token-goat's own MCP server, in the `mcp__` and `mcp_` name forms. */
 const TOKEN_GOAT_MCP_SERVER_NAMES: readonly string[] = ['token_goat', 'token-goat', 'tg', 'token_goat_mcp', 'token-goat-mcp']
 

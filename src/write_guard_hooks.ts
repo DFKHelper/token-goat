@@ -35,9 +35,9 @@ function guardKey(kind: string, file: string, text: string): string {
   return 'write_blind_drop:' + kind + ':' + fingerprintContent(file + '\0' + text)
 }
 
-/** Refuses a subagent's full rewrite of a mostly-unchanged file once; an identical retry passes. */
-export function rewriteDenyOnce(filePath: string, newContent: string, oldLineCount: number, unchangedPct: number): HookOutput {
-  const key = guardKey('rewrite', filePath, newContent)
+/** Refuses a subagent's full rewrite of a mostly-unchanged file once per session; an identical retry passes. */
+export function rewriteDenyOnce(sessionId: string, filePath: string, newContent: string, oldLineCount: number, unchangedPct: number): HookOutput {
+  const key = guardKey('rewrite', sessionId + '\0' + filePath, newContent)
   if (wasHintShown(key)) return passOutput()
   markHintShown(key)
   const pct = Math.round(unchangedPct)

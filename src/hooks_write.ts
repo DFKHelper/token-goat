@@ -61,7 +61,7 @@ export async function preWriteRewriteHandler(event: HookEvent): Promise<HookOutp
     const unchanged = lcsLength(oldLines, newLines)
     const unchangedPct = (unchanged / oldLines.length) * 100
     if (unchangedPct < cfg.write_rewrite_unchanged_pct) return passOutput()
-    if (event.agentId) return guards.rewriteDenyOnce(filePath, newContent, oldLines.length, unchangedPct)
+    if (event.agentId) return guards.rewriteDenyOnce(event.sessionId, filePath, newContent, oldLines.length, unchangedPct)
 
     recordStat('write_rewrite_hint', 0, 0)
     return contextOutput(

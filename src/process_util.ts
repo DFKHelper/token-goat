@@ -215,7 +215,7 @@ export function resolveOnPath(label: string, hits: PathHits = 'any'): string | n
 export function spawnResolvedSync(resolved: string, args: readonly string[], callerOptions: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
   // The kill signal is forced after the caller's options, so a timed call always ends its child with SIGKILL.
   const options = { ...callerOptions, killSignal: 'SIGKILL' as const }
-  if (!isWindows() || !/\.(?:cmd|bat)$/i.test(resolved)) return spawnSync(resolved, args, options)
+  if (!isWindows() || !BATCH_FILE.test(resolved)) return spawnSync(resolved, args, options)
   const comspec = path.join(process.env['SystemRoot'] ?? process.env['windir'] ?? 'C:\\Windows', 'System32', 'cmd.exe')
   const line = [resolved, ...args].map(windowsCmdQuoteArg).join(' ')
   return spawnSync(existsSync(comspec) ? comspec : 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...options, windowsVerbatimArguments: true })
