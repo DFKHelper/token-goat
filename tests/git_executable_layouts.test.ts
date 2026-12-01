@@ -136,25 +136,27 @@ describe('gitExecutable', () => {
     expect(gitExecutable('win32', () => shim)).toBe(target)
   })
 
-  it('keeps plain git for a shim with arguments, a missing target or no shim file, and for an unmatched layout', () => {
+  it('never returns bare git for a shim with arguments, a missing target or no shim file, an unmatched layout or no git on PATH', () => {
     process.env['PATH'] = 'args'
     const withArgs = touch('s1', 'shims', 'git.exe')
     const target = touch('s1', 'apps', 'git.exe')
     writeFileSync(path.join(path.dirname(withArgs), 'git.shim'), `path = "${target}"\nargs = -c x=y\n`)
-    expect(gitExecutable('win32', () => withArgs)).toBe('git')
+    expect(gitExecutable('win32', () => withArgs)).toBe(withArgs)
 
     process.env['PATH'] = 'missing'
     const missing = touch('s2', 'shims', 'git.exe')
     writeFileSync(path.join(path.dirname(missing), 'git.shim'), `path = "${path.join(root, 's2', 'nowhere', 'git.exe')}"\n`)
-    expect(gitExecutable('win32', () => missing)).toBe('git')
+    expect(gitExecutable('win32', () => missing)).toBe(missing)
 
     process.env['PATH'] = 'noshim'
-    expect(gitExecutable('win32', () => touch('s3', 'shims', 'git.exe'))).toBe('git')
+    const noshim = touch('s3', 'shims', 'git.exe')
+    expect(gitExecutable('win32', () => noshim)).toBe(noshim)
 
     process.env['PATH'] = 'unmatched'
-    expect(gitExecutable('win32', () => touch('Tools', 'git', 'git.exe'))).toBe('git')
+    const unmatched = touch('Tools', 'git', 'git.exe')
+    expect(gitExecutable('win32', () => unmatched)).toBe(unmatched)
     process.env['PATH'] = 'notfound'
-    expect(gitExecutable('win32', () => null)).toBe('git')
+    expect(gitExecutable('win32', () => null)).toBe(path.join(path.parse(process.execPath).root, 'token-goat-git-not-on-path', 'git.exe'))
   })
 
   it('looks again when PATH changes and not while it stays the same', () => {

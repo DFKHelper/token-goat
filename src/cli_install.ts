@@ -37,6 +37,7 @@ import { formatBytes, purgeDataDirectories } from './purge.js'
 import { recordStat } from './stats.js'
 import { CLAUDE_HOOKS_UNINSTALLED_KIND } from './hook_latency.js'
 import { err, formatCommandError, out } from './cli.js'
+import { UnquotablePathError } from './process_util.js'
 import { HookCommandRewriteError } from './hook_guard.js'
 import { HookSelftestError } from './hook_selftest.js'
 import { formatInstallIndexResult, queueInstallIndex } from './install_index.js'
@@ -287,24 +288,36 @@ export async function cmdInstall(opts: {
 
   // --gemini is additive, exactly like --codex above.
   if (opts.gemini === true) {
-    const geminiResult = installGemini()
-    if (geminiResult.alreadyInstalled) {
-      out(`Gemini CLI integration already installed → ${displaySafePath(geminiResult.settingsPath)}`)
-    } else {
-      out(`Installed token-goat Gemini CLI integration → ${displaySafePath(geminiResult.settingsPath)}`)
+    try {
+      const geminiResult = installGemini()
+      if (geminiResult.alreadyInstalled) {
+        out(`Gemini CLI integration already installed → ${displaySafePath(geminiResult.settingsPath)}`)
+      } else {
+        out(`Installed token-goat Gemini CLI integration → ${displaySafePath(geminiResult.settingsPath)}`)
+      }
+      printBridgeVerificationNotice('gemini')
+    } catch (e) {
+      if (!(e instanceof UnquotablePathError)) throw e
+      err(formatCommandError(`Gemini CLI integration was not installed: ${e.message}`))
+      process.exitCode = 1
     }
-    printBridgeVerificationNotice('gemini')
   }
 
   // --qwen is additive, exactly like --gemini above.
   if (opts.qwen === true) {
-    const qwenResult = installQwen()
-    if (qwenResult.alreadyInstalled) {
-      out(`Qwen Code integration already installed → ${displaySafePath(qwenResult.settingsPath)}`)
-    } else {
-      out(`Installed token-goat Qwen Code integration → ${displaySafePath(qwenResult.settingsPath)}`)
+    try {
+      const qwenResult = installQwen()
+      if (qwenResult.alreadyInstalled) {
+        out(`Qwen Code integration already installed → ${displaySafePath(qwenResult.settingsPath)}`)
+      } else {
+        out(`Installed token-goat Qwen Code integration → ${displaySafePath(qwenResult.settingsPath)}`)
+      }
+      printBridgeVerificationNotice('qwen')
+    } catch (e) {
+      if (!(e instanceof UnquotablePathError)) throw e
+      err(formatCommandError(`Qwen Code integration was not installed: ${e.message}`))
+      process.exitCode = 1
     }
-    printBridgeVerificationNotice('qwen')
   }
 
   // --kimi is additive, exactly like --qwen above.
@@ -384,13 +397,19 @@ export async function cmdInstall(opts: {
 
   // --antigravity is additive, exactly like --grok above.
   if (opts.antigravity === true) {
-    const antigravityResult = installAntigravity()
-    if (antigravityResult.alreadyInstalled) {
-      out(`Antigravity CLI integration already installed → ${antigravityResult.pluginDir}`)
-    } else {
-      out(`Installed token-goat Antigravity CLI integration → ${antigravityResult.pluginDir}`)
+    try {
+      const antigravityResult = installAntigravity()
+      if (antigravityResult.alreadyInstalled) {
+        out(`Antigravity CLI integration already installed → ${antigravityResult.pluginDir}`)
+      } else {
+        out(`Installed token-goat Antigravity CLI integration → ${antigravityResult.pluginDir}`)
+      }
+      printBridgeVerificationNotice('antigravity')
+    } catch (e) {
+      if (!(e instanceof UnquotablePathError)) throw e
+      err(formatCommandError(`Antigravity CLI integration was not installed: ${e.message}`))
+      process.exitCode = 1
     }
-    printBridgeVerificationNotice('antigravity')
   }
 
   if (opts.vscode === true) {
