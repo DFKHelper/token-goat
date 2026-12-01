@@ -10,7 +10,7 @@ let _ffprobePath: string | null | undefined
 /** The PATH ffprobe that runs (on-disk spelling), or null: the working directory is never searched. */
 function ffprobePath(): string | null {
   if (_ffprobePath !== undefined) return _ffprobePath
-  const found = resolveOnPath('ffprobe')
+  const found = resolveOnPath('ffprobe', 'no-shell')
   let runnable: string | null = null
   if (found !== null) {
     const onDisk = realpathSync.native(found)

@@ -171,12 +171,22 @@ export function powershellHookLine(call: string): string {
 
 /** The PATH executable for `label`, or an absent path, so a win32 spawn never runs a cwd binary. */
 export function resolveSpawnTarget(label: string): string {
-  return resolveOnPath(label) ?? path.join(path.parse(process.execPath).root, `token-goat-${label}-not-on-path`, `${label}.exe`)
+  return resolveOnPath(label, 'no-shell') ?? path.join(path.parse(process.execPath).root, `token-goat-${label}-not-on-path`, `${label}.exe`)
+}
+
+const BATCH_FILE = /\.(?:cmd|bat)$/i
+
+/** 'no-shell' skips .cmd and .bat hits: Node refuses to spawn them without a shell. */
+export type PathHits = 'any' | 'no-shell'
+
+/** True when `hits` rules out `file`: on win32 a no-shell caller never receives a batch file. */
+function ruledOut(file: string, hits: PathHits): boolean {
+  return hits === 'no-shell' && process.platform === 'win32' && BATCH_FILE.test(file)
 }
 
 /** Resolve `label` to an executable **on PATH**, never one sitting in the current directory. */
-export function resolveOnPath(label: string): string | null {
-  if (path.isAbsolute(label)) return existsSync(label) ? label : null
+export function resolveOnPath(label: string, hits: PathHits = 'any'): string | null {
+  if (path.isAbsolute(label)) return existsSync(label) && !ruledOut(label, hits) ? label : null
   if (label.includes('/') || label.includes('\\')) return null
 
   const onWindows = process.platform === 'win32'
@@ -194,6 +204,7 @@ export function resolveOnPath(label: string): string | null {
     if (foldPath(resolvedDir) === foldPath(cwd)) continue
     for (const ext of searchExts) {
       const candidate = path.join(resolvedDir, label + ext)
+      if (ruledOut(candidate, hits)) continue
       try { if (statSync(candidate).isFile()) return candidate } catch { /* try the next extension */ }
     }
   }
