@@ -1,18 +1,23 @@
 /** Reads embedded chapter markers and subtitle-stream metadata out of a video file via `ffprobe`, so an agent can see a video's structure without downloading/transcoding it. Gated on ffprobe being present on PATH; degrades with a clear message when it isn't. */
 
 import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 
-let _ffprobeAvailable: boolean | undefined
+import { resolveOnPath } from './process_util.js'
 
-function isFfprobeAvailable(): boolean {
-  if (_ffprobeAvailable !== undefined) return _ffprobeAvailable
-  try {
-    const res = spawnSync('ffprobe', ['-version'], { stdio: 'ignore' })
-    _ffprobeAvailable = res.status === 0
-  } catch {
-    _ffprobeAvailable = false
+let _ffprobePath: string | null | undefined
+
+/** The PATH ffprobe that runs (on-disk spelling), or null: the working directory is never searched. */
+function ffprobePath(): string | null {
+  if (_ffprobePath !== undefined) return _ffprobePath
+  const found = resolveOnPath('ffprobe')
+  let runnable: string | null = null
+  if (found !== null) {
+    const onDisk = realpathSync.native(found)
+    if (spawnSync(onDisk, ['-version'], { stdio: 'ignore' }).status === 0) runnable = onDisk
   }
-  return _ffprobeAvailable
+  _ffprobePath = runnable
+  return runnable
 }
 
 export interface VideoChapter {
@@ -55,12 +60,13 @@ interface FfprobeOutput {
 
 /** Reads chapters + subtitle-stream metadata from a video file via ffprobe. Throws a clear "ffprobe not found" error if ffprobe isn't on PATH, or a parse error if ffprobe's own invocation fails (e.g. the file isn't a media file it recognizes). */
 export function extractVideoChapters(file: string): VideoChaptersResult {
-  if (!isFfprobeAvailable()) {
+  const ffprobe = ffprobePath()
+  if (ffprobe === null) {
     throw new Error('ffprobe not found on PATH; video-chapters requires ffmpeg (install ffmpeg and ensure ffprobe is on PATH)')
   }
 
   const res = spawnSync(
-    'ffprobe',
+    ffprobe,
     ['-v', 'error', '-print_format', 'json', '-show_chapters', '-show_streams', file],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   )

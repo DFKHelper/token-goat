@@ -1,4 +1,6 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+
+import { pointPathAtFfprobe } from './helpers/ffprobe_path.js'
 
 const spawnSyncMock = vi.fn()
 vi.mock('node:child_process', () => ({
@@ -15,11 +17,21 @@ function ffprobeJson(chapters: unknown[], streams: unknown[]): string {
 }
 
 describe('extractVideoChapters', () => {
+  let restorePath: () => void
+
   beforeEach(() => {
     spawnSyncMock.mockReset()
+    restorePath = pointPathAtFfprobe('found')
+  })
+
+  afterEach(() => {
+    restorePath()
   })
 
   it('throws a clear error when ffprobe is not on PATH', async () => {
+    // This row alone runs with no ffprobe on PATH, as its name says.
+    restorePath()
+    restorePath = pointPathAtFfprobe('missing')
     spawnSyncMock.mockReturnValue({ status: 1 })
     const { extractVideoChapters } = await loadModule()
     expect(() => extractVideoChapters('video.mp4')).toThrow(/ffprobe not found on PATH/)
