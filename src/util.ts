@@ -95,7 +95,7 @@ function scoopShimTarget(shim: string): string | null {
 }
 
 /** The file runGit starts: on Windows the real git behind a launcher or a Scoop shim, otherwise plain `git`. `platform` and `findGit` are parameters only so the path mapping can be run on any platform against a made-up layout; runGit passes neither. The answer is kept for as long as PATH is unchanged and no spawn has failed with ENOENT (runGit drops it then, so a long-lived process recovers after git is uninstalled or a Scoop version folder is removed). */
-export function gitExecutable(platform: NodeJS.Platform = process.platform, findGit: () => string | null = () => resolveOnPath('git')): string {
+export function gitExecutable(platform: NodeJS.Platform = process.platform, findGit: () => string | null = () => resolveOnPath('git', 'no-shell')): string {
   if (platform !== 'win32') return 'git'
   const pathEnv = process.env['PATH'] ?? ''
   if (gitFileCache !== undefined && gitFileCache.pathEnv === pathEnv) return gitFileCache.file
