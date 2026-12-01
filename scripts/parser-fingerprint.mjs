@@ -5,7 +5,8 @@
 //
 // Hashing the extraction/embedding sources rather than a hand-bumped constant is the point: a constant you have to remember to bump is exactly the thing that was already missing. The cost is that any edit to these files changes the digest, so the next bulk index reparses or re-embeds everything. That is the correct trade: a reparse/re-embed costs time once, a silently wrong index costs correctness indefinitely.
 //
-// Usage: `node scripts/parser-fingerprint.mjs` regenerates both constants, `--check` exits 1 if either checked-in constant is stale, and `--help` prints the usage; any other argument exits 2 with the usage on stderr, having computed and written nothing.
+// Usage: `node scripts/parser-fingerprint.mjs` regenerates both constants, `--check`/`--check-staged` exit 1 if either constant is stale, and `--help` prints the usage; any other argument exits 2 with the usage on stderr, having computed and written nothing.
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -44,7 +45,7 @@ export function extractionSources() {
   const files = [...DECISION_SOURCES]
   const dir = LANGUAGES_DIR
   const walk = (d) => {
-    for (const entry of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    for (const entry of sourceView.readdir(d).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const full = path.join(d, entry.name)
       if (entry.isDirectory()) walk(full)
       else if (entry.name.endsWith('.ts')) files.push(full)
@@ -54,8 +55,17 @@ export function extractionSources() {
   return files.sort()
 }
 
+const workingTreeView = {
+  read: (file) => fs.readFileSync(file, 'utf8'),
+  exists: (file) => fs.existsSync(file),
+  readdir: (dir) => fs.readdirSync(dir, { withFileTypes: true }),
+}
+
+// Every source read goes through one view: the working tree, or the index under --check-staged.
+let sourceView = workingTreeView
+
 function readSource(file) {
-  return fs.readFileSync(file, 'utf8').split('\r\n').join('\n')
+  return sourceView.read(file).split('\r\n').join('\n')
 }
 
 /** Every `from './x.js'` specifier in `file` that resolves to a src/languages/ module, as absolute .ts paths. Relative specifiers pointing out of the directory (`'../parser_types.js'`) resolve to nothing here, which is right: those modules are already decision sources. */
@@ -63,7 +73,7 @@ function localImportsOf(file) {
   const out = []
   for (const m of readSource(file).matchAll(/from '(\.[^']*)\.js'/g)) {
     const resolved = path.resolve(path.dirname(file), `${m[1]}.ts`)
-    if (resolved.startsWith(`${LANGUAGES_DIR}${path.sep}`) && fs.existsSync(resolved)) out.push(resolved)
+    if (resolved.startsWith(`${LANGUAGES_DIR}${path.sep}`) && sourceView.exists(resolved)) out.push(resolved)
   }
   return out
 }
@@ -89,7 +99,7 @@ function importedIdentifierModules(file) {
   const out = new Map()
   for (const m of readSource(file).matchAll(/import (?:type )?\{([^}]*)\} from '(\.[^']*)\.js'/g)) {
     const resolved = path.resolve(path.dirname(file), `${m[2]}.ts`)
-    if (!resolved.startsWith(`${LANGUAGES_DIR}${path.sep}`) || !fs.existsSync(resolved)) continue
+    if (!resolved.startsWith(`${LANGUAGES_DIR}${path.sep}`) || !sourceView.exists(resolved)) continue
     for (const spec of m[1].split(',')) {
       const name = spec.trim().replace(/^type /, '').split(/ as /).pop()?.trim()
       if (name !== undefined && name !== '') out.set(name, resolved)
@@ -232,7 +242,7 @@ function computeFingerprintFor(files) {
   for (const file of files) {
     const rel = path.relative(ROOT, file).split(path.sep).join('/')
     // Normalise line endings before hashing. A Windows checkout with core.autocrlf=true holds the same bytes as a Linux one only after that conversion, and a digest that disagreed between a developer's machine and CI would fail the check test on one platform for no real reason.
-    const text = fs.readFileSync(file, 'utf8').split('\r\n').join('\n')
+    const text = sourceView.read(file).split('\r\n').join('\n')
     h.update(rel)
     h.update('\0')
     h.update(text)
@@ -320,22 +330,91 @@ const EMBED_COMMENT =
 const EMBED_KIND_COMMENT =
   "// Per-kind digests, each over the global sources above plus that extraction kind's own. Keyed by the kind embedKindForPath() in src/embed_stamp.ts resolves a file to, which is what ensureEmbeddingProvenance scopes a re-embed by. A change to one document extractor moves one entry here, so only that format's already-embedded files are re-embedded; before this was per-kind, an edit to pdf_extract.ts re-embedded every file on the machine -- 243,238 chunks across 17,876 files on one real index."
 
+// Repo-relative, forward-slash form of a path under ROOT: the form git lists paths in.
+function repoPath(file) {
+  return path.relative(ROOT, file).split(path.sep).join('/')
+}
+
+// NUL-separated git output, so a path comes back unquoted whatever its bytes.
+function gitRecords(args) {
+  return execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    .split('\0')
+    .filter((record) => record !== '')
+}
+
+// Decided by name alone: a commit staging no covered source or digest exits before any hashing.
+function stagedPathsCovered() {
+  const files = [...DECISION_SOURCES, ...embedFingerprintSources(), PARSER_OUT, EMBED_OUT]
+  const covered = new Set(files.map(repoPath))
+  const languagePrefix = repoPath(LANGUAGES_DIR) + '/'
+  return gitRecords(['diff', '--cached', '--name-only', '--no-renames', '-z']).some(
+    (rel) => covered.has(rel) || (rel.startsWith(languagePrefix) && rel.endsWith('.ts')),
+  )
+}
+
+// The index as the commit will hold it: every src/ blob, read with one git cat-file process.
+function indexView() {
+  const shas = new Map()
+  for (const record of gitRecords(['ls-files', '-s', '-z', '--', 'src'])) {
+    const match = /^\d+ ([0-9a-f]+) 0\t(.+)$/.exec(record)
+    if (match) shas.set(match[2], match[1])
+  }
+  const paths = [...shas.keys()]
+  const out = execFileSync('git', ['-C', ROOT, 'cat-file', '--batch'], {
+    input: paths.map((rel) => shas.get(rel) + '\n').join(''),
+    maxBuffer: 256 * 1024 * 1024,
+  })
+  const blobs = new Map()
+  let at = 0
+  for (const rel of paths) {
+    const eol = out.indexOf(0x0a, at)
+    const [, type, size] = out.toString('utf8', at, eol).split(' ')
+    if (type !== 'blob') throw new Error('git cat-file returned ' + type + ' for ' + rel)
+    blobs.set(rel, out.toString('utf8', eol + 1, eol + 1 + Number(size)))
+    at = eol + Number(size) + 2
+  }
+  return {
+    read: (file) => {
+      const rel = repoPath(file)
+      if (!blobs.has(rel)) throw new Error(rel + ' is not in the index, so the commit cannot be judged')
+      return blobs.get(rel)
+    },
+    exists: (file) => shas.has(repoPath(file)),
+    readdir: (dir) => {
+      const prefix = repoPath(dir) + '/'
+      const names = new Map()
+      for (const rel of shas.keys()) {
+        if (!rel.startsWith(prefix)) continue
+        const [head, ...rest] = rel.slice(prefix.length).split('/')
+        names.set(head, rest.length > 0)
+      }
+      return [...names].map(([name, isDir]) => ({ name, isDirectory: () => isDir }))
+    },
+  }
+}
+
 // Only act when run as a command. The guard exists so a test can import computeFingerprint without the import itself rewriting a source file or calling process.exit out from under the runner.
 const invokedDirectly =
   isMainModule(import.meta.url)
 
 const USAGE = [
-  'usage: node scripts/parser-fingerprint.mjs [--check | --help]',
+  'usage: node scripts/parser-fingerprint.mjs [--check | --check-staged | --help]',
   '  (no argument)  regenerate src/parser_fingerprint.ts and src/embed_fingerprint.ts',
   '  --check        exit 1 if either checked-in constant is stale',
+  '  --check-staged exit 1 if a staged digest is stale (the pre-commit leg; reads the index)',
   '  --help         print this usage',
   '',
 ].join('\n')
 
 // Read before anything is computed or written. The mode used to be "--check anywhere in argv, else write", so a mistyped `--chek`, or `--help` from someone asking what the script does, regenerated both checked-in files.
 const args = invokedDirectly ? process.argv.slice(2) : []
-const mode = args.length === 0 ? 'write' : args.length > 1 ? 'unknown' : args[0] === '--check' ? 'check' : args[0] === '--help' || args[0] === '-h' ? 'help' : 'unknown'
-const computing = invokedDirectly && (mode === 'write' || mode === 'check')
+const mode = args.length === 0 ? 'write' : args.length > 1 ? 'unknown' : args[0] === '--check' ? 'check' : args[0] === '--check-staged' ? 'check-staged' : args[0] === '--help' || args[0] === '-h' ? 'help' : 'unknown'
+// --check-staged reads the index: a commit staging no covered path exits 0 before any hashing.
+if (mode === 'check-staged') {
+  if (!stagedPathsCovered()) process.exit(0)
+  sourceView = indexView()
+}
+const computing = invokedDirectly && (mode === 'write' || mode === 'check' || mode === 'check-staged')
 
 const parserFingerprint = computing ? computeFingerprint() : ''
 const embedFingerprint = computing ? computeEmbedFingerprint() : ''
@@ -343,7 +422,7 @@ const wantedParser = renderParser(parserFingerprint, computing ? computeLanguage
 const wantedEmbed = renderEmbed(embedFingerprint, computing ? computeEmbedKindFingerprints() : new Map())
 
 function readNormalized(file) {
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\r\n').join('\n') : ''
+  return sourceView.exists(file) ? sourceView.read(file).split('\r\n').join('\n') : ''
 }
 
 if (!invokedDirectly) {
@@ -353,7 +432,7 @@ if (!invokedDirectly) {
 } else if (mode === 'unknown') {
   process.stderr.write(`unknown argument: ${args.join(' ')}\n${USAGE}`)
   process.exit(2)
-} else if (mode === 'check') {
+} else if (mode === 'check' || mode === 'check-staged') {
   const staleParser = readNormalized(PARSER_OUT) !== wantedParser
   const staleEmbed = readNormalized(EMBED_OUT) !== wantedEmbed
   if (staleParser || staleEmbed) {
