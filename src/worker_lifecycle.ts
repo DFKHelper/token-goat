@@ -417,6 +417,7 @@ export function dataDirWriteRefusal(dir: string): unknown {
   return undefined
 }
 
+// Safe with no identity re-check only because both callers run synchronously right after the spawn.
 /** Kill a daemon {@link startDetachedWorker} spawned but cannot keep, and drop the parent's reference to it so the calling process can exit. */
 function discardSpawnedWorker(child: ChildProcess, pid: number): void {
   // This process just started the child, so the pid is its own by handle: it is ended whatever its command line shows, and nothing it could hold needs a tree kill yet.

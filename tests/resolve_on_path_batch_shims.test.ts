@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { resolveOnPath, resolveSpawnTarget } from '../src/process_util.js'
+import { gitExecutable } from '../src/util.js'
 
 describe.runIf(process.platform === 'win32')('no-shell PATH lookups treat a batch file as absent', () => {
   let root: string
@@ -63,5 +64,13 @@ describe.runIf(process.platform === 'win32')('no-shell PATH lookups treat a batc
     process.env['PATH'] = dirWith('claude', ['claude.cmd'])
     const hit = resolveOnPath('claude')
     expect(path.basename(hit ?? '').toLowerCase(), 'the default lookup still reports the batch shim').toBe('claude.cmd')
+  })
+
+  it('gitExecutable treats a batch-only git.cmd as absent and returns the not-found path', () => {
+    process.env['PATH'] = dirWith('git-shims', ['git.cmd'])
+    const file = gitExecutable()
+    expect(path.isAbsolute(file), 'the answer is an absolute path, never the bare name').toBe(true)
+    expect(path.basename(file), 'the not-found fallback is named git.exe, not the batch shim').toBe('git.exe')
+    expect(path.basename(path.dirname(file)), 'the not-found fallback directory is used').toBe('token-goat-git-not-on-path')
   })
 })

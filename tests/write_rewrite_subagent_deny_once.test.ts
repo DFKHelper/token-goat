@@ -30,12 +30,12 @@ const { makeHookEvent } = await import('./helpers/hook-event.js')
 const FILES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-write-subagent-files-'))
 
 // FORMAT-DERIVED: agent_id per src/relay.ts:77 and src/hook_registry.ts:19; no captured payload has it yet.
-function subagentWriteEvent(filePath: string, content: string): HookEvent {
+function subagentWriteEvent(filePath: string, content: string, sessionId = 'test'): HookEvent {
   return makeHookEvent({
     eventName: 'pre_tool_use',
     toolName: 'Write',
     toolInput: { file_path: filePath, content },
-    sessionId: 'test',
+    sessionId,
     agentId: 'agent-fx4-subagent',
   })
 }
@@ -116,5 +116,20 @@ describe('a subagent full rewrite of a mostly-unchanged file', () => {
     const result = await preWriteRewriteHandler(subagentWriteEvent(target, makeLines(10).replace('line 4\n', 'CHANGED line 4\n')))
 
     expect(result.hookType).toBe('pass')
+  })
+
+  it('(e) denies an identical rewrite once per session, not once per process', async () => {
+    const target = path.join(FILES_DIR, 'subagent-sessions-40.txt')
+    fs.writeFileSync(target, makeLines(40))
+
+    const first = await preWriteRewriteHandler(subagentWriteEvent(target, nearIdentical40(), 'session-a'))
+    const retry = await preWriteRewriteHandler(subagentWriteEvent(target, nearIdentical40(), 'session-a'))
+    const otherSession = await preWriteRewriteHandler(subagentWriteEvent(target, nearIdentical40(), 'session-b'))
+    const otherRetry = await preWriteRewriteHandler(subagentWriteEvent(target, nearIdentical40(), 'session-b'))
+
+    expect(first.hookType, 'session A is denied once').toBe('deny')
+    expect(retry.hookType, 'the identical retry in session A passes').toBe('pass')
+    expect(otherSession.hookType, 'session B gets its own first deny').toBe('deny')
+    expect(otherRetry.hookType, 'the identical retry in session B passes').toBe('pass')
   })
 })
