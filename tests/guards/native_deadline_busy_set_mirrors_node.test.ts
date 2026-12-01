@@ -144,7 +144,7 @@ const ALLOW_AT_DEADLINE: readonly (readonly [string, string])[] = [
 // The toolPattern registrations, each named with its reason; an mcp__ name is neither a write nor a shell call.
 const ALLOW_PATTERNS: readonly (PatternRegistration & { reason: string })[] = [
   { file: 'src/hooks_mcp.ts', event: 'pre_tool_use', handler: 'preMcpHandler', pattern: 'MCP_TOOL_PATTERN', reason: 'mcp__ tools, not a write or shell tool' },
-  { file: 'src/hooks_mcp.ts', event: 'post_tool_use', handler: 'postMcpHandler', pattern: 'MCP_TOOL_PATTERN', reason: 'mcp__ tools, not a write or shell tool' },
+  { file: 'src/hooks_mcp.ts', event: 'post_tool_use', handler: 'postMcpHandler', pattern: 'POST_MCP_TOOL_PATTERN', reason: 'mcp__ tools and token-goat mcp_<server>_ tools, not a write or shell tool' },
   { file: 'src/hooks_screenshot.ts', event: 'pre_tool_use', handler: 'preScreenshotHandler', pattern: "'^mcp__'", reason: 'mcp__ tools, not a write or shell tool' },
   { file: 'src/hooks_browser_image.ts', event: 'post_tool_use', handler: 'postBrowserImageHandler', pattern: "'^mcp__'", reason: 'mcp__ tools, not a write or shell tool' },
 ]

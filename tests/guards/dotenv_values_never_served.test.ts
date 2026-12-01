@@ -13,16 +13,18 @@ import {
   isDotenvPath,
   redactDotenvValues,
 } from '../../src/dotenv_redact.js'
-import { setPipelineFnForTesting, DEFAULT_DIM } from '../../src/embeddings.js'
+import { indexFile, setPipelineFnForTesting, DEFAULT_DIM } from '../../src/embeddings.js'
 import { recordEvidence } from '../../src/evidence_cache.js'
 import { collectFiles } from '../../src/pack.js'
-import { indexFileEmbeddings } from '../../src/parser.js'
+import { cmdIndex } from '../../src/cli.js'
+import { indexFileEmbeddings, indexFileSync, isEmbedFresh, secretEmbedSha } from '../../src/parser.js'
 import { runRead } from '../../src/read_commands.js'
 import { runSymbol } from '../../src/read_symbol.js'
 import { clearModuleCaches } from '../../src/reset.js'
 import { readSection } from '../../src/section_reader.js'
 import Database from '../../src/sqlite_driver.js'
 import { buildContextWindow } from '../../src/util_context.js'
+import { makeIndexer } from '../../src/worker.js'
 import { ROOT } from '../helpers/bundle.js'
 
 /** Fake secrets, built by concatenation so a secrets scanner does not read them as real. */
@@ -460,6 +462,117 @@ describe.skipIf(!canExerciseVec0)('persistence: no dotenv value reaches the chun
       expect(stored).toContain('DATABASE_URL')
     } finally {
       // Windows keeps an open sqlite handle locked, so the directory cannot be removed until the connection is closed -- close here rather than only in afterEach.
+      closeAllDbs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  // HAND-DERIVED: a made-up token written by hand inside credential-file shapes, not a captured credential.
+  const SECRET_FILE_TOKEN = 'fx2-secret-file-token-7d41c9e0'
+  // HAND-DERIVED: padding written by hand, so every body is long enough to chunk and an empty result is never an empty table.
+  const SECRET_FILE_PADDING = Array.from({ length: 60 }, (_, i) => `export const pad${i} = ${i}`).join('\n')
+
+  it('keeps a secret-named file out of every chunk, with a control carrying the same token', async () => {
+    setPipelineFnForTesting(async () => vi.fn(async () => ({ data: new Float32Array(DEFAULT_DIM).fill(0.01) })))
+    const root = mkdtempSync(join(tmpdir(), 'tg-secret-file-chunks-'))
+    const dbPath = join(root, 'index.db')
+    try {
+      const chunkTextsOf = async (name: string, body: string): Promise<string[]> => {
+        writeFileSync(join(root, name), body)
+        await indexFileEmbeddings(join(root, name), dbPath)
+        const rows = getDb(dbPath).prepare('SELECT file_path, text FROM chunks').all() as { file_path: string; text: string }[]
+        return rows.filter((r) => r.file_path.endsWith(name)).map((r) => r.text)
+      }
+      // Control: a source file with the same token is chunked, so an empty result below is not an empty chunk table.
+      expect((await chunkTextsOf('control.ts', `// ${SECRET_FILE_TOKEN}\n${SECRET_FILE_PADDING}\n`)).join('\n')).toContain(SECRET_FILE_TOKEN)
+      expect(await chunkTextsOf('.npmrc', `//registry.example.test/:_authToken=${SECRET_FILE_TOKEN}\n${SECRET_FILE_PADDING}\n`)).toEqual([])
+      expect(await chunkTextsOf('server.pem', `-----BEGIN PRIVATE KEY-----\n${SECRET_FILE_TOKEN}\n-----END PRIVATE KEY-----\n${SECRET_FILE_PADDING}\n`)).toEqual([])
+      expect(await chunkTextsOf('credentials.json', JSON.stringify({ token: SECRET_FILE_TOKEN, pad: SECRET_FILE_PADDING.split('\n') }, null, 2))).toEqual([])
+      expect(await chunkTextsOf('prod.tfstate', JSON.stringify({ version: 4, token: SECRET_FILE_TOKEN, pad: SECRET_FILE_PADDING.split('\n') }, null, 2))).toEqual([])
+    } finally {
+      closeAllDbs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('drops the chunks an earlier version embedded for a secret file when that file is reindexed', async () => {
+    setPipelineFnForTesting(async () => vi.fn(async () => ({ data: new Float32Array(DEFAULT_DIM).fill(0.01) })))
+    const root = mkdtempSync(join(tmpdir(), 'tg-secret-reindex-'))
+    const dbPath = join(root, 'index.db')
+    try {
+      const file = join(root, '.npmrc')
+      const body = `//registry.example.test/:_authToken=${SECRET_FILE_TOKEN}\n${SECRET_FILE_PADDING}\n`
+      writeFileSync(file, body)
+      // An earlier version embedded every file, so the pre-fix state is seeded with indexFile, which the secret-file rule does not reach.
+      await indexFile(getDb(dbPath), file, body)
+      const npmrcChunks = (): number => (getDb(dbPath).prepare('SELECT file_path FROM chunks').all() as { file_path: string }[]).filter((r) => r.file_path.endsWith('.npmrc')).length
+      expect(npmrcChunks()).toBeGreaterThan(0)
+      await makeIndexer(dbPath)(file, 'a'.repeat(40))
+      expect(npmrcChunks()).toBe(0)
+    } finally {
+      closeAllDbs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('finds a secret-named file fresh on the next pass, and judges it again when its stamp bears another embed fingerprint', async () => {
+    setPipelineFnForTesting(async () => vi.fn(async () => ({ data: new Float32Array(DEFAULT_DIM).fill(0.01) })))
+    const root = mkdtempSync(join(tmpdir(), 'tg-secret-fresh-'))
+    const dbPath = join(root, 'index.db')
+    try {
+      const file = join(root, 'credentials.json')
+      const body = JSON.stringify({ token: SECRET_FILE_TOKEN, pad: SECRET_FILE_PADDING.split('\n') }, null, 2)
+      writeFileSync(file, body)
+      // The files row a worker pass finds before it embeds: the parse step writes it with a NULL embed_sha, and stampEmbedSha only updates a row whose sha equals the one it is given.
+      indexFileSync(file, dbPath)
+      const sha = (getDb(dbPath).prepare('SELECT sha FROM files').get() as { sha: string }).sha
+      // HAND-DERIVED: a foreign stamp that puts sixteen f's where the embed fingerprint goes; it is not a captured value, and it is asserted to differ from the current stamp.
+      const foreign = `secret:${'f'.repeat(16)}:${sha}`
+      expect(foreign).not.toBe(secretEmbedSha(sha))
+      const index = makeIndexer(dbPath)
+      const storedStamp = (): string | undefined => {
+        const row = getDb(dbPath).prepare('SELECT embed_sha FROM files').get() as { embed_sha: string | null } | undefined
+        return row?.embed_sha ?? undefined
+      }
+      // A pass that returns no promise stopped at the freshness gate; one that returns a promise handed the file back to indexFileEmbeddings.
+      const handsFileBack = async (): Promise<boolean> => {
+        const result: unknown = index(file, sha)
+        const handedBack = typeof (result as { then?: unknown } | null | undefined)?.then === 'function'
+        await result
+        return handedBack
+      }
+      await index(file, sha)
+      expect(storedStamp(), 'the first pass over a secret-named file did not stamp the fingerprint-bearing marker').toBe(secretEmbedSha(sha))
+      expect(isEmbedFresh(storedStamp(), sha, true, true, 1024), 'the stamp the indexer wrote is not read back as fresh').toBe(true)
+      expect(await handsFileBack(), 'the next pass sent an unchanged secret-named file back through indexFileEmbeddings').toBe(false)
+      getDb(dbPath).prepare('UPDATE files SET embed_sha = ?').run(foreign)
+      expect(isEmbedFresh(foreign, sha, true, true, 1024), 'a stamp bearing another embed fingerprint was read as fresh').toBe(false)
+      expect(await handsFileBack(), 'a file stamped under another embed fingerprint was not judged again').toBe(true)
+      expect(storedStamp(), 'judging the file again did not restamp it under the current fingerprint').toBe(secretEmbedSha(sha))
+    } finally {
+      closeAllDbs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('drops the chunks an earlier version embedded for a secret file when the bulk index finds the file unchanged', async () => {
+    setPipelineFnForTesting(async () => vi.fn(async () => ({ data: new Float32Array(DEFAULT_DIM).fill(0.01) })))
+    const root = mkdtempSync(join(tmpdir(), 'tg-secret-bulk-'))
+    const dbPath = join(root, 'index.db')
+    try {
+      const file = join(root, 'credentials.json')
+      const body = JSON.stringify({ token: SECRET_FILE_TOKEN, pad: SECRET_FILE_PADDING.split('\n') }, null, 2)
+      writeFileSync(file, body)
+      // The state an earlier version left: the file parsed, embedded under the bare sha a real embed stamps, and its chunks still serving under the canonical key the files row carries, the spelling every real writer stores. indexFile is chunks-only, which the secret-file rule does not reach.
+      indexFileSync(file, dbPath)
+      const { path: storedKey, sha } = getDb(dbPath).prepare('SELECT path, sha FROM files').get() as { path: string; sha: string }
+      await indexFile(getDb(dbPath), storedKey, body)
+      getDb(dbPath).prepare('UPDATE files SET embed_sha = ?').run(sha)
+      const fileChunks = (): number => (getDb(dbPath).prepare('SELECT file_path FROM chunks').all() as { file_path: string }[]).filter((r) => r.file_path.endsWith('credentials.json')).length
+      expect(fileChunks(), 'the seeded earlier-version state holds no chunks for the bulk index to drop').toBeGreaterThan(0)
+      await cmdIndex(root, { walk: true, dbPath })
+      expect(fileChunks(), 'the bulk index left an unchanged secret-named file with the chunks an earlier version embedded').toBe(0)
+    } finally {
       closeAllDbs()
       rmSync(root, { recursive: true, force: true })
     }

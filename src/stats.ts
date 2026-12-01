@@ -14,6 +14,7 @@ import { getHarnessName } from './bridges/registry.js'
 import { atomicWriteText, countNoun, ensureDirSync, extractErrorMessage } from './util.js'
 import { displaySafeText } from './paths.js'
 import { RESIDENT_TAIL_MAX_BYTES } from './resident_context.js'
+import { redactSecrets } from './secret_redact.js'
 
 interface StatsBucket {
   events: number
@@ -907,7 +908,9 @@ export function recordStat(
     const tp = traceparent ?? process.env['TRACEPARENT'] ?? process.env['traceparent'] ?? null
     // Built from whichever optional columns this database actually has rather than one branch per combination: with harness, traceparent, tg_version and duration_ms all optional that would be sixteen arms, and the arm for any un-exercised combination is exactly where a silently-dropped column hides. Column names here are literals, never caller input.
     const cols = ['ts', 'kind', 'bytes_saved', 'tokens_saved', 'detail']
-    const vals: unknown[] = [ts, kind, bytesSaved, tokensSaved, detail ?? null]
+    // Redacted before storage, so a token passed as a flag never reaches the stats table.
+    const storedDetail = typeof detail === 'string' ? redactSecrets(detail).text : null
+    const vals: unknown[] = [ts, kind, bytesSaved, tokensSaved, storedDetail]
     if (statsHasHarnessColumn(db)) {
       cols.push('harness')
       vals.push(getHarnessName())

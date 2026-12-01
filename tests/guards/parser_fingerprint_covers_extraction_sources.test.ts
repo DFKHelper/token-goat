@@ -102,6 +102,7 @@ const NOT_EXTRACTION: Record<string, string> = {
   'src/query_notices.ts': 'formats the trailing --head/traversal-limit notices on structured-query CLI output (reached through csv_query.ts); writes no symbol, ref or section row',
   'src/regex_guard.ts': 'ReDoS-safety guard for user-supplied CLI regex flags (grep/affected/secret-redact); reached in this closure only via util.ts, never by a language extractor\'s own pattern',
   'src/reset.ts': 'test/dev module-cache clearing utility, never runs in a production parse',
+  'src/secret_file_names.ts': 'decides which files get embedding rows and gates the embedding purge; it never changes what a parse extracts, since its only src/parser.ts use is isEmbedExcludedSecretFile, which only the embedding functions call. Its embedding effect is hashed into embedFingerprintSources() instead',
   'src/skip_scope.ts': 'decides which directory segments of an indexed path count against skip_dirs, i.e. whether a file is parsed at all, never what a parse yields',
   'src/sql_path.ts':'builds a SQL WHERE clause for path-equality lookups; a query-shaping helper, not an extraction decision',
   'src/sqlite_driver.ts': 'sqlite driver initialization, infrastructure like src/db.ts',
