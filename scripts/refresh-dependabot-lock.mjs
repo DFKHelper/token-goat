@@ -188,8 +188,8 @@ if (check) {
 
 // npm rewrites package-lock.json as it goes, so a failure here is not a no-op: it leaves a lock file that is neither the old one nor a resolved one, and the guard below never runs to say so. An uncaught throw would print a stack trace that says nothing about the file it just changed.
 try {
-  // `--` before the operands, so that even a name the check above let through cannot be read as a flag. Belt and braces: the check is the defense, this is what stops a future widening of it from becoming a cooldown bypass again.
-  run(npm.file, [...npm.prefix, 'update', `--before=${cutoff}`, '--', ...names], { stdio: ['ignore', 'inherit', 'inherit'] })
+  // `--` before the operands, so that even a name the check above let through cannot be read as a flag. Belt and braces: the check is the defense, this is what stops a future widening of it from becoming a cooldown bypass again. Lock only: the steps after this read package-lock.json, so node_modules is left as it was.
+  run(npm.file, [...npm.prefix, '--package-lock-only', '--ignore-scripts', 'update', `--before=${cutoff}`, '--', ...names], { stdio: ['ignore', 'inherit', 'inherit'] })
 } catch (error) {
   fail(`\`npm update\` exited ${error.status ?? 'abnormally'}. package-lock.json may be half-resolved: restore it with \`git checkout -- package-lock.json\` before running anything else.`)
 }

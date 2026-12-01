@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-commit guard suite, silent on success.
+# Pre-commit guard suite: on success it prints only the worker line and the vitest totals.
 #
 # `npm run test:guards` runs about 2900 tests in about 220 files and takes minutes, not seconds (360 s wall at --maxWorkers=4 on a quiet host, 2026-11-09; the slowest files spawn a process per row). The
 # commands those guards exercise print their own stdout as they run, so a clean
@@ -19,6 +19,8 @@ source "$(git rev-parse --show-toplevel)/.lefthook-scripts/tmp-base.sh"
 LOG="$(mktemp "${TMP_BASE}/token-goat-guards.XXXXXX")"
 
 if node scripts/prepush-green.mjs run guards -- npm run test:guards >"$LOG" 2>&1; then
+  # Keeps the worker count and vitest totals in the hook output; the rest of the log is deleted.
+  grep -E '^token-goat tests: maxWorkers=|^ *(Test Files|Tests|Duration) ' "$LOG" || true
   rm -f -- "$LOG"
   exit 0
 fi
