@@ -35,6 +35,20 @@ function guardKey(kind: string, file: string, text: string): string {
   return 'write_blind_drop:' + kind + ':' + fingerprintContent(file + '\0' + text)
 }
 
+/** Refuses a subagent's full rewrite of a mostly-unchanged file once; an identical retry passes. */
+export function rewriteDenyOnce(filePath: string, newContent: string, oldLineCount: number, unchangedPct: number): HookOutput {
+  const key = guardKey('rewrite', filePath, newContent)
+  if (wasHintShown(key)) return passOutput()
+  markHintShown(key)
+  const pct = Math.round(unchangedPct)
+  recordStat('write_rewrite_hint', 0, 0, undefined, 'subagent=deny lines=' + oldLineCount + ' unchanged_pct=' + pct)
+  return denyOutput(
+    'this Write rewrites an existing ' + oldLineCount + '-line file with about ' + pct + '% of its lines unchanged; ' +
+      'send the changed lines with Edit (or token-goat replace) instead; ' +
+      'an identical retry passes',
+  )
+}
+
 /** Flag a placeholder line in `newText` that `knownText` (the file as it is now) does not already hold. Flagged once per file and text: a verbatim repeat of the same call passes, a different text carrying the same marker is flagged again. */
 export function placeholderGuard(event: HookEvent, filePath: string, newText: string, knownText: string | (() => string)): HookOutput {
   if (loadConfig().hints.write_blind_drop === 'off') return passOutput()
