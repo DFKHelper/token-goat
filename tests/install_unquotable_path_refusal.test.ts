@@ -106,6 +106,8 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     { host: 'qwen', homeName: 'home%1', options: { qwen: true }, refusals: PERCENT_REFUSAL },
     // kimi's cmd.exe rewrite check refuses % before quoteShellPath runs, so its reason names no quoted character.
     { host: 'kimi', homeName: 'home%1', options: { kimi: true }, refusals: ['was not installed'] },
+    // Provenance: HAND-DERIVED: grok_install.ts refuses a $NAME in a hook command; $TG is one.
+    { host: 'grok', homeName: 'home$TG', options: { grok: true }, refusals: ['was not installed'] },
   ]
 
   it.each(refused)('refuses $host for $homeName before any write, printing the reason and no stack trace', async ({ homeName, options, refusals }) => {

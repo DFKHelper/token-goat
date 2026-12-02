@@ -416,13 +416,19 @@ export async function cmdInstall(opts: {
 
   // --grok is additive, exactly like --codex above.
   if (opts.grok === true) {
-    const grokResult = installGrok()
-    if (grokResult.alreadyInstalled) {
-      out(`Grok CLI integration already installed → ${displaySafePath(grokResult.configPath)}`)
-    } else {
-      out(`Installed token-goat Grok CLI integration → ${displaySafePath(grokResult.configPath)}, ${displaySafePath(grokResult.hookScriptPath)}`)
+    try {
+      const grokResult = installGrok()
+      if (grokResult.alreadyInstalled) {
+        out(`Grok CLI integration already installed → ${displaySafePath(grokResult.configPath)}`)
+      } else {
+        out(`Installed token-goat Grok CLI integration → ${displaySafePath(grokResult.configPath)}, ${displaySafePath(grokResult.hookScriptPath)}`)
+      }
+      printBridgeVerificationNotice('grok')
+    } catch (e) {
+      if (!(e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
+      err(formatCommandError(`Grok CLI integration was not installed: ${e.message}`))
+      process.exitCode = 1
     }
-    printBridgeVerificationNotice('grok')
   }
 
   // --antigravity is additive, exactly like --grok above.
