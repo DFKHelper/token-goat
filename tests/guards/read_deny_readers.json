@@ -445,9 +445,9 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "hook_pointer.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: ledger files in the token-goat data directory"
+    "reason": "own state: ledger and pointer files in the token-goat data directory, and the legacy hook-entry.json parsed only for its keys before removal (its text never reaches output)"
   },
   "hook_selftest.ts": {
     "reads": 2,

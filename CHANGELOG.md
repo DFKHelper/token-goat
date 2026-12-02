@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **Copilot CLI no longer reports an invalid hook configuration.** token-goat's pointer beside each hook shim is now `hook-entry.pointer`, and install or release removes only a pointer-shaped `hook-entry.json` from Copilot CLI's hooks folder.
 - **Test worker width uses the median of three idle samples.** One busy or idle moment at config load no longer sets the pool width for a whole run.
 - **The parser fingerprint was regenerated, so upgrading reindexes once.** `src/util.ts` changed in bdb225050 and 74500e212 after the last refresh, and a commit that stages a covered source now needs its digest staged and a passing `--check-staged`.
 - **`doctor --fix` keeps the worker named by the pid file when its command line cannot be read, instead of ending it.** A failed or empty query is now unknown, not a stranger, and the notice says the line was unreadable.

@@ -1,12 +1,14 @@
-/** `<dataDir>/hook-entry.json`, the pointer to where this install's bundle lives, and `<dataDir>/hook-broken.json`, the notice the native client leaves when a hook call could not use its first route. The pointer is what lets a hook command whose baked entry path has gone missing (a dev checkout deleted, a package moved) still reach the current bundle. Install, upgrade and the native-copy sync write it; the native client (native/tg-hook/src/pointer.rs) and the Node shim read it. tests/fixtures/hook_pointer/cases.json is judged by both this reader and the Rust one. */
+/** `<dataDir>/hook-entry.json`, the pointer to where this install's bundle lives, and `<dataDir>/hook-broken.json`, the notice the native client leaves when a hook call could not use its first route. The pointer is what lets a hook command whose baked entry path has gone missing (a dev checkout deleted, a package moved) still reach the current bundle. Install, upgrade and the native-copy sync write it; the native client (native/tg-hook/src/pointer.rs) reads it, and the Node shim reads the copy written beside it as `hook-entry.pointer` (HOOK_SHIM_POINTER_FILE). tests/fixtures/hook_pointer/cases.json is judged by both this reader and the Rust one. */
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { dataDir, VERSION } from './constants.js'
-import { atomicWriteText } from './util.js'
+import { atomicWriteText, removeFileInScope } from './util.js'
 import { installNodePath, plainWindowsPath } from './process_util.js'
 
 export const HOOK_POINTER_FILE = 'hook-entry.json'
+// The per-shim copy; Copilot CLI loads every *.json in its hooks folder as config, so not .json.
+export const HOOK_SHIM_POINTER_FILE = 'hook-entry.pointer'
 export const HOOK_BROKEN_FILE = 'hook-broken.json'
 /** The largest pointer file either reader accepts; the writer's output is a few hundred bytes. */
 export const HOOK_POINTER_MAX_BYTES = 4096
@@ -198,13 +200,46 @@ export function writeHookPointer(entry: string, nativeBin: string, home: string 
     // The shims read no home location, so each finds a copy beside itself; a failed copy leaves that shim on its baked entry.
     for (const shim of Object.values(shims)) {
       try {
-        atomicWriteText(path.join(path.dirname(shim), HOOK_POINTER_FILE), text)
+        atomicWriteText(path.join(path.dirname(shim), HOOK_SHIM_POINTER_FILE), text)
+        removeLegacyShimPointer(path.dirname(shim), home)
       } catch {
         // the shim keeps working from its baked entry
       }
     }
     return true
   } catch {
+    return false
+  }
+}
+
+const POINTER_KEYS = ['bundleDir', 'entry', 'node', 'nativeBin', 'schema', 'shim', 'shims', 'version', 'writtenAt'].sort()
+
+/** Resolves symlinks and junctions (realpath) before trimmedDir, so the guard compares real dirs. */
+function canonicalDir(dir: string): string {
+  let real: string
+  try {
+    real = fs.realpathSync.native(dir)
+  } catch {
+    // realpath throws for a dir that does not exist: compare its resolved spelling.
+    real = path.resolve(dir)
+  }
+  return trimmedDir(real)
+}
+
+/** Deletes `<dir>/hook-entry.json` only if its keys are the pointer's; never the data dir's. */
+export function removeLegacyShimPointer(dir: string, home: string = dataDir()): boolean {
+  try {
+    if (canonicalDir(dir) === canonicalDir(home)) return false
+    const file = path.join(dir, HOOK_POINTER_FILE)
+    if (fs.statSync(file).size > HOOK_POINTER_MAX_BYTES) return false
+    const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    const keys = Object.keys(value).sort()
+    if (keys.length !== POINTER_KEYS.length || keys.some((k, i) => k !== POINTER_KEYS[i])) return false
+    if ((value as { schema?: unknown }).schema !== 1) return false
+    return removeFileInScope(file)
+  } catch {
+    // absent, unreadable, not JSON, refused by the project scope or not removable: left in place
     return false
   }
 }
