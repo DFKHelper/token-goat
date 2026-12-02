@@ -717,6 +717,6 @@ Individual developers may install and use Token-Goat on their own machines for p
 
 Commercial use is reserved. That means copying or incorporating this codebase into a product, charging for access to it, or running it as shared infrastructure across a team at a for-profit company. Commercial licenses have been issued and are agreed per organization by email; there is no price list or self-serve purchase. Commercial licensing: token-goat@dfkhelper.com.
 
-Copyright (c) 2026 DFK Helper LLC.
+Copyright (c) 2026 DFK Helper LLC and its owner.
 
 Patent Pending.

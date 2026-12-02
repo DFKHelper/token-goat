@@ -4,6 +4,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+## [2.9.37] - 2026-12-01
+
 ### Fixed
 
 - **Copilot CLI no longer reports an invalid hook configuration.** token-goat's pointer beside each hook shim is now `hook-entry.pointer`, and install or release removes only a pointer-shaped `hook-entry.json` from Copilot CLI's hooks folder.
