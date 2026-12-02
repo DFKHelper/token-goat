@@ -9,16 +9,24 @@ GRACE=${5:-30}
 WIN=${6:-5}
 case "$OWNER$LIFE$GRACE$WIN" in '' | *[!0-9]*) exit 2 ;; esac
 [[ -n "$DIR" && -d "$DIR" && -n "$RECORD" ]] || exit 2
+# The shared identity helpers sit beside this file; the directory is read before the cd below moves away from it.
+REAP_SELF_DIR=.
+[[ "${BASH_SOURCE[0]}" == */* ]] && REAP_SELF_DIR=${BASH_SOURCE[0]%/*}
+source "$REAP_SELF_DIR/prepush-proc.sh"
 # The hook's directory may be removed under a test or a push; nothing here holds one as its working directory.
 cd / || exit 2
 trap '' INT HUP
 
 # Known processes: the registered legs (top = own pid), their descendants (top = the leg's pid), and this process's own taskkill jobs (job = 1). A gone entry stays gone.
 K_PID=()
+K_START=()
+K_BORN=()
 K_TOP=()
 K_JOB=()
 K_GONE=()
 K_N=0
+# Ticks of the one-second loop so far, read against K_BORN (the tick that registered each entry).
+TICKS=0
 PIDS_SEEN=0
 REQ_SEEN=0
 TK_JOBS=" "
@@ -72,6 +80,8 @@ tick() {
     TICK_FAILS=$((TICK_FAILS + 1))
     (( TICK_FAILS < 5 )) || exit 1
   fi
+  # Counted once per tick: an entry is anchored only on a later tick than the one that registered it.
+  TICKS=$((TICKS + 1))
   backstop
 }
 
@@ -86,11 +96,21 @@ backstop() {
   fi
 }
 
+# An entry takes its start time on the first tick after it was registered: a forked child's start time changes when it execs. Until then it is alive while its pid reads and is not a zombie.
 ent_alive() {
   local i=$1
   backstop
   [[ -z "${K_GONE[$i]}" ]] || return 1
-  if kill -0 "${K_PID[$i]}" 2>/dev/null; then return 0; fi
+  if [[ -z "${K_START[$i]}" ]]; then
+    proc_id "${K_PID[$i]}"
+    if [[ -n "$SS" && "$ST" != Z && "$ST" != X ]]; then
+      if (( TICKS > ${K_BORN[$i]} )); then K_START[$i]=$SS; fi
+      return 0
+    fi
+    K_GONE[$i]=1
+    return 1
+  fi
+  if proc_is_same "${K_PID[$i]}" "${K_START[$i]}"; then return 0; fi
   K_GONE[$i]=1
   return 1
 }
@@ -105,10 +125,12 @@ find_known() {
   return 1
 }
 
-# $1: pid, $2: the leg it belongs to, $3: 1 for this process's own taskkill job.
+# $1: pid, $2: the leg it belongs to, $3: 1 for this process's own taskkill job. The start time is read later, in ent_alive, never here: the pid may still be a forked child that has not exec'd.
 add_known() {
   if find_known "$1"; then return 0; fi
   K_PID[$K_N]=$1
+  K_START[$K_N]=""
+  K_BORN[$K_N]=$TICKS
   K_TOP[$K_N]=$2
   K_JOB[$K_N]=${3:-}
   K_GONE[$K_N]=""
@@ -289,25 +311,9 @@ any_alive() {
   [[ "$SEL" != " " ]]
 }
 
-# Sets ST (state, field 3) and SS (start time, field 22) for pid $1 from /proc/<pid>/stat; both stay empty when unreadable.
-proc_id() {
-  local stat rest pid=$1
-  ST=""
-  SS=""
-  [[ -r "/proc/$pid/stat" ]] || return 0
-  read -r stat <"/proc/$pid/stat" 2>/dev/null || return 0
-  [[ "$stat" == *") "* ]] || return 0
-  rest=${stat##*) }
-  set -- $rest
-  ST=${1:-}
-  SS=${20:-}
-}
-# Start-time identity, fail closed: alive while the pid answers and its start time is the one read at start; a reused pid, a zombie or an unreadable identity is gone.
+# Start-time identity, fail closed: alive while the start time matches the one read at start; a reused pid, a zombie or an unreadable identity is gone.
 owner_alive() {
-  kill -0 "$OWNER" 2>/dev/null || return 1
-  proc_id "$OWNER"
-  [[ -n "$SS" && "$SS" == "$OWNER_START" ]] || return 1
-  [[ "$ST" != Z && "$ST" != X ]]
+  proc_is_same "$OWNER" "$OWNER_START"
 }
 
 # True once the work allowed after the hook's death is used up, on the reaper's clock from the stamp of the hook's death.
@@ -329,15 +335,17 @@ note_owner() {
 
 # A second process that ends this one from outside when its own loop cannot (one clock read, absolute deadline).
 watchdog() {
-  local main=$1 t0=$SECONDS bound gbound gone="" dgone="" w=""
+  local main=$1 t0=$SECONDS bound gbound gone="" dgone="" w="" main_start=""
   trap - EXIT TERM
   trap '' INT HUP
   # Bound: the effective life limit plus grace, window and slack; the hook gone, the grace past.
   bound=$((EFF_LIFE + GRACE + WIN + 10))
   gbound=$((GRACE + WIN + 10))
+  proc_id "$main"
+  main_start=$SS
   while :; do
     sleep 1 </dev/null 9<&- 2>/dev/null || exit 0
-    kill -0 "$main" 2>/dev/null || exit 0
+    proc_is_same "$main" "$main_start" || exit 0
     (( SECONDS - t0 < bound )) || break
     if [[ -z "$gone" ]] && ! owner_alive; then gone=$SECONDS; fi
     if [[ -n "$gone" ]] && (( SECONDS - gone >= gbound )); then break; fi
@@ -349,7 +357,7 @@ watchdog() {
   rec "watchdog: ending the cleanup process $main"
   kill -KILL "$main" 2>/dev/null || true
   sleep 1 </dev/null 9<&- 2>/dev/null || true
-  if kill -0 "$main" 2>/dev/null; then
+  if proc_is_same "$main" "$main_start"; then
     winpid_of "$main"
     w=$W
     if [[ -n "$w" ]]; then timeout -s KILL "$WD_TASKKILL_S" taskkill //F //PID "$w" &>/dev/null </dev/null 9<&- || true; fi

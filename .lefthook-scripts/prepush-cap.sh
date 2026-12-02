@@ -10,15 +10,17 @@ REAP_PID=""
 REAP_RECORD=""
 # The directory is cut off the path with parameter expansion: a dirname process is a fork and an exec on every source of this file (0.3 to 1.5 s each on a Windows host), and the hook sources it twice.
 if [[ "${BASH_SOURCE[0]}" == */* ]]; then CAP_SELF_DIR="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"; else CAP_SELF_DIR="$(pwd)"; fi
+# The identity helpers (proc_id, proc_is_same) are shared with prepush-reaper.sh.
+source "$CAP_SELF_DIR/prepush-proc.sh"
 CAP_BOUNDED_N=0
 
-# True when process $1 is alive and, where /proc has winpid and $2 is given, still carries Windows pid $2: a reused pid is not the process.
+# True when process $1 is alive and, where a Windows pid $2 is recorded, /proc still reports that winpid for it: an unreadable winpid is not the process.
 cap_proc_is() {
   kill -0 "$1" 2>/dev/null || return 1
   [[ -n "${2:-}" ]] || return 0
   local cur=""
   if [[ -r "/proc/$1/winpid" ]]; then read -r cur <"/proc/$1/winpid" 2>/dev/null || cur=""; fi
-  [[ -z "$cur" || "$cur" == "$2" ]]
+  [[ -n "$cur" && "$cur" == "$2" ]]
 }
 
 # True when the last cleanup process named in the record is still running.
@@ -168,13 +170,15 @@ cap_term_wait() {
 
 # Runs as a child of the hook. It ticks until the stop time, then writes the stop time to the flag file and exits, which is the event wait_legs sees. It exits at once when the hook pid is gone. $1: the hook's pid, $2: the stop in seconds, $3: the flag file.
 cap_watch() {
-  local hook=$1 stop=$2 flag=$3
+  local hook=$1 stop=$2 flag=$3 hook_start=""
+  proc_id "$hook"
+  hook_start=$SS
   trap 'exit 0' TERM INT
   # USR1 is the stop as an event for a test: the flag is written as the clock would, then the watchdog exits.
   trap 'printf "%s\n" "$SECONDS" >"$flag"; exit 0' USR1
   while (( SECONDS < stop )); do
     cap_tick
-    kill -0 "$hook" 2>/dev/null || exit 0
+    proc_is_same "$hook" "$hook_start" || exit 0
   done
   printf '%s\n' "$SECONDS" >"$flag"
 }

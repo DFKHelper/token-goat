@@ -195,6 +195,41 @@ describe('the stop budget sums to within the hook limit', () => {
   })
 })
 
+// cap_proc_is decides whether a process the hook recorded is still that process: a live pid whose recorded winpid /proc cannot report now is not proven, so the check fails closed.
+describe('cap_proc_is, sourced alone', () => {
+  const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
+  let dir = ''
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'tg-prepush-proc-'))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  // Runs a bash script under the hook's own `set -euo pipefail` that sources the cap, then the given lines; returns its output.
+  const runCap = (lines: string[]): string => {
+    const script = path.join(dir, 'run.sh')
+    writeFileSync(script, ['set -euo pipefail', `source "${slash(CAP_SCRIPT)}"`, ...lines].join('\n') + '\n')
+    const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+    return `${r.stdout ?? ''}${r.stderr ?? ''}`
+  }
+
+  // The pid answers (kill is stubbed live) but the winpid recorded for it cannot be read now: the process is not proven, so the check is false.
+  it.skipIf(!bashAvailable)('fails closed when the recorded winpid cannot be read, though the pid answers', () => {
+    expect(runCap(['kill() { return 0; }', 'if cap_proc_is 999999 4242; then echo unreadable=alive; else echo unreadable=gone; fi'])).toContain('unreadable=gone')
+  })
+
+  // A live pid with no winpid recorded (Linux and macOS record none) is judged by liveness alone.
+  it.skipIf(!bashAvailable)('judges a live pid by liveness alone when no winpid was recorded', () => {
+    expect(runCap(['if cap_proc_is "$$"; then echo norecord=alive; else echo norecord=gone; fi'])).toContain('norecord=alive')
+  })
+
+  // Windows only: the live shell's own recorded winpid matches, and a different recorded winpid means another process.
+  it.skipIf(process.platform !== 'win32' || !bashAvailable)('accepts the live process whose recorded winpid matches, and rejects a reused one', () => {
+    const out = runCap(['w=$(<"/proc/$$/winpid")', 'if cap_proc_is "$$" "$w"; then echo match=alive; else echo match=gone; fi', 'if cap_proc_is "$$" 1; then echo reused=alive; else echo reused=gone; fi'])
+    expect(out).toContain('match=alive')
+    expect(out).toContain('reused=gone')
+  })
+})
+
 describe('the watchdog and kill_tree, sourced alone', () => {
   const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
   let dir = ''

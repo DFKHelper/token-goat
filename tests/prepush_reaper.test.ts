@@ -1,13 +1,13 @@
 /** The pre-push cleanup process (.lefthook-scripts/prepush-reaper.sh), run for real from a small driver that sources prepush-cap.sh, registers a leg and exits as the hook does: the leg and its tree must be ended within REAP_GRACE_S of the hook's exit even where taskkill leaves a child or hangs, a process it cannot end must be named in the record, and the cleanup process itself must be gone. */
-import { spawnSync } from 'node:child_process'
+import { type SpawnSyncReturns, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HARD_STOP_DEFAULT_S } from '../scripts/prepush-budget.mjs'
 import { queryProcessCommandLine } from '../src/resident_process.js'
-import { killIfCommandLine } from './helpers/kill_if_command_line.js'
+import { killAllIfCommandLine, killIfCommandLine } from './helpers/kill_if_command_line.js'
 
 const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 const CAP_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-cap.sh', import.meta.url))
@@ -25,6 +25,21 @@ const REAP_GRACE_S = ((): number => {
 })()
 // The cleanup process's own exit lies this far past the last leg it ends: its confirm ticks and the removal of its directory.
 const REAP_EXIT_SLACK_S = 5
+// One tag per run: each sleep this file starts carries `300.<RUN_TAG><row>`, so a sweep finds it by its command line even when its owner died before it recorded the pid.
+const RUN_TAG = String(100_000_000 + Math.floor(Math.random() * 900_000_000))
+// Every process on this host whose command line contains `needle`, as pids: the only way to find a child whose owner died before it recorded the child's pid.
+const processesCarrying = (needle: string): number[] => {
+  const r =
+    process.platform === 'win32'
+      ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
+      : spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', timeout: 60_000 })
+  if (r.error || r.status !== 0) throw new Error(`the process listing failed: ${r.error ? r.error.message : r.stderr}`)
+  return r.stdout
+    .split('\n')
+    .filter((line) => line.includes(needle))
+    .map((line) => Number(line.trim().split(/\s+/)[0]))
+    .filter((pid) => Number.isInteger(pid) && pid > 1)
+}
 
 const alive = (pid: number): boolean => {
   try {
@@ -65,23 +80,33 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   let tag = ''
   // Every process a row may leave behind: its pid and the command-line pattern that proves it is ours.
   let tracked: Array<{ pid: number; ours: RegExp }> = []
+  // Set by a row that starts a driver or a watched run, so its afterEach sweeps the processes carrying its tag.
+  let spawned = false
+  let rowSeq = 0
 
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), 'tg-prepush-reaper-'))
     mkdirSync(path.join(dir, 'tmp'))
     mkdirSync(path.join(dir, 'log'))
-    tag = String(Math.floor(Math.random() * 900000) + 100000)
+    rowSeq += 1
+    tag = `${RUN_TAG}${String(rowSeq).padStart(3, '0')}`
     tracked = []
+    spawned = false
   })
   afterEach(() => {
     try {
-      for (const t of tracked) if (t.pid > 1) killIfCommandLine(t.pid, (c) => t.ours.test(c), { tree: true })
+      try {
+        for (const t of tracked) if (t.pid > 1) killIfCommandLine(t.pid, (c) => t.ours.test(c), { tree: true })
+      } finally {
+        // A row that started a process ends every process carrying its tag, so an owner that died before it recorded a pid is still ended.
+        if (spawned) killAllIfCommandLine(processesCarrying(`300.${tag}`), (c) => c.includes(`300.${tag}`), { tree: true })
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
     // A row whose cleanup ended the runner shows up as a vitest run that exits 0 with no summary; this names the row instead, while the worker still lives to say so.
     expect(alive(process.ppid), `the vitest runner (pid ${process.ppid}) was ended during this row`).toBe(true)
-  })
+  }, ROW_TIMEOUT_MS)
 
   const file =(name: string): string => path.join(dir, name)
   const num = (name: string): number => Number(readFileSync(file(name), 'utf8').trim())
@@ -148,17 +173,22 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     ]
     writeFileSync(file('driver.sh'), lines.join('\n'))
     const out = openSync(file('driver.out'), 'w')
-    const r = spawnSync(GIT_BASH, [slash(file('driver.sh'))], {
-      env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')), ...env },
-      stdio: ['ignore', out, out],
-      timeout: SPAWN_TIMEOUT_MS,
-    })
-    closeSync(out)
-    const said = readFileSync(file('driver.out'), 'utf8')
-    // Registered before the driver could fail, so the afterEach ends them even when the driver did not return.
-    for (const n of ['leg.winpid', 'sleep.winpid', 'reaper.winpid']) {
-      if (existsSync(file(n))) tracked.push({ pid: num(n), ours: n === 'reaper.winpid' ? /prepush-reaper/ : n === 'sleep.winpid' ? new RegExp(`sleep 300\\.${tag}`) : /leg\.sh/ })
+    spawned = true
+    let r: SpawnSyncReturns<Buffer>
+    try {
+      r = spawnSync(GIT_BASH, [slash(file('driver.sh'))], {
+        env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')), ...env },
+        stdio: ['ignore', out, out],
+        timeout: SPAWN_TIMEOUT_MS,
+      })
+    } finally {
+      closeSync(out)
+      // Registered in a finally, so the afterEach ends what the driver started even when it throws before it returns.
+      for (const n of ['leg.winpid', 'sleep.winpid', 'reaper.winpid']) {
+        if (existsSync(file(n))) tracked.push({ pid: num(n), ours: n === 'reaper.winpid' ? /prepush-reaper/ : n === 'sleep.winpid' ? new RegExp(`sleep 300\\.${tag}`) : /leg\.sh/ })
+      }
     }
+    const said = readFileSync(file('driver.out'), 'utf8')
     expect(r.error, said).toBeUndefined()
     expect(r.status, said).toBe(status)
   }
@@ -209,10 +239,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       for (let n = 0; n < 50 && !existsSync(file('stub.winpid')); n++) pause(200)
       expect(existsSync(file('stub.winpid')), 'the stand-in never recorded its pid, so it never ran').toBe(true)
       const stubPid = num('stub.winpid')
-      tracked.push({ pid: stubPid, ours: /prepush-reaper/ })
       expect(ourProcessGoneWithin(stubPid, (c) => /prepush-reaper/.test(c), REAP_EXIT_SLACK_S), `the stand-in cleanup process ${stubPid} is still running after the hook failed the push`).toBe(true)
     } finally {
       rmSync(sentinel, { force: true })
+      // Tracked on every path, so the afterEach ends the stand-in even when an assertion failed before its pid was read.
+      if (existsSync(file('stub.winpid'))) tracked.push({ pid: num('stub.winpid'), ours: /prepush-reaper/ })
     }
   })
   }
@@ -429,7 +460,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   // The stated bounds hold from inside any loop: a pass that never reaches the main loop's life and grace tests still ends the process once the life limit plus grace plus kill window is over, or the grace plus kill window after the hook's death.
   it.skipIf(!bashAvailable)('ends itself from inside a loop once its life limit or its grace after the hook is gone is far past', () => {
     const got = runLib([
-      'K_N=1; K_PID[0]=1; K_GONE[0]=""',
+      'K_N=1; K_PID[0]=$$; proc_id $$; K_START[0]=$SS; K_GONE[0]=""',
       '( START=$((SECONDS - 1000)); LIFE=10; GRACE=30; WIN=5; ent_alive 0; echo life=survived )',
       '( GONE_AT=$((SECONDS - 1000)); GRACE=30; WIN=5; ent_alive 0; echo gone=survived )',
       '( START=$((SECONDS - 1000)); LIFE=0; ent_alive 0; echo nolimit=survived )',
@@ -459,12 +490,18 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     writeFileSync(file('watched.sh'), lines.join('\n'))
     const env: NodeJS.ProcessEnv = { ...process.env, DRIVER_DIR: slash(dir), REAPER: slash(REAPER_SCRIPT) }
     env.TMPDIR = slash(file('tmp'))
-    const r = spawnSync(GIT_BASH, [slash(file('watched.sh'))], {
-      env,
-      stdio: 'ignore',
-      timeout: SPAWN_TIMEOUT_MS,
-    })
-    if (existsSync(file('reaper.winpid'))) tracked.push({ pid: num('reaper.winpid'), ours: /prepush-reaper/ })
+    spawned = true
+    let r: SpawnSyncReturns<Buffer>
+    try {
+      r = spawnSync(GIT_BASH, [slash(file('watched.sh'))], {
+        env,
+        stdio: 'ignore',
+        timeout: SPAWN_TIMEOUT_MS,
+      })
+    } finally {
+      // Tracked on every path, so a failed row still ends the cleanup process; the sleep it watches is ended by the afterEach sweep.
+      if (existsSync(file('reaper.winpid'))) tracked.push({ pid: num('reaper.winpid'), ours: /prepush-reaper/ })
+    }
     return r.status
   }
 
@@ -537,3 +574,26 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S), 'the cleanup process is still running').toBe(true)
   })
 })
+
+// Non-vacuity first: a canary carrying this run's tag must show in the listing, or the check for leftovers below passes for nothing; then no process carrying the tag may remain.
+afterAll(() => {
+  const canary = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', RUN_TAG], { stdio: 'ignore', windowsHide: true })
+  const canaryPid = canary.pid ?? 0
+  try {
+    let listed = false
+    for (let n = 0; n < 40 && !listed; n++) {
+      listed = processesCarrying(RUN_TAG).includes(canaryPid)
+      if (!listed) pause(250)
+    }
+    expect(listed, 'the process listing never showed the canary carrying this run tag, so the check for leftovers would pass for nothing').toBe(true)
+  } finally {
+    if (canaryPid > 1) killIfCommandLine(canaryPid, (c) => c.includes(RUN_TAG), { tree: true })
+  }
+  let left: number[] = []
+  for (let n = 0; n < 40; n++) {
+    left = processesCarrying(RUN_TAG)
+    if (left.length === 0) break
+    pause(250)
+  }
+  expect(left, `processes started by this run are still running: ${left.join(', ')}`).toEqual([])
+}, ROW_TIMEOUT_MS)
