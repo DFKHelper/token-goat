@@ -277,13 +277,19 @@ export async function cmdInstall(opts: {
   }
 
   if (opts.codex === true) {
-    const codexResult = installCodex()
-    if (codexResult.alreadyInstalled) {
-      out(`Codex CLI integration already installed → ${displaySafePath(codexResult.configPath)}`)
-    } else {
-      out(`Installed token-goat Codex CLI integration → ${displaySafePath(codexResult.configPath)}, ${displaySafePath(codexResult.agentsPath)}`)
+    try {
+      const codexResult = installCodex()
+      if (codexResult.alreadyInstalled) {
+        out(`Codex CLI integration already installed → ${displaySafePath(codexResult.configPath)}`)
+      } else {
+        out(`Installed token-goat Codex CLI integration → ${displaySafePath(codexResult.configPath)}, ${displaySafePath(codexResult.agentsPath)}`)
+      }
+      printBridgeVerificationNotice('codex')
+    } catch (e) {
+      if (!(e instanceof UnquotablePathError)) throw e
+      err(formatCommandError(`Codex CLI integration was not installed: ${e.message}`))
+      process.exitCode = 1
     }
-    printBridgeVerificationNotice('codex')
   }
 
   // --gemini is additive, exactly like --codex above.
@@ -326,8 +332,8 @@ export async function cmdInstall(opts: {
     try {
       kimiResult = installKimi()
     } catch (e) {
-      if (!(e instanceof HookCommandRewriteError || e instanceof HookSelftestError)) throw e
-      // A refusal (a cmd.exe-rewritten path, hooks failing their probe) stops this host alone: exit 1.
+      if (!(e instanceof HookCommandRewriteError || e instanceof HookSelftestError || e instanceof UnquotablePathError)) throw e
+      // A refusal (a cmd.exe-rewritten path, an unquotable path, hooks failing their probe) stops this host alone: exit 1.
       err(formatCommandError(`Kimi Code was not installed: ${e.message}`))
       process.exitCode = 1
     }
@@ -363,14 +369,20 @@ export async function cmdInstall(opts: {
 
   // --copilot is additive, exactly like --codex above.
   if (opts.copilot === true) {
-    const copilotResult = installCopilotCli({ local: opts.local === true || opts.project === true })
-    if (copilotResult.alreadyInstalled) {
-      out(`Copilot CLI integration already installed → ${displaySafePath(copilotResult.configPath)}`)
-    } else {
-      out(`Installed token-goat Copilot CLI integration → ${[copilotResult.configPath, copilotResult.scriptPath, copilotResult.instructionsPath, ...(copilotResult.mcpConfigPath !== undefined ? [copilotResult.mcpConfigPath] : [])].join(', ')}`)
+    try {
+      const copilotResult = installCopilotCli({ local: opts.local === true || opts.project === true })
+      if (copilotResult.alreadyInstalled) {
+        out(`Copilot CLI integration already installed → ${displaySafePath(copilotResult.configPath)}`)
+      } else {
+        out(`Installed token-goat Copilot CLI integration → ${[copilotResult.configPath, copilotResult.scriptPath, copilotResult.instructionsPath, ...(copilotResult.mcpConfigPath !== undefined ? [copilotResult.mcpConfigPath] : [])].join(', ')}`)
+      }
+      if (localScope) out(projectHooksCommitNote([copilotResult.configPath], copilotResult.configPath))
+      printBridgeVerificationNotice('copilot_cli')
+    } catch (e) {
+      if (!(e instanceof UnquotablePathError)) throw e
+      err(formatCommandError(`Copilot CLI integration was not installed: ${e.message}`))
+      process.exitCode = 1
     }
-    if (localScope) out(projectHooksCommitNote([copilotResult.configPath], copilotResult.configPath))
-    printBridgeVerificationNotice('copilot_cli')
   }
 
   // --opencode is additive, exactly like --pi above.
@@ -507,7 +519,7 @@ export async function cmdInstall(opts: {
     try {
       hermesResult = installHermes()
     } catch (e) {
-      if (!(e instanceof HermesConfigRefusedError || e instanceof HermesConfigParseError)) throw e
+      if (!(e instanceof HermesConfigRefusedError || e instanceof HermesConfigParseError || e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
       err(formatCommandError(`Hermes Agent was not installed: ${e.message}`))
       if (e instanceof HermesConfigRefusedError) err(`Add these entries to the config by hand, then run install --hermes again:\n${e.snippet}`)
       process.exitCode = 1

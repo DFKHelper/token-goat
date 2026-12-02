@@ -323,6 +323,10 @@ function installCodexFiles(): CodexInstallResult {
   const agentsPath = codexAgentsPath()
   const scriptPath = codexHookScriptPath()
 
+  // Built before the shim is written, so an unquotable hook path refuses with nothing written.
+  for (const event of CODEX_HOOK_EVENTS) codexHookCommandFor(scriptPath, CODEX_EVENT_ARG[event])
+  for (const event of CODEX_GLOBAL_HOOK_EVENTS) codexHookCommandFor(scriptPath, CODEX_GLOBAL_EVENT_ARG[event])
+
   // The shim is a generated, never-user-edited file: keep it in sync with the running token-goat version on every install call, independent of whether the config.toml hooks block itself needs any change.
   ensureDirSync(path.dirname(scriptPath))
   atomicWriteText(scriptPath, CODEX_HOOK_SCRIPT)

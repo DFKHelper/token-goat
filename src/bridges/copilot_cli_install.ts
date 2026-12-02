@@ -307,6 +307,9 @@ function installCopilotHooksFileUnverified(hooksDir: string, owner: CopilotHooks
   const legacyScriptPath = path.join(hooksDir, LEGACY_HOOKS_SCRIPT_FILE)
   // Read before the config is written, so a legacy file with no sidecar is still credited to Copilot.
   const owners = readCopilotHooksOwners(hooksDir)
+  owners.add(owner)
+  // Built before any write below, so an unquotable hook path refuses with nothing written.
+  const desiredText = JSON.stringify(buildConfig(scriptPath, owners), null, 2) + '\n'
   // Recorded when this call makes them, so releasing the last owner can take away a hooks directory, and the `.github` or Copilot home above it, that only token-goat's files were ever in.
   ensureDirRecordingCreation(path.dirname(hooksDir))
   ensureDirRecordingCreation(hooksDir)
@@ -316,8 +319,6 @@ function installCopilotHooksFileUnverified(hooksDir: string, owner: CopilotHooks
   const legacyScriptChanged = writeIfDifferent(legacyScriptPath, HOOKS_SCRIPT_FORWARDER)
   // 2.9.36 and earlier left a pointer copy named hook-entry.json here, which Copilot CLI logs as an invalid hook config.
   removeLegacyShimPointer(hooksDir)
-  owners.add(owner)
-  const desiredText = JSON.stringify(buildConfig(scriptPath, owners), null, 2) + '\n'
   const configChanged = writeIfDifferent(configPath, desiredText, true)
   // Recorded on every install, not only on creation: the question this answers later is "did an install on THIS machine put that hooks file there", and vscode_duplicate.ts asks it before a user-scope hook copy is allowed to stand down for a project-scope one. A repository can commit `.github/hooks/token-goat.json` itself; nothing on disk in the clone can tell the two apart, so the discriminator has to live outside the clone.
   recordCreatedConfig(configPath)
