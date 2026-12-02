@@ -9,7 +9,7 @@ import { HARD_STOP_DEFAULT_S, HARD_STOP_MAX_S, HOOK_LIMIT_S, STARTUP_RESERVE_S, 
 import { unfinishedFiles, writeOwed } from '../scripts/prepush-failed.mjs'
 import { killAllIfCommandLine, killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
 import { reaperRecordPid } from './helpers/reaper_record.js'
-import { pause, processesCarrying } from './helpers/process_listing.js'
+import { pause, processLinesCarrying, processesCarrying } from './helpers/process_listing.js'
 
 // Bound on every spawned hook or bash run in this file; a run that reaches it is killed and fails the row.
 const SPAWN_TIMEOUT_MS = 60_000
@@ -17,7 +17,7 @@ const SPAWN_TIMEOUT_MS = 60_000
 const RUN_TAG = String(100_000_000 + Math.floor(Math.random() * 900_000_000))
 // Runs one bash script under the spawn bound. A run the bound ends lost only its top bash on Windows, so the trees it left (recorded in its pid file, or naming the row's own directory) are ended with it.
 function runBashScript(script: string, owner: string): SpawnSyncReturns<string> {
-  const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+  const r = spawnSync(GIT_BASH, [slash(script), RUN_TAG], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
   if (r.error) {
     endRecordedTrees([path.join(owner, 'bash.pid')], owner)
     endTreesNamingDir(owner)
@@ -112,7 +112,7 @@ describe('writeOwed', () => {
 // Git Bash on Windows: a bare `bash` may be WSL's, so the Windows path is spelled out.
 const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 // Whether GIT_BASH has associative arrays, which run-all-checks.sh declares at its top (`declare -A`): macOS ships bash 3.2, where the hook stops on that line. Windows names Git Bash directly.
-const HOOK_BASH_HAS_ASSOC = process.platform === 'win32' || spawnSync(GIT_BASH, ['-c', 'declare -A probe'], { encoding: 'utf8' }).status === 0
+const HOOK_BASH_HAS_ASSOC = process.platform === 'win32' || spawnSync(GIT_BASH, ['-c', 'declare -A probe', RUN_TAG], { encoding: 'utf8' }).status === 0
 const CAP_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-cap.sh', import.meta.url))
 const slash = (p: string): string => p.replace(/\\/g, '/')
 // How long after the hook's exit the cleanup process may keep ending legs, read from the script so a change to the constant cannot pass unnoticed.
@@ -408,22 +408,27 @@ afterAll(() => {
     if (canaryPid > 1) killIfCommandLine(canaryPid, (c) => c.includes(RUN_TAG), { tree: true })
   }
   let left: number[] = []
+  let leftLines: string[] = []
   for (let n = 0; n < 40; n++) {
-    left = processesCarrying(RUN_TAG)
+    leftLines = processLinesCarrying(RUN_TAG)
+    left = leftLines.map((line) => Number(line.split(/\s+/)[0]))
     if (left.length === 0) break
     pause(250)
   }
-  expect(left, `processes started by this run are still running: ${left.join(', ')}`).toEqual([])
+  expect(left, `processes started by this run are still running: ${leftLines.join(' | ')}`).toEqual([])
 }, 120_000)
 
 // The hook's own stop path, run for real: a temp copy of .lefthook-scripts and scripts, with the four leg scripts replaced by stubs that sleep for a set time and record their pid. The seam is the copy; nothing in the hook is stubbed but the legs.
 describe('the hard stop ends the legs of a real hook run', () => {
+  // The stub rows start a sleep tagged with RUN_TAG, so this sweep ends a stub a hook left running even when the row's own checks miss it.
+  afterEach(() => endTreesCarryingTag(RUN_TAG))
+
   // The rows below are gated on HOOK_BASH_HAS_ASSOC: the hook cannot start on a bash without associative arrays.
   const bashAvailable = (process.platform !== 'win32' || existsSync(GIT_BASH)) && HOOK_BASH_HAS_ASSOC
 
   // Only where GIT_BASH is older than 4.0: the rows below are skipped there, and this row pins the reason (the hook's `declare -A` is refused). CAPTURE: the `invalid option` text is from the macOS CI log of run 43028369623, job 130548734108.
   it.skipIf(HOOK_BASH_HAS_ASSOC)('the bash on this host has no associative arrays, which the hook declares at its top', () => {
-    const r = spawnSync(GIT_BASH, ['-c', 'declare -A probe'], { encoding: 'utf8' })
+    const r = spawnSync(GIT_BASH, ['-c', 'declare -A probe', RUN_TAG], { encoding: 'utf8' })
     expect(r.status).not.toBe(0)
     expect(r.stderr).toContain('invalid option')
   })
@@ -584,7 +589,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
   // A cleanup process that is alive but slow to say it is up (an overloaded host) is the start-up the hard stop bounds: no leg starts, the push fails by name, and the hook returns within the stop plus its tail.
   hookRow('a cleanup process that never says it is up fails the push at the hard stop with no leg started', () => {
     const marker = path.join(dir, 'slow-reaper.pid')
-    writeFileSync(path.join(dir, '.lefthook-scripts', 'prepush-reaper.sh'), `#!/usr/bin/env bash\necho "$(cat /proc/$$/winpid 2>/dev/null || echo $$)" >"${slash(marker)}"\nexec sleep 300\n`)
+    writeFileSync(path.join(dir, '.lefthook-scripts', 'prepush-reaper.sh'), `#!/usr/bin/env bash\necho "$(cat /proc/$$/winpid 2>/dev/null || echo $$)" >"${slash(marker)}"\nexec sleep 300.${RUN_TAG}\n`)
     const r = runHook({ PREPUSH_HARD_STOP_S: '8' })
     // The hook ends the stub on its way out; the wait is bounded at 5 s, and a survivor is ended here after it so the row fails by name.
     const stub = Number(readFileSync(marker, 'utf8').trim())
@@ -600,7 +605,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
   // A hook still starting when the spawn timeout ends it leaves its tree behind; the row ends that tree, so the directory can be removed and nothing outlives the row.
   hookRow('a hook the spawn timeout ended leaves no process holding its directory', () => {
     const marker = path.join(dir, 'slow-reaper.pid')
-    writeFileSync(path.join(dir, '.lefthook-scripts', 'prepush-reaper.sh'), `#!/usr/bin/env bash\necho "$(cat /proc/$$/winpid 2>/dev/null || echo $$)" >"${slash(marker)}"\nexec sleep 300\n`)
+    writeFileSync(path.join(dir, '.lefthook-scripts', 'prepush-reaper.sh'), `#!/usr/bin/env bash\necho "$(cat /proc/$$/winpid 2>/dev/null || echo $$)" >"${slash(marker)}"\nexec sleep 300.${RUN_TAG}\n`)
     const r = runHook({}, 8000)
     expect(r.timedOut, 'the hook returned before the spawn timeout, so it was not still starting').toBe(true)
     const tag = path.basename(dir)
@@ -975,13 +980,15 @@ describe('the cleanup of recorded stub pids', () => {
   }
   const withBash = (script: string, body: (child: ChildProcess, dir: string) => void): void => {
     const dir = mkdtempSync(path.join(tmpdir(), 'tg-recorded-pids-'))
-    const child = spawn(GIT_BASH, ['-c', script.replace('@TAG@', path.basename(dir))], { stdio: ['pipe', 'ignore', 'ignore'] })
+    const child = spawn(GIT_BASH, ['-c', script.replace('@TAG@', path.basename(dir)), RUN_TAG], { stdio: ['pipe', 'ignore', 'ignore'] })
     child.stdin?.on('error', () => undefined)
     try {
       writeFileSync(path.join(dir, 'leg.pid'), String(child.pid))
       body(child, dir)
     } finally {
       child.stdin?.end()
+      // The tree first: on Windows child.kill() ends only the launcher bash and orphans the bash it started, which then outlived the file by up to its 60 s read (seen as a leftover by the afterAll check).
+      if (process.platform === 'win32' && child.pid) killIfCommandLine(child.pid, (c) => c.includes(RUN_TAG), { tree: true, tied: tiedToHandles([child]) })
       child.kill()
       rmSync(dir, { recursive: true, force: true })
     }
@@ -1004,8 +1011,12 @@ describe('the cleanup of recorded stub pids', () => {
 
 // Ends the process tree of each pid a test recorded in a pid file. A pid is ended only while its command line, read right now, is a bash that names the row's own temp directory (`owner`): a bash alone is not proof, since Windows hands a freed pid to the next process it starts and a recorded winpid goes stale when a forked bash execs, so a recorded pid can now be an unrelated session's bash. The tree goes with it, since a plain kill leaves the children behind on Windows. A hook run the spawn timeout ended lost only its top bash: every process still naming the row's unique directory in its command line is the row's own, and holds the directory (EPERM on removal). Windows only; elsewhere the process group ends with the spawn.
 function endTreesNamingDir(owner: string): void {
+  endTreesCarryingTag(path.basename(owner))
+}
+
+// Ends the process tree of every process whose live command line carries `tag`, so a stub a run tagged is ended even after its owner is gone; Windows only.
+function endTreesCarryingTag(tag: string): void {
   if (process.platform !== 'win32') return
-  const tag = path.basename(owner)
   const q = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${tag}*' -and $_.ProcessId -ne $PID }).ProcessId`], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
   const pids = (q.stdout ?? '').split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 1)
   killAllIfCommandLine(pids, (commandLine) => commandLine.includes(tag), { tree: true })

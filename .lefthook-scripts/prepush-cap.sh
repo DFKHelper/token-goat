@@ -268,13 +268,11 @@ kill_tree() {
 }
 # The walk under a root that cap_leg_is has just proved: each pid, its winpid and its children are signaled only while cap_same still holds the start recorded for it.
 kill_tree_walk() {
-  local pid=$1 start=$2 winpid child cs
+  local pid=$1 start=$2 child cs
   cap_same "$pid" "$start" || return 0
   if [[ -r "/proc/$pid/winpid" ]]; then
-    winpid=""
-    # A builtin read, not cat: a fork per kill is seconds on a loaded host, inside the tail the deadline bounds.
-    read -r winpid <"/proc/$pid/winpid" 2>/dev/null || true
-    if [[ -n "$winpid" ]]; then taskkill //T //F //PID "$winpid" &>/dev/null || true; fi
+    # winpid_checked reads it with a builtin and re-proves the start after the read, so a pid reused under the read is never signaled.
+    if winpid_checked "$pid" "$start"; then taskkill //T //F //PID "$W" &>/dev/null || true; fi
   else
     for child in $(pgrep -P "$pid" 2>/dev/null || true); do
       cs="*"

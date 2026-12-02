@@ -6,7 +6,7 @@ proc_id() {
   ST=""
   SS=""
   if [[ ! -d "$root/$$" ]]; then
-    out=$(ps -o stat= -o lstart= -p "$pid" 2>/dev/null) || return 0
+    out=$("${PS_BIN:-ps}" -o stat= -o lstart= -p "$pid" 2>/dev/null) || return 0
     set -- $out
     (( $# > 0 )) || return 0
     ST=${1:0:1}
@@ -26,4 +26,24 @@ proc_id() {
 proc_is_same() {
   proc_id "$1"
   [[ -n "$SS" && "$SS" == "$2" && "$ST" != Z && "$ST" != X ]]
+}
+# True when a process identity can be read here: /proc or ps (PROC_ROOT and PS_BIN override them for tests). With neither, no pid is proven, so none is signaled (Ruling 47).
+proc_identity_source() {
+  [[ -d "${PROC_ROOT:-/proc}/$$" ]] || command -v "${PS_BIN:-ps}" >/dev/null 2>&1
+}
+winpid_of() {
+  W=""
+  if [[ -r "/proc/$1/winpid" ]]; then read -r W <"/proc/$1/winpid" 2>/dev/null || W=""; fi
+}
+# Sets W to the Windows pid of $1 only when the read is bound to one start time: $1 must have start $2 (or, with no $2, the start time it has when checked), unchanged before and after the read, so a pid reused under the read is never returned.
+winpid_checked() {
+  local before
+  W=""
+  proc_id "$1"
+  before=$SS
+  [[ -n "$before" && "$ST" != Z && "$ST" != X ]] || return 1
+  [[ -z "$2" || "$before" == "$2" ]] || return 1
+  winpid_of "$1"
+  proc_is_same "$1" "$before" || { W=""; return 1; }
+  [[ -n "$W" ]]
 }

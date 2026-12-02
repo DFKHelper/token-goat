@@ -13,6 +13,8 @@ case "$OWNER$LIFE$GRACE$WIN" in '' | *[!0-9]*) exit 2 ;; esac
 REAP_SELF_DIR=.
 [[ "${BASH_SOURCE[0]}" == */* ]] && REAP_SELF_DIR=${BASH_SOURCE[0]%/*}
 source "$REAP_SELF_DIR/prepush-proc.sh"
+# Ruling 47: with neither /proc nor ps no pid can be proven, so this process refuses to start and signals nothing.
+proc_identity_source || { echo "prepush-reaper: neither /proc nor ps is available, so no process identity can be proven; refusing to start" >&2; exit 1; }
 # The hook's directory may be removed under a test or a push; nothing here holds one as its working directory.
 cd / || exit 2
 trap '' INT HUP
@@ -55,23 +57,6 @@ START=$SECONDS
 DEADLINE=$(( START + EFF_LIFE + GRACE + WIN + 5 ))
 
 rec() { printf '%s\n' "$*" >>"$RECORD" 2>/dev/null || true; }
-
-winpid_of() {
-  W=""
-  if [[ -r "/proc/$1/winpid" ]]; then read -r W <"/proc/$1/winpid" 2>/dev/null || W=""; fi
-}
-# Sets W to the Windows pid of $1 only when the read is bound to one start time: $1 must have start $2 (or, with no $2, the start time it has when checked), unchanged before and after the read, so a pid reused under the read is never returned.
-winpid_checked() {
-  local before
-  W=""
-  proc_id "$1"
-  before=$SS
-  [[ -n "$before" && "$ST" != Z && "$ST" != X ]] || return 1
-  [[ -z "$2" || "$before" == "$2" ]] || return 1
-  winpid_of "$1"
-  proc_is_same "$1" "$before" || { W=""; return 1; }
-  [[ -n "$W" ]]
-}
 
 # One second with no fork: a timed read on a fifo that is never written and that no child inherits (every child starts with 9<&-). Only a timeout (status above 128) means a second passed: a read that returns at once (a closed or broken descriptor, an EOF) would make the loop spin on one core, so any other status sleeps the second instead.
 tick_open() {
@@ -126,6 +111,11 @@ ent_alive() {
   if proc_is_same "${K_PID[$i]}" "${K_START[$i]}"; then return 0; fi
   K_GONE[$i]=1
   return 1
+}
+
+# Ruling 48: an entry is signaled only once its start time is recorded; an entry still in the tick that registered it has an unknown identity (its pid may be reused or not yet exec'd) and is left alone, since liveness proves nothing.
+ent_ours() {
+  ent_alive "$1" && [[ -n "${K_START[$1]}" ]]
 }
 
 # Sets F to the index of the live entry for pid $1.
@@ -262,7 +252,7 @@ cut_jobs() {
   for j in $TK_JOBS; do
     for (( i = 0; i < K_N; i++ )); do
       [[ "${K_TOP[$i]}" == "$j" ]] || continue
-      if ent_alive "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; fi
+      if ent_ours "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; fi
     done
   done
 }
@@ -352,7 +342,7 @@ note_owner() {
 
 # A second process that ends this one from outside when its own loop cannot (one clock read, absolute deadline).
 watchdog() {
-  local main=$1 t0=$SECONDS bound gbound gone="" dgone="" w="" main_start=""
+  local main=$1 t0=$SECONDS bound gbound gone="" dgone="" main_start=""
   trap - EXIT TERM
   trap '' INT HUP
   # Bound: the effective life limit plus grace, window and slack; the hook gone, the grace past.
@@ -371,13 +361,15 @@ watchdog() {
       (( SECONDS - dgone < 10 )) || break
     fi
   done
-  rec "watchdog: ending the cleanup process $main"
-  kill -KILL "$main" 2>/dev/null || true
+  # Ruling 48: with no recorded start for the cleanup process nothing is signaled, since liveness alone proves nothing; the process ends only by its own loop.
+  if [[ -n "$main_start" ]]; then
+    rec "watchdog: ending the cleanup process $main"
+    kill -KILL "$main" 2>/dev/null || true
+  fi
   sleep 1 </dev/null 9<&- 2>/dev/null || true
-  if proc_is_same "$main" "$main_start"; then
-    winpid_of "$main"
-    w=$W
-    if [[ -n "$w" ]]; then timeout -s KILL "$WD_TASKKILL_S" taskkill //F //PID "$w" &>/dev/null </dev/null 9<&- || true; fi
+  # Signals only with a recorded start to bind to; the Windows pid is re-proved after its read, so a pid reused under the read is never signaled.
+  if [[ -n "$main_start" ]] && winpid_checked "$main" "$main_start"; then
+    timeout -s KILL "$WD_TASKKILL_S" taskkill //F //PID "$W" &>/dev/null </dev/null 9<&- || true
   fi
   rm -rf -- "$DIR" 2>/dev/null || true
   exit 0
@@ -391,7 +383,7 @@ finish() {
   if [[ -n "$WD_PID" ]] && proc_is_same "$WD_PID" "$WD_START"; then kill -KILL "$WD_PID" 2>/dev/null || true; fi
   rec "exit: $SECONDS"
   for (( i = 0; i < K_N; i++ )); do
-    if [[ -n "${K_JOB[$i]}" ]] && ent_alive "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; fi
+    if [[ -n "${K_JOB[$i]}" ]] && ent_ours "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; fi
   done
   for (( i = 0; i < K_N; i++ )); do
     [[ -z "${K_JOB[$i]}" ]] || continue

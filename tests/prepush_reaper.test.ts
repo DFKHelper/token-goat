@@ -13,6 +13,7 @@ import { pause, processesCarrying } from './helpers/process_listing.js'
 const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 const CAP_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-cap.sh', import.meta.url))
 const REAPER_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-reaper.sh', import.meta.url))
+const PROC_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-proc.sh', import.meta.url))
 const REPO = fileURLToPath(new URL('..', import.meta.url))
 const slash = (p: string): string => p.replace(/\\/g, '/')
 const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
@@ -384,7 +385,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // The cleanup process's functions, sourced without its loop (REAP_SOURCE_ONLY) and driven directly, one line of "name=value" output per probe. `winpid_of` is redefined after the source to stand for what /proc answers.
   const runLib = (body: string[]): Record<string, string> => {
-    mkdirSync(file('rd'))
+    // Recursive: a probe that does not call finish leaves the directory behind for the next call in the same row.
+    mkdirSync(file('rd'), { recursive: true })
     const script = [
       'export REAP_SOURCE_ONLY=1',
       `source "${slash(REAPER_SCRIPT)}" "$$" "$DRIVER_DIR/rd" "$DRIVER_DIR/lib-record.txt" 0 30 5`,
@@ -437,24 +439,45 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // finish ends the watchdog only while the start time recorded at its launch still matches: a pid reused since then is another process and is left alone, and a watchdog with its recorded identity is ended.
   it.skipIf(!bashAvailable)('finish leaves a watchdog whose pid was reused alone, and ends one that still has its launch identity', () => {
+    // The stand-in watchdog is a builtin-only subshell, as the real one is (a function forked with `&`, never exec'd). An exec'd stand-in such as `sleep` changes its start time when its exec completes, so a start read right after the fork can differ from the one read later: 5 of 80 forks did under six parallel probes, 0 of 480 for a subshell. `wait` returns when the stand-in ends: 137 when finish killed it, 142 when its own read timed out first.
+    const standIn = (secs: number): string[] => [`mkfifo "$DRIVER_DIR/wd${secs}.fifo"`, `( read -r -t ${secs} <>"$DRIVER_DIR/wd${secs}.fifo" ) & WD_PID=$!`]
     const reused = runLib([
-      'sleep 300 & WD_PID=$!',
+      ...standIn(15),
       'WD_START=999999',
       'finish',
-      'sleep 1',
-      'kill -0 "$WD_PID" 2>/dev/null && echo reused=survived || echo reused=killed',
+      'wait "$WD_PID"; echo reused_status=$?',
       'kill -KILL "$WD_PID" 2>/dev/null || true',
     ])
-    expect(reused.reused, 'finish ended a watchdog whose start time was not the one recorded at its launch').toBe('survived')
+    expect(reused.reused_status, 'finish ended a watchdog whose start time was not the one recorded at its launch').toBe('142')
     const matched = runLib([
-      'sleep 300 & WD_PID=$!',
+      ...standIn(120),
       'proc_id "$WD_PID"; WD_START=$SS',
       'finish',
-      'sleep 1',
-      'kill -0 "$WD_PID" 2>/dev/null && echo matched=survived || echo matched=killed',
+      'wait "$WD_PID"; echo matched_status=$?',
       'kill -KILL "$WD_PID" 2>/dev/null || true',
     ])
-    expect(matched.matched, 'finish left running a watchdog that still had its launch identity').toBe('killed')
+    expect(matched.matched_status, 'finish left running a watchdog that still had its launch identity').toBe('137')
+  })
+
+  // Ruling 48: finish and cut_jobs signal an entry only once its start time is recorded. An entry in the tick that registered it has an unknown identity, so it is left alone; one tick later it is anchored and ended. 142 is the stand-in's own read timing out (never signaled), 137 is a KILL.
+  it.skipIf(!bashAvailable)('finish and cut_jobs leave an entry whose start time is not yet recorded alone, and end it once it is', () => {
+    const run = (site: string, ticks: number, secs: number): string => {
+      const out = runLib([
+        `mkfifo "$DRIVER_DIR/ent${site}${ticks}.fifo"`,
+        `( read -r -t ${secs} <>"$DRIVER_DIR/ent${site}${ticks}.fifo" ) & P=$!`,
+        'TICKS=0',
+        'add_known "$P" "$P" 1',
+        `TICKS=${ticks}`,
+        site === 'finish' ? 'finish' : 'TK_JOBS=" $P "; cut_jobs',
+        'wait "$P"; echo status=$?',
+        'kill -KILL "$P" 2>/dev/null || true',
+      ])
+      return out.status ?? ''
+    }
+    for (const site of ['finish', 'cut_jobs']) {
+      expect(run(site, 0, 12), `${site} signaled an entry registered in the current tick, whose identity is unknown`).toBe('142')
+      expect(run(site, 2, 120), `${site} left an anchored entry running`).toBe('137')
+    }
   })
 
   // With no start time read at all (no /proc and no ps, simulated by stubbing the reader) the cleanup process keeps watching a live owner, and stops once that owner is gone.
@@ -617,3 +640,46 @@ afterAll(() => {
   }
   expect(left, `processes started by this run are still running: ${left.join(', ')}`).toEqual([])
 }, ROW_TIMEOUT_MS)
+
+// Ruling 47: with neither /proc nor ps no process identity can be proven, so the reaper refuses to start rather than signal an unidentified pid.
+describe('the reaper refuses to start without a process identity source', () => {
+  it('names /proc and ps on stderr and exits non-zero when both are unavailable', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'reaper-no-identity-'))
+    try {
+      const reapDir = path.join(dir, 'reap')
+      mkdirSync(reapDir)
+      // Both identity sources point at paths that do not exist; PATH is left alone, since Git Bash cannot load its runtime without it.
+      const env: NodeJS.ProcessEnv = { ...process.env, PROC_ROOT: slash(path.join(dir, 'no-proc')), PS_BIN: slash(path.join(dir, 'no-ps')) }
+      const args = [slash(REAPER_SCRIPT), '1', slash(reapDir), slash(path.join(dir, 'record.txt')), '0', '30', '5']
+      const r = spawnSync(GIT_BASH, args, { env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+      expect(r.status, `the reaper started without an identity source: ${r.stderr}`).not.toBe(0)
+      expect(r.stderr).toMatch(/\/proc/)
+      expect(r.stderr).toMatch(/\bps\b/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+// A Windows pid comes back only while the start time it was bound to still holds: a mismatch returns none, so nothing is signaled.
+describe('winpid_checked', () => {
+  it('returns no winpid and a non-zero status when the start time does not match', () => {
+    const script = 'source "$1"; winpid_checked "$$" "not-this-start"; echo "rc=$? W=[$W]"'
+    const r = spawnSync(GIT_BASH, ['-c', script, 'winpid-check', slash(PROC_SCRIPT)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+    expect(r.stdout.trim()).toBe('rc=1 W=[]')
+  })
+
+  it('returns no winpid when the pid identity changes between the read and the re-check', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'winpid-reread-'))
+    try {
+      const count = path.join(dir, 'identity-reads')
+      const env: NodeJS.ProcessEnv = { ...process.env, PS_BIN: 'ps', PROC_ROOT: slash(path.join(dir, 'no-proc')), COUNT: slash(count) }
+      // The first identity read reports one start time and every later read reports another, so the identity changes between the winpid read and the re-check.
+      const script = 'ps() { local n; n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$COUNT"; if (( n == 1 )); then echo "S Mon Jan 1 00:00:00 2024"; else echo "S Mon Jan 1 00:00:01 2024"; fi; }; source "$1"; winpid_checked "$$"; echo "rc=$? W=[$W]"'
+      const r = spawnSync(GIT_BASH, ['-c', script, 'winpid-reread', slash(PROC_SCRIPT)], { env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+      expect(r.stdout.trim(), 'a pid whose identity changed under the read was returned').toBe('rc=1 W=[]')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
