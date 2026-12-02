@@ -1,5 +1,5 @@
 /** Copilot CLI install/uninstall wiring. Copilot's hook config is a standalone JSON file, one file per hook registration (not a shared/merge-heavy config like Codex's config.toml), confirmed against https://docs.github.com/en/copilot/reference/hooks-reference and https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks. Token-goat writes `{ "type": "command", "exec": "...", "args": [...] }` when a verified native client is available, and the shell-command fields `command`, `bash`, and `powershell` otherwise. The file is written to `.github/hooks/token-goat.json` (project scope) or `~/.copilot/hooks/token-goat.json` (user scope). Because the file is entirely token-goat's own (no other tool writes to a file named exactly `token-goat.json` in that directory), this follows pi_install.ts's simpler whole-file overwrite-on-diff pattern rather than Codex's parse/merge pattern -- there is nothing to merge into. It does, however, still `.bak` the config before overwriting it (like Codex/Gemini/OpenClaw), because Copilot's hooks schema supports per-entry fields token-goat writes only some of (`timeoutSec` and `allowedEnvVars` -- see HOOK_TIMEOUT_SEC and ALLOWED_ENV_VARS below) and never touches others of (`cwd`, `env`, `matcher` -- https://docs.github.com/en/copilot/reference/hooks-reference) that a user could plausibly hand-tune; since install always regenerates the whole file from scratch, a hand-edit would otherwise be silently destroyed with no recovery path. */
-import { registerHookShim } from '../hook_pointer.js'
+import { HOOK_SHIM_POINTER_FILE, registerHookShim, removeLegacyShimPointer } from '../hook_pointer.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -314,6 +314,8 @@ function installCopilotHooksFileUnverified(hooksDir: string, owner: CopilotHooks
   // The shim is a generated, never-user-edited file: keep it in sync with the running token-goat version on every install call, independent of whether the hook config itself needs any change (mirrors installCodex()). Both the primary .cjs shim (immune to "type": "module" in package.json) and the .js forwarder (for running sessions with cached .js hook commands) are written.
   const scriptChanged = writeIfDifferent(scriptPath, COPILOT_CLI_HOOK_SCRIPT)
   const legacyScriptChanged = writeIfDifferent(legacyScriptPath, HOOKS_SCRIPT_FORWARDER)
+  // 2.9.36 and earlier left a pointer copy named hook-entry.json here, which Copilot CLI logs as an invalid hook config.
+  removeLegacyShimPointer(hooksDir)
   owners.add(owner)
   const desiredText = JSON.stringify(buildConfig(scriptPath, owners), null, 2) + '\n'
   const configChanged = writeIfDifferent(configPath, desiredText, true)
@@ -332,6 +334,8 @@ export function releaseCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
   if (!owners.has(owner) && (hadSidecar || owner !== 'copilot')) return false
   owners.delete(owner)
   if (owners.size > 0) {
+    // A pointer-shaped legacy hook-entry.json goes even while another owner keeps the config.
+    removeLegacyShimPointer(hooksDir)
     writeIfDifferent(ownersPath, [...owners].sort().join('\n') + '\n')
     // The remaining owner's key set can differ from the shared one (VS Code alone reads SubagentStart), so the config is rewritten for who is left.
     const configPath = path.join(hooksDir, HOOKS_CONFIG_FILE)
@@ -345,9 +349,11 @@ export function releaseCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
   takeCreatedConfig(path.join(hooksDir, HOOKS_CONFIG_FILE))
   const scriptRemoved = removeHookTargetFile(path.join(hooksDir, HOOKS_SCRIPT_FILE))
   const legacyScriptRemoved = removeHookTargetFile(path.join(hooksDir, LEGACY_HOOKS_SCRIPT_FILE))
+  const pointerRemoved = removeFileInScope(path.join(hooksDir, HOOK_SHIM_POINTER_FILE))
+  const legacyPointer = removeLegacyShimPointer(hooksDir)
   const ownersRemoved = removeFileInScope(ownersPath)
   removeCreatedIfEmpty(hooksDir)
-  return configRemoved || scriptRemoved || legacyScriptRemoved || ownersRemoved
+  return configRemoved || scriptRemoved || legacyScriptRemoved || pointerRemoved || legacyPointer || ownersRemoved
 }
 
 export function installCopilotCli(opts: CopilotCliScopeOptions = {}): CopilotCliInstallResult {
