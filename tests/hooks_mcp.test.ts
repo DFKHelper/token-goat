@@ -732,6 +732,17 @@ describe('MCP content blocks a string rewrite cannot carry', () => {
     expectFencedPost(out, body)
   })
 
+  // HAND-DERIVED: tg_ is a token-goat prefix in src/hooks_mcp.ts; weather_forecast is no token-goat tool.
+  it('keeps a third-party tg_ MCP tool on its unfenced handling (post_tool_use)', async () => {
+    const payload = {
+      tool_name: 'tg_weather_forecast',
+      tool_input: { city: 'London' },
+      tool_response: 'Sunny and 20C',
+    }
+    const out = await runHook(buildEvent('post_tool_use', payload))
+    expect(out.hookType).toBe('pass')
+  })
+
   // HAND-DERIVED: an AWS-format example key id written by hand, from a server named `tg`.
   it.each(['mcp__tg__read', 'mcp_token_goat_read'])('redacts a secret from %s (post_tool_use)', async (toolName) => {
     const payload = {
