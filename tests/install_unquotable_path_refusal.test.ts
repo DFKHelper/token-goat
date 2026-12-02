@@ -131,19 +131,12 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     await cmdInstall({ hermes: true })
     expect(readdirSync(home), 'nothing is written under the home path').toEqual([])
   })
-  // Known open defect, not a fix: claude installs under home$1 and home%1 instead of refusing; cause not traced. it.fails keeps this witness live; once claude refuses, these turn red and the marker must go.
-  for (const homeName of ['home$1', 'home%1']) {
-    it.fails(`claude refuses ${homeName} before any write (open defect)`, async () => {
-      pinHome(homeName)
-      await cmdInstall({})
-      expect(process.exitCode, 'the refusal sets a failing exit code').toBe(1)
-      expect(output, 'the refusal names the cannot-be-quoted reason').toContain('cannot be quoted')
-      expect(readdirSync(home), 'nothing is written under the home path').toEqual([])
-    })
-  }
 
   // Provenance: HAND-DERIVED: a host whose hook command is already safe keeps installing, path in single quotes.
   const safe: HostRow[] = [
+    // Provenance: CAPTURE: claude's settings.json under each home holds a bash guard, path single-quoted.
+    { host: 'claude', homeName: 'home$1', options: {} },
+    { host: 'claude', homeName: 'home%1', options: {} },
     { host: 'copilot', homeName: 'home$1', options: { copilot: true } },
     { host: 'copilot', homeName: 'home%1', options: { copilot: true } },
     { host: 'codex', homeName: 'home$1', options: { codex: true } },
