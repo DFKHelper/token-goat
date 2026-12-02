@@ -1,0 +1,405 @@
+# Runs one pre-push leg in a kill-on-close Job Object, ending the job on leg exit, owner exit, stop file or deadline; exits with the leg's code, 124 deadline, 125 stop file, 126 owner gone, 70 launch refused, 2 usage.
+param(
+    [int]$OwnerWinpid = 0,
+    [string]$StopFile = '',
+    [int]$DeadlineS = 0,
+    [string]$CommandFile = ''
+)
+$ErrorActionPreference = 'Stop'
+
+if ($OwnerWinpid -le 0 -or $StopFile -eq '' -or $DeadlineS -le 0 -or $CommandFile -eq '') {
+    [Console]::Error.WriteLine('prepush-job: usage: -OwnerWinpid N -StopFile P -DeadlineS S -CommandFile F')
+    exit 2
+}
+
+$prepushJobSource = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class PrepushJob
+{
+    const uint CREATE_SUSPENDED = 0x00000004;
+    const uint CREATE_NO_WINDOW = 0x08000000;
+    const uint SYNCHRONIZE = 0x00100000;
+    const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x00001000;
+    const uint WAIT_OBJECT_0 = 0x00000000;
+    const uint WAIT_FAILED = 0xFFFFFFFF;
+    const uint RESUME_FAILED = 0xFFFFFFFF;
+    const uint ERROR_MORE_DATA = 234;
+    const int JobObjectExtendedLimitInformation = 9;
+    const int JobObjectBasicProcessIdList = 3;
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+    const int MaxPids = 512;
+    const int DeadlineExit = 124;
+    const int StopFileExit = 125;
+    const int OwnerGoneExit = 126;
+    const int LaunchFailedExit = 70;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO
+    {
+        public uint cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public uint dwX;
+        public uint dwY;
+        public uint dwXSize;
+        public uint dwYSize;
+        public uint dwXCountChars;
+        public uint dwYCountChars;
+        public uint dwFillAttribute;
+        public uint dwFlags;
+        public ushort wShowWindow;
+        public ushort cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint cb);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool QueryInformationJobObject(IntPtr hJob, int infoClass, IntPtr info, uint cb, out uint returnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateJobObject(IntPtr hJob, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcess(string appName, StringBuilder cmdLine, IntPtr procAttr, IntPtr threadAttr, bool inheritHandles, uint flags, IntPtr env, string cwd, ref STARTUPINFO startup, out PROCESS_INFORMATION info);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint ResumeThread(IntPtr hThread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateProcess(IntPtr hProcess, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetExitCodeProcess(IntPtr hProcess, out uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(IntPtr handle, uint millis);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+
+    public static int RunFile(int ownerPid, string stopFile, int deadlineS, string commandFile)
+    {
+        IntPtr job = IntPtr.Zero;
+        IntPtr owner = IntPtr.Zero;
+        IntPtr leg = IntPtr.Zero;
+        try
+        {
+            if (Environment.GetEnvironmentVariable("PREPUSH_JOB_FAULT") == "createjob")
+            {
+                throw new InvalidOperationException("CreateJobObject refused (PREPUSH_JOB_FAULT)");
+            }
+            string[] argv = SplitArgv(File.ReadAllBytes(commandFile));
+            if (argv.Length == 0 || !Path.IsPathRooted(argv[0]))
+            {
+                throw new InvalidOperationException("the leg command must start with an absolute program path");
+            }
+            job = CreateKillOnCloseJob();
+            owner = OpenOwner(ownerPid);
+            leg = StartSuspendedInJob(job, argv);
+            return Watch(job, owner, leg, stopFile, deadlineS);
+        }
+        catch (Exception ex)
+        {
+            return Fail(ex.Message);
+        }
+        finally
+        {
+            if (leg != IntPtr.Zero) CloseHandle(leg);
+            if (owner != IntPtr.Zero) CloseHandle(owner);
+            if (job != IntPtr.Zero) CloseHandle(job);
+        }
+    }
+
+    static IntPtr CreateKillOnCloseJob()
+    {
+        IntPtr job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero)
+        {
+            throw new InvalidOperationException("CreateJobObject failed err=" + Marshal.GetLastWin32Error());
+        }
+        var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        uint size = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, size))
+        {
+            int err = Marshal.GetLastWin32Error();
+            CloseHandle(job);
+            throw new InvalidOperationException("SetInformationJobObject failed err=" + err);
+        }
+        return job;
+    }
+
+    static IntPtr OpenOwner(int ownerPid)
+    {
+        IntPtr owner = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)ownerPid);
+        if (owner == IntPtr.Zero)
+        {
+            throw new InvalidOperationException("owner winpid " + ownerPid + " cannot be watched err=" + Marshal.GetLastWin32Error());
+        }
+        return owner;
+    }
+
+    static IntPtr StartSuspendedInJob(IntPtr job, string[] argv)
+    {
+        var startup = new STARTUPINFO();
+        startup.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
+        var commandLine = new StringBuilder(JoinArgv(argv));
+        uint flags = CREATE_SUSPENDED | CREATE_NO_WINDOW;
+        PROCESS_INFORMATION info;
+        if (!CreateProcess(argv[0], commandLine, IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, null, ref startup, out info))
+        {
+            throw new InvalidOperationException("CreateProcess failed err=" + Marshal.GetLastWin32Error());
+        }
+        if (!AssignProcessToJobObject(job, info.hProcess))
+        {
+            int err = Marshal.GetLastWin32Error();
+            Discard(info);
+            throw new InvalidOperationException("AssignProcessToJobObject failed err=" + err);
+        }
+        if (ResumeThread(info.hThread) == RESUME_FAILED)
+        {
+            int err = Marshal.GetLastWin32Error();
+            Discard(info);
+            throw new InvalidOperationException("ResumeThread failed err=" + err);
+        }
+        CloseHandle(info.hThread);
+        return info.hProcess;
+    }
+
+    static void Discard(PROCESS_INFORMATION info)
+    {
+        TerminateProcess(info.hProcess, 1);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+    }
+
+    static int Watch(IntPtr job, IntPtr owner, IntPtr leg, string stopFile, int deadlineS)
+    {
+        var clock = Stopwatch.StartNew();
+        int code = DeadlineExit;
+        while (true)
+        {
+            if (IsSignaled(leg, 0))
+            {
+                code = LegExitCode(leg);
+                break;
+            }
+            if (IsSignaled(owner, 100))
+            {
+                code = OwnerGoneExit;
+                break;
+            }
+            if (File.Exists(stopFile))
+            {
+                code = StopFileExit;
+                break;
+            }
+            if (clock.Elapsed.TotalSeconds >= deadlineS)
+            {
+                code = DeadlineExit;
+                break;
+            }
+        }
+        WritePidsIfRequested(job);
+        TerminateJobObject(job, (uint)code);
+        return code;
+    }
+
+    static bool IsSignaled(IntPtr handle, uint millis)
+    {
+        uint result = WaitForSingleObject(handle, millis);
+        if (result == WAIT_FAILED)
+        {
+            throw new InvalidOperationException("WaitForSingleObject failed err=" + Marshal.GetLastWin32Error());
+        }
+        return result == WAIT_OBJECT_0;
+    }
+
+    static int LegExitCode(IntPtr leg)
+    {
+        uint code;
+        if (!GetExitCodeProcess(leg, out code))
+        {
+            throw new InvalidOperationException("GetExitCodeProcess failed err=" + Marshal.GetLastWin32Error());
+        }
+        return (int)code;
+    }
+
+    static void WritePidsIfRequested(IntPtr job)
+    {
+        string path = Environment.GetEnvironmentVariable("PREPUSH_JOB_PIDS_FILE");
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+        var text = new StringBuilder();
+        foreach (uint pid in JobPids(job))
+        {
+            text.Append(pid).Append("\r\n");
+        }
+        File.WriteAllText(path, text.ToString(), Encoding.ASCII);
+    }
+
+    static List<uint> JobPids(IntPtr job)
+    {
+        int size = 8 + IntPtr.Size * MaxPids;
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        var list = new List<uint>();
+        try
+        {
+            uint returned;
+            bool ok = QueryInformationJobObject(job, JobObjectBasicProcessIdList, buffer, (uint)size, out returned);
+            if (!ok && Marshal.GetLastWin32Error() != ERROR_MORE_DATA)
+            {
+                throw new InvalidOperationException("QueryInformationJobObject failed err=" + Marshal.GetLastWin32Error());
+            }
+            int inList = Marshal.ReadInt32(buffer, 4);
+            for (int i = 0; i < inList && i < MaxPids; i++)
+            {
+                list.Add((uint)Marshal.ReadIntPtr(buffer, 8 + i * IntPtr.Size).ToInt64());
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+        return list;
+    }
+
+    static string[] SplitArgv(byte[] bytes)
+    {
+        var parts = new List<string>(Encoding.UTF8.GetString(bytes).Split('\0'));
+        if (parts.Count > 0 && parts[parts.Count - 1].Length == 0)
+        {
+            parts.RemoveAt(parts.Count - 1);
+        }
+        return parts.ToArray();
+    }
+
+    static string JoinArgv(string[] argv)
+    {
+        var quoted = new List<string>();
+        foreach (string arg in argv)
+        {
+            quoted.Add(QuoteArg(arg));
+        }
+        return string.Join(" ", quoted);
+    }
+
+    static string QuoteArg(string arg)
+    {
+        if (arg.Length > 0 && arg.IndexOfAny(new char[] { ' ', '\t', '"' }) < 0)
+        {
+            return arg;
+        }
+        var sb = new StringBuilder("\"");
+        int backslashes = 0;
+        foreach (char c in arg)
+        {
+            if (c == '\\')
+            {
+                backslashes++;
+                continue;
+            }
+            if (c == '"')
+            {
+                sb.Append('\\', backslashes * 2 + 1);
+            }
+            else
+            {
+                sb.Append('\\', backslashes);
+            }
+            sb.Append(c);
+            backslashes = 0;
+        }
+        sb.Append('\\', backslashes * 2);
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    static int Fail(string message)
+    {
+        Console.Error.WriteLine("prepush-job: " + message.Replace("\r", " ").Replace("\n", " "));
+        return LaunchFailedExit;
+    }
+}
+'@
+
+try {
+    if ($env:PREPUSH_JOB_FAULT -eq 'addtype') {
+        throw 'Add-Type refused (PREPUSH_JOB_FAULT)'
+    }
+    Add-Type -TypeDefinition $prepushJobSource -Language CSharp
+} catch {
+    $reason = ($_.Exception.Message -split "[\r\n]+")[0]
+    [Console]::Error.WriteLine('prepush-job: Add-Type failed: ' + $reason)
+    exit 70
+}
+
+exit ([PrepushJob]::RunFile($OwnerWinpid, $StopFile, $DeadlineS, $CommandFile))
