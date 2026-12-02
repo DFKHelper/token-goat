@@ -111,7 +111,7 @@ function preMcpHandler(event: HookEvent): HookOutput {
 
 function postMcpHandler(event: HookEvent): HookOutput {
   const toolName = getToolName(event)
-  if (!toolName || !(toolName.startsWith('mcp__') || isTokenGoatServerMcpName(toolName))) return passOutput()
+  if (!toolName || !(toolName.startsWith('mcp__') || isTokenGoatServerMcpName(toolName) || isTokenGoatMcpTool(toolName))) return passOutput()
   const toolInput = getToolInput(event)
   const resultText = extractToolResultText(event.raw)
   if (!resultText) return passOutput()

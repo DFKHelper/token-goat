@@ -720,6 +720,18 @@ describe('MCP content blocks a string rewrite cannot carry', () => {
     }
   })
 
+  // HAND-DERIVED: the unprefixed forms isTokenGoatMcpTool accepts (src/hooks_mcp.ts).
+  it.each(['token_goat_read', 'token-goat-read', 'tg_read'])('fences the unprefixed token-goat tool %s (post_tool_use)', async (tgTool) => {
+    const body = 'export function Foo() { return 42; }'
+    const payload = {
+      tool_name: tgTool,
+      tool_input: { spec: 'src/file.ts::Foo' },
+      tool_response: body,
+    }
+    const out = await runHook(buildEvent('post_tool_use', payload))
+    expectFencedPost(out, body)
+  })
+
   // HAND-DERIVED: an AWS-format example key id written by hand, from a server named `tg`.
   it.each(['mcp__tg__read', 'mcp_token_goat_read'])('redacts a secret from %s (post_tool_use)', async (toolName) => {
     const payload = {
