@@ -5,6 +5,15 @@ import { bareLinuxPackages, inPool } from './lock-libc.mjs'
 const FLAGS = ['optional', 'dev', 'peer', 'devOptional']
 const DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies']
 const DAY_MS = 24 * 60 * 60 * 1000
+const REVIEW_MIN_AGE_MS = 2 * DAY_MS
+const ADVISORY_ID = /\b(?:GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}|CVE-\d{4}-\d{4,})\b/i
+
+/** The first `body` line that names `name` and a GHSA or CVE id: the review waiving its cooldown. */
+function advisoryReviewLine(body, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const named = new RegExp(`(?<![\\w@./-])${escaped}(?![\\w-])`)
+  return body.split('\n').find((line) => ADVISORY_ID.test(line) && named.test(line))?.trim() ?? null
+}
 
 /** The registry name a lock path installs: the segment after the last node_modules/, or the `name` an aliased entry records. */
 export function packageName(lockPath, entry) {
@@ -75,10 +84,11 @@ export function formatDiff(diff) {
   return lines
 }
 
-/** `at` is the moment the commit was made: a package published inside `cooldownDays` of it was not yet cooled down. Returns `{ diff, violations }`, each violation `{ kind, path, message }` with kind `cooldown`, `integrity`, `lookup`, `optional-lost`, `reclassified`, `install-script`, `libc-missing`, `integrity-same-version` or `inconsistent`. */
-export async function auditLockChange({ oldLock, newLock, overrides, cooldownDays, at, lookup }) {
+/** Cooldown-young arrivals pass only with a `body` review line; returns `{ diff, violations, accepted }`. */
+export async function auditLockChange({ oldLock, newLock, overrides, cooldownDays, at, lookup, body = '' }) {
   const diff = diffLocks(oldLock, newLock)
   const violations = []
+  const accepted = []
 
   for (const item of diff.flagChanges) {
     if (item.flag === 'optional' && item.from === true && item.to === false) {
@@ -121,7 +131,12 @@ export async function auditLockChange({ oldLock, newLock, overrides, cooldownDay
     if (Number.isNaN(published)) {
       violations.push({ kind: 'lookup', path: arrival.path, message: `${key} has no publish time in the registry's answer, so the cooldown cannot be checked` })
     } else if (published > cutoff) {
-      violations.push({ kind: 'cooldown', path: arrival.path, message: `${key} was published ${publishedAt}, inside the ${cooldownDays}-day cooldown before ${at.toISOString()}` })
+      const review = advisoryReviewLine(body, arrival.name)
+      if (review !== null && published <= at.getTime() - REVIEW_MIN_AGE_MS) {
+        accepted.push({ key, publishedAt, line: review })
+      } else {
+        violations.push({ kind: 'cooldown', path: arrival.path, message: `${key} was published ${publishedAt}, inside the ${cooldownDays}-day cooldown before ${at.toISOString()}` })
+      }
     }
     if (integrity !== entry.integrity) {
       violations.push({ kind: 'integrity', path: arrival.path, message: `${key} has integrity ${entry.integrity} in the lock but the registry serves ${integrity}` })
@@ -146,7 +161,7 @@ export async function auditLockChange({ oldLock, newLock, overrides, cooldownDay
   for (const problem of checkLockConsistency(newLock, { overrides })) {
     violations.push({ kind: 'inconsistent', path: problem.dependent, message: formatProblem(problem) })
   }
-  return { diff, violations }
+  return { diff, violations, accepted }
 }
 
 /** Reads `npm view <name>@<version> dist.integrity time libc --json` output; `tests/lock_audit.test.ts` carries a CAPTURE of it. */
