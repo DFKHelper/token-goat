@@ -42,6 +42,7 @@ F=""
 W=""
 TICK_FAILS=0
 WD_PID=""
+WD_START=""
 ST=""
 SS=""
 # The life limit the watchdog and the absolute deadline use: 0 means none, capped at one hour, never unbounded.
@@ -58,6 +59,18 @@ rec() { printf '%s\n' "$*" >>"$RECORD" 2>/dev/null || true; }
 winpid_of() {
   W=""
   if [[ -r "/proc/$1/winpid" ]]; then read -r W <"/proc/$1/winpid" 2>/dev/null || W=""; fi
+}
+# Sets W to the Windows pid of $1 only when the read is bound to one start time: $1 must have start $2 (or, with no $2, the start time it has when checked), unchanged before and after the read, so a pid reused under the read is never returned.
+winpid_checked() {
+  local before
+  W=""
+  proc_id "$1"
+  before=$SS
+  [[ -n "$before" && "$ST" != Z && "$ST" != X ]] || return 1
+  [[ -z "$2" || "$before" == "$2" ]] || return 1
+  winpid_of "$1"
+  proc_is_same "$1" "$before" || { W=""; return 1; }
+  [[ -n "$W" ]]
 }
 
 # One second with no fork: a timed read on a fifo that is never written and that no child inherits (every child starts with 9<&-). Only a timeout (status above 128) means a second passed: a read that returns at once (a closed or broken descriptor, an EOF) would make the loop spin on one core, so any other status sleeps the second instead.
@@ -267,9 +280,8 @@ do_kill() {
   TK_JOBS=" "
   for i in $initial; do
     [[ "${K_TOP[$i]}" == "${K_PID[$i]}" ]] || continue
-    winpid_of "${K_PID[$i]}"
+    winpid_checked "${K_PID[$i]}" "${K_START[$i]}" || continue
     winpid=$W
-    [[ -n "$winpid" ]] || continue
     taskkill //T //F //PID "$winpid" &>/dev/null </dev/null 9<&- &
     j=$!
     add_known "$j" "$j" 1
@@ -311,9 +323,14 @@ any_alive() {
   [[ "$SEL" != " " ]]
 }
 
-# Start-time identity, fail closed: alive while the start time matches the one read at start; a reused pid, a zombie or an unreadable identity is gone.
+# Alive while the owner still has the start time read at start; a reused pid, a zombie or an identity unreadable now is gone.
 owner_alive() {
-  proc_is_same "$OWNER" "$OWNER_START"
+  pid_still_ours "$OWNER" "$OWNER_START"
+}
+# Start-time identity while a start time was read at start; with none read (no /proc and no ps) liveness alone, so a reused pid then holds this process only up to its absolute deadline.
+pid_still_ours() {
+  if [[ -z "$2" ]]; then kill -0 "$1" 2>/dev/null; return; fi
+  proc_is_same "$1" "$2"
 }
 
 # True once the work allowed after the hook's death is used up, on the reaper's clock from the stamp of the hook's death.
@@ -345,7 +362,7 @@ watchdog() {
   main_start=$SS
   while :; do
     sleep 1 </dev/null 9<&- 2>/dev/null || exit 0
-    proc_is_same "$main" "$main_start" || exit 0
+    pid_still_ours "$main" "$main_start" || exit 0
     (( SECONDS - t0 < bound )) || break
     if [[ -z "$gone" ]] && ! owner_alive; then gone=$SECONDS; fi
     if [[ -n "$gone" ]] && (( SECONDS - gone >= gbound )); then break; fi
@@ -370,7 +387,8 @@ finish() {
   local i
   [[ -z "$FINISHED" ]] || return 0
   FINISHED=1
-  [[ -z "$WD_PID" ]] || kill -KILL "$WD_PID" 2>/dev/null || true
+  # The watchdog is ended only while it still has the start time recorded at launch; without one it ends itself once this process is gone.
+  if [[ -n "$WD_PID" ]] && proc_is_same "$WD_PID" "$WD_START"; then kill -KILL "$WD_PID" 2>/dev/null || true; fi
   rec "exit: $SECONDS"
   for (( i = 0; i < K_N; i++ )); do
     if [[ -n "${K_JOB[$i]}" ]] && ent_alive "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; fi
@@ -396,6 +414,9 @@ rec "reaper: pid=$$ winpid=$W owner=$OWNER life=$LIFE grace=$GRACE"
 
 watchdog "$$" </dev/null >/dev/null 2>&1 9<&- &
 WD_PID=$!
+# The watchdog's start time is recorded here, so finish ends it only while that identity holds.
+proc_id "$WD_PID"
+WD_START=$SS
 while :; do
   # Its own directory gone means nothing can reach it any more, so it ends.
   [[ -d "$DIR" ]] || exit 0

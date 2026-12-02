@@ -16,7 +16,7 @@ CAP_BOUNDED_N=0
 
 # True when process $1 is alive and, where a Windows pid $2 is recorded, /proc still reports that winpid for it: an unreadable winpid is not the process.
 cap_proc_is() {
-  # (b) selects only a stale-record clear or a notice's wording: a false alive signals and waits for nothing, so it cannot extend life past the absolute deadline.
+  # (b) selects only a stale-record clear or a notice's wording: a false alive keeps a record or words a notice as running, and cannot extend life past the absolute deadline.
   kill -0 "$1" 2>/dev/null || return 1
   [[ -n "${2:-}" ]] || return 0
   local cur=""
@@ -354,7 +354,7 @@ cap_reap_wait() {
   local pid=$1 until_s=$(( SECONDS + $2 ))
   # (b) bounded by until_s and the stop flag: a false alive cannot extend life past the absolute deadline.
   while kill -0 "$pid" 2>/dev/null && (( SECONDS < until_s )) && [[ ! -e "${HARD_FLAG:-}" ]]; do cap_tick; done
-  # (b) only decides whether the leg stays in PIDS for the exit trap: a false alive waits for nothing and cannot extend life past the absolute deadline.
+  # (b) only decides whether the leg stays in PIDS for the exit trap: a false alive stays there, and the wait above is bounded by until_s, so it cannot extend life past the absolute deadline.
   if kill -0 "$pid" 2>/dev/null; then return 0; fi
   wait "$pid" 2>/dev/null || true
 }

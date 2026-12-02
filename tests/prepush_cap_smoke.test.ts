@@ -1,5 +1,5 @@
 /** The pre-push hard stop's pure pieces: the stop value read from the environment (scripts/prepush-budget.mjs), the planned files a stopped leg did not finish (scripts/prepush-failed.mjs unfinishedFiles), and the owed record written beside the failed-store. The shell side runs for real below: the watchdog and kill_tree sourced alone, and the whole hook over stub legs. */
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { type ChildProcess, type SpawnSyncReturns, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -9,9 +9,21 @@ import { HARD_STOP_DEFAULT_S, HARD_STOP_MAX_S, HOOK_LIMIT_S, STARTUP_RESERVE_S, 
 import { unfinishedFiles, writeOwed } from '../scripts/prepush-failed.mjs'
 import { killAllIfCommandLine, killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
 import { reaperRecordPid } from './helpers/reaper_record.js'
+import { pause, processesCarrying } from './helpers/process_listing.js'
 
 // Bound on every spawned hook or bash run in this file; a run that reaches it is killed and fails the row.
 const SPAWN_TIMEOUT_MS = 60_000
+// One tag per run: the canary in the leftover check carries it, so the check proves the listing can see a process this run started.
+const RUN_TAG = String(100_000_000 + Math.floor(Math.random() * 900_000_000))
+// Runs one bash script under the spawn bound. A run the bound ends lost only its top bash on Windows, so the trees it left (recorded in its pid file, or naming the row's own directory) are ended with it.
+function runBashScript(script: string, owner: string): SpawnSyncReturns<string> {
+  const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+  if (r.error) {
+    endRecordedTrees([path.join(owner, 'bash.pid')], owner)
+    endTreesNamingDir(owner)
+  }
+  return r
+}
 // True while the process that started this test worker (the vitest runner) answers a signal-0 probe.
 const runnerAlive = (): boolean => {
   try {
@@ -139,9 +151,7 @@ describe('cap_run_stoppable', () => {
         'kill "$WATCH" 2>/dev/null || true',
       ].join('\n') + '\n',
     )
-    const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
-    // A timed-out spawn kills only bash; the step's node child and the watchdog sleep would outlive it, so their tree goes with bash.
-    if (r.error) endRecordedTrees([path.join(dir, 'bash.pid')], dir)
+    const r = runBashScript(script, dir)
     return { stdout: r.stdout, stderr: r.stderr }
   }
 
@@ -208,7 +218,7 @@ describe('cap_proc_is, sourced alone', () => {
   const runCap = (lines: string[]): string => {
     const script = path.join(dir, 'run.sh')
     writeFileSync(script, ['set -euo pipefail', `source "${slash(CAP_SCRIPT)}"`, ...lines].join('\n') + '\n')
-    const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+    const r = runBashScript(script, dir)
     return `${r.stdout ?? ''}${r.stderr ?? ''}`
   }
 
@@ -242,7 +252,7 @@ describe('the identity chokepoint, sourced alone', () => {
   const runIdentity = (lines: string[]): string => {
     const script = path.join(dir, 'run.sh')
     writeFileSync(script, ['set -euo pipefail', `source "${slash(CAP_SCRIPT)}"`, `REAP_DIR="${slash(dir)}"`, ...lines].join('\n') + '\n')
-    const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+    const r = runBashScript(script, dir)
     return `${r.stdout ?? ''}${r.stderr ?? ''}`
   }
 
@@ -305,7 +315,7 @@ describe('the watchdog and kill_tree, sourced alone', () => {
   const runScript = (lines: string[]): { status: number | null; out: string } => {
     const script = path.join(dir, 'run.sh')
     writeFileSync(script, ['set -euo pipefail', `source "${slash(CAP_SCRIPT)}"`, ...lines].join('\n') + '\n')
-    const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+    const r = runBashScript(script, dir)
     return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
   }
 
@@ -382,9 +392,29 @@ const hookGitTemplate = (): string => {
   hookGitDir = path.join(tpl, '.git')
   return hookGitDir
 }
+// Non-vacuity first: a canary carrying this run's tag must show in the listing, or the check for leftovers below passes for nothing; then no process carrying the tag may remain.
 afterAll(() => {
   if (hookGitDir !== '') rmSync(path.dirname(hookGitDir), { recursive: true, force: true })
-})
+  const canary = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', RUN_TAG], { stdio: 'ignore', windowsHide: true })
+  const canaryPid = canary.pid ?? 0
+  try {
+    let listed = false
+    for (let n = 0; n < 40 && !listed; n++) {
+      listed = processesCarrying(RUN_TAG).includes(canaryPid)
+      if (!listed) pause(250)
+    }
+    expect(listed, 'the process listing never showed the canary carrying this run tag, so the check for leftovers would pass for nothing').toBe(true)
+  } finally {
+    if (canaryPid > 1) killIfCommandLine(canaryPid, (c) => c.includes(RUN_TAG), { tree: true })
+  }
+  let left: number[] = []
+  for (let n = 0; n < 40; n++) {
+    left = processesCarrying(RUN_TAG)
+    if (left.length === 0) break
+    pause(250)
+  }
+  expect(left, `processes started by this run are still running: ${left.join(', ')}`).toEqual([])
+}, 120_000)
 
 // The hook's own stop path, run for real: a temp copy of .lefthook-scripts and scripts, with the four leg scripts replaced by stubs that sleep for a set time and record their pid. The seam is the copy; nothing in the hook is stubbed but the legs.
 describe('the hard stop ends the legs of a real hook run', () => {

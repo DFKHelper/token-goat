@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HARD_STOP_DEFAULT_S } from '../scripts/prepush-budget.mjs'
 import { queryProcessCommandLine } from '../src/resident_process.js'
 import { killAllIfCommandLine, killIfCommandLine } from './helpers/kill_if_command_line.js'
+import { pause, processesCarrying } from './helpers/process_listing.js'
 
 const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 const CAP_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-cap.sh', import.meta.url))
@@ -27,19 +28,6 @@ const REAP_GRACE_S = ((): number => {
 const REAP_EXIT_SLACK_S = 5
 // One tag per run: each sleep this file starts carries `300.<RUN_TAG><row>`, so a sweep finds it by its command line even when its owner died before it recorded the pid.
 const RUN_TAG = String(100_000_000 + Math.floor(Math.random() * 900_000_000))
-// Every process on this host whose command line contains `needle`, as pids: the only way to find a child whose owner died before it recorded the child's pid.
-const processesCarrying = (needle: string): number[] => {
-  const r =
-    process.platform === 'win32'
-      ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
-      : spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', timeout: 60_000 })
-  if (r.error || r.status !== 0) throw new Error(`the process listing failed: ${r.error ? r.error.message : r.stderr}`)
-  return r.stdout
-    .split('\n')
-    .filter((line) => line.includes(needle))
-    .map((line) => Number(line.trim().split(/\s+/)[0]))
-    .filter((pid) => Number.isInteger(pid) && pid > 1)
-}
 
 const alive = (pid: number): boolean => {
   try {
@@ -48,9 +36,6 @@ const alive = (pid: number): boolean => {
   } catch {
     return false
   }
-}
-const pause = (ms: number): void => {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 /** True when the process is gone within `limitS` seconds of now, polling its pid; a process Windows is still tearing down counts as alive. */
 const goneWithin = (pid: number, limitS: number): boolean => {
@@ -448,6 +433,41 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     ])
     expect(got.past, 'a process past its absolute deadline kept running inside a loop').toBeUndefined()
     expect(got.inside, 'a process inside its absolute deadline stopped itself').toBe('survived')
+  })
+
+  // finish ends the watchdog only while the start time recorded at its launch still matches: a pid reused since then is another process and is left alone, and a watchdog with its recorded identity is ended.
+  it.skipIf(!bashAvailable)('finish leaves a watchdog whose pid was reused alone, and ends one that still has its launch identity', () => {
+    const reused = runLib([
+      'sleep 300 & WD_PID=$!',
+      'WD_START=999999',
+      'finish',
+      'sleep 1',
+      'kill -0 "$WD_PID" 2>/dev/null && echo reused=survived || echo reused=killed',
+      'kill -KILL "$WD_PID" 2>/dev/null || true',
+    ])
+    expect(reused.reused, 'finish ended a watchdog whose start time was not the one recorded at its launch').toBe('survived')
+    const matched = runLib([
+      'sleep 300 & WD_PID=$!',
+      'proc_id "$WD_PID"; WD_START=$SS',
+      'finish',
+      'sleep 1',
+      'kill -0 "$WD_PID" 2>/dev/null && echo matched=survived || echo matched=killed',
+      'kill -KILL "$WD_PID" 2>/dev/null || true',
+    ])
+    expect(matched.matched, 'finish left running a watchdog that still had its launch identity').toBe('killed')
+  })
+
+  // With no start time read at all (no /proc and no ps, simulated by stubbing the reader) the cleanup process keeps watching a live owner, and stops once that owner is gone.
+  it.skipIf(!bashAvailable)('keeps watching an owner whose start time cannot be read until the owner is gone', () => {
+    const got = runLib([
+      'proc_id() { ST=""; SS=""; }',
+      'OWNER_START=""',
+      'owner_alive && echo watching=yes || echo watching=no',
+      'sleep 0 & OWNER=$!; wait "$OWNER"',
+      'owner_alive && echo gone_watching=yes || echo gone_watching=no',
+    ])
+    expect(got.watching, 'the cleanup process stopped watching a live owner whose start time cannot be read').toBe('yes')
+    expect(got.gone_watching, 'the cleanup process kept watching an owner that is gone').toBe('no')
   })
 
   // Two cleanup processes spun one core each for about 7 hours after their hook was gone (2026-11-11), far past their 630 s life limit. A tick whose timed read returns at once (a closed or broken descriptor, an EOF) turns the loop into a busy spin, so a tick that did not time out must still take its second.
