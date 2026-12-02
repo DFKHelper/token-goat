@@ -230,6 +230,69 @@ describe('cap_proc_is, sourced alone', () => {
   })
 })
 
+describe('the identity chokepoint, sourced alone', () => {
+  const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
+  let dir = ''
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'tg-prepush-identity-'))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  // Runs a bash script under the hook's own `set -euo pipefail`: it sources the cap first because the cap header resets REAP_DIR, then sets REAP_DIR and runs the lines.
+  const runIdentity = (lines: string[]): string => {
+    const script = path.join(dir, 'run.sh')
+    writeFileSync(script, ['set -euo pipefail', `source "${slash(CAP_SCRIPT)}"`, `REAP_DIR="${slash(dir)}"`, ...lines].join('\n') + '\n')
+    const r = spawnSync(GIT_BASH, [slash(script)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+    return `${r.stdout ?? ''}${r.stderr ?? ''}`
+  }
+
+  // A reused pid is a live process whose recorded start time is another: cap_signal leaves it alone and still signals the pid whose start time matches.
+  it.skipIf(!bashAvailable)('a reused pid is never signaled, and the pid it still proves is', () => {
+    const mismatch = slash(path.join(dir, 'mismatch.mark'))
+    const match = slash(path.join(dir, 'match.mark'))
+    const mismatchReady = slash(path.join(dir, 'mismatch.ready'))
+    const matchReady = slash(path.join(dir, 'match.ready'))
+    const out = runIdentity([
+      'S= T=',
+      `trap 'kill "$S" "$T" 2>/dev/null || true' EXIT`,
+      'wait_ready() { local i; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [[ -e "$1" ]] && return 0; sleep 0.1; done; return 1; }',
+      `(trap 'kill $! 2>/dev/null; echo signaled >"${mismatch}"; exit 0' TERM; echo armed >"${mismatchReady}"; sleep 25 & wait $!) & S=$!`,
+      `wait_ready "${mismatchReady}" || true`,
+      `if [[ -e "${mismatchReady}" ]]; then echo mismatch=armed; else echo mismatch=unarmed; fi`,
+      'cap_record_start "$S" 1',
+      'cap_signal TERM "$S"',
+      'sleep 1',
+      `if [[ -e "${mismatch}" ]]; then echo mismatch=signaled; else echo mismatch=untouched; fi`,
+      `(trap 'kill $! 2>/dev/null; echo signaled >"${match}"; exit 0' TERM; echo armed >"${matchReady}"; sleep 25 & wait $!) & T=$!`,
+      `wait_ready "${matchReady}" || true`,
+      `if [[ -e "${matchReady}" ]]; then echo match=armed; else echo match=unarmed; fi`,
+      'cap_record_start "$T"',
+      'cap_signal TERM "$T"',
+      'sleep 1',
+      `if [[ -e "${match}" ]]; then echo match=signaled; else echo match=untouched; fi`,
+    ])
+    expect(out).toContain('mismatch=armed')
+    expect(out).toContain('mismatch=untouched')
+    expect(out).toContain('match=armed')
+    expect(out).toContain('match=signaled')
+  })
+
+  // A launched pid is its fork until it execs, and its start time and winpid change at the exec: its identity is read only once the settle window has passed, so the leg is signaled rather than refused as a reused pid.
+  it.skipIf(!bashAvailable)('a launched leg is signaled once its exec has settled', () => {
+    const out = runIdentity([
+      'S=',
+      `trap 'kill "$S" 2>/dev/null || true' EXIT`,
+      `"$BASH" -c 'exec sleep 25' & S=$!`,
+      'cap_record_start "$S"',
+      'sleep 6',
+      'cap_signal TERM "$S"',
+      'sleep 1',
+      'if kill -0 "$S" 2>/dev/null; then echo leg=alive; else echo leg=ended; fi',
+    ])
+    expect(out).toContain('leg=ended')
+  }, 30_000)
+})
+
 describe('the watchdog and kill_tree, sourced alone', () => {
   const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
   let dir = ''
@@ -256,11 +319,46 @@ describe('the watchdog and kill_tree, sourced alone', () => {
     expect(Number(m?.[1])).toBeLessThanOrEqual(4 + 2)
   })
 
-  // Regression: under set -e, kill_tree's winpid="$(cat /proc/PID/winpid)" ended the whole hook when the leg exited after the readability test and before the cat, so no notice or legs line printed and the push failed with status 1. cat is a failing function here, which makes that moment deterministic.
-  it.skipIf(process.platform !== 'win32' || !bashAvailable)('kill_tree goes on when a leg left no readable winpid', () => {
-    const r = runScript(['cat() { return 1; }', 'taskkill() { echo "taskkill called $*"; }', 'kill_tree "$$"', 'echo "after kill_tree"'])
+  // An unreadable hook start (no /proc identity) falls back to liveness, so the stop flag is still written while the hook lives.
+  it.skipIf(!bashAvailable)('writes the stop flag while the hook lives, when its start time is unreadable', () => {
+    const flag = slash(path.join(dir, 'hard-stop.flag'))
+    const r = runScript([
+      'proc_id() { ST=""; SS=""; }',
+      'sleep 20 & HOOK=$!',
+      `trap 'kill "$HOOK" 2>/dev/null || true' EXIT`,
+      'cap_tick_open',
+      'SECONDS=0',
+      `cap_watch "$HOOK" 2 "${flag}"`,
+      `if [[ -e "${flag}" ]]; then echo flag=written; else echo flag=missing; fi`,
+    ])
+    expect(r.out).toContain('flag=written')
+    expect(r.status, r.out).toBe(0)
+  })
+
+  // An unreadable hook start with the hook already gone writes the stop flag at once (fail closed), rather than skipping it.
+  it.skipIf(!bashAvailable)('writes the stop flag at once when the hook is gone and its start time is unreadable', () => {
+    const flag = slash(path.join(dir, 'hard-stop.flag'))
+    const r = runScript([
+      'proc_id() { ST=""; SS=""; }',
+      'true & HOOK=$!',
+      'wait "$HOOK"',
+      'cap_tick_open',
+      'SECONDS=0',
+      `( cap_watch "$HOOK" 30 "${flag}" ); echo "watch=$?"`,
+      `if [[ -e "${flag}" ]]; then echo "flag=written at=$(cat "${flag}")"; else echo flag=missing; fi`,
+    ])
+    expect(r.out).toContain('watch=0')
+    expect(r.out).toContain('flag=written')
+    expect(Number(/at=(\d+)/.exec(r.out)?.[1])).toBeLessThan(30)
+    expect(r.status, r.out).toBe(0)
+  })
+
+  // kill_tree reads the root's winpid with a builtin read; a recorded root must reach taskkill (proving the identity gate passed) and the hook must go on.
+  it.skipIf(process.platform !== 'win32' || !bashAvailable)('kill_tree walks a recorded root to taskkill and goes on', () => {
+    const log = slash(path.join(dir, 'taskkill.log'))
+    const r = runScript([`REAP_DIR="${slash(dir)}"`, 'cap_record_start "$$"', `taskkill() { echo "taskkill called $*" >"${log}"; }`, 'kill_tree "$$"', 'echo "after kill_tree"'])
     expect(r.out).toContain('after kill_tree')
-    expect(r.out).not.toContain('taskkill called')
+    expect(existsSync(log), r.out).toBe(true)
     expect(r.status, r.out).toBe(0)
   })
 })

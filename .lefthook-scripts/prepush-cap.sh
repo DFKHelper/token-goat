@@ -16,6 +16,7 @@ CAP_BOUNDED_N=0
 
 # True when process $1 is alive and, where a Windows pid $2 is recorded, /proc still reports that winpid for it: an unreadable winpid is not the process.
 cap_proc_is() {
+  # (b) selects only a stale-record clear or a notice's wording: a false alive signals and waits for nothing, so it cannot extend life past the absolute deadline.
   kill -0 "$1" 2>/dev/null || return 1
   [[ -n "${2:-}" ]] || return 0
   local cur=""
@@ -37,6 +38,59 @@ cap_record_live() {
     esac
   done <"$REAP_RECORD"
   [[ -n "$p" ]] && cap_proc_is "$p" "$w"
+}
+
+# True when this platform exposes process start times in /proc; macOS has none, where identity is liveness, as cap_proc_is already judges winpid-less pids.
+cap_identity_known() {
+  [[ -r "/proc/$$/stat" ]]
+}
+# True while pid $1 still has start $2, where "*" marks a host without /proc start times and so only liveness; the one identity test for every cap signal.
+cap_same() {
+  if [[ "$2" == "*" ]]; then kill -0 "$1" 2>/dev/null; else proc_is_same "$1" "$2"; fi
+}
+
+# Seconds on the hook clock a pending pid gets to finish its exec, which changes its start time and winpid: five whole seconds guarantee more than four real seconds, far past the measured exec of about 200 ms.
+CAP_SETTLE_S=5
+# Records pid $1 in the registry so a later signal can prove the pid is still that process: $2 is an explicit start time to record; without it the pid is recorded pending and cap_leg_is reads its start time once CAP_SETTLE_S has passed; without /proc it is recorded liveness-only.
+cap_record_start() {
+  local pid=$1 ss=${2-}
+  [[ -n "$REAP_DIR" ]] || return 0
+  if [[ -n "$ss" ]]; then
+    { printf '%s %s\n' "$pid" "$ss" >>"$REAP_DIR/starts"; } 2>/dev/null || true
+    return 0
+  fi
+  if ! cap_identity_known; then
+    { printf '%s *\n' "$pid" >>"$REAP_DIR/starts"; } 2>/dev/null || true
+    return 0
+  fi
+  proc_id "$pid"
+  [[ -n "$SS" ]] || return 0
+  { printf '%s pending %s\n' "$pid" "$SECONDS" >>"$REAP_DIR/starts"; } 2>/dev/null || true
+}
+
+# True while pid $1 is the process recorded for it: a pending pid is trusted by liveness for CAP_SETTLE_S seconds after its launch, then anchored to the start time it has settled on, and every later check is cap_same.
+cap_leg_is() {
+  local pid=$1 p s t want="" since=0
+  [[ -n "$REAP_DIR" && -r "$REAP_DIR/starts" ]] || return 1
+  while read -r p s t; do
+    if [[ "$p" == "$pid" ]]; then want=$s; since=${t:-0}; fi
+  done <"$REAP_DIR/starts"
+  [[ -n "$want" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [[ "$want" == pending ]]; then
+    if (( SECONDS - since < CAP_SETTLE_S )); then return 0; fi
+    proc_id "$pid"
+    [[ -n "$SS" ]] || return 1
+    { printf '%s %s\n' "$pid" "$SS" >>"$REAP_DIR/starts"; } 2>/dev/null || true
+    want=$SS
+  fi
+  cap_same "$pid" "$want"
+}
+
+# The one signal path for a registered pid: sends signal $1 to pid $2 only while cap_leg_is still proves it is that process.
+cap_signal() {
+  cap_leg_is "$2" || return 0
+  kill "-$1" "$2" 2>/dev/null || true
 }
 
 # Starts the cleanup process and waits for it to say it is up or to be gone, never for a fixed count of ticks (bounded by the hard stop, HARD_STOP_DEFAULT_S or the lower PREPUSH_HARD_STOP_S; unbounded under PREPUSH_FULL=1, which is uncapped, so an alive cleanup process that never says it is up holds that run); without it nothing would end a leg, so the push fails. Names the pids an earlier cleanup process could not end, then clears that record. Idempotent. A run with no hard stop (PREPUSH_FULL=1) gives it no life limit of its own.
@@ -63,18 +117,19 @@ cap_reaper_start() {
   if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then life=$(( ${HOOK_LIMIT_S:-600} + REAP_GRACE_S )); fi
   "$BASH" "$CAP_SELF_DIR/prepush-reaper.sh" "$$" "$REAP_DIR" "$REAP_RECORD" "$life" "$REAP_GRACE_S" "$CAP_KILL_WIN_S" </dev/null >/dev/null 2>&1 9<&- &
   REAP_PID=$!
+  cap_record_start "$REAP_PID"
   disown "$REAP_PID" 2>/dev/null || true
   if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then
     stop_at=$HARD_STOP_DEFAULT_S
     if [[ "${PREPUSH_HARD_STOP_S:-}" =~ ^[0-9]{1,4}$ ]] && (( 10#$PREPUSH_HARD_STOP_S > 0 && 10#$PREPUSH_HARD_STOP_S < stop_at )); then stop_at=$((10#$PREPUSH_HARD_STOP_S)); fi
   fi
-  while [[ ! -e "$REAP_DIR/up" ]] && kill -0 "$REAP_PID" 2>/dev/null && { [[ -z "$stop_at" ]] || (( SECONDS < stop_at )); }; do cap_tick; done
+  while [[ ! -e "$REAP_DIR/up" ]] && cap_leg_is "$REAP_PID" && { [[ -z "$stop_at" ]] || (( SECONDS < stop_at )); }; do cap_tick; done
   if [[ ! -e "$REAP_DIR/up" ]]; then
-    if kill -0 "$REAP_PID" 2>/dev/null; then
+    if cap_leg_is "$REAP_PID"; then
       # One TERM can be lost or ignored while the process is still starting: send it each tick until the recorded pid is gone, then KILL it after CAP_KILL_WIN_S ticks; only our own child's pid is signalled.
-      while kill -0 "$REAP_PID" 2>/dev/null; do
-        if (( n >= CAP_KILL_WIN_S )); then kill -9 "$REAP_PID" 2>/dev/null || true; break; fi
-        kill "$REAP_PID" 2>/dev/null || true
+      while cap_leg_is "$REAP_PID"; do
+        if (( n >= CAP_KILL_WIN_S )); then cap_signal 9 "$REAP_PID"; break; fi
+        cap_signal TERM "$REAP_PID"
         cap_tick
         n=$((n + 1))
       done
@@ -89,6 +144,7 @@ cap_reaper_start() {
 # Tells the cleanup process about a leg, right after it starts; builtins only. $1: the leg's pid.
 cap_register() {
   cap_reaper_start
+  cap_record_start "$1"
   { printf '%s\n' "$1" >>"$REAP_DIR/pids"; } 2>/dev/null || true
 }
 
@@ -97,7 +153,7 @@ cap_request_kill() {
   [[ -n "$REAP_DIR" ]] || return 0
   local p
   for p in "$@"; do
-    { printf 'kill %s\n' "$p" >>"$REAP_DIR/requests"; } 2>/dev/null || true
+    if [[ "$p" == all ]] || cap_leg_is "$p"; then { printf 'kill %s\n' "$p" >>"$REAP_DIR/requests"; } 2>/dev/null || true; fi
   done
 }
 
@@ -107,7 +163,7 @@ cap_reaper_notice() {
   local p list="" up_p="" up_w=""
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
-    if kill -0 "$p" 2>/dev/null; then list+=" $p"; fi
+    if cap_leg_is "$p"; then list+=" $p"; fi
   done <"$REAP_DIR/pids"
   [[ -n "$list" ]] || return 0
   if [[ -r "$REAP_DIR/up" ]]; then read -r up_p up_w <"$REAP_DIR/up" 2>/dev/null || true; fi
@@ -129,7 +185,9 @@ cap_read_limits() {
   cap_reaper_start
   cap_register "$p"
   # No watchdog exists yet, so this one read is cut off at 20 s (a node start is seconds on a loaded host); the exit trap ends a node that is still running.
+  # (b) the 20-tick cap is this wait's absolute deadline, so a false alive cannot extend life past it.
   while kill -0 "$p" 2>/dev/null && (( t < 20 )); do cap_tick; t=$((t + 1)); done
+  # (b) only selects the failure branch: a false alive fails the push closed without waiting, so it cannot extend life past the absolute deadline.
   if kill -0 "$p" 2>/dev/null; then ok=0; elif ! wait "$p"; then ok=0; fi
   out=""
   if [[ "$ok" -eq 1 ]]; then out="$(<"$f")"; fi
@@ -161,10 +219,11 @@ cap_tick() {
 # Sends TERM to one leg's process and waits up to TERM_WAIT_S seconds on the hook's clock for it to exit, so a leg whose own trap ends a Linux-side tree (wsl-test.sh) can do it; the caller then ends the whole tree with kill_tree. $1: the leg's pid.
 cap_term_wait() {
   local pid=$1 deadline
-  kill -TERM "$pid" 2>/dev/null || true
+  cap_signal TERM "$pid"
   deadline=$((SECONDS + TERM_WAIT_S))
   # After a stop the wait also ends at the tail deadline, so the exit trap cannot run past it.
   if [[ -n "$CAP_TAIL_CLOSE" ]] && (( CAP_TAIL_CLOSE < deadline )); then deadline=$CAP_TAIL_CLOSE; fi
+  # (b) bounded by the deadline above: a false alive cannot extend life past the absolute deadline.
   while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do cap_tick; done
 }
 
@@ -178,7 +237,8 @@ cap_watch() {
   trap 'printf "%s\n" "$SECONDS" >"$flag"; exit 0' USR1
   while (( SECONDS < stop )); do
     cap_tick
-    proc_is_same "$hook" "$hook_start" || exit 0
+    # (b) an unreadable hook start falls back to liveness: a false alive cannot extend life past the absolute deadline (the stop), and a gone hook writes the stop flag first (fail closed).
+    if [[ -n "$hook_start" ]]; then proc_is_same "$hook" "$hook_start" || exit 0; else kill -0 "$hook" 2>/dev/null || { printf '%s\n' "$SECONDS" >"$flag"; exit 0; }; fi
   done
   printf '%s\n' "$SECONDS" >"$flag"
 }
@@ -203,15 +263,25 @@ cap_start() {
 
 # End the whole process tree under one background job. Git Bash pids map to Windows pids through /proc/<pid>/winpid, and taskkill /T takes the node children with them; elsewhere walk the children with pgrep.
 kill_tree() {
-  local pid=$1 winpid child
+  cap_leg_is "$1" || return 0
+  if cap_identity_known; then proc_id "$1"; kill_tree_walk "$1" "$SS"; else kill_tree_walk "$1" "*"; fi
+}
+# The walk under a root that cap_leg_is has just proved: each pid, its winpid and its children are signaled only while cap_same still holds the start recorded for it.
+kill_tree_walk() {
+  local pid=$1 start=$2 winpid child cs
+  cap_same "$pid" "$start" || return 0
   if [[ -r "/proc/$pid/winpid" ]]; then
     winpid=""
     # A builtin read, not cat: a fork per kill is seconds on a loaded host, inside the tail the deadline bounds.
     read -r winpid <"/proc/$pid/winpid" 2>/dev/null || true
     if [[ -n "$winpid" ]]; then taskkill //T //F //PID "$winpid" &>/dev/null || true; fi
   else
-    for child in $(pgrep -P "$pid" 2>/dev/null || true); do kill_tree "$child"; done
-    kill -KILL "$pid" 2>/dev/null || true
+    for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+      cs="*"
+      if cap_identity_known; then proc_id "$child"; cs=$SS; fi
+      kill_tree_walk "$child" "$cs"
+    done
+    if cap_same "$pid" "$start"; then kill -KILL "$pid" 2>/dev/null || true; fi
   fi
 }
 
@@ -226,11 +296,13 @@ cap_run_stoppable() {
   p=$!
   PIDS+=("$p")
   cap_register "$p"
-  while kill -0 "$p" 2>/dev/null; do
+  # Identity-checked, not a bare probe: PREPUSH_FULL=1 has no stop, so a reused pid would hold this loop without bound.
+  while cap_leg_is "$p"; do
     if [[ -n "$HARD_FLAG" && -e "$HARD_FLAG" ]]; then
       # The trees are ended and polled for 2 s, not waited on: a hung taskkill must not hold the hook.
       cap_kill_all "$((SECONDS + 2))" "$p"
       # Reaped only when gone: a wait on a step the cut kill left alive would hold the hook for the step's whole run; the exit trap ends it.
+      # (b) reaps only a pid already gone: a false alive is left unwaited and cannot extend life past the absolute deadline.
       if ! kill -0 "$p" 2>/dev/null; then wait "$p" 2>/dev/null || true; fi
       return "$CAP_STOP_RC"
     fi
@@ -265,7 +337,8 @@ cap_kill_all() {
   while :; do
     alive=""
     for p in "$@"; do
-      if kill -0 "$p" 2>/dev/null; then alive+=" $p"; else wait "$p" 2>/dev/null || true; fi
+      # (b) the alive list takes only pids cap_leg_is proves; the elif reaps only a pid already gone, so a false alive cannot extend life past the absolute deadline.
+      if cap_leg_is "$p"; then alive+=" $p"; elif ! kill -0 "$p" 2>/dev/null; then wait "$p" 2>/dev/null || true; fi
     done
     [[ -n "$alive" ]] || return 0
     if (( SECONDS >= until_s )); then
@@ -279,7 +352,9 @@ cap_kill_all() {
 # Waits for one already-ended leg to be gone, polling the pid until it is, the watchdog flag appears, or $2 seconds pass. A leg still alive then stays in PIDS, which the exit trap ends. $1: pid, $2: seconds.
 cap_reap_wait() {
   local pid=$1 until_s=$(( SECONDS + $2 ))
+  # (b) bounded by until_s and the stop flag: a false alive cannot extend life past the absolute deadline.
   while kill -0 "$pid" 2>/dev/null && (( SECONDS < until_s )) && [[ ! -e "${HARD_FLAG:-}" ]]; do cap_tick; done
+  # (b) only decides whether the leg stays in PIDS for the exit trap: a false alive waits for nothing and cannot extend life past the absolute deadline.
   if kill -0 "$pid" 2>/dev/null; then return 0; fi
   wait "$pid" 2>/dev/null || true
 }
@@ -297,11 +372,13 @@ cap_run_by_deadline() {
   p=$!
   PIDS+=("$p")
   cap_register "$p"
-  while kill -0 "$p" 2>/dev/null; do
+  # Identity-checked, not a bare probe: before any stop there is no tail close, so a reused pid would hold this loop without bound.
+  while cap_leg_is "$p"; do
     if ! cap_tail_left; then
       # The trees are ended and polled for 2 s, not waited on: a hung taskkill must not hold the hook.
       cap_kill_all "$((SECONDS + 2))" "$p"
       # Reaped only when gone: a wait on a fork the cut kill left alive would hold the hook for the fork's whole run; the exit trap ends it.
+      # (b) reaps only a pid already gone: a false alive is left unwaited and cannot extend life past the absolute deadline.
       if ! kill -0 "$p" 2>/dev/null; then wait "$p" 2>/dev/null || true; fi
       return 124
     fi
