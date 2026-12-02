@@ -46,6 +46,8 @@ const FORMS = [
 // Module syntax only: prose has "from" too, so it needs an import or export keyword before it.
 const MODULE_FORMS = [
   '\\b(?:import|export)\\b[^;\'"]*?\\bfrom\\s*SPEC',
+  // A braced list may hold a string name or a comment with a quote in it, which the form above stops at.
+  '\\b(?:import|export)\\b[^;{}]*\\{[^}]*\\}\\s*from\\s*SPEC',
   '(?:^|[\\n;}])[ \\t]*import\\s*SPEC',
   ...FORMS.slice(1),
 ] as const

@@ -93,4 +93,21 @@ describe('resolvedSpecifiers reads module syntax, not prose', () => {
     ].join('\n')
     expect([...resolvedSpecifiers(sample)]).toEqual(['left-pad'])
   })
+
+  // Provenance: HAND-DERIVED. An ES2022 string name inside the braces of an import list, from the language grammar.
+  it('reads the specifier after an import list that names a binding with a string', () => {
+    const sample = 'import {"left-pad" as lp} from "unreviewed-pkg";'
+    expect([...resolvedSpecifiers(sample)]).toEqual(['unreviewed-pkg'])
+  })
+
+  // Provenance: HAND-DERIVED. An apostrophe inside a line comment in the middle of an import list.
+  it('reads the specifier after an import list with a quote inside a comment', () => {
+    const sample = "import { a, // don't\n  b } from 'unreviewed-pkg'"
+    expect([...resolvedSpecifiers(sample)]).toEqual(['unreviewed-pkg'])
+  })
+
+  // Provenance: HAND-DERIVED. A quoted glob with no import, export or require keyword around it. Negative control: green before the fix.
+  it('does not read a quoted glob with no module keyword as a specifier', () => {
+    expect([...resolvedSpecifiers('const glob = "**"')]).toEqual([])
+  })
 })
