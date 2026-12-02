@@ -78,3 +78,19 @@ describe('the packages the shipped bundle can load', () => {
     expect(unexplained, 'these are allowlisted with no reason given').toEqual([])
   })
 })
+
+// Provenance: HAND-DERIVED. The prose line is the error text that put "**" on the review list.
+describe('resolvedSpecifiers reads module syntax, not prose', () => {
+  it('finds each real import form and skips a quoted glob inside an error message', () => {
+    const sample = [
+      "throw new RangeError(`too many patterns from '**/..'`);",
+      'const glob = "**"',
+      'import pad from "left-pad"',
+      'export * from "left-pad"',
+      'import "left-pad"',
+      'const lazy = import("left-pad")',
+      'const req = require("left-pad")',
+    ].join('\n')
+    expect([...resolvedSpecifiers(sample)]).toEqual(['left-pad'])
+  })
+})

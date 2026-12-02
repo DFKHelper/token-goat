@@ -2,7 +2,7 @@
 
 Token-Goat itself is licensed separately: see [LICENSE](LICENSE). This file covers only other people's code.
 
-`dist/` is a bundle. Building it copies the source of the 26 packages below into the
+`dist/` is a bundle. Building it copies the source of the 27 packages below into the
 shipped files, so their copyright and permission notices travel with this package and are
 reproduced here in full.
 
@@ -12,6 +12,68 @@ reaches the bundle; `tests/guards/third_party_notices.test.ts` fails if it drift
 Packages this project depends on but does not bundle are not listed here. `sqlite-vec` and the
 other optional native dependencies stay external and install separately from npm; the licenses that
 need a human answer are covered in [SECURITY.md](SECURITY.md#dependency-licenses).
+
+## @isaacs/nonrecursive-glob-match 1.1.0
+
+License: BlueOak-1.0.0
+
+```text
+# Blue Oak Model License
+
+Version 1.0.0
+
+## Purpose
+
+This license gives everyone as much permission to work with
+this software as possible, while protecting contributors
+from liability.
+
+## Acceptance
+
+In order to receive this license, you must agree to its
+rules.  The rules of this license are both obligations
+under that agreement and conditions to your license.
+You must not do anything with this software that triggers
+a rule that you cannot or will not follow.
+
+## Copyright
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe that contributor's
+copyright in it.
+
+## Notices
+
+You must ensure that everyone who gets a copy of
+any part of this software from you, with or without
+changes, also gets the text of this license or a link to
+<https://blueoakcouncil.org/license/1.0.0>.
+
+## Excuse
+
+If anyone notifies you in writing that you have not
+complied with [Notices](#notices), you can keep your
+license by taking all practical steps to comply within 30
+days after the notice.  If you do not do so, your license
+ends immediately.
+
+## Patent
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe any patent claims
+they can license or become able to license.
+
+## Reliability
+
+No contributor can revoke this license.
+
+## No Liability
+
+***As far as the law allows, this software comes as is,
+without any warranty or condition, and no contributor
+will be liable to anyone for any damages related to this
+software or this license, under any kind of legal claim.***
+```
 
 ## @selderee/plugin-htmlparser2 0.12.0
 
@@ -71,7 +133,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## brace-expansion 5.0.12
+## brace-expansion 5.1.0
 
 License: MIT
 
@@ -101,7 +163,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## commander 15.0.0
+## commander 15.1.0
 
 License: MIT
 
@@ -391,7 +453,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## js-yaml 5.4.3
+## js-yaml 5.5.0
 
 License: MIT
 
@@ -447,7 +509,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## minimatch 10.2.5
+## minimatch 11.0.9
 
 License: BlueOak-1.0.0
 

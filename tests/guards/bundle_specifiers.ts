@@ -43,8 +43,15 @@ const FORMS = [
   '\\bcreateRequire\\d*\\s*\\([^)]*\\)\\s*\\(\\s*SPEC\\s*\\)',
 ] as const
 
-function forms(spec: string): RegExp[] {
-  return FORMS.map((f) => new RegExp(f.replace('SPEC', spec), 'g'))
+// Module syntax only: prose has "from" too, so it needs an import or export keyword before it.
+const MODULE_FORMS = [
+  '\\b(?:import|export)\\b[^;\'"]*?\\bfrom\\s*SPEC',
+  '(?:^|[\\n;}])[ \\t]*import\\s*SPEC',
+  ...FORMS.slice(1),
+] as const
+
+function forms(spec: string, list: readonly string[] = FORMS): RegExp[] {
+  return list.map((f) => new RegExp(f.replace('SPEC', spec), 'g'))
 }
 
 /** Does the bundle resolve `name` as a module specifier in real code? Matches import/require *syntax* rather than the bare name, because the bundle also contains the string `vendor: "zod"` inside inlined code, which is data and not a resolution. */
@@ -59,10 +66,10 @@ export function resolvesSpecifier(source: string, name: string): boolean {
   return false
 }
 
-/** Every specifier the bundle resolves, whatever it names -- the same match, read forwards. `resolvesSpecifier` answers "is this one package resolved", which can only ever check names someone already thought to list. This returns the set, so a package nobody thought of is still seen. */
+/** Every module specifier the bundle resolves, listed or not; `resolvesSpecifier` checks only listed names. */
 export function resolvedSpecifiers(source: string): Set<string> {
   const found = new Set<string>()
-  for (const re of forms(`["']([^"'\\s]+)["']`)) {
+  for (const re of forms(`["']([^"'\\s]+)["']`, MODULE_FORMS)) {
     let m: RegExpExecArray | null
     while ((m = re.exec(source)) !== null) {
       if (!insideComment(source, m.index)) found.add(m[1]!)
