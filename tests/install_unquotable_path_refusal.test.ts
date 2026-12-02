@@ -125,11 +125,12 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     expect(output, 'the refusal names the reason').toContain('was not installed')
     expect(output, 'no stack trace is printed').not.toMatch(/\n\s+at /)
   })
-  // Known open defect, not a fix: hermes leaves .claude and AppData under home%1; cause not traced.
-  it.fails('hermes writes nothing under home%1 (open defect)', async () => {
+  it('refuses hermes for home%1 and writes nothing under the home path', async () => {
     pinHome('home%1')
     await cmdInstall({ hermes: true })
-    expect(readdirSync(home), 'nothing is written under the home path').toEqual([])
+    expect(process.exitCode, 'the refusal sets a failing exit code').toBe(1)
+    expect(output, 'the refusal names the reason').toContain('was not installed')
+    expect(readdirSync(home), 'neither .claude nor AppData is written under the home path').toEqual([])
   })
 
   // Provenance: HAND-DERIVED: a host whose hook command is already safe keeps installing, path in single quotes.

@@ -191,10 +191,10 @@ function rebuildConfig(configPath: string, config: YamlMap, shimPath: string, de
 }
 
 /** Hook entries for each Hermes event, each command built by hermesHookCommandFor for its token-goat event. */
-function desiredHooks(shimPath: string): HookTable {
+function desiredHooks(shimPath: string, opts: { sync?: boolean } = {}): HookTable {
   const table: HookTable = {}
   for (const [hermesEvent, tgEvent] of HERMES_EVENT_TO_TG) {
-    const command = hermesHookCommandFor(shimPath, tgEvent)
+    const command = hermesHookCommandFor(shimPath, tgEvent, opts)
     // Windows runs the hook through cmd.exe, which rewrites a %NAME% pair before it reads quotes.
     const span = process.platform === 'win32' ? hookCommandRewrittenSpan(command, 'cmd') : undefined
     if (span !== undefined) {
@@ -206,6 +206,11 @@ function desiredHooks(shimPath: string): HookTable {
     table[hermesEvent] = [{ command, timeout: HOOK_TIMEOUT_SECONDS }]
   }
   return table
+}
+
+/** Throws what install throws for a hook command Hermes cannot carry, with no write (no native copy synced). */
+export function assertHermesHookCommandsCarryable(): void {
+  desiredHooks(hermesPaths().shimPath, { sync: false })
 }
 
 /** Any comment in the text: a `#` outside a quoted scalar, at line start or after whitespace. */
