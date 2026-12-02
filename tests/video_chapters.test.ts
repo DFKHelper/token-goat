@@ -95,4 +95,13 @@ describe('extractVideoChapters', () => {
     expect(spawnSyncMock).toHaveBeenCalledTimes(3)
     expect(spawnSyncMock.mock.calls[0]?.[1]).toEqual(['-version'])
   })
+
+  it('fails a hung ffprobe probe with a timeout message and does not cache it as absent', async () => {
+    const hung = { error: Object.assign(new Error('spawnSync ffprobe ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, signal: 'SIGKILL' }
+    spawnSyncMock.mockReturnValueOnce(hung).mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 0, stdout: ffprobeJson([], []) })
+    const { extractVideoChapters } = await loadModule()
+    expect(() => extractVideoChapters('a.mp4')).toThrow(/did not answer -version within 30 s/)
+    expect(spawnSyncMock.mock.calls[0]?.[2]).toMatchObject({ timeout: expect.any(Number), killSignal: 'SIGKILL' })
+    expect(extractVideoChapters('b.mp4').chapters).toEqual([])
+  })
 })

@@ -169,6 +169,9 @@ export function powershellHookLine(call: string): string {
   return `& ${call}${POWERSHELL_EXIT_SUFFIX}`
 }
 
+// limit: 30 s per gh or ffprobe call (git's one-shot bound). revisit-when: a gh or ffprobe call runs past 30 s
+export const EXTERNAL_TOOL_TIMEOUT_MS = 30_000
+
 /** The PATH executable for `label`, or an absent path, so a win32 spawn never runs a cwd binary. */
 export function resolveSpawnTarget(label: string): string {
   return resolveOnPath(label, 'no-shell') ?? path.join(path.parse(process.execPath).root, `token-goat-${label}-not-on-path`, `${label}.exe`)
