@@ -12,14 +12,16 @@ const STUB_NPM = `
 const fs = require('node:fs')
 const table = JSON.parse(fs.readFileSync(process.env.STUB_REGISTRY, 'utf8'))
 fs.appendFileSync(process.env.STUB_LOG, process.argv.slice(2, 4).join(' ') + '\\n')
-if (process.argv[2] === 'update') {
+// npm takes flags before the command too, so the command is the first word that is not a flag.
+const command = process.argv.slice(2).find((arg) => !arg.startsWith('-'))
+if (command === 'update') {
   fs.copyFileSync(process.env.STUB_UPDATED_LOCK, process.env.STUB_LOCK)
   process.exit(0)
 }
 const spec = process.argv[3]
 const version = spec.slice(spec.lastIndexOf('@') + 1)
 const hit = table[spec]
-if (process.argv[2] !== 'view' || !hit) { process.stderr.write('npm error code E404\\n'); process.exit(1) }
+if (command !== 'view' || !hit) { process.stderr.write('npm error code E404\\n'); process.exit(1) }
 const out = { 'dist.integrity': 'sha512-x', time: { [version]: '2026-09-01T00:00:00.000Z' } }
 if (hit.libc) out.libc = hit.libc
 process.stdout.write(JSON.stringify(out))
