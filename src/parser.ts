@@ -868,9 +868,9 @@ export function isEmbedFresh(
   return false
 }
 
-/** Secret-named files never embedded; dotenv files stay, redacted before chunking. */
+/** Secret-named files are never embedded; a dotenv file stays redacted, but a document never does. */
 function isEmbedExcludedSecretFile(filePath: string): boolean {
-  return isSecretFileName(filePath) && !isDotenvPath(filePath)
+  return isSecretFileName(filePath) && (isEmbeddableDocument(filePath) || !isDotenvPath(filePath))
 }
 
 /** Drop chunks an earlier version left for a secret file; unchanged files skip indexFileEmbeddings. */
@@ -907,6 +907,13 @@ export async function indexFileEmbeddings(
     const db = getDb(dbPath)
     deleteFileEmbeddings(db, filePath)
     stampEmbedSha(db, filePath, sha, assetEmbedSha)
+    return
+  }
+  // Before the document branch: a secret-named file never gets a chunk; a rule change re-opens its stamp.
+  if (isEmbedExcludedSecretFile(filePath)) {
+    const db = getDb(dbPath)
+    deleteFileEmbeddings(db, filePath)
+    stampEmbedSha(db, filePath, sha, secretEmbedSha)
     return
   }
   if (isEmbeddableDocument(filePath)) {
@@ -950,13 +957,6 @@ export async function indexFileEmbeddings(
     } catch (err) {
       onError?.(err)
     }
-    return
-  }
-  // Secret-named files are not embedded, so no chunk can carry their text; dotenv files are redacted and stay. The stamp bears the embed fingerprint, which hashes the name rule, so a changed rule re-opens the verdict; see SECRET_EMBED_SHA_PREFIX.
-  if (isEmbedExcludedSecretFile(filePath)) {
-    const db = getDb(dbPath)
-    deleteFileEmbeddings(db, filePath)
-    stampEmbedSha(db, filePath, sha, secretEmbedSha)
     return
   }
   let content: string
