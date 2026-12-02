@@ -22,7 +22,7 @@ K_N=0
 PIDS_SEEN=0
 REQ_SEEN=0
 TK_JOBS=" "
-OWNER_W=""
+OWNER_START=""
 GONE_AT=""
 GONE_ENDED=""
 DID_ALL=""
@@ -32,9 +32,18 @@ FINISHED=""
 SEL=" "
 F=""
 W=""
-START=$SECONDS
 TICK_FAILS=0
 WD_PID=""
+ST=""
+SS=""
+# The life limit the watchdog and the absolute deadline use: 0 means none, capped at one hour, never unbounded.
+MAX_LIFE_S=3600
+EFF_LIFE=$(( LIFE > 0 ? LIFE : MAX_LIFE_S ))
+# Bound in seconds on the watchdog's taskkill, so a hung taskkill is cut there.
+WD_TASKKILL_S=10
+# Absolute deadline on this process's SECONDS clock: life limit, grace, kill window and 5 s of slack, checked by backstop in every loop.
+START=$SECONDS
+DEADLINE=$(( START + EFF_LIFE + GRACE + WIN + 5 ))
 
 rec() { printf '%s\n' "$*" >>"$RECORD" 2>/dev/null || true; }
 
@@ -54,20 +63,22 @@ tick() {
   local rc=0
   backstop
   read -r -t 1 -u 9 _ 2>/dev/null || rc=$?
-  if (( rc <= 128 )); then
-    # A sleep that fails cannot pace the loop: five in a row end this process instead of spinning on.
-    if ! sleep 1 </dev/null 9<&- 2>/dev/null; then
-      TICK_FAILS=$((TICK_FAILS + 1))
-      (( TICK_FAILS < 5 )) || exit 1
-      return 0
-    fi
+  if (( rc > 128 )); then
+    TICK_FAILS=0
+  elif sleep 1 </dev/null 9<&- 2>/dev/null; then
+    TICK_FAILS=0
+  else
+    # A timed read that returns at once and a sleep that cannot run would spin: five such ticks in a row end this process.
+    TICK_FAILS=$((TICK_FAILS + 1))
+    (( TICK_FAILS < 5 )) || exit 1
   fi
-  TICK_FAILS=0
+  backstop
 }
 
 # The reaper's own bounds, checked inside every loop and not only at the top of the main one: a pass that never reaches the main loop's life and grace tests (a stuck or runaway inner loop) must still end this process. The bound is the life limit plus the grace and the kill window plus slack, or, once the hook is gone, the grace plus the kill window plus slack from the stamp of its death.
 backstop() {
   [[ -z "$FINISHED" && -n "$START" ]] || return 0
+  (( SECONDS < DEADLINE )) || exit 0
   if [[ -n "$GONE_AT" ]]; then
     (( SECONDS - GONE_AT < GRACE + WIN + 5 )) || exit 0
   elif (( LIFE > 0 )); then
@@ -278,13 +289,25 @@ any_alive() {
   [[ "$SEL" != " " ]]
 }
 
-# The hook is alive while its pid answers and, where /proc has winpid, still carries the Windows pid read at start: a reused pid is not the hook.
+# Sets ST (state, field 3) and SS (start time, field 22) for pid $1 from /proc/<pid>/stat; both stay empty when unreadable.
+proc_id() {
+  local stat rest pid=$1
+  ST=""
+  SS=""
+  [[ -r "/proc/$pid/stat" ]] || return 0
+  read -r stat <"/proc/$pid/stat" 2>/dev/null || return 0
+  [[ "$stat" == *") "* ]] || return 0
+  rest=${stat##*) }
+  set -- $rest
+  ST=${1:-}
+  SS=${20:-}
+}
+# Start-time identity, fail closed: alive while the pid answers and its start time is the one read at start; a reused pid, a zombie or an unreadable identity is gone.
 owner_alive() {
   kill -0 "$OWNER" 2>/dev/null || return 1
-  [[ -n "$OWNER_W" ]] || return 0
-  winpid_of "$OWNER"
-  [[ -n "$W" ]] || return 0
-  [[ "$W" == "$OWNER_W" ]]
+  proc_id "$OWNER"
+  [[ -n "$SS" && "$SS" == "$OWNER_START" ]] || return 1
+  [[ "$ST" != Z && "$ST" != X ]]
 }
 
 # True once the work allowed after the hook's death is used up, on the reaper's clock from the stamp of the hook's death.
@@ -309,15 +332,14 @@ watchdog() {
   local main=$1 t0=$SECONDS bound gbound gone="" dgone="" w=""
   trap - EXIT TERM
   trap '' INT HUP
-  # Bound: life limit plus grace, window and slack (a day with none); the hook gone, the grace past.
-  bound=86400
-  (( LIFE <= 0 )) || bound=$((LIFE + GRACE + WIN + 10))
+  # Bound: the effective life limit plus grace, window and slack; the hook gone, the grace past.
+  bound=$((EFF_LIFE + GRACE + WIN + 10))
   gbound=$((GRACE + WIN + 10))
   while :; do
     sleep 1 </dev/null 9<&- 2>/dev/null || exit 0
     kill -0 "$main" 2>/dev/null || exit 0
     (( SECONDS - t0 < bound )) || break
-    if [[ -z "$gone" ]] && ! kill -0 "$OWNER" 2>/dev/null; then gone=$SECONDS; fi
+    if [[ -z "$gone" ]] && ! owner_alive; then gone=$SECONDS; fi
     if [[ -n "$gone" ]] && (( SECONDS - gone >= gbound )); then break; fi
     if [[ ! -d "$DIR" ]]; then
       [[ -n "$dgone" ]] || dgone=$SECONDS
@@ -330,7 +352,7 @@ watchdog() {
   if kill -0 "$main" 2>/dev/null; then
     winpid_of "$main"
     w=$W
-    if [[ -n "$w" ]]; then taskkill //F //PID "$w" &>/dev/null </dev/null 9<&- || true; fi
+    if [[ -n "$w" ]]; then timeout -s KILL "$WD_TASKKILL_S" taskkill //F //PID "$w" &>/dev/null </dev/null 9<&- || true; fi
   fi
   rm -rf -- "$DIR" 2>/dev/null || true
   exit 0
@@ -357,14 +379,13 @@ trap finish EXIT
 trap 'exit 143' TERM
 
 tick_open || exit 1
-winpid_of "$OWNER"
-OWNER_W=$W
+proc_id "$OWNER"
+OWNER_START=$SS
 owner_alive || exit 1
 winpid_of "$$"
 printf '%s %s\n' "$$" "$W" >"$DIR/up" || exit 1
 rec "reaper: pid=$$ winpid=$W owner=$OWNER life=$LIFE grace=$GRACE"
 
-START=$SECONDS
 watchdog "$$" </dev/null >/dev/null 2>&1 9<&- &
 WD_PID=$!
 while :; do

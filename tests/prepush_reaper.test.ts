@@ -390,20 +390,33 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     return got
   }
 
-  // The hook's Windows pid is read at start; a later read that fails leaves it empty. That is "unknown", not "the hook is gone": treating it as gone ends healthy legs and fails the push.
-  it.skipIf(!bashAvailable)('keeps the hook alive when its Windows pid cannot be read, and gone when another process answers', () => {
+  // The hook's identity is its start time (field 22 of /proc/<pid>/stat), not its pid: a reused pid is another process, and an identity that cannot be read is gone, so the cleanup process fails closed rather than reading an unknown hook as alive for good.
+  it.skipIf(!bashAvailable)('takes the hook for gone when its start time cannot be read, belongs to another process, or it is a zombie', () => {
     const got = runLib([
-      'winpid_of "$OWNER"; OWNER_W=${W:-111}',
-      'winpid_of() { W=$OWNER_W; }',
+      'proc_id "$OWNER"; OWNER_START=$SS',
+      'proc_id() { ST=S; SS=$OWNER_START; }',
       'owner_alive && echo same=alive || echo same=gone',
-      'winpid_of() { W=""; }',
+      'proc_id() { ST=S; SS=""; }',
       'owner_alive && echo unreadable=alive || echo unreadable=gone',
-      'winpid_of() { W=999999; }',
+      'proc_id() { ST=S; SS=999999; }',
       'owner_alive && echo reused=alive || echo reused=gone',
+      'proc_id() { ST=Z; SS=$OWNER_START; }',
+      'owner_alive && echo zombie=alive || echo zombie=gone',
     ])
-    expect(got.same, 'the hook with its own Windows pid is gone').toBe('alive')
-    expect(got.unreadable, 'an unreadable Windows pid was taken for the hook being gone').toBe('alive')
-    expect(got.reused, 'a pid now answered by another process was taken for the hook').toBe('gone')
+    expect(got.same, 'the hook with its own start time is gone').toBe('alive')
+    expect(got.unreadable, 'an unreadable start time was taken for the hook being alive').toBe('gone')
+    expect(got.reused, 'a start time that belongs to another process was taken for the hook').toBe('gone')
+    expect(got.zombie, 'a zombie hook was taken for alive').toBe('gone')
+  })
+
+  // The absolute deadline is checked by backstop, which every loop calls: with no life limit and no hook gone, a process past its deadline ends, and one inside it keeps running.
+  it.skipIf(!bashAvailable)('backstop ends a process past its absolute deadline, and not one inside it', () => {
+    const got = runLib([
+      '( START=$((SECONDS - 1000)); DEADLINE=$((SECONDS - 1)); LIFE=0; GONE_AT=""; backstop; echo past=survived )',
+      '( START=$SECONDS; DEADLINE=$((SECONDS + 600)); LIFE=0; GONE_AT=""; backstop; echo inside=survived )',
+    ])
+    expect(got.past, 'a process past its absolute deadline kept running inside a loop').toBeUndefined()
+    expect(got.inside, 'a process inside its absolute deadline stopped itself').toBe('survived')
   })
 
   // Two cleanup processes spun one core each for about 7 hours after their hook was gone (2026-11-11), far past their 630 s life limit. A tick whose timed read returns at once (a closed or broken descriptor, an EOF) turns the loop into a busy spin, so a tick that did not time out must still take its second.
@@ -454,6 +467,13 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     if (existsSync(file('reaper.winpid'))) tracked.push({ pid: num('reaper.winpid'), ours: /prepush-reaper/ })
     return r.status
   }
+
+  // A small life limit ends the cleanup process while its hook is still alive, well before the absolute deadline it also carries.
+  it.skipIf(!bashAvailable)('exits by its life limit while its hook is still alive', () => {
+    const status = runWatched(3, [])
+    expect(status, 'the cleanup process outlived its life limit with its hook alive').toBe(0)
+    expect(record(), 'the cleanup process left no exit stamp').toContain('exit: ')
+  })
 
   it.skipIf(!bashAvailable)('exits when its own directory is gone, though its hook lives', () => {
     const status = runWatched(600, ['rm -rf "$D/rd"'])
