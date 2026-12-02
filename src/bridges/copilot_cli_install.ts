@@ -381,7 +381,7 @@ export function repairCopilotCliHooks(opts: CopilotCliScopeOptions = {}): boolea
 
 function installCopilotCliScoped(opts: CopilotCliScopeOptions): CopilotCliInstallResult {
   const instructionsPath = copilotCliInstructionsPath(opts)
-  // First, because it is the one step that refuses: a `token-goat` MCP entry token-goat did not write stops the install before the hooks or the instructions are touched, rather than leaving a half-installed integration behind the error.
+  // First: removes a token-goat-written MCP entry; a foreign entry is left alone.
   const userScope = opts.local !== true
   // Checked before the MCP step, which is the first write and makes the Copilot home when there is none.
   const scopeDir = path.dirname(instructionsPath)

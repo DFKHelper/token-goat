@@ -239,5 +239,24 @@ describe('refresh-dependabot-lock --audit-commit', () => {
       expect(r.stdout).toContain('1 change(s) to sub/package-lock.json, cooldown 7 days')
       expect(fs.readFileSync(path.join(sandbox, 'npm-calls.log'), 'utf8')).toBe('cross-spawn@7.1.0\n')
     })
+
+    /** Commits the removal of `file` and returns the new sha; the same commit shape as commitLock. */
+    function commitDeletion(file: string, message: string, date: string): string {
+      git(['rm', '-q', file])
+      const result = spawnSync('git', ['-c', `core.hooksPath=${path.join(home, 'no-hooks')}`, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message], { cwd: sandbox, env: { ...gitEnv(), GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date }, encoding: 'utf8' })
+      if (result.status !== 0) throw new Error(`commit ${message}: ${result.stderr}`)
+      return git(['rev-parse', 'HEAD']).trim()
+    }
+
+    // Provenance: HAND-DERIVED: a deleted lock (status D) removes packages and adds none, so no version is judged and no lookup runs.
+    it('skips a nested lock that the commit deletes, naming it, with no registry lookup', () => {
+      commitLock(lockOf({}), 'base root', '2026-11-01T00:00:00Z')
+      commitLock(lockOf({ 'node_modules/cross-spawn': entry('7.0.6', 'sha512-old') }), 'base nested', '2026-11-01T00:00:00Z', 'sub/package-lock.json')
+      const deleted = commitDeletion('sub/package-lock.json', 'chore(deps): drop sub lock', '2026-12-01T12:00:00Z')
+      const r = audit(['--audit-commit', deleted])
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('sub/package-lock.json was deleted, not audited')
+      expect(fs.existsSync(path.join(sandbox, 'npm-calls.log'))).toBe(false)
+    })
   })
 })

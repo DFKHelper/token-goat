@@ -18,8 +18,17 @@ function fail(message) {
   process.exit(1)
 }
 
+const GIT_TIMEOUT_MS = 120000
+const TOOL_TIMEOUT_MS = 300000
+
 function run(file, args, options = {}) {
-  return execFileSync(file, args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options, killSignal: 'SIGKILL' })
+  const timeout = file === 'git' ? GIT_TIMEOUT_MS : TOOL_TIMEOUT_MS
+  try {
+    return execFileSync(file, args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout, ...options, killSignal: 'SIGKILL' })
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') fail(`${file} ${args[0]} timed out after ${timeout / 1000} s`)
+    throw error
+  }
 }
 
 /** The npm ecosystem's own cooldown, read rather than hardcoded, so changing the policy in one place changes it here too. */
@@ -139,6 +148,10 @@ async function auditCommit(revision) {
   const targets = [rootEntry, ...changed.filter((item) => item.file !== 'package-lock.json')]
   const violations = []
   for (const { status, file } of targets) {
+    if (status === 'D') {
+      process.stdout.write(`${revision}: ${file} was deleted, not audited\n`)
+      continue
+    }
     const dir = file.slice(0, file.length - 'package-lock.json'.length)
     let oldText = null
     let newText

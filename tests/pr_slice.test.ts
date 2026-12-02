@@ -386,4 +386,12 @@ describe('gh probes bound a hung child', () => {
     expect(() => fetchPrDiff('7', 'o/r')).toThrow(/timed out after/)
     expect(spawnSyncMock.mock.calls[2]?.[2]).toMatchObject({ timeout: expect.any(Number), killSignal: 'SIGKILL' })
   })
+
+  // Provenance: HAND-DERIVED: spawnSync reports a maxBuffer overflow as error.code ENOBUFS with signal SIGKILL (probed on Node 26).
+  it('reports a gh output overflow as too large, not as a timeout', async () => {
+    spawnSyncMock.mockReturnValueOnce({ error: Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }), status: null, signal: 'SIGKILL' })
+    vi.resetModules()
+    const { fetchPrDiff } = await import('../src/pr_slice.js')
+    expect(() => fetchPrDiff('7', 'o/r')).toThrow(/output too large/)
+  })
 })
