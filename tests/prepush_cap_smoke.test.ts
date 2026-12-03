@@ -367,6 +367,13 @@ describe('the hard stop ends the legs of a real hook run', () => {
       STUB_DIR: slash(stubs),
       ...extra,
     })
+    // Appended so a real gitleaks wins; the secret leg refuses to run without one, and CI has none.
+    const gitleaksBin = path.join(dir, 'gitleaks-bin')
+    mkdirSync(gitleaksBin, { recursive: true })
+    writeFileSync(path.join(gitleaksBin, 'gitleaks'), '#!/usr/bin/env bash\nexit 0\n')
+    chmodSync(path.join(gitleaksBin, 'gitleaks'), 0o755)
+    const pathKey = Object.keys(env).find((k) => /^path$/i.test(k)) ?? 'PATH'
+    env[pathKey] = `${env[pathKey] ?? ''}${path.delimiter}${slash(gitleaksBin)}`
     mkdirSync(path.join(dir, 'tmp'), { recursive: true })
     const started = Date.now()
     // Output goes to a file, not a pipe: spawnSync on a pipe waits for every process that inherited it, so a stray survivor would turn the hook's own return time into a timeout; the file measures the hook's own exit.
