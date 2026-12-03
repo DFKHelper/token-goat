@@ -1,11 +1,11 @@
 /** Recognising, reading and ending token-goat's own resident background processes (the worker daemon and the hook servers) by command line. A process counts only when its command line both names a resident entry (`--worker-daemon`, `hook-server run`) and names this install's launcher script, never on its name alone: a node process that is not ours must never be signalled. Imports only Node built-ins and the Windows helpers, so worker_lifecycle.ts can use it on a hook's eager path. */
 
-import { spawnSync } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { LEADER_TREE_END, stillRunning, type TreeEndSeam } from './process_gone.js'
+import { LEADER_TREE_END, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
 
@@ -113,11 +113,12 @@ export function classifyPosixPsRun(run: PsRun, platform: NodeJS.Platform, absent
 export function queryProcessCommandLine(pid: number): CommandLineQuery {
   if (!Number.isInteger(pid) || pid <= 0) return { status: 'gone' }
   const win = process.platform === 'win32'
-  const file = win ? windowsPowerShellPath() : 'ps'
+  const ps = win ? windowsPowerShellPath() : psBinary()
+  if (ps === null) return { status: 'failed' }
   // The script's 'gone' and 'found:' are spelled out to match WINDOWS_GONE_MARK and WINDOWS_FOUND_MARK above, since the pid is the only value this template may interpolate (the hand-quoted-value guard). Windows PowerShell 5.1 writes a pipe in the console's OEM code page (437 here), where a launcher path with an accented or non-Latin character comes back as 0x82 or '?' and never matches the install's entry script; UTF-8 without a BOM is what the decode below reads.
   const script = `$ErrorActionPreference = 'Stop'; $id = ${pid}; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id); if ($null -eq $p) { 'gone' } else { 'found:' + $p.CommandLine }`
   const args = win ? powerShellTextQueryArgs(script) : ['-ww', '-o', 'args=', '-p', String(pid)]
-  const res = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+  const res = spawnSync(ps, args, { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
   if (res.error !== undefined) return { status: 'failed' }
   const out = res.stdout.trim()
   if (win) {
@@ -171,7 +172,9 @@ export function zombiePids(pids: readonly number[], cheapOnly: boolean): number[
     })
   }
   if (cheapOnly) return []
-  const res = spawnSync('ps', ['-o', 'pid=,stat=', '-p', pids.join(',')], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+  const ps = psBinary()
+  if (ps === null) return []
+  const res = spawnSync(ps, ['-o', 'pid=,stat=', '-p', pids.join(',')], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
   return res.error !== undefined || typeof res.stdout !== 'string' ? [] : zombiesInPsRows(res.stdout)
 }
 
@@ -214,10 +217,49 @@ export function withoutOwnerToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key]) => key !== OWNER_TOKEN_VAR))
 }
 
-/** Whether `cmd` carries `--install-id <id>` (or `=<id>`) with exactly `id` as the whole value. */
+/** Whether `cmd` has `--install-id <id>` (or `=<id>`) as its own argument, with `id` exactly. */
 export function ownsInstallId(cmd: string, id: string): boolean {
   if (!INSTALL_ID_PATTERN.test(id)) return false
-  return new RegExp(`(?:^|\\s)--install-id(?:\\s+|=)${id}(?=\\s|$)`).test(cmd)
+  const args = argvOf(cmd)
+  return args.some((arg, i) => arg === `--install-id=${id}` || (arg === '--install-id' && args[i + 1] === id))
+}
+
+// MSVCRT argv split: spaces split outside double quotes; 2n backslashes before a quote leave n, then toggle.
+function argvOf(cmd: string): string[] {
+  // limit: POSIX ps args= drops quotes, so a quoted pair reads as ours; revisit-when: POSIX argv keeps quotes
+  const args: string[] = []
+  let arg = ''
+  let started = false
+  let quoted = false
+  let slashes = 0
+  for (const ch of cmd) {
+    if (ch === '\\') {
+      slashes++
+      continue
+    }
+    if (ch === '"') {
+      arg += '\\'.repeat(slashes >> 1)
+      if (slashes % 2 === 1) arg += '"'
+      else quoted = !quoted
+      started = true
+      slashes = 0
+      continue
+    }
+    arg += '\\'.repeat(slashes)
+    if (slashes > 0) started = true
+    slashes = 0
+    if (!quoted && (ch === ' ' || ch === '\t')) {
+      if (started) args.push(arg)
+      arg = ''
+      started = false
+      continue
+    }
+    arg += ch
+    started = true
+  }
+  arg += '\\'.repeat(slashes)
+  if (started || slashes > 0) args.push(arg)
+  return args
 }
 
 /** Whether `cmd` carries an `--install-id` with any value: a resident with none is unconfirmed. */
@@ -228,11 +270,19 @@ export function hasInstallIdToken(cmd: string): boolean {
 /** The start time of `pid` as the system reports it, or null when gone or unreadable; equality only. */
 export function queryProcessStartTime(pid: number): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
-  const win = process.platform === 'win32'
-  const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p -and $null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`
-  const res = win
-    ? spawnSync(windowsPowerShellPath(), powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
-    : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
+  if (process.platform === 'win32') {
+    const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p -and $null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`
+    const powershell = windowsPowerShellPath()
+    if (powershell === null) return null
+    return startTimeOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
+  }
+  const ps = psBinary()
+  if (ps === null) return null
+  return startTimeOutput(spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
+}
+
+/** The trimmed stdout of a start-time query, or null when it failed or printed nothing. */
+function startTimeOutput(res: SpawnSyncReturns<string>): string | null {
   if (res.error !== undefined || res.status !== 0) return null
   const out = res.stdout.trim()
   return out === '' ? null : out

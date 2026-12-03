@@ -8,6 +8,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { run, runRaw } from '../src/bash_runner.js'
+import { psBinary } from '../src/process_gone.js'
 import { BUNDLE, tgIsolatedEnv } from './helpers/bundle.js'
 import { killIfCommandLine, type KillOptions } from './helpers/kill_if_command_line.js'
 import { spawnOwnedDecoy } from './helpers/owner_tied_decoy.js'
@@ -17,7 +18,7 @@ import { processAlive } from './helpers/process_alive.js'
 const passes = vi.hoisted(() => [] as string[])
 // Every child the runner starts, in order, so a test can watch the shell's own events.
 const spawned = vi.hoisted(() => [] as ChildProcess[])
-const treeWalks = (): string[] => passes.filter((file) => file === 'ps' || /taskkill/i.test(file))
+const treeWalks = (): string[] => passes.filter((file) => file === psBinary() || /taskkill/i.test(file))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()

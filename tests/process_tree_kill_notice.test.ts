@@ -6,13 +6,15 @@ import * as path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { psBinary } from '../src/process_gone.js'
+
 /** `status` is what the tree helper answers while set: null is a helper that could not run, a number is its exit status. */
 const forced = vi.hoisted(() => ({ status: undefined as number | null | undefined }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const answering = ((file: string, ...rest: unknown[]) => {
-    const helper = file.toLowerCase().endsWith('taskkill.exe') || file === 'ps'
+    const helper = file.toLowerCase().endsWith('taskkill.exe') || file === psBinary()
     if (forced.status === undefined || !helper) return (real.spawnSync as (...args: unknown[]) => unknown)(file, ...rest)
     return { status: forced.status, signal: null, output: [], pid: 0, stdout: '', stderr: '', ...(forced.status === null ? { error: new Error('forced: the helper could not run') } : {}) }
   }) as typeof real.spawnSync

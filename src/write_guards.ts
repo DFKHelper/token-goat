@@ -419,19 +419,22 @@ function defaultBranchRef(cwd: string): string | null {
   return DEFAULT_BRANCH_REFS.find(resolves) ?? null
 }
 
-// Committed on HEAD or the default branch means not new; any git failure counts as not committed.
-function isCommittedDeclaration(filePath: string, trimmedLine: string): boolean {
+// Lines HEAD or the default branch commits for this file; null when git cannot read it (not committed).
+function committedLinesOf(filePath: string): Set<string> | null {
   const absolute = path.resolve(filePath)
   const dir = path.dirname(absolute)
   const prefix = gitStdout(dir, ['rev-parse', '--show-prefix'])
-  if (prefix === null) return false
+  if (prefix === null) return null
   const repoPath = `${prefix.trim()}${path.basename(absolute)}`
   const defaultRef = defaultBranchRef(dir)
   const refs = defaultRef === null ? ['HEAD'] : ['HEAD', defaultRef]
-  return refs.some(ref => {
+  const lines = new Set<string>()
+  for (const ref of refs) {
     const blob = gitStdout(dir, ['show', `${ref}:${repoPath}`])
-    return blob !== null && blob.split(/\r\n|\r|\n/).some(committed => committed.trim() === trimmedLine)
-  })
+    if (blob === null) continue
+    for (const committed of blob.split(/\r\n|\r|\n/)) lines.add(committed.trim())
+  }
+  return lines
 }
 
 function firstModelIdentifier(message: string): RegExpExecArray | null {
@@ -456,6 +459,8 @@ export function findWriteSafetyViolation(filePath: string, content: string): Saf
   }
 
   const lines = content.split(/\r\n|\r|\n/)
+  // Read on the first declaration match, once: undefined until then, null when git cannot read the file.
+  let committed: Set<string> | null | undefined
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!
     for (const credential of line.matchAll(MOCK_CREDENTIAL_ASSIGNMENT)) {
@@ -471,7 +476,8 @@ export function findWriteSafetyViolation(filePath: string, content: string): Saf
     }
     const declaration = MOCK_DATA_DECLARATION.exec(line)
     if (declaration !== null) {
-      if (isCommittedDeclaration(filePath, line.trim())) continue
+      if (committed === undefined) committed = committedLinesOf(filePath)
+      if (committed?.has(line.trim())) continue
       const token = declaration[1] ?? 'mock-data'
       return {
         rule: 'mock-data-leak',

@@ -1,8 +1,9 @@
 import type * as ChildProcessModule from 'node:child_process'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LEADER_TREE_END, stillRunning, type TreeEndSeam } from '../src/process_gone.js'
+import { installPosixPs, type PosixPsSeam } from './helpers/posix_ps_seam.js'
 
 // Provenance: HAND-DERIVED from ps(1) columns pid, pgid, stat and the Z zombie state; no process spawned.
 const LEADER = 4242
@@ -13,12 +14,13 @@ const scripts = vi.hoisted(() => ({
   latencyMs: 0,
   ownRow: '',
   groupRows: '',
+  psTarget: '',
 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const scripted = (file: string, args: readonly string[], opts?: { timeout?: number }) => {
-    if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
+    if (file !== scripts.psTarget) throw new Error(`unexpected helper ${file}`)
     const budget = opts?.timeout ?? Number.POSITIVE_INFINITY
     if (scripts.latencyMs > budget) {
       scripts.clock += budget
@@ -32,7 +34,16 @@ vi.mock('node:child_process', async (importOriginal) => {
 })
 
 describe('a group leader is judged by one ps run that the full budget covers', () => {
+  let seam: PosixPsSeam | undefined
+
+  beforeEach(() => {
+    seam = installPosixPs()
+    scripts.psTarget = seam.target
+  })
+
   afterEach(() => {
+    seam?.restore()
+    seam = undefined
     vi.restoreAllMocks()
   })
 

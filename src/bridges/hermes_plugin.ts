@@ -106,6 +106,33 @@ def _job_for(proc):
     return None
 
 
+def _system_exe(name):
+    # Mirrors windowsSystem32Exe in src/windows_system32.ts: an absolute System32 path, never a bare name.
+    for root in (os.environ.get("SystemRoot"), os.environ.get("windir"), "C:/Windows"):
+        if root and os.path.isabs(root) and os.path.exists(os.path.join(root, "System32", name)):
+            return os.path.join(root, "System32", name)
+    return os.path.join("C:/Windows", "System32", name)
+
+
+def _wait_exit_unreaped(proc, timeout_s):
+    # Waits for the exit without reaping, so _reap still finds the group id that the zombie leader holds.
+    if os.name == "nt" or not hasattr(os, "waitid"):
+        # limit: no os.waitid, so the leader is reaped first. revisit-when: macOS has os.waitid.
+        proc.wait(timeout=timeout_s)
+        return
+    end = time.monotonic() + timeout_s
+    while True:
+        try:
+            if os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:
+                return
+        except ChildProcessError:
+            # Reaped by someone else: the exit already happened, as Popen.wait treats ECHILD.
+            return
+        if time.monotonic() >= end:
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+        time.sleep(0.005)
+
+
 def _reap(proc, job):
     # Ends the child's whole tree on every path, even after the child exited: a grandchild it left running is still in its POSIX group or its Windows job.
     if job is not None:
@@ -114,7 +141,7 @@ def _reap(proc, job):
     else:
         try:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, check=False)
+                subprocess.run([_system_exe("taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, check=False)
             else:
                 os.killpg(proc.pid, signal.SIGKILL)
         except (OSError, subprocess.SubprocessError):
@@ -192,7 +219,7 @@ def _ask_token_goat(payload):
         # Refused before the wait: an over-cap child is blocked on a full pipe, so waiting on it would only stall the hook.
         if len(out) > CHILD_OUTPUT_MAX_CHARS:
             return None
-        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        _wait_exit_unreaped(proc, max(0.0, deadline - time.monotonic()))
     finally:
         _reap(proc, job)
         # limit: a grandchild outside the group keeps the pipe open. revisit-when a child escapes its group.

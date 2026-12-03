@@ -1,9 +1,10 @@
 import type * as ChildProcessModule from 'node:child_process'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { groupHasLiveMember, stillRunning, type TreeEndSeam } from '../src/process_gone.js'
 import type { TokenCarrierLookup } from '../src/process_tree.js'
+import { installPosixPs, type PosixPsSeam } from './helpers/posix_ps_seam.js'
 
 // `ps` answers a scripted process table for `ps -A` (one table per call, the last one repeating), a row per pid asked for `ps -p` (102 a zombie) unless `listed` scripts that run, and the group rows for `ps -A -o pid=,pgid=,stat=` from `groupListed`.
 interface PsRun {
@@ -23,12 +24,13 @@ const ps = vi.hoisted(() => ({
   killSignals: [] as (string | undefined)[],
   timeOut: false,
   timedOut: [] as string[],
+  psTarget: '',
 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const scripted = ((file: string, args: readonly string[], opts?: { timeout?: number; killSignal?: string }) => {
-    if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
+    if (file !== ps.psTarget) throw new Error(`unexpected helper ${file}`)
     ps.onRun?.(args, opts?.timeout ?? -1)
     ps.killSignals.push(opts?.killSignal)
     if (ps.timeOut) {
@@ -60,8 +62,16 @@ const { queryProcessCommandLine, terminateProcessTree } = await import('../src/r
 const ROOT = 4000
 const CHILD = 4001
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+let seam: PosixPsSeam | undefined
+
+beforeEach(() => {
+  seam = installPosixPs()
+  ps.psTarget = seam.target
+})
 
 afterEach(() => {
+  seam?.restore()
+  seam = undefined
   vi.restoreAllMocks()
   ps.tables = []
   ps.listings = []
@@ -145,11 +155,11 @@ describe('the liveness wait is one wall-clock budget', () => {
 })
 
 describe('a POSIX tree end accounts for every member it froze', () => {
-  it('a frozen member not proven ours is resumed and named, never killed or counted ended', () => {
+  it('a frozen member not proven ours is not signalled again, is named, never killed or counted ended', () => {
     const clock = fakeClock()
     const { result, sent } = posixTree([`${ROOT} 1\n${CHILD} ${ROOT}\n`, `${ROOT} 1\n`], (pid) => pid === ROOT, clock)
     expect(sent, 'the unproven member was frozen first').toContain(`${CHILD} SIGSTOP`)
-    expect(sent, 'the unproven member was resumed so it is not left frozen').toContain(`${CHILD} SIGCONT`)
+    expect(sent, 'the unproven member is not signalled again, so it is not resumed').not.toContain(`${CHILD} SIGCONT`)
     expect(sent, 'the unproven member was not killed').not.toContain(`${CHILD} SIGKILL`)
     expect(result.ok, 'a member still running was reported as ended').toBe(false)
     expect(result.note, 'the note names the unproven member').toContain(`pid ${CHILD} stopped but not proven ours`)
@@ -162,9 +172,9 @@ describe('a POSIX tree end accounts for every member it froze', () => {
   })
 })
 
-describe('a token carrier stopped by the pass is resumed when it can no longer be read as ours', () => {
-  // HAND-DERIVED: the carrier was frozen while readable, then its environ became unreadable, so it is not proven ours: it is resumed, not killed, and named (brief item 2).
-  it('a stopped carrier not proven ours at the kill is resumed and named, never killed or counted ok', () => {
+describe('a token carrier stopped by the pass is left stopped when it can no longer be read as ours', () => {
+  // HAND-DERIVED: frozen while readable, then environ unreadable: not proven ours, so left stopped.
+  it('a stopped carrier not proven ours at the kill is not signalled again, is named, never killed or counted ok', () => {
     const sent: string[] = []
     const io: TokenCarrierLookup = {
       list: (_token, already) => (already.has(2001) ? [] : [2001]),
@@ -176,10 +186,10 @@ describe('a token carrier stopped by the pass is resumed when it can no longer b
     }
     const result = killTokenCarriers('token', io, { isGone: () => true, pause: () => {} })
     expect(sent, 'the carrier was not frozen first').toContain('2001 SIGSTOP')
-    expect(sent, 'the carrier left stopped was not resumed').toContain('2001 SIGCONT')
+    expect(sent, 'the carrier left stopped was not signalled again').not.toContain('2001 SIGCONT')
     expect(sent, 'a carrier not proven ours was killed').not.toContain('2001 SIGKILL')
     expect(result.ok, 'a carrier left stopped was reported ok').toBe(false)
-    expect(result.note, 'the note does not name the resumed carrier').toContain('pid 2001 stopped but not proven ours')
+    expect(result.note, 'the note does not name the carrier left stopped').toContain('pid 2001 stopped but not proven ours')
   })
 })
 

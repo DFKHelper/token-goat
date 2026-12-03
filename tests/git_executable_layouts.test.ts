@@ -156,7 +156,7 @@ describe('gitExecutable', () => {
     const unmatched = touch('Tools', 'git', 'git.exe')
     expect(gitExecutable('win32', () => unmatched)).toBe(unmatched)
     process.env['PATH'] = 'notfound'
-    expect(gitExecutable('win32', () => null)).toBe(path.join(path.parse(process.execPath).root, 'token-goat-git-not-on-path', 'git.exe'))
+    expect(gitExecutable('win32', () => null)).toBe(path.join('C:\\Windows', 'System32', 'token-goat-git-not-on-path', 'git.exe'))
   })
 
   it('looks again when PATH changes and not while it stays the same', () => {

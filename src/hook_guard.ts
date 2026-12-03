@@ -17,8 +17,11 @@ export class HookCommandRewriteError extends Error {
 
 /** Version token every guarded command starts with: a no-op, so a later build recognises both forms. */
 export const GUARD_VERSION = 4
+/** Last word of an argv-form hook command: the Node shim ignores it; guardVersionOf reads it. */
+export const ARGV_GUARD_MARKER = ['tg-guard-v', String(GUARD_VERSION)].join('')
 const SH_PREFIX = /^:\s+tg-guard-v(\d+)\s*;/
 const PS_PREFIX = /^'tg-guard-v(\d+)'\s*\|\s*Out-Null\s*;/
+const ARGV_MARKER = /\stg-guard-v(\d+)$/
 // Built from parts so the version is not an interpolation between hand-written quotes (hint_templates guard).
 const PS_VERSION_LINE = ['\'tg-guard-v', String(GUARD_VERSION), '\' | Out-Null'].join('')
 const CMD_PREFIX = 'powershell -NoProfile -NonInteractive -Command "'
@@ -340,7 +343,7 @@ function decodeCmdForm(command: string): string | undefined {
 /** The guard version a command declares, or undefined when it is not a guarded command. */
 export function guardVersionOf(command: string): number | undefined {
   const t = decodeCmdForm(command) ?? command.trimStart()
-  const m = SH_PREFIX.exec(t) ?? PS_PREFIX.exec(t)
+  const m = SH_PREFIX.exec(t) ?? PS_PREFIX.exec(t) ?? ARGV_MARKER.exec(t.trimEnd())
   return m === null ? undefined : Number(m[1])
 }
 
@@ -354,6 +357,8 @@ export function parseGuardedCommand(command: string): GuardedParse | undefined {
   const version = guardVersionOf(command)
   if (version === undefined) return undefined
   if (version !== GUARD_VERSION) return { kind: 'newer', version }
+  // An argv-form command has no shell prefix: a plain word list, so the guard parser leaves it alone.
+  if (!SH_PREFIX.test(command.trimStart()) && !PS_PREFIX.test(command.trimStart())) return undefined
   const shell: GuardShell = SH_PREFIX.test(command.trimStart()) ? 'sh' : 'powershell'
   const stmts = statements(command.trim(), shell)
   const texts = (s: Token[]): string[] => s.map((t) => t.text)

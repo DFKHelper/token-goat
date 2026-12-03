@@ -1,5 +1,7 @@
 /** Hermes Agent hook shim source and its command builder. */
-import { nativeHookBinary, nativeHookCommandLine } from '../native_hook.js'
+import { ARGV_GUARD_MARKER } from '../hook_guard.js'
+import { nativeHookBinary, nativeHookCommandLine, nativeHookExecParts } from '../native_hook.js'
+import { installEntryPath, installNodePath, quotePosixShellWord } from '../process_util.js'
 import { hookCommandFor } from '../util.js'
 import { shimFailOpen, SHIM_RESOLVE_ENTRY } from './shim_fail_open.js'
 import { SHIM_REQUIRES } from './shim_common.js'
@@ -96,9 +98,17 @@ try {
 }
 `
 
-/** The command Hermes runs for `eventArg` (a token-goat hook event, not a Hermes name): the native client in front of the Node shim command when this install wires it, else that Node command alone. Windows runs it through cmd.exe, as the shim's own spawn did; Hermes's hook shell is not verified this run. */
+/** Hook command for `eventArg`: POSIX argv words with the guard marker last; the win32 cmd guard. */
 export function hermesHookCommandFor(scriptPath: string, eventArg: string, opts: { sync?: boolean } = {}): string {
   const bin = nativeHookBinary(process.argv[1], opts)
-  const native = nativeHookCommandLine(process.platform === 'win32' ? 'cmd' : 'sh', bin, 'hermes', scriptPath, eventArg)
-  return native ?? hookCommandFor(scriptPath, eventArg)
+  if (process.platform === 'win32') {
+    const native = nativeHookCommandLine('cmd', bin, 'hermes', scriptPath, eventArg)
+    return native ?? hookCommandFor(scriptPath, eventArg)
+  }
+  // Hermes spawns hook commands with shell=False, so POSIX gets argv words, not a shell line.
+  const exec = bin === undefined ? undefined : nativeHookExecParts(bin, 'hermes', scriptPath, eventArg)
+  const words = exec === undefined
+    ? [installNodePath(), scriptPath, eventArg, installEntryPath() ?? '']
+    : [exec.command, ...exec.args]
+  return [...words.map(quotePosixShellWord), ARGV_GUARD_MARKER].join(' ')
 }
