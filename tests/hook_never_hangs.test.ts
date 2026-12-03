@@ -139,6 +139,12 @@ function armedFire(log: string): number | undefined {
   return m === null ? undefined : Number(m[1])
 }
 
+/** The instant the watchdog armed at, from its own event line; undefined when it never armed. */
+function armedAt(log: string): number | undefined {
+  const m = /^armed-at (\d+)$/m.exec(log)
+  return m === null ? undefined : Number(m[1])
+}
+
 let active = 0
 const waiting: Array<() => void> = []
 /** At most POOL_SIZE rows hold a slot; a finished row hands its slot to the next waiter. */
@@ -169,7 +175,7 @@ describe(`hook never hangs under a stalled sync call (seed ${SEED}, ${rows.lengt
           const run = await runHook(sb, row, `watchdog-matrix-${index + 1}`, owned)
           const site = /^delay-begin (.+)$/m.exec(run.log)
           if (site !== null) stallSites.add(site[1]!)
-          expect(armedFire(run.log), 'the watchdog armed with the deadline the test set, less its margin').toBe(run.deadlineAt - WATCHDOG_DEADLINE_MARGIN_MS)
+          expect(armedFire(run.log), 'the watchdog fires at the deadline less its margin, or at once if it armed later than that').toBe(Math.max(armedAt(run.log)! + 1, run.deadlineAt - WATCHDOG_DEADLINE_MARGIN_MS))
           expect(run.log, 'the stall was reached').toContain('delay-begin')
           expect(run.log, 'the stall was not released by its backstop').not.toContain('delay-end')
           expect(run.bounded, 'the watchdog ended the hook before the test bound killed it').toBe(false)

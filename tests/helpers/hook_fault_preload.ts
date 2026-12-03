@@ -39,13 +39,23 @@ const prelude = [
   "const __setTimeout = setTimeout",
   "globalThis.setTimeout = (f, d) => { Atomics.wait(__gate, 0, 0); return __setTimeout(f, d) }",
 ].join(String.fromCharCode(10))
+// The fault's first sync call, made right after the watchdog worker starts: the stall begins at arm.
+const probeAtArm = () => {
+  const tgHome = String(process.env.TG_ROOTS).split(path.delimiter)[0]
+  try {
+    if (fault === 'fs') fs.readFileSync(path.join(tgHome, 'arm-probe'))
+    else if (fault === 'db') new (require('node:sqlite').DatabaseSync)(path.join(tgHome, 'arm-probe.db'))
+    else if (fault === 'wait') fs.statSync(path.join(tgHome, 'arm-probe'))
+  } catch { }
+}
 const Orig = workerThreads.Worker
 workerThreads.Worker = class Gated extends Orig {
   constructor(src, opts) {
     const watchdog = opts && opts.workerData && 'flag' in opts.workerData && typeof opts.workerData.delayMs === 'number'
     if (!watchdog) { super(src, opts); return }
+    log('armed-at ' + lastNow)
     log('armed-fire ' + (lastNow + opts.workerData.delayMs))
-    if (!holdTimer) { super(src, opts); return }
+    if (!holdTimer) { super(src, opts); probeAtArm(); return }
     super(prelude + String.fromCharCode(10) + src, { ...opts, workerData: { ...opts.workerData, gate: gate.buffer } })
   }
 }
