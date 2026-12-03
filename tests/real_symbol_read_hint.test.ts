@@ -52,22 +52,23 @@ describe('realSymbolReadHint', () => {
     expect(hint).toContain('data.txt@1-1')
   })
 
-  it('falls back to outline when the file has no indexed symbols and no range was requested', () => {
+  it('falls back to a first-lines read when a file with no extractor has no indexed symbols and no range was requested, since outline exits 1 there', () => {
     const file = write('data2.txt', 'just some plain text, no symbols here\n')
     indexFileSync(file)
     const hint = realSymbolReadHint(file, 'data2.txt')
-    expect(hint).not.toContain('::')
-    expect(hint).toContain('outline "data2.txt"')
+    expect(hint).not.toContain('outline')
+    expect(hint).toContain('read "data2.txt::1-80"')
   })
 
   // HAND-DERIVED: a 400-line function body computed independently of the threshold this test pins, to confirm an oversized symbol is never named for a whole-body read.
-  it('points at a grep -C slice instead of naming an oversized symbol for a whole-body read', () => {
+  it('points at a line slice instead of naming an oversized symbol for a whole-body read', () => {
     const body = Array.from({ length: 400 }, (_, i) => `  step${i + 1}()`).join('\n')
     const file = write('big.js', `function bigFn() {\n${body}\n}\n`)
     indexFileSync(file)
     const hint = realSymbolReadHint(file, 'big.js')
     expect(hint).not.toContain('::bigFn"')
-    expect(hint).toContain('token-goat grep "<pattern>" "big.js" -C 15 --symbol')
+    expect(hint).not.toContain('<pattern>')
+    expect(hint).toContain('token-goat read "big.js@1-100"')
     expect(hint).toContain('token-goat scope "big.js:')
   })
 

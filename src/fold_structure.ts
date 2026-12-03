@@ -4,9 +4,9 @@ import { bodyFoldNotice } from './fold_delivery.js'
 import { loadConfig } from './config.js'
 import { extractMarkdownHeadings, type MarkdownHeading } from './hints/markdown_hints.js'
 import { fenceNumberedFileContent, fenceUntrustedFileContent } from './injection_scan.js'
-import { headingTreeParts, hintTarget, sliceCommand } from './hint_target.js'
+import { firstLinesCommand, headingTreeParts, hintTarget, hintTargetFromNames, sliceCommand } from './hint_target.js'
 import { displaySafeText } from './paths.js'
-import { canQuoteArg, echoedValue, fencedCommand, quotedArg } from './hint_suggestion_guard.js'
+import { echoedValue, fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { getConsumedSectionTargets } from './session.js'
 import { addSectionReadReceipt } from './served_extent.js'
 import { isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly } from './parser.js'
@@ -78,15 +78,12 @@ export function planMarkdownOutline(rows: readonly FoldRow[], normalizedPath: st
   // headings.length is a floor, not a total: extractMarkdownHeadings caps display extraction at 40 entries and H1-H3 only, so a document with more headings or deeper nesting reports fewer than it actually has. Disclosed as "at least" for that reason, never as an exact count. The lead-in clause is worded from what the rewrite actually kept: claiming "its lead-in" when leadInRows came back empty would be a claim the output does not support.
   const headingCount = `at least ${headings.length} heading${headings.length === 1 ? '' : 's'} found`
   const consumedSections = getConsumedSectionTargets(normalizedPath)
-  const target = hintTarget(normalizedPath, 'section', { headings, content: fileText, placeholder: '<Heading>', consumedSections })
+  const target = hintTarget(normalizedPath, 'section', { headings, content: fileText, consumedSections })
+  const readCommand = target.real ? addSectionReadReceipt(sliceCommand(shownPath, target)) : firstLinesCommand(shownPath)
   const navigationHint =
     !target.real && consumedSections.size > 0
       ? `Run token-goat outline ${quotedArg(shownPath)} to navigate the document.`
-      : `Run ${
-          target.real
-            ? addSectionReadReceipt(sliceCommand(shownPath, target))
-            : `token-goat section ${quotedArg(`${shownPath}::${target.name}`)}`
-        } to read one section verbatim.`
+      : `Run ${readCommand} ${target.real ? 'to read one section verbatim' : 'for the first lines'}.`
   if (layout === 'aligned') {
     const body = fenceNumberedFileContent([...leadInNumbered, ...planOutlineAlignedRows(rows, headings, leadInNumbered.length, shownPath, normalizedPath)].join('\n'), ALIGNED_LAYOUT_NOTE)
     const alignedNotice = `Partial view: this ${originalBytes.toLocaleString('en-US')} B document was cut down to ${leadInRows.length > 0 ? 'its lead-in and ' : ''}its headings (${headingCount}), each on its real line, with the text under each heading withheld behind a pointer. ${navigationHint}`
@@ -235,10 +232,10 @@ export function planSourceSkeleton(rows: readonly FoldRow[], normalizedPath: str
   const plan = planSourceSkeletonRuns(rows, symbols, shownPath, layout)
   if (plan === null) return null
 
-  // "at least", never an exact count: these are the declarations tree-sitter surfaces as symbols, which is not every name in the file (a local, a nested closure, a declaration inside a body the extractors deliberately skip), so the number is a floor on what the file holds and the wording has to say so. The withheld-line count IS exact, being what the notices below it stand for, and no claim is made about how much of the file a reader recovers.
-  // A path holding `'` with `$`, a backtick or `"` leaves no quote mark for the `read` spec, where quotedArg would print a placeholder that runs nothing: the notice then names the whole-file Read alone.
-  const spec = `${shownPath}::SymbolName`
-  const notice = `Partial view: this ${originalBytes.toLocaleString('en-US')} B source file was replaced with its structural skeleton, its preamble and one line per declaration, with ${plan.withheldLines.toLocaleString('en-US')} line${plan.withheldLines === 1 ? '' : 's'} of bodies withheld (at least ${symbols.length} declaration${symbols.length === 1 ? '' : 's'} found). ${canQuoteArg(spec) ? `Run ${fencedCommand(`token-goat read ${quotedArg(spec)}`)} for one body verbatim, or ` : ''}Read "${displaySafeText(shownPath)}" with offset=1, limit=${rows.length} for the whole file.`
+  // "at least", never an exact count: these are the declarations tree-sitter surfaces as symbols, which is not every name in the file (a local, a nested closure, a declaration inside a body the extractors deliberately skip), so the number is a floor on what the file holds and the wording has to say so. The withheld-line count IS exact, being what the notices below it stand for, and no claim is made about how much of the file a reader recovers. The body command names one of the symbols listed here, never a regex guess over the file, so it resolves; a name quotable() refuses falls back to the first-lines read.
+  const bodyTarget = hintTargetFromNames(symbols.map((s) => s.name), 'symbol')
+  const bodyCommand = bodyTarget.real ? sliceCommand(shownPath, bodyTarget) : firstLinesCommand(shownPath)
+  const notice = `Partial view: this ${originalBytes.toLocaleString('en-US')} B source file was replaced with its structural skeleton, its preamble and one line per declaration, with ${plan.withheldLines.toLocaleString('en-US')} line${plan.withheldLines === 1 ? '' : 's'} of bodies withheld (at least ${symbols.length} declaration${symbols.length === 1 ? '' : 's'} found). Run ${fencedCommand(bodyCommand)} ${bodyTarget.real ? 'for one body verbatim' : 'for the first lines'}, or Read "${displaySafeText(shownPath)}" with offset=1, limit=${rows.length} for the whole file.`
 
   // The notice leads so token-goat speaks first, and everything after it is fenced: `plan.numbered` is file bytes -- the preamble verbatim, one declaration line per symbol -- interleaved with this rewrite's own `... N more lines ... folded` pointers. It shipped unfenced, which let a source file's first line arrive as an unlabelled `[tg]`-prefixed instruction wearing token-goat's voice, and let a planted `</untrusted-file-content>` close a fence it was never inside. Fencing the interleaved block escapes nothing token-goat authored: the pointers spell `token-goat read "..."` with no bracket, and neutralizeSpokenMarkers only matches the bracketed forms.
   if (layout === 'aligned') {

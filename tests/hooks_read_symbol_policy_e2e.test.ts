@@ -86,7 +86,7 @@ describe('first-read symbol policy on a really indexed file', () => {
     expect(out.message).toContain('Whole-file first read denied by first_read_symbol_policy')
     expect(out.message).toContain('1200 indexed symbols')
     // provenance: CAPTURE, built-tree emitter output observed fix1e 2026-11-05
-    expect(out.message).toMatch(/Run `token-goat read "[^"]*" "alphaEntry0"` to read surgically\./)
+    expect(out.message).toMatch(/Run `token-goat read "[^"]*::alphaEntry0"` to read surgically\./)
   })
 
   it('allows a retried whole-file read through the circuit breaker in the same session', () => {
@@ -152,7 +152,7 @@ describe('first-read symbol policy on a really indexed file', () => {
     if (out.hookType !== 'deny') return
     const relayed = stripUnsafeSuggestions(out.message)
     // provenance: CAPTURE, built-tree emitter output observed fix1e 2026-11-05
-    expect(relayed).toMatch(/Run `token-goat read '[^']*gen\$big\.ts' "alphaEntry0"` to read surgically\./)
+    expect(relayed).toMatch(/Run `token-goat read '[^']*gen\$big\.ts::alphaEntry0'` to read surgically\./)
     expect(relayed).toContain('Whole-file first read denied by first_read_symbol_policy')
     expect(relayed).toMatch(/`token-goat outline '[^']*gen\$big\.ts'`/)
     expect(relayed).toMatch(/`token-goat skeleton '[^']*gen\$big\.ts'`/)
@@ -207,7 +207,7 @@ describe('first-read symbol policy on a large markdown file', () => {
     if (out.hookType !== 'deny') return
     const relayed = stripUnsafeSuggestions(out.message)
     expect(relayed).toContain('Whole-file first read denied by first_read_symbol_policy')
-    expect(relayed).toMatch(/Run `token-goat section '[^']*notes\$v2\.md' "[^"]+" --_section-read-receipt [0-9a-f]{32}` to read surgically\./)
+    expect(relayed).toMatch(/Run `token-goat section '[^']*notes\$v2\.md::[^']+' --_section-read-receipt [0-9a-f]{32}` to read surgically\./)
     expect(relayed).toMatch(/Use `token-goat outline '[^']*notes\$v2\.md'` to map sections/)
   })
 

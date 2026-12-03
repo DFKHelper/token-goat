@@ -6,7 +6,7 @@ import type { HookEvent } from './hook_registry.js'
 import { extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, resolveToolResponseFieldPath } from './hooks_common.js'
 import { displaySafePath, hostPathOfIndexKey } from './paths.js'
 import { fencedCommand, leadWithCommand, quotedArg, quotedArgs } from './hint_suggestion_guard.js'
-import { hintTarget, sliceCommand, sliceForPath } from './hint_target.js'
+import { firstLinesCommand, hintTarget, sliceCommand, sliceForPath, structureCommandsRun } from './hint_target.js'
 import { getConsumedSectionTargets } from './session.js'
 import { addSectionReadReceipt } from './served_extent.js'
 import { countNoun, decodeSource, statSize, toKB } from './util.js'
@@ -306,6 +306,49 @@ export function isUnseenWindow(window: RequestedSliceWindow, servedRanges: Reado
   return !servedRanges.some(([s, e]) => s <= end && e >= start)
 }
 
+/** Most merged line ranges a hint names; any beyond them are counted, not listed. */
+export const MAX_NAMED_READ_RANGES = 5
+
+/** What this session has served of one file: a whole-file read, or the inclusive 1-based line ranges of its ranged reads. */
+export interface ReadCoverage {
+  readonly wholeFile: boolean
+  readonly ranges: ReadonlyArray<readonly [number, number]>
+}
+
+/** Whether the model still holds the file's full text: a whole-file read this epoch, not cut short by truncation and not superseded by a change on disk. Claiming it falsely makes the model skip a read it needs, so any doubt answers false. */
+export function holdsWholeFile(state: { readonly fullReads: number; readonly truncated: boolean; readonly knownChanged: boolean }): boolean {
+  return state.fullReads !== 0 && !state.truncated && !state.knownChanged
+}
+
+/** `ranges` sorted by start with overlapping and directly adjacent ranges joined. */
+export function mergeLineRanges(ranges: ReadonlyArray<readonly [number, number]>): Array<[number, number]> {
+  const merged: Array<[number, number]> = []
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    const last = merged[merged.length - 1]
+    if (last !== undefined && start <= last[1] + 1) last[1] = Math.max(last[1], end)
+    else merged.push([start, end])
+  }
+  return merged
+}
+
+function formatRange([start, end]: readonly [number, number]): string {
+  return start === end ? String(start) : start + '-' + end
+}
+
+/** The sentence telling the model what it already holds ("You already have lines 1-200 and 640-700."), or '' when nothing is on record. A whole-file read is stated as such; more than {@link MAX_NAMED_READ_RANGES} merged ranges name the first ones and count the rest. */
+export function describeReadCoverage(coverage: ReadCoverage): string {
+  if (coverage.wholeFile) return 'You already have the whole file.'
+  const merged = mergeLineRanges(coverage.ranges)
+  if (merged.length === 0) return ''
+  const items = merged.slice(0, MAX_NAMED_READ_RANGES).map(formatRange)
+  const omitted = merged.length - items.length
+  if (omitted > 0) items.push(omitted + ' more ' + (omitted === 1 ? 'range' : 'ranges'))
+  const last = items.pop()!
+  const list = items.length === 0 ? last : items.join(', ') + ' and ' + last
+  const single = merged.length === 1 && merged[0]![0] === merged[0]![1]
+  return 'You already have ' + (single ? 'line ' : 'lines ') + list + '.'
+}
+
 /** Phrases retry advice for a large-file deny based on offset/limit. */
 export function describeSliceAdvice(slice: RequestedSlice, rawAbsPath: string): string {
   const absPath = displaySafePath(rawAbsPath)
@@ -455,7 +498,9 @@ export function truncatedReadDenyMessage(rawPath: string): string {
       : sliceCommand(normalized, target)
     return leadWithCommand(command, 'for one part, or ' + fencedCommand(skeleton) + ' for structure', reason)
   }
-  return leadWithCommand(skeleton, 'for structure, or ' + fencedCommand('token-goat read ' + quotedArg(normalized) + ' ' + quotedArg('SymbolName')) + ' for one function', reason)
+  return structureCommandsRun(rawPath)
+    ? leadWithCommand(skeleton, 'for structure, or ' + fencedCommand('token-goat outline ' + quotedArg(normalized)) + ' for its symbols', reason)
+    : leadWithCommand(firstLinesCommand(normalized), 'to read its first lines', reason)
 }
 
 /** Slices window text directly from disk. */

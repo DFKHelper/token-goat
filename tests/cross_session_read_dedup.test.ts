@@ -175,6 +175,66 @@ describe('Cross-session read dedup', () => {
     expect(result.context).toContain('If its content is already in your context')
     expect(result.context).toContain('token-goat outline')
     expect(result.context).not.toContain('::SymbolName')
+    // Fixture provenance: HAND-DERIVED -- no vague "consider whether" imperative, no skip-the-read advice, and no placeholder command the model cannot run.
+    expect(result.context).not.toMatch(/consider whether/i)
+    expect(result.context).not.toContain('SymbolName')
+    expect(result.context).not.toMatch(/skip the full re-read/i)
+  })
+
+  it('leads a larger file with a runnable structure command, never a placeholder symbol', () => {
+    process.env.TOKEN_GOAT_CROSS_SESSION_READ_DEDUP = '1'
+
+    const repoDir = makeRepo()
+    const filePath = path.join(repoDir, 'big.json')
+    fs.writeFileSync(filePath, JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`key${i}`, i])), null, 2))
+
+    const project = makeProjectAt(repoDir)
+    writeSessionManifest(project.hash, 'sibling-session-id', {
+      files: [{ rel_path: 'big.json', hit_count: 1 }],
+    })
+
+    const result = preReadHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'Read',
+      toolInput: { file_path: filePath },
+      sessionId: getSessionId(),
+      agentId: undefined,
+      raw: { cwd: repoDir },
+    })
+    expectHookType(result, 'context')
+    // Fixture provenance: HAND-DERIVED -- surgicalHint's json branch leads with json-outline (src/hooks_read.ts::surgicalHint).
+    expect(result.context).toMatch(/^Run `token-goat [a-z-]+ "[^"]*big[.]json/)
+    expect(result.context).not.toContain('SymbolName')
+  })
+
+  // Fixture provenance: HAND-DERIVED -- a code file holding only comments has no symbol to name, and a .txt has no headings, so surgicalHint (src/hooks_read.ts) reaches its no-name fallbacks; every command it prints must run as printed.
+  it.each([
+    ['symbol-less.ts', (i: number) => `// comment line ${i}`],
+    ['notes.txt', (i: number) => `plain prose line ${i}`],
+  ])('leads a %s with a command that runs as printed, never a placeholder', (name, line) => {
+    process.env.TOKEN_GOAT_CROSS_SESSION_READ_DEDUP = '1'
+
+    const repoDir = makeRepo()
+    const filePath = path.join(repoDir, name)
+    fs.writeFileSync(filePath, Array.from({ length: 400 }, (_, i) => line(i)).join('\n'))
+
+    const project = makeProjectAt(repoDir)
+    writeSessionManifest(project.hash, 'sibling-session-id', {
+      files: [{ rel_path: name, hit_count: 1 }],
+    })
+
+    const result = preReadHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'Read',
+      toolInput: { file_path: filePath },
+      sessionId: getSessionId(),
+      agentId: undefined,
+      raw: { cwd: repoDir },
+    })
+    expectHookType(result, 'context')
+    expect(result.context).toMatch(/^Run `token-goat /)
+    expect(result.context).not.toContain('SymbolName')
+    expect(result.context).not.toContain('<pattern>')
   })
 
   it('ignores a sibling manifest entry with hit_count 0', () => {

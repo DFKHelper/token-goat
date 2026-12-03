@@ -159,7 +159,7 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       const content = '<DTS:Executable>' + 'x'.repeat(25 * 1024) + '</DTS:Executable>'
       writeFileSync(filePath, content, 'utf8')
 
-      const res = dispatchFileTypeHandler(filePath, content, content.length)
+      const res = dispatchFileTypeHandler(filePath, content, content.length, undefined, undefined, () => 'DTS:Executable[0]')
       expect(res).not.toBeNull()
       expect(res?.shouldBlock).toBe(true)
       expect(res?.message).toContain('SSIS package XML')
@@ -173,7 +173,7 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       const content = '<WorkflowPackage>' + 'y'.repeat(25 * 1024) + '</WorkflowPackage>'
       writeFileSync(filePath, content, 'utf8')
 
-      const res = dispatchFileTypeHandler(filePath, content, content.length)
+      const res = dispatchFileTypeHandler(filePath, content, content.length, undefined, undefined, () => 'WorkflowPackage[0]')
       expect(res).not.toBeNull()
       expect(res?.shouldBlock).toBe(true)
       expect(res?.message).toContain('workflow package XML')
@@ -195,10 +195,9 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       })
       const out = preReadHandler(event)
       expectHookType(out, 'context')
-      expect(out.context).toContain('Note: token-goat available for this file type.')
+      expect(out.context).toContain('token-goat available for this file type, consider xml-outline first')
       expect(out.context).toContain('token-goat xml-outline')
-      expect(out.context).toContain('"root.child"')
-      expect(out.context).toContain('--xpath "//root/child"')
+      expect(out.context).not.toContain('xml-query')
     })
 
     it('emits pre-read runtime nudge on moderate-sized markdown reads', () => {
@@ -278,7 +277,7 @@ describe('XML, DTSX, AMPKG, XAML runtime recognition & terminal XML interception
       expect(out.message).toContain('Sequential line-range paging detected on')
       expect(out.message).toContain('Further line-range Read/view requests are blocked')
       expect(out.message).toContain('token-goat xml-outline')
-      expect(out.message).toContain('token-goat xml-query')
+      expect(out.message).not.toContain('xml-query')
     })
   })
 })

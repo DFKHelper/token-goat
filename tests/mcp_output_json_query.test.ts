@@ -583,7 +583,7 @@ describe('spilled JSON file read intercepts', () => {
     const bigJson = JSON.stringify({
       issues: Array.from({ length: 300 }, (_, i) => ({ id: i, key: `KEY-${i}`, pad: 'a'.repeat(80) })),
     })
-    const res = handleJson('/tmp/sandbox/content.json', bigJson)
+    const res = handleJson('/tmp/sandbox/content.json', bigJson, undefined, () => 'issues')
     expect(res.shouldBlock).toBe(true)
     expect(res.message).toContain('oversized tool output spill')
     expect(res.message).toContain('Do not read it whole with Read/read_file')

@@ -216,7 +216,7 @@ describe('preReadHandler', () => {
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('already read this session')
-      expect(result.context).toContain('token-goat read/section/symbol')
+      expect(result.context).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
     }
   })
 
@@ -294,8 +294,9 @@ describe('preReadHandler', () => {
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain('already read this session')
-      expect(result.message).toContain('token-goat read')
-      expect(result.message).toContain('SymbolName')
+      expect(result.message).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
+      expect(result.message).not.toContain('token-goat skeleton')
+      expect(result.message).not.toContain('SymbolName')
       expect(result.message).not.toContain('To edit it anyway')
       expect(result.message).not.toContain('token-goat replace')
     }
@@ -466,6 +467,38 @@ describe('preReadHandler', () => {
   })
 
   // Regression: hints.protect_recent_reads was defined, validated, persisted, and displayed in config.ts but had zero consumers -- neither reread-deny call site (the doc/source diff-on-reread branch, nor the generic re-read-dedup fallback) exempted recently-read files, so the deny fired on the very first re-read regardless of how recently the file had been touched.
+  describe('large structured first read prints a query on a real name (production resolver wiring)', () => {
+    // HAND-DERIVED: each body is synthetic and sized past its FILE_TYPE_THRESHOLDS entry (json, yaml and xml are all 20,000 B); the first key or element is the one the body writes first, so the expected command is read off this layout, not off the hint code. No resolver is injected: preReadHandler runs the production path.
+    const cases: Array<{ label: string; basename: string; body: string; command: (p: string) => string }> = [
+      {
+        label: 'JSON',
+        basename: 'wired.json',
+        body: JSON.stringify(Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`alpha${i}`, { index: i, label: `entry number ${i}` }]))),
+        command: (p) => `token-goat json-query "${p}" "alpha0"`,
+      },
+      {
+        label: 'YAML',
+        basename: 'wired.yaml',
+        body: Array.from({ length: 1000 }, (_, i) => `beta${i}:\n  replicas: ${i}\n  image: registry.example/beta${i}:latest\n`).join(''),
+        command: (p) => `token-goat yaml-query "${p}" "beta0"`,
+      },
+      {
+        label: 'XML',
+        basename: 'wired.xml',
+        body: '<root>\n' + Array.from({ length: 1000 }, (_, i) => `  <node id="${i}">value ${i} with some padding text</node>`).join('\n') + '\n</root>\n',
+        command: (p) => `token-goat xml-query "${p}" "root/node[0]"`,
+      },
+    ]
+    for (const c of cases) {
+      it(`names the real first ${c.label} key or element in its query line`, () => {
+        const p = makeTmpFileNamed(c.basename, c.body)
+        const result = preReadHandler(readEvent(p))
+        const message = result.hookType === 'deny' ? result.message : ''
+        expect(message).toContain(c.command(normalizePath(p)))
+      })
+    }
+  })
+
   describe('hints.protect_recent_reads wiring', () => {
     afterEach(() => {
       invalidateConfigCache()
@@ -832,7 +865,7 @@ content here` },
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('is large')
-      expect(result.context).toContain('token-goat skeleton')
+      expect(result.context).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
     }
   })
 
@@ -843,7 +876,7 @@ content here` },
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain('is very large')
-      expect(result.message).toContain('token-goat skeleton')
+      expect(result.message).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
       expect(result.message).toContain('To edit it anyway')
       expect(result.message).toContain('token-goat replace')
     }
@@ -1585,8 +1618,8 @@ Examples here`
     const result = preReadHandler(event)
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
-      expect(result.message).toContain('"Usage"')
-      expect(result.message).not.toContain('"Introduction"')
+      expect(result.message).toContain('::Usage"')
+      expect(result.message).not.toContain('::Introduction"')
     }
   })
 
@@ -1610,8 +1643,8 @@ Examples here`
     const result = preReadHandler(event)
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
-      expect(result.message).toContain('"Introduction"')
-      expect(result.message).not.toContain('"Usage"')
+      expect(result.message).toContain('::Introduction"')
+      expect(result.message).not.toContain('::Usage"')
     }
   })
 
@@ -1626,8 +1659,8 @@ Examples here`
     const result = preReadHandler(event)
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
-      expect(result.message).toContain('"Introduction"')
-      expect(result.message).not.toContain('"Usage"')
+      expect(result.message).toContain('::Introduction"')
+      expect(result.message).not.toContain('::Usage"')
     }
   })
 
@@ -1646,8 +1679,8 @@ Examples here`
     const result = preReadHandler(event)
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
-      expect(result.message).toContain('"Introduction"')
-      expect(result.message).not.toContain('"Usage"')
+      expect(result.message).toContain('::Introduction"')
+      expect(result.message).not.toContain('::Usage"')
     }
   })
 
@@ -1670,7 +1703,7 @@ Examples here`
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain(`token-goat outline "${normalized}"`)
-      expect(result.message).not.toContain('"Introduction"')
+      expect(result.message).not.toContain('::Introduction"')
     }
   })
 
@@ -2144,7 +2177,7 @@ Some content that makes the file large enough`
       expect(result.message).toContain('License')
       // None of the hardcoded, nonexistent well-known sections should appear as a `token-goat section` suggestion.
       expect(result.message).not.toContain('"Install"')
-      expect(result.message).not.toContain('"Usage"')
+      expect(result.message).not.toContain('::Usage"')
       expect(result.message).not.toContain('"API"')
       expect(result.message).not.toContain('"Configuration"')
       expect(result.message).not.toContain('"Getting Started"')
@@ -2503,8 +2536,8 @@ content here` },
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
       expect(result.message).toContain('truncated on last read')
-      expect(result.message).toContain('token-goat skeleton')
-      expect(result.message).toContain('token-goat read')
+      expect(result.message).toMatch(/token-goat read "[^"]*\.bin::1-80"` to read its first lines/)
+      expect(result.message).not.toContain('SymbolName')
     }
   })
 
@@ -3263,7 +3296,7 @@ content here` },
     })
   })
 
-  it('flag ON: re-read of an unchanged .txt names a grep, never section (a .txt has no headings)', () => {
+  it('flag ON: re-read of an unchanged .txt names a first-lines read, never section or a grep placeholder (a .txt has no headings)', () => {
     pinProtectRecentReadsToZero()
     withDiffFlag(true, () => {
       const content = 'plain line one\nplain line two\nplain line three\n'
@@ -3274,9 +3307,10 @@ content here` },
       expect(result.hookType).toBe('deny')
       if (result.hookType === 'deny') {
         expect(result.message).toContain('unchanged since last read')
-        // HAND-DERIVED from the CAPTURE in tests/bash_deny_names_a_runnable_target.test.ts: `section` on a .txt exits 1 ("has no headings"), `grep` exits 0
-        expect(result.message).toContain('token-goat grep')
+        // HAND-DERIVED from the CAPTURE in tests/bash_deny_names_a_runnable_target.test.ts: `section` on a .txt exits 1 ("has no headings"); a grep here would need a pattern the hint cannot know, so the lead is a read of the first lines
+        expect(result.message).toMatch(/token-goat read "[^"]*\.txt::1-\d+"/)
         expect(result.message).not.toContain('token-goat section')
+        expect(result.message).not.toContain('<pattern>')
       }
     })
   })
@@ -4112,7 +4146,7 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
 
       expect(result.hookType).toBe('deny')
       if (result.hookType === 'deny') {
-        expect(result.message).toContain(`token-goat section "${normalizePath(p)}" "Indexed Heading"`)
+        expect(result.message).toContain(`token-goat section "${normalizePath(p)}::Indexed Heading"`)
       }
     })
 
@@ -4132,7 +4166,7 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
         expect(result.context).not.toContain('[tg]')
         expect(result.context).not.toContain('[token-goat:')
         expect(result.context).not.toContain('&#91;')
-        expect(result.context).toContain(`token-goat read "${normalizePath(p)}" "1-80"`)
+        expect(result.context).toContain(`token-goat read "${normalizePath(p)}::1-80"`)
       }
     })
 
@@ -4153,7 +4187,7 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       expect(quoted).not.toContain('\\"')
       const backtick = hintFor('Use `x')
       expect(backtick).not.toContain('Use `x')
-      expect(backtick).toContain('"1-80"')
+      expect(backtick).toContain('::1-80')
     })
 
     // Regression (cap-before-predicate): surgicalHint's index-backed branches queried `limit: 3` and only then dropped the names escapeHintName refuses, so the cap decided which symbols the drop could ever consider. Three unusable labels at the top of a file exhausted the window and the hint fell back to the generic `::SymbolName` placeholder even though the file went on to hold perfectly good ones. The sibling branch -- the one that runs when the file's content is already in hand -- filters first and slices to 3 after; the two are meant to produce the same hint from the same file. Terraform is the fixture for the same reason as the test below: `.tf` reaches the generic `else` branch with no outline branch ahead of it, and a resource label is a real vector for a marker character. HAND-DERIVED: three marker-bearing labels is one more than the retired cap could see past, computed from that cap's own value rather than from this fix's output.
@@ -4178,7 +4212,7 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       }
     })
 
-    // Same defect, the non-doc branch: querySymbols samples for a non-doc, non-section, non-dispatched file (the `else` branch of surgicalHint) come from the index too, and a Terraform resource label is a real vector for a marker character -- `resource "type" "[tg] ..." {` is ordinary HCL and terraform_idx.ts's extractTerraform indexes the label verbatim (joined with the type) as a `tf_resource` symbol name. .tf is neither a doc extension, a section extension, nor in DISPATCHED_FILE_TYPE_EXTS, so it reaches the same generic large-file quietContextOutput branch as the markdown case above. Same fix, same reasoning: read_spec.ts resolves the literal symbol name, so an escaped `&#91;tg]` label would still be unrunnable; dropping it falls back to the generic `SymbolName` placeholder in the suggested `token-goat read` command.
+    // Same defect, the non-doc branch: querySymbols samples for a non-doc, non-section, non-dispatched file (the `else` branch of surgicalHint) come from the index too, and a Terraform resource label is a real vector for a marker character -- `resource "type" "[tg] ..." {` is ordinary HCL and terraform_idx.ts's extractTerraform indexes the label verbatim (joined with the type) as a `tf_resource` symbol name. .tf is neither a doc extension, a section extension, nor in DISPATCHED_FILE_TYPE_EXTS, so it reaches the same generic large-file quietContextOutput branch as the markdown case above. Same fix, same reasoning: read_spec.ts resolves the literal symbol name, so an escaped `&#91;tg]` label would still be unrunnable; dropping it falls back to the structure commands, which run without a symbol name.
     it('drops a marker-bearing indexed Terraform resource label and falls back to the generic hint', () => {
       const p = path.join(os.tmpdir(), `tg-indexed-marker-tf-${process.pid}-${Math.random().toString(36).slice(2)}.tf`)
       const padding = '# ' + 'x'.repeat(150 * 1024) + '\n'
@@ -4195,12 +4229,13 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
         expect(result.context).not.toContain('[tg]')
         expect(result.context).not.toContain('[token-goat:')
         expect(result.context).not.toContain('&#91;')
-        expect(result.context).toContain('SymbolName')
+        expect(result.context).not.toContain('SymbolName')
+        expect(result.context).toContain('token-goat skeleton')
       }
     })
 
     // HAND-DERIVED: a 400-line function body computed independently of the threshold this test pins. Regression: surgicalHint's fileContent-available branch (extractQuickSymbolSamples) named a real symbol for `token-goat read "file::Symbol"` with no size check at all, even though the DB already knew the symbol's true span -- so a file this large in the large-file quietContextOutput channel pointed at a whole-body read of a symbol nearly as big as the file itself. The fix consults the index as a size check even on this content-derived path and swaps in a grep -C slice once the named symbol clears the large-symbol threshold.
-    it('swaps a whole-body read for a grep -C slice when the fileContent-derived symbol name resolves to an oversized indexed span', () => {
+    it('swaps a whole-body read for a line slice when the fileContent-derived symbol name resolves to an oversized indexed span', () => {
       const p = path.join(os.tmpdir(), `tg-large-symbol-content-${process.pid}-${Math.random().toString(36).slice(2)}.js`)
       const bodyLines = Array.from({ length: 400 }, (_, i) => `  step${i}()`).join('\n')
       const content = `function bigFn() {\n${bodyLines}\n}\n` + '// ' + 'x'.repeat(150 * 1024)
@@ -4214,7 +4249,8 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       expect(result.hookType).toBe('context')
       if (result.hookType === 'context') {
         expect(result.context).not.toContain('read "' + normalizePath(p) + '::bigFn"')
-        expect(result.context).toContain('grep "<pattern>" "' + normalizePath(p) + '" -C 15 --symbol')
+        expect(result.context).not.toContain('<pattern>')
+        expect(result.context).toContain('read "' + normalizePath(p) + '@1-100"')
         expect(result.context).toContain('scope "' + normalizePath(p) + ':')
       }
     })

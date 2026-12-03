@@ -5,7 +5,7 @@ import { fenceUntrustedFileContent } from '../injection_scan.js'
 import { redactReadText } from '../fence_cap.js'
 import { loadConfig } from '../config.js'
 import { redactSecrets } from '../secret_redact.js'
-import { canQuoteArg, fencedCommand, quotedArg, quotedArgs, xmlQueryExamples, xmlXPathQueryCommand } from '../hint_suggestion_guard.js'
+import { canQuoteArg, fencedCommand, quotedArg, quotedArgs, xmlXPathQueryCommand } from '../hint_suggestion_guard.js'
 import { displaySafePath } from '../paths.js'
 import { sourceLines } from '../source_lines.js'
 
@@ -319,13 +319,12 @@ export function handleSvg(filePath: string, content: string, contentLengthHint?:
 }
 
 /** XML handler — blocks when file exceeds threshold (20 KB). Supports XML, DTSX (SSIS), AMPKG (workflow packages), XAML. */
-export function handleXml(filePath: string, content: string, contentLengthHint?: number): FileTypeResult {
+export function handleXml(filePath: string, content: string, contentLengthHint?: number, resolveQueryArg?: QueryArgResolver): FileTypeResult {
   const length = contentLengthHint ?? content.length
   const ext = filePath.split('.').pop()?.toLowerCase() ?? 'xml'
   const threshold = ext === 'dtsx' || ext === 'ampkg' || ext === 'xaml' ? FILE_TYPE_THRESHOLDS[ext] : FILE_TYPE_THRESHOLDS.xml
   if (length < threshold) return { shouldBlock: false, message: '' }
 
-  const queries = xmlQueryExamples(filePath)
   const typeLabel = ext === 'dtsx' ? 'SSIS package XML (.dtsx)' : ext === 'ampkg' ? 'workflow package XML (.ampkg)' : ext === 'xaml' ? 'XAML (.xaml)' : 'XML'
 
   if (previewUnavailable(content, length)) {
@@ -333,8 +332,8 @@ export function handleXml(filePath: string, content: string, contentLengthHint?:
       shouldBlock: true,
       message: [
         `Large ${typeLabel} file (${formatBytes(length)}) — too large to preview (exceeds the in-hook scan cap).`,
-        `Inspect structure: ${queries.outline}`,
-        `Query nodes: ${queries.path} (dot path) or ${queries.xpath} (XPath)`,
+        `Inspect structure: token-goat xml-outline ${quotedArg(filePath)}`,
+        ...xmlQueryLines(filePath, 'Query nodes', resolveQueryArg),
       ].join('\n'),
     }
   }
@@ -343,8 +342,8 @@ export function handleXml(filePath: string, content: string, contentLengthHint?:
     shouldBlock: true,
     message: [
       `Large ${typeLabel} file (${formatBytes(length)}).`,
-      `Inspect hierarchy: ${queries.outline}`,
-      `Query specific elements: ${queries.path} (dot path) or ${queries.xpath} (XPath)`,
+      `Inspect hierarchy: token-goat xml-outline ${quotedArg(filePath)}`,
+      ...xmlQueryLines(filePath, 'Query specific elements', resolveQueryArg),
     ].join('\n'),
   }
 }
@@ -583,11 +582,28 @@ export function handleParquet(filePath: string): FileTypeResult {
   }
 }
 
+/** Supplies the real query argument (a top-level key, or an XML element path) the file holds, or null; a handler with no resolver prints no query line, because a placeholder path is a command that cannot run. Injected by the one production caller (hooks_read) rather than imported, since hint_target imports hooks_read and a direct import closes a cycle that reads FILE_TYPE_THRESHOLDS before it is initialised. */
+export type QueryArgResolver = (format: 'json' | 'yaml' | 'xml') => string | null
+
+/** The query lines of a hint for a large JSON or YAML file: the query command (and, for a spill file, the mcp-output slice) on a top-level key the file really holds, and none when it holds no key to name. */
+function keyQueryLines(filePath: string, format: 'json' | 'yaml', isSpill: boolean, resolveQueryArg: QueryArgResolver | undefined): string[] {
+  const arg = resolveQueryArg?.(format) ?? null
+  if (arg === null) return []
+  const [quoted, query] = quotedArgs(filePath, arg)
+  if (format === 'yaml') return [`Query subtree: token-goat yaml-query ${quoted} ${query}`]
+  return [`Query subtree: token-goat json-query ${quoted} ${query}`, isSpill ? `Slice spill: token-goat mcp-output --file ${quoted} --json-query ${query}` : '']
+}
+
+/** The xml-query line for the first child of the root element the file really holds, or none. */
+function xmlQueryLines(filePath: string, label: string, resolveQueryArg: QueryArgResolver | undefined): string[] {
+  const arg = resolveQueryArg?.('xml') ?? null
+  return arg === null ? [] : [`${label}: token-goat xml-query ${quotedArgs(filePath, arg).join(' ')}`]
+}
+
 /** JSON handler — blocks when file exceeds threshold. */
-export function handleJson(filePath: string, content: string, contentLengthHint?: number): FileTypeResult {
+export function handleJson(filePath: string, content: string, contentLengthHint?: number, resolveQueryArg?: QueryArgResolver): FileTypeResult {
   const length = contentLengthHint ?? content.length
   if (length < FILE_TYPE_THRESHOLDS.json) return { shouldBlock: false, message: '' }
-  const [quoted, query] = quotedArgs(filePath, '<path>')
 
   const isSpill = /(?:^|[/\\])content\.json$/i.test(filePath) || /[/\\](?:tmp|temp)[/\\]/i.test(filePath)
   const spillHeader = isSpill
@@ -602,8 +618,7 @@ export function handleJson(filePath: string, content: string, contentLengthHint?
           ? `This file appears to be an oversized tool output spill (${formatBytes(length)}) — too large to preview (exceeds the in-hook scan cap).`
           : `Large JSON file (${formatBytes(length)}) — too large to preview (exceeds the in-hook scan cap).`,
         `See structure: token-goat json-outline ${quotedArg(filePath)}`,
-        `Query subtree: token-goat json-query ${quoted} ${query}`,
-        isSpill ? `Slice spill: token-goat mcp-output --file ${quoted} --json-query ${query}` : '',
+        ...keyQueryLines(filePath, 'json', isSpill, resolveQueryArg),
       ].filter(Boolean).join('\n'),
     }
   }
@@ -631,14 +646,13 @@ export function handleJson(filePath: string, content: string, contentLengthHint?
       spillHeader,
       summary ? fenceListed(summary) : '',
       `See structure: token-goat json-outline ${quotedArg(filePath)}`,
-      `Query subtree: token-goat json-query ${quoted} ${query}`,
-      isSpill ? `Slice spill: token-goat mcp-output --file ${quoted} --json-query ${query}` : '',
+      ...keyQueryLines(filePath, 'json', isSpill, resolveQueryArg),
     ].filter(Boolean).join('\n'),
   }
 }
 
 /** YAML handler — blocks when file exceeds threshold. */
-export function handleYaml(filePath: string, content: string, contentLengthHint?: number): FileTypeResult {
+export function handleYaml(filePath: string, content: string, contentLengthHint?: number, resolveQueryArg?: QueryArgResolver): FileTypeResult {
   const length = contentLengthHint ?? content.length
   if (length < FILE_TYPE_THRESHOLDS.yaml) return { shouldBlock: false, message: '' }
 
@@ -647,8 +661,8 @@ export function handleYaml(filePath: string, content: string, contentLengthHint?
     message: [
       `Large YAML file (${formatBytes(length)}).`,
       `See structure: token-goat yaml-outline ${quotedArg(filePath)}`,
-      `Query subtree: token-goat yaml-query ${quotedArgs(filePath, '<path>').join(' ')}`,
-    ].join('\n'),
+      ...keyQueryLines(filePath, 'yaml', false, resolveQueryArg),
+    ].filter(Boolean).join('\n'),
   }
 }
 
@@ -704,6 +718,7 @@ export function dispatchFileTypeHandler(
   contentLengthHint?: number,
   host: FileTypeHost = {},
   head?: Buffer,
+  resolveQueryArg?: QueryArgResolver,
 ): FileTypeResult | null {
   const ext = filePath.split('.').pop()?.toLowerCase() ?? ''
 
@@ -714,7 +729,7 @@ export function dispatchFileTypeHandler(
 
   if (ext === 'pdf') return handlePdf(filePath, effectiveLength, host)
   if (ext === 'svg') return handleSvg(filePath, content, effectiveLength)
-  if (['xml', 'dtsx', 'ampkg', 'xaml'].includes(ext)) return handleXml(filePath, content, effectiveLength)
+  if (['xml', 'dtsx', 'ampkg', 'xaml'].includes(ext)) return handleXml(filePath, content, effectiveLength, resolveQueryArg)
   if (['html', 'htm', 'xhtml'].includes(ext)) return handleHtml(filePath, content, effectiveLength)
   if (['txt', 'log', 'out', 'err', 'trace'].includes(ext)) return handleTxt(filePath, content, effectiveLength, head)
   if (ext === 'xlsx') return handleXlsx(filePath)
@@ -725,8 +740,8 @@ export function dispatchFileTypeHandler(
   if (ext === 'parquet') return handleParquet(filePath)
   if (ext === 'csv' || ext === 'tsv') return handleCsv(filePath, content, effectiveLength)
   if (ext === 'vtt' || ext === 'srt') return handleTranscript(filePath, content, effectiveLength)
-  if (ext === 'json') return handleJson(filePath, content, effectiveLength)
-  if (['yaml', 'yml'].includes(ext)) return handleYaml(filePath, content, effectiveLength)
+  if (ext === 'json') return handleJson(filePath, content, effectiveLength, resolveQueryArg)
+  if (['yaml', 'yml'].includes(ext)) return handleYaml(filePath, content, effectiveLength, resolveQueryArg)
   if (ext === 'jsonl') return handleJsonl(filePath, content, effectiveLength)
 
   // Generic catch-all
