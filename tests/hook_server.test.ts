@@ -674,12 +674,21 @@ describe('busy servers', () => {
         'const { callServer } = await import(pathToFileURL(clientPath).href)',
         'const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined))',
         // The slow request's command takes a moment to run, and the slot is rightly busy until it has, so the call is retried until it is served or the deadline passes. Matching the sibling test above, handshakeMs is raised past its 150ms fallback default so a loaded CI runner does not fail a test that is about whether a stalled reader blocks the next caller, not handshake latency tuning.
-        'const deadline = Date.now() + 25000',
+        'const started = Date.now()',
+        'const deadline = started + 25000',
+        'const tally = {}',
         'let served = false',
+        'let firstServedMs = null',
         'while (!served && Date.now() < deadline) {',
-        "  served = (await callServer({ kind: 'hook', event: 'pre_tool_use', input, elapsedMs: performance.now(), env, cwd: process.cwd() }, { handshakeMs: 10000 })) !== undefined",
+        "  const reply = await callServer({ kind: 'hook', event: 'pre_tool_use', input, elapsedMs: performance.now(), env, cwd: process.cwd() }, { handshakeMs: 10000 })",
+        "  const kind = reply === undefined ? 'undefined' : typeof reply === 'string' ? reply : 'served'",
+        '  tally[kind] = (tally[kind] ?? 0) + 1',
+        '  served = reply !== undefined',
+        '  if (served) firstServedMs = Date.now() - started',
         '  if (!served) await new Promise((r) => setTimeout(r, 200))',
         '}',
+        // Diagnostic for the next CI run: how the window was spent (attempts by outcome, and when the first served answer arrived), so a miss names whether the slot stayed busy or never answered.
+        "process.stderr.write(JSON.stringify({ served, firstServedMs, elapsedMs: Date.now() - started, tally }) + '\\n')",
         'process.stdout.write(String(served))',
         '',
       ].join('\n'),
@@ -687,7 +696,7 @@ describe('busy servers', () => {
     const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' }, session_id: 'slow-reader' })
     const run = await runNodeAsync(sb, [driver, path.join(path.dirname(sb.bundle), 'token-goat-hook-client.mjs'), input], {})
     expect(run.status, run.stderr).toBe(0)
-    expect(run.stdout).toBe('true')
+    expect(run.stdout, run.stderr).toBe('true')
     slow.resume()
     const reply = await slow.reply
     expect(reply.ok).toBe(true)
