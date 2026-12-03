@@ -5,7 +5,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { groupHasLiveMember, stillRunning, type TreeEndSeam } from './process_gone.js'
+import { LEADER_TREE_END, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
 
@@ -195,12 +195,12 @@ export function terminateProcessTree(pid: number, force: boolean, outcome?: { ta
     }
     return force ? endedAfterKill(pid) : true
   }
-  return force ? endedAfterKill(pid, groupHasLiveMember) : true
+  return force ? endedAfterKill(pid, LEADER_TREE_END) : true
 }
 
 /** After a SIGKILL, whether *pid* (and, for a group kill, its group) is observed gone; one still seen running past the bounded checks is named on stderr. */
-function endedAfterKill(pid: number, groupBusy?: TreeEndSeam['groupBusy']): boolean {
-  const survivors = stillRunning([pid], groupBusy ? { groupBusy } : {})
+function endedAfterKill(pid: number, seam: TreeEndSeam = {}): boolean {
+  const survivors = stillRunning([pid], seam)
   if (survivors.length === 0) return true
   process.stderr.write(`[token-goat: pid ${pid} still running after SIGKILL]\n`)
   return false
