@@ -255,22 +255,18 @@ export function killChildrenOfExitedRootOutcomes(root: number, spawnedAt: number
   const rows = deps.rows()
   if (rows === null) return { result: { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }, outcomes }
   const notes = new Set<string>()
-  let waited = false
   for (const [pid, ppid, created] of rows) {
     if (pid === undefined || !Number.isInteger(pid) || ppid !== root || created === undefined || !Number.isFinite(created)) continue
     if (created < spawnedAt || created > exitedAt) continue
-    // Once an earlier end has waited, a later pid may have exited and been reused: its creation time must still match.
-    if (waited) {
-      const recheck = deps.recheck(pid, root, created)
-      if (recheck !== 'same') {
-        const latest: Identity = recheck === 'unreadable' ? 'unknown' : recheck
-        outcomes.set(pid, decideOutcome({ signalled: false, deadlinePassed: false, latest, aliveAfter: latest !== 'exited' }))
-        if (recheck === 'unreadable') notes.add('the process list could not be re-read, so a later child of the exited shell was not ended')
-        continue
-      }
+    // Every child is re-read before its signal: a pid may have exited and been reused since the table read.
+    const recheck = deps.recheck(pid, root, created)
+    if (recheck !== 'same') {
+      const latest: Identity = recheck === 'unreadable' ? 'unknown' : recheck
+      outcomes.set(pid, decideOutcome({ signalled: false, deadlinePassed: false, latest, aliveAfter: latest !== 'exited' }))
+      if (recheck === 'unreadable') notes.add('the process list could not be re-read, so a child of the exited shell was not ended')
+      continue
     }
     const killed = deps.kill(pid)
-    waited = true
     outcomes.set(pid, decideOutcome({ signalled: true, deadlinePassed: false, latest: 'ours', aliveAfter: !killed.ok }))
     if (!killed.ok) notes.add(killed.note ?? 'a child of the exited shell could not be ended')
   }

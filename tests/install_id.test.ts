@@ -125,6 +125,18 @@ describe('install id ownership', () => {
     expect(ownsInstallId(`node ${entry} --worker-daemon --install-id ${ID} --data-dir /x`, ID)).toBe(true)
   })
 
+  // HAND-DERIVED: argv of `--note "x <token> y"` is one argument, so the pair is not there; the quoted `--install-id=<id>` is one argument and is ours.
+  it('owns the id only as its own argument, never as text inside another quoted argument', () => {
+    expect(ownsInstallId(`node ${entry} --worker-daemon --note "x --install-id ${ID} y"`, ID)).toBe(false)
+    expect(ownsInstallId(`node ${entry} --worker-daemon --note "--install-id ${ID}"`, ID)).toBe(false)
+    expect(ownsInstallId(`node ${entry} --worker-daemon --note "--install-id=${ID}"`, ID)).toBe(true)
+  })
+
+  // HAND-DERIVED: a Windows path with an apostrophe is not a quote, so the id after it still counts.
+  it('reads an apostrophe inside a double-quoted path as text, so the id after it still counts', () => {
+    expect(ownsInstallId(`node ${entry} --worker-daemon --data-dir "C:/Users/O'Brien/.token-goat" --install-id ${ID}`, ID)).toBe(true)
+  })
+
   it('refuses another install, a prefix of ours, our id followed by more hex, and a line with no token', () => {
     expect(ownsInstallId(`node ${entry} --worker-daemon --install-id ${OTHER}`, ID)).toBe(false)
     expect(ownsInstallId(`node ${entry} --worker-daemon --install-id ${ID.slice(0, 16)}${OTHER.slice(16)}`, ID)).toBe(false)

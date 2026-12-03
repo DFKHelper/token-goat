@@ -217,10 +217,49 @@ export function withoutOwnerToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key]) => key !== OWNER_TOKEN_VAR))
 }
 
-/** Whether `cmd` carries `--install-id <id>` (or `=<id>`) with exactly `id` as the whole value. */
+/** Whether `cmd` has `--install-id <id>` (or `=<id>`) as its own argument, with `id` exactly. */
 export function ownsInstallId(cmd: string, id: string): boolean {
   if (!INSTALL_ID_PATTERN.test(id)) return false
-  return new RegExp(`(?:^|\\s)--install-id(?:\\s+|=)${id}(?=\\s|$)`).test(cmd)
+  const args = argvOf(cmd)
+  return args.some((arg, i) => arg === `--install-id=${id}` || (arg === '--install-id' && args[i + 1] === id))
+}
+
+// MSVCRT argv split: spaces split outside double quotes; 2n backslashes before a quote leave n, then toggle.
+function argvOf(cmd: string): string[] {
+  // limit: POSIX ps args= drops quotes, so a quoted pair reads as ours; revisit-when: POSIX argv keeps quotes
+  const args: string[] = []
+  let arg = ''
+  let started = false
+  let quoted = false
+  let slashes = 0
+  for (const ch of cmd) {
+    if (ch === '\\') {
+      slashes++
+      continue
+    }
+    if (ch === '"') {
+      arg += '\\'.repeat(slashes >> 1)
+      if (slashes % 2 === 1) arg += '"'
+      else quoted = !quoted
+      started = true
+      slashes = 0
+      continue
+    }
+    arg += '\\'.repeat(slashes)
+    if (slashes > 0) started = true
+    slashes = 0
+    if (!quoted && (ch === ' ' || ch === '\t')) {
+      if (started) args.push(arg)
+      arg = ''
+      started = false
+      continue
+    }
+    arg += ch
+    started = true
+  }
+  arg += '\\'.repeat(slashes)
+  if (started || slashes > 0) args.push(arg)
+  return args
 }
 
 /** Whether `cmd` carries an `--install-id` with any value: a resident with none is unconfirmed. */

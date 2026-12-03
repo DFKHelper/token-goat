@@ -56,7 +56,7 @@ describe('decideOutcome', () => {
 })
 
 describe('killChildrenOfExitedRootOutcomes', () => {
-  // HAND-DERIVED: root 10, window [0, 100]; rows are [pid, ppid, created]. The first child is killed, which makes the later ones need a re-read.
+  // HAND-DERIVED: root 10, window [0, 100]; rows are [pid, ppid, created]. The rows are a snapshot, so every child is re-read before its signal.
   const ROWS = [[11, 10, 5], [12, 10, 6], [13, 10, 7], [14, 10, 8]]
   const answers: Record<number, 'same' | 'exited' | 'reused' | 'unreadable'> = { 12: 'exited', 13: 'reused', 14: 'unreadable' }
 
@@ -66,10 +66,21 @@ describe('killChildrenOfExitedRootOutcomes', () => {
 
     const { result, outcomes } = killChildrenOfExitedRootOutcomes(10, 0, 100, deps)
 
-    expect(killed, 'only the first child is signalled; later ones are re-read first').toEqual([11])
+    expect(killed, 'only the first child is signalled; every child is re-read first').toEqual([11])
     expect([...outcomes]).toEqual([[11, 'retired'], [12, 'skippedGone'], [13, 'notOurs'], [14, 'unconfirmed']])
     expect(result.ok, 'an unreadable re-read must not report a clean end').toBe(false)
     expect([...outcomes.keys()].sort(), 'every child in the window has an outcome').toEqual([11, 12, 13, 14])
+  })
+
+  // HAND-DERIVED: the first row is stale (its pid was reused after the table was read), so it must not be signalled.
+  it('re-reads the first child before signalling it, as it does the later ones', () => {
+    const killed: number[] = []
+    const deps: ExitedRootDeps = { rows: () => [[11, 10, 5]], recheck: () => 'reused', kill: (pid) => { killed.push(pid); return { ok: true } } }
+
+    const { outcomes } = killChildrenOfExitedRootOutcomes(10, 0, 100, deps)
+
+    expect(killed, 'a reused pid is never signalled, even as the first child').toEqual([])
+    expect(outcomes.get(11)).toBe('notOurs')
   })
 
   it('reports a child whose kill failed as a survivor', () => {
