@@ -100,6 +100,11 @@ const LINEAR_BY_DESIGN: ReadonlyArray<{ file: string; group: string; reason: str
     group: String.raw`(?:[A-Za-z0-9_. +-]|\\[|()])`,
     reason: 'the alternatives start with disjoint characters (a class without a backslash, a backslash) and have fixed length',
   },
+  {
+    file: 'unbounded_walk_tools.ts',
+    group: String.raw`(?:\/{1,2}[a-z][^/]*)`,
+    reason: 'every iteration opens with a slash that its class cannot consume and that run is followed by a letter, so iteration boundaries are fixed and the lazy star costs one check per iteration',
+  },
 ]
 
 /** RegExp calls whose first argument is computed, keyed by file and its exact source text, each with the reason it is safe. */
@@ -113,6 +118,16 @@ const COMPUTED_ARG_ALLOWED: ReadonlyArray<{ file: string; arg: string; reason: s
     file: 'unbounded_walk_words.ts',
     arg: 'String.raw' + '`^(?:(/)(.*)|(${HOME_PREFIX})(?:[\\\\/](.*))?)$`',
     reason: 'HOME_PREFIX is a fixed alternation of literals and a one-class star; no group in the pattern repeats',
+  },
+  {
+    file: 'unbounded_walk_words.ts',
+    arg: 'String.raw' + '`^(?![\\\\/]{2}[?.][\\\\/])(?:/+|(?:${HOME_NAMES})[\\\\/]+)${GLOB_SEGMENT}(?:[\\\\/].*)?$`',
+    reason: 'HOME_NAMES is a fixed alternation of literals and GLOB_SEGMENT is two class stars split by a mandatory glob character; no group in the pattern repeats',
+  },
+  {
+    file: 'unbounded_walk_words.ts',
+    arg: 'String.raw' + '`^(?:/(?:mnt|cygdrive)/+[A-Za-z]|/[A-Za-z]|[A-Za-z]:)[\\\\/]+${GLOB_SEGMENT}[\\\\/].*$`',
+    reason: 'the drive prefix is a fixed alternation of literals and GLOB_SEGMENT is two class stars split by a mandatory glob character; no group in the pattern repeats',
   },
 ]
 

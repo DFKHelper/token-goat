@@ -1,9 +1,9 @@
 /** Refuses a shell command that walks a whole filesystem root or the home directory with no depth bound, or that starts the Windows `find.exe` text search with nothing to read, because both outlive a timed-out shell and keep burning CPU. The scanner here is its own because the shared ones lose what this rule reads: `shlexSplit` consumes backslashes (so `C:\` and `C:\Windows\System32\find.exe` stop being paths) and `splitShellSegments` drops which operator joined two commands (a piped `find "x"` reads stdin, a chained one waits on it forever) and does not split a subshell. */
 import { refuse, scan, MAX_NESTING, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
-import { anyRoot, cdLandsAtRoot, commandIndex, commandName, commandWord, EXEC_END, EXEC_PRIMARY, isRelativeStart, isRoot, runWords, SKIPPED_KEYWORDS, texts, VALUED_PRIMARY } from './unbounded_walk_words.js'
+import { anyRoot, cdLandsAtRoot, commandIndex, commandName, commandWord, EXEC_END, EXEC_PRIMARY, expandWord, isRelativeStart, isRoot, runWords, SKIPPED_KEYWORDS, texts, VALUED_PRIMARY } from './unbounded_walk_words.js'
 import {
-  atNestingLimit, DIGITS, envOptions, EXTRA_WALKERS, fedText, inspectDu, inspectFd, inspectFindstr, inspectGrep,
-  inspectListing, inspectRecursive, inspectRg, inspectTree, nestedScript, SHELLS, WALKER_WORD,
+  atNestingLimit, envOptions, EXTRA_WALKERS, fedText, inspectDu, inspectFd, inspectFindstr, inspectGrep,
+  inspectListing, inspectRecursive, inspectRg, inspectTree, isDepthBound, nestedScript, SHELLS, WALKER_WORD,
 } from './unbounded_walk_tools.js'
 import {
   listerProven, nonRecursiveUnderUnprovenLister, PLAIN_COMMAND, PLAIN_COMMAND_DIR, STDIN_ROOT, walkerWithFlagsOnly,
@@ -37,15 +37,15 @@ function inspectFind(
   let at = 0
   for (; at < t.length; at++) {
     const x = t[at]!
-    // BSD find: `-E -s -X -x -d` are flags before the paths, and `-f path` names one.
-    if (/^-([HLPEXsxd]|O\d)$/.test(x)) continue
+    // BSD find: `-E -s -X -x -d` are flags before the paths, and `-f path` names one. `--` ends the options and the words after it are still the start paths (`find -- /`).
+    if (/^-([HLPEXsxd]|O\d)$/.test(x) || x === '--') continue
     if (x === '-D' || x === '-f') {
-      if (x === '-f' && t[at + 1] !== undefined) starts.push(t[++at]!)
+      if (x === '-f' && t[at + 1] !== undefined) starts.push(...expandWord(args[++at]!))
       else at++
       continue
     }
     if (x.startsWith('-') || x === '!' || x.startsWith('\\(')) break
-    starts.push(x)
+    starts.push(...expandWord(args[at]!))
   }
   // A bound is `-maxdepth` with digits, outside an `-exec` payload and not another primary's value.
   let bounded = false
@@ -56,7 +56,7 @@ function inspectFind(
       while (end < t.length && !EXEC_END.has(t[end]!)) end++
       payloads.push(args.slice(i + 1, end))
       i = end
-    } else if (t[i] === '-maxdepth' && !VALUED_PRIMARY.test(t[i - 1] ?? '') && DIGITS.test(t[i + 1] ?? '')) {
+    } else if (t[i] === '-maxdepth' && !VALUED_PRIMARY.test(t[i - 1] ?? '') && isDepthBound(t[i + 1] ?? '')) {
       bounded = true
     }
   }
@@ -123,7 +123,8 @@ function inspectXargs(
   // A list read from a file is not the lister's output, so no lister can vouch for it.
   if (args.slice(0, i).some((w) => XARGS_FILE_OPTION.test(w.text))) return refuse('xargs')
   const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [] }
-  const hit = inspectSegment(inner, ctx, depth + 1, false)
+  // `xargs xargs xargs ...` recurses once per word, so it stops at the nesting limit like a nested script does.
+  const hit = depth < MAX_NESTING ? inspectSegment(inner, ctx, depth + 1, false) : atNestingLimit(rest.map((w) => w.text).join(' '))
   if (hit !== null) return hit
   const proven = listerProven(seg, prev, fromRoot, ctx)
   const parsed = xargsCommand(args)
@@ -179,7 +180,7 @@ function inspectSegment(
   if (head === undefined) return null
   const { name, dir } = commandName(head.text)
   const args = words.slice(at + 1)
-  const script = nestedScript(name, args)
+  const script = nestedScript(name, args, ctx.windows || ctx.powershell)
   // A script a PowerShell launcher runs is read as PowerShell, whatever the outer harness is.
   const shellCtx: WalkContext = name === 'powershell' || name === 'pwsh' ? { ...ctx, powershell: true } : ctx
   // A shell reads a script from a heredoc, a `<<<` string or a pipe from `echo`, `printf` or `cat`.

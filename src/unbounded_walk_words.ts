@@ -2,17 +2,46 @@
 import { MAX_NESTING, type Segment, type Word, type WalkContext } from './unbounded_walk_scan.js'
 
 /** True for a filesystem root or the home directory as a start path. A wildcard directly under a drive root (`C:\*.log`) counts when `glob` is set, because `dir /s` and `findstr /s` take it as a search spec. A lone `/x` is a Windows option, not an MSYS drive root, when `winOptions` is set. */
-export function isRoot(text: string, glob = false, winOptions = false): boolean {
-  if (winOptions && /^\/[A-Za-z]$/.test(text)) return false
+export function isRoot(spelled: string, glob = false, winOptions = false): boolean {
+  if (winOptions && /^\/[A-Za-z]$/.test(spelled)) return false
+  const text = spelled.replace(PS_PROVIDER, '')
   return isRootSpelling(text, glob) || (hasDotSegment(text) && isRootAfterDots(text, glob))
 }
 
+// A PowerShell provider prefix names the same path: Windows PowerShell 5.1 listed C:\ for `Get-ChildItem FileSystem::C:\` (94506acf0).
+const PS_PROVIDER = /^(?:Microsoft\.PowerShell\.Core[\\/])?FileSystem::/i
+
+/** The words an unquoted brace list stands for, innermost `{a,b}` first (`/{,tmp}` is `/` and `/tmp`). limit: 64 expansions, past that the word reads as a root; revisit-when: a real command needs a longer list. */
+const bracesOf = (text: string): string[] => {
+  const out: string[] = []
+  // The cap is applied while expanding, so a long list of groups stops at its 65th word instead of building all 2^n. A path through `d` replacements means the word holds more than `d` lists, and each list adds a word, so 64 deep is past the cap and the recursion stops there.
+  const walk = (t: string, d: number): boolean => {
+    const m = /\{([^{},]*,[^{}]*)\}/.exec(t)
+    if (m === null) {
+      out.push(t)
+      return out.length <= 64
+    }
+    return d < 64 && m[1]!.split(',').every((alt) => walk(t.replace(m[0], () => alt), d + 1))
+  }
+  return walk(text, 0) ? out : ['/']
+}
+
+/** The paths a word names once the shell has expanded its braces; a quoted word stays as typed. */
+export const expandWord = (w: Word): string[] => (w.quoted ? [w.text] : bracesOf(w.text))
+
 const hasDotSegment = (text: string): boolean => /(^|[\\/])\.\.?([\\/]|$)/.test(text)
 
-const HOME_PREFIX =
+const HOME_NAMES =
   String.raw`~[A-Za-z0-9_.-]*|~[+]|\$\{?HOME\}?|\$(?:env:)?(?:USERPROFILE|HOME)|%USERPROFILE%|` +
-  String.raw`%HOME(?:DRIVE|PATH)%(?:%HOMEPATH%)?|\$(?:env:)?HOME(?:DRIVE|PATH)(?:\$(?:env:)?HOMEPATH)?|` +
-  String.raw`[A-Za-z]:`
+  String.raw`%HOME(?:DRIVE|PATH)%(?:%HOMEPATH%)?|\$(?:env:)?HOME(?:DRIVE|PATH)(?:\$(?:env:)?HOMEPATH)?`
+const HOME_PREFIX = HOME_NAMES + String.raw`|[A-Za-z]:`
+// A glob in the first segment under `/` or a home path stands for every entry there (`/*/`, `/[!.]*`, `~/*`); under a drive it is a root only when it can name nothing but directories (`C:/*/`, `/c/*/`).
+const GLOB_SEGMENT = String.raw`[^\\/*?[]*[*?[][^\\/]*`
+const GLOB_UNDER_ROOT = new RegExp(String.raw`^(?![\\/]{2}[?.][\\/])(?:/+|(?:${HOME_NAMES})[\\/]+)${GLOB_SEGMENT}(?:[\\/].*)?$`, 'i')
+const GLOB_DIR_UNDER_DRIVE = new RegExp(
+  String.raw`^(?:/(?:mnt|cygdrive)/+[A-Za-z]|/[A-Za-z]|[A-Za-z]:)[\\/]+${GLOB_SEGMENT}[\\/].*$`,
+  'i',
+)
 const DOTTED_PATH = new RegExp(String.raw`^(?:(/)(.*)|(${HOME_PREFIX})(?:[\\/](.*))?)$`, 'i')
 
 /** A path naming a root once `.` and `..` are resolved (`/.`, `/usr/..`, `~/..`); `..` above home counts. */
@@ -50,13 +79,15 @@ function isRootSpelling(text: string, glob: boolean): boolean {
 }
 
 function isHomeOrGlobRoot(text: string, glob: boolean): boolean {
+  if (GLOB_UNDER_ROOT.test(text) || GLOB_DIR_UNDER_DRIVE.test(text)) return true
   // `~` is home and `~name` is that user's home, which the shell expands before the tool sees it.
   if (/^~[A-Za-z0-9_.-]*[\\/]*$/.test(text) || /^\$\{?HOME\}?[\\/]*$/.test(text)) return true
   if (/^\$(env:)?(USERPROFILE|HOME)[\\/]*$/i.test(text) || /^%USERPROFILE%[\\/]*$/i.test(text)) return true
   // The system drive, the profile path, and the two together.
   if (/^%HOME(DRIVE|PATH)%(%HOMEPATH%)?[\\/]*$/i.test(text)) return true
   if (/^\$(env:)?HOME(DRIVE|PATH)(\$(env:)?HOMEPATH)?[\\/]*$/i.test(text)) return true
-  return glob && /^[A-Za-z]:[\\/]+[^\\/*?]*[*?][^\\/]*$/.test(text)
+  // A wildcard right after a UNC share is the share root as `C:\*.log` is the drive root.
+  return glob && (/^[A-Za-z]:[\\/]+[^\\/*?]*[*?][^\\/]*$/.test(text) || /^[\\/]{2}[^\\/?.][^\\/]*[\\/]+[^\\/*]+[\\/]+\*$/.test(text))
 }
 
 /** The file name of a command word without its directory or `.exe`, lower-cased, and the directory it came from. */
@@ -191,6 +222,24 @@ export function commandIndex(words: readonly Word[]): number {
       i++
       skipOptions(['-s', '-k', '--signal', '--kill-after'])
       if (/^\d/.test(words[i]?.text ?? '')) i++
+    } else if ((name === 'function' || name === 'filter') && words[i + 2]?.text === '{') {
+      // `function f { body }` is read as running its body: the guard does not follow the later call.
+      i += 3
+    } else if (name === 'watch') {
+      i++
+      skipOptions(['-n', '--interval'])
+    } else if (name === 'taskset') {
+      const first = ++i
+      skipOptions(['-c', '--cpu-list'])
+      // `-c LIST` carries the CPU list; without it the first operand is the mask.
+      if (!words.slice(first, i).some((w) => /^(-c|--cpu-list)$/.test(w.text))) i++
+    } else if (name === 'flock') {
+      const at = i++
+      skipOptions(['-w', '--timeout', '-E', '--conflict-exit-code'])
+      // The lock file or directory comes before the command.
+      i++
+      // `flock file -c script` runs a shell script, which the nested-script reader takes from the flock word itself.
+      if (words[i]?.text === '-c') return at
     } else if (name === 'wsl') {
       i++
       skipOptions(['-d', '--distribution', '-u', '--user', '--cd'])
@@ -202,7 +251,14 @@ export function commandIndex(words: readonly Word[]): number {
   return i
 }
 
-/** The arguments that are not options, skipping the value of each option that takes one in its separate-word form. */
+/** The lower-cased cmd switch names in a word, glued runs included (`/s/b` is `s` and `b`, `/a:d/s` is `a` and `s`); a `:` value runs to the next `/`. */
+export const cmdSwitches = (word: string): string[] =>
+  word.startsWith('/') ? word.slice(1).split('/').map((p) => p.replace(/:.*$/, '').toLowerCase()) : []
+
+// A PowerShell path parameter in its `-Name:value` form, by its name or any unambiguous abbreviation: `-Path:`, `-Pa:`, `-LiteralPath:`, `-L:`, `-LP:`, `-PSPath:`.
+const PS_PATH_PARAM = /^-(?:pa|pat|path|l|li|lit|lite|liter|litera|literal|literalp|literalpa|literalpat|literalpath|lp|ps|psp|pspa|pspat|pspath):(.*)$/is
+
+/** The arguments that are not options, skipping the value of each option that takes one in its separate-word form. A PowerShell `-Path:value` is the path `value`. */
 export function positionals(args: readonly Word[], valued: ReadonlySet<string>, slashOptions = false): Word[] {
   const out: Word[] = []
   let literal = false
@@ -210,6 +266,13 @@ export function positionals(args: readonly Word[], valued: ReadonlySet<string>, 
     const t = args[i]!.text
     if (!literal && t === '--') {
       literal = true
+      continue
+    }
+    const named = literal ? null : PS_PATH_PARAM.exec(t)
+    if (named !== null) {
+      // `-Path: value` with a space after the colon takes the next word as the value.
+      const value = named[1] === '' ? args[++i] : { text: named[1]!, quoted: args[i]!.quoted }
+      if (value !== undefined) out.push(value)
       continue
     }
     if (!literal && t.length > 1 && t.startsWith('-')) {
@@ -233,7 +296,9 @@ export function cdLandsAtRoot(seg: Segment, wasRoot: boolean, ctx: WalkContext):
   if (head === undefined) return null
   const { name } = commandName(head.text)
   if (!CD_COMMANDS.has(name)) return null
-  const target = positionals(run.slice(at + 1), new Set<string>())[0]
+  const operands = positionals(run.slice(at + 1), new Set<string>())
+  // cmd's `cd /d X` takes the drive switch before the directory; a lone `/d` is the MSYS drive D.
+  const target = /^\/d$/i.test(operands[0]?.text ?? '') && operands[1] !== undefined ? operands[1] : operands[0]
   // A bare `cd` goes home in a POSIX shell, but PowerShell 5.1 only prints the location.
   if (target === undefined) return !ctx.powershell && name !== 'popd' && name !== 'pushd'
   if (isRoot(target.text)) return true
@@ -258,7 +323,7 @@ export const isRelativeStart = (start: string): boolean => {
 }
 
 export const texts = (words: readonly Word[]): string[] => words.map((w) => w.text)
-export const anyRoot = (words: readonly Word[], glob = false, winOptions = false): boolean => words.some((w) => isRoot(w.text, glob, winOptions))
+export const anyRoot = (words: readonly Word[], glob = false, winOptions = false): boolean => words.some((w) => expandWord(w).some((x) => isRoot(x, glob, winOptions)))
 
 export const FD_VALUED = new Set(['-d', '--max-depth', '--min-depth', '--exact-depth', '-e', '--extension', '-E', '--exclude', '-t', '--type', '-x', '--exec', '-X', '--exec-batch', '-S', '--size', '-c', '--color', '-j', '--threads', '-o', '--owner', '--changed-within', '--changed-before', '--ignore-file', '--base-directory', '--search-path', '--format', '--max-results'])
 export const RG_VALUED = new Set(['-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not', '--type-add', '--type-clear', '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '-e', '--regexp', '-f', '--file', '-j', '--threads', '-M', '--max-columns', '-d', '--max-depth', '--maxdepth', '-E', '--encoding', '--ignore-file', '-r', '--replace', '--sort', '--sortr', '--pre', '--pre-glob', '--path-separator', '--color', '--colors', '--max-filesize', '--context-separator', '--field-context-separator', '--field-match-separator', '--engine', '--dfa-size-limit', '--regex-size-limit', '--hostname-bin', '--hyperlink-format'])

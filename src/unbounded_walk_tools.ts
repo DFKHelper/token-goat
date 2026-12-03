@@ -1,18 +1,20 @@
 /** Per-tool inspectors and nested-script readers for the unbounded-walk guard, split out of unbounded_walk.ts. */
-import { refuse, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
+import { MAX_ROOT_DEPTH, refuse, type Segment, type Word, type WalkContext, type WalkRefusal } from './unbounded_walk_scan.js'
 import {
-  anyRoot, clusterHas, commandIndex, commandName, DU_VALUED, FD_VALUED, GREP_VALUED, isRelativeStart, isRoot,
+  anyRoot, clusterHas, cmdSwitches, commandIndex, commandName, DU_VALUED, expandWord, FD_VALUED, GREP_VALUED, isRelativeStart, isRoot,
   LS_VALUED, positionals, PS_LISTING_VALUED, RG_VALUED, runWords, texts, TREE_VALUED,
 } from './unbounded_walk_words.js'
 
 /** A path operand that starts a walk at a root or home, or none (or `.`) after a `cd` to a root. */
 const rootIn = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
-  anyRoot(pos, glob, winOptions) || (fromRoot && pos.some((w) => isRelativeStart(w.text)))
+  anyRoot(pos, glob, winOptions) || (fromRoot && pos.some((w) => expandWord(w).some(isRelativeStart)))
 const rootOperand = (pos: readonly Word[], fromRoot: boolean, glob = false, winOptions = false): boolean =>
   rootIn(pos, fromRoot, glob, winOptions) || (fromRoot && pos.length === 0)
 
-// A depth bound is `-d N`, `--max-depth N`, `-LN` or `-Depth N` with ASCII digits; other values are no bound.
+// A depth bound is `-d N`, `--max-depth N`, `-LN` or `-Depth N` with ASCII digits up to the ceiling; other values are no bound.
 export const DIGITS = /^[0-9]+$/
+/** Whether a `-maxdepth`, `-d`, `-L` or `-Depth` value is a bound: ASCII digits no larger than `MAX_ROOT_DEPTH`. */
+export const isDepthBound = (value: string): boolean => DIGITS.test(value) && Number(value) <= MAX_ROOT_DEPTH
 // fd 10.5.0 and rg 15.2.0 (real runs): `-d N`, `-dN`, `-d=N`, `--max-depth`, `--maxdepth`; no abbreviations.
 
 // A long value is never attached without `=`, and only fd has `--exact-depth`.
@@ -30,7 +32,7 @@ function depthBounded(args: readonly Word[], flag: RegExp): boolean {
   return args.some((w, i) => {
     const m = flag.exec(w.text)
     const value = m === null ? undefined : m[1] ?? m[2] ?? args[i + 1]?.text
-    return value !== undefined && DIGITS.test(value)
+    return value !== undefined && isDepthBound(value)
   })
 }
 
@@ -108,7 +110,7 @@ export function inspectListing(
   const psRecurse = psFlavor && t.some((x) => /^-r(e(c(u(r(se?)?)?)?)?)?(:.*)?$/i.test(x))
   const posixRecurse = (name === 'ls' || name === 'dir')
     && t.some((x) => abbreviates(x, '--recursive', 3) || clusterHas(x, 'R'))
-  const cmdRecurse = name === 'dir' && ctx.windows && t.some((x) => /^\/s$/i.test(x))
+  const cmdRecurse = name === 'dir' && ctx.windows && t.some((x) => cmdSwitches(x).includes('s'))
   if (!psRecurse && !posixRecurse && !cmdRecurse) return null
   if (psRecurse && depthBounded(args, PS_DEPTH)) return null
   const pos = positionals(args, name === 'ls' || name === 'dir' ? LS_VALUED : PS_LISTING_VALUED, name === 'dir')
@@ -118,31 +120,43 @@ export function inspectListing(
 
 export function inspectFindstr(args: readonly Word[]): WalkRefusal | null {
   const t = texts(args)
-  if (!t.some((x) => /^\/s$/i.test(x))) return null
+  if (!t.some((x) => cmdSwitches(x).includes('s'))) return null
   const dirList = args.filter((w) => /^\/d:/i.test(w.text)).flatMap((w) => w.text.slice(3).split(';')).map((x) => ({ text: x, quoted: false }))
   const bySearchString = t.some((x) => /^\/[cg]:/i.test(x))
   const pos = positionals(args, new Set(), true)
   return anyRoot(bySearchString ? pos : pos.slice(1), true, true) || anyRoot(dirList, true, true) ? refuse('findstr') : null
 }
 
+const CMD_SCRIPT = /^(?:\/{1,2}[a-z][^/]*)*?\/{1,2}[ckr]/i
 const POSIX_SHELLS = new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish'])
 export const SHELLS = new Set([...POSIX_SHELLS, 'cmd', 'pwsh', 'powershell'])
+// These take a shell script after `-c` like a shell does: `su -c 'find /'`, `runuser -c ...`, `flock file -c ...`.
+const COMMAND_STRING_RUNNERS = new Set(['su', 'runuser', 'flock'])
 
 /** The script a shell wrapper runs (`bash -c`, `cmd /c`, `powershell -Command`), or null when the command is not one. */
-export function nestedScript(name: string, args: readonly Word[]): string | null {
-  if (POSIX_SHELLS.has(name)) {
+export function nestedScript(name: string, args: readonly Word[], windowsHost = false): string | null {
+  if (POSIX_SHELLS.has(name) || COMMAND_STRING_RUNNERS.has(name)) {
     const at = args.findIndex((w) => /^-[A-Za-z]+$/.test(w.text) && w.text.includes('c'))
-    if (at < 0 || args[at + 1] === undefined) return null
+    // The script is the first operand after `-c` that is not an option: `bash -c -- 'find /'` runs `find /`.
+    const operands = at < 0 ? [] : args.slice(at + 1)
+    const first = operands.findIndex((w) => w.quoted || !/^[-+]/.test(w.text))
+    if (first < 0) return null
     // The words after the script are `$0`, `$1`, ...: `sh -c 'find "$1"' _ /` runs `find "/"`.
-    const [script, ...params] = args.slice(at + 1).map((w) => w.text)
+    const [script, ...params] = operands.slice(first).map((w) => w.text)
     return script!.replace(/\$\{?([0-9])\}?|\$[@*]/g, (m, d?: string) =>
       d === undefined ? params.slice(1).join(' ') : (params[Number(d)] ?? m),
     )
   }
   if (name === 'eval') return args.length > 0 ? args.map((w) => w.text).join(' ') : null
+  // PowerShell's `iex` and `Invoke-Expression` run their string as a script (5fffc7910 captured `iex 'Write-Output iex-ran'`).
+  if ((name === 'iex' || name === 'invoke-expression') && windowsHost) {
+    return args.length > 0 ? args.map((w) => w.text).join(' ') : null
+  }
   if (name === 'cmd') {
-    const at = args.findIndex((w) => /^\/[ck]$/i.test(w.text))
-    return at >= 0 ? args.slice(at + 1).map((w) => w.text).join(' ') : null
+    // cmd /? lists /C, /K and /R before the string, which may be glued to the switch (`/cdir`) after switches glued with slashes (`/d/c`); Git Bash writes `/c` as `//c`.
+    const at = args.findIndex((w) => CMD_SCRIPT.test(w.text))
+    if (at < 0) return null
+    return [args[at]!.text.replace(CMD_SCRIPT, ''), ...args.slice(at + 1).map((w) => w.text)].filter((p) => p !== '').join(' ')
   }
   if (name === 'powershell' || name === 'pwsh') {
     // `-c` or a prefix of `-Command`; `-e`, `-ec` or a prefix of `-EncodedCommand` carry UTF-16LE base64.
@@ -241,7 +255,8 @@ export function inspectRecursive(name: string, args: readonly Word[], fromRoot: 
   let hit: boolean
   if (name === 'where') {
     const at = t.findIndex((x) => /^\/r$/i.test(x))
-    hit = at >= 0 && isRoot(t[at + 1] ?? '', true, true)
+    const start = t[at + 1] ?? ''
+    hit = at >= 0 && (isRoot(start, true, true) || (fromRoot && isRelativeStart(start)))
   } else if (name === 'forfiles') {
     const at = t.findIndex((x) => /^\/p(:|$)/i.test(x))
     const path = at < 0 ? undefined : t[at]!.length > 2 ? t[at]!.slice(3) : t[at + 1]

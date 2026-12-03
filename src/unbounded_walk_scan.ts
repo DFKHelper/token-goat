@@ -37,6 +37,8 @@ export interface Segment {
 }
 
 export const MAX_NESTING = 3
+/** The deepest depth that still bounds a walk from a root or home: the host's call guard counts a root walk as bounded at 3 or less. */
+export const MAX_ROOT_DEPTH = 3
 
 /** The cheap way out, appended to every refusal. The last sentence is what stops the retry loop that started this rule: six reworded `find /` runs, each a fresh full-disk walk. */
 const ALTERNATIVES =
@@ -53,9 +55,9 @@ function unreadable(why: string, fix: string): string {
 }
 
 const FORMS = {
-  find: walkMessage('find', 'starts at a filesystem root or the home directory with no `-maxdepth`', 'Add `-maxdepth N`, or start in the project directory.'),
-  fd: walkMessage('fd', 'starts at a filesystem root or the home directory with no `-d`/`--max-depth`', 'Add `-d N`, or start in the project directory.'),
-  rg: walkMessage('rg', 'starts at a filesystem root or the home directory with no `--max-depth`', 'Add `--max-depth N`, or start in the project directory.'),
+  find: walkMessage('find', 'starts at a filesystem root or the home directory with no `-maxdepth`', `Add \`-maxdepth N\` (${MAX_ROOT_DEPTH} or less), or start in the project directory.`),
+  fd: walkMessage('fd', 'starts at a filesystem root or the home directory with no `-d`/`--max-depth`', `Add \`-d N\` (${MAX_ROOT_DEPTH} or less), or start in the project directory.`),
+  rg: walkMessage('rg', 'starts at a filesystem root or the home directory with no `--max-depth`', `Add \`--max-depth N\` (${MAX_ROOT_DEPTH} or less), or start in the project directory.`),
   grep: walkMessage('grep -r', 'starts at a filesystem root or the home directory, and grep has no depth limit', ''),
   ls: walkMessage('ls -R', 'starts at a filesystem root or the home directory, and a recursive listing has no depth limit', 'List one directory, or use `rg --files --max-depth N <dir>`.'),
   du: walkMessage(
@@ -64,10 +66,10 @@ const FORMS = {
       'whatever `-s` or `-d` says',
     'Measure a project directory.',
   ),
-  tree: walkMessage('tree', 'starts at a filesystem root or the home directory with no `-L`', 'Add `-L N`, or start in the project directory.'),
+  tree: walkMessage('tree', 'starts at a filesystem root or the home directory with no `-L`', `Add \`-L N\` (${MAX_ROOT_DEPTH} or less), or start in the project directory.`),
   dir: walkMessage('dir /s', 'starts at a drive root or the home directory, and has no depth limit', 'List one directory, or use `rg --files --max-depth N <dir>`.'),
   findstr: walkMessage('findstr /s', 'starts at a drive root or the home directory, and has no depth limit', ''),
-  gci: walkMessage('Get-ChildItem -Recurse', 'starts at a drive root or the home directory with no `-Depth`', 'Add `-Depth N`, or start in the project directory.'),
+  gci: walkMessage('Get-ChildItem -Recurse', 'starts at a drive root or the home directory with no `-Depth`', `Add \`-Depth N\` (${MAX_ROOT_DEPTH} or less), or start in the project directory.`),
   nesting: unreadable('Shells are nested deeper than the walk check follows', 'Run the inner command directly'),
   obscured: unreadable('The command word is a variable or expansion', 'Write the command name out'),
   unparsed: unreadable('The inner command of a shell wrapper does not parse', 'Write it so it parses'),
