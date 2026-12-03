@@ -109,7 +109,9 @@ describe('installHermes / uninstallHermes', () => {
       j += 1
     }
     expect(readYaml(configPath).hooks as object).toHaveProperty('pre_tool_call')
-    expect(fs.readFileSync(configPath, 'utf8')).toContain(hermesHookCommandFor(shimPath, 'pre_tool_use'))
+    // Compare the parsed command: the writer double-quotes each one, so the raw text escapes its quotes.
+    const preToolCall = (readYaml(configPath).hooks as Record<string, { command: string }[]>)['pre_tool_call']!
+    expect(preToolCall.map((hook) => hook.command)).toContain(hermesHookCommandFor(shimPath, 'pre_tool_use'))
     expect(fs.existsSync(shimPath)).toBe(true)
   })
 
