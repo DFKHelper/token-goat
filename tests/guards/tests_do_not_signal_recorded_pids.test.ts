@@ -44,6 +44,7 @@ const ALLOWED: readonly Allowed[] = [
   { file: 'process_tree_liveness_budget.test.ts', text: 'terminateProcessTree(ROOT, true)', reason: 'ROOT is a made-up pid, and posixGroupKill installs the process.kill spy, the linux platform override and the clock before the one call, so no real signal is sent' },
   { file: 'bare_name_spawns_are_absolute.test.ts', text: 'killProcessTree(ROOT_PID, NO_WAIT)', reason: 'ROOT_PID is a made-up pid (4242), spawnSync is mocked and process.kill is a vi.spyOn stub in beforeEach, so no real process is signalled' },
   { file: 'bare_name_spawns_are_absolute.test.ts', text: 'killProcessTree(1, NO_WAIT)', reason: 'killProcessTree returns before any spawn or signal for pid 1 (its pid <= 1 guard), and process.kill is a vi.spyOn stub, so no real process is signalled' },
+  { file: 'hook_selftest_parallel.test.ts', text: "process.kill(process.ppid, 'SIGKILL')", reason: 'OVERRUN_JOB runs in the job child and signals its own parent, the helper, by process.ppid read at the call; the test process signals nothing' },
 ]
 
 /** This file's own planted bad sites are text, not kills. */

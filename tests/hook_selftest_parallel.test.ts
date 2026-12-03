@@ -22,6 +22,7 @@ import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import {
   PARALLEL_HELPER,
   realShellRunner,
+  runInHelper,
   selftestRegisteredCommands,
   setHookSelftestRunnerForTesting,
 } from '../src/hook_selftest.js'
@@ -249,6 +250,7 @@ function runHelperStub(
   return new Promise((resolve) => {
     const stubRequire = (name: string): unknown => {
       if (name === 'node:path') return path
+      if (name === 'node:fs') return { writeSync: (): void => undefined }
       return {
         spawn: () => {
           spawns++
@@ -272,6 +274,53 @@ function runHelperStub(
     if (opts.abort === true) stubProc.emit('message', 'abort')
   })
 }
+
+// Forks a grandchild, writes the ready file, then SIGKILLs the helper: the job and grandchild keep running.
+const OVERRUN_JOB = `
+const { spawn } = require('node:child_process')
+const fs = require('node:fs')
+const [token, ready] = process.argv.slice(1)
+spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', token], { stdio: 'ignore' })
+fs.writeFileSync(ready, String(process.pid))
+process.kill(process.ppid, 'SIGKILL')
+setInterval(() => {}, 1000)
+`
+
+describe('the helper ends its jobs when it dies with them running', () => {
+  it('leaves no job or grandchild alive once the helper is killed while a job runs', () => {
+    const token = `tg-owner-${randomBytes(8).toString('hex')}`
+    const ready = path.join(dir, `ready-${token}`)
+    try {
+      const job = { program: process.execPath, args: ['-e', OVERRUN_JOB, token, ready], verbatim: false, input: '' }
+      // The job ends the helper, so runInHelper returns with the job and its grandchild still running.
+      expect(runInHelper([job], 1, 60_000), 'the helper was ended, so it has no results').toBeUndefined()
+      expect(fs.existsSync(ready), 'the job never forked its grandchild').toBe(true)
+      const listing = processCommandLines()
+      expect(listing.length > 0, 'the listing was empty: unknown, not gone').toBe(true)
+      const hits = listing.filter((q) => q.line.includes(token)).map((q) => q.line)
+      expect(hits, 'processes still carrying the owner token after the helper died').toEqual([])
+    } finally {
+      killLeftovers(token)
+    }
+  })
+
+  it('ends a job whose exit line never arrived, through the seam', () => {
+    const token = `tg-owner-${randomBytes(8).toString('hex')}`
+    const ready = path.join(dir, `ready-${token}`)
+    const ended: number[] = []
+    try {
+      const job = { program: process.execPath, args: ['-e', OVERRUN_JOB, token, ready], verbatim: false, input: '' }
+      runInHelper([job], 1, 60_000, (pid) => {
+        ended.push(pid)
+        return { ok: true }
+      })
+      const jobPid = Number(fs.readFileSync(ready, 'utf8'))
+      expect(ended, 'the live job shell was never ended').toContain(jobPid)
+    } finally {
+      killLeftovers(token)
+    }
+  })
+})
 
 describe.runIf(HAS_SH)('a single real shell run goes through the helper that ends its tree', () => {
   it('starts one helper process and never the shell directly', () => {
