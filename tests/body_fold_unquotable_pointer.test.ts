@@ -89,7 +89,7 @@ describe('a folded body whose read pointer no quote mark can hold', () => {
     const plan = planSourceSkeleton(rowsOf(file), file, file, fs.statSync(file).size, 'aligned')
     expect(plan, 'the skeleton runs on the fixture').not.toBeNull()
     expect(plan!.numbered.join('\n'), 'a plain path prints the read pointer').toContain('folded -- token-goat read "')
-    expect(plan!.context ?? '', 'a plain path names the read command in the skeleton notice').toContain('::SymbolName')
+    expect(plan!.context ?? '', 'a plain path names the read command in the skeleton notice').toMatch(/token-goat read "[^"]+::computeTotal[0-9]+"/)
   })
 
   // Provenance: HAND-DERIVED (same unquotable directory name as above).

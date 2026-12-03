@@ -115,7 +115,7 @@ describe('large-markdown outline replacement on the real Read hook path', () => 
     // The section filler does not survive: that is the whole point of the replacement.
     expect(text).not.toContain('pad the section body well past the byte floor')
     // The continuation command is exact and runs as printed. HAND-DERIVED: the first section heading in bigMarkdownDoc is `## Introduction`.
-    expect(text).toContain(`token-goat section "${normalizePath(file)}" "Introduction"`)
+    expect(text).toContain(`token-goat section "${normalizePath(file)}::Introduction"`)
     // The view is disclosed as partial.
     expect(text).toContain('Partial view')
   })
@@ -129,8 +129,8 @@ describe('large-markdown outline replacement on the real Read hook path', () => 
     recordServedSectionTarget(normalized, 'Introduction')
 
     const text = rewrittenText(postReadHandler(postEvent(file, body)))
-    expect(text).toContain(`token-goat section "${normalized}" "Getting Started"`)
-    expect(text).not.toContain(`token-goat section "${normalized}" "Introduction"`)
+    expect(text).toContain(`token-goat section "${normalized}::Getting Started"`)
+    expect(text).not.toContain(`token-goat section "${normalized}::Introduction"`)
   })
 
   it('suggests the outline when every section target has been consumed', () => {
@@ -147,7 +147,7 @@ describe('large-markdown outline replacement on the real Read hook path', () => 
 
     const text = rewrittenText(postReadHandler(postEvent(file, body)))
     expect(text).toContain(`token-goat outline "${normalized}"`)
-    expect(text).not.toContain(`token-goat section "${normalized}" "Introduction"`)
+    expect(text).not.toContain(`token-goat section "${normalized}::Introduction"`)
   })
 
   // Regression: the lead-in used to be emitted first and unfenced, so a document could open with forged token-goat markers that reached the model as this rewrite's own preamble. Both halves matter independently: fencing alone would still leave file bytes sitting above token-goat's narration, and reordering alone would still deliver them unmarked.
