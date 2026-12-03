@@ -1,4 +1,4 @@
-// A POSIX SIGKILL ends a process only when the kernel has let it go, so a kill reports done only after the pid is observed gone. Provenance: HAND-DERIVED from the rule (a SIGKILLed pid answers signal 0 until it is reaped), with the probe count injected through kill_spy.ts; Atomics.wait, the only sleep under the pause between checks, is stubbed, so no clock is read.
+// A POSIX SIGKILL is reported done only once the leader is judged gone: the group listing judges the leader (LEADER_TREE_END), and a leader or group still running past the bounded checks is reported false and named on stderr. Provenance: HAND-DERIVED from the rule (a group is busy while one member is not a zombie, and a gone leader with an empty group needs no pause), with the seam injected through endedAfterKill and a stepping clock, so no real ps, pid or wall clock decides any row.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type KillSpy, spyProcessKill } from './helpers/kill_spy.js'
@@ -7,9 +7,10 @@ beforeEach(() => {
   vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
 })
 
-const { terminateProcessTree } = await import('../src/resident_process.js')
+const { endedAfterKill, terminateProcessTree } = await import('../src/resident_process.js')
 
 const TARGET = 987654
+const STEP_MS = 100
 
 let spy: KillSpy | undefined
 
@@ -19,19 +20,38 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe.skipIf(process.platform === 'win32')('terminateProcessTree with a SIGKILL reports done only once the pid is gone', () => {
-  it('answers true only after the pid has been probed and seen gone', () => {
-    spy = spyProcessKill({ probesBeforeGone: 2 })
-    expect(terminateProcessTree(TARGET, true)).toBe(true)
-    const probes = spy.calls.filter((call) => call.pid === TARGET && call.signal === 0)
-    expect(probes, 'the pid was probed alive twice before the gone answer').toHaveLength(3)
+/** A clock that moves STEP_MS on every read, so the bounded loop in stillRunning always reaches its deadline. */
+function steppingClock(): () => number {
+  let t = 0
+  return () => {
+    t += STEP_MS
+    return t
+  }
+}
+
+describe.skipIf(process.platform === 'win32')('a POSIX SIGKILL is reported done only once the leader is judged gone', () => {
+  it('answers true without a pause when the leader is gone and its group is empty', () => {
+    const pause = vi.fn()
+    expect(endedAfterKill(TARGET, { isGone: () => true, groupBusy: () => false, pause, now: steppingClock() })).toBe(true)
+    expect(pause, 'a gone leader with an empty group is never waited on').not.toHaveBeenCalled()
   })
 
-  it('answers false and names the pid when it is still running past the bounded checks', () => {
-    spy = spyProcessKill({ probesBeforeGone: Infinity })
+  it('answers false and names the pid when the leader is still seen alive past the bounded checks', () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
-    expect(terminateProcessTree(TARGET, true), 'a pid never seen gone is not reported ended').toBe(false)
+    expect(endedAfterKill(TARGET, { isGone: () => false, groupBusy: () => false, pause: () => undefined, now: steppingClock() }), 'a leader never seen gone is not reported ended').toBe(false)
     expect(stderr.mock.calls.map((call) => String(call[0])).join(''), 'the survivor is named on stderr').toContain(`pid ${TARGET} still running after SIGKILL`)
+  })
+
+  it('answers false and names the pid while the leader group still has a live member past the bounded checks', () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    expect(endedAfterKill(TARGET, { isGone: () => true, groupBusy: () => true, pause: () => undefined, now: steppingClock() }), 'a busy group keeps the leader counted as running').toBe(false)
+    expect(stderr.mock.calls.map((call) => String(call[0])).join(''), 'the survivor is named on stderr').toContain(`pid ${TARGET} still running after SIGKILL`)
+  })
+
+  it('sends the SIGKILL to the group before judging, and answers true once the group is empty, with no ps run', () => {
+    spy = spyProcessKill({ probesBeforeGone: 0 })
+    expect(terminateProcessTree(TARGET, true), 'an empty group after the kill is reported ended').toBe(true)
+    expect(spy.calls[0], 'the group is killed first').toMatchObject({ pid: -TARGET, signal: 'SIGKILL' })
   })
 
   it('a SIGTERM is accepted without probing the pid, so it does not wait', () => {

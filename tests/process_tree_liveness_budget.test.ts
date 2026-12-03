@@ -17,6 +17,7 @@ const ps = vi.hoisted(() => ({
   timeouts: [] as number[],
   listed: null as PsRun | null,
   listedThrows: false,
+  groupListedThrows: false,
   groupListed: { status: 0, stdout: '' } as PsRun,
   onRun: null as ((args: readonly string[], timeout: number) => void) | null,
   killSignals: [] as (string | undefined)[],
@@ -35,7 +36,10 @@ vi.mock('node:child_process', async (importOriginal) => {
       ps.timedOut.push(signal)
       return { status: null, stdout: '', stderr: '', pid: 0, output: [], signal, error: Object.assign(new Error('spawnSync ps ETIMEDOUT'), { code: 'ETIMEDOUT' }) }
     }
-    if (args.some((arg) => arg.includes('pgid='))) return { ...ps.groupListed, pid: 0, output: [], signal: null }
+    if (args.some((arg) => arg.includes('pgid='))) {
+      if (ps.groupListedThrows) throw new Error('ps spawn refused')
+      return { ...ps.groupListed, pid: 0, output: [], signal: null }
+    }
     if (args.includes('-A')) {
       const table = ps.tables.length > 1 ? ps.tables.shift() : ps.tables[0]
       return { status: 0, stdout: table ?? '', stderr: '', pid: 0, output: [], signal: null }
@@ -64,6 +68,7 @@ afterEach(() => {
   ps.timeouts = []
   ps.listed = null
   ps.listedThrows = false
+  ps.groupListedThrows = false
   ps.groupListed = { status: 0, stdout: '' }
   ps.onRun = null
   ps.killSignals = []
@@ -364,8 +369,8 @@ describe('a POSIX group kill ends the tree only once the group is empty', () => 
     expect(run.result, 'an unreadable group is not evidence it is empty').toBe(false)
   })
 
-  it('a check that throws after the group kill sends one SIGKILL and never signals the pid a second time', () => {
-    ps.listedThrows = true
+  it('a group listing that throws after the group kill sends one SIGKILL and never signals the pid a second time', () => {
+    ps.groupListedThrows = true
     const run = posixGroupKill({ leaderProbe: 'alive', groupProbe: 'alive' })
     expect(run.sent.filter((call) => call.endsWith('SIGKILL')), 'one SIGKILL reached the group, and the fallback did not signal the pid again').toEqual([`-${ROOT} SIGKILL`])
     expect(run.thrown, 'the check error surfaces to the caller').toBeInstanceOf(Error)

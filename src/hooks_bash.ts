@@ -865,7 +865,7 @@ export function preBashHandler(event: HookEvent): HookOutput {
 const PREFILTER_CHARS = /[$`'"\\]/.source
 const PREFILTER_NAMES = [
   'fd|fdfind|find|findstr|rg|[efz]?grep|du|tree|v?dir|ls|gci|get-childitem|xargs|eval|where|forfiles',
-  'ch(?:mod|own|grp)|cp|ag|ack|dust|ncdu|exa|eza|[a-z]{0,2}a?sh|cmd|pwsh|powershell',
+  'ch(?:mod|own|grp)|cp|ag|ack|ugrep|ug|ast-grep|sg|scc|tokei|dust|ncdu|exa|eza|[a-z]{0,2}a?sh|cmd|pwsh|powershell',
   'env|nice|ionice|timeout|sudo|doas|wsl|time|command|builtin|exec|nohup|setsid|call|stdbuf|busybox|source',
 ].join('|')
 const PREFILTER_WORD = `(?<![A-Za-z0-9_-])(?:${PREFILTER_NAMES})(?![A-Za-z0-9_-])`

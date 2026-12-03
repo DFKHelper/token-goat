@@ -398,7 +398,8 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     // The pid file's worker stays even with this install id: a denied or unidentified stop left it running.
     const note = describeRetirement(await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, skip: stoppedPid, installId: id.installId, pidFileWorker: () => readPidFile(dataDir()) }))
     if (note !== null) console.log(note)
-  } catch {
+  } catch (error) {
+    console.error(`token-goat: the pre-upgrade resident sweep failed: ${error instanceof Error ? error.message : String(error)}`)
     // The process list is best effort: the install below reports any lock a stray still holds.
   }
   const install = spawnSync(npm.file, [...npm.prefix, 'install', '-g', 'token-goat@latest'], { stdio: 'inherit', windowsHide: true })

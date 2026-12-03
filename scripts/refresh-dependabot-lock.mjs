@@ -18,8 +18,17 @@ function fail(message) {
   process.exit(1)
 }
 
+const GIT_TIMEOUT_MS = 120000
+const TOOL_TIMEOUT_MS = 300000
+
 function run(file, args, options = {}) {
-  return execFileSync(file, args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options, killSignal: 'SIGKILL' })
+  const timeout = file === 'git' ? GIT_TIMEOUT_MS : TOOL_TIMEOUT_MS
+  try {
+    return execFileSync(file, args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout, ...options, killSignal: 'SIGKILL' })
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') fail(`${file} ${args[0]} timed out after ${timeout / 1000} s`)
+    throw error
+  }
 }
 
 /** The npm ecosystem's own cooldown, read rather than hardcoded, so changing the policy in one place changes it here too. */
@@ -106,29 +115,60 @@ function lazyRegistryLookup() {
   }
 }
 
-/** Prints what a commit changed in package-lock.json and judges it: cooldown, registry integrity, reclassification, and the lock's own consistency. Meant to be run on a dependency commit before it is pushed. */
+/** Parses `git diff --name-status -z` output into the package-lock.json entries it lists, at any depth. */
+function changedLocks(output) {
+  const fields = output.split('\0').filter((field) => field !== '')
+  const locks = []
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const file = fields[index + 1]
+    if (file === 'package-lock.json' || file.endsWith('/package-lock.json')) locks.push({ status: fields[index][0], file })
+  }
+  return locks
+}
+
+/** Audits every changed lock. A young package passes only if one body line names it and a GHSA/CVE id. */
 async function auditCommit(revision) {
   if (typeof revision !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z._/~^@-]*$/.test(revision)) fail('--audit-commit needs a commit, such as a sha or HEAD')
   const git = (args) => run('git', args, { stdio: ['ignore', 'pipe', 'pipe'] })
-  let oldText
-  let newText
-  let manifestText
   let committedAt
+  let body
+  let changed
   try {
     git(['rev-parse', '--verify', '--quiet', `${revision}^{commit}`])
     committedAt = new Date(git(['show', '-s', '--format=%cI', revision]).trim())
-    manifestText = git(['show', `${revision}:package.json`])
-    newText = git(['show', `${revision}:package-lock.json`])
-    oldText = git(['show', `${revision}^:package-lock.json`])
+    body = git(['show', '-s', '--format=%B', revision])
+    changed = changedLocks(git(['diff', '--no-renames', '--name-status', '-z', `${revision}^`, revision]))
   } catch (error) {
     fail(`cannot read package-lock.json at ${revision} and its parent (${String(error.stderr ?? error.message).trim()})`)
   }
   const npm = npmCommand({ platform: process.platform, env: process.env, execPath: process.execPath, exists: fs.existsSync })
   if (npm === null) fail('cannot find npm-cli.js beside this Node or in npm_execpath; run this through `npm run deps:refresh`')
   const days = cooldownDays()
-  const { diff, violations } = await auditLockChange({ oldLock: JSON.parse(oldText), newLock: JSON.parse(newText), overrides: JSON.parse(manifestText).overrides, cooldownDays: days, at: committedAt, lookup: registryLookup(npm) })
-  const lines = formatDiff(diff)
-  process.stdout.write(`${revision}: ${lines.length === 0 ? 'package-lock.json is unchanged' : `${lines.length} change(s) to package-lock.json`}, cooldown ${days} days as of ${committedAt.toISOString()}\n${lines.map((line) => `  ${line}\n`).join('')}`)
+  const rootEntry = changed.find((item) => item.file === 'package-lock.json') ?? { status: 'M', file: 'package-lock.json' }
+  const targets = [rootEntry, ...changed.filter((item) => item.file !== 'package-lock.json')]
+  const violations = []
+  for (const { status, file } of targets) {
+    if (status === 'D') {
+      process.stdout.write(`${revision}: ${file} was deleted, not audited\n`)
+      continue
+    }
+    const dir = file.slice(0, file.length - 'package-lock.json'.length)
+    let oldText = null
+    let newText
+    let manifestText
+    try {
+      if (status !== 'A') oldText = git(['show', `${revision}^:${file}`])
+      newText = git(['show', `${revision}:${file}`])
+      manifestText = git(['show', `${revision}:${dir}package.json`])
+    } catch (error) {
+      fail(`cannot read ${file} at ${revision} and its parent (${String(error.stderr ?? error.message).trim()})`)
+    }
+    const result = await auditLockChange({ oldLock: oldText === null ? { packages: {} } : JSON.parse(oldText), newLock: JSON.parse(newText), overrides: JSON.parse(manifestText).overrides, cooldownDays: days, at: committedAt, lookup: registryLookup(npm), body })
+    const lines = formatDiff(result.diff)
+    process.stdout.write(`${revision}: ${lines.length === 0 ? `${file} is unchanged` : `${lines.length} change(s) to ${file}`}, cooldown ${days} days as of ${committedAt.toISOString()}\n${lines.map((line) => `  ${line}\n`).join('')}`)
+    for (const item of result.accepted) process.stdout.write(`  review ${item.key} published ${item.publishedAt}, accepted by: ${item.line}\n`)
+    for (const violation of result.violations) violations.push(file === 'package-lock.json' ? violation : { ...violation, message: `${file}: ${violation.message}` })
+  }
   if (violations.length > 0) {
     fail(`${violations.length} violation(s):\n${violations.map((violation) => `  ${violation.kind}: ${violation.message}`).join('\n')}`)
   }

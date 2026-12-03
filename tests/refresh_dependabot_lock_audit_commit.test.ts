@@ -37,8 +37,9 @@ function gitEnv(): NodeJS.ProcessEnv {
   return { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: path.join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }
 }
 
-function commitLock(lock: unknown, message: string, date: string): string {
-  fs.writeFileSync(path.join(sandbox, 'package-lock.json'), JSON.stringify(lock))
+function commitLock(lock: unknown, message: string, date: string, file = 'package-lock.json'): string {
+  fs.mkdirSync(path.dirname(path.join(sandbox, file)), { recursive: true })
+  fs.writeFileSync(path.join(sandbox, file), JSON.stringify(lock))
   git(['add', '.'])
   const env = { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date }
   const result = spawnSync('git', ['-c', `core.hooksPath=${path.join(home, 'no-hooks')}`, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message], { cwd: sandbox, env: { ...gitEnv(), ...env }, encoding: 'utf8' })
@@ -176,5 +177,86 @@ describe('refresh-dependabot-lock --audit-commit', () => {
     expect(unknown.status).toBe(1)
     expect(unknown.stderr).toContain('cannot read package-lock.json at no-such-ref')
     expect(fs.existsSync(path.join(sandbox, 'npm-calls.log'))).toBe(false)
+  })
+
+  // CAPTURE: review line copied from commit 378497776 body; other bodies HAND-DERIVED.
+  describe('a cooldown-young package whose commit body records its advisory review', () => {
+    const REVIEW = 'cross-spawn 7.0.6 to 7.1.0 fixes GHSA-ghv9-86vm-4v8m (Windows batch-file argument escape); it arrives through eslint.'
+    /** Base lock at cross-spawn 7.0.6; the commit moves it to 7.1.0, published at `publishedAt`. */
+    function reviewed(publishedAt: string, message: string): string {
+      fs.writeFileSync(path.join(sandbox, 'registry.json'), JSON.stringify({ 'cross-spawn@7.1.0': { integrity: 'sha512-cs', publishedAt } }))
+      commitLock(lockOf({ 'node_modules/cross-spawn': entry('7.0.6', 'sha512-old') }), 'base', '2026-11-01T00:00:00Z')
+      return commitLock(lockOf({ 'node_modules/cross-spawn': entry('7.1.0', 'sha512-cs') }), message, '2026-12-01T12:00:00Z')
+    }
+
+    it('accepts a release at least two days old whose body names a GHSA or CVE id, and prints the line', () => {
+      const sha = reviewed('2026-11-28T18:48:48.179Z', `chore(deps): take cross-spawn 7.1.0\n\n${REVIEW}`)
+      const r = audit(['--audit-commit', sha])
+      expect(r.stderr).toBe('')
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain(`review cross-spawn@7.1.0 published 2026-11-28T18:48:48.179Z, accepted by: ${REVIEW}`)
+      expect(r.stdout).toContain('no violations')
+      const cve = reviewed('2026-11-28T18:48:48.179Z', 'chore(deps): take cross-spawn 7.1.0\n\ncross-spawn 7.1.0 fixes CVE-2026-40123')
+      expect(audit(['--audit-commit', cve]).status).toBe(0)
+    })
+
+    it('accepts exactly two days old and still refuses one second younger', () => {
+      expect(audit(['--audit-commit', reviewed('2026-11-29T12:00:00.000Z', REVIEW)]).status).toBe(0)
+      const younger = audit(['--audit-commit', reviewed('2026-11-29T12:00:01.000Z', REVIEW)])
+      expect(younger.status).toBe(1)
+      expect(younger.stderr).toContain('cooldown: cross-spawn@7.1.0 was published 2026-11-29T12:00:01.000Z')
+    })
+
+    it('still refuses a young release with no advisory id, an id naming another package, or a short id', () => {
+      expect(audit(['--audit-commit', reviewed('2026-11-28T18:48:48.179Z', 'chore(deps): bump cross-spawn')]).status).toBe(1)
+      const other = reviewed('2026-11-28T18:48:48.179Z', 'chore(deps): bump cross-spawn\n\nws 8.21.3 to 8.23.0 fixes GHSA-37g9-w4hg-h9qr')
+      expect(audit(['--audit-commit', other]).status).toBe(1)
+      const short = reviewed('2026-11-28T18:48:48.179Z', 'chore(deps): bump cross-spawn\n\ncross-spawn 7.1.0 fixes GHSA-ghv9-86vm')
+      expect(audit(['--audit-commit', short]).status).toBe(1)
+    })
+  })
+
+  describe('a package-lock.json the commit changes below the root', () => {
+    // HAND-DERIVED: dates set per row; expected lines follow the cooldown rule, not captured npm output.
+    /** Empty root lock; the commit moves sub/'s lock to cross-spawn 7.1.0 published at `publishedAt`. */
+    function nestedBump(publishedAt: string): string {
+      fs.writeFileSync(path.join(sandbox, 'registry.json'), JSON.stringify({ 'cross-spawn@7.1.0': { integrity: 'sha512-cs', publishedAt } }))
+      commitLock(lockOf({}), 'base root', '2026-11-01T00:00:00Z')
+      commitLock(lockOf({ 'node_modules/cross-spawn': entry('7.0.6', 'sha512-old') }), 'base nested', '2026-11-01T00:00:00Z', 'sub/package-lock.json')
+      fs.writeFileSync(path.join(sandbox, 'sub', 'package.json'), JSON.stringify({ name: 'sub', version: '1.0.0' }))
+      return commitLock(lockOf({ 'node_modules/cross-spawn': entry('7.1.0', 'sha512-cs') }), 'chore(deps): bump cross-spawn in sub', '2026-12-01T12:00:00Z', 'sub/package-lock.json')
+    }
+
+    it('judges a young package in the nested lock, naming the lock in the violation', () => {
+      const r = audit(['--audit-commit', nestedBump('2026-11-28T18:48:48.179Z')])
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('cooldown: sub/package-lock.json: cross-spawn@7.1.0 was published 2026-11-28T18:48:48.179Z')
+    })
+
+    it('passes an old nested bump and reports the nested lock as changed', () => {
+      const r = audit(['--audit-commit', nestedBump('2026-09-20T00:00:00.000Z')])
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('1 change(s) to sub/package-lock.json, cooldown 7 days')
+      expect(fs.readFileSync(path.join(sandbox, 'npm-calls.log'), 'utf8')).toBe('cross-spawn@7.1.0\n')
+    })
+
+    /** Commits the removal of `file` and returns the new sha; the same commit shape as commitLock. */
+    function commitDeletion(file: string, message: string, date: string): string {
+      git(['rm', '-q', file])
+      const result = spawnSync('git', ['-c', `core.hooksPath=${path.join(home, 'no-hooks')}`, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message], { cwd: sandbox, env: { ...gitEnv(), GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date }, encoding: 'utf8' })
+      if (result.status !== 0) throw new Error(`commit ${message}: ${result.stderr}`)
+      return git(['rev-parse', 'HEAD']).trim()
+    }
+
+    // Provenance: HAND-DERIVED: a deleted lock (status D) removes packages and adds none, so no version is judged and no lookup runs.
+    it('skips a nested lock that the commit deletes, naming it, with no registry lookup', () => {
+      commitLock(lockOf({}), 'base root', '2026-11-01T00:00:00Z')
+      commitLock(lockOf({ 'node_modules/cross-spawn': entry('7.0.6', 'sha512-old') }), 'base nested', '2026-11-01T00:00:00Z', 'sub/package-lock.json')
+      const deleted = commitDeletion('sub/package-lock.json', 'chore(deps): drop sub lock', '2026-12-01T12:00:00Z')
+      const r = audit(['--audit-commit', deleted])
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('sub/package-lock.json was deleted, not audited')
+      expect(fs.existsSync(path.join(sandbox, 'npm-calls.log'))).toBe(false)
+    })
   })
 })

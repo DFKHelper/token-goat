@@ -1,7 +1,7 @@
 /** Surgical GitHub PR reads via the `gh` CLI. `gh pr view`/`gh pr diff`/`gh api .../pulls/N/comments` each return a payload that can be huge (a large diff, dozens of review comments, a long description) when an agent only needs one slice of it. This module fetches and formats exactly one slice -- changed files, one file's diff, review comments, or description/metadata -- mirroring json_query.ts's and openapi_query.ts's "extract one thing instead of the whole document" shape, except the source document here is `gh` subprocess output instead of a local file. `gh` availability/auth are cached per-process the same way video_chapters.ts caches ffprobe's availability -- a single spawnSync probe, reused for the life of the process. */
 
 import { spawnSync } from 'node:child_process'
-import { resolveSpawnTarget } from './process_util.js'
+import { EXTERNAL_TOOL_TIMEOUT_MS, resolveSpawnTarget } from './process_util.js'
 
 let _ghAvailable: boolean | undefined
 
@@ -9,7 +9,13 @@ let _ghAvailable: boolean | undefined
 export function isGhAvailable(): boolean {
   if (_ghAvailable !== undefined) return _ghAvailable
   try {
-    const res = spawnSync(resolveSpawnTarget('gh'),['--version'], { stdio: 'ignore' })
+    const res = spawnSync(resolveSpawnTarget('gh'),['--version'], {
+      stdio: 'ignore',
+      timeout: EXTERNAL_TOOL_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    })
+    // a timed-out probe reports absent for this call only; the result is not cached
+    if (typeof res.signal === 'string') return false
     _ghAvailable = res.status === 0
   } catch {
     _ghAvailable = false
@@ -23,7 +29,12 @@ let _ghAuthenticated: boolean | undefined
 export function isGhAuthenticated(): boolean {
   if (_ghAuthenticated !== undefined) return _ghAuthenticated
   try {
-    const res = spawnSync(resolveSpawnTarget('gh'),['auth', 'status'], { encoding: 'utf8' })
+    const res = spawnSync(resolveSpawnTarget('gh'),['auth', 'status'], {
+      encoding: 'utf8',
+      timeout: EXTERNAL_TOOL_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    })
+    if (typeof res.signal === 'string') return false
     _ghAuthenticated = res.status === 0
   } catch {
     _ghAuthenticated = false
@@ -72,7 +83,10 @@ export function parsePrSliceArg(raw: string): PrSliceSpec | null {
   return null
 }
 
-function ghErrorMessage(res: { stderr?: string; stdout?: string }): string {
+function ghErrorMessage(res: { error?: NodeJS.ErrnoException; stderr?: string; stdout?: string; signal?: string | null }): string {
+  if (res.error?.code === 'ETIMEDOUT') return `timed out after ${EXTERNAL_TOOL_TIMEOUT_MS / 1000} s`
+  if (res.error?.code === 'ENOBUFS') return 'output too large: gh was stopped at its buffer limit'
+  if (typeof res.signal === 'string') return `timed out after ${EXTERNAL_TOOL_TIMEOUT_MS / 1000} s`
   const stderr = (res.stderr ?? '').trim()
   if (stderr.length > 0) return stderr
   return (res.stdout ?? '').trim()
@@ -83,6 +97,8 @@ function ghPrViewJson(pr: string, repo: string, fields: string): unknown {
   const res = spawnSync(resolveSpawnTarget('gh'),['pr', 'view', pr, '--repo', repo, '--json', fields], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
+    timeout: EXTERNAL_TOOL_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
   })
   if (res.status !== 0) {
     throw new Error(`gh pr view failed for PR #${pr} in ${repo}: ${ghErrorMessage(res)}`)
@@ -159,6 +175,8 @@ export function fetchPrDiff(pr: string, repo: string): string {
   const res = spawnSync(resolveSpawnTarget('gh'),['pr', 'diff', pr, '--repo', repo], {
     encoding: 'utf8',
     maxBuffer: 128 * 1024 * 1024,
+    timeout: EXTERNAL_TOOL_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
   })
   if (res.status !== 0) {
     throw new Error(`gh pr diff failed for PR #${pr} in ${repo}: ${ghErrorMessage(res)}`)
@@ -207,6 +225,8 @@ export function fetchPrComments(pr: string, repo: string): PrReviewComment[] {
   const res = spawnSync(resolveSpawnTarget('gh'),['api', `repos/${repo}/pulls/${pr}/comments`], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
+    timeout: EXTERNAL_TOOL_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
   })
   if (res.status !== 0) {
     throw new Error(`gh api pulls/comments failed for PR #${pr} in ${repo}: ${ghErrorMessage(res)}`)

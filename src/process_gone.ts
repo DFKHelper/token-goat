@@ -73,6 +73,9 @@ function probeAlive(pids: readonly number[], seam: TreeEndSeam, budgetMs: number
   return pids.filter((pid) => alive.includes(pid) || groupBusy(pid, Math.max(0, budgetMs - (now() - started))))
 }
 
+// The leader's own row (pgid = pid) sits in the group listing, which alone judges the leader.
+export const LEADER_TREE_END: TreeEndSeam = { isGone: () => true, groupBusy: groupHasLiveMember }
+
 /** The pids still running once GONE_BUDGET_MS of wall-clock time is spent; each pass probes only what is still alive. */
 export function stillRunning(pids: readonly number[], seam: TreeEndSeam = {}): number[] {
   const now = seam.now ?? (() => performance.now())

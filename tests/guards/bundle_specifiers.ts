@@ -3,6 +3,7 @@ import * as path from 'node:path'
 
 import { expect } from 'vitest'
 
+import { stripJsComments } from '../../src/languages/common.js'
 import { ROOT } from '../helpers/bundle.js'
 import { pinnedPopulation } from './population.js'
 
@@ -71,9 +72,11 @@ export function resolvesSpecifier(source: string, name: string): boolean {
 /** Every module specifier the bundle resolves, listed or not; `resolvesSpecifier` checks only listed names. */
 export function resolvedSpecifiers(source: string): Set<string> {
   const found = new Set<string>()
+  // Blank the comments first, keeping offsets, so a quote or brace inside one cannot end a match early.
+  const code = stripJsComments(source)
   for (const re of forms(`["']([^"'\\s]+)["']`, MODULE_FORMS)) {
     let m: RegExpExecArray | null
-    while ((m = re.exec(source)) !== null) {
+    while ((m = re.exec(code)) !== null) {
       if (!insideComment(source, m.index)) found.add(m[1]!)
     }
   }

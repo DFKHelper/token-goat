@@ -77,7 +77,7 @@ function isStructuredOutputSearch(argv: string[]): boolean {
 
 export class GrepFilter extends ToolFilter {
   readonly name = 'grep'
-  override readonly binaries = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'ack-grep'])
+  override readonly binaries = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'ack-grep', 'ug', 'ugrep', 'ast-grep', 'sg'])
 
   override matches(argv: string[]): boolean {
     if (!argv.length) return false
@@ -168,7 +168,7 @@ const _RG_GROUP_THRESHOLD = 10
 
 export class RgFilter extends ToolFilter {
   readonly name = 'rg'
-  override readonly binaries = new Set(['rg', 'grep'])
+  override readonly binaries = new Set(['rg', 'grep', 'ug', 'ugrep'])
 
   private static readonly _SEP = '--'
   // The path prefix is optional because ripgrep only prints one when the search covers more than one file: `rg -n -C2 pat one.ts` emits `12-text` and `14:text`, not `one.ts-12-text` and `one.ts:14:text`. Requiring the prefix meant neither regex matched anything on a single-file search -- the ordinary shape of the command -- so no context line was ever suppressed there, and the only thing removed was the cosmetic `--` separator, under a note announcing a compression that had not happened.

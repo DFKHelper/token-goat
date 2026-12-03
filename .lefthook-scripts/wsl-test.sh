@@ -117,7 +117,8 @@ version_at_least() {
 NODE_BIN=""
 if command -v node &>/dev/null; then
     login_version="$(node -p 'process.versions.node' 2>/dev/null || echo 0)"
-    if version_at_least "$login_version" "$NODE_MIN"; then
+    # A lone node binary with no npm beside it would leave npm to resolve to the Windows npm through interop.
+    if version_at_least "$login_version" "$NODE_MIN" && [[ -x "$(dirname "$(command -v node)")/npm" ]]; then
         NODE_BIN="$(dirname "$(command -v node)")"
     fi
 fi

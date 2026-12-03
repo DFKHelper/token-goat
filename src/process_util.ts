@@ -108,11 +108,20 @@ export function installEntryPath(): string | undefined {
 /** A win32 path that cannot go in a hook command; its message names the path and the refused character. */
 export class UnquotablePathError extends Error {}
 
-/** Wraps a path in double quotes for embedding in a generated hook command line, after plainWindowsPath. */
-export function quoteShellPath(value: string): string {
+/** The win32 reader of a quoted path: a hook command line, or a batch file that doubles % itself. */
+export type ShellPathReader = 'hookCommand' | 'batchFile'
+
+/** Characters each reader cannot take inside double quotes. */
+const UNQUOTABLE_CHARS: Record<ShellPathReader, RegExp> = {
+  hookCommand: /[$`"%]/,
+  batchFile: /[$`"]/,
+}
+
+/** Wraps a path in double quotes for a generated hook command line or batch file, after plainWindowsPath. */
+export function quoteShellPath(value: string, reader: ShellPathReader = 'hookCommand'): string {
   value = plainWindowsPath(value)
-  // limit: win32 paths with $, backtick, quote or % are refused revisit-when: hook shell pinned per install
-  const refused = process.platform === 'win32' ? /[$`"%]/.exec(value) : null
+  // limit: win32 hook paths with $, backtick, quote or % refused revisit-when: hook shell pinned per install
+  const refused = process.platform === 'win32' ? UNQUOTABLE_CHARS[reader].exec(value) : null
   if (refused !== null) throw new UnquotablePathError(`path cannot be quoted safely for a hook command on win32: ${value} contains ${quotedArg(refused[0])}`)
   if (process.platform === 'win32') return `"${value}"`
   return `"${value.replace(/[\\$`"]/g, '\\$&')}"`
@@ -168,6 +177,9 @@ export const POWERSHELL_EXIT_SUFFIX = '; if (Get-Variable LASTEXITCODE -ErrorAct
 export function powershellHookLine(call: string): string {
   return `& ${call}${POWERSHELL_EXIT_SUFFIX}`
 }
+
+// limit: 30 s per gh or ffprobe call (git's one-shot bound). revisit-when: a gh or ffprobe call runs past 30 s
+export const EXTERNAL_TOOL_TIMEOUT_MS = 30_000
 
 /** The PATH executable for `label`, or an absent path, so a win32 spawn never runs a cwd binary. */
 export function resolveSpawnTarget(label: string): string {

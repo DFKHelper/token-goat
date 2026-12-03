@@ -261,7 +261,7 @@ const SQLITE3_SCHEMA_RE = /^(CREATE TABLE|CREATE INDEX|CREATE UNIQUE INDEX|CREAT
 
 export class Sqlite3Filter extends ToolFilter {
   readonly name = 'sqlite3'
-  override readonly binaries = new Set(['sqlite3'])
+  override readonly binaries = new Set(['sqlite3', 'duckdb'])
 
   private static readonly ROW_THRESHOLD = 20
   private static readonly KEEP_ROWS = 5

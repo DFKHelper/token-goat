@@ -16,6 +16,8 @@ const DRIVER = [
   "import { syncBuiltinESMExports } from 'node:module'",
   "import workerThreads from 'node:worker_threads'",
   'const log = (line) => fs.appendFileSync(process.env.TG_EVENTS, line + String.fromCharCode(10))',
+  // Import before patching Worker: tsx's esbuild transform starts a Worker from the same binding.
+  'const hook = await import(process.env.TG_SRC)',
   "if (process.env.TG_MODE === 'death') {",
   '  const Orig = workerThreads.Worker',
   '  workerThreads.Worker = class InjectedDeath extends Orig {',
@@ -26,7 +28,6 @@ const DRIVER = [
   '  }',
   '  syncBuiltinESMExports()',
   '}',
-  'const hook = await import(process.env.TG_SRC)',
   'const armed = hook.armHookWatchdog() !== undefined',
   "log('armed ' + armed)",
   "if (process.env.TG_MODE === 'stall') {",

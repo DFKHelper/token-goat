@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 
-import { batchSkipNote, resolveOnPath } from './process_util.js'
+import { batchSkipNote, EXTERNAL_TOOL_TIMEOUT_MS, resolveOnPath } from './process_util.js'
 
 let _ffprobePath: string | null | undefined
 
@@ -14,7 +14,16 @@ function ffprobePath(): string | null {
   let runnable: string | null = null
   if (found !== null) {
     const onDisk = realpathSync.native(found)
-    if (spawnSync(onDisk, ['-version'], { stdio: 'ignore' }).status === 0) runnable = onDisk
+    const probe = spawnSync(onDisk, ['-version'], {
+      stdio: 'ignore',
+      timeout: EXTERNAL_TOOL_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    })
+    // a hung probe throws without caching, so the next call probes again
+    if (typeof probe.signal === 'string') {
+      throw new Error(`ffprobe did not answer -version within ${EXTERNAL_TOOL_TIMEOUT_MS / 1000} s`)
+    }
+    if (probe.status === 0) runnable = onDisk
   }
   _ffprobePath = runnable
   return runnable
@@ -68,7 +77,12 @@ export function extractVideoChapters(file: string): VideoChaptersResult {
   const res = spawnSync(
     ffprobe,
     ['-v', 'error', '-print_format', 'json', '-show_chapters', '-show_streams', file],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: EXTERNAL_TOOL_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    },
   )
   if (res.status !== 0) {
     const stderr = (res.stderr ?? '').trim()

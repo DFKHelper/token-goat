@@ -106,6 +106,18 @@ describe('resolvedSpecifiers reads module syntax, not prose', () => {
     expect([...resolvedSpecifiers(sample)]).toEqual(['unreviewed-pkg'])
   })
 
+  // Provenance: HAND-DERIVED. An apostrophe inside a block comment before a namespace import.
+  it('reads the specifier after a namespace import with a quote inside a block comment', () => {
+    const sample = "import /* it's */ * as ns from 'unreviewed-pkg'"
+    expect([...resolvedSpecifiers(sample)]).toEqual(['unreviewed-pkg'])
+  })
+
+  // Provenance: HAND-DERIVED. A closing brace inside a block comment within a braced import list.
+  it('reads the specifier after a braced import list with a brace inside a block comment', () => {
+    const sample = 'import { a, /* } */ b } from "unreviewed-pkg"'
+    expect([...resolvedSpecifiers(sample)]).toEqual(['unreviewed-pkg'])
+  })
+
   // Provenance: HAND-DERIVED. A quoted glob with no import, export or require keyword around it. Negative control: green before the fix.
   it('does not read a quoted glob with no module keyword as a specifier', () => {
     expect([...resolvedSpecifiers('const glob = "**"')]).toEqual([])

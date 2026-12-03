@@ -163,7 +163,7 @@ export function nestedScript(name: string, args: readonly Word[]): string | null
 }
 
 export const WALKER_WORD = new RegExp(
-  '(^|[^A-Za-z0-9_-])(fd(find)?|find(str)?|rg|[ef]?grep|du|tree|ls|dir|gci|get-childitem|' +
+  '(^|[^A-Za-z0-9_-])(fd(find)?|find(str)?|rg|ug(rep)?|ast-grep|sg|scc|tokei|[ef]?grep|du|tree|ls|dir|gci|get-childitem|' +
     'xargs|eval|[zdk]?a?sh|cmd|p(owershell|wsh))(?![A-Za-z0-9_-])',
   'i',
 )
@@ -209,12 +209,15 @@ export function envOptions(
 
 /** Commands beyond the search tools that read or change all below a root or home operand; depth is no bound. */
 export const EXTRA_WALKERS = new Set([
-  'where', 'forfiles', 'chmod', 'chown', 'chgrp', 'cp', 'ag', 'ack', 'dust', 'ncdu', 'eza', 'exa',
+  'where', 'forfiles', 'chmod', 'chown', 'chgrp', 'cp', 'ag', 'ack', 'ug', 'ugrep',
+  'ast-grep', 'sg', 'scc', 'tokei', 'dust', 'ncdu', 'eza', 'exa',
 ])
 const AG_VALUED = [
   '-G', '--depth', '-A', '-B', '-C', '-m', '--max-count',
   '--ignore', '--ignore-dir', '--pager', '--workers', '-g',
 ]
+const UG_VALUED = ['-e', '--regexp', '-f', '--file', '-A', '-B', '-C', '-m', '--max-count', '-g', '--glob']
+const AST_GREP_VALUED = ['-p', '--pattern', '-l', '--lang', '-r', '--rewrite', '-c', '--config']
 
 export function inspectRecursive(name: string, args: readonly Word[], fromRoot: boolean): WalkRefusal | null {
   const t = texts(args)
@@ -223,7 +226,17 @@ export function inspectRecursive(name: string, args: readonly Word[], fromRoot: 
     (x) => x === '--recursive' || abbreviates(x, '--recursive', 3) || clusterHas(x, clusterFlags),
   )
   const agLike = name === 'ag' || name === 'ack'
-  const valued = name === 'cp' ? ['-t', '--target-directory', '-S', '--suffix'] : agLike ? AG_VALUED : []
+  const ugLike = name === 'ug' || name === 'ugrep'
+  const astGrepLike = name === 'ast-grep' || name === 'sg'
+  const valued = name === 'cp'
+    ? ['-t', '--target-directory', '-S', '--suffix']
+    : agLike
+      ? AG_VALUED
+      : ugLike
+        ? UG_VALUED
+        : astGrepLike
+          ? AST_GREP_VALUED
+          : []
   const pos = positionals(args, new Set(valued))
   let hit: boolean
   if (name === 'where') {
@@ -238,9 +251,12 @@ export function inspectRecursive(name: string, args: readonly Word[], fromRoot: 
   } else if (name === 'cp') {
     const targeted = t.some((x) => /^(-t|--target-directory)/.test(x))
     hit = recursive && rootIn(targeted ? pos : pos.slice(0, -1), fromRoot)
-  } else if (name === 'ag' || name === 'ack') {
+  } else if (agLike) {
     const noPattern = t.includes('-g') || (name === 'ack' && t.includes('-f'))
     hit = rootOperand(noPattern ? pos : pos.slice(1), fromRoot)
+  } else if (ugLike) {
+    const hasExplicitPattern = t.some((x) => /^(-[ef]|--regexp(=|$)|--file(=|$))/.test(x))
+    hit = rootOperand(hasExplicitPattern ? pos : pos.slice(1), fromRoot)
   } else if (name === 'eza' || name === 'exa') {
     const recurses = t.some(
       (x) => clusterHas(x, 'RT') || abbreviates(x, '--recurse', 3) || abbreviates(x, '--tree', 3),

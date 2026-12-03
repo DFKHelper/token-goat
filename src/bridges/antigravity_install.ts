@@ -93,7 +93,7 @@ function readJsonObject(p: string, label: string, opts: { strict?: boolean; comm
 /** Batch-file contents of the Windows shim. `%` is doubled because cmd expands `%name%` inside a batch file even between quotes, so a path holding a literal `%` would otherwise be rewritten before node ever saw it. CRLF because cmd's parser is line-based on CRLF and mis-reads labels and continuations in an LF-only batch file. */
 function shimContent(): string {
   const entryPath = process.argv[1]
-  const escape = (value: string): string => quoteShellPath(value).replace(/%/g, '%%')
+  const escape = (value: string): string => quoteShellPath(value, 'batchFile').replace(/%/g, '%%')
   const invocation = entryPath ? `${escape(process.execPath)} ${escape(entryPath)}` : 'token-goat'
   return `@${invocation} hook %1 ${SHIM_MARKER}\r\n@exit /b %ERRORLEVEL%\r\n`
 }

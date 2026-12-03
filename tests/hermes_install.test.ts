@@ -109,7 +109,9 @@ describe('installHermes / uninstallHermes', () => {
       j += 1
     }
     expect(readYaml(configPath).hooks as object).toHaveProperty('pre_tool_call')
-    expect(fs.readFileSync(configPath, 'utf8')).toContain(hermesHookCommandFor(shimPath, 'pre_tool_use'))
+    // Compare the parsed command: the writer double-quotes each one, so the raw text escapes its quotes.
+    const preToolCall = (readYaml(configPath).hooks as Record<string, { command: string }[]>)['pre_tool_call']!
+    expect(preToolCall.map((hook) => hook.command)).toContain(hermesHookCommandFor(shimPath, 'pre_tool_use'))
     expect(fs.existsSync(shimPath)).toBe(true)
   })
 
@@ -280,7 +282,9 @@ describe('installHermes / uninstallHermes', () => {
     }
     expect(caught).toBeInstanceOf(HermesConfigRefusedError)
     const refusal = caught as HermesConfigRefusedError
-    expect(refusal.snippet).toContain(command)
+    // Compare the parsed command: the dump quotes it, so the raw snippet text can differ from the command.
+    const snippetHooks = (loadYaml(refusal.snippet) as Record<string, Record<string, { command: string }[]>>).hooks!
+    expect(snippetHooks['pre_tool_call']!.map((hook) => hook.command)).toContain(command)
     expect(refusal.snippet).not.toContain('hooks: {}')
     expect(refusal.message).toContain('Remove these')
     expect(fs.readFileSync(configPath, 'utf8')).toContain('# my hooks, kept by hand')

@@ -11,7 +11,7 @@ import { installCodex, isCodexInstalled, uninstallCodex } from './bridges/codex_
 import { installGemini, isGeminiInstalled, uninstallGemini } from './bridges/gemini_install.js'
 import { installQwen, isQwenInstalled, uninstallQwen } from './bridges/qwen_install.js'
 import { installKimi, isKimiInstalled, uninstallKimi } from './bridges/kimi_install.js'
-import { HermesConfigParseError, HermesConfigRefusedError, installHermes, isHermesInstalled, uninstallHermes } from './bridges/hermes_install.js'
+import { assertHermesHookCommandsCarryable, HermesConfigParseError, HermesConfigRefusedError, installHermes, isHermesInstalled, uninstallHermes } from './bridges/hermes_install.js'
 import { installPi, isPiInstalled, uninstallPi } from './bridges/pi_install.js'
 import { installOpencode, isOpencodeInstalled, uninstallOpencode } from './bridges/opencode_install.js'
 import { installOpenclaw, isOpenclawInstalled, uninstallOpenclaw } from './bridges/openclaw_install.js'
@@ -124,6 +124,19 @@ export function writePregenIndex(dir: string, names: readonly string[]): void {
   ensureDirSync(dir)
   const pregenData = { ts: Date.now(), names }
   atomicWriteText(path.join(dir, 'pregen.json'), JSON.stringify(pregenData, null, 2))
+}
+
+/** True when Hermes's hook commands are refused for these paths: prints the refusal, sets exit 1, writes nothing. */
+function refuseHermesBeforeWrites(): boolean {
+  try {
+    assertHermesHookCommandsCarryable()
+    return false
+  } catch (e) {
+    if (!(e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
+    err(formatCommandError(`Hermes Agent was not installed: ${e.message}`))
+    process.exitCode = 1
+    return true
+  }
 }
 
 export async function cmdInstall(opts: {
@@ -247,6 +260,11 @@ export async function cmdInstall(opts: {
   const scope: HookScope = opts.project === true ? 'project' : 'user'
 
   // Base install: the Claude Code hooks, the CLAUDE.md routing block, and the token-goat skill, per README's "What gets installed?" table -- gated behind wantsClaudeCodeBase (see its doc comment) so a scoped harness flag like --vscode never silently rewrites a Claude Code file it does not need.
+  if (opts.hermes === true && refuseHermesBeforeWrites()) {
+    opts.hermes = false
+    // Nothing else was asked for (the base ran only for Hermes), so nothing is written at all.
+    if (wantsClaudeCodeBase(opts) && opts.all !== true && opts.claudecode !== true) return
+  }
   if (wantsClaudeCodeBase(opts)) {
     const result = installHooks(scope, { dev: opts.dev === true })
     // Report alreadyInstalled like every other harness branch below does. installHooks has always computed it; the base Claude Code path was the one caller that discarded it and claimed a fresh install on every run.
@@ -398,13 +416,19 @@ export async function cmdInstall(opts: {
 
   // --grok is additive, exactly like --codex above.
   if (opts.grok === true) {
-    const grokResult = installGrok()
-    if (grokResult.alreadyInstalled) {
-      out(`Grok CLI integration already installed → ${displaySafePath(grokResult.configPath)}`)
-    } else {
-      out(`Installed token-goat Grok CLI integration → ${displaySafePath(grokResult.configPath)}, ${displaySafePath(grokResult.hookScriptPath)}`)
+    try {
+      const grokResult = installGrok()
+      if (grokResult.alreadyInstalled) {
+        out(`Grok CLI integration already installed → ${displaySafePath(grokResult.configPath)}`)
+      } else {
+        out(`Installed token-goat Grok CLI integration → ${displaySafePath(grokResult.configPath)}, ${displaySafePath(grokResult.hookScriptPath)}`)
+      }
+      printBridgeVerificationNotice('grok')
+    } catch (e) {
+      if (!(e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
+      err(formatCommandError(`Grok CLI integration was not installed: ${e.message}`))
+      process.exitCode = 1
     }
-    printBridgeVerificationNotice('grok')
   }
 
   // --antigravity is additive, exactly like --grok above.

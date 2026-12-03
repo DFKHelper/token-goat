@@ -160,7 +160,8 @@ export function readWindowsProcesses(runCommand: () => string = runProcessListCo
 /** Rows of `ps -A -ww -o pid=,ppid=,lstart=,args=`: pid, parent, 24-char start, command line; no header. */
 export function parsePsProcessList(stdout: string): ProcessInfo[] {
   return stdout.split(/\r?\n/).flatMap((line): ProcessInfo[] => {
-    const m = /^\s*(\d+)\s+(\d+) (.{24}) (\S.*)$/.exec(line)
+    // macOS ps pads lstart past its 24 characters, so any run of spaces separates the columns
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S.{22}\S)\s+(\S.*)$/.exec(line)
     if (m === null) return []
     const commandLine = m[4] ?? ''
     return [{ processId: Number(m[1]), parentProcessId: Number(m[2]), name: (commandLine.split(/\s+/)[0] ?? '').split('/').pop() ?? '', commandLine, startTime: (m[3] ?? '').trim() }]
@@ -175,7 +176,14 @@ function readPosixProcesses(): ProcessInfo[] | ProcessListFailure {
     return code === 'ETIMEDOUT' ? { reason: `ps did not finish within ${PROCESS_LIST_TIMEOUT_MS / 1000}s`, transient: true } : { reason: result.error.message }
   }
   if (result.status !== 0) return { reason: `ps exited with code ${String(result.status)}` }
-  return parsePsProcessList(result.stdout)
+  return processListFromPsOutput(result.stdout)
+}
+
+/** The rows one POSIX `ps` run printed as processes, or a {@link ProcessListFailure} when it printed text and no row parses: an empty table would read as a machine with no residents, so a stray sweep would report nothing to end. */
+export function processListFromPsOutput(stdout: string): ProcessInfo[] | ProcessListFailure {
+  const rows = parsePsProcessList(stdout)
+  const lines = stdout.split(/\r?\n/).filter((line) => line.trim() !== '').length
+  return rows.length === 0 && lines > 0 ? { reason: `ps printed ${lines} ${lines === 1 ? "line" : "lines"} and none parsed as a process row` } : rows
 }
 
 /** Every running process on this host, whichever platform it is, or why the list could not be read. */

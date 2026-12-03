@@ -371,6 +371,16 @@ describe('the watchdog and kill_tree, sourced alone', () => {
     expect(existsSync(log), r.out).toBe(true)
     expect(r.status, r.out).toBe(0)
   })
+
+  // kill_tree goes on when a leg left no readable winpid: the builtin read in winpid_of is refused, and no taskkill runs. winpid_of silences the read's stderr, so the refusal is recorded as a flag file.
+  it.skipIf(process.platform !== 'win32' || !bashAvailable)('kill_tree goes on when a leg left no readable winpid', () => {
+    const refused = slash(path.join(dir, 'winpid-refused.flag'))
+    const r = runScript([`REAP_DIR="${slash(dir)}"`, 'cap_record_start "$$"', 'read() { if [[ "${FUNCNAME[1]-}" == winpid_of ]]; then : >"' + refused + '"; return 1; fi; builtin read "$@"; }', 'taskkill() { echo "taskkill called $*"; }', 'kill_tree "$$"', 'echo "after kill_tree"'])
+    expect(existsSync(refused), r.out).toBe(true)
+    expect(r.out).toContain('after kill_tree')
+    expect(r.out).not.toContain('taskkill called')
+    expect(r.status, r.out).toBe(0)
+  })
 })
 
 // One real git init and empty commit, made once and copied into each hook row's directory: every row needs only a repository with a HEAD for the hook's rev-parse calls, and each git start costs seconds on this host.
@@ -535,6 +545,13 @@ describe('the hard stop ends the legs of a real hook run', () => {
       STUB_DIR: slash(stubs),
       ...extra,
     })
+    // Appended so a real gitleaks wins; the secret leg refuses to run without one, and CI has none.
+    const gitleaksBin = path.join(dir, 'gitleaks-bin')
+    mkdirSync(gitleaksBin, { recursive: true })
+    writeFileSync(path.join(gitleaksBin, 'gitleaks'), '#!/usr/bin/env bash\nexit 0\n')
+    chmodSync(path.join(gitleaksBin, 'gitleaks'), 0o755)
+    const pathKey = Object.keys(env).find((k) => /^path$/i.test(k)) ?? 'PATH'
+    env[pathKey] = `${env[pathKey] ?? ''}${path.delimiter}${slash(gitleaksBin)}`
     mkdirSync(path.join(dir, 'tmp'), { recursive: true })
     const started = Date.now()
     // Output goes to a file, not a pipe: spawnSync on a pipe waits for every process that inherited it, so a stray survivor would turn the hook's own return time into a timeout; the file measures the hook's own exit.

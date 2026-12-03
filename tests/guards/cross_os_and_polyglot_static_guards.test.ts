@@ -133,7 +133,7 @@ function nodeScriptParseErrors(file: string, source: string): string[] {
 
 describe('cross-OS and polyglot static checks', () => {
   it('parses every lefthook shell script with Bash', () => {
-    // Measured 19 .sh files: leg-run.sh (the Git Bash launcher for pre-push legs) is the 19th, raised from 18.
+    // Measured 19 .sh files: the 17 on origin/main (secrets-push.sh among them) plus prepush-proc.sh and leg-run.sh, the Git Bash launcher for pre-push legs.
     const scripts = pinnedFiles(path.join(ROOT, '.lefthook-scripts'), '.sh', 19, 19)
     const bash = process.platform === 'win32' ? resolveWindowsBash() : 'bash'
     expect(bash, 'Bash is required to validate the shell scripts').not.toBeNull()
