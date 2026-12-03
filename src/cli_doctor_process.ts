@@ -175,7 +175,14 @@ function readPosixProcesses(): ProcessInfo[] | ProcessListFailure {
     return code === 'ETIMEDOUT' ? { reason: `ps did not finish within ${PROCESS_LIST_TIMEOUT_MS / 1000}s`, transient: true } : { reason: result.error.message }
   }
   if (result.status !== 0) return { reason: `ps exited with code ${String(result.status)}` }
-  return parsePsProcessList(result.stdout)
+  return processListFromPsOutput(result.stdout)
+}
+
+/** The rows one POSIX `ps` run printed as processes, or a {@link ProcessListFailure} when it printed text and no row parses: an empty table would read as a machine with no residents, so a stray sweep would report nothing to end. */
+export function processListFromPsOutput(stdout: string): ProcessInfo[] | ProcessListFailure {
+  const rows = parsePsProcessList(stdout)
+  const lines = stdout.split(/\r?\n/).filter((line) => line.trim() !== '').length
+  return rows.length === 0 && lines > 0 ? { reason: `ps printed ${lines} ${lines === 1 ? "line" : "lines"} and none parsed as a process row` } : rows
 }
 
 /** Every running process on this host, whichever platform it is, or why the list could not be read. */
