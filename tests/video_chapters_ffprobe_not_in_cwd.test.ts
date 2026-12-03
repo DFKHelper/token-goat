@@ -48,8 +48,9 @@ describe('extractVideoChapters with a planted ffprobe in the working directory',
     const targets = spawnSyncMock.mock.calls.map((call) => String(call[0]))
     expect(targets.length, 'ffprobe is spawned at least once').toBeGreaterThan(0)
     expect(targets, 'no spawn uses the bare name').not.toContain('ffprobe')
-    expect(targets.map((t) => realpathSync(t)), 'every spawn runs the PATH ffprobe').toEqual(
-      targets.map(() => realpathSync(path.join(pathDir, EXE))),
+    // Both sides use realpathSync.native, as src/video_chapters.ts:16 does, so 8.3 names (RUNNER~1) match.
+    expect(targets.map((t) => realpathSync.native(t)), 'every spawn runs the PATH ffprobe').toEqual(
+      targets.map(() => realpathSync.native(path.join(pathDir, EXE))),
     )
   })
 })
