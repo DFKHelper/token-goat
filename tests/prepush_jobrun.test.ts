@@ -13,6 +13,7 @@ const programFiles = toPosix(process.env.ProgramFiles ?? 'C:/Program Files');
 const POWERSHELL = `${systemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe`;
 const GIT_BASH = `${programFiles}/Git/usr/bin/bash.exe`;
 const LEG_RUN = toPosix(fileURLToPath(new URL('../.lefthook-scripts/leg-run.sh', import.meta.url)));
+const MJS = toPosix(fileURLToPath(new URL('../scripts/prepush-jobrun.mjs', import.meta.url)));
 const BASH = process.platform === 'win32' ? GIT_BASH : 'bash';
 const RUNNABLE = process.platform === 'win32' && existsSync(POWERSHELL) && existsSync(GIT_BASH);
 const SUITE = RUNNABLE
@@ -340,15 +341,20 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
     expect(existsSync(tree.pidsFile)).toBe(false);
   }, 60000);
 
-  it('GetStdHandle refusal gives one stderr line and exit 70 with no job started', async () => {
-    const tree = startTree('leg', 60, { PREPUSH_JOB_FAULT: 'stdhandle' });
-    expect(await tree.closed).toBe(70);
-    const lines = tree.stderr().trim().split(/\r?\n/);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('GetStdHandle');
-    expect(readOutcome(tree.result)).toBe('refused');
-    expect(existsSync(tree.ready)).toBe(false);
-    expect(existsSync(tree.pidsFile)).toBe(false);
+  it('a NULL std handle is replaced by NUL and the leg still runs in the job', () => {
+    const { result, stop } = scratch();
+    const run = runLeg(launcherArgs(stop, result, 30, ['/usr/bin/bash', '-c', 'exit 0']), { ...process.env, PREPUSH_JOB_FAULT: 'stdhandle' });
+    expect(run.status).toBe(0);
+    expect(readOutcome(result)).toBe('leg');
+  }, 60000);
+
+  it('an unopenable NUL for a NULL std handle gives one stderr line, exit 70 and outcome refused', () => {
+    const { result, stop } = scratch();
+    const run = runLeg(launcherArgs(stop, result, 30, ['/usr/bin/bash', '-c', 'exit 0']), { ...process.env, PREPUSH_JOB_FAULT: 'nulhandle' });
+    expect(run.status).toBe(70);
+    expect(readOutcome(result)).toBe('refused');
+    expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
+    expect(run.stderr).toContain('NUL');
   }, 60000);
 
   it('CreateJobObject refusal gives one stderr line and exit 70 with no job started', async () => {
@@ -430,6 +436,28 @@ describe.skipIf(process.platform === 'win32' && !existsSync(GIT_BASH))('prepush-
     expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
   });
 
+  it('leg-run.sh dispatches to the launcher and returns the leg exit code', () => {
+    const { result, stop } = scratch();
+    const run = runLeg(launcherArgs(stop, result, 30, ['/usr/bin/bash', '-c', 'exit 0']));
+    expect(run.status).toBe(0);
+    expect(readOutcome(result)).toBe('leg');
+  }, 60000);
+
+  it('a program that does not resolve exits 127 with outcome refused', () => {
+    const { result, stop } = scratch();
+    const run = runLeg(launcherArgs(stop, result, 30, ['prepush-no-such-program']));
+    expect(run.status).toBe(127);
+    expect(readOutcome(result)).toBe('refused');
+    expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
+  }, 60000);
+
+  it('the launcher usage error writes outcome refused to the result file', () => {
+    const { result, stop } = scratch();
+    const run = spawnSync(process.execPath, [MJS, '--owner-winpid', '2147483648', '--stop-file', stop, '--deadline-s', '5', '--result-file', result, '--', 'true'], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+    expect(run.status).toBe(2);
+    expect(readOutcome(result)).toBe('refused');
+    expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
+  }, 60000);
 });
 
 // POSIX rows drive the leg-run.sh exec path into scripts/prepush-jobrun.mjs; they need Linux (the process scan reads /proc) with Node and are skipped elsewhere.
@@ -488,7 +516,7 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     await waitUntil('the leg process group to end', () => liveGroupMembers(legPid).length === 0, 10000);
   }
 
-  function startRun(script: string, deadlineS: number) {
+  function startRun(script: string, deadlineS: number, extraEnv: Record<string, string> = {}) {
     const dir = makeDir();
     const scriptPath = toPosix(join(dir, 'leg.sh'));
     writeFileSync(scriptPath, script);
@@ -501,7 +529,7 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
       pids: toPosix(join(dir, 'pids')),
     };
     const args = [LEG_RUN, ...launcherArgs(paths.stop, paths.result, deadlineS, [BASH, scriptPath, paths.ready, paths.pids])];
-    const launcher = spawn(BASH, args, { cwd: dir, env: { ...process.env, PREPUSH_TEST_TAG: tag }, stdio: 'ignore' });
+    const launcher = spawn(BASH, args, { cwd: dir, env: { ...process.env, ...extraEnv, PREPUSH_TEST_TAG: tag }, stdio: 'ignore' });
     trees.push({ tag, dir, stop: paths.stop });
     return { ...paths, launcher, exited: ended(launcher, 'exit') };
   }
@@ -585,18 +613,28 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
   });
 
-  it('leg-run.sh dispatches to the launcher and returns the leg exit code', () => {
-    const { result, stop } = scratch();
-    const run = runLeg(launcherArgs(stop, result, 30, ['true']));
-    expect(run.status).toBe(0);
-    expect(readOutcome(result)).toBe('leg');
-  });
+  it('a fault in settle ends the group and records outcome supervise-error with exit 71', async () => {
+    const run = startRun(WAIT_SCRIPT, 60, { PREPUSH_JOBRUN_FAULT: 'settle' });
+    await waitUntil('the leg to start', () => existsSync(run.ready));
+    writeFileSync(run.stop, '');
+    expect(await run.exited).toBe(71);
+    expect(readOutcome(run.result)).toBe('supervise-error');
+    await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
 
-  it('a program that does not resolve exits 127 with outcome refused', () => {
-    const { result, stop } = scratch();
-    const run = runLeg(launcherArgs(stop, result, 30, ['prepush-no-such-program']));
-    expect(run.status).toBe(127);
-    expect(readOutcome(result)).toBe('refused');
-    expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
-  });
+  it('an uncaught exception ends the group and records outcome supervise-error with exit 71', async () => {
+    const run = startRun(WAIT_SCRIPT, 60, { PREPUSH_JOBRUN_FAULT: 'throw' });
+    await waitUntil('the leg to start', () => existsSync(run.ready));
+    expect(await run.exited).toBe(71);
+    expect(readOutcome(run.result)).toBe('supervise-error');
+    await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
+
+  it('a leg spawn error ends the group and records outcome supervise-error with exit 71', async () => {
+    const run = startRun(WAIT_SCRIPT, 60, { PREPUSH_JOBRUN_FAULT: 'spawnerror' });
+    await waitUntil('the leg to start', () => existsSync(run.ready));
+    expect(await run.exited).toBe(71);
+    expect(readOutcome(run.result)).toBe('supervise-error');
+    await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
 });

@@ -239,16 +239,59 @@ public static class PrepushJob
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern IntPtr GetStdHandle(int which);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SECURITY_ATTRIBUTES
+    {
+        public uint nLength;
+        public IntPtr lpSecurityDescriptor;
+        public bool bInheritHandle;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFile(string name, uint access, uint share, ref SECURITY_ATTRIBUTES security, uint disposition, uint flags, IntPtr template);
+
+    const uint GENERIC_READ = 0x80000000;
+    const uint GENERIC_WRITE = 0x40000000;
+    const uint FILE_SHARE_READ = 0x00000001;
+    const uint FILE_SHARE_WRITE = 0x00000002;
+    const uint OPEN_EXISTING = 3;
+
+    static IntPtr nulHandle = IntPtr.Zero;
+
+    // A NULL or invalid std handle (a service or Scheduled Task may have none) is replaced by an inheritable handle on NUL.
+    static IntPtr NulHandle()
+    {
+        if (nulHandle != IntPtr.Zero)
+        {
+            return nulHandle;
+        }
+        if (Environment.GetEnvironmentVariable("PREPUSH_JOB_FAULT") == "nulhandle")
+        {
+            throw new InvalidOperationException("NUL cannot be opened as a std handle (PREPUSH_JOB_FAULT)");
+        }
+        var inherit = new SECURITY_ATTRIBUTES();
+        inherit.nLength = (uint)Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+        inherit.bInheritHandle = true;
+        IntPtr opened = CreateFile("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, ref inherit, OPEN_EXISTING, 0, IntPtr.Zero);
+        if (opened == new IntPtr(-1))
+        {
+            throw new InvalidOperationException("NUL cannot be opened as a std handle (Win32 error " + Marshal.GetLastWin32Error() + ")");
+        }
+        nulHandle = opened;
+        return nulHandle;
+    }
+
     static IntPtr RequireStdHandle(int which)
     {
         IntPtr handle = GetStdHandle(which);
-        if (Environment.GetEnvironmentVariable("PREPUSH_JOB_FAULT") == "stdhandle")
+        string fault = Environment.GetEnvironmentVariable("PREPUSH_JOB_FAULT");
+        if (fault == "stdhandle" || fault == "nulhandle")
         {
             handle = IntPtr.Zero;
         }
         if (handle == IntPtr.Zero || handle == new IntPtr(-1))
         {
-            throw new InvalidOperationException("GetStdHandle(" + which + ") returned NULL or INVALID_HANDLE_VALUE");
+            return NulHandle();
         }
         return handle;
     }

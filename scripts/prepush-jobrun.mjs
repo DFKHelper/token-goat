@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// POSIX leg launcher (ADR task 3): runs one leg in its own process group and ends the whole group on owner death, stop file, deadline, or a launcher signal; same CLI and outcome words as .lefthook-scripts/leg-run.sh, with --owner-winpid read as the owner pid that must be this launcher's parent.
+// POSIX leg launcher (ADR task 3): runs one leg in its own process group and ends the whole group on owner death, stop file, deadline, or a launcher signal; same CLI and outcome words as .lefthook-scripts/leg-run.sh, with --owner-winpid read as the owner pid that must be this launcher's parent. Residual: POSIX has no kill-on-close, so a SIGKILL of this launcher or a setsid descendant escapes the group sweep.
 import { spawn } from 'node:child_process';
 import { existsSync, writeFileSync, writeSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
@@ -15,14 +15,33 @@ const MAX_INT32 = 2147483647;
 const POLL_MS = 250;
 const GRACE_MS = 1000;
 const DRAIN_MS = 5000;
+const FAULT_DELAY_MS = 1000;
 const EXIT = { deadline: 124, stop: 125, owner: 126, noProgram: 127, refused: 70, superviseError: 71, usage: 2 };
+// live: the group that any exit path must kill; control: the signal state shared with supervise.
+const live = { pgid: 0, result: '' };
+const control = { stopRequested: null, trigger: null };
 
 function stderrLine(text) {
-  writeSync(2, `${text}\n`);
+  try {
+    writeSync(2, `${text}\n`);
+  } catch {
+    // a closed stderr must not stop the group kill or the outcome record
+  }
+}
+
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isPositiveInt(text) {
   return /^[0-9]{1,10}$/.test(text) && Number(text) >= 1 && Number(text) <= MAX_INT32;
+}
+
+function resultPathFromArgv(argv) {
+  const end = argv.indexOf('--');
+  const flags = end === -1 ? argv : argv.slice(0, end);
+  const index = flags.indexOf('--result-file');
+  return index !== -1 && index + 1 < flags.length ? flags[index + 1] : '';
 }
 
 function parseArgs(argv) {
@@ -41,10 +60,33 @@ function parseArgs(argv) {
   return { owner: Number(opts.owner), stop: opts.stop, deadline: Number(opts.deadline), result: opts.result, command };
 }
 
+function killLiveGroup() {
+  if (live.pgid <= 0) return null;
+  try {
+    process.kill(-live.pgid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') return error;
+  }
+  live.pgid = 0;
+  return null;
+}
+
+function terminate(word, code, message) {
+  const failure = killLiveGroup();
+  if (message !== undefined) stderrLine(message);
+  if (failure !== null) {
+    stderrLine(`prepush-jobrun: cannot kill process group ${live.pgid}: ${failure.message}`);
+    recordAndExit(live.result, 'supervise-error', EXIT.superviseError);
+  }
+  recordAndExit(live.result, word, code);
+}
+
 function recordAndExit(resultPath, word, code) {
   try {
     writeFileSync(resultPath, word);
   } catch (error) {
+    const failure = killLiveGroup();
+    if (failure !== null) stderrLine(`prepush-jobrun: cannot kill process group ${live.pgid}: ${failure.message}`);
     stderrLine(`prepush-jobrun: cannot record the outcome in ${resultPath}: ${error.message}`);
     process.exit(EXIT.superviseError);
   }
@@ -101,17 +143,15 @@ function supervise(opts, child) {
     ctl.settling = true;
     clearInterval(timers.poll);
     clearTimeout(timers.deadline);
+    if (process.env.PREPUSH_JOBRUN_FAULT === 'settle') throw new Error('injected settle fault');
     const drained = await drainGroup(pgid);
+    if (drained) live.pgid = 0;
     await waitFor(() => ctl.legDone, DRAIN_MS);
-    if (!drained) {
-      stderrLine(`prepush-jobrun: process group ${pgid} did not empty after SIGKILL`);
-      recordAndExit(opts.result, 'supervise-error', EXIT.superviseError);
-    }
+    if (!drained) terminate('supervise-error', EXIT.superviseError, `prepush-jobrun: process group ${pgid} did not empty after SIGKILL`);
     recordAndExit(opts.result, ctl.decided.word, ctl.decided.code);
   };
   const safeSettle = () => settle().catch((error) => {
-    stderrLine(`prepush-jobrun: supervision failed: ${error.message}`);
-    recordAndExit(opts.result, 'supervise-error', EXIT.superviseError);
+    terminate('supervise-error', EXIT.superviseError, `prepush-jobrun: supervision failed: ${errorText(error)}`);
   });
   const trigger = (word) => {
     decide(word, EXIT[word]);
@@ -132,15 +172,13 @@ function supervise(opts, child) {
   });
   timers.poll = setInterval(poll, POLL_MS);
   timers.deadline = setTimeout(() => trigger('deadline'), Math.min(opts.deadline * 1000, MAX_INT32));
-  process.on('SIGINT', () => trigger('stop'));
-  process.on('SIGTERM', () => trigger('stop'));
-  process.on('SIGHUP', () => trigger('owner'));
+  control.trigger = trigger;
+  if (control.stopRequested !== null) trigger(control.stopRequested);
 }
 
 function onSpawnError(opts, child, error) {
   if (child.pid !== undefined) {
-    stderrLine(`prepush-jobrun: leg error: ${error.message}`);
-    recordAndExit(opts.result, 'supervise-error', EXIT.superviseError);
+    terminate('supervise-error', EXIT.superviseError, `prepush-jobrun: leg error: ${error.message}`);
   }
   if (error.code === 'ENOENT') {
     stderrLine(`prepush-jobrun: cannot resolve program: ${opts.command[0]}`);
@@ -151,6 +189,7 @@ function onSpawnError(opts, child, error) {
 }
 
 function run(opts) {
+  live.result = opts.result;
   if (process.ppid !== opts.owner) {
     stderrLine(`prepush-jobrun: launch refused: owner pid ${opts.owner} is not this launcher's parent (ppid ${process.ppid})`);
     recordAndExit(opts.result, 'refused', EXIT.refused);
@@ -164,16 +203,38 @@ function run(opts) {
     // owner: this launcher, which drains the group on owner exit, stop file or deadline; dies when the group is empty.
     child = spawn(opts.command[0], opts.command.slice(1), { detached: true, stdio: 'inherit' });
   } catch (error) {
-    stderrLine(`prepush-jobrun: launch refused: ${error.message}`);
-    recordAndExit(opts.result, 'refused', EXIT.refused);
+    terminate('refused', EXIT.refused, `prepush-jobrun: launch refused: ${error.message}`);
   }
+  live.pgid = child.pid ?? 0;
   child.once('error', (error) => onSpawnError(opts, child, error));
   supervise(opts, child);
+  if (process.env.PREPUSH_JOBRUN_FAULT === 'throw') setTimeout(() => { throw new Error('injected uncaught fault'); }, FAULT_DELAY_MS);
+  if (process.env.PREPUSH_JOBRUN_FAULT === 'spawnerror') setTimeout(() => child.emit('error', new Error('injected spawn error')), FAULT_DELAY_MS);
 }
 
-const opts = parseArgs(process.argv.slice(2));
+const request = (word) => {
+  control.stopRequested = control.stopRequested ?? word;
+  if (control.trigger !== null) control.trigger(word);
+};
+process.on('SIGINT', () => request('stop'));
+process.on('SIGTERM', () => request('stop'));
+process.on('SIGHUP', () => request('owner'));
+process.on('uncaughtException', (error) => terminate('supervise-error', EXIT.superviseError, `prepush-jobrun: supervision failed: ${errorText(error)}`));
+// kill only: the last attempt on any exit path, so no exit leaves the group running.
+process.on('exit', () => { killLiveGroup(); });
+
+const launchArgv = process.argv.slice(2);
+const opts = parseArgs(launchArgv);
 if (opts === null) {
   stderrLine(USAGE);
+  const resultPath = resultPathFromArgv(launchArgv);
+  if (resultPath !== '') {
+    try {
+      writeFileSync(resultPath, 'refused');
+    } catch {
+      // the caller still gets exit 2, the usage code
+    }
+  }
   process.exit(EXIT.usage);
 }
 try {
