@@ -576,7 +576,7 @@ describe.skipIf(process.platform === 'win32' && !existsSync(GIT_BASH))('prepush-
 
   it('leg-run.sh dispatches to the launcher and returns the leg exit code', () => {
     const { result, stop } = scratch();
-    const run = runLeg(launcherArgs(stop, result, 30, ['/usr/bin/bash', '-c', 'exit 0']));
+    const run = runLeg(launcherArgs(stop, result, 30, ['/bin/bash', '-c', 'exit 0']));
     expect(run.status).toBe(0);
     expect(readOutcome(result)).toBe('leg');
   }, 60000);
