@@ -101,7 +101,6 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     { host: 'antigravity', homeName: 'home$1', options: { antigravity: true }, refusals: DOLLAR_REFUSAL },
     { host: 'gemini', homeName: 'home$1', options: { gemini: true }, refusals: DOLLAR_REFUSAL },
     { host: 'qwen', homeName: 'home$1', options: { qwen: true }, refusals: DOLLAR_REFUSAL },
-    { host: 'antigravity', homeName: 'home%1', options: { antigravity: true }, refusals: PERCENT_REFUSAL },
     { host: 'gemini', homeName: 'home%1', options: { gemini: true }, refusals: PERCENT_REFUSAL },
     { host: 'qwen', homeName: 'home%1', options: { qwen: true }, refusals: PERCENT_REFUSAL },
     // kimi's cmd.exe rewrite check refuses % before quoteShellPath runs, so its reason names no quoted character.
@@ -133,6 +132,16 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     expect(process.exitCode, 'the refusal sets a failing exit code').toBe(1)
     expect(output, 'the refusal names the reason').toContain('was not installed')
     expect(readdirSync(home), 'neither .claude nor AppData is written under the home path').toEqual([])
+  })
+
+  // Provenance: HAND-DERIVED: Ruling 22 (settled): antigravity accepts a % home on win32; its shim doubles %.
+  it('installs antigravity under home%1 and the shim doubles the percent sign', async () => {
+    pinHome('home%1')
+    await cmdInstall({ antigravity: true })
+    expect(output, 'no refusal is printed').not.toContain('cannot be quoted')
+    expect(process.exitCode, 'the install succeeds').not.toBe(1)
+    expect(readAllText(home), 'the shim carries the home path with its % doubled').toContain('home%%1')
+    expect(readAllText(home), 'the shim keeps the batch parameter %1').toContain('hook %1 --harness antigravity')
   })
 
   // Provenance: HAND-DERIVED: a host whose hook command is already safe keeps installing, path in single quotes.

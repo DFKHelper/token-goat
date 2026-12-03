@@ -117,6 +117,19 @@ describe('installAntigravity', () => {
     expect(shim).toContain('100%%dir')
   })
 
+  it.runIf(process.platform === 'win32')('refuses a dollar-sign path and writes no manifest or shim', () => {
+    // HAND-DERIVED: batchFile still refuses $, so a $ path writes neither the manifest nor the shim.
+    const savedEntry = process.argv[1]
+    try {
+      process.argv[1] = path.join(TMP, 'odd $dir', 'token-goat', 'dist', 'token-goat.mjs')
+      expect(() => installAntigravity()).toThrow(/cannot be quoted safely for a hook command on win32/)
+      expect(fs.existsSync(manifestPath())).toBe(false)
+      expect(fs.existsSync(shimPath())).toBe(false)
+    } finally {
+      process.argv[1] = savedEntry
+    }
+  })
+
   it.runIf(process.platform !== 'win32')('writes no shim outside Windows, where sh -c takes the quoted command directly', () => {
     installAntigravity()
     expect(fs.existsSync(shimPath())).toBe(false)
