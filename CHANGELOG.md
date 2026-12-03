@@ -4,10 +4,6 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
-### Added
-
-- **An Edit that changes a function's signature line now draws a note naming who calls it.** When an Edit or MultiEdit rewrites the first line of an indexed function, method or class that other files call, the pre-edit hook adds up to five `file:line` call sites and the `token-goat refs "file::symbol" --callers` command, once per symbol per session. It never refuses the edit. Set `edit_callers = false` under `[hints]` to turn it off. Upgrading reindexes the project once, because the embedding fingerprint changed.
-
 ### Changed
 
 - **The hint for a file another session just read now leads with a command.** It opens with the `token-goat read` slice to run instead of asking the model to consider whether it already has the content.
@@ -15,10 +11,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **Read hints no longer print commands with a placeholder to fill in.** A code file with no symbols is pointed at `skeleton` and `outline`, and a plain `.txt` at a read of its first lines, instead of a `read` of a symbol name or a `grep` pattern the file does not hold.
 - **More read hints print a command you can run as shown.** The truncated-read deny, the XML hint, the large-symbol hint and the heading-less document note no longer print `::SymbolName`, `<selector>`, `<pattern>` or `::SectionName`; they point at `outline`, `xml-outline`, a line-range `read` or `section --list`.
 
-## [2.9.37] - 2026-12-01
+## [2.9.37] - 2026-12-03
 
 ### Fixed
 
+- **The hook self-test no longer leaves processes behind when a probe overruns.** The helper that runs each probe is now ended with every process it started, not only itself.
 - **Hermes hooks installed by an earlier build never ran.** Hermes starts hook commands without a shell, so the old guard prefix was taken as the program. Run `token-goat install --hermes` to rewrite them.
 - **Copilot CLI no longer reports an invalid hook configuration.** token-goat's pointer beside each hook shim is now `hook-entry.pointer`, and install or release removes only a pointer-shaped `hook-entry.json` from Copilot CLI's hooks folder.
 - **Test worker width uses the median of three idle samples.** One busy or idle moment at config load no longer sets the pool width for a whole run.
@@ -42,6 +39,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Added
 
+- **An Edit that changes a function's signature line now draws a note naming who calls it.** When an Edit or MultiEdit rewrites the first line of an indexed function, method or class that other files call, the pre-edit hook adds up to five `file:line` call sites and the `token-goat refs "file::symbol" --callers` command, once per symbol per session. It never refuses the edit. Set `edit_callers = false` under `[hints]` to turn it off. Upgrading reindexes the project once, because the embedding fingerprint changed.
 - **Hermes Agent is a supported host.** `install --hermes` wires token-goat's hooks and a plugin into Hermes's `config.yaml`, keeping the user's comments; the plugin adds the read-dedup hint on a second `read_file`, and `doctor` reports the Hermes wiring. Upgrade and install refresh a stale shim and plugin only for a fully wired setup.
 - **`doctor --repair --dev` registers a git checkout build as the hook entry, as `install --dev` does.** `post-merge` passes it when it refreshes a checkout.
 

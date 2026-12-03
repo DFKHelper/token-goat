@@ -15,6 +15,7 @@ import {
 } from './hook_guard.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import { resolveWindowsBash } from './shell.js'
+import { killProcessTree, type KillResult } from './process_tree.js'
 import { atomicWriteBytes, withStagedWrites } from './util.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 
@@ -117,6 +118,7 @@ export const realShellRunner: ShellRunner = (shell, command, input) => {
 export const PARALLEL_HELPER = `
 const { spawn, spawnSync } = require('node:child_process')
 const path = require('node:path')
+const fs = require('node:fs')
 const running = new Map()
 // How long a job's output may still arrive after the job exited; a process that outlives the job holding its pipes must not hold the job.
 const DRAIN_MS = 1000
@@ -191,6 +193,7 @@ process.stdin.on('end', () => {
     const opts = { cwd, windowsHide: true, windowsVerbatimArguments: job.verbatim, detached }
     // owner: this helper; the child dies when it closes or the timeout below ends its tree
     const child = spawn(job.program, job.args, opts)
+    fs.writeSync(2, 'job ' + child.pid + '\\n')
     running.set(child, (why) => finish({ status: null, stdout, stderr: why }))
     const timer = setTimeout(() => {
       killTree(child)
@@ -204,6 +207,7 @@ process.stdin.on('end', () => {
     child.on('error', (e) => finish({ status: null, stdout: '', stderr: String(e.message) }))
     // A job's own exit settles it after a short drain, not its pipes closing: a hook shim in the job starts the resident server, which on Windows inherits the job's pipe handles and holds them open for its whole life, so 'close' alone waited out the job's full timeout.
     child.on('exit', (code) => {
+      fs.writeSync(2, 'exit ' + child.pid + '\\n')
       if (settled) return
       // It waits one setImmediate after the drain timer so the poll phase delivers pipe data already pending, then destroys the streams.
       drain = setTimeout(() => {
@@ -228,8 +232,30 @@ process.stdin.on('end', () => {
 
 type HelperJob = ShellSpawn & { readonly input: string }
 
+/** Ends each job a failed helper started with no `exit` line on its stderr. */
+function endLiveJobShells(stderr: string | null, endTree: (pid: number) => KillResult): void {
+  const live = new Set<number>()
+  for (const line of (stderr ?? '').split('\n')) {
+    const m = /^(job|exit) (\d+)$/.exec(line)
+    if (m === null) continue
+    const pid = Number(m[2])
+    if (m[1] === 'job') live.add(pid)
+    else live.delete(pid)
+  }
+  for (const pid of live) {
+    // Residual: a job that exited unlogged may have its pid reused, so this can end a stranger.
+    const result = endTree(pid)
+    if (!result.ok) process.stderr.write(`token-goat: could not end self-test job ${pid}: ${result.note ?? 'no note'}\n`)
+  }
+}
+
 /** The jobs' results through one helper (a timeout ends each job's tree), or undefined if the helper failed. */
-function runInHelper(jobs: readonly HelperJob[], concurrency: number, timeout: number): ShellRun[] | undefined {
+export function runInHelper(
+  jobs: readonly HelperJob[],
+  concurrency: number,
+  timeout: number,
+  endTree: (pid: number) => KillResult = killProcessTree,
+): ShellRun[] | undefined {
   const rounds = Math.ceil(jobs.length / concurrency)
   const helper = spawnSync(process.execPath, ['-e', PARALLEL_HELPER], {
     input: JSON.stringify({ jobs, concurrency, timeout, cwd: os.tmpdir() }),
@@ -240,6 +266,8 @@ function runInHelper(jobs: readonly HelperJob[], concurrency: number, timeout: n
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
   })
+  // A failed helper leaves its jobs running: end each job that never reported its exit.
+  if (helper.status !== 0) endLiveJobShells(helper.stderr, endTree)
   try {
     const parsed: unknown = helper.status === 0 ? JSON.parse(helper.stdout) : undefined
     return Array.isArray(parsed) && parsed.length === jobs.length ? (parsed as ShellRun[]) : undefined

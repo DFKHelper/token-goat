@@ -440,7 +440,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   // finish ends the watchdog only while the start time recorded at its launch still matches: a pid reused since then is another process and is left alone, and a watchdog with its recorded identity is ended.
   it.skipIf(!bashAvailable)('finish leaves a watchdog whose pid was reused alone, and ends one that still has its launch identity', () => {
     // The stand-in watchdog is a builtin-only subshell, as the real one is (a function forked with `&`, never exec'd). An exec'd stand-in such as `sleep` changes its start time when its exec completes, so a start read right after the fork can differ from the one read later: 5 of 80 forks did under six parallel probes, 0 of 480 for a subshell. `wait` returns when the stand-in ends: 137 when finish killed it, 142 when its own read timed out first.
-    const standIn = (secs: number): string[] => [`mkfifo "$DRIVER_DIR/wd${secs}.fifo"`, `( read -r -t ${secs} <>"$DRIVER_DIR/wd${secs}.fifo" ) & WD_PID=$!`]
+    const standIn = (secs: number): string[] => [`mkfifo "$DRIVER_DIR/wd${secs}.fifo"`, `( [ -p "$DRIVER_DIR/wd${secs}.fifo" ] || exit 1; read -r -t ${secs} <>"$DRIVER_DIR/wd${secs}.fifo" || exit 142 ) & WD_PID=$!`]
     const reused = runLib([
       ...standIn(15),
       'WD_START=999999',
@@ -464,7 +464,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const run = (site: string, ticks: number, secs: number): string => {
       const out = runLib([
         `mkfifo "$DRIVER_DIR/ent${site}${ticks}.fifo"`,
-        `( read -r -t ${secs} <>"$DRIVER_DIR/ent${site}${ticks}.fifo" ) & P=$!`,
+        `( [ -p "$DRIVER_DIR/ent${site}${ticks}.fifo" ] || exit 1; read -r -t ${secs} <>"$DRIVER_DIR/ent${site}${ticks}.fifo" || exit 142 ) & P=$!`,
         'TICKS=0',
         'add_known "$P" "$P" 1',
         `TICKS=${ticks}`,
