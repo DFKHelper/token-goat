@@ -26,7 +26,7 @@ const LOOKUP_SCRIPT = [
   'try {',
   '  Get-CimInstance -ClassName $env:LOOKUP_CLASS -ErrorAction Stop |',
   '    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:LOOKUP_NEEDLE) } |',
-  "    ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.Name }",
+  "    ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.CreationDate.ToFileTimeUtc(), $_.Name }",
   "  'END'",
   '} catch {',
   "  [Console]::Error.WriteLine('lookup failed: ' + $_.Exception.Message)",
@@ -35,8 +35,17 @@ const LOOKUP_SCRIPT = [
 ].join('\n');
 const LOOKUP_ENCODED = Buffer.from(LOOKUP_SCRIPT, 'utf16le').toString('base64');
 
+// The creation time of one process: a recorded pid is ours only while it still reads the time it was recorded with.
+const CREATED_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  '$p = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=$($env:LOOKUP_PID)")',
+  "if ($null -eq $p) { 'gone' } else { [string]$p.CreationDate.ToFileTimeUtc() }",
+].join('\n');
+const CREATED_ENCODED = Buffer.from(CREATED_SCRIPT, 'utf16le').toString('base64');
+
 interface Found {
   pid: number;
+  created: string;
   name: string;
 }
 
@@ -58,11 +67,13 @@ function lookup(needle: string, cimClass = 'Win32_Process'): Found[] {
     throw new Error(`process lookup lacks the END marker: ${lines.slice(-2).join(' | ')}`);
   }
   return lines.slice(0, -1).map((line) => {
-    const space = line.indexOf(' ');
-    return { pid: Number(line.slice(0, space)), name: line.slice(space + 1) };
+    const match = /^(\d+) (\d+) (.+)$/.exec(line);
+    if (match === null) throw new Error(`process lookup printed an unreadable line: ${line}`);
+    return { pid: Number(match[1]), created: String(match[2]), name: String(match[3]) };
   });
 }
 
+// pid to creation time at record: reapRecorded checks this, never the command line.
 const recorded = new Map<number, string>();
 const owned: ChildProcess[] = [];
 const dirs: string[] = [];
@@ -87,9 +98,40 @@ function runLeg(args: string[], env?: NodeJS.ProcessEnv) {
 }
 
 function track(identity: string): number[] {
-  const pids = lookup(identity).map((found) => found.pid);
-  for (const pid of pids) recorded.set(pid, identity);
-  return pids;
+  const found = lookup(identity);
+  for (const hit of found) recorded.set(hit.pid, hit.created);
+  return found.map((hit) => hit.pid);
+}
+
+function createdAt(pid: number): string | null {
+  const run = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', CREATED_ENCODED], {
+    cwd: tmpdir(),
+    env: { ...process.env, LOOKUP_PID: String(pid) },
+    encoding: 'utf8',
+    timeout: 30000,
+    windowsHide: true,
+  });
+  if (run.status !== 0) throw new Error(`creation-time probe for pid ${pid} exited ${String(run.status)}: ${run.stderr.trim()}`);
+  const text = run.stdout.trim();
+  if (text === 'gone') return null;
+  if (!/^\d+$/.test(text)) throw new Error(`creation-time probe for pid ${pid} printed an unreadable value: ${text}`);
+  return text;
+}
+
+/** Ends each recorded process that still reads the creation time it was recorded with, tree and all; returns the pids it ended and throws on one that will not end. */
+function reapRecorded(): number[] {
+  const ended: number[] = [];
+  for (const [pid, created] of recorded) {
+    const ours = (): boolean => createdAt(pid) === created;
+    // Gone, or its number reused by another process: not ours, so nothing is signaled.
+    if (!ours()) continue;
+    if (killIfCommandLine(pid, ours, { tree: true, tied: ours })) {
+      ended.push(pid);
+    } else if (ours()) {
+      throw new Error(`recorded pid ${pid} still reads its creation time after the tree kill`);
+    }
+  }
+  return ended;
 }
 
 async function waitUntil(what: string, ready: () => boolean, timeoutMs = 15000): Promise<void> {
@@ -269,15 +311,28 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
       children.forEach((child, index) => {
         if (!closed[index] && child.pid !== undefined) stuck.push(child.pid);
       });
-      for (const [pid, identity] of recorded) {
-        killIfCommandLine(pid, (commandLine) => commandLine.includes(identity), { tree: true });
-      }
+      const signaled = reapRecorded();
+      if (stuck.length > 0) throw new Error(`launcher child pid(s) ${stuck.join(', ')} did not close within 5000 ms; the job may still be running`);
+      if (signaled.length > 0) throw new Error(`recorded process(es) outlived their row; signaled pids [${signaled.join(', ')}]`);
     } finally {
       recorded.clear();
       for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
     }
-    if (stuck.length > 0) throw new Error(`launcher child pid(s) ${stuck.join(', ')} did not close within 5000 ms; the job may still be running`);
   });
+
+  it('reapRecorded ends a recorded leftover only while its creation time matches, and reports the pid it ended', async () => {
+    const needle = `reap-row-${process.pid}-${Date.now()}`;
+    const child = spawnTracked(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', needle], { stdio: 'ignore' });
+    const pid = child.pid ?? 0;
+    await waitUntil('the recorded leftover to show in the process table', () => track(needle).includes(pid));
+    // A creation time that no longer matches marks a reused number: that process is not ours and must survive.
+    recorded.set(pid, '0');
+    expect(reapRecorded()).toEqual([]);
+    expect(isAlive(pid)).toBe(true);
+    track(needle);
+    expect(reapRecorded()).toEqual([pid]);
+    expect(isAlive(pid)).toBe(false);
+  }, 60000);
 
   it('owner exit ends the leg tree and exits 126', async () => {
     const tree = startTree('leg', 60);
