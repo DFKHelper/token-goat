@@ -8,10 +8,6 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 - **An Edit that changes a function's signature line now draws a note naming who calls it.** When an Edit or MultiEdit rewrites the first line of an indexed function, method or class that other files call, the pre-edit hook adds up to five `file:line` call sites and the `token-goat refs "file::symbol" --callers` command, once per symbol per session. It never refuses the edit. Set `edit_callers = false` under `[hints]` to turn it off. Upgrading reindexes the project once, because the embedding fingerprint changed.
 
-### Fixed
-
-- **A Bash command whose first line is a token-goat call no longer skips the pre-tool-use hook for the lines after it.** The own-command skip treated `token-goat symbol x` followed by a newline and `find / -name a` as one own command, so the root-walk refusal never ran; a CR or LF now disqualifies the skip, and `token-goat-x` or `token-goat.sh` no longer count as token-goat.
-
 ## [2.9.37] - 2026-12-01
 
 ### Fixed
