@@ -4,8 +4,9 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { commandLineRuleSource } from '../src/claude_hidden_rules.js'
 import { readAllProcesses } from '../src/cli_doctor_process.js'
-import { killProcessTree } from '../src/process_tree.js'
+import { killProcessTree, recheckChild } from '../src/process_tree.js'
 import { queryProcessStartTime, zombiePids } from '../src/resident_process.js'
 import { installPosixPs, type PosixPsSeam } from './helpers/posix_ps_seam.js'
 
@@ -24,6 +25,8 @@ vi.mock('node:child_process', async (importOriginal) => {
 })
 
 const NO_WAIT = { isGone: () => true, pause: () => {}, groupBusy: () => false }
+// A root that is not this process: killProcessTree refuses its own pid.
+const ROOT_PID = 4242
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
 const savedSystemRoot = process.env['SystemRoot']
 const savedWindir = process.env['windir']
@@ -52,8 +55,8 @@ afterEach(() => {
 describe('every ps and taskkill the process paths run is named by an absolute path', () => {
   it('the process-tree walk lists the table through the absolute ps', () => {
     seam = installPosixPs()
-    spawned.stdout = `${process.pid} 1\n101 ${process.pid}\n`
-    killProcessTree(process.pid, NO_WAIT)
+    spawned.stdout = `${ROOT_PID} 1\n101 ${ROOT_PID}\n`
+    killProcessTree(ROOT_PID, NO_WAIT)
     expect(spawned.files.length, 'the walk ran ps').toBeGreaterThan(0)
     for (const file of spawned.files) expect(file, 'ps was spawned by a bare name').toBe(seam.target)
   })
@@ -62,7 +65,7 @@ describe('every ps and taskkill the process paths run is named by an absolute pa
     Object.defineProperty(process, 'platform', { value: 'win32' })
     setEnv('SystemRoot', 'relative-root')
     setEnv('windir', undefined)
-    killProcessTree(process.pid, NO_WAIT)
+    killProcessTree(ROOT_PID, NO_WAIT)
     expect(spawned.files, 'taskkill was spawned once').toHaveLength(1)
     expect(path.win32.isAbsolute(spawned.files[0] ?? ''), 'taskkill was named by a relative path').toBe(true)
   })
@@ -96,5 +99,31 @@ describe('every ps and taskkill the process paths run is named by an absolute pa
     spawned.stdout = 'Thu Dec  3 13:00:00 2026\n'
     expect(queryProcessStartTime(101), 'no start time was read').toBeNull()
     expect(spawned.files, 'no bare ps was run').toEqual([])
+  })
+
+  // Linux reads /proc for the command line, so this ps branch runs on other POSIX hosts and on Windows.
+  it.skipIf(process.platform === 'linux')('the hidden-rule check reads the command line via absolute ps', () => {
+    seam = installPosixPs()
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    spawned.stdout = '/usr/bin/claude --dangerously-skip-permissions\n'
+    commandLineRuleSource({ CLAUDE_PID: '101', CLAUDE_CODE_ENTRYPOINT: 'cli' })
+    expect(spawned.files.length, 'the command line was queried').toBeGreaterThan(0)
+    for (const file of spawned.files) expect(file, 'ps was spawned by a bare name').toBe(seam.target)
+  })
+
+  it('killProcessTree signals neither pid 1 nor this process', () => {
+    killProcessTree(1, NO_WAIT)
+    killProcessTree(process.pid, NO_WAIT)
+    expect(spawned.files, 'a walk or taskkill ran for pid 1 or this process').toEqual([])
+    expect(process.kill, 'a signal was sent').not.toHaveBeenCalled()
+  })
+})
+
+describe('a Windows process listing with no process rows is unreadable, never an empty table', () => {
+  it('an empty or garbled listing does not read the process as exited', () => {
+    spawned.stdout = ''
+    expect(recheckChild(101, 1, 0), 'an empty listing was read as a table').toBe('unreadable')
+    spawned.stdout = 'not a process row\n'
+    expect(recheckChild(101, 1, 0), 'a garbled listing was read as a table').toBe('unreadable')
   })
 })

@@ -3,6 +3,7 @@ import type * as ChildProcessModule from 'node:child_process'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { psBinary } from '../src/process_gone.js'
 import { type KillSpy, spyProcessKill } from './helpers/kill_spy.js'
 
 // The ps output for the n-th listing (1-based); each test installs its own script.
@@ -11,7 +12,7 @@ const script = vi.hoisted(() => ({ table: (_pass: number): string => '', lists: 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const scripted = ((file: string) => {
-    if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
+    if (file !== psBinary()) throw new Error(`unexpected helper ${file}`)
     script.lists += 1
     return { status: 0, stdout: script.table(script.lists), stderr: '', pid: 0, output: [], signal: null }
   }) as unknown as typeof real.spawnSync

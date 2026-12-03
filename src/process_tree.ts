@@ -72,7 +72,8 @@ function signalPid(pid: number, signal: NodeJS.Signals): string | undefined {
 
 /** End *pid* and everything it started. The caller must know *pid* is a live child of its own: a pid that has already exited may belong to an unrelated process by now, and this never falls back to signalling a bare pid after the walk failed. POSIX: the root is stopped first, then every descendant the process table shows is stopped, pass after pass until a pass finds none new, and only then is the whole set killed. A stopped process cannot fork and its children are not reparented, so a tree that is forking while it is ended (make -j, a shell loop) cannot grow or lose members behind the walk; killing in the same pass instead would let the children of an already-killed process escape to init. When `ps` is unavailable only the root is killed and the result says the descendants were not reached. Windows: `taskkill /T /F`, which also ends the root; a non-zero status is reported, never retried with a bare pid kill. On POSIX a root that refuses a signal for any reason but being gone (EPERM) is reported as a failure too. */
 export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {}): KillResult {
-  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return { ok: true }
+  // Never pid 1 or this process: a tree kill from either takes down what must keep running.
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 1 || pid === process.pid) return { ok: true }
   if (process.platform === 'win32') {
     const result = spawnSync(taskkillPath(), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL' })
     // Whatever taskkill answered, the tree counts as ended only once the root is observed gone.
@@ -217,13 +218,15 @@ function windowsProcessRows(): number[][] | null {
     encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   })
   if (listed.status !== 0 || typeof listed.stdout !== 'string') return null
-  return listed.stdout.split('\n').map((line) => line.trim().split(' ').map(Number))
+  // Empty or garbled output is no listing: an empty table would read every pid as exited.
+  const rows = listed.stdout.trim().split('\n').map((line) => line.trim().split(' ').map(Number))
+  return rows.length > 0 && rows.every((row) => row.length === 3 && row.every(Number.isInteger)) ? rows : null
 }
 
 /** Re-reads a child: 'same' if still the listed child, 'exited', 'reused', 'unreadable' (listing failed). */
 
 // 'reused' means another process now holds the pid: a different parent or creation time.
-function recheckChild(pid: number, root: number, created: number): 'same' | 'exited' | 'reused' | 'unreadable' {
+export function recheckChild(pid: number, root: number, created: number): 'same' | 'exited' | 'reused' | 'unreadable' {
   const rows = windowsProcessRows()
   if (rows === null) return 'unreadable'
   const row = rows.find(([p]) => p === pid)

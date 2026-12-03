@@ -4,6 +4,8 @@ import { execFile, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
+import { psBinary } from './process_gone.js'
+import { absentExecutable } from './process_util.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 
 export interface HiddenRuleHelpers {
@@ -78,12 +80,12 @@ function procCommandLine(pid: string): string | null | undefined {
 /** The command that prints process `pid`'s command line, where /proc cannot be read. */
 function commandLineQuery(pid: string): readonly [string, string[]] {
   if (process.platform === 'win32') return [windowsPowerShellPath(), powerShellTextQueryArgs(`(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`)]
-  return ['ps', ['-ww', '-o', 'args=', '-p', pid]]
+  return [psBinary() ?? absentExecutable('ps'), ['-ww', '-o', 'args=', '-p', pid]]
 }
 
 /** The command that prints the path of the executable process `pid` runs, which no retitling changes. */
 function executableQuery(pid: string): readonly [string, string[]] {
-  return ['ps', ['-ww', '-o', 'comm=', '-p', pid]]
+  return [psBinary() ?? absentExecutable('ps'), ['-ww', '-o', 'comm=', '-p', pid]]
 }
 
 /** The real path of a command word the way the shell finds it: as given when it holds a slash, else the first match on PATH. Null when nothing is found. */

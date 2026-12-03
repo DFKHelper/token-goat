@@ -14,10 +14,11 @@ export const WATCHDOG_MARGIN_MS = 1_000
 /** The margin when the shim handed down its own deadline (TOKEN_GOAT_HOOK_DEADLINE_AT): the shim ends its spawn at that instant, so a short lead is enough. */
 export const WATCHDOG_DEADLINE_MARGIN_MS = 200
 
-/** Shared flag states: the hook is still working, its own answer is being written, or the watchdog fired. */
+/** Shared flag states: still working, answer claimed, answer flushed, or the watchdog fired. */
 const ARMED = 0
 const MAIN_WROTE = 1
 const FIRED = 2
+const FLUSHED = 3
 
 /** The worker's `{}` write retries on EAGAIN; each pause doubles up to the cap, so the retries end after about 1.1 s and a first write that lands never pauses. */
 const WRITE_RETRIES = 60
@@ -26,19 +27,20 @@ const WRITE_BACKOFF_CAP_MS = 20
 /** setTimeout fires after 1 ms for any delay above 2^31 - 1, so a deadline past it is clamped to this. */
 const TIMER_MAX_MS = 2_147_483_647
 
-// Runs in the worker (CommonJS under `eval`). Writes `{}` and ends the process only if it wins the flag; a lost flag means the main thread has claimed the answer, and a kill could cut a pipe write that is still in flight, so the worker then ends itself and touches nothing.
+// Worker: unclaimed writes `{}` then kills; claimed, unflushed kills; flushed exits only the worker thread.
 export const WATCHDOG_SOURCE = `
 const { workerData } = require('node:worker_threads')
 const fs = require('node:fs')
 const flag = new Int32Array(workerData.flag)
 const pause = new Int32Array(new SharedArrayBuffer(4))
 setTimeout(() => {
-  if (Atomics.compareExchange(flag, 0, ${ARMED}, ${FIRED}) !== ${ARMED}) {
+  if (Atomics.compareExchange(flag, 0, ${ARMED}, ${FIRED}) === ${ARMED}) {
+    for (let tries = 0; tries < ${WRITE_RETRIES}; tries++) {
+      try { fs.writeSync(1, '{}'); break } catch (e) { if (!e || e.code !== 'EAGAIN') break; Atomics.wait(pause, 0, 0, Math.min(${WRITE_BACKOFF_CAP_MS}, 1 << Math.min(tries, 5))) }
+    }
+  } else if (Atomics.compareExchange(flag, 0, ${MAIN_WROTE}, ${FIRED}) !== ${MAIN_WROTE}) {
     process.exit(0)
     return
-  }
-  for (let tries = 0; tries < ${WRITE_RETRIES}; tries++) {
-    try { fs.writeSync(1, '{}'); break } catch (e) { if (!e || e.code !== 'EAGAIN') break; Atomics.wait(pause, 0, 0, Math.min(${WRITE_BACKOFF_CAP_MS}, 1 << Math.min(tries, 5))) }
   }
   process.kill(process.pid, 'SIGKILL')
 }, workerData.delayMs)
@@ -49,6 +51,8 @@ export interface HookWatchdog {
   claimAnswer(): boolean
   /** True once the worker won the flag, so it owns stdout and ends the process; false after a refusal because this process already wrote. */
   watchdogWon(): boolean
+  /** Marks the claimed answer as flushed: from then on the worker's deadline ends only the worker thread. */
+  markFlushed(): void
   /** Ends the worker on a normal exit path; the process is then no longer supervised. */
   disarm(): void
 }
@@ -101,6 +105,7 @@ export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefi
     current = {
       claimAnswer: () => Atomics.compareExchange(cell, 0, ARMED, MAIN_WROTE) === ARMED,
       watchdogWon: () => Atomics.load(cell, 0) === FIRED,
+      markFlushed: () => { Atomics.compareExchange(cell, 0, MAIN_WROTE, FLUSHED) },
       disarm: () => {
         void worker.terminate().catch(() => {})
       },
@@ -115,13 +120,21 @@ export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefi
 export function writeHookStdout(text: string, onFlushed?: () => void): boolean {
   const watchdog = current
   if (watchdog !== undefined && !watchdog.claimAnswer()) {
-    // Only when the worker won: it ends the process itself, and this bound covers a worker that died after taking the flag (not unref'd, so it holds the loop open). A refusal because this process already wrote schedules nothing, so a slow first flush is never cut off.
+    // Only when the worker won: it ends the process; this bound covers a worker that died holding the flag.
     if (watchdog.watchdogWon()) setTimeout(() => process.exit(0), SHIM_WATCHDOG_PARK_MS)
     return false
   }
-  if (onFlushed === undefined) process.stdout.write(text)
-  else process.stdout.write(text, onFlushed)
-  watchdog?.disarm()
+  if (watchdog === undefined) {
+    if (onFlushed === undefined) process.stdout.write(text)
+    else process.stdout.write(text, onFlushed)
+    return true
+  }
+  // The flush callback ends the claim: a write that never drains keeps it open until the deadline.
+  process.stdout.write(text, () => {
+    watchdog.markFlushed()
+    watchdog.disarm()
+    onFlushed?.()
+  })
   return true
 }
 

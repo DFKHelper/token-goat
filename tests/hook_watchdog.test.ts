@@ -206,22 +206,22 @@ describe('a hook stalled inside one synchronous call is ended at its deadline wi
     expect(run.stdout).toBe('{}')
   })
 
-  it('stays silent and kills nothing when the hook had already claimed its own answer', async () => {
-    // The preload swaps the answer for {"own":1} and holds past the deadline, so a watchdog {} shows.
+  it('ends the process at the deadline when the claimed answer never flushes', async () => {
+    // The preload holds the flush past the deadline; the watchdog's kill must end that hold.
     const run = await runHook('late-write')
-    expect(run.log, 'the hook wrote its answer, then held past the deadline').toContain('answer-written')
-    expect(run.log, 'the hold ran to its end: nothing ended the process inside it').toContain('delay-end write')
+    expect(run.log, 'the hook wrote its answer, then the flush stalled').toContain('answer-written')
+    expect(run.log, 'the hold never reached its end').not.toContain('delay-end write')
     expect(run.stdout, 'the hook\'s own answer alone').toBe('{"own":1}')
-    expect(run.status === 0 && run.signal === null, 'a lost flag ends only the worker, never the process').toBe(true)
+    expect(run.status !== 0 || run.signal !== null, 'the watchdog ended the process').toBe(true)
   })
 
-  it('stays silent when the fail-open path wrote its `{}` and the deadline passed before the exit', async () => {
+  it('ends the process at the deadline when the fail-open write never flushes', async () => {
     const run = await runHook('failopen-late')
     expect(run.log, 'an error escaped before any answer').toContain('injected')
     expect(run.log, 'the fail-open handler wrote, with its exit callback').toContain('answer-written with-callback')
     expect(run.stdout, 'one `{}`, not the watchdog\'s after it').toBe('{}')
-    expect(run.log, 'the hold ran to its end').toContain('delay-end write')
-    expect(run.status === 0 && run.signal === null).toBe(true)
+    expect(run.log, 'the hold never reached its end').not.toContain('delay-end write')
+    expect(run.status !== 0 || run.signal !== null, 'the watchdog ended the process').toBe(true)
   })
 })
 
