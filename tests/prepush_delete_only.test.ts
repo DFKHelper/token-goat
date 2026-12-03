@@ -52,9 +52,16 @@ function sandbox(): { dir: string; base: string; head: string } {
   return { dir, base, head }
 }
 
-// Runs the gate the way lefthook runs it, with the given pre-push stdin.
+// The environment for a gate run: on Windows the launcher is told which Git Bash runs the gate, never a WSL bash.
+function gateEnv(): NodeJS.ProcessEnv {
+  const env = cleanEnv()
+  if (process.platform === 'win32') env['TG_PREPUSH_BASH'] = BASH as string
+  return env
+}
+
+// Runs the gate as lefthook does: through run-with-bash-5.sh, which picks Bash 5.1 or later.
 function runGate(dir: string, stdin: string): { status: number | null; output: string } {
-  const r = spawnSync(BASH as string, ['.lefthook-scripts/run-all-checks.sh', 'origin'], { cwd: dir, env: cleanEnv(), input: stdin, encoding: 'utf8', timeout: 120_000 })
+  const r = spawnSync(BASH as string, ['.lefthook-scripts/run-with-bash-5.sh', '.lefthook-scripts/run-all-checks.sh', 'origin'], { cwd: dir, env: gateEnv(), input: stdin, encoding: 'utf8', timeout: 120_000 })
   return { status: r.status, output: `${r.stdout}${r.stderr}` }
 }
 

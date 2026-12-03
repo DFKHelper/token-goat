@@ -1,5 +1,5 @@
 // Provenance: HAND-DERIVED from the psBinary contract (ps is spawned by the absolute path PATH resolves to).
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 
@@ -16,7 +16,8 @@ export function installPosixPs(): PosixPsSeam {
   const savedPath = process.env['PATH']
   const dir = mkdtempSync(path.join(tmpdir(), 'tg-ps-seam-'))
   writeFileSync(path.join(dir, 'ps'), '', { mode: 0o755 })
-  const target = path.join(realpathSync(dir), 'ps')
+  // Not realpath'd: psBinary spawns the PATH entry as given (macOS tmpdir is a /var to /private/var link).
+  const target = path.join(dir, 'ps')
   process.env['PATH'] = dir
   Object.defineProperty(process, 'platform', { value: 'linux' })
   return {
