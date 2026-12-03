@@ -199,7 +199,7 @@ export function terminateProcessTree(pid: number, force: boolean, outcome?: { ta
 }
 
 /** After a SIGKILL, whether *pid* (and, for a group kill, its group) is observed gone; one still seen running past the bounded checks is named on stderr. */
-function endedAfterKill(pid: number, seam: TreeEndSeam = {}): boolean {
+export function endedAfterKill(pid: number, seam: TreeEndSeam = {}): boolean {
   const survivors = stillRunning([pid], seam)
   if (survivors.length === 0) return true
   process.stderr.write(`[token-goat: pid ${pid} still running after SIGKILL]\n`)
