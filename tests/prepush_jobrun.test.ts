@@ -471,21 +471,38 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     'setInterval(() => {}, 1000);',
   ].join('\n');
   const owners: ChildProcess[] = [];
-  const trees: Array<{ tag: string; dir: string; stop: string }> = [];
+  const trees: Array<{ tag: string; stop: string }> = [];
+  // Bounded rescans: a process can fork between passes, so the reaper repeats until the tag is gone.
+  const REAP_PASSES = 5;
+
+  // Reads one process's environment for this run's tag; a process that is gone or unreadable is not ours.
+  function hasTag(pid: number, tag: string): boolean {
+    try {
+      return readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`PREPUSH_TEST_TAG=${tag}`);
+    } catch {
+      return false;
+    }
+  }
 
   // Finds every process whose environment carries this run's tag; zombies have no environment and are skipped.
   function taggedPids(tag: string): number[] {
-    const needle = `PREPUSH_TEST_TAG=${tag}`;
-    const found: number[] = [];
-    for (const entry of readdirSync('/proc')) {
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        if (readFileSync(`/proc/${entry}/environ`, 'utf8').split('\0').includes(needle)) found.push(Number(entry));
-      } catch {
-        // The process exited during the scan.
+    return readdirSync('/proc')
+      .filter((entry) => /^\d+$/.test(entry) && hasTag(Number(entry), tag))
+      .map(Number);
+  }
+
+  // Signals every process still carrying the tag, whatever its argv, and returns only the pids it signaled.
+  function reapTagged(tag: string): number[] {
+    const ours = (pid: number) => hasTag(pid, tag);
+    const signaled = new Set<number>();
+    for (let pass = 0; pass < REAP_PASSES; pass++) {
+      const remaining = taggedPids(tag);
+      if (remaining.length === 0) break;
+      for (const pid of remaining) {
+        if (killIfCommandLine(pid, () => ours(pid), { signal: 'SIGKILL', tied: ours })) signaled.add(pid);
       }
     }
-    return found;
+    return [...signaled];
   }
 
   function legPidOf(pids: string): number | undefined {
@@ -530,7 +547,7 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     };
     const args = [LEG_RUN, ...launcherArgs(paths.stop, paths.result, deadlineS, [BASH, scriptPath, paths.ready, paths.pids])];
     const launcher = spawn(BASH, args, { cwd: dir, env: { ...process.env, ...extraEnv, PREPUSH_TEST_TAG: tag }, stdio: 'ignore' });
-    trees.push({ tag, dir, stop: paths.stop });
+    trees.push({ tag, stop: paths.stop });
     return { ...paths, launcher, exited: ended(launcher, 'exit') };
   }
 
@@ -538,16 +555,16 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     for (const owner of owners.splice(0)) {
       if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL');
     }
-    const stuck: string[] = [];
-    for (const { tag, dir, stop } of trees.splice(0)) {
+    let outlived = false;
+    const signaled: number[] = [];
+    for (const { tag, stop } of trees.splice(0)) {
       writeFileSync(stop, '');
       const deadline = Date.now() + 15000;
       while (taggedPids(tag).length > 0 && Date.now() < deadline) await new Promise((resume) => setTimeout(resume, 50));
-      const remaining = taggedPids(tag);
-      for (const pid of remaining) killIfCommandLine(pid, (commandLine) => commandLine.includes(dir), { tree: true });
-      stuck.push(...remaining.map(String));
+      if (taggedPids(tag).length > 0) outlived = true;
+      signaled.push(...reapTagged(tag));
     }
-    if (stuck.length > 0) throw new Error(`POSIX launcher tree outlived its stop file; tagged pids [${stuck.join(', ')}] were killed`);
+    if (outlived || signaled.length > 0) throw new Error(`POSIX launcher tree outlived its stop file; signaled tagged pids [${signaled.join(', ')}]`);
   });
 
   it('owner death ends the whole group and records outcome owner', async () => {
@@ -560,7 +577,7 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     const pids = toPosix(join(dir, 'pids'));
     writeFileSync(legScript, WAIT_SCRIPT);
     writeFileSync(ownerScript, OWNER_SCRIPT);
-    trees.push({ tag, dir, stop: toPosix(join(dir, 'stop')) });
+    trees.push({ tag, stop: toPosix(join(dir, 'stop')) });
     const owner = spawn(process.execPath, [ownerScript, LEG_RUN, toPosix(join(dir, 'stop')), result, ready, pids, legScript], {
       env: { ...process.env, PREPUSH_TEST_TAG: tag },
       stdio: 'ignore',
@@ -636,5 +653,18 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     expect(await run.exited).toBe(71);
     expect(readOutcome(run.result)).toBe('supervise-error');
     await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
+
+  it('reaps a tagged leftover whose argv lacks the test directory', async () => {
+    const tag = randomBytes(8).toString('hex');
+    const child = spawnTracked('sleep', ['300'], { env: { ...process.env, PREPUSH_TEST_TAG: tag }, stdio: 'ignore' });
+    try {
+      await waitUntil('the unrelated child to carry the tag', () => child.pid !== undefined && taggedPids(tag).includes(child.pid), 5000);
+      expect(reapTagged(tag)).toEqual([child.pid]);
+      await waitUntil('the reaped child to exit', () => child.signalCode !== null, 5000);
+      expect(child.signalCode).toBe('SIGKILL');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
   }, 30000);
 });
