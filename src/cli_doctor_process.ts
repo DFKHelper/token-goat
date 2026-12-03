@@ -160,7 +160,8 @@ export function readWindowsProcesses(runCommand: () => string = runProcessListCo
 /** Rows of `ps -A -ww -o pid=,ppid=,lstart=,args=`: pid, parent, 24-char start, command line; no header. */
 export function parsePsProcessList(stdout: string): ProcessInfo[] {
   return stdout.split(/\r?\n/).flatMap((line): ProcessInfo[] => {
-    const m = /^\s*(\d+)\s+(\d+) (.{24}) (\S.*)$/.exec(line)
+    // macOS ps pads lstart past its 24 characters, so any run of spaces separates the columns
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S.{22}\S)\s+(\S.*)$/.exec(line)
     if (m === null) return []
     const commandLine = m[4] ?? ''
     return [{ processId: Number(m[1]), parentProcessId: Number(m[2]), name: (commandLine.split(/\s+/)[0] ?? '').split('/').pop() ?? '', commandLine, startTime: (m[3] ?? '').trim() }]
