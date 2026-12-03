@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -131,14 +131,14 @@ function spawnTracked(command: string, args: string[], options: SpawnOptions): C
   return child;
 }
 
-// Resolves once the child's stdio closes, which for a launcher means its job has ended.
-function closedWithin(child: ChildProcess, ms: number): Promise<void> {
-  if (closedChildren.has(child)) return Promise.resolve();
+// Resolves true once the child's stdio closes, which for a launcher means its job has ended; false if the wait times out.
+function closedWithin(child: ChildProcess, ms: number): Promise<boolean> {
+  if (closedChildren.has(child)) return Promise.resolve(true);
   return new Promise((resume) => {
-    const timer = setTimeout(resume, ms);
+    const timer = setTimeout(() => resume(false), ms);
     child.once('close', () => {
       clearTimeout(timer);
-      resume();
+      resume(true);
     });
   });
 }
@@ -259,11 +259,15 @@ async function expectTreeEnded(tree: Tree): Promise<void> {
 describe.skipIf(!RUNNABLE)(SUITE, () => {
   afterEach(async () => {
     const children = owned.splice(0);
+    const stuck: number[] = [];
     try {
       for (const child of children) {
         if (!closedChildren.has(child)) child.kill();
       }
-      await Promise.all(children.map((child) => closedWithin(child, 5000)));
+      const closed = await Promise.all(children.map((child) => closedWithin(child, 5000)));
+      children.forEach((child, index) => {
+        if (!closed[index] && child.pid !== undefined) stuck.push(child.pid);
+      });
       for (const [pid, identity] of recorded) {
         killIfCommandLine(pid, (commandLine) => commandLine.includes(identity), { tree: true });
       }
@@ -271,6 +275,7 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
       recorded.clear();
       for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
     }
+    if (stuck.length > 0) throw new Error(`launcher child pid(s) ${stuck.join(', ')} did not close within 5000 ms; the job may still be running`);
   });
 
   it('owner exit ends the leg tree and exits 126', async () => {
@@ -330,6 +335,17 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
     const lines = tree.stderr().trim().split(/\r?\n/);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('Add-Type');
+    expect(readOutcome(tree.result)).toBe('refused');
+    expect(existsSync(tree.ready)).toBe(false);
+    expect(existsSync(tree.pidsFile)).toBe(false);
+  }, 60000);
+
+  it('GetStdHandle refusal gives one stderr line and exit 70 with no job started', async () => {
+    const tree = startTree('leg', 60, { PREPUSH_JOB_FAULT: 'stdhandle' });
+    expect(await tree.closed).toBe(70);
+    const lines = tree.stderr().trim().split(/\r?\n/);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('GetStdHandle');
     expect(readOutcome(tree.result)).toBe('refused');
     expect(existsSync(tree.ready)).toBe(false);
     expect(existsSync(tree.pidsFile)).toBe(false);
@@ -410,13 +426,176 @@ describe.skipIf(process.platform === 'win32' && !existsSync(GIT_BASH))('prepush-
     const { stop } = scratch();
     const run = runLeg(['--owner-winpid', String(process.pid), '--stop-file', stop, '--deadline-s', '5', '--', 'true']);
     expect(run.status).toBe(2);
+    expect(run.stderr).toContain('leg-run: usage:');
     expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
   });
 
-  it.skipIf(process.platform === 'win32')('POSIX host refuses with exit 69 and outcome refused', () => {
+});
+
+// POSIX rows drive the leg-run.sh exec path into scripts/prepush-jobrun.mjs; they need Linux (the process scan reads /proc) with Node and are skipped elsewhere.
+describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', () => {
+  const WAIT_SCRIPT = ['sleep 300 &', 'echo "$$ $!" > "$2"', ': > "$1"', 'wait'].join('\n');
+  const EXIT_SCRIPT = ['sleep 300 &', 'echo "$$ $!" > "$2"', ': > "$1"', 'exit 7'].join('\n');
+  const OWNER_SCRIPT = [
+    "const { spawn } = require('node:child_process');",
+    'const [leg, stop, result, ready, pids, script] = process.argv.slice(2);',
+    "spawn('bash', [leg, '--owner-winpid', String(process.pid), '--stop-file', stop, '--deadline-s', '60', '--result-file', result, '--', 'bash', script, ready, pids], { stdio: 'ignore' });",
+    'setInterval(() => {}, 1000);',
+  ].join('\n');
+  const owners: ChildProcess[] = [];
+  const trees: Array<{ tag: string; dir: string; stop: string }> = [];
+
+  // Finds every process whose environment carries this run's tag; zombies have no environment and are skipped.
+  function taggedPids(tag: string): number[] {
+    const needle = `PREPUSH_TEST_TAG=${tag}`;
+    const found: number[] = [];
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        if (readFileSync(`/proc/${entry}/environ`, 'utf8').split('\0').includes(needle)) found.push(Number(entry));
+      } catch {
+        // The process exited during the scan.
+      }
+    }
+    return found;
+  }
+
+  function legPidOf(pids: string): number | undefined {
+    if (!existsSync(pids)) return undefined;
+    return Number(readFileSync(pids, 'utf8').trim().split(' ')[0]);
+  }
+
+  function liveGroupMembers(pgid: number): number[] {
+    return readdirSync('/proc')
+      .filter((entry) => /^\d+$/.test(entry))
+      .map(Number)
+      .filter((pid) => {
+        try {
+          const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+          const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+          return fields[2] === String(pgid) && fields[0] !== 'Z';
+        } catch {
+          return false;
+        }
+      });
+  }
+
+  async function expectTreeEnded(tag: string, pids: string): Promise<void> {
+    await waitUntil('the tagged processes to end', () => taggedPids(tag).length === 0, 10000);
+    const legPid = legPidOf(pids);
+    expect(legPid, 'the leg pid was not recorded').toBeDefined();
+    if (legPid === undefined) return;
+    await waitUntil('the leg process group to end', () => liveGroupMembers(legPid).length === 0, 10000);
+  }
+
+  function startRun(script: string, deadlineS: number) {
+    const dir = makeDir();
+    const scriptPath = toPosix(join(dir, 'leg.sh'));
+    writeFileSync(scriptPath, script);
+    const tag = randomBytes(8).toString('hex');
+    const paths = {
+      tag,
+      result: toPosix(join(dir, 'result.txt')),
+      stop: toPosix(join(dir, 'stop')),
+      ready: toPosix(join(dir, 'ready')),
+      pids: toPosix(join(dir, 'pids')),
+    };
+    const args = [LEG_RUN, ...launcherArgs(paths.stop, paths.result, deadlineS, [BASH, scriptPath, paths.ready, paths.pids])];
+    const launcher = spawn(BASH, args, { cwd: dir, env: { ...process.env, PREPUSH_TEST_TAG: tag }, stdio: 'ignore' });
+    trees.push({ tag, dir, stop: paths.stop });
+    return { ...paths, launcher, exited: ended(launcher, 'exit') };
+  }
+
+  afterEach(async () => {
+    for (const owner of owners.splice(0)) {
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL');
+    }
+    const stuck: string[] = [];
+    for (const { tag, dir, stop } of trees.splice(0)) {
+      writeFileSync(stop, '');
+      const deadline = Date.now() + 15000;
+      while (taggedPids(tag).length > 0 && Date.now() < deadline) await new Promise((resume) => setTimeout(resume, 50));
+      const remaining = taggedPids(tag);
+      for (const pid of remaining) killIfCommandLine(pid, (commandLine) => commandLine.includes(dir), { tree: true });
+      stuck.push(...remaining.map(String));
+    }
+    if (stuck.length > 0) throw new Error(`POSIX launcher tree outlived its stop file; tagged pids [${stuck.join(', ')}] were killed`);
+  });
+
+  it('owner death ends the whole group and records outcome owner', async () => {
+    const dir = makeDir();
+    const tag = randomBytes(8).toString('hex');
+    const legScript = toPosix(join(dir, 'leg.sh'));
+    const ownerScript = toPosix(join(dir, 'owner.cjs'));
+    const result = toPosix(join(dir, 'result.txt'));
+    const ready = toPosix(join(dir, 'ready'));
+    const pids = toPosix(join(dir, 'pids'));
+    writeFileSync(legScript, WAIT_SCRIPT);
+    writeFileSync(ownerScript, OWNER_SCRIPT);
+    trees.push({ tag, dir, stop: toPosix(join(dir, 'stop')) });
+    const owner = spawn(process.execPath, [ownerScript, LEG_RUN, toPosix(join(dir, 'stop')), result, ready, pids, legScript], {
+      env: { ...process.env, PREPUSH_TEST_TAG: tag },
+      stdio: 'ignore',
+    });
+    owners.push(owner);
+    await waitUntil('the leg to start', () => existsSync(ready));
+    owner.kill('SIGKILL');
+    await waitUntil('the launcher to record owner', () => readOutcome(result) === 'owner', 10000);
+    await expectTreeEnded(tag, pids);
+  }, 30000);
+
+  it('stop file ends the group and records outcome stop with exit 125', async () => {
+    const run = startRun(WAIT_SCRIPT, 60);
+    await waitUntil('the leg to start', () => existsSync(run.ready));
+    writeFileSync(run.stop, '');
+    expect(await run.exited).toBe(125);
+    expect(readOutcome(run.result)).toBe('stop');
+    await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
+
+  it('deadline ends the group and records outcome deadline with exit 124', async () => {
+    const run = startRun(WAIT_SCRIPT, 2);
+    expect(await run.exited).toBe(124);
+    expect(readOutcome(run.result)).toBe('deadline');
+    await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
+
+  it('a leg that exits with a straggler records outcome leg with its code and ends the straggler', async () => {
+    const run = startRun(EXIT_SCRIPT, 60);
+    expect(await run.exited).toBe(7);
+    expect(readOutcome(run.result)).toBe('leg');
+    await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
+
+  it('SIGINT to the launcher ends the group and records outcome stop with exit 125', async () => {
+    const run = startRun(WAIT_SCRIPT, 60);
+    await waitUntil('the leg to start', () => existsSync(run.ready));
+    run.launcher.kill('SIGINT');
+    expect(await run.exited).toBe(125);
+    expect(readOutcome(run.result)).toBe('stop');
+    await expectTreeEnded(run.tag, run.pids);
+  }, 30000);
+
+  it('a group that cannot be created refuses with exit 70 and outcome refused', () => {
     const { result, stop } = scratch();
-    const run = runLeg(launcherArgs(stop, result, 5, ['true']));
-    expect(run.status).toBe(69);
+    const run = runLeg(launcherArgs(stop, result, 5, ['true']), { ...process.env, PREPUSH_JOBRUN_FAULT: 'group' });
+    expect(run.status).toBe(70);
+    expect(readOutcome(result)).toBe('refused');
+    expect(run.stderr).toContain('cannot create the process group');
+    expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
+  });
+
+  it('leg-run.sh dispatches to the launcher and returns the leg exit code', () => {
+    const { result, stop } = scratch();
+    const run = runLeg(launcherArgs(stop, result, 30, ['true']));
+    expect(run.status).toBe(0);
+    expect(readOutcome(result)).toBe('leg');
+  });
+
+  it('a program that does not resolve exits 127 with outcome refused', () => {
+    const { result, stop } = scratch();
+    const run = runLeg(launcherArgs(stop, result, 30, ['prepush-no-such-program']));
+    expect(run.status).toBe(127);
     expect(readOutcome(result)).toBe('refused');
     expect(run.stderr.trim().split(/\r?\n/)).toHaveLength(1);
   });

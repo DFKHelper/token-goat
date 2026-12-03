@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one pre-push leg inside a kill-on-close Job Object via prepush-job.ps1 on Git Bash for Windows; --result-file gets one outcome word (leg, deadline, stop, owner, refused, supervise-error) and the exit is the leg's code on leg, else 124 deadline, 125 stop file, 126 owner gone, 127 program not found, 69 no Windows launcher, 70 launch refused, 71 supervise error, 2 usage.
+# Runs one pre-push leg in a kill-on-close Job Object (prepush-job.ps1, Git Bash on Windows) or its own process group (exec of scripts/prepush-jobrun.mjs elsewhere); --result-file gets one outcome word (leg, deadline, stop, owner, refused, supervise-error) and the exit is the leg's code on leg, else 124 deadline, 125 stop file, 126 owner gone, 127 program not found, 69 no launcher, 70 launch refused, 71 supervise error, 2 usage.
 set -u
 
 usage() {
@@ -42,9 +42,16 @@ refuse() {
   exit "$2"
 }
 
+here=$(cd "$(dirname "$0")" && pwd) || refuse "cannot resolve the launcher directory" 70
+
 case "$(uname -s)" in
   MINGW*|MSYS*) ;;
-  *) refuse "no Windows job launcher on this host; the POSIX launcher (task 3) is required" 69 ;;
+  *)
+    # exec keeps this pid, so the launcher's process.ppid is the caller, the owner (ADR decision 2).
+    command -v node >/dev/null 2>&1 || refuse "no node on PATH; the POSIX launcher cannot run" 69
+    printf 'supervise-error' > "$result"
+    exec node "$here/../scripts/prepush-jobrun.mjs" --owner-winpid "$owner" --stop-file "$stop" --deadline-s "$deadline" --result-file "$result" -- "$@"
+    ;;
 esac
 
 prog=$(command -v "$1")
@@ -65,7 +72,6 @@ trap 'rm -rf "$work"' EXIT
 argv_file="$work/argv.bin"
 printf '%s\000' "$prog_win" ${1+"$@"} > "$argv_file" || refuse "cannot write the argument file" 70
 
-here=$(cd "$(dirname "$0")" && pwd) || refuse "cannot resolve the launcher directory" 70
 ps_exe="$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/WindowsPowerShell/v1.0/powershell.exe"
 [ -x "$ps_exe" ] || refuse "no Windows PowerShell at $ps_exe; the job launcher cannot run" 69
 ps1_win=$(cygpath -a -w "$here/prepush-job.ps1") || refuse "cannot convert the launcher path" 70

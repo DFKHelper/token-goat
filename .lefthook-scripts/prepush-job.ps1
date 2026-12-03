@@ -239,14 +239,28 @@ public static class PrepushJob
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern IntPtr GetStdHandle(int which);
 
+    static IntPtr RequireStdHandle(int which)
+    {
+        IntPtr handle = GetStdHandle(which);
+        if (Environment.GetEnvironmentVariable("PREPUSH_JOB_FAULT") == "stdhandle")
+        {
+            handle = IntPtr.Zero;
+        }
+        if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+        {
+            throw new InvalidOperationException("GetStdHandle(" + which + ") returned NULL or INVALID_HANDLE_VALUE");
+        }
+        return handle;
+    }
+
     static IntPtr StartSuspendedInJob(IntPtr job, string[] argv)
     {
         var startup = new STARTUPINFO();
         startup.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
         startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdInput = GetStdHandle(-10);
-        startup.hStdOutput = GetStdHandle(-11);
-        startup.hStdError = GetStdHandle(-12);
+        startup.hStdInput = RequireStdHandle(-10);
+        startup.hStdOutput = RequireStdHandle(-11);
+        startup.hStdError = RequireStdHandle(-12);
         var commandLine = new StringBuilder(JoinArgv(argv));
         uint flags = CREATE_SUSPENDED | CREATE_NO_WINDOW;
         PROCESS_INFORMATION info;
