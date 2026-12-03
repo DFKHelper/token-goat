@@ -282,7 +282,9 @@ describe('installHermes / uninstallHermes', () => {
     }
     expect(caught).toBeInstanceOf(HermesConfigRefusedError)
     const refusal = caught as HermesConfigRefusedError
-    expect(refusal.snippet).toContain(command)
+    // Compare the parsed command: the dump quotes it, so the raw snippet text can differ from the command.
+    const snippetHooks = (loadYaml(refusal.snippet) as Record<string, Record<string, { command: string }[]>>).hooks!
+    expect(snippetHooks['pre_tool_call']!.map((hook) => hook.command)).toContain(command)
     expect(refusal.snippet).not.toContain('hooks: {}')
     expect(refusal.message).toContain('Remove these')
     expect(fs.readFileSync(configPath, 'utf8')).toContain('# my hooks, kept by hand')
