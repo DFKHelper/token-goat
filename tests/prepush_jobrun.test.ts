@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js';
+import { killIfCommandLine } from './helpers/kill_if_command_line.js';
 
 const toPosix = (path: string): string => path.replace(/\\/g, '/');
 const systemRoot = toPosix(process.env.SystemRoot ?? 'C:/Windows');
@@ -373,11 +373,7 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
     const control = spawnTracked(GIT_BASH, ['-c', 'sleep 60; echo done', tag], { stdio: 'ignore' });
     await waitUntil('the control process', () => track(tag).length > 0);
     if (control.pid === undefined) throw new Error('control process did not start');
-    const killed = killIfCommandLine(control.pid, (commandLine) => commandLine.includes(tag), {
-      tree: true,
-      tied: tiedToHandles([control]),
-    });
-    expect(killed).toBe(true);
+    expect(reapRecorded()).toContain(control.pid);
     await waitUntil('the control tree to read zero', () => track(tag).length === 0, 2000);
   }, 60000);
 
@@ -720,6 +716,28 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
       expect(child.signalCode).toBe('SIGKILL');
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  }, 30000);
+
+  it('reaps a tagged grandchild that outlives its exited launcher child', async () => {
+    const tag = randomBytes(8).toString('hex');
+    const pidFile = join(makeDir(), 'grandchild.pid');
+    // The launcher backgrounds a sleep that inherits the tag, records its pid and exits, so only the tag sweep can reach it.
+    const launcher = spawnTracked(BASH, ['-c', 'sleep 300 & echo "$!" > "$1"', 'launcher', pidFile], {
+      env: { ...process.env, PREPUSH_TEST_TAG: tag },
+      stdio: 'ignore',
+    });
+    try {
+      await waitUntil('the launcher child to exit', () => launcher.exitCode !== null || launcher.signalCode !== null, 5000);
+      expect(launcher.exitCode).toBe(0);
+      const [grandchild] = readPids(pidFile);
+      expect(grandchild, 'the grandchild pid was not recorded').toBeGreaterThan(1);
+      expect(taggedPids(tag)).toEqual([grandchild]);
+      expect(reapTagged(tag)).toEqual([grandchild]);
+      await waitUntil('the tagged grandchild to read zero', () => taggedPids(tag).length === 0, 5000);
+    } finally {
+      reapTagged(tag);
+      if (launcher.exitCode === null && launcher.signalCode === null) launcher.kill('SIGKILL');
     }
   }, 30000);
 });
