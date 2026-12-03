@@ -39,7 +39,6 @@ const ALLOWED: readonly Allowed[] = [
   { file: 'process_tree_win32_confirms_death.test.ts', text: 'killProcessTree(TREE, seam)', reason: 'TREE is a made-up pid, taskkill is a spawnSync stand-in that returns a scripted status, and the liveness probe is injected through the seam, so no real process is signalled' },
   { file: 'process_tree_win32_confirms_death.test.ts', text: 'terminateProcessTree(TREE, true, outcome)', reason: 'TREE is a made-up pid, taskkill is a spawnSync stand-in with a scripted status, and process.kill is stubbed to throw ESRCH for the liveness probe, so no real process is signalled' },
   { file: 'process_tree_win32_confirms_death.test.ts', text: 'terminateProcessTree(TREE, true)', reason: 'TREE is a made-up pid and taskkill is a spawnSync stand-in; the one row that reaches the default probe stubs process.kill and Atomics.wait, so no real process is signalled' },
-  { file: 'check_repo_description.test.ts', text: "expect(cmd).toBe('taskkill')", reason: 'cmd is the program name recorded by a vi.fn run stub that endTree calls with pid 4242, a made-up number; the assertion compares the name and signals nothing' },
   { file: 'resident_process.test.ts', text: 'terminateProcessTree(pid, true)', reason: 'the refusal cases: pids 0, 1, -1 and this process and its parent must be refused, so nothing is signalled' },
   { file: 'process_kill_waits_for_death.test.ts', text: 'terminateProcessTree(TARGET', reason: 'TARGET is a made-up pid, and every row installs the kill_spy process.kill stand-in before the call, so no real signal is sent' },
   { file: 'process_tree_liveness_budget.test.ts', text: 'terminateProcessTree(ROOT, true)', reason: 'ROOT is a made-up pid, and posixGroupKill installs the process.kill spy, the linux platform override and the clock before the one call, so no real signal is sent' },
@@ -250,8 +249,8 @@ function spawnAliases(lines: readonly string[]): string[] {
   return [...names]
 }
 
-/** The end of a call text that is a string comparison, so a `'taskkill'` argument of it is compared and not run. */
-const COMPARISON_CALL = /\.(?:endsWith|startsWith|includes|indexOf|lastIndexOf)\s*$/
+/** The end of a call text that compares a string or asserts a value, so a `'taskkill'` argument of it is compared and not run. */
+const COMPARISON_CALL = /\.(?:endsWith|startsWith|includes|indexOf|lastIndexOf|toBe|toEqual|toStrictEqual|toContain|toContainEqual|toMatch|toMatchObject|toHaveProperty|toHaveBeenCalledWith|toHaveBeenLastCalledWith|toHaveBeenNthCalledWith)\s*$/
 
 const KILL_PROGRAM = /^(?:taskkill(?:\.exe)?|pkill|killall|kill|stop-process|spps)$/i
 
@@ -436,6 +435,14 @@ function testFiles(): readonly string[] {
 }
 
 describe('the scan', () => {
+  it('reads an assertion on a taskkill literal as a comparison and a call of one as a run', () => {
+    expect(flaggedSites('a.ts', "expect(argv[0]).not.toBe('taskkill')")).toEqual([])
+    expect(flaggedSites('a.ts', "expect(argv).toEqual(['taskkill', '/PID', '424242'])")).toEqual([])
+    expect(flaggedSites('a.ts', "expect(spy).toHaveBeenCalledWith('taskkill')")).toEqual([])
+    expect(flaggedSites('a.ts', "run('taskkill', ['/F', '/PID', String(pid)])")).toHaveLength(1)
+    expect(flaggedSites('a.ts', "spawnSync('taskkill', ['/F', '/PID', String(pid)])")).toHaveLength(1)
+  })
+
   it('flags a kill of a recorded pid, in each spelling', () => {
     const bad = [
       "const pid = Number(fs.readFileSync(f, 'utf8'))",
