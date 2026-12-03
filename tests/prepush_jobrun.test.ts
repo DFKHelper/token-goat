@@ -20,12 +20,12 @@ const SUITE = RUNNABLE
   ? 'prepush-job launcher'
   : 'prepush-job launcher skipped: needs Windows (Job Objects, Windows PowerShell) and Git Bash';
 
-// A CIM error exits 3, and output without the END marker throws in lookup(), so a broken probe never reads as zero.
-const LOOKUP_SCRIPT = [
+// A CIM error exits 3, and output without the END marker throws in lookup(), so a broken probe never reads as zero. An entry with no start time is skipped (Ruling 49): it has no identity to record, so it must not fail the whole lookup.
+const lookupScript = (source: string): string => [
   "$ErrorActionPreference = 'Stop'",
   'try {',
-  '  Get-CimInstance -ClassName $env:LOOKUP_CLASS -ErrorAction Stop |',
-  '    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:LOOKUP_NEEDLE) } |',
+  `  ${source} |`,
+  '    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:LOOKUP_NEEDLE) -and $null -ne $_.CreationDate } |',
   "    ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.CreationDate.ToFileTimeUtc(), $_.Name }",
   "  'END'",
   '} catch {',
@@ -33,13 +33,19 @@ const LOOKUP_SCRIPT = [
   '  exit 3',
   '}',
 ].join('\n');
+const LOOKUP_SCRIPT = lookupScript('Get-CimInstance -ClassName $env:LOOKUP_CLASS -ErrorAction Stop');
 const LOOKUP_ENCODED = Buffer.from(LOOKUP_SCRIPT, 'utf16le').toString('base64');
+// One entry with no start time (skipped) and one with a start time (reported), for the row that proves the skip.
+const NO_START_SOURCE = `@([pscustomobject]@{ ProcessId = 7; Name = 'nostart.exe'; CommandLine = $env:LOOKUP_NEEDLE; CreationDate = $null }, [pscustomobject]@{ ProcessId = 8; Name = 'started.exe'; CommandLine = $env:LOOKUP_NEEDLE; CreationDate = [datetime]::UtcNow })`;
+const LOOKUP_NO_START_ENCODED = Buffer.from(lookupScript(NO_START_SOURCE), 'utf16le').toString('base64');
 
+// The NO_START_TIME sentinel marks a live process with no start time, so createdAt never reads it as a timestamp.
+const NO_START_TIME = 'nostart';
 // The creation time of one process: a recorded pid is ours only while it still reads the time it was recorded with.
 const CREATED_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   '$p = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=$($env:LOOKUP_PID)")',
-  "if ($null -eq $p) { 'gone' } else { [string]$p.CreationDate.ToFileTimeUtc() }",
+  `if ($null -eq $p) { 'gone' } elseif ($null -eq $p.CreationDate) { '${NO_START_TIME}' } else { [string]$p.CreationDate.ToFileTimeUtc() }`,
 ].join('\n');
 const CREATED_ENCODED = Buffer.from(CREATED_SCRIPT, 'utf16le').toString('base64');
 
@@ -114,23 +120,57 @@ function createdAt(pid: number): string | null {
   if (run.status !== 0) throw new Error(`creation-time probe for pid ${pid} exited ${String(run.status)}: ${run.stderr.trim()}`);
   const text = run.stdout.trim();
   if (text === 'gone') return null;
+  if (text === NO_START_TIME) return NO_START_TIME;
   if (!/^\d+$/.test(text)) throw new Error(`creation-time probe for pid ${pid} printed an unreadable value: ${text}`);
   return text;
 }
 
-/** Ends each recorded process that still reads the creation time it was recorded with, tree and all; returns the pids it ended and throws on one that will not end. */
-function reapRecorded(): number[] {
-  const ended: number[] = [];
+/** Observes each recorded process without signaling it: the pids still reading the creation time they were recorded with, and any probe that failed. */
+function liveRecorded(): { live: number[]; failed: string[] } {
+  const live: number[] = [];
+  const failed: string[] = [];
   for (const [pid, created] of recorded) {
-    const ours = (): boolean => createdAt(pid) === created;
-    // Gone, or its number reused by another process: not ours, so nothing is signaled.
-    if (!ours()) continue;
-    if (killIfCommandLine(pid, ours, { tree: true, tied: ours })) {
-      ended.push(pid);
-    } else if (ours()) {
-      throw new Error(`recorded pid ${pid} still reads its creation time after the tree kill`);
+    try {
+      if (createdAt(pid) === created) live.push(pid);
+    } catch (err) {
+      failed.push(`pid ${pid}: ${(err as Error).message}`);
     }
   }
+  return { live, failed };
+}
+
+/** Cleanup only: ends each recorded process still reading its creation time, tries every pid even after a failure, and returns the failures; it shares no logic with reapRecorded, so a fault there cannot leave a process behind. */
+function sweepRecorded(): string[] {
+  const failed: string[] = [];
+  for (const [pid, created] of recorded) {
+    try {
+      const ours = (): boolean => createdAt(pid) === created;
+      if (!ours()) continue;
+      killIfCommandLine(pid, ours, { tree: true, tied: ours });
+      if (ours()) failed.push(`pid ${pid} still reads its creation time after the tree kill`);
+    } catch (err) {
+      failed.push(`pid ${pid}: ${(err as Error).message}`);
+    }
+  }
+  return failed;
+}
+
+/** Ends each recorded process that still reads the creation time it was recorded with, tree and all; every pid is tried before one error names any that would not end, and the ended pids are returned. */
+function reapRecorded(): number[] {
+  const ended: number[] = [];
+  const failures: string[] = [];
+  for (const [pid, created] of recorded) {
+    try {
+      const ours = (): boolean => createdAt(pid) === created;
+      // Gone, or its number reused by another process: not ours, so nothing is signaled.
+      if (!ours()) continue;
+      if (killIfCommandLine(pid, ours, { tree: true, tied: ours })) ended.push(pid);
+      else if (ours()) failures.push(`pid ${pid} still reads its creation time after the tree kill`);
+    } catch (err) {
+      failures.push(`pid ${pid}: ${(err as Error).message}`);
+    }
+  }
+  if (failures.length > 0) throw new Error(`recorded process(es) would not end: ${failures.join('; ')}`);
   return ended;
 }
 
@@ -299,6 +339,27 @@ async function expectTreeEnded(tree: Tree): Promise<void> {
   for (const pid of snapshot) expect(isAlive(pid), `pid ${pid} outlived its job`).toBe(false);
 }
 
+/** Message text for an error of unknown type. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Runs body, then cleanup, which always runs; cleanup failures throw first and name the body failure they follow. */
+async function withCleanup(body: () => Promise<void>, cleanup: () => string[], label: string): Promise<void> {
+  let bodyFailure: { error: unknown } | undefined;
+  try {
+    await body();
+  } catch (error) {
+    bodyFailure = { error };
+  }
+  const unended = cleanup();
+  if (unended.length > 0) {
+    const after = bodyFailure ? ` (after: ${errorText(bodyFailure.error)})` : '';
+    throw new Error(`${label} could not be ended: ${unended.join('; ')}${after}`);
+  }
+  if (bodyFailure) throw bodyFailure.error;
+}
+
 describe.skipIf(!RUNNABLE)(SUITE, () => {
   afterEach(async () => {
     const children = owned.splice(0);
@@ -311,9 +372,13 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
       children.forEach((child, index) => {
         if (!closed[index] && child.pid !== undefined) stuck.push(child.pid);
       });
-      const signaled = reapRecorded();
+      // Observed before any cleanup, so the verdict never depends on the sweep.
+      const observed = liveRecorded();
+      const sweepFailures = sweepRecorded();
       if (stuck.length > 0) throw new Error(`launcher child pid(s) ${stuck.join(', ')} did not close within 5000 ms; the job may still be running`);
-      if (signaled.length > 0) throw new Error(`recorded process(es) outlived their row; signaled pids [${signaled.join(', ')}]`);
+      if (observed.live.length > 0) throw new Error(`recorded process(es) outlived their row; pids [${observed.live.join(', ')}]`);
+      const unchecked = [...observed.failed, ...sweepFailures];
+      if (unchecked.length > 0) throw new Error(`recorded process(es) could not be checked or ended: ${unchecked.join('; ')}`);
     } finally {
       recorded.clear();
       for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -368,13 +433,35 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
     await expectTreeEnded(tree);
   }, 60000);
 
+  // Ruling 49: an entry with no start time is skipped, and the entry that has one is still reported.
+  it('the leftover probe skips an entry with no start time and still reports the one it can date', () => {
+    const run = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', LOOKUP_NO_START_ENCODED], {
+      cwd: tmpdir(),
+      env: { ...process.env, LOOKUP_NEEDLE: 'nostart-row' },
+      encoding: 'utf8',
+      timeout: 30000,
+      windowsHide: true,
+    });
+    if (run.error !== undefined || run.status !== 0) throw new Error(`no-start probe failed: ${run.error?.message ?? run.stderr}`);
+    const lines = run.stdout.trim().split(/\r?\n/);
+    expect(lines[lines.length - 1]).toBe('END');
+    expect(lines.some((line) => line.startsWith('7 '))).toBe(false);
+    expect(lines.filter((line) => line.startsWith('8 '))).toHaveLength(1);
+  }, 60000);
+
   it('positive control: the leftover lookup sees a live tagged process and reads zero once its tree is killed', async () => {
     const tag = `jobrun-control-${process.pid}-${randomBytes(6).toString('hex')}`;
     const control = spawnTracked(GIT_BASH, ['-c', 'sleep 60; echo done', tag], { stdio: 'ignore' });
-    await waitUntil('the control process', () => track(tag).length > 0);
-    if (control.pid === undefined) throw new Error('control process did not start');
-    expect(reapRecorded()).toContain(control.pid);
-    await waitUntil('the control tree to read zero', () => track(tag).length === 0, 2000);
+    const controlPid = control.pid;
+    await withCleanup(async () => {
+      if (controlPid === undefined) throw new Error('control process did not start');
+      const created = createdAt(controlPid);
+      if (created === null || created === NO_START_TIME) throw new Error(`control pid ${controlPid} has no start time to record`);
+      recorded.set(controlPid, created);
+      await waitUntil('the control process', () => track(tag).length > 0);
+      expect(reapRecorded()).toContain(controlPid);
+      await waitUntil('the control tree to read zero', () => track(tag).length === 0, 2000);
+    }, sweepRecorded, 'control tree');
   }, 60000);
 
   it('leftover lookup throws on a CIM error instead of reading zero', () => {
@@ -542,18 +629,40 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
       .map(Number);
   }
 
-  // Signals every process still carrying the tag, whatever its argv, and returns only the pids it signaled.
+  // Signals every process still carrying the tag, whatever its argv; throws if one survives or a kill fails, and otherwise returns the pids it signaled.
   function reapTagged(tag: string): number[] {
     const ours = (pid: number) => hasTag(pid, tag);
     const signaled = new Set<number>();
+    const failures: string[] = [];
     for (let pass = 0; pass < REAP_PASSES; pass++) {
       const remaining = taggedPids(tag);
       if (remaining.length === 0) break;
       for (const pid of remaining) {
-        if (killIfCommandLine(pid, () => ours(pid), { signal: 'SIGKILL', tied: ours })) signaled.add(pid);
+        try {
+          if (killIfCommandLine(pid, () => ours(pid), { signal: 'SIGKILL', tied: ours })) signaled.add(pid);
+        } catch (err) {
+          failures.push(`pid ${pid}: ${(err as Error).message}`);
+        }
       }
     }
+    const survivors = taggedPids(tag).map((pid) => `pid ${pid} survived ${REAP_PASSES} passes`);
+    const unended = [...survivors, ...failures];
+    if (unended.length > 0) throw new Error(`tagged pid(s) could not be reaped: ${unended.join('; ')}`);
     return [...signaled];
+  }
+
+  // Cleanup for a tagged tree: identity-checked SIGKILL for every pid still carrying the tag plus any extra pids, then a description of each kill that threw or pid still tagged; it shares no pass loop or verdict with reapTagged.
+  function killTagged(tag: string, extra: number[] = []): string[] {
+    const ours = (pid: number) => hasTag(pid, tag);
+    const failures: string[] = [];
+    for (const pid of new Set([...taggedPids(tag), ...extra])) {
+      try {
+        killIfCommandLine(pid, () => ours(pid), { signal: 'SIGKILL', tied: ours });
+      } catch (err) {
+        failures.push(`pid ${pid}: ${errorText(err)}`);
+      }
+    }
+    return [...failures, ...taggedPids(tag).map((pid) => `pid ${pid} still tagged`)];
   }
 
   function legPidOf(pids: string): number | undefined {
@@ -606,16 +715,18 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
     for (const owner of owners.splice(0)) {
       if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL');
     }
-    let outlived = false;
-    const signaled: number[] = [];
+    const outlived: number[] = [];
+    const unended: string[] = [];
     for (const { tag, stop } of trees.splice(0)) {
       writeFileSync(stop, '');
       const deadline = Date.now() + 15000;
       while (taggedPids(tag).length > 0 && Date.now() < deadline) await new Promise((resume) => setTimeout(resume, 50));
-      if (taggedPids(tag).length > 0) outlived = true;
-      signaled.push(...reapTagged(tag));
+      // The verdict is taken before cleanup, so killTagged can never mask an outlived tree.
+      outlived.push(...taggedPids(tag));
+      unended.push(...killTagged(tag));
     }
-    if (outlived || signaled.length > 0) throw new Error(`POSIX launcher tree outlived its stop file; signaled tagged pids [${signaled.join(', ')}]`);
+    if (outlived.length > 0) throw new Error(`POSIX launcher tree outlived its stop file; pids [${outlived.join(', ')}]`);
+    if (unended.length > 0) throw new Error(`tagged pid(s) could not be ended: ${unended.join(', ')}`);
   });
 
   it('owner death ends the whole group and records outcome owner', async () => {
@@ -727,7 +838,7 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
       env: { ...process.env, PREPUSH_TEST_TAG: tag },
       stdio: 'ignore',
     });
-    try {
+    await withCleanup(async () => {
       await waitUntil('the launcher child to exit', () => launcher.exitCode !== null || launcher.signalCode !== null, 5000);
       expect(launcher.exitCode).toBe(0);
       const [grandchild] = readPids(pidFile);
@@ -735,9 +846,10 @@ describe.skipIf(process.platform !== 'linux')('prepush-jobrun POSIX launcher', (
       expect(taggedPids(tag)).toEqual([grandchild]);
       expect(reapTagged(tag)).toEqual([grandchild]);
       await waitUntil('the tagged grandchild to read zero', () => taggedPids(tag).length === 0, 5000);
-    } finally {
-      reapTagged(tag);
+    }, () => {
       if (launcher.exitCode === null && launcher.signalCode === null) launcher.kill('SIGKILL');
-    }
+      // Cleanup runs through killTagged, never reapTagged, so the asserted function is never what ends the process.
+      return killTagged(tag, readPids(pidFile));
+    }, 'tagged grandchild');
   }, 30000);
 });
