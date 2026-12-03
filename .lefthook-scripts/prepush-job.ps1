@@ -1,14 +1,28 @@
-# Runs one pre-push leg in a kill-on-close Job Object, ending the job on leg exit, owner exit, stop file or deadline; exits with the leg's code, 124 deadline, 125 stop file, 126 owner gone, 70 launch refused, 2 usage.
+# Runs one pre-push leg in a kill-on-close Job Object, ending the job on leg exit, owner exit, stop file or deadline; writes one outcome word (leg, deadline, stop, owner, refused, supervise-error) to -ResultFile and exits with the leg's code on leg, else 124 deadline, 125 stop file, 126 owner gone, 70 launch refused, 71 supervise error, 2 usage.
 param(
-    [int]$OwnerWinpid = 0,
+    [string]$OwnerWinpid = '',
     [string]$StopFile = '',
-    [int]$DeadlineS = 0,
-    [string]$CommandFile = ''
+    [string]$DeadlineS = '',
+    [string]$CommandFile = '',
+    [string]$ResultFile = ''
 )
 $ErrorActionPreference = 'Stop'
 
-if ($OwnerWinpid -le 0 -or $StopFile -eq '' -or $DeadlineS -le 0 -or $CommandFile -eq '') {
-    [Console]::Error.WriteLine('prepush-job: usage: -OwnerWinpid N -StopFile P -DeadlineS S -CommandFile F')
+function Write-Outcome([string]$word) {
+    if ($ResultFile -ne '') { [System.IO.File]::WriteAllText($ResultFile, $word, [System.Text.Encoding]::ASCII) }
+}
+
+$ownerValue = 0
+$deadlineValue = 0
+$usageOk = $false
+try {
+    $usageOk = [int]::TryParse($OwnerWinpid, [ref]$ownerValue) -and [int]::TryParse($DeadlineS, [ref]$deadlineValue) -and $ownerValue -gt 0 -and $deadlineValue -gt 0 -and $StopFile -ne '' -and $CommandFile -ne '' -and $ResultFile -ne ''
+} catch {
+    $usageOk = $false
+}
+if (-not $usageOk) {
+    [Console]::Error.WriteLine('prepush-job: usage: -OwnerWinpid N -StopFile P -DeadlineS S -CommandFile F -ResultFile P')
+    Write-Outcome 'refused'
     exit 2
 }
 
@@ -24,6 +38,7 @@ public static class PrepushJob
 {
     const uint CREATE_SUSPENDED = 0x00000004;
     const uint CREATE_NO_WINDOW = 0x08000000;
+    const uint STARTF_USESTDHANDLES = 0x00000100;
     const uint SYNCHRONIZE = 0x00100000;
     const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x00001000;
     const uint WAIT_OBJECT_0 = 0x00000000;
@@ -38,6 +53,13 @@ public static class PrepushJob
     const int StopFileExit = 125;
     const int OwnerGoneExit = 126;
     const int LaunchFailedExit = 70;
+    const int SuperviseFailedExit = 71;
+    const string OutcomeLeg = "leg";
+    const string OutcomeDeadline = "deadline";
+    const string OutcomeStop = "stop";
+    const string OutcomeOwner = "owner";
+    const string OutcomeRefused = "refused";
+    const string OutcomeSupervise = "supervise-error";
 
     [StructLayout(LayoutKind.Sequential)]
     public struct JOBOBJECT_BASIC_LIMIT_INFORMATION
@@ -143,11 +165,12 @@ public static class PrepushJob
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool CloseHandle(IntPtr handle);
 
-    public static int RunFile(int ownerPid, string stopFile, int deadlineS, string commandFile)
+    public static int RunFile(int ownerPid, string stopFile, int deadlineS, string commandFile, string resultFile)
     {
         IntPtr job = IntPtr.Zero;
         IntPtr owner = IntPtr.Zero;
         IntPtr leg = IntPtr.Zero;
+        bool launched = false;
         try
         {
             if (Environment.GetEnvironmentVariable("PREPUSH_JOB_FAULT") == "createjob")
@@ -162,11 +185,19 @@ public static class PrepushJob
             job = CreateKillOnCloseJob();
             owner = OpenOwner(ownerPid);
             leg = StartSuspendedInJob(job, argv);
-            return Watch(job, owner, leg, stopFile, deadlineS);
+            launched = true;
+            string outcome;
+            int code = Watch(job, owner, leg, stopFile, deadlineS, out outcome);
+            Record(resultFile, outcome);
+            return code;
         }
         catch (Exception ex)
         {
-            return Fail(ex.Message);
+            if (launched)
+            {
+                return Fail(resultFile, OutcomeSupervise, SuperviseFailedExit, ex.Message);
+            }
+            return Fail(resultFile, OutcomeRefused, LaunchFailedExit, ex.Message);
         }
         finally
         {
@@ -205,10 +236,17 @@ public static class PrepushJob
         return owner;
     }
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr GetStdHandle(int which);
+
     static IntPtr StartSuspendedInJob(IntPtr job, string[] argv)
     {
         var startup = new STARTUPINFO();
         startup.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = GetStdHandle(-10);
+        startup.hStdOutput = GetStdHandle(-11);
+        startup.hStdError = GetStdHandle(-12);
         var commandLine = new StringBuilder(JoinArgv(argv));
         uint flags = CREATE_SUSPENDED | CREATE_NO_WINDOW;
         PROCESS_INFORMATION info;
@@ -239,7 +277,7 @@ public static class PrepushJob
         CloseHandle(info.hProcess);
     }
 
-    static int Watch(IntPtr job, IntPtr owner, IntPtr leg, string stopFile, int deadlineS)
+    static int Watch(IntPtr job, IntPtr owner, IntPtr leg, string stopFile, int deadlineS, out string outcome)
     {
         var clock = Stopwatch.StartNew();
         int code = DeadlineExit;
@@ -248,25 +286,33 @@ public static class PrepushJob
             if (IsSignaled(leg, 0))
             {
                 code = LegExitCode(leg);
+                outcome = OutcomeLeg;
                 break;
             }
             if (IsSignaled(owner, 100))
             {
                 code = OwnerGoneExit;
+                outcome = OutcomeOwner;
                 break;
             }
             if (File.Exists(stopFile))
             {
                 code = StopFileExit;
+                outcome = OutcomeStop;
                 break;
             }
             if (clock.Elapsed.TotalSeconds >= deadlineS)
             {
                 code = DeadlineExit;
+                outcome = OutcomeDeadline;
                 break;
             }
         }
         WritePidsIfRequested(job);
+        if (Environment.GetEnvironmentVariable("PREPUSH_JOB_FAULT") == "supervise")
+        {
+            throw new InvalidOperationException("supervision refused (PREPUSH_JOB_FAULT)");
+        }
         TerminateJobObject(job, (uint)code);
         return code;
     }
@@ -383,10 +429,16 @@ public static class PrepushJob
         return sb.ToString();
     }
 
-    static int Fail(string message)
+    static int Fail(string resultFile, string outcome, int code, string message)
     {
         Console.Error.WriteLine("prepush-job: " + message.Replace("\r", " ").Replace("\n", " "));
-        return LaunchFailedExit;
+        Record(resultFile, outcome);
+        return code;
+    }
+
+    static void Record(string resultFile, string outcome)
+    {
+        File.WriteAllText(resultFile, outcome, Encoding.ASCII);
     }
 }
 '@
@@ -399,7 +451,8 @@ try {
 } catch {
     $reason = ($_.Exception.Message -split "[\r\n]+")[0]
     [Console]::Error.WriteLine('prepush-job: Add-Type failed: ' + $reason)
+    Write-Outcome 'refused'
     exit 70
 }
 
-exit ([PrepushJob]::RunFile($OwnerWinpid, $StopFile, $DeadlineS, $CommandFile))
+exit ([PrepushJob]::RunFile($ownerValue, $StopFile, $deadlineValue, $CommandFile, $ResultFile))
