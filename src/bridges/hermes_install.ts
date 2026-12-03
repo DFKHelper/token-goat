@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
 import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, splitHookCommand } from '../native_hook.js'
+import { UnquotablePathError } from '../process_util.js'
 import {
   atomicWriteBytes,
   atomicWriteText,
@@ -488,8 +489,10 @@ export function wiredHermesHookWords(): { entries: WiredHookEntry[]; refusal?: s
   try {
     expected = new Set([...HERMES_EVENT_TO_TG.values()].map((tgEvent) => hermesHookCommandFor(shimPath, tgEvent)))
   } catch (err) {
-    // A home path cmd.exe cannot hold leaves nothing to compare against; doctor reports it instead of throwing.
-    if (err instanceof HookCommandRewriteError) return { entries: [], refusal: err.message }
+    // A home path the command cannot hold leaves nothing to compare; doctor reports it instead of throwing.
+    if (err instanceof HookCommandRewriteError || err instanceof UnquotablePathError) {
+      return { entries: [], refusal: err.message }
+    }
     throw err
   }
   return { entries: commands.map((command) => ({ words: splitHookCommand(command, shell), current: expected.has(command) })) }
