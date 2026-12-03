@@ -28,14 +28,18 @@ const wait = setInterval(() => { if (require('node:fs').existsSync(process.argv[
 const dirs: string[] = []
 const holders: number[] = []
 const helpers: ChildProcess[] = []
-const watchers: NodeJS.Timeout[] = []
+const pidFiles: string[] = []
 
 /** A recorded holder pid is ended only while its command line, read right now, carries this test's scratch directory name. */
 const isOurHolder = (commandLine: string): boolean => commandLine.includes('tg-pipe-holder-')
 
 afterEach(() => {
-  for (const w of watchers.splice(0)) clearInterval(w)
   for (const h of helpers.splice(0)) h.kill('SIGKILL')
+  // Read before the directories are removed, so a row that fails before its own assertions still ends its holder.
+  for (const pidFile of pidFiles.splice(0)) {
+    const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : Number.NaN
+    if (Number.isInteger(pid) && pid > 0) holders.push(pid)
+  }
   killAllIfCommandLine(holders.splice(0), isOurHolder, { tree: true })
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
 })
@@ -44,13 +48,7 @@ function scratch(): { release: string; pidFile: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pipe-holder-'))
   dirs.push(dir)
   const pidFile = path.join(dir, 'holder.pid')
-  // The holder's pid is recorded the moment it is written, so a row that fails or times out before its own assertions still kills it.
-  const watcher = setInterval(() => {
-    if (!fs.existsSync(pidFile)) return
-    clearInterval(watcher)
-    holders.push(Number(fs.readFileSync(pidFile, 'utf8')))
-  }, 20)
-  watchers.push(watcher)
+  pidFiles.push(pidFile)
   return { release: path.join(dir, 'release'), pidFile }
 }
 
@@ -105,8 +103,6 @@ describe('the direct fallback returns when the shell exits, not when its pipes c
     const { release, pidFile } = scratch()
     // The holder's cap (120 s) outlives the 20 s timeout: a call that waits on the pipe fails the row below.
     const run = directShellRun({ program: process.execPath, args: ['-e', JOB, release, pidFile, '120000'], verbatim: false }, '', 20000)
-    // The call blocks, so scratch()'s watcher cannot record the holder pid before this point.
-    if (fs.existsSync(pidFile)) holders.push(Number(fs.readFileSync(pidFile, 'utf8')))
     expect(run.stderr, 'the run was ended by its timeout').not.toMatch(/ETIMEDOUT|timed out/)
     expect(run.status).toBe(0)
     expect(run.stdout, 'the job output must come back').toBe('job-done')

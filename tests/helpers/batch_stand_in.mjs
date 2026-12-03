@@ -2,18 +2,19 @@
 import { spawn } from 'node:child_process'
 import process from 'node:process'
 import * as readline from 'node:readline'
-import { setInterval } from 'node:timers'
+import { setTimeout } from 'node:timers'
 
 const token = process.argv[2]
 // Alive until killed, whatever happens to stdin: a test that proves a tree was ended must not have the server leave on its own when its input closes. owner: the test process that started this stand-in; dies when that process is gone, checked once a second, or when the client ends the tree.
 const owner = process.ppid
-setInterval(() => {
+function ownerAlive() {
   try {
     process.kill(owner, 0)
+    return true
   } catch {
-    process.exit(0)
+    return false
   }
-}, 1000)
+}
 
 // The second half of a `split` reply, held until a `release` request arrives.
 let held = ''
@@ -56,3 +57,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   }
   // Any other mode (`hang`) is read and never answered.
 })
+
+// Ends the stand-in once its owner is gone; the request handler above keeps serving until then.
+while (ownerAlive()) await new Promise((resolve) => setTimeout(resolve, 1000))
+process.exit(0)

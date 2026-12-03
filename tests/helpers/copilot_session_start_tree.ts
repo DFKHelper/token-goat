@@ -96,10 +96,10 @@ export function treeFixture(parent: string = tmpdir()): { root: string; project:
 /** The pids of `pids` still alive once they have all gone or `watchdog` declares the wait stalled. The run's SIGKILL is a request: it returns before the victim has run its exit (a probe right after it saw an alive, non-zombie process 53 of 400 times on Linux), so a pid seen alive is waited on, never counted a survivor at first sight. The wait ends on a condition, the pids going away, and is bounded by the progress watchdog alone; `alive` never reads false for a live process, so a real survivor is still reported. */
 export async function survivorsAfterWait(pids: readonly number[], watchdog: Watchdog, seam: { alive?: (pid: number) => boolean; pause?: () => Promise<void> } = {}): Promise<number[]> {
   const probe = seam.alive ?? alive
-  const pause = seam.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 20)))
   const stalled = watchdog.failed.then(() => false, () => true)
   while (pids.some(probe)) {
-    if (await Promise.race([pause().then(() => false), stalled])) break
+    const paused = seam.pause ? seam.pause() : new Promise<void>((resolve) => setTimeout(resolve, 20))
+    if (await Promise.race([paused.then(() => false), stalled])) break
   }
   return pids.filter(probe)
 }

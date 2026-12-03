@@ -68,17 +68,26 @@ describe('a retiring drain hands its unreached paths back without charging a ret
     fs.writeFileSync(queuePath, `${queued.join('\n')}\n`)
     fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
 
+    // Past the 100 ms RETIRE_PROBE_INTERVAL_MS window in src/worker.ts, so the next path's probe runs.
+    const RETIRE_PROBE_WINDOW_PAST_MS = 150
+    // The retire probe reads Date.now and runs at most once per window, so the clock is advanced past it rather than slept through.
+    const realNow = Date.now.bind(Date)
+    let clockOffsetMs = 0
     let retiredInDrain = 0
     hooks.onFirstHeartbeat = () => {
       retiredInDrain++
       fs.rmSync(workerPidPath(dir))
       // The live queue path cannot take an append, so the hand-back of the unreached paths falls back to one call per path.
       fs.mkdirSync(queuePath)
-      // The retire probe is rate-limited, so wait past its window before the next path asks it again.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150)
+      clockOffsetMs += RETIRE_PROBE_WINDOW_PAST_MS
     }
 
-    await runWorkerLoop(dir, 5, () => false, { pidFileGraceMs: 0, idleExitMs: 60_000 })
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffsetMs)
+    try {
+      await runWorkerLoop(dir, 5, () => false, { pidFileGraceMs: 0, idleExitMs: 60_000 })
+    } finally {
+      clock.mockRestore()
+    }
     fs.rmSync(queuePath, { recursive: true, force: true })
 
     expect(retiredInDrain, 'the daemon did not retire during its first batch').toBe(1)
