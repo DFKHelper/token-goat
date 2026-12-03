@@ -40,6 +40,7 @@ export {
   installEpipeGuard,
 } from './process_util.js'
 import {
+  absentExecutable,
   installEntryPath,
   installNodePath,
   plainWindowsPath,
@@ -100,8 +101,8 @@ export function gitExecutable(platform: NodeJS.Platform = process.platform, find
   const pathEnv = process.env['PATH'] ?? ''
   if (gitFileCache !== undefined && gitFileCache.pathEnv === pathEnv) return gitFileCache.file
   const found = findGit()
-  // Never a bare name, which win32 searches in the cwd first; an absent git gets a path that cannot exist.
-  let file = found ?? path.join(path.parse(process.execPath).root, 'token-goat-git-not-on-path', 'git.exe')
+  // Never a bare name, which win32 searches in the cwd first; an absent git gets an absolute System32 path.
+  let file = found ?? absentExecutable('git', platform)
   if (found !== null) {
     const target = scoopShimTarget(found) ?? found
     const real = realGitBehindLauncher(target)

@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process'
+import { accessSync, constants, statSync } from 'node:fs'
+import * as path from 'node:path'
 
 /** Block the calling thread for `ms` milliseconds without spawning a process. Uses `Atomics.wait` on a throwaway SharedArrayBuffer: the wait never resolves (no other thread writes to it), so it always times out after `ms`. This is a true synchronous sleep, unlike a busy-loop, and burns no CPU. */
 export function sleepSync(ms: number): void {
@@ -21,12 +23,37 @@ export interface TreeEndSeam {
   groupBusy?: (pgid: number, budgetMs: number) => boolean
 }
 
+/** The absolute ps on POSIX, found on PATH; null on win32 (never runs ps) and when none is found. */
+function psBinary(): string | null {
+  if (process.platform === 'win32') return null
+  for (const dir of (process.env['PATH'] ?? '').split(path.delimiter)) {
+    // A relative entry or the cwd could hold a planted ps: search only other absolute directories.
+    if (dir === '' || !path.isAbsolute(dir) || path.resolve(dir) === process.cwd()) continue
+    const candidate = path.join(dir, 'ps')
+    if (isRunnableFile(candidate)) return candidate
+  }
+  return null
+}
+
+/** Whether `file` is a regular file this process may execute; any other candidate is skipped. */
+function isRunnableFile(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK)
+    return statSync(file).isFile()
+  } catch {
+    // A missing or unreadable candidate is not ps: keep walking PATH.
+    return false
+  }
+}
+
 /** The `[pid, ...fields]` rows one `ps` run printed, or null when the run failed (a spawn error, a non-zero exit, a line that does not start with a pid, or no budget left): a failed run says nothing about any pid. */
 function psRows(args: readonly string[], budgetMs: number): string[][] | null {
   // A spent budget is a failed run: a zero spawnSync timeout means no timeout at all, so the call never reaches spawnSync.
   if (budgetMs <= 0) return null
+  const ps = psBinary()
+  if (ps === null) return null
   // SIGKILL, not SIGTERM: a ps that ignores SIGTERM would hold the call past its timeout.
-  const run = spawnSync('ps', args, { encoding: 'utf8', timeout: Math.ceil(budgetMs), killSignal: 'SIGKILL', windowsHide: true })
+  const run = spawnSync(ps, args, { encoding: 'utf8', timeout: Math.ceil(budgetMs), killSignal: 'SIGKILL', windowsHide: true })
   if (run.error !== undefined || run.status !== 0 || typeof run.stdout !== 'string') return null
   const rows = run.stdout.split('\n').map((line) => line.trim().split(/\s+/)).filter((row) => row[0] !== '')
   return rows.every((row) => /^\d+$/.test(row[0] ?? '')) ? rows : null

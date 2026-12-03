@@ -7,6 +7,7 @@ import * as path from 'node:path'
 
 import { quotedArg } from './hint_suggestion_guard.js'
 import { foldPath } from './path_containment.js'
+import { windowsSystem32Exe } from './windows_system32.js'
 
 export { sleepSync } from './process_gone.js'
 
@@ -183,7 +184,13 @@ export const EXTERNAL_TOOL_TIMEOUT_MS = 30_000
 
 /** The PATH executable for `label`, or an absent path, so a win32 spawn never runs a cwd binary. */
 export function resolveSpawnTarget(label: string): string {
-  return resolveOnPath(label, 'no-shell') ?? path.join(path.parse(process.execPath).root, `token-goat-${label}-not-on-path`, `${label}.exe`)
+  return resolveOnPath(label, 'no-shell') ?? absentExecutable(label)
+}
+
+/** An absolute placeholder naming no file: System32 on Windows, the filesystem root elsewhere. */
+export function absentExecutable(label: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') return windowsSystem32Exe(`token-goat-${label}-not-on-path`, `${label}.exe`)
+  return path.join(path.parse(process.execPath).root, `token-goat-${label}-not-on-path`, `${label}.exe`)
 }
 
 const BATCH_FILE = /\.(?:cmd|bat)$/i

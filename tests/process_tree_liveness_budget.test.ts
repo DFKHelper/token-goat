@@ -1,9 +1,10 @@
 import type * as ChildProcessModule from 'node:child_process'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { groupHasLiveMember, stillRunning, type TreeEndSeam } from '../src/process_gone.js'
 import type { TokenCarrierLookup } from '../src/process_tree.js'
+import { installPosixPs, type PosixPsSeam } from './helpers/posix_ps_seam.js'
 
 // `ps` answers a scripted process table for `ps -A` (one table per call, the last one repeating), a row per pid asked for `ps -p` (102 a zombie) unless `listed` scripts that run, and the group rows for `ps -A -o pid=,pgid=,stat=` from `groupListed`.
 interface PsRun {
@@ -23,12 +24,14 @@ const ps = vi.hoisted(() => ({
   killSignals: [] as (string | undefined)[],
   timeOut: false,
   timedOut: [] as string[],
+  psTarget: '',
+  bareOk: false,
 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const scripted = ((file: string, args: readonly string[], opts?: { timeout?: number; killSignal?: string }) => {
-    if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
+    if (file !== ps.psTarget && !(ps.bareOk && file === 'ps')) throw new Error(`unexpected helper ${file}`)
     ps.onRun?.(args, opts?.timeout ?? -1)
     ps.killSignals.push(opts?.killSignal)
     if (ps.timeOut) {
@@ -60,8 +63,16 @@ const { queryProcessCommandLine, terminateProcessTree } = await import('../src/r
 const ROOT = 4000
 const CHILD = 4001
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+let seam: PosixPsSeam | undefined
+
+beforeEach(() => {
+  seam = installPosixPs()
+  ps.psTarget = seam.target
+})
 
 afterEach(() => {
+  seam?.restore()
+  seam = undefined
   vi.restoreAllMocks()
   ps.tables = []
   ps.listings = []
@@ -74,6 +85,7 @@ afterEach(() => {
   ps.killSignals = []
   ps.timeOut = false
   ps.timedOut = []
+  ps.bareOk = false
   Object.defineProperty(process, 'platform', realPlatform)
 })
 
@@ -146,6 +158,7 @@ describe('the liveness wait is one wall-clock budget', () => {
 
 describe('a POSIX tree end accounts for every member it froze', () => {
   it('a frozen member not proven ours is resumed and named, never killed or counted ended', () => {
+    ps.bareOk = true
     const clock = fakeClock()
     const { result, sent } = posixTree([`${ROOT} 1\n${CHILD} ${ROOT}\n`, `${ROOT} 1\n`], (pid) => pid === ROOT, clock)
     expect(sent, 'the unproven member was frozen first').toContain(`${CHILD} SIGSTOP`)
@@ -156,6 +169,7 @@ describe('a POSIX tree end accounts for every member it froze', () => {
   })
 
   it('a tree whose members are all proven and gone ends with no note', () => {
+    ps.bareOk = true
     const clock = fakeClock()
     const { result } = posixTree([`${ROOT} 1\n${CHILD} ${ROOT}\n`], () => true, clock)
     expect(result, 'a tree seen gone on the first pass has no note').toEqual({ ok: true })
@@ -287,6 +301,7 @@ describe('a ps run that lists no row for a pid re-probes that pid', () => {
 describe('every ps run ends a timed-out child with SIGKILL, so a ps that ignores SIGTERM cannot hold the wait', () => {
   // Provenance: HAND-DERIVED from the spawnSync contract (a run past its timeout is ended with killSignal, SIGTERM unless set) and from the failed-run rule (a timed-out run is a failed run, so its pids read running or busy). Rows scripted through the ps mock; no process is spawned.
   it('the default pass, the group probe and the command-line query pass killSignal SIGKILL to every ps run', () => {
+    ps.bareOk = true
     Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' })
     vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill)
     const clock = fakeClock()

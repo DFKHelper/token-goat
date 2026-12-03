@@ -106,6 +106,14 @@ def _job_for(proc):
     return None
 
 
+def _system_exe(name):
+    # Mirrors windowsSystem32Exe in src/windows_system32.ts: an absolute System32 path, never a bare name.
+    for root in (os.environ.get("SystemRoot"), os.environ.get("windir"), "C:/Windows"):
+        if root and os.path.isabs(root) and os.path.exists(os.path.join(root, "System32", name)):
+            return os.path.join(root, "System32", name)
+    return os.path.join("C:/Windows", "System32", name)
+
+
 def _reap(proc, job):
     # Ends the child's whole tree on every path, even after the child exited: a grandchild it left running is still in its POSIX group or its Windows job.
     if job is not None:
@@ -114,7 +122,7 @@ def _reap(proc, job):
     else:
         try:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, check=False)
+                subprocess.run([_system_exe("taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, check=False)
             else:
                 os.killpg(proc.pid, signal.SIGKILL)
         except (OSError, subprocess.SubprocessError):
