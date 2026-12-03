@@ -20,6 +20,26 @@ if [[ ! -t 0 ]]; then
   while (( SECONDS < 5 )) && IFS= read -r -t 5 push_line; do PUSH_STDIN+="$push_line"$'\n'; done || true
 fi
 
+# Sets DELETED_REFS to the remote refs that PUSH_STDIN deletes; returns 0 only when there is at least one ref line and every one is a deletion, whose local sha is all zeros (40 or 64 of them).
+push_is_delete_only() {
+  local lref lsha rref rsha seen=""
+  DELETED_REFS=""
+  while IFS=' ' read -r lref lsha rref rsha; do
+    [[ -n "$lref" ]] || continue
+    [[ -n "$lsha" && "$lsha" != *[!0]* ]] || return 1
+    DELETED_REFS+="${DELETED_REFS:+, }$rref"
+    seen=1
+  done <<<"$PUSH_STDIN"
+  [[ -n "$seen" ]]
+}
+
+# A push that only deletes refs publishes no commit, so the legs have no pushed code to check: the gate says so on one line and starts none.
+if push_is_delete_only; then
+  echo "pre-push: skipped every check, the push only deletes $DELETED_REFS and publishes no commits"
+  rm -rf -- "$LOG_DIR"
+  exit 0
+fi
+
 PIDS=()
 WSL_PID=""
 SECRETS_DIR=""
