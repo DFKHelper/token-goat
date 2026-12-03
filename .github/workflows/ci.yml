@@ -341,6 +341,15 @@ jobs:
         run: |
           rustup toolchain install
           rustup show active-toolchain
+      # The pre-push gate needs Bash 5.1 or later (.lefthook-scripts/run-with-bash-5.sh) and macOS ships Bash 3.2, so the rows that drive the real gate (tests/prepush_delete_only.test.ts) need Homebrew's bash, as a macOS contributor does.
+      - name: Install Bash 5 for the pre-push gate
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          brew install bash
+          "$(brew --prefix)/bin/bash" -c 'echo "$BASH_VERSION"; (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))'
       # Retries absorb a shared-runner "[vitest-worker]: Timeout calling 'onTaskUpdate'" RPC flake with zero assertion failures anywhere in the run (vitest.config.ts's CI-only retry also covers per-test instances of this). A real regression fails deterministically and still fails after 3 attempts. The embedding model download used to be retried here too; it now has its own retries in the warm step above, which is the only step that fetches it.
       - name: Test
         id: test
