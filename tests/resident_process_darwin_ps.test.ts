@@ -6,6 +6,7 @@ const spawn = vi.hoisted(() => ({ run: vi.fn() }))
 vi.mock('node:child_process', async (importOriginal) => ({ ...(await importOriginal<typeof ChildProcessModule>()), spawnSync: spawn.run }))
 
 import { classifyPosixPsRun, queryProcessCommandLine } from '../src/resident_process.js'
+import { installPosixPs, type PosixPsSeam } from './helpers/posix_ps_seam.js'
 
 const TOO_LARGE = 'ps: process id too large: 2147483646\n'
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
@@ -16,14 +17,19 @@ function kernelError(code: string): NodeJS.ErrnoException {
 
 describe('queryProcessCommandLine on darwin', () => {
   let kill: ReturnType<typeof vi.spyOn>
+  let psSeam: PosixPsSeam | undefined
 
   beforeEach(() => {
+    // Installed before the darwin override: installPosixPs saves the platform it finds, so it must run first.
+    psSeam = installPosixPs()
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
     kill = vi.spyOn(process, 'kill')
   })
 
   afterEach(() => {
     kill.mockRestore()
+    psSeam?.restore()
+    psSeam = undefined
     Object.defineProperty(process, 'platform', realPlatform)
     spawn.run.mockReset()
   })
@@ -77,6 +83,7 @@ describe('queryProcessCommandLine on darwin', () => {
   it('reads the command line of a found process', () => {
     psRan(0, '/usr/local/bin/node /x/token-goat.mjs --worker-daemon\n', '')
     expect(queryProcessCommandLine(4242)).toEqual({ status: 'found', commandLine: '/usr/local/bin/node /x/token-goat.mjs --worker-daemon' })
+    expect(spawn.run.mock.calls[0]?.[0], 'ps was not run by its absolute path').toBe(psSeam?.target)
   })
 })
 

@@ -6,7 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { decideOutcome, type Identity, type KillOutcome } from './kill_verdict.js'
-import { HELPER_TIMEOUT_MS, stillRunning, type TreeEndSeam } from './process_gone.js'
+import { HELPER_TIMEOUT_MS, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { OWNER_TOKEN_VAR } from './resident_process.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 
@@ -25,13 +25,16 @@ export interface KillResult {
 }
 
 function taskkillPath(): string {
-  const root = process.env['SystemRoot'] ?? process.env['windir'] ?? 'C:\\Windows'
+  // Only an absolute root counts: a relative one makes the spawn resolve against the working directory.
+  const root = [process.env['SystemRoot'], process.env['windir']].find((candidate) => candidate !== undefined && path.win32.isAbsolute(candidate)) ?? 'C:\\Windows'
   return path.join(root, 'System32', 'taskkill.exe')
 }
 
 /** The process table as parent pid to child pids, or null when `ps` cannot list it. `-A -o pid=,ppid=` is accepted by procps (Linux) and by the BSD `ps` on macOS. */
 function childrenByParent(): Map<number, number[]> | null {
-  const listed = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+  const ps = psBinary()
+  if (ps === null) return null
+  const listed = spawnSync(ps, ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true })
   if (listed.status !== 0 || typeof listed.stdout !== 'string') return null
   const table = new Map<number, number[]>()
   for (const line of listed.stdout.split('\n')) {
@@ -116,13 +119,12 @@ export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {})
     const failure = signalPid(p, 'SIGKILL')
     if (p === pid) rootFailure = failure
   }
-  // Every frozen member is verified: proven ones were killed; unproven ones are resumed, not killed, and named.
-  for (const p of unproven) signalPid(p, 'SIGCONT')
+  // Frozen members: proven ones were killed; an unproven one is never signalled again, only named.
   const survivors = stillRunning([...signalled, ...unproven], seam)
   const killedLeft = survivors.filter((p) => signalled.includes(p))
-  const resumedLeft = survivors.filter((p) => unproven.includes(p))
+  const unprovenLeft = survivors.filter((p) => unproven.includes(p))
   if (killedLeft.length > 0) note = `${killedLeft.length === 1 ? 'pid' : 'pids'} ${killedLeft.join(', ')} still running after SIGKILL${note === undefined ? '' : `; ${note}`}`
-  if (resumedLeft.length > 0) note = `${resumedLeft.length === 1 ? 'pid' : 'pids'} ${resumedLeft.join(', ')} stopped but not proven ours, resumed and running${note === undefined ? '' : `; ${note}`}`
+  if (unprovenLeft.length > 0) note = `${unprovenLeft.length === 1 ? 'pid' : 'pids'} ${unprovenLeft.join(', ')} stopped but not proven ours, not signalled and still running${note === undefined ? '' : `; ${note}`}`
   // The root's last signal decides: one that refused the stop but took the kill is ended. A root that refuses the kill (EPERM) is still running, so the caller must not read this as an ended tree.
   if (rootFailure !== undefined) note = `pid ${pid} could not be signalled (${rootFailure})${note === undefined ? '' : `; ${note}`}`
   return note === undefined ? { ok: true } : { ok: false, note }
@@ -173,7 +175,7 @@ function pidsCarryingToken(token: string, already: ReadonlySet<number>): number[
 
 const procLookup: TokenCarrierLookup = { list: pidsCarryingToken, carries: procCarries, signal: signalPid }
 
-/** Ends every process carrying *token*: stop each new one so it cannot fork, repeat, then kill all and report ok only once each killed member is seen gone (a SIGKILLed process is still running until it has exited); each signal follows a fresh identity read, so a pid that stopped carrying the token or cannot be read gets no kill: it is resumed and reported, never left frozen. */
+/** Stops, then kills, every process carrying *token*; unproven pids are named, never signalled. */
 export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLookup, seam: TreeEndSeam = {}): KillResult {
   const stopped = new Set<number>()
   let lastFound: number[] = []
@@ -197,11 +199,10 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLo
     io.signal(pid, 'SIGKILL')
     killed.push(pid)
   }
-  // A stopped member not proven ours is resumed, not killed, so it is not left frozen.
-  for (const pid of unproven) io.signal(pid, 'SIGCONT')
+  // A stopped member not proven ours gets no signal: each signal needs proof of identity, so it is only named.
   const survivors = stillRunning(killed, seam)
   const notes: string[] = []
-  if (unproven.length > 0) notes.push(`${unproven.length === 1 ? 'pid' : 'pids'} ${unproven.join(', ')} stopped but not proven ours, resumed and not killed`)
+  if (unproven.length > 0) notes.push(`${unproven.length === 1 ? 'pid' : 'pids'} ${unproven.join(', ')} stopped but not proven ours, not signalled`)
   if (survivors.length > 0) notes.push(`${survivors.length === 1 ? 'pid' : 'pids'} ${survivors.join(', ')} still running after SIGKILL`)
   if (lastFound.length > 0) notes.push(`${lastFound.length === 1 ? 'pid' : 'pids'} ${lastFound.join(', ')} still found after ${MAX_FREEZE_PASSES} passes, so more may be unseen`)
   return notes.length === 0 ? { ok: true } : { ok: false, note: notes.join('; ') }

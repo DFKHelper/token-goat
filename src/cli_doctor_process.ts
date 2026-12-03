@@ -4,6 +4,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 
 import type { DoctorResult } from './doctor_result.js'
 import { displaySafeText } from './paths.js'
+import { psBinary } from './process_gone.js'
 import { isTokenGoatResidentProcess } from './resident_process.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { isWorkerRunning } from './worker_lifecycle.js'
@@ -170,7 +171,9 @@ export function parsePsProcessList(stdout: string): ProcessInfo[] {
 
 /** Every running process on a POSIX host, or a {@link ProcessListFailure} when `ps` could not be read. */
 function readPosixProcesses(): ProcessInfo[] | ProcessListFailure {
-  const result = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,lstart=,args='], { encoding: 'utf8', timeout: PROCESS_LIST_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024 })
+  const ps = psBinary()
+  if (ps === null) return { reason: 'no absolute ps was found on PATH, so the process table was not read' }
+  const result = spawnSync(ps, ['-A', '-ww', '-o', 'pid=,ppid=,lstart=,args='], { encoding: 'utf8', timeout: PROCESS_LIST_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024 })
   if (result.error !== undefined) {
     const code = (result.error as NodeJS.ErrnoException).code
     return code === 'ETIMEDOUT' ? { reason: `ps did not finish within ${PROCESS_LIST_TIMEOUT_MS / 1000}s`, transient: true } : { reason: result.error.message }

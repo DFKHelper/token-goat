@@ -2,12 +2,16 @@
 import type * as ChildProcessModule from 'node:child_process'
 import type { TreeEndSeam } from '../src/process_tree.js'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installPosixPs, type PosixPsSeam } from './helpers/posix_ps_seam.js'
+
+// The absolute ps that installPosixPs puts on PATH: the only ps the walk may spawn.
+const ps = vi.hoisted(() => ({ target: '' }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   const scripted = ((file: string) => {
-    if (file !== 'ps') throw new Error(`unexpected helper ${file}`)
+    if (file !== ps.target) throw new Error(`unexpected helper ${file}`)
     return { status: 0, stdout: `${ROOT_PID} 1\n${CHILD_PID} ${ROOT_PID}\n`, stderr: '', pid: 0, output: [], signal: null }
   }) as unknown as typeof real.spawnSync
   return { ...real, spawnSync: scripted }
@@ -19,7 +23,16 @@ const ROOT_PID = 4000
 const CHILD_PID = 4001
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
 
+let psSeam: PosixPsSeam | undefined
+
+beforeEach(() => {
+  psSeam = installPosixPs()
+  ps.target = psSeam.target
+})
+
 afterEach(() => {
+  psSeam?.restore()
+  psSeam = undefined
   vi.restoreAllMocks()
   Object.defineProperty(process, 'platform', realPlatform)
 })

@@ -24,7 +24,7 @@ export interface TreeEndSeam {
 }
 
 /** The absolute ps on POSIX, found on PATH; null on win32 (never runs ps) and when none is found. */
-function psBinary(): string | null {
+export function psBinary(): string | null {
   if (process.platform === 'win32') return null
   for (const dir of (process.env['PATH'] ?? '').split(path.delimiter)) {
     // A relative entry or the cwd could hold a planted ps: search only other absolute directories.
