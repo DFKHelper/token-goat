@@ -69,7 +69,7 @@ describe('a hint never carries a credential-shaped stored name', () => {
     const text = hookText(firstRead(filePath))
     expect(text).toContain('Whole-file first read denied by first_read_symbol_policy')
     expect(text).not.toContain(GHP)
-    expect(text).toContain('"alphaEntry0"')
+    expect(text).toMatch(/token-goat read "[^"]*::alphaEntry0"/)
   })
 
   it('a large markdown file lists a secret-named heading redacted and leads with the next safe one', () => {
@@ -82,7 +82,7 @@ describe('a hint never carries a credential-shaped stored name', () => {
     expect(text).toContain('Large markdown file')
     expect(text).not.toContain(ANT)
     expect(text).toContain('[REDACTED:anthropic_api_key]')
-    expect(text).toContain('"Section 0"')
+    expect(text).toMatch(/token-goat section "[^"]*::Section 0"/)
   })
 
   const LARGE_FILES: ReadonlyArray<{ name: string; file: string; body: () => string; plain: string }> = [
