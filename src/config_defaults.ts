@@ -152,6 +152,8 @@ export const CONFIG_DEFAULTS: Record<string, object> = {
     // A hint costs one sentence, against a whole file sent again as output and a second copy of every symbol in the index.
     write_sibling_copy: true,
     write_sibling_copy_allow: [],
+    // One sentence naming up to five callers, against a signature changed blind and a read-callers round trip afterwards.
+    edit_callers: true,
     reread_deny: true,
     // Matches hooks_read.ts's previously-hardcoded REREAD_DENY_BYTES (50 * 1024) so wiring this key up as the real gate for that logic does not silently change default behavior for existing users -- see the reread_deny/reread_deny_min_bytes fix's commit message.
     reread_deny_min_bytes: 51_200,

@@ -32,8 +32,8 @@ function srcTypeScriptFiles(): readonly string[] {
     floor: 540,
     // Moved 586 -> 587 when src/kill_verdict.ts (rec1-t1) was added (measured: 587 modules). Moved 587 -> 588 when src/hook_watchdog.ts (rec1-t3) was added (measured: 588 modules). Moved 588 -> 590 when src/bridges/hermes.ts and src/bridges/hermes_hooks.ts were added (measured: 590 modules). Moved 590 -> 591 when src/bridges/hermes_plugin.ts (the Hermes transform_tool_result plugin source) was added (measured: 591 modules); it neither defines nor hashes the parser stamp.
 
-    // Moved 591 -> 592 when src/bridges/hermes_install.ts was added, and 592 -> 593 when src/bridges/hermes_config_edit.ts was added (measured: 593 modules; it imports only js-yaml); no stamp lookup. Moved 593 -> 594 when src/canonical_skill_hash.ts was added (measured: 594 modules; it imports only node:crypto); no stamp lookup.
-    ceiling: 594,
+    // Moved 591 -> 592 when src/bridges/hermes_install.ts was added, and 592 -> 593 when src/bridges/hermes_config_edit.ts was added (measured: 593 modules; it imports only js-yaml); no stamp lookup. Moved 593 -> 594 when src/canonical_skill_hash.ts was added (measured: 594 modules; it imports only node:crypto); no stamp lookup. Moved 594 -> 595 when src/edit_callers_hint.ts (the edit-callers hint from o55g) was added (measured: 595 modules); no stamp lookup.
+    ceiling: 595,
     mustIncludeExact: ['src/parser_types.ts'],
   })
 }

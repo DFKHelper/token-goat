@@ -277,6 +277,7 @@
     ["src/document_refusal.ts","Specialized Subsystems"],
     ["src/docx_extract.ts","Specialized Subsystems"],
     ["src/dotenv_redact.ts","Specialized Subsystems"],
+    ["src/edit_callers_hint.ts","Specialized Subsystems"],
     ["src/edit_near_miss.ts","Specialized Subsystems"],
     ["src/embedding_boundaries.ts","Specialized Subsystems"],
     ["src/emit.ts","Specialized Subsystems"],

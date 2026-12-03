@@ -4,6 +4,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Added
+
+- **An Edit that changes a function's signature line now draws a note naming who calls it.** When an Edit or MultiEdit rewrites the first line of an indexed function, method or class that other files call, the pre-edit hook adds up to five `file:line` call sites and the `token-goat refs "file::symbol" --callers` command, once per symbol per session. It never refuses the edit. Set `edit_callers = false` under `[hints]` to turn it off. Upgrading reindexes the project once, because the embedding fingerprint changed.
+
 ## [2.9.37] - 2026-12-01
 
 ### Fixed

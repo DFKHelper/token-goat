@@ -535,6 +535,7 @@ const _KIND_GROUPS: KindGroup[] = [
       'write_rewrite_hint',
       'write_blind_drop',
       'write_sibling_copy',
+      'edit_callers_hint',
       'websearch_dedup_hint',
       'large_file_hint_followed',
       'large_file_hint_ignored',
