@@ -45,7 +45,7 @@ const DENY_FIXTURES: Array<{ kind: string; text: string; expectedWithheldBytes: 
   // FORMAT-DERIVED: hooks_read.ts, session-artifact truncated branch + sessionArtifactRecall()
   { kind: 'session_artifact_truncated_deny', text: 'File was truncated on last read. Use `token-goat bash-output --file "tasks/abc.output" --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, session-artifact unchanged branch + sessionArtifactRecall()
-  { kind: 'session_artifact_unchanged_deny', text: 'abc.output is unchanged since last read. Use `token-goat bash-output --file "tasks/abc.output" --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.', expectedWithheldBytes: null },
+  { kind: 'session_artifact_unchanged_deny', text: 'abc.output is unchanged since last read (sha256 1a2b3c4, 1 line). Use `token-goat bash-output --file "tasks/abc.output" --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, session-artifact diff branch + sessionArtifactRecall()
   { kind: 'session_artifact_diff_deny', text: 'Content changed since last read of abc.output. Here is what changed:\n\nDIFF BODY\n\nUse `token-goat bash-output --file "tasks/abc.output" --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, session-artifact large branch (toKB, util.ts) + sessionArtifactRecall()
@@ -55,7 +55,7 @@ const DENY_FIXTURES: Array<{ kind: string; text: string; expectedWithheldBytes: 
   // FORMAT-DERIVED: hooks_read.ts truncatedReadDenyMessage() + editAnywayHint()
   { kind: 'truncated_read_deny', text: 'File was truncated on last read (>33K tokens). Use `token-goat skeleton "big.ts"` for structure or `token-goat read "big.ts::SymbolName"` for one function. To edit it anyway, use `token-goat replace "big.ts" --old-b64 <base64> --new-b64 <base64>`.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, doc-diffable unchanged branch + surgicalHint()
-  { kind: 'doc_unchanged_deny', text: 'README.md is unchanged since last read. Use `token-goat section "README.md::HeadingName"` to extract a part.', expectedWithheldBytes: null },
+  { kind: 'doc_unchanged_deny', text: 'README.md is unchanged since last read (sha256 1a2b3c4, 412 lines). Use `token-goat section "README.md::HeadingName"` to extract a part.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, doc-diffable diff branch + surgicalHint()
   { kind: 'doc_diff_deny', text: 'Content changed since last read of README.md. Here is what changed:\n\nDIFF BODY\n\nUse `token-goat section "README.md::HeadingName"` to extract a part.', expectedWithheldBytes: null },
   // FORMAT-DERIVED: hooks_read.ts, read_served_deny branch + editAnywayHint()
@@ -270,6 +270,10 @@ describe('Skill deny classification reaches the census (TASK D)', () => {
 
 /** Superseded deny wordings that DENY_TEMPLATES must keep matching. DENY_TEMPLATES is not just a matcher for the denies token-goat emits today. session-audit classifies a HISTORICAL corpus, and a transcript written before a message was reworded carries the old text forever. So an alternative is "dead" only when no transcript still contains it, which is a fact about recorded history, not about the current source. CAPTURE: the text below is the literal message src/hooks_read.ts emitted before commit 3d044feb reworded it (that commit dropped the matching alternative as unreachable). Measured against the local corpus at the time, the drop took memory_md_reread_deny from 51 events to 30 -- 41% of the kind's history became unclassifiable, with a green suite and no visible error. Any per-kind rate re-derived afterwards would have used the shrunken denominator. */
 const SUPERSEDED_DENY_FIXTURES: Array<{ kind: string; text: string }> = [
+  // HAND-DERIVED: the "unchanged since last read" denies as shipped before the clause existed (doc and artifact: no clause); transcripts keep that text. The "(sha ..., N lines)" wording was never shipped (no commit carries it) and is kept only as a tolerated variant.
+  { kind: 'doc_unchanged_deny', text: 'README.md is unchanged since last read. Use `token-goat section "README.md::HeadingName"` to extract a part.' },
+  { kind: 'doc_unchanged_deny', text: 'README.md is unchanged since last read (sha 1a2b3c4, 412 lines). Use `token-goat section "README.md::HeadingName"` to extract a part.' },
+  { kind: 'session_artifact_unchanged_deny', text: 'abc.output is unchanged since last read. Use `token-goat bash-output --file "tasks/abc.output" --tail 50` to read a slice instead of the full file.' },
   {
     kind: 'memory_md_reread_deny',
     text: "MEMORY.md was read this session. Its content is in the compact manifest as 'session memory'.",
@@ -312,7 +316,7 @@ describe('DENY_TEMPLATES keeps classifying superseded wordings', () => {
         `superseded wording for ${fx.kind} no longer classifies -- removing a DENY_TEMPLATES ` +
           'alternative makes the census blind to every transcript that still contains it',
       ).toBeDefined()
-      expect(row!.count).toBe(1)
+      expect(row!.count).toBe(SUPERSEDED_DENY_FIXTURES.filter((f) => f.kind === fx.kind).length)
     }
   })
 })
