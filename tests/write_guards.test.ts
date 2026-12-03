@@ -2,7 +2,21 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import type * as UtilModule from '../src/util.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const gitSeam = vi.hoisted(() => ({ calls: [] as string[][] }))
+
+vi.mock('../src/util.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof UtilModule>()
+  return {
+    ...actual,
+    runGit: (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => {
+      gitSeam.calls.push(args)
+      return actual.runGit(args, opts)
+    },
+  }
+})
 
 type SyntaxIssue = {
   line: number
@@ -196,6 +210,34 @@ describe('mock declarations already committed to the repository', () => {
     git(root, ['commit', '-q', '-am', 'remove row'])
 
     expect(findWriteSafetyViolation(file, 'const fakeRow = { a: 1 };\n')).toBeNull()
+  })
+
+  it('reads git once per guard run, not once per matched declaration', () => {
+    // HAND-DERIVED: 40 synthetic declarations written in-test and committed; no external source.
+    const rows = Array.from({ length: 40 }, (_, index) => `const fakeRow${index} = { a: ${index} };\n`)
+    const content = rows.join('')
+    const { file } = repoWithCommittedFile(content)
+    gitSeam.calls.length = 0
+
+    expect(findWriteSafetyViolation(file, content)).toBeNull()
+    // One show-prefix, up to 3 default-ref probes, up to 2 blob reads: at most 6 spawns, any match count.
+    expect(gitSeam.calls.length).toBeLessThanOrEqual(6)
+  })
+
+  it('runs no git for a file with no declaration to match', () => {
+    gitSeam.calls.length = 0
+
+    expect(findWriteSafetyViolation(path.join(tmpdir(), 'src', 'row.ts'), 'const x = 1;\n')).toBeNull()
+    expect(gitSeam.calls).toEqual([])
+  })
+
+  it('reads HEAD alone when the repository has no main or origin default ref', () => {
+    const { root, file } = repoWithCommittedFile('const fakeRow = { a: 1 };\n')
+    git(root, ['branch', '-m', 'main', 'trunk'])
+
+    expect(findWriteSafetyViolation(file, 'const fakeRow = { a: 1 };\n')).toBeNull()
+    expect(findWriteSafetyViolation(file, 'const fakeRow = { a: 1 };\nconst fakeOther = {};\n'))
+      .toMatchObject({ rule: 'mock-data-leak', line: 2 })
   })
 })
 
