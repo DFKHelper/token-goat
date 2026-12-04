@@ -10,6 +10,7 @@ import { ensureInstallId, installIdArgs, ownsInstallId, readInstallId } from '..
 
 const spies = vi.hoisted(() => ({ spawn: vi.fn() }))
 const midWrite = vi.hoisted(() => ({ run: null as (() => void) | null }))
+const rmFail = vi.hoisted(() => ({ armed: false }))
 // Opens the file as asked, runs the armed probe once while it is open and unwritten, then writes.
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof FsModule>()
@@ -25,7 +26,12 @@ vi.mock('node:fs', async (importOriginal) => {
       actual.closeSync(fd)
     }
   }) as typeof actual.writeFileSync
-  return { ...actual, writeFileSync, default: { ...actual, writeFileSync } }
+  // Fails the staged-name cleanup while armed, as Windows does while another process holds the name open.
+  const rmSync = ((target: FsModule.PathLike, options?: FsModule.RmOptions) => {
+    if (rmFail.armed) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+    return actual.rmSync(target, options)
+  }) as typeof actual.rmSync
+  return { ...actual, writeFileSync, rmSync, default: { ...actual, writeFileSync, rmSync } }
 })
 vi.mock('node:child_process', async (importOriginal) => ({ ...(await importOriginal<typeof ChildProcessModule>()), spawn: spies.spawn }))
 
@@ -106,6 +112,21 @@ describe('install id creation is atomic', () => {
   it('leaves no temporary file behind', () => {
     ensureInstallId(dir)
     expect(fs.readdirSync(dir)).toEqual(['install-id'])
+  })
+
+  // Provenance: HAND-DERIVED. EPERM is the Windows failure when another process holds the staged name open.
+  it('keeps the id it linked when the staged name cannot be removed', () => {
+    let result: ReturnType<typeof ensureInstallId> | null = null
+    rmFail.armed = true
+    try {
+      expect(() => {
+        result = ensureInstallId(dir)
+      }, 'a staged name that will not delete must not fail the create').not.toThrow()
+    } finally {
+      rmFail.armed = false
+    }
+    expect(result).toEqual({ status: 'ok', id: expect.any(String) })
+    expect(readInstallId(dir).status).toBe('ok')
   })
 
   it('keeps an empty or partial file as it is, adds nothing beside it, and hands out no id', () => {

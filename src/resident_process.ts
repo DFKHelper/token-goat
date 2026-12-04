@@ -329,7 +329,8 @@ export function ensureInstallId(dir: string): InstallIdRead {
     const raced = readInstallId(dir)
     return raced.status === 'absent' ? { status: 'unknown', reason: 'the file vanished while it was being created' } : raced
   } finally {
-    fs.rmSync(staged, { force: true })
+    // The id is already linked: a staged name that will not delete is a stray temp file, not a lost id.
+    try { fs.rmSync(staged, { force: true }) } catch { /* the id file exists: keep the status above */ }
   }
 }
 
