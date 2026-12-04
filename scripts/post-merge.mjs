@@ -693,7 +693,32 @@ function normalizedPath(text) {
   return isWin ? folded.toLowerCase() : folded
 }
 
-/** 'here' when the file holds a token-goat entry naming this checkout's bundle, 'elsewhere' when it names another path, else 'absent'. */
+/** Hook command strings in a host file: its command, bash and powershell values, never an env value. */
+const HOOK_COMMAND_KEYS = new Set(['command', 'bash', 'powershell'])
+// limit: non-JSON host files (Codex config.toml) read whole; revisit-when: their hook shape is captured
+function hookCommandTexts(text) {
+  let tree
+  try {
+    tree = JSON.parse(text)
+  } catch {
+    return [text]
+  }
+  const found = []
+  const walk = (node) => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item)
+    } else if (node && typeof node === 'object') {
+      for (const [key, value] of Object.entries(node)) {
+        if (typeof value === 'string' && HOOK_COMMAND_KEYS.has(key)) found.push(value)
+        else walk(value)
+      }
+    }
+  }
+  walk(tree)
+  return found
+}
+
+/** 'here' when a hook command runs this bundle, 'elsewhere' for another token-goat command, else 'absent'. */
 function hookEntryState(file) {
   let text
   try {
@@ -701,8 +726,9 @@ function hookEntryState(file) {
   } catch {
     return 'absent'
   }
-  if (!text.includes('token-goat')) return 'absent'
-  return normalizedPath(text).includes(normalizedPath(bundlePath)) ? 'here' : 'elsewhere'
+  const commands = hookCommandTexts(text).map(normalizedPath)
+  if (commands.some((command) => command.includes(normalizedPath(bundlePath)))) return 'here'
+  return commands.some((command) => command.includes('token-goat')) ? 'elsewhere' : 'absent'
 }
 
 /** `--dev` for an install step writing to `file`, only when that file's entry already names this checkout: the gap a sync repairs. */

@@ -883,6 +883,24 @@ describe('post-merge --dev follows the hook entry that names this checkout (stub
     expect(res.status, res.stderr).toBe(0)
     expect(loggedArgs(log)).toEqual(HERE_DEV)
   })
+
+  // HAND-DERIVED: env-only layouts of the Claude and Copilot user files; no host payload is captured.
+  it('passes no --dev when a host file names this checkout bundle only in an env value', () => {
+    const main = gitRepoWithCommit()
+    stageCheckout(main)
+    const hosts = isolatedHosts()
+    const bundle = path.join(main, 'dist', 'token-goat.mjs')
+    const claude = path.join(hosts.home, '.claude', 'settings.json')
+    const copilot = path.join(hosts.copilotHome, 'hooks', 'token-goat.json')
+    fs.mkdirSync(path.dirname(claude), { recursive: true })
+    fs.mkdirSync(path.dirname(copilot), { recursive: true })
+    fs.writeFileSync(claude, JSON.stringify({ env: { TG_SHARED_BUNDLE: bundle } }))
+    fs.writeFileSync(copilot, JSON.stringify({ env: { TG_SHARED_BUNDLE: bundle } }))
+    const log = path.join(tempDir(), 'env-only.log')
+    const res = runPostMerge(main, log, hosts)
+    expect(res.status, res.stderr).toBe(0)
+    expect(loggedArgs(log)).toEqual(NO_DEV)
+  })
 })
 
 describe('post-merge sync in a checkout that is not the active install', () => {
