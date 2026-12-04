@@ -189,6 +189,22 @@ describe('auditLockChange', () => {
   })
 })
 
+describe('auditLockChange review line names the package exactly', () => {
+  // A release three days old: inside the seven-day cooldown, old enough for a review to waive it.
+  const young = registryOf({ 'widget@1.1.0': { publishedAt: '2026-10-04T00:00:00.000Z', integrity: 'sha512-w2' } })
+  const oldLock = lock({ 'node_modules/widget': pkg('1.0.0', 'sha512-w1') })
+  const newLock = lock({ 'node_modules/widget': pkg('1.1.0', 'sha512-w2') })
+  const kinds = async (body: string) => (await auditLockChange({ oldLock, newLock, overrides: undefined, cooldownDays: 7, at: AT, lookup: young, body })).violations.map((v) => v.kind)
+
+  it('waives the cooldown for a review that names the package and an advisory id', async () => {
+    expect(await kinds('widget GHSA-abcd-efgh-ijkl: diff read, no new script')).not.toContain('cooldown')
+  })
+
+  it('does not waive widget with a review of widget.core, a different package', async () => {
+    expect(await kinds('widget.core GHSA-abcd-efgh-ijkl: diff read, no new script'), 'a review of widget.core waived the cooldown of widget').toContain('cooldown')
+  })
+})
+
 describe('parseNpmView', () => {
   // CAPTURE: `npm view lefthook@2.1.15 dist.integrity time --json` (npm 11.6.2), trimmed to the keys read.
   const captured = '{"dist.integrity":"sha512-l/BSlOZBou3zLDuSIV8V+kbNyC6UiFCACVHu8dVUCDxH5+8qZXmJr8iROruI/7hv6W7c3sVlVT+6+BpVhGZRmA==","time":{"created":"2020-01-01T00:00:00.000Z","2.1.14":"2026-09-20T10:00:00.000Z","2.1.15":"2026-09-29T19:51:53.849Z"}}'
