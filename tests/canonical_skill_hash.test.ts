@@ -57,7 +57,7 @@ describe('the installed SKILL.md carries a verifiable sha256', () => {
     expect(skillHashVerifies(edited)).toBe(false)
   })
 
-  it('a reinstall over an older SKILL.md replaces it and writes no .bak', () => {
+  it('a reinstall over an older SKILL.md replaces it and keeps the old one in a .bak', () => {
     installSkill()
     const p = skillPath()
     fs.writeFileSync(p, 'stale SKILL.md from an older release\n')
@@ -65,7 +65,8 @@ describe('the installed SKILL.md carries a verifiable sha256', () => {
     expect(result.alreadyInstalled).toBe(false)
     expect(skillHashVerifies(fs.readFileSync(p, 'utf8'))).toBe(true)
     const backups = fs.readdirSync(path.dirname(p)).filter((f) => f.startsWith('SKILL.md.bak'))
-    expect(backups).toEqual([])
+    expect(backups).toHaveLength(1)
+    expect(fs.readFileSync(path.join(path.dirname(p), backups[0]!), 'utf8')).toBe('stale SKILL.md from an older release\n')
   })
 })
 

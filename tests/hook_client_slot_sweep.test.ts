@@ -6,7 +6,15 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { serverStatusSweep, type Outcome } from '../src/hook_client.js'
+import type * as HookIpc from '../src/hook_ipc.js'
 import { serverKeyPath, type ServerStatus } from '../src/hook_ipc.js'
+
+// Reads queued by a test return first; with the queue empty the real key file is read.
+const keyReads = vi.hoisted(() => ({ next: [] as Array<Buffer | undefined> }))
+vi.mock('../src/hook_ipc.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof HookIpc>()
+  return { ...actual, readServerKey: (dir?: string) => (keyReads.next.length > 0 ? keyReads.next.shift() : actual.readServerKey(dir)) }
+})
 
 // Provenance: HAND-DERIVED from the attempt() outcome kinds in src/hook_client.ts; the seam stands in for the socket attempt only.
 const KEY_BYTES = 32
@@ -66,5 +74,21 @@ describe('serverStatusSweep maps each slot outcome', () => {
       return { kind: 'busy' }
     }
     expect(await serverStatusSweep(dir, busy)).toEqual({ statuses: [], conclusive: false })
+  })
+})
+
+describe('serverStatusSweep reads the server key once', () => {
+  beforeEach(() => {
+    fs.writeFileSync(serverKeyPath(dir), randomBytes(KEY_BYTES), { mode: 0o600 })
+  })
+
+  afterEach(() => {
+    keyReads.next.length = 0
+  })
+
+  it('asks the slot with the key it read at the start, so a second unreadable read cannot empty the answer', async () => {
+    // HAND-DERIVED: the queued reads are a key, then unreadable; a sweep that reads the key again asks no slot and reports no statuses.
+    keyReads.next.push(randomBytes(KEY_BYTES), undefined)
+    expect(await serverStatusSweep(dir, slotZero({ kind: 'served', reply: { ok: true, info: STATUS } }))).toEqual({ statuses: [STATUS], conclusive: true })
   })
 })

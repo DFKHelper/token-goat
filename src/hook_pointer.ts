@@ -231,7 +231,8 @@ export function removeLegacyShimPointer(dir: string, home: string = dataDir()): 
   try {
     if (canonicalDir(dir) === canonicalDir(home)) return false
     const file = path.join(dir, HOOK_POINTER_FILE)
-    if (fs.statSync(file).size > HOOK_POINTER_MAX_BYTES) return false
+    const st = fs.statSync(file)
+    if (!st.isFile() || st.size > HOOK_POINTER_MAX_BYTES) return false
     const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
     const keys = Object.keys(value).sort()
@@ -279,7 +280,8 @@ export interface HookBroken {
 export function readHookBroken(home: string = dataDir()): HookBroken | undefined {
   try {
     const file = hookBrokenPath(home)
-    if (fs.statSync(file).size > HOOK_POINTER_MAX_BYTES) return undefined
+    const st = fs.statSync(file)
+    if (!st.isFile() || st.size > HOOK_POINTER_MAX_BYTES) return undefined
     const v = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<HookBroken> & { schema?: number }
     if (v.schema !== 1 || typeof v.count !== 'number' || !Array.isArray(v.events)) return undefined
     const busy = typeof v.busy?.count === 'number' ? v.busy : undefined

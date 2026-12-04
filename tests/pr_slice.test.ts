@@ -394,4 +394,12 @@ describe('gh probes bound a hung child', () => {
     const { fetchPrDiff } = await import('../src/pr_slice.js')
     expect(() => fetchPrDiff('7', 'o/r')).toThrow(/output too large/)
   })
+
+  // HAND-DERIVED: a gh killed by a signal other than its timeout is named by the signal, not reported as a timeout.
+  it('names the signal when gh is killed by something other than its timeout', async () => {
+    spawnSyncMock.mockReturnValueOnce({ status: null, signal: 'SIGSEGV' })
+    vi.resetModules()
+    const { fetchPrDiff } = await import('../src/pr_slice.js')
+    expect(() => fetchPrDiff('7', 'o/r')).toThrow(/gh was killed by SIGSEGV/)
+  })
 })

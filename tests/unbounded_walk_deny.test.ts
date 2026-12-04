@@ -903,6 +903,23 @@ describe('the pre_tool_use hook entry', () => {
     expect(denied(await relayInProcess('pre_tool_use', copilotPayload(hidden)))).toBe(true)
   })
 
+  // HAND-DERIVED: `sg` runs the script after `-c` as `su` does, so `sg docker -c 'find /'` is a root walk in a group shell.
+  it('reads the script of sg -c as the walk it runs', () => {
+    expect(form("sg docker -c 'find /'", POSIX)).toBe('find')
+  })
+
+  it('denies a root walk run through sg -c from Claude Code and from Copilot CLI', async () => {
+    const command = "sg docker -c 'find /'"
+    expect(denied(await relayInProcess('pre_tool_use', claudePayload(command)))).toBe(true)
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
+    expect(denied(await relayInProcess('pre_tool_use', copilotPayload(command)))).toBe(true)
+  })
+
+  it('denies a root walk run through sg -c in a raw Bash hook event', async () => {
+    const event = makeHookEvent({ toolName: 'Bash', toolInput: { command: "sg docker -c 'find /'" }, sessionId: session(), raw: { cwd: project, tool_name: 'Bash' } })
+    expect((await walkRefusal(event))?.hookType).toBe('deny')
+  })
+
   // HAND-DERIVED: `su --command` carries its script in both spellings, as `su -c` does.
   it('reads the script of su --command in both spellings', () => {
     expect(form("su --command 'find /' root", POSIX)).toBe('find')

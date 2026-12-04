@@ -246,6 +246,17 @@ describe('opencode v2 hooks relay to the same hook events as v1', () => {
     expect(event['result']).toEqual({ content: 'fenced output', metadata: { status: 200 } })
   })
 
+  it('execute.after keeps the non-text parts of a list when it replaces the text', async () => {
+    // Provenance: HAND-DERIVED. The file part is a list item the hook must not drop when it amends the text.
+    const answer = { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: 'fenced output' } }
+    const { mod, dir } = await loadPlugin({ post_tool_use: answer })
+    const hooks = await setupV2(mod, dir)
+    const file = { type: 'file', uri: 'file:///x', mime: 'image/png' }
+    const event = afterEventDone('webfetch', { url: 'https://example.com' }, { content: [{ type: 'text', text: 'raw' }, file], metadata: { status: 200 } })
+    await hooks['tool.execute.after']!(event)
+    expect(event['result']).toEqual({ content: [{ type: 'text', text: 'fenced output' }, file], metadata: { status: 200 } })
+  })
+
   it('execute.after appends additionalContext to a string result', async () => {
     const answer = { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'hint' } }
     const { mod, dir } = await loadPlugin({ post_tool_use: answer })
