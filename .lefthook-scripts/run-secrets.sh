@@ -21,8 +21,16 @@ fi
 source "$(git rev-parse --show-toplevel)/.lefthook-scripts/tmp-base.sh"
 LOG="$(mktemp "${TMP_BASE}/token-goat-secrets.XXXXXX")"
 
+# The config the commit records: the staged copy, else HEAD's. A working-copy edit to it is never read.
+CONFIG="$(mktemp "${TMP_BASE}/token-goat-secrets-config.XXXXXX")"
+trap 'rm -f -- "$CONFIG"' EXIT
+if ! git show ":.gitleaks.toml" >"$CONFIG" 2>/dev/null && ! git show "HEAD:.gitleaks.toml" >"$CONFIG" 2>/dev/null; then
+  echo "pre-commit: .gitleaks.toml is neither staged nor committed, so the secret scan cannot run."
+  exit 1
+fi
+
 # Scans the staged index, the content this commit records; unstaged edits are not part of it.
-if gitleaks git . --staged --config=.gitleaks.toml --redact --exit-code 1 --no-banner >"$LOG" 2>&1; then
+if gitleaks git . --staged --config="$CONFIG" --redact --exit-code 1 --verbose --no-banner >"$LOG" 2>&1; then
   rm -f -- "$LOG"
   exit 0
 fi
