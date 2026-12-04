@@ -68,16 +68,16 @@ function isCountOnlySearch(argv: string[]): boolean {
   return grepFlagInCluster(argv, 'c', '--count') || argv.includes('--count-matches')
 }
 
-/** True when the command asks for machine-readable output rather than match lines. `rg --json` emits one JSON object per line -- `begin`, `match`, `end`, `summary` events -- and none of them is a `path:lineno:text` match line. The summarizer below reads every line as one match on the text before its first colon, and a JSON line's first colon sits inside `{"type"`, which holds no `.`, `/` or `\`, so every line fell through to the unattributed bucket: a 403-line search reported `grep: 403 matches across 0 file(s)` with `(unattributed lines: 403)` underneath and every byte of the JSON gone. The count was invented, the file count was wrong for a single-file search, and the caller had asked for this shape precisely because it wanted to parse it. There is no short spelling and no value form -- `--json` is a bare long flag in rg, and grep has no equivalent -- so an exact token test is the whole rule here, unlike {@link grepFlagInCluster}'s cluster walk. Only `--json` qualifies. `--vimgrep` (`path:line:col:text`) and `-o` were checked against this filter and both attribute correctly, so neither is listed: a name added here on suspicion would be a name nobody can later tell is load-bearing. */
+/** rg's `--json` (or `--json=<value>`) emits one JSON object per line, not `path:line:text` matches. */
 function isStructuredOutputSearch(argv: string[]): boolean {
-  return argv.includes('--json')
+  return argv.some((a) => a === '--json' || a.startsWith('--json='))
 }
 
 // --------------------------------------------------------------------------- GrepFilter ---------------------------------------------------------------------------
 
 export class GrepFilter extends ToolFilter {
   readonly name = 'grep'
-  override readonly binaries = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'ack-grep', 'ug', 'ugrep', 'ast-grep', 'sg'])
+  override readonly binaries = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'ack-grep', 'ug', 'ugrep', 'ast-grep'])
 
   override matches(argv: string[]): boolean {
     if (!argv.length) return false

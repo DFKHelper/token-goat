@@ -88,6 +88,21 @@ describe('GrepFilter compression', () => {
     }
   })
 
+  // HAND-DERIVED from the flag spelling in the lane brief: `--json=<value>` is read as `--json`; no captured rg run.
+  it('releases a --json=<value> search whole, as it does --json (the prefixed spelling fell to the summarizer)', () => {
+    const out = Array.from({ length: 40 }, (_, i) =>
+      `{"type":"match","data":{"path":{"text":"big.ts"},"line_number":${i + 1}}}`).join('\n')
+    for (const filter of [f, new RgFilter()]) {
+      expect(compress(filter, out, ['rg', '--json=true', '-n', 'padding', 'big.ts']), filter.constructor.name)
+        .toBe(out.trimEnd())
+    }
+  })
+
+  // HAND-DERIVED: `sg` is setgroups(1) (`sg group -c cmd`), a group runner handled in unbounded_walk_tools.ts.
+  it('does not claim sg, which runs a command under a group rather than searching', () => {
+    expect(f.matches(['sg', 'docker', '-c', 'find /'])).toBe(false)
+  })
+
   // CAPTURE: the NDJSON below is real `rg --json -n padding big.ts` output, run through the shipped 2.9.25 binary on 2026-09-23 in a scratch repo outside %TEMP% (a temp path suppresses the hook). Before the fix that invocation printed exactly `grep: 403 matches across 0 file(s)` / `  (unattributed lines: 403)` and nothing else: a 100% loss reported as `[token-goat: grep filter -100%]`. `--vimgrep` and `-o` were run the same way and both attributed correctly (`grep: 1600 matches across 1 file(s)` / `  big.ts: 1600 match(es)`), so neither is listed as a structured mode here.
   it('releases a --json search whole, because its lines are events rather than match lines (regression: a JSON line\'s first colon sits inside `{"type"`, which holds no dot or slash, so every line fell to the unattributed bucket and a single-file search was summarised as "0 file(s)" with the count of NDJSON events standing in for a match count)', () => {
     const events = [

@@ -156,6 +156,12 @@ export function nestedScript(name: string, args: readonly Word[], windowsHost = 
       d === undefined ? params.slice(1).join(' ') : (params[Number(d)] ?? m),
     )
   }
+  // `watch 'find /'` runs its quoted operand as a command line, after any `-n 5` option.
+  if (name === 'watch') {
+    let k = 0
+    while (k < args.length && args[k]!.text.startsWith('-')) k += ['-n', '--interval'].includes(args[k]!.text) ? 2 : 1
+    return args[k]?.text ?? null
+  }
   if (name === 'eval') return args.length > 0 ? args.map((w) => w.text).join(' ') : null
   // PowerShell's `iex` and `Invoke-Expression` run their string as a script (5fffc7910 captured `iex 'Write-Output iex-ran'`).
   if ((name === 'iex' || name === 'invoke-expression') && windowsHost) {

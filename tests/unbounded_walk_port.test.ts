@@ -274,6 +274,24 @@ describe('item 8: wrappers that run another command, and the vectors that alread
   ])
 })
 
+describe('flock and watch: the --wait and --command spellings, and a quoted watch command', () => {
+  // HAND-DERIVED from flock(1) `--wait`/`--command` and watch(1) `[-n sec] command` syntax, not the matcher.
+  refused([
+    ['flock --wait 5 /tmp/l find / -name x', 'find', ALL],
+    ["flock /tmp/l --command 'find / -name x'", 'find', ALL],
+    ["flock -w 5 /tmp/l --command 'find / -name x'", 'find', ALL],
+    ["watch 'find / -name x'", 'find', ALL],
+    ["watch -n 5 'find / -name x'", 'find', ALL],
+  ])
+  allowed([
+    ['flock --wait 5 /tmp/l find src -name x', ALL],
+    ["flock /tmp/l --command 'find src -name x'", ALL],
+    ['flock -w 5 /tmp/l find . -maxdepth 2', ALL],
+    ["watch 'ls'", ALL],
+    ["watch 'find src -name x'", ALL],
+  ])
+})
+
 describe('review F6: input that used to overflow the stack is judged, not thrown', () => {
   // HAND-DERIVED: 5000 repeats of one word, far past any command a person writes; each recursed once per repeat (a stack overflow in node's default 984 kB stack).
   const deep = { brace: `find ${'{a,b}'.repeat(5000)} -name x`, xargs: `${'xargs '.repeat(5000)}find /` }
