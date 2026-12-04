@@ -102,6 +102,42 @@ describe('eval-retrieval crash', () => {
   }, 60_000)
 })
 
+describe('resolveOnPath executable check', () => {
+  // HAND-DERIVED: on POSIX a PATH file is a match only with an execute bit, so this row runs only off win32.
+  it.skipIf(process.platform === 'win32')('does not resolve a PATH file that lacks an execute bit', () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'noexec-')))
+    fs.writeFileSync(path.join(dir, 'tool'), '#!/bin/sh\n')
+    fs.chmodSync(path.join(dir, 'tool'), 0o644)
+    const saved = process.env['PATH']
+    process.env['PATH'] = dir
+    try {
+      expect(resolveOnPath('tool')).toBeNull()
+    } finally {
+      if (saved === undefined) delete process.env['PATH']
+      else process.env['PATH'] = saved
+    }
+  })
+
+  // HAND-DERIVED: an absolute label must exist and, on POSIX, carry an execute bit; this row covers the executable and missing cases.
+  it('resolves an absolute label to an existing executable and to nothing when the file is missing', () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'abs-')))
+    const present = path.join(dir, 'tool')
+    fs.writeFileSync(present, '#!/bin/sh\n')
+    fs.chmodSync(present, 0o755)
+    expect(resolveOnPath(present)).toBe(present)
+    expect(resolveOnPath(path.join(dir, 'ghost'))).toBeNull()
+  })
+
+  // HAND-DERIVED: on POSIX an absolute label is a match only with an execute bit, so this row runs only off win32.
+  it.skipIf(process.platform === 'win32')('does not resolve an absolute label to a file without an execute bit', () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'abs-noexec-')))
+    const present = path.join(dir, 'tool')
+    fs.writeFileSync(present, '#!/bin/sh\n')
+    fs.chmodSync(present, 0o644)
+    expect(resolveOnPath(present)).toBeNull()
+  })
+})
+
 describe('resolveBin', () => {
   // FORMAT-DERIVED: the launch line of an npm global .cmd shim as npm writes it, copied from the shim of the installed token-goat package (%dp0% is the shim's directory).
   const shimText = (rel: string): string => `@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${rel}" %*\r\n`
@@ -121,6 +157,7 @@ describe('resolveBin', () => {
   it('resolves a PATHEXT-qualified executable as written through PATH lookup', () => {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'bin-')))
     fs.writeFileSync(path.join(dir, 'tool.exe'), '')
+    fs.chmodSync(path.join(dir, 'tool.exe'), 0o755) // the fixture is a PATH executable
     fs.writeFileSync(path.join(dir, 'plain.cmd'), '@ECHO off\r\ntool.exe %*\r\n')
     const saved = { PATH: process.env['PATH'], PATHEXT: process.env['PATHEXT'] }
     process.env['PATH'] = dir
