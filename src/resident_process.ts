@@ -1,11 +1,11 @@
 /** Recognising, reading and ending token-goat's own resident background processes (the worker daemon and the hook servers) by command line. A process counts only when its command line both names a resident entry (`--worker-daemon`, `hook-server run`) and names this install's launcher script, never on its name alone: a node process that is not ours must never be signalled. Imports only Node built-ins and the Windows helpers, so worker_lifecycle.ts can use it on a hook's eager path. */
 
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { type ChildProcess, spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { LEADER_TREE_END, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
+import { GONE_BUDGET_MS, groupHasLiveMember, LEADER_TREE_END, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
 
@@ -176,6 +176,48 @@ export function zombiePids(pids: readonly number[], cheapOnly: boolean): number[
   if (ps === null) return []
   const res = spawnSync(ps, ['-o', 'pid=,stat=', '-p', pids.join(',')], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })
   return res.error !== undefined || typeof res.stdout !== 'string' ? [] : zombiesInPsRows(res.stdout)
+}
+
+/** Ends an own child's tree and resolves to whether it is gone: the group takes the signal, the child's exit event is awaited for at most GONE_BUDGET_MS so a zombie leader is reaped before the group is read, and a group still listing a live member, or a failed ps read, is a survivor. */
+export async function terminateOwnedTree(child: ChildProcess, force: boolean): Promise<boolean> {
+  const pid = child.pid
+  if (pid === undefined || pid <= 1 || pid === process.pid) return false
+  if (process.platform === 'win32') return terminateProcessTree(pid, force)
+  const target = signalOwnedTree(pid, force ? 'SIGKILL' : 'SIGTERM')
+  if (target === 'none') return force
+  if (!force) return true
+  if (child.exitCode === null && child.signalCode === null) await exitWithin(child, GONE_BUDGET_MS)
+  if (target === 'leader') return child.exitCode !== null || child.signalCode !== null
+  return !groupHasLiveMember(pid, GONE_BUDGET_MS)
+}
+
+/** Signals the process group of pid, or pid alone when it leads no group, and reports which took the signal. */
+function signalOwnedTree(pid: number, signal: NodeJS.Signals): 'group' | 'leader' | 'none' {
+  try {
+    process.kill(-pid, signal)
+    return 'group'
+  } catch {
+    // No group carries this id, so the child did not lead one.
+  }
+  try {
+    process.kill(pid, signal)
+    return 'leader'
+  } catch {
+    return 'none'
+  }
+}
+
+/** Resolves on the child's exit event or after budgetMs, whichever comes first, leaving no timer or listener behind. */
+function exitWithin(child: ChildProcess, budgetMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer)
+      child.off('exit', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, budgetMs)
+    child.once('exit', finish)
+  })
 }
 
 /** Ends process `pid` and its children. Windows: `taskkill /T /F`, which is always forceful, so it is true only once the pid is observed gone. POSIX: the signal to the process group the detached daemon leads, else to the pid alone; SIGTERM unless `force`. A `force` kill on POSIX is true only once the pid is observed gone; otherwise true when the OS accepted the request, not when the process is already gone. On Windows `outcome.taskkillOk` is set to whether taskkill ran and exited 0. */

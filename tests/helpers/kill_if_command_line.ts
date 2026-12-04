@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 
-import { type CommandLineQuery, commandLineOf, queryProcessCommandLine, terminateProcessTree } from '../../src/resident_process.js'
+import { type CommandLineQuery, commandLineOf, queryProcessCommandLine, terminateOwnedTree, terminateProcessTree } from '../../src/resident_process.js'
 
 /** The command line of a token-goat worker daemon: `node <launcher> --worker-daemon`, the flag as its own argument. Looser than isResidentOfInstall on purpose, so a daemon whose launcher is spelled another way (realpath, 8.3 name) is still found; no vitest worker or test child carries the flag. */
 export const isWorkerDaemonCommandLine = (commandLine: string): boolean => /(?:^|\s)--worker-daemon(?:\s|["']|$)/.test(commandLine)
@@ -30,14 +30,7 @@ function seamQuery(line: string | null): CommandLineQuery {
 
 /** Ends `pid` only while its command line, read right now, satisfies `isOurs`; returns whether it signalled. SIGKILL by default, or `signal`; with `tree` the whole tree goes (taskkill /T /F on Windows, the process group elsewhere). A recorded pid is a claim, not proof: the OS hands a freed number to the next process it starts, and on Windows a kill is TerminateProcess(handle, 1), so an unchecked kill of a pid that has already exited ends whatever holds the number now (a freshly forked vitest worker reports "Worker exited unexpectedly with exit code 1"). A process that is gone has no command line and is left alone. A null read also means the query failed (a spawn error, a nonzero exit, a timeout, empty output), which says nothing about whose process it is: when the pid still answers a signal-0 probe and `tied` vouches for it from outside the command line it is ended anyway, and otherwise this throws instead of leaving a live process behind (a false failure is loud, an orphan is silent), never signalling a pid nothing ties to the caller. For a child this test spawned itself, call kill() on its ChildProcess handle instead: that signals the process the handle holds, never a number. */
 export function killIfCommandLine(pid: number, isOurs: (commandLine: string) => boolean, opts: KillOptions = {}): boolean {
-  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false
-  const query = opts.readCommandLine === undefined ? queryProcessCommandLine(pid) : seamQuery(opts.readCommandLine(pid))
-  if (query.status === 'gone') return false
-  const commandLine = commandLineOf(query)
-  if (commandLine === null) {
-    if (isGone(pid)) return false
-    if (opts.tied?.(pid) !== true) throw new Error(`pid ${pid}: its command line could not be read and the process is still alive, so it cannot be told from ours and was left running`)
-  } else if (!isOurs(commandLine)) return false
+  if (!isOwnedTarget(pid, isOurs, opts)) return false
   // A window remains between the read above and the signal below: the process can exit and its number be reused in it; only a ChildProcess handle closes that.
   if (opts.tree === true) return terminateProcessTree(pid, opts.signal !== 'SIGTERM')
   try {
@@ -46,6 +39,25 @@ export function killIfCommandLine(pid: number, isOurs: (commandLine: string) => 
   } catch {
     return false
   }
+}
+
+/** Whether pid is ours under killIfCommandLine's rule: a readable command line must satisfy isOurs, and an unreadable one is ours only when tied vouches for a live pid, else this throws. */
+function isOwnedTarget(pid: number, isOurs: (commandLine: string) => boolean, opts: KillOptions): boolean {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false
+  const query = opts.readCommandLine === undefined ? queryProcessCommandLine(pid) : seamQuery(opts.readCommandLine(pid))
+  if (query.status === 'gone') return false
+  const commandLine = commandLineOf(query)
+  if (commandLine !== null) return isOurs(commandLine)
+  if (isGone(pid)) return false
+  if (opts.tied?.(pid) !== true) throw new Error(`pid ${pid}: its command line could not be read and the process is still alive, so it cannot be told from ours and was left running`)
+  return true
+}
+
+/** killIfCommandLine for a ChildProcess this process spawned: the same command-line check, then the owned verdict from its exit event, which the synchronous verdict cannot take. */
+export async function killIfCommandLineOwned(child: ChildProcess, isOurs: (commandLine: string) => boolean, opts: KillOptions = {}): Promise<boolean> {
+  if (child.pid === undefined || !isOwnedTarget(child.pid, isOurs, opts)) return false
+  if (opts.tree === true) return terminateOwnedTree(child, opts.signal !== 'SIGTERM')
+  return child.kill(opts.signal ?? 'SIGKILL')
 }
 
 /** killIfCommandLine for each pid: every pid is tried even when one throws, then the first failure is rethrown, so a cleanup loop neither skips the rest nor hides the one it could not decide. Returns how many it signalled. */

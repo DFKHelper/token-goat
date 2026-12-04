@@ -12,7 +12,7 @@ export function sleepSync(ms: number): void {
 export const HELPER_TIMEOUT_MS = 10_000
 
 // Total wall-clock budget, probes and pauses together, for a killed member to be seen gone.
-const GONE_BUDGET_MS = 500
+export const GONE_BUDGET_MS = 500
 const GONE_PAUSE_MS = 25
 
 /** Injected probes for the tree end: `isGone` reads one pid, `pause` waits ms, `now` reads the clock in ms, `groupBusy` reads whether group `pgid` still has a live member. */
