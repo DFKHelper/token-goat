@@ -68,4 +68,17 @@ describe('the process query is bounded by the hook watchdog', () => {
       resetHookWatchdog()
     }
   })
+
+  it('the asynchronous query is bounded by the same time left', async () => {
+    const { armHookWatchdog, resetHookWatchdog } = await import('../src/hook_watchdog.js')
+    const { primeProcessReason } = await import('../src/claude_hidden_rules.js')
+    execFile.mockImplementation((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => cb(null, 'claude.exe --model opus\r\n'))
+    armHookWatchdog({ env: { TOKEN_GOAT_HOOK_DEADLINE_AT: String(Date.now() + 5_200) } })
+    try {
+      await primeProcessReason(env)
+      expect(execFile.mock.calls[0]![2].timeout, 'the async query may run no longer than the watchdog leaves it').toBeLessThanOrEqual(4_500)
+    } finally {
+      resetHookWatchdog()
+    }
+  })
 })

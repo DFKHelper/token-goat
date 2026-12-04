@@ -151,10 +151,12 @@ function commandLine(pid: string): string | null {
   }
 }
 
-/** Run a query without blocking the event loop: its stdout, or null when it failed. */
+/** Run a query without blocking the event loop: its stdout, or null when it failed or no time is left. */
 function queryAsync(file: string, args: string[]): Promise<string | null> {
+  const timeout = queryTimeoutMs()
+  if (timeout === undefined) return Promise.resolve(null)
   return new Promise((resolve) => {
-    execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000 }, (err, stdout) => resolve(err === null ? stdout : null))
+    execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout }, (err, stdout) => resolve(err === null ? stdout : null))
   })
 }
 
