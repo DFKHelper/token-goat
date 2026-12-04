@@ -57,6 +57,17 @@ describe('Indexed File >80% Read Nudge & bash-output --verify-last-write', () =>
       const text2 = JSON.stringify(output2)
       expect(text2).toContain('token-goat has this file indexed')
       expect(text2).toContain('>80% read')
+
+      // Binary image paths can have file-table rows but must not get code-oriented nudges.
+      for (const imageExt of ['gif', 'png', 'ico']) {
+        const imagePath = path.join(tmpDir, `pixelated.${imageExt}`)
+        fs.writeFileSync(imagePath, Buffer.alloc(8 * 1024, 0xff))
+        indexFileSync(imagePath, globalDbPath())
+        expect(getFileEntry(imagePath)).not.toBeNull()
+
+        const imageOutput = preReadHandler({ ...event1, toolInput: { file_path: imagePath } })
+        expect({ imagePath, hookType: imageOutput.hookType }).toEqual({ imagePath, hookType: 'pass' })
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }

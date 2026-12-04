@@ -4,6 +4,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- The generic indexed-read nudge skips binary image assets, including `.ico`.
+
 ### Changed
 
 - **The hint for a file another session just read now leads with a command.** It opens with the `token-goat read` slice to run instead of asking the model to consider whether it already has the content.
