@@ -205,7 +205,12 @@ function ruledOut(file: string, hits: PathHits): boolean {
 
 /** Resolve `label` to an executable **on PATH**, never one sitting in the current directory. */
 export function resolveOnPath(label: string, hits: PathHits = 'any'): string | null {
-  if (path.isAbsolute(label)) return existsSync(label) && !ruledOut(label, hits) ? label : null
+  if (path.isAbsolute(label)) {
+    if (!existsSync(label) || ruledOut(label, hits)) return null
+    if (process.platform === 'win32') return label
+    // On POSIX a file without an execute bit is no executable, as in the PATH loop below.
+    try { accessSync(label, constants.X_OK); return label } catch { return null }
+  }
   if (label.includes('/') || label.includes('\\')) return null
 
   const onWindows = process.platform === 'win32'

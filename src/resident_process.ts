@@ -312,8 +312,35 @@ export function readInstallId(dir: string): InstallIdRead {
   return INSTALL_ID_PATTERN.test(id) ? { status: 'ok', id } : { status: 'unknown', reason: 'the file does not hold a 32-character lowercase hex id' }
 }
 
+const STAGED_INSTALL_ID = new RegExp(`^${INSTALL_ID_FILE}\\.(\\d+)\\.[0-9a-f]{8}\\.tmp$`)
+
+/** Removes the staged names in `dir` whose writer has exited, as an interrupted write leaves them: one listing, no walk. */
+function sweepStagedInstallIds(dir: string): void {
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') process.stderr.write(`[token-goat: cannot list ${dir}: ${(e as Error).message}]\n`)
+    return
+  }
+  for (const name of names) {
+    const match = STAGED_INSTALL_ID.exec(name)
+    if (match === null) continue
+    const writer = Number(match[1])
+    // Only a pid above 1 that the kernel reports absent proves its writer gone; anything else keeps the name.
+    if (!Number.isSafeInteger(writer) || writer <= 1 || !processAbsentInKernel(writer)) continue
+    const stray = path.join(dir, name)
+    try {
+      fs.rmSync(stray, { force: true })
+    } catch (e) {
+      process.stderr.write(`[token-goat: could not remove stray install id file ${stray}: ${(e as Error).message}]\n`)
+    }
+  }
+}
+
 /** Reads the id, creating it whole via a private file hard-linked into place; a malformed file is kept. */
 export function ensureInstallId(dir: string): InstallIdRead {
+  sweepStagedInstallIds(dir)
   const current = readInstallId(dir)
   if (current.status !== 'absent') return current
   const id = crypto.randomBytes(16).toString('hex')
@@ -329,8 +356,12 @@ export function ensureInstallId(dir: string): InstallIdRead {
     const raced = readInstallId(dir)
     return raced.status === 'absent' ? { status: 'unknown', reason: 'the file vanished while it was being created' } : raced
   } finally {
-    // The id is already linked: a staged name that will not delete is a stray temp file, not a lost id.
-    try { fs.rmSync(staged, { force: true }) } catch { /* the id file exists: keep the status above */ }
+    // The status above stands: an undeleted staged name is logged, and swept once its writer has exited.
+    try {
+      fs.rmSync(staged, { force: true })
+    } catch (e) {
+      process.stderr.write(`[token-goat: could not remove ${staged}: ${(e as Error).message}]\n`)
+    }
   }
 }
 

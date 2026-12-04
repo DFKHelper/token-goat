@@ -129,6 +129,30 @@ describe('install id creation is atomic', () => {
     expect(readInstallId(dir).status).toBe('ok')
   })
 
+  // Provenance: HAND-DERIVED. FAKE_PID is no live process (kill(2) and libuv report ESRCH); the test's own pid is live.
+  it('removes a staged name whose writer is gone, and keeps one whose writer is still running', () => {
+    const gone = path.join(dir, `install-id.${FAKE_PID}.0a1b2c3d.tmp`)
+    const live = path.join(dir, `install-id.${process.pid}.0a1b2c3d.tmp`)
+    fs.writeFileSync(gone, `${ID}\n`)
+    fs.writeFileSync(live, `${ID}\n`)
+    ensureInstallId(dir)
+    expect(fs.existsSync(gone), 'a staged name an interrupted write left behind is swept at the next start').toBe(false)
+    expect(fs.existsSync(live), 'a staged name whose writer is running is not ours to remove').toBe(true)
+  })
+
+  // Provenance: HAND-DERIVED. EPERM is the Windows failure when another process holds the staged name open.
+  it('logs the cause when the staged name cannot be removed', () => {
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    rmFail.armed = true
+    try {
+      ensureInstallId(dir)
+      expect(write).toHaveBeenCalledWith(expect.stringContaining('EPERM'))
+    } finally {
+      rmFail.armed = false
+      write.mockRestore()
+    }
+  })
+
   it('keeps an empty or partial file as it is, adds nothing beside it, and hands out no id', () => {
     for (const bad of ['', ID.slice(0, 7)]) {
       fs.writeFileSync(idFile, bad)
