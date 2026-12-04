@@ -2,7 +2,9 @@
 
 // Not read from the repo, so the test does not depend on the live counts.
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -133,14 +135,21 @@ describe('endTree on Windows', () => {
   it('bounds taskkill with a timeout and SIGKILL, and reports nothing when it succeeds', () => {
     const child = fakeChild()
     const run = vi.fn(() => ({ status: 0, error: undefined }))
-    expect(endTree(child, { platform: 'win32', run })).toBeNull()
+    expect(endTree(child, { platform: 'win32', run, env: { SystemRoot: 'C:\\Windows' } })).toBeNull()
     expect(run).toHaveBeenCalledTimes(1)
     const [cmd, args, opts] = run.mock.calls[0] as unknown as [string, string[], { timeout?: number; killSignal?: string }]
-    expect(cmd).toBe('taskkill')
+    expect(cmd, 'taskkill was resolved by bare name, so a planted taskkill in the working directory can run').toBe('C:\\Windows\\System32\\taskkill.exe')
     expect(args).toEqual(['/T', '/F', '/PID', '4242'])
     expect(opts.timeout, 'taskkill is unbounded, so a hung kill blocks the check forever').toBeGreaterThan(0)
     expect(opts.killSignal).toBe('SIGKILL')
     expect(child.kills, 'a successful taskkill must not also kill the child').toEqual([])
+  })
+
+  it('falls back to C:\\Windows for taskkill when SystemRoot is unset', () => {
+    const run = vi.fn(() => ({ status: 0, error: undefined }))
+    endTree(fakeChild(), { platform: 'win32', run, env: {} })
+    const [cmd] = run.mock.calls[0] as unknown as [string]
+    expect(cmd).toBe('C:\\Windows\\System32\\taskkill.exe')
   })
 
   it('kills the gh child and names the cause when taskkill exits non-zero', () => {
@@ -155,6 +164,38 @@ describe('endTree on Windows', () => {
     const run = vi.fn(() => ({ status: null, error: Object.assign(new Error('spawnSync taskkill ETIMEDOUT'), { code: 'ETIMEDOUT' }) }))
     expect(endTree(child, { platform: 'win32', run })).toBe('taskkill could not end it (ETIMEDOUT)')
     expect(child.kills).toEqual(['SIGKILL'])
+  })
+})
+
+describe('runGhRepoView on Windows', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('reports gh missing without spawning when no PATH entry holds gh.exe', async () => {
+    vi.useFakeTimers()
+    const empty = mkdtempSync(path.join(tmpdir(), 'tg-gh-empty-'))
+    const spawnImpl = vi.fn(() => ghStub())
+    try {
+      const pending = runGhRepoView({ spawnImpl, endTreeImpl: vi.fn(() => null), platform: 'win32', env: { PATH: empty } })
+      expect(spawnImpl, 'gh was spawned by bare name although no gh.exe is on PATH').not.toHaveBeenCalled()
+      expect(await pending).toEqual({ ok: false, reason: 'gh is not installed or not on PATH' })
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')('spawns gh by the absolute path of the gh.exe found on PATH', () => {
+    vi.useFakeTimers()
+    const bin = mkdtempSync(path.join(tmpdir(), 'tg-gh-bin-'))
+    writeFileSync(path.join(bin, 'gh.exe'), '')
+    const spawnImpl = vi.fn<(command: string, args: readonly string[], options: object) => unknown>(() => ghStub())
+    try {
+      void runGhRepoView({ spawnImpl, endTreeImpl: vi.fn(() => null), platform: 'win32', env: { PATH: bin } })
+      expect(spawnImpl.mock.calls[0]?.[0], 'gh was spawned by bare name').toBe(path.join(bin, 'gh.exe'))
+    } finally {
+      rmSync(bin, { recursive: true, force: true })
+    }
   })
 })
 

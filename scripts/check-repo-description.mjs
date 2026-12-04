@@ -1,7 +1,7 @@
 // Checks the GitHub description's figures against README.md and src/ocr_languages.ts before a release.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -49,14 +49,29 @@ export function findMismatches({ readmeFilters, descriptionFilters, descriptionO
 // A timed call ends its child with SIGKILL: the default SIGTERM is ignored by a child that traps it.
 const spawnKilledSync = (file, args, options) => spawnSync(file, args, { ...options, killSignal: 'SIGKILL' })
 
+// A bare taskkill or gh name resolves from the working directory first on Windows, so both are spelled out.
+function taskkillPath(env) {
+  const root = [env.SystemRoot, env.windir].find((dir) => dir && path.win32.isAbsolute(dir)) ?? 'C:\\Windows'
+  return path.win32.join(root, 'System32', 'taskkill.exe')
+}
+
+function ghPath(env) {
+  const pathVal = Object.entries(env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? ''
+  for (const dir of pathVal.split(';').filter(Boolean)) {
+    const candidate = path.win32.join(dir, 'gh.exe')
+    if (existsSync(candidate)) return candidate
+  }
+  return null
+}
+
 // Ends the gh process tree (POSIX group kill, or taskkill); null when ended, else why it was not.
 
 // gh starts no children, but the group kill covers any that appear.
 
 // taskkill is bounded; when it fails, the gh child itself is killed as a last resort.
-export function endTree(child, { platform = process.platform, run = spawnKilledSync } = {}) {
+export function endTree(child, { platform = process.platform, run = spawnKilledSync, env = process.env } = {}) {
   if (platform === 'win32') {
-    const result = run('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+    const result = run(taskkillPath(env), ['/T', '/F', '/PID', String(child.pid)], {
       windowsHide: true,
       timeout: KILL_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -79,13 +94,18 @@ export function endTree(child, { platform = process.platform, run = spawnKilledS
   return null
 }
 
-export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree } = {}) {
+export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree, platform = process.platform, env = process.env } = {}) {
   return new Promise((resolve) => {
-    const child = spawnImpl('gh', ['repo', 'view', REPO, '--json', 'description'], {
+    const gh = platform === 'win32' ? ghPath(env) : 'gh'
+    if (gh === null) {
+      resolve({ ok: false, reason: 'gh is not installed or not on PATH' })
+      return
+    }
+    const child = spawnImpl(gh, ['repo', 'view', REPO, '--json', 'description'], {
       cwd: ROOT,
       windowsHide: true,
       // owner: main, which awaits it; dies when gh exits, the timeout ends it, or SIGINT or SIGTERM does.
-      detached: process.platform !== 'win32',
+      detached: platform !== 'win32',
       stdio: ['ignore', 'pipe', 'ignore'],
     })
     let stdout = ''

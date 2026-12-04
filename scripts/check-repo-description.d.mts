@@ -11,7 +11,7 @@ export interface EndTreeRun {
 }
 export function endTree(
   child: { readonly pid?: number; kill(signal?: string): unknown },
-  options?: { platform?: string; run?: EndTreeRun },
+  options?: { platform?: string; run?: EndTreeRun; env?: Record<string, string | undefined> },
 ): string | null
 export interface RepoView {
   readonly ok: boolean
@@ -21,5 +21,7 @@ export interface RepoView {
 export function runGhRepoView(options?: {
   spawnImpl?: (command: string, args: readonly string[], options: object) => unknown
   endTreeImpl?: typeof endTree
+  platform?: string
+  env?: Record<string, string | undefined>
 }): Promise<RepoView>
 export function main(options?: { viewRepo?: () => Promise<RepoView> }): Promise<number>
