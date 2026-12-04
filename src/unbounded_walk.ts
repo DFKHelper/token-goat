@@ -11,6 +11,14 @@ import {
   xargsCommand,
 } from './unbounded_walk_xargs.js'
 
+/** Whether an unbalanced PowerShell segment can still walk: it names a walker, or runs a variable command. */
+function hidesWalk(words: readonly Word[]): boolean {
+  const text = words.map((w) => w.text).join(' ')
+  const named = text.split(/[^\w$.:\\/-]+/).some((t) => !t.startsWith('$') && WALKER_FAMILY.has(commandName(t).name))
+  const bracket = text.search(/[[\]]/)
+  return named || (bracket >= 0 && /\$\S+\s+\S/.test(text.slice(bracket)))
+}
+
 export type { WalkContext, WalkRefusal } from './unbounded_walk_scan.js'
 
 function inspectFind(
@@ -164,7 +172,7 @@ function inspectSegment(
 ): WalkRefusal | null {
   // A PowerShell assignment is a statement whose value, or the command it runs, is the text after its operator.
   const run = runWords(seg.words, ctx)
-  const words = run === 'obscured' ? seg.words : run
+  const words = typeof run === 'string' ? seg.words : run
   const at = commandIndex(words)
   const env = envOptions(words, at)
   const root = fromRoot || (env.chdir !== undefined && isRoot(env.chdir))
@@ -176,6 +184,8 @@ function inspectSegment(
     if (hit !== null) return hit
   }
   if (run === 'obscured') return refuse('obscured')
+  // An unbalanced bracket hides a walk only when the segment also names a walker or runs a variable command.
+  if (run === 'unbalanced') return hidesWalk(seg.words) ? refuse('obscured') : null
   const head = words[at]
   if (head === undefined) return null
   const { name, dir } = commandName(head.text)

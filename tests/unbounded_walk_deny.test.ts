@@ -490,6 +490,14 @@ describe('detectUnboundedWalk -- PowerShell assignments and expression statement
     ["$h[ k ] = 'a'"],
     ['$a=$b=5'],
     ['[int]$x = 5'],
+    // HAND-DERIVED: balanced index and quoted-bracket statements from PowerShell lines; the `(` cut splits them.
+    ['$v = $map[$key.ToLower()]'],
+    ['$a[($i+1)]'],
+    ['$counts[$_.Name.ToLower()] += 1'],
+    ["$open = '['"],
+    ['$stamp = "[" + (Get-Date) + "]"'],
+    ["$re = '[^]]+'"],
+    ["'['"],
     ['$x.$y = 5'],
     ['[math]::Max(1,2)'],
     [`${DEEP_GROUPS}-x=1`],
@@ -537,6 +545,11 @@ describe('detectUnboundedWalk -- PowerShell assignments and expression statement
     [`${DEEP_GROUPS}-x=gci C:\\ -Recurse`, 'gci'],
     [`${DEEP_GROUPS} = gci C:\\ -Recurse`, 'gci'],
     ['$h[ k = gci C:\\ -Recurse', 'obscured'],
+    // HAND-DERIVED: an unclosed or orphan bracket that hides a walker or a variable command stays refused.
+    ['$a=$b=$c=$d=5', 'obscured'],
+    ['$h[ k = $cmd C:\\', 'obscured'],
+    [String.raw`$x[ (1) ] = gci C:\ -Recurse`, 'obscured'],
+    ['$x[ (1) ] = $cmd C:\\', 'obscured'],
     ['$a=$b=$c=$d=5', 'obscured'],
     [String.raw`[int] $x = gci C:\ -Recurse`, 'gci'],
     [String.raw`[int][string]$x = gci C:\ -Recurse`, 'gci'],
@@ -637,6 +650,8 @@ describe('detectUnboundedWalk -- xargs fed by a bounded lister or by an unknown 
   it.each([
     ['git ls-files | xargs du'],
     ['git ls-files | xargs du -h'],
+    // HAND-DERIVED: `xargs -r` with a non-walking consumer; the file list comes from git, not a root.
+    ['git diff --name-only | xargs -r grep -n foo'],
     ['git ls-files | xargs tree'],
     ['git ls-files | xargs find -name x'],
     ['git ls-files | xargs find -type f'],
@@ -872,6 +887,33 @@ describe('the pre_tool_use hook entry', () => {
     for (const command of ['find . -name x', 'find src -type f', 'find / -maxdepth 2 -name x', 'echo "find / -name x"', 'fd x src']) {
       expect(denied(await relayInProcess('pre_tool_use', claudePayload(command)))).toBe(false)
     }
+  })
+
+  // HAND-DERIVED: a balanced PowerShell index is allowed and an unclosed one hiding gci is refused, on both hosts.
+  it('judges a PowerShell index line the same from Claude Code and Copilot CLI on Windows', async () => {
+    setPlatform('win32')
+    const balanced = '$v = $map[$key.ToLower()]'
+    expect(denied(await relayInProcess('pre_tool_use', { ...claudePayload(balanced), tool_name: 'PowerShell' }))).toBe(false)
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
+    expect(denied(await relayInProcess('pre_tool_use', copilotPayload(balanced)))).toBe(false)
+    const hidden = String.raw`$h[ k = gci C:\ -Recurse`
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'claudecode')
+    expect(denied(await relayInProcess('pre_tool_use', { ...claudePayload(hidden), tool_name: 'PowerShell' }))).toBe(true)
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
+    expect(denied(await relayInProcess('pre_tool_use', copilotPayload(hidden)))).toBe(true)
+  })
+
+  // HAND-DERIVED: `su --command` carries its script in both spellings, as `su -c` does.
+  it('reads the script of su --command in both spellings', () => {
+    expect(form("su --command 'find /' root", POSIX)).toBe('find')
+    expect(form("su --command='find /' root", POSIX)).toBe('find')
+  })
+
+  // HAND-DERIVED: a brace list past the 64-expansion cap still checks each alternative, and never fabricates a root.
+  it('checks every alternative of a brace list past the expansion cap', () => {
+    const siblings = Array.from({ length: 65 }, (_, i) => `d${i}`).join(',')
+    expect(form(`find ./fixtures/{${siblings}} -name x`, POSIX)).toBeNull()
+    expect(form(`find {/,${siblings}} -name x`, POSIX)).toBe('find')
   })
 
   it('denies a root walk with each other tool from Claude Code', async () => {
