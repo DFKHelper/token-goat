@@ -116,9 +116,11 @@ version_at_least() {
 # Prefer a login-shell node that is at least the engines floor.
 NODE_BIN=""
 if command -v node &>/dev/null; then
+    # Patched floor per line, the same thresholds as the engines range in package.json: 22.23.4, 24.22.1, 26.12.1, and any later line.
+    patched="$(node -p 'const v=process.versions.node.split(".").map(Number),t={22:[22,23,4],24:[24,22,1],26:[26,12,1]}[v[0]];t?(v[1]-t[1]||v[2]-t[2])>=0:v[0]>26' 2>/dev/null || echo false)"
     login_version="$(node -p 'process.versions.node' 2>/dev/null || echo 0)"
     # A lone node binary with no npm beside it would leave npm to resolve to the Windows npm through interop.
-    if version_at_least "$login_version" "$NODE_MIN" && [[ -x "$(dirname "$(command -v node)")/npm" ]]; then
+    if version_at_least "$login_version" "$NODE_MIN" && [[ "$patched" == "true" ]] && [[ -x "$(dirname "$(command -v node)")/npm" ]]; then
         NODE_BIN="$(dirname "$(command -v node)")"
     fi
 fi

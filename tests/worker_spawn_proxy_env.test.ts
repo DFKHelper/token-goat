@@ -74,7 +74,7 @@ describe('withEnvProxyEnabled', () => {
     [{ HTTPS_PROXY: 'http://p:1' }, '24.12.0', '1'],
     [{ http_proxy: 'http://p:1' }, '22.21.0', '1'],
     [{ HTTP_PROXY: 'http://p:1' }, '25.0.0', '1'],
-    // 22.16 is the engines floor; its fetch cannot use the proxy, so the flag would do nothing there.
+    // Node 22 before 22.21 has a fetch that cannot use the proxy, so the flag would do nothing there.
     [{ HTTPS_PROXY: 'http://p:1' }, '22.20.9', undefined],
     [{ HTTPS_PROXY: '   ' }, '24.12.0', undefined],
     [{}, '24.12.0', undefined],
