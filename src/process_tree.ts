@@ -241,7 +241,14 @@ export interface ExitedRootDeps {
   readonly rows: () => number[][] | null
   readonly recheck: (pid: number, root: number, created: number) => ReturnType<typeof recheckChild>
   readonly kill: (pid: number) => KillResult
+  /** The clock the shared deadline reads; defaults to performance.now. */
+  readonly now?: () => number
+  /** Shared by one exited shell's children; defaults to EXITED_ROOT_BUDGET_MS. */
+  readonly budgetMs?: number
 }
+
+// limit: 20 s shared by the children of one exited shell; revisit-when: a real cleanup runs past 20 s.
+const EXITED_ROOT_BUDGET_MS = 20_000
 
 const DEFAULT_EXITED_ROOT_DEPS: ExitedRootDeps = { rows: windowsProcessRows, recheck: recheckChild, kill: killProcessTree }
 
@@ -255,12 +262,19 @@ export function killChildrenOfExitedRoot(root: number, spawnedAt: number, exited
 // Each verdict is kill_verdict.ts::decideOutcome's.
 export function killChildrenOfExitedRootOutcomes(root: number, spawnedAt: number, exitedAt: number, deps: ExitedRootDeps = DEFAULT_EXITED_ROOT_DEPS): { readonly result: KillResult; readonly outcomes: ReadonlyMap<number, KillOutcome> } {
   const outcomes = new Map<number, KillOutcome>()
+  const now = deps.now ?? (() => performance.now())
+  const deadline = now() + (deps.budgetMs ?? EXITED_ROOT_BUDGET_MS)
   const rows = deps.rows()
   if (rows === null) return { result: { ok: false, note: 'the process list could not be read, so the shell\'s descendants were not ended' }, outcomes }
   const notes = new Set<string>()
   for (const [pid, ppid, created] of rows) {
     if (pid === undefined || !Number.isInteger(pid) || ppid !== root || created === undefined || !Number.isFinite(created)) continue
     if (created < spawnedAt || created > exitedAt) continue
+    if (now() >= deadline) {
+      outcomes.set(pid, decideOutcome({ signalled: false, deadlinePassed: true, latest: 'ours', aliveAfter: true }))
+      notes.add('a child of the exited shell was not ended: the cleanup deadline passed')
+      continue
+    }
     // Every child is re-read before its signal: a pid may have exited and been reused since the table read.
     const recheck = deps.recheck(pid, root, created)
     if (recheck !== 'same') {

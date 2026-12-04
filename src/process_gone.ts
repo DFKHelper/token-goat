@@ -113,9 +113,8 @@ export function stillRunning(pids: readonly number[], seam: TreeEndSeam = {}): n
     const left = deadline - now()
     if (left <= 0) break
     pause(Math.min(GONE_PAUSE_MS, left))
-    const rest = deadline - now()
-    if (rest <= 0) break
-    alive = probeAlive(alive, seam, rest, now)
+    // Probed even when the pause spent the budget: a pid that exited during the pause is not still running.
+    alive = probeAlive(alive, seam, Math.max(deadline - now(), 0), now)
   }
   return alive
 }

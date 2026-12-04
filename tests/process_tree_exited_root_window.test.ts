@@ -2,6 +2,8 @@ import type * as ChildProcessModule from 'node:child_process'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { ExitedRootDeps } from '../src/process_tree.js'
+
 const stub = vi.hoisted(() => ({ listing: '', failRead: false, ended: [] as number[], afterEnd: undefined as (() => void) | undefined }))
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -17,7 +19,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...real, spawnSync: answering }
 })
 
-const { killChildrenOfExitedRoot } = await import('../src/process_tree.js')
+const { killChildrenOfExitedRoot, killChildrenOfExitedRootOutcomes } = await import('../src/process_tree.js')
 
 const ROOT = 500
 const SPAWNED = 1_000_000
@@ -77,5 +79,31 @@ describe.skipIf(process.platform !== 'win32')(
     const result = killChildrenOfExitedRoot(ROOT, SPAWNED, EXITED)
     expect(stub.ended, 'a child whose re-read failed was ended').toEqual([613])
     expect(result.ok, 'a later child was left unchecked but the end reported ok').toBe(false)
+  })
+})
+
+describe('the exited-shell cleanup shares one overall deadline', () => {
+  it('children past the shared deadline are not signalled and their verdict is notTried', () => {
+    let clock = 0
+    const killed: number[] = []
+    const deps: ExitedRootDeps = {
+      rows: () => [[601, ROOT, SPAWNED], [602, ROOT, SPAWNED], [603, ROOT, SPAWNED], [604, ROOT, SPAWNED]],
+      // Each re-read costs 10 ms of the fake clock, so the 25 ms budget covers three children and not the fourth.
+      recheck: () => {
+        clock += 10
+        return 'same'
+      },
+      kill: (pid) => {
+        killed.push(pid)
+        return { ok: true }
+      },
+      now: () => clock,
+      budgetMs: 25,
+    }
+    const { result, outcomes } = killChildrenOfExitedRootOutcomes(ROOT, SPAWNED, EXITED, deps)
+    expect(killed, 'the children past the shared deadline were signalled').toEqual([601, 602, 603])
+    expect(outcomes.get(604), 'the child past the deadline was not reported notTried').toBe('notTried')
+    expect(result.ok, 'a cleanup that ran out of its deadline was reported ok').toBe(false)
+    expect(result.note, 'the deadline is not named').toContain('deadline')
   })
 })
