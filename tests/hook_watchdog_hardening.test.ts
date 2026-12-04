@@ -36,7 +36,7 @@ import {
 } from '../src/hook_watchdog.js'
 
 const NOW = 1_700_000_000_000
-const FAR_DEADLINE_ENV = { TOKEN_GOAT_HOOK_DEADLINE_AT: String(NOW + 60_000) }
+const FAR_DEADLINE_ENV = { TOKEN_GOAT_HOOK_DEADLINE_AT: String(Date.now() + 60_000) }
 const TIMER_LIMIT_MS = 2_147_483_647
 
 beforeEach(() => {
@@ -52,7 +52,7 @@ afterEach(() => {
 
 describe('resetHookWatchdog ends the worker it forgets', () => {
   it('a reset after arming terminates the armed worker and forgets it', () => {
-    const armed = armHookWatchdog({ env: FAR_DEADLINE_ENV, now: () => NOW })
+    const armed = armHookWatchdog({ env: FAR_DEADLINE_ENV })
     expect(armed).toBeDefined()
     const worker = workers.at(-1)
     resetHookWatchdog()
@@ -71,9 +71,22 @@ describe('the watchdog deadline stays under the timer limit', () => {
   })
 })
 
+describe('the watchdog timer runs to the absolute deadline, not an arm-time delay', () => {
+  it('a deadline 1.5 s away ends the hook near then, though the arm call saw a clock 10 s behind', async () => {
+    const realNow = Date.now()
+    armHookWatchdog({ env: { TOKEN_GOAT_HOOK_DEADLINE_AT: String(realNow + 1_500) }, now: () => realNow - 10_000 })
+    const worker = workers.at(-1)!
+    const exited = new Promise<number>((resolve) => worker.once('exit', () => resolve(Date.now())))
+    currentHookWatchdog()!.claimAnswer()
+    currentHookWatchdog()!.markFlushed()
+    const endedAt = await exited
+    expect(endedAt - realNow, 'the worker ends at the deadline less its margin, not 11.3 s later').toBeLessThan(5_000)
+  }, 20_000)
+})
+
 describe('a worker that fails after arming is recorded', () => {
   it('an error event from the armed worker is recorded with its message', () => {
-    armHookWatchdog({ env: FAR_DEADLINE_ENV, now: () => NOW })
+    armHookWatchdog({ env: FAR_DEADLINE_ENV })
     workers.at(-1)!.emit('error', new Error('worker boot failed'))
     expect(recordStat).toHaveBeenCalledWith('hook_watchdog_worker_error', 0, 0, undefined, 'worker boot failed')
   })
@@ -98,7 +111,7 @@ Atomics.wait = (...args) => { parentPort.postMessage('paused'); return realWait(
 process.kill = (pid, signal) => { parentPort.postMessage('killed ' + signal) }
 ${WATCHDOG_SOURCE}`
     const flag = new SharedArrayBuffer(4)
-    const worker = new actual.Worker(script, { eval: true, execArgv: [], workerData: { flag, delayMs: 1 } })
+    const worker = new actual.Worker(script, { eval: true, execArgv: [], workerData: { flag, firesAt: Date.now() + 1 } })
     const events: string[] = []
     await new Promise<void>((resolve) => {
       worker.on('message', (m: unknown) => {

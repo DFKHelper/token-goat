@@ -54,3 +54,18 @@ describe('the claude process answer cache', () => {
     expect(spawnSync).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('the process query is bounded by the hook watchdog', () => {
+  it('a query under a watchdog that fires 14 s out is bounded to the time left, not the 15 s cap', async () => {
+    const { armHookWatchdog, resetHookWatchdog } = await import('../src/hook_watchdog.js')
+    const { commandLineRuleSource } = await import('../src/claude_hidden_rules.js')
+    spawnSync.mockReturnValue(printed('claude.exe --model opus'))
+    armHookWatchdog({ env: { TOKEN_GOAT_HOOK_DEADLINE_AT: String(Date.now() + 14_200) } })
+    try {
+      commandLineRuleSource(env)
+      expect(spawnSync.mock.calls[0]![2].timeout, 'the query may run no longer than the watchdog leaves it').toBeLessThanOrEqual(14_000)
+    } finally {
+      resetHookWatchdog()
+    }
+  })
+})
