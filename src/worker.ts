@@ -1010,9 +1010,11 @@ export async function runWorkerLoop(
       // A bad batch must not kill the daemon; skip and retry next cycle.
     }
     if (retiringNow()) break
-    // Projects a hook asked to have swept because it could not list the files a branch switch changed (see reconcile_requests.ts). After the dirty queue so the sweep's own enqueues wait for the next cycle, as the deferred requeues in drainOnce do. Awaited here rather than run inside drainOnce, which is synchronous: the sweep's git must not block the event loop. Counts as work so an idle daemon does not retire in the middle of a catch-up.
+    // Projects a hook asked to have swept because it could not list the files a branch switch changed (see reconcile_requests.ts). After the dirty queue so the sweep's own enqueues wait for the next cycle, as the deferred requeues in drainOnce do. Awaited here rather than run inside drainOnce, which is synchronous: the sweep's git must not block the event loop. Counts as work only when a sweep queued files or put its project back, so a catch-up is not cut short but a hook asking for sweeps that find nothing cannot hold an idle daemon open.
     try {
-      processed += await drainReconcileRequestsAsync(dir)
+      const sweepOutcome = { busy: 0 }
+      await drainReconcileRequestsAsync(dir, sweepOutcome)
+      processed += sweepOutcome.busy
     } catch {
       // The sweep never throws; a request it left claimed is swept again next cycle.
     }
