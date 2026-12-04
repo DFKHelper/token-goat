@@ -22,7 +22,7 @@ import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
 import { lastDownloadFailure, RUNTIME_DOWNLOAD_HOST } from './model_download_gate.js'
 import { runContextStats } from './cli_context_stats.js'
 import { skillOutputsDir } from './skill_cache.js'
-import { copilotCliConfigPath, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
+import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
 import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, wiredClaudeHookWords } from './install.js'
@@ -326,6 +326,38 @@ const HOOK_PROBE_DEFAULT_BUDGET_MS = 15000
 
 /** The longest the preToolUse probe waits, in seconds, whatever timeoutSec the hook config asks for: a config that lets Copilot wait ten minutes must not make `doctor` hang for ten minutes. */
 const HOOK_PROBE_MAX_BUDGET_SEC = 60
+
+/** Copilot refuses a hooks-dir json whose numeric `version` is not 1, so its hooks never run. */
+export function checkCopilotHooksDirVersion(dir: string, scope: 'user' | 'project' = 'user'): DoctorResult | null {
+  if (!fs.existsSync(dir)) return null
+  const name = scope === 'project' ? 'Copilot CLI hooks (project)' : 'Copilot CLI hooks'
+  const refused: string[] = []
+  const unreadable: string[] = []
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(fs.readFileSync(path.join(dir, entry.name), 'utf8'))
+      } catch (e) {
+        unreadable.push(`${entry.name} (${extractErrorMessage(e)})`)
+        continue
+      }
+      const version = typeof parsed === 'object' && parsed !== null ? (parsed as { version?: unknown }).version : undefined
+      if (typeof version === 'number' && version !== 1) refused.push(`${entry.name} declares version ${version}`)
+    }
+  } catch (e) {
+    return { name, status: 'warn', message: `could not read the hooks dir ${dir}: ${extractErrorMessage(e)}` }
+  }
+  if (refused.length > 0) {
+    const more = unreadable.length > 0 ? `; could not read ${unreadable.join(', ')}` : ''
+    return { name, status: 'fail', message: `${refused.join(', ')} -- Copilot rejects a hooks file whose version is not 1, so its hooks never run; set it to 1 or remove it${more}` }
+  }
+  if (unreadable.length > 0) {
+    return { name, status: 'warn', message: `could not read ${unreadable.join(', ')}, so its hook version is unknown` }
+  }
+  return null
+}
 
 /** Checks the installed Copilot CLI hook end-to-end: config is valid JSON with a preToolUse entry, the node binary baked into that entry's command still exists on disk (it goes stale after an nvm/fnm/volta node upgrade removes the old version -- a silent deny-all trigger, since Copilot's command hooks fail closed on a process that never launches), and running the exact command Copilot itself would run -- through a shell, the same win32 cmd.exe path Copilot uses -- against a synthetic preToolUse payload returns exit 0 and parseable JSON. Returns null (not a result) when Copilot CLI integration isn't installed: this is an opt-in feature, not a core component, so silence rather than a permanent 'warn' entry is correct for users who have never touched `--copilot`. The project scope is `<cwd>/.github/hooks`, which a cloned repository controls, so its command runs only when the created-configs ledger, kept outside the clone, records that an install on this machine wrote that config. */
 
@@ -767,19 +799,16 @@ export function checkUnmappedTools(dbPath: string, options?: { maxAgeDays?: numb
     // Clean up rows recorded before noteUnrecognizedTool (hook_registry.ts) learned to check a handler's toolPattern, not just its exact toolName -- a pattern-covered tool name (every MCP tool preMcpHandler/postMcpHandler's '^mcp__' pattern already covers) was never actually unmapped. Only reached from an explicit `token-goat doctor` run, not on every process, so this needs no throttle of its own.
     pruneStalePatternCoveredUnmappedTools(getDb(dbPath), [MCP_TOOL_PATTERN])
     const rows = readUnmappedTools(dbPath)
-    if (rows.length === 0) {
-      return { name, status: 'ok', message: 'every tool name seen so far reached a handler that wanted it' }
-    }
     const maxAgeDays = options?.maxAgeDays ?? UNMAPPED_TOOL_MAX_AGE_DAYS
     const nowSecs = options?.nowSecs ?? Math.floor(Date.now() / 1000)
     const maxAgeSecs = maxAgeDays * 86400
+    // Rows last seen before the window are history; last_seen 0 (unknown) stays, or a live failure hides.
+    const live = rows.filter((r) => !(r.last_seen > 0 && nowSecs - r.last_seen > maxAgeSecs))
+    if (live.length === 0) {
+      return { name, status: 'ok', message: 'every tool name seen so far reached a handler that wanted it' }
+    }
 
-    const nearMisses = rows.filter((r) => {
-      if (r.near_miss === null || r.near_miss === undefined || r.near_miss === r.tool_name) return false
-      // A near-miss not observed within the retention window is historically resolved residue (e.g. the mapping was added in a later release), not a live bridge failure. The guard only applies to rows carrying a real epoch timestamp: a zero or placeholder `last_seen` is "unknown when", and filtering those would silence a live failure forever.
-      if (r.last_seen > 0 && nowSecs - r.last_seen > maxAgeSecs) return false
-      return true
-    })
+    const nearMisses = live.filter((r) => r.near_miss !== null && r.near_miss !== undefined && r.near_miss !== r.tool_name)
     if (nearMisses.length > 0) {
       const shown = nearMisses
         .slice(0, UNMAPPED_TOOL_SAMPLE)
@@ -791,16 +820,21 @@ export function checkUnmappedTools(dbPath: string, options?: { maxAgeDays?: numb
         message: `${shown.join('; ')}${more} -- these differ only by case or separators, so that bridge's tool-rename step is very likely not being applied and every handler behind those names is inert`,
       }
     }
-    // A name is recorded once per event it fires on, so one tool arrives as both a pre_tool_use and a post_tool_use row; list it once, at its busier event's count.
-    const byName = new Map<string, number>()
-    for (const r of rows) byName.set(r.tool_name, Math.max(byName.get(r.tool_name) ?? 0, r.hits))
-    const names = [...byName].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    const shown = names.slice(0, UNMAPPED_TOOL_SAMPLE).map(([tool, hits]) => `${tool} (${hits}x)`)
+    // A name arrives once per event it fires on; list it once, with each harness and event it came from.
+    const byName = new Map<string, { hits: number; sources: string[] }>()
+    for (const r of live) {
+      const entry = byName.get(r.tool_name) ?? { hits: 0, sources: [] }
+      entry.hits = Math.max(entry.hits, r.hits)
+      entry.sources.push(`${r.harness} ${r.event_name}`)
+      byName.set(r.tool_name, entry)
+    }
+    const names = [...byName].sort((a, b) => b[1].hits - a[1].hits || a[0].localeCompare(b[0]))
+    const shown = names.slice(0, UNMAPPED_TOOL_SAMPLE).map(([tool, entry]) => `${tool} (${entry.sources.join(', ')})`)
     const more = names.length > UNMAPPED_TOOL_SAMPLE ? `, +${names.length - UNMAPPED_TOOL_SAMPLE} more` : ''
     return {
       name,
       status: 'ok',
-      message: `${countNoun(names.length, 'tool name')} seen with no handler, none resembling one token-goat handles: ${shown.join(', ')}${more}`,
+      message: `${countNoun(names.length, 'tool name')} seen in the last ${maxAgeDays} days with no handler, none resembling one token-goat handles: ${shown.join(', ')}${more}`,
     }
   } catch (e) {
     return { name, status: 'warn', message: `could not read the tool-name histogram: ${extractErrorMessage(e)}` }
@@ -919,6 +953,10 @@ function collectDoctorRows(
   if (copilotResult) results.push(copilotResult)
   const copilotProjectResult = checkCopilotCli(copilotCliConfigPath({ local: true }), copilotCliScriptPath({ local: true }), 'project')
   if (copilotProjectResult) results.push(copilotProjectResult)
+  const copilotHooksResult = checkCopilotHooksDirVersion(copilotCliHooksDir())
+  if (copilotHooksResult) results.push(copilotHooksResult)
+  const copilotProjectHooksResult = checkCopilotHooksDirVersion(copilotCliHooksDir({ local: true }), 'project')
+  if (copilotProjectHooksResult) results.push(copilotProjectHooksResult)
   // With the shim gone isInstalled reads false for both scopes, so the scope to reinstall is the one that still wires a hook.
   const claudeProjectOnly = hookEventGaps('user') === null && hookEventGaps('project') !== null
   const claudeShimResult = checkHookShim('Claude Code', claudeHookScriptPath(), CLAUDECODE_HOOK_SCRIPT, claudeProjectOnly || (!isInstalled('user') && isInstalled('project')) ? 'token-goat install --project' : 'token-goat install', [...wiredClaudeHookWords('user'), ...wiredClaudeHookWords('project')].flat())

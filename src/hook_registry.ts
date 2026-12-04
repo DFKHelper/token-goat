@@ -92,12 +92,12 @@ export function toolMatcherFor(eventName: HookEventName): string | null {
 }
 
 /** Run every registered handler for `event.eventName` in registration order. Short-circuits and returns the first `deny`/`context`/`update` result; once a handler claims the event, later handlers do not run (they cannot see or override a decision already made). Returns `{ hookType: 'pass' }` when no handler is registered or every handler passes. A handler whose `toolName` filter does not match `event.toolName` is skipped without being called. */
-/** Record that `event.toolName` reached an event whose handlers name the tools they want, and matched none of them. Cheap and side-band: the observation never changes what runs. Skipped entirely when the event has no name-filtered handler at all (a non-tool event, or one whose handlers all take every tool), because there is nothing for a name to be unrecognized *against* there. */
+/** Record an unmatched tool name. Skipped when a handler takes every tool, or no handler names one. */
 function noteUnrecognizedTool(event: HookEvent, list: readonly Registration[]): void {
   const toolName = event.toolName
   if (typeof toolName !== 'string' || toolName === '') return
   const named: string[] = []
-  for (const { toolName: want, toolPattern } of list) {
+  for (const { toolName: want, toolPattern, followsMatcher } of list) {
     // A pattern-filtered handler (MCP dedup, browser image shrink, screenshot redirect -- see Registration's own doc comment) wants this tool just as much as an exact toolName match does, expressed as a regex because the tool names it matches are dynamic, so it counts as recognized too.
     if (toolPattern !== undefined) {
       let matches = false
@@ -108,6 +108,8 @@ function noteUnrecognizedTool(event: HookEvent, list: readonly Registration[]): 
       }
       if (matches) return
     }
+    // A catch-all handler wants every tool, so nothing this event carries is unmapped.
+    if (want === undefined && toolPattern === undefined && !followsMatcher) return
     if (want === undefined) continue
     if (want === toolName) return
     named.push(want)

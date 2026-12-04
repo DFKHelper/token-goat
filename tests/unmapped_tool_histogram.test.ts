@@ -99,6 +99,15 @@ describe('unrecognized tool-name histogram', () => {
     expect(rowFor('tgtest_repeated')?.hits).toBe(before + 2)
     expect(readUnmappedTools().filter((r) => r.tool_name === 'tgtest_repeated')).toHaveLength(1)
   })
+
+  it('records nothing for a catch-all handler sitting beside a named one', async () => {
+    // A catch-all wanted every call on this event, so the named sibling deciding the outcome is the bug.
+    registerHook('pre_tool_use', async () => ({ hookType: 'pass' }), { toolName: 'TgTestNamedBeside' })
+    registerHook('pre_tool_use', async () => ({ hookType: 'pass' }))
+    await dispatch('tgtest_catch_all_sibling')
+
+    expect(rowFor('tgtest_catch_all_sibling')).toBeUndefined()
+  })
 })
 
 describe('doctor reads the histogram', () => {
@@ -177,7 +186,9 @@ describe('doctor reads the histogram', () => {
 
     expect(message.split('tgtest_dual_event_tool').length - 1).toBe(1)
     expect(message).toContain('1 tool name')
-    expect(message).toContain('(244x)')
+    expect(message).toContain('copilot_cli pre_tool_use')
+    expect(message).toContain('copilot_cli post_tool_use')
+    expect(message).not.toContain('244x')
   })
 
   // Regression: a stale row written before noteUnrecognizedTool checked toolPattern (see the real-dispatch tests above) survives forever in unmapped_tools unless cleaned, so doctor kept reporting an MCP tool as unmapped even after the recorder itself was fixed.
@@ -237,5 +248,21 @@ describe('doctor reads the histogram', () => {
     expect(result.status).toBe('warn')
     expect(result.message).toContain('"active_broken_tool"')
     expect(result.message).toContain('"ActiveBrokenTool"')
+  })
+
+  it('lists an unmapped name only inside the window, with its harness and event and no lifetime count', () => {
+    const now = 1790000000
+    const db = new Database(dbPath)
+    const insertRow = db.prepare(
+      'INSERT INTO unmapped_tools (harness, tool_name, event_name, near_miss, first_seen, last_seen, hits) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    insertRow.run('claudecode', 'tgtest_live_claude', 'pre_tool_use', null, now - 300, now - 100, 9)
+    insertRow.run('copilot_cli', 'tgtest_long_gone', 'pre_tool_use', null, now - 40 * 86400, now - 30 * 86400, 900)
+    db.close()
+
+    const { message } = checkUnmappedTools(dbPath, { nowSecs: now, maxAgeDays: 7 })
+    expect(message).toContain('tgtest_live_claude (claudecode pre_tool_use)')
+    expect(message).not.toContain('tgtest_long_gone')
+    expect(message).not.toContain('900x')
   })
 })
