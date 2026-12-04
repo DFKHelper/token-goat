@@ -45,6 +45,12 @@ export function locateEdit(opts: { fileText: string; oldString: string }): EditS
   if (oldString === '') return null
   const at = fileText.indexOf(oldString)
   if (at < 0 || fileText.indexOf(oldString, at + 1) >= 0) return null
+  return spanAt({ fileText, oldString, at })
+}
+
+/** The lines an Edit's `old_string` covers when it matches at offset `at`, 1-based and inclusive. */
+export function spanAt(opts: { fileText: string; oldString: string; at: number }): EditSpan {
+  const { fileText, oldString, at } = opts
   const startLine = countNewlines(fileText.slice(0, at)) + 1
   const covered = oldString.endsWith('\n') ? oldString.slice(0, -1) : oldString
   return { startLine, endLine: startLine + countNewlines(covered) }

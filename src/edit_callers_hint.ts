@@ -14,7 +14,7 @@ import { dropDeniedRows } from './read_deny.js'
 import { markHintShown, wasHintShown } from './session.js'
 import { recordStat } from './stats.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
-import { locateEdit, readKnownText } from './write_target.js'
+import { locateEdit, readKnownText, spanAt, type EditSpan } from './write_target.js'
 
 /** Call sites named in the note; the refs command lists the rest. */
 export const MAX_HINT_CALLERS = 5
@@ -74,6 +74,7 @@ export function callersMessage(opts: { symbol: string; file: string; callers: Ca
 interface EditText {
   oldString: string
   newString: string
+  replaceAll: boolean
 }
 
 /** Every old/new text pair the call replaces in the one file it names. */
@@ -86,9 +87,29 @@ function editsOf(event: HookEvent): EditText[] {
     const edit = item as Record<string, unknown>
     const oldString = edit['old_string']
     const newString = edit['new_string']
-    if (typeof oldString === 'string' && typeof newString === 'string') edits.push({ oldString, newString })
+    if (typeof oldString === 'string' && typeof newString === 'string') {
+      const replaceAll = edit['replace_all'] === true || edit['replaceAll'] === true
+      edits.push({ oldString, newString, replaceAll })
+    }
   }
   return edits
+}
+
+/** The matches one edit rewrites: the unique match of an Edit, or each match of a replace_all. */
+function matchesOf(fileText: string, edit: EditText): { at: number; span: EditSpan }[] {
+  const { oldString } = edit
+  if (!edit.replaceAll) {
+    const span = locateEdit({ fileText, oldString })
+    return span === null ? [] : [{ at: fileText.indexOf(oldString), span }]
+  }
+  const matches: { at: number; span: EditSpan }[] = []
+  if (oldString === '') return matches
+  let at = fileText.indexOf(oldString)
+  while (at >= 0) {
+    matches.push({ at, span: spanAt({ fileText, oldString, at }) })
+    at = fileText.indexOf(oldString, at + oldString.length)
+  }
+  return matches
 }
 
 function withoutCr(line: string): string {
@@ -105,15 +126,15 @@ function lineCount(text: string): number {
 function changedLines(fileText: string, edits: EditText[]): number[] {
   const before = fileText.split('\n')
   const changed = new Set<number>()
-  for (const { oldString, newString } of edits) {
-    const span = locateEdit({ fileText, oldString })
-    if (span === null) continue
-    const at = fileText.indexOf(oldString)
-    const after = (fileText.slice(0, at) + newString + fileText.slice(at + oldString.length)).split('\n')
-    const kept = new Set<string>()
+  for (const edit of edits) {
+    const { oldString, newString } = edit
     const newCount = lineCount(newString)
-    for (let i = 0; i < newCount; i++) kept.add(withoutCr(after[span.startLine - 1 + i] ?? ''))
-    for (let line = span.startLine; line <= span.endLine; line++) if (!kept.has(withoutCr(before[line - 1] ?? ''))) changed.add(line)
+    for (const { at, span } of matchesOf(fileText, edit)) {
+      const after = (fileText.slice(0, at) + newString + fileText.slice(at + oldString.length)).split('\n')
+      const kept = new Set<string>()
+      for (let i = 0; i < newCount; i++) kept.add(withoutCr(after[span.startLine - 1 + i] ?? ''))
+      for (let line = span.startLine; line <= span.endLine; line++) if (!kept.has(withoutCr(before[line - 1] ?? ''))) changed.add(line)
+    }
   }
   return [...changed].sort((a, b) => a - b)
 }

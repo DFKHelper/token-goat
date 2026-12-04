@@ -17,8 +17,11 @@ const { indexFileSync } = await import('../src/parser.js')
 const { normalizePath } = await import('../src/paths.js')
 const { invalidateConfigCache } = await import('../src/config.js')
 const { clearModuleCaches } = await import('../src/reset.js')
+const { registerHook } = await import('../src/hook_registry.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
 const { MAX_HINT_CALLERS } = await import('../src/edit_callers_hint.js')
+const { runAdapter } = await import('../src/hook_adapters.js')
+const { relayInProcess } = await import('../src/relay.js')
 
 let root = ''
 let seq = 0
@@ -48,12 +51,12 @@ function project(name: string): { lib: string; use: string } {
   return { lib, use }
 }
 
-function edit(file: string, oldString: string, newString: string, tool: 'Edit' | 'MultiEdit' | 'Write' = 'Edit') {
+function edit(file: string, oldString: string, newString: string, tool: 'Edit' | 'MultiEdit' | 'Write' = 'Edit', replaceAll = false) {
   const toolInput = tool === 'MultiEdit'
-    ? { file_path: file, edits: [{ old_string: oldString, new_string: newString }] }
+    ? { file_path: file, edits: [{ old_string: oldString, new_string: newString, replace_all: replaceAll }] }
     : tool === 'Write'
       ? { file_path: file, content: newString }
-      : { file_path: file, old_string: oldString, new_string: newString }
+      : { file_path: file, old_string: oldString, new_string: newString, replace_all: replaceAll }
   return makeHookEvent({ eventName: 'pre_tool_use', toolName: tool, toolInput, raw: { cwd: root }, sessionId: 'edit-callers' })
 }
 
@@ -61,10 +64,32 @@ function hintStats(): number {
   return vi.mocked(recordStat).mock.calls.filter((c) => c[0] === 'edit_callers_hint').length
 }
 
+/** Two functions sharing a parameter list, so one replace_all rewrites both signature lines; use.ts calls each on line 2. */
+function twoSignatures(): { lib: string; first: string; second: string } {
+  const first = freshName()
+  const second = freshName()
+  const lib = put('lib.ts', signature(first) + '\n  return amount * 2\n}\n' + signature(second) + '\n  return amount * 3\n}\n')
+  put('use.ts', "import { " + first + ", " + second + " } from './lib'\nexport const total = " + first + '(3) + ' + second + '(3)\n')
+  return { lib, first, second }
+}
+
+// HAND-DERIVED: Copilot's edit args (path, old_str, new_str) per the key map in src/hooks_cli.ts; its replace-all key is unverified, so the object row uses replace_all and the JSON-string row replaceAll.
+async function copilotEditContext(file: string, oldStr: string, newStr: string, extra: Record<string, unknown>, asString: boolean): Promise<string> {
+  const toolArgs: Record<string, unknown> = { path: file, old_str: oldStr, new_str: newStr, ...extra }
+  const input = JSON.stringify({ sessionId: 'edit-callers-copilot', workingDirectory: root, toolName: 'edit', toolArgs: asString ? JSON.stringify(toolArgs) : toolArgs })
+  // The relay the hook server hands the adapter, as tests/copilot_adapter_view_shrink.test.ts builds it.
+  const result = await runAdapter('copilot_cli', { event: 'preToolUse', input }, { early: () => 0, relay: (event, payload, harnessWaitMs) => relayInProcess(event, payload, harnessWaitMs) })
+  expect(result.exit).toBe(0)
+  const context = result.stdout === '' ? undefined : (JSON.parse(result.stdout) as { additionalContext?: unknown }).additionalContext
+  return typeof context === 'string' ? context : ''
+}
+
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-editcallers-'))
   fs.writeFileSync(path.join(root, 'package.json'), '{}\n')
   clearModuleCaches()
+  // clearModuleCaches empties the hook registry, so the Copilot relay needs the Edit handler back.
+  registerHook('pre_tool_use', preWriteRewriteHandler, { toolName: 'Edit' })
   vi.mocked(recordStat).mockClear()
   delete process.env['TOKEN_GOAT_EDIT_CALLERS']
   invalidateConfigCache()
@@ -254,5 +279,54 @@ describe('edit callers hint', () => {
     const respelled = lib.split(path.sep).join('/')
     const second = await preWriteRewriteHandler(edit(respelled, signature(name), 'export function ' + name + '(amount: string): number {'))
     expect(second.hookType).toBe('pass')
+  })
+
+  it('names the callers of each signature line a replace_all Edit rewrites', async () => {
+    const { lib, first, second } = twoSignatures()
+    const out = await preWriteRewriteHandler(edit(lib, '(amount: number): number {', '(amount: bigint): number {', 'Edit', true))
+    expect(out.hookType).toBe('context')
+    const text = out.hookType === 'context' ? out.context : ''
+    expect(text).toContain('`' + first + '`')
+    expect(text).toContain('`' + second + '`')
+  })
+
+  it('names the callers of each signature line a replace_all MultiEdit rewrites', async () => {
+    const { lib, first, second } = twoSignatures()
+    const out = await preWriteRewriteHandler(edit(lib, '(amount: number): number {', '(amount: bigint): number {', 'MultiEdit', true))
+    expect(out.hookType).toBe('context')
+    const text = out.hookType === 'context' ? out.context : ''
+    expect(text).toContain('`' + first + '`')
+    expect(text).toContain('`' + second + '`')
+  })
+
+  it('names the callers of each signature line a Copilot CLI replace_all edit rewrites, toolArgs as an object', async () => {
+    const { lib, first, second } = twoSignatures()
+    const text = await copilotEditContext(lib, '(amount: number): number {', '(amount: bigint): number {', { replace_all: true }, false)
+    expect(text).toContain('`' + first + '`')
+    expect(text).toContain('`' + second + '`')
+  })
+
+  it('names the callers of each signature line a Copilot CLI replaceAll edit rewrites, toolArgs as a JSON string', async () => {
+    const { lib, first, second } = twoSignatures()
+    const text = await copilotEditContext(lib, '(amount: number): number {', '(amount: bigint): number {', { replaceAll: true }, true)
+    expect(text).toContain('`' + first + '`')
+    expect(text).toContain('`' + second + '`')
+  })
+
+  it('carries the callers note for a single-match Copilot CLI edit of a signature (control)', async () => {
+    const name = freshName()
+    const { lib } = project(name)
+    const text = await copilotEditContext(lib, signature(name), 'export function ' + name + '(amount: bigint): number {', {}, true)
+    expect(text).toContain('`' + name + '`')
+  })
+
+  it('says nothing when a replace_all Edit rewrites only body lines', async () => {
+    const first = freshName()
+    const second = freshName()
+    const lib = put('lib.ts', signature(first) + '\n  return amount * 2\n}\n' + signature(second) + '\n  return amount * 2\n}\n')
+    put('use.ts', "import { " + first + ", " + second + " } from './lib'\nexport const total = " + first + '(3) + ' + second + '(3)\n')
+    const out = await preWriteRewriteHandler(edit(lib, '  return amount * 2', '  return amount * 3', 'Edit', true))
+    expect(out.hookType).toBe('pass')
+    expect(hintStats()).toBe(0)
   })
 })
