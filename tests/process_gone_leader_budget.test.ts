@@ -68,3 +68,19 @@ describe('a group leader is judged by one ps run that the full budget covers', (
     expect(stillRunning([LEADER], onFakeClock()), 'a non-zombie member of the group is still running').toEqual([LEADER])
   })
 })
+
+describe('stillRunning probes once more after its final pause', () => {
+  /** A seam whose clock only the injected pause advances; a pid is gone when `isGone` says so at that moment. */
+  const fakeClock = (isGone: () => boolean): TreeEndSeam => ({ isGone, now: () => scripts.clock, pause: (ms) => { scripts.clock += ms } })
+
+  it('a pid that exits during the final pause is not reported running from the probe before it', () => {
+    scripts.clock = 0
+    // Gone from 490 ms on, inside the last 25 ms pause (475 to 500): the probe at 475 still reads it running.
+    expect(stillRunning([LEADER], fakeClock(() => scripts.clock >= 490)), 'a pid gone during the last pause was reported running').toEqual([])
+  })
+
+  it('a pid still running after the final pause stays reported running', () => {
+    scripts.clock = 0
+    expect(stillRunning([LEADER], fakeClock(() => false)), 'a pid still running after the pauses was reported gone').toEqual([LEADER])
+  })
+})
