@@ -11,7 +11,7 @@ export function isRoot(spelled: string, glob = false, winOptions = false): boole
 // A PowerShell provider prefix names the same path: Windows PowerShell 5.1 listed C:\ for `Get-ChildItem FileSystem::C:\` (94506acf0).
 const PS_PROVIDER = /^(?:Microsoft\.PowerShell\.Core[\\/])?FileSystem::/i
 
-/** The words an unquoted brace list stands for, innermost `{a,b}` first (`/{,tmp}` is `/` and `/tmp`). limit: 64 expansions, past that the word reads as a root; revisit-when: a real command needs a longer list. */
+/** The words an unquoted brace list stands for (`/{,tmp}` is `/` and `/tmp`). */
 const bracesOf = (text: string): string[] => {
   const out: string[] = []
   // The cap is applied while expanding, so a long list of groups stops at its 65th word instead of building all 2^n. A path through `d` replacements means the word holds more than `d` lists, and each list adds a word, so 64 deep is past the cap and the recursion stops there.
@@ -23,7 +23,11 @@ const bracesOf = (text: string): string[] => {
     }
     return d < 64 && m[1]!.split(',').every((alt) => walk(t.replace(m[0], () => alt), d + 1))
   }
-  return walk(text, 0) ? out : ['/']
+  if (walk(text, 0)) return out
+  // limit: 64 expansions; a product past it fails to root. revisit-when: a real command needs more.
+  const groups = text.match(/\{[^{},]*,[^{}]*\}/g) ?? []
+  if (groups.length !== 1) return ['/']
+  return groups[0]!.slice(1, -1).split(',').map((alt) => text.replace(groups[0]!, () => alt))
 }
 
 /** The paths a word names once the shell has expanded its braces; a quoted word stays as typed. */
@@ -126,16 +130,14 @@ function operatorLength(text: string, k: number): number {
 /** Whether the words from `start` open a variable target: `$name`, or bracketed casts before one (`[int][string]$x`, `[int] [string] $x`); `obscured` for an unmatched `]`. */
 function startsVariableTarget(words: readonly Word[], start: number): boolean | 'obscured' {
   let depth = 0
-  let cast = false
   for (let j = start; j < words.length; j++) {
     const text = words[j]!.text
     for (let k = 0; k < text.length; k++) {
       const c = text[k]!
       if (depth === 0 && c === '$') return true
-      if (depth === 0 && c !== '[') return c === ']' && cast ? 'obscured' : false
+      if (depth === 0 && c !== '[') return c === ']' ? 'obscured' : false
       if (c === '[') {
         depth++
-        cast = true
       } else if (c === ']') depth--
     }
   }
@@ -143,9 +145,9 @@ function startsVariableTarget(words: readonly Word[], start: number): boolean | 
 }
 
 /** The assignment whose target starts at word `start`: its operator is the first `=` outside brackets. */
-export function psAssignment(words: readonly Word[], start: number): PsAssignment | 'obscured' | null {
+export function psAssignment(words: readonly Word[], start: number): PsAssignment | 'unbalanced' | null {
   const target = startsVariableTarget(words, start)
-  if (target !== true) return target === 'obscured' ? 'obscured' : null
+  if (target !== true) return target === 'obscured' ? 'unbalanced' : null
   let depth = 0
   let named = false
   for (let j = start; j < words.length; j++) {
@@ -158,7 +160,7 @@ export function psAssignment(words: readonly Word[], start: number): PsAssignmen
       const c = text[k]!
       if (c === '[') depth++
       else if (c === ']') {
-        if (--depth < 0) return 'obscured'
+        if (--depth < 0) return 'unbalanced'
       } else if (depth === 0) {
         if (c === '$') named = true
         const length = operatorLength(text, k)
@@ -167,18 +169,18 @@ export function psAssignment(words: readonly Word[], start: number): PsAssignmen
       }
     }
   }
-  return depth > 0 ? 'obscured' : null
+  return depth > 0 ? 'unbalanced' : null
 }
 
 /** The words a segment runs once its PowerShell assignment prefix is gone (`$x = cd C:\` runs `cd C:\`); `obscured` past the nesting limit. */
-export function runWords(words: readonly Word[], ctx: { readonly powershell: boolean }): readonly Word[] | 'obscured' {
+export function runWords(words: readonly Word[], ctx: { readonly powershell: boolean }): readonly Word[] | 'obscured' | 'unbalanced' {
   if (!ctx.powershell) return words
   let run = words
   for (let n = 0; ; n++) {
     let at = 0
     while (at < run.length && SKIPPED_KEYWORDS.has(commandName(run[at]!.text).name)) at++
     const ps = psAssignment(run, at)
-    if (ps === 'obscured') return 'obscured'
+    if (ps === 'unbalanced') return 'unbalanced'
     if (ps === null) return run
     if (n >= MAX_NESTING) return 'obscured'
     const after = run.slice(ps.word + 1)
@@ -189,7 +191,7 @@ export function runWords(words: readonly Word[], ctx: { readonly powershell: boo
 /** The text of the command word a segment runs once its PowerShell assignment prefix is removed, or '' when it has none or is obscured. */
 export function commandWord(words: readonly Word[], ctx: { readonly powershell: boolean }): string {
   const run = runWords(words, ctx)
-  return run === 'obscured' ? '' : run[commandIndex(run)]?.text ?? ''
+  return typeof run === 'string' ? '' : run[commandIndex(run)]?.text ?? ''
 }
 
 /** The index of the command a segment runs, past the words that only prefix it: assignments, keywords, and wrappers such as `sudo`, `env`, `nice`, `timeout` and `wsl`. */
@@ -290,7 +292,7 @@ const CD_COMMANDS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl
 /** Whether a directory-changing command leaves the shell in a filesystem root or the home directory (`wasRoot` is where it started, which `cd ..` keeps), or null when the segment changes no directory. `cd -`, `popd` and anything else that lands somewhere unknown count as not a root, so only a visible root target is refused. */
 export function cdLandsAtRoot(seg: Segment, wasRoot: boolean, ctx: WalkContext): boolean | null {
   const run = runWords(seg.words, ctx)
-  if (run === 'obscured') return null
+  if (typeof run === 'string') return null
   const at = commandIndex(run)
   const head = run[at]
   if (head === undefined) return null

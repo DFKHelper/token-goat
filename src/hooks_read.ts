@@ -1153,7 +1153,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         recordStat('session_hint', artifactDenyCredit, savedTokensFromBytes(artifactDenyCredit), undefined, 'artifact-large-deny')
         // A window too wide is named with its own size: the refusal otherwise reads exactly like the whole-file one, and a repeat of that text is cut to "Repeat refusal of this exact call" without the limit the retry has to fit under.
         const windowNote = windowBytes === undefined || window.limit === undefined || !Number.isFinite(windowBytes) ? '' : ' Lines ' + (window.offset ?? 1) + '-' + ((window.offset ?? 1) + window.limit - 1) + ' span ' + toKB(windowBytes) + 'KB.'
-        return readDedupDeny(
+        // A size gate, not a re-read refusal: it stays out of readDedupDenies so Hermes keeps the deny.
+        return denyOutput(
           label + ' is large (' + toKB(outputSize) + 'KB).' + windowNote + ' ' + sessionArtifactRecall(normalized) +
             ' A Read with `offset` and `limit` spanning under ' + toKB(TASK_OUTPUT_DENY_BYTES) + 'KB goes through.',
         )

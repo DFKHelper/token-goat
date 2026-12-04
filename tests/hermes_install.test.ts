@@ -351,6 +351,80 @@ describe('installHermes / uninstallHermes', () => {
     expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
     expect(fs.existsSync(shimPath)).toBe(false)
   })
+
+  // provenance: HAND-DERIVED from the commented PROBE_CONFIG fixture above, with one token-goat entry's timeout set to 99 by the test.
+  it('F0-1: a reinstall over a stale token-goat entry in a commented config replaces it instead of refusing', () => {
+    const ourHooks = (): { command: string; timeout?: number }[] =>
+      Object.values(readYaml(configPath).hooks as Record<string, { command: string; timeout?: number }[]>)
+        .flat()
+        .filter((hook) => hook.command.includes(shimPath))
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `# my hooks, kept by hand\n${PROBE_CONFIG}`)
+    installHermes()
+    const oursBefore = ourHooks().length
+    const lines = fs.readFileSync(configPath, 'utf8').split('\n')
+    const shim = lines.findIndex((line) => line.includes('token-goat-shim'))
+    const timeout = lines.findIndex((line, i) => i > shim && /timeout: \d+$/.test(line))
+    expect(timeout).toBeGreaterThan(-1)
+    lines[timeout] = (lines[timeout] ?? '').replace(/\d+$/, '99')
+    fs.writeFileSync(configPath, lines.join('\n'))
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+
+    installHermes()
+
+    const config = readYaml(configPath)
+    expect(ourHooks()).toHaveLength(oursBefore)
+    expect(ourHooks().some((hook) => hook.timeout === 99)).toBe(false)
+    const hooks = config.hooks as Record<string, { command: string }[]>
+    expect(hooks['pre_tool_call']?.some((hook) => hook.command.includes('deny_hook.py'))).toBe(true)
+    expect(config.plugins).toEqual({ enabled: ['tgprobe', 'token-goat'] })
+  })
+
+  // provenance: HAND-DERIVED: plugins.enabled items written at the key's own indent, not the two-space form PROBE_CONFIG uses.
+  it('S4-11: install adds a plugin at the indent the list already uses, and uninstall restores the bytes', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = '# my hooks, kept by hand\nplugins:\n  enabled:\n  - tgprobe\nhooks:\n  pre_tool_call:\n    - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"\n      matcher: "read_file"\n      timeout: 20\n'
+    fs.writeFileSync(configPath, original)
+    installHermes()
+    expect(readYaml(configPath).plugins).toEqual({ enabled: ['tgprobe', 'token-goat'] })
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+    expect(uninstallHermes()).toBe(true)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+  })
+
+  // provenance: HAND-DERIVED: the plugin line install writes is also a user's own list item under skills, later in the file.
+  it('S4-12: uninstall takes token-goat\'s line from plugins.enabled, not an identical line under another key', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = `# my hooks, kept by hand\nplugins:\n  enabled:\n    - tgprobe\nskills:\n    - token-goat\n${PROBE_CONFIG.slice(PROBE_CONFIG.indexOf('hooks:'))}`
+    fs.writeFileSync(configPath, original)
+    installHermes()
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+    expect(uninstallHermes()).toBe(true)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+  })
+
+  // provenance: HAND-DERIVED: PROBE_CONFIG with its LF endings rewritten to CRLF, under one LF comment line.
+  it('S4-13: install keeps each original line\'s own line ending', () => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(configPath, `# my hooks, kept by hand\n${PROBE_CONFIG.replace(/\n/g, '\r\n')}`)
+    installHermes()
+    const text = fs.readFileSync(configPath, 'utf8')
+    expect(text.startsWith('# my hooks, kept by hand\n')).toBe(true)
+    expect(text).toContain('plugins:\r\n')
+  })
+  // provenance: HAND-DERIVED: PROBE_CONFIG's hook items written at the event key's own indent, not the four-space form.
+  it('S4-11b: install adds token-goat hook items at the indent the event list already uses', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = '# my hooks, kept by hand\nplugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n  - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"\n    matcher: "read_file"\n    timeout: 20\n'
+    fs.writeFileSync(configPath, original)
+    installHermes()
+    const hooks = readYaml(configPath).hooks as Record<string, { command: string }[]>
+    expect(hooks['pre_tool_call']?.length ?? 0).toBeGreaterThan(1)
+    expect(hooks['pre_tool_call']?.some((hook) => hook.command.includes('deny_hook.py'))).toBe(true)
+    for (const backup of createdBackupsFor(configPath)) fs.rmSync(backup)
+    expect(uninstallHermes()).toBe(true)
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
+  })
 })
 
 describe('the Hermes fixtures carry no local account directory', () => {

@@ -264,11 +264,23 @@ function assertRewriteKeepsComments(configPath: string, next: YamlMap, refusal: 
   }
 }
 
+/** The config without token-goat's rows, and those rows: what an install strips before it places `desired`. */
+function installBase(configPath: string, config: YamlMap, shimPath: string): { stripped: YamlMap; ours: YamlMap } {
+  return {
+    stripped: rebuildConfig(configPath, config, shimPath),
+    ours: tokenGoatEntries(configPath, config, shimPath),
+  }
+}
+
 /** The config text install writes for `next`. A file with comments takes a line edit that keeps every line; any other takes the dump rewrite, checked for dropped values. */
-function installConfigText(configPath: string, next: YamlMap, desired: HookTable): string {
+function installConfigText(configPath: string, next: YamlMap, desired: HookTable, base: { stripped: YamlMap; ours: YamlMap }): string {
   const original = fs.existsSync(configPath) ? readConfigText(configPath) : ''
   if (hasComment(original)) {
-    const placed = placeHermesEntries(original, next, desired, PLUGIN_NAME)
+    // Earlier token-goat entries come out first, so a changed entry is replaced, not duplicated.
+    const cleared = Object.keys(base.ours).length > 0
+      ? removeHermesEntries(original, base.stripped, asMap(base.ours['hooks']) ?? {}, 'plugins' in base.ours ? PLUGIN_NAME : undefined)
+      : original
+    const placed = cleared === undefined ? undefined : placeHermesEntries(cleared, next, desired, PLUGIN_NAME)
     if (placed !== undefined) return placed
     throw new HermesConfigRefusedError(configPath, dumpYaml({ plugins: { enabled: [PLUGIN_NAME] }, hooks: desired }, { lineWidth: -1 }), 'merge')
   }
@@ -293,7 +305,8 @@ function installHermesFiles(paths: HermesPaths): HermesInstallResult {
   const config = readConfig(paths.configPath)
   const next = rebuildConfig(paths.configPath, config, paths.shimPath, desired)
   const configChanged = JSON.stringify(next) !== JSON.stringify(config)
-  const configText = configChanged ? installConfigText(paths.configPath, next, desired) : ''
+  const base = installBase(paths.configPath, config, paths.shimPath)
+  const configText = configChanged ? installConfigText(paths.configPath, next, desired, base) : ''
 
   const filesChanged = writeHermesFiles(paths)
   if (configChanged) {
@@ -342,7 +355,8 @@ function removeCreatedFile(file: string): void {
 function installedConfigText(paths: HermesPaths, backup: string): string | undefined {
   try {
     const desired = desiredHooks(paths.shimPath)
-    return installConfigText(backup, rebuildConfig(backup, readConfig(backup), paths.shimPath, desired), desired)
+    const config = readConfig(backup)
+    return installConfigText(backup, rebuildConfig(backup, config, paths.shimPath, desired), desired, installBase(backup, config, paths.shimPath))
   } catch {
     return undefined
   }

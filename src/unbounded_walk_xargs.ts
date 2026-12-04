@@ -69,7 +69,7 @@ function listerWordsOk(args: readonly Word[], spec: ListerSpec): boolean {
 /** Rule 1: the whole left side of the pipe is one plain command from a short list, with nothing unreadable. */
 function isBoundedLister(left: Segment, ctx: WalkContext): boolean {
   const run = runWords(left.words, ctx)
-  if (run === 'obscured') return false
+  if (typeof run === 'string') return false
   const head = run[0]
   if (head === undefined || left.redirectedIn || left.pipedIn || left.endOp !== '|') return false
   if (commandIndex(run) !== 0) return false

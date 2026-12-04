@@ -136,9 +136,18 @@ const COMMAND_STRING_RUNNERS = new Set(['su', 'runuser', 'flock'])
 /** The script a shell wrapper runs (`bash -c`, `cmd /c`, `powershell -Command`), or null when the command is not one. */
 export function nestedScript(name: string, args: readonly Word[], windowsHost = false): string | null {
   if (POSIX_SHELLS.has(name) || COMMAND_STRING_RUNNERS.has(name)) {
-    const at = args.findIndex((w) => /^-[A-Za-z]+$/.test(w.text) && w.text.includes('c'))
+    const at = args.findIndex(
+      (w) => w.text === '--command' || (/^-[A-Za-z]+$/.test(w.text) && w.text.includes('c')),
+    )
+    // `su --command=<cmd>` glues its script to the option, so the word itself carries the script.
+    const glued = args.findIndex((w) => w.text.startsWith('--command='))
     // The script is the first operand after `-c` that is not an option: `bash -c -- 'find /'` runs `find /`.
-    const operands = at < 0 ? [] : args.slice(at + 1)
+    const operands =
+      glued >= 0
+        ? [{ text: args[glued]!.text.slice('--command='.length), quoted: true }, ...args.slice(glued + 1)]
+        : at < 0
+          ? []
+          : args.slice(at + 1)
     const first = operands.findIndex((w) => w.quoted || !/^[-+]/.test(w.text))
     if (first < 0) return null
     // The words after the script are `$0`, `$1`, ...: `sh -c 'find "$1"' _ /` runs `find "/"`.
@@ -190,7 +199,7 @@ export function atNestingLimit(script: string): WalkRefusal | null {
 /** What a command writes to a pipe that a shell on the other end reads as a script. */
 export function fedText(prev: Segment, ctx: WalkContext): string[] {
   const run = runWords(prev.words, ctx)
-  if (run === 'obscured') return []
+  if (typeof run === 'string') return []
   const at = commandIndex(run)
   const rest = run.slice(at + 1).map((w) => w.text)
   switch (commandName(run[at]?.text ?? '').name) {
