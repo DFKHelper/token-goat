@@ -96,7 +96,7 @@ describe('what upgrade ends', () => {
 
 describe('retireStrayResidents second POSIX pass', () => {
   // HAND-DERIVED: no captured output. The POSIX branch is forced by platform; each liveness read moves the fake clock past both grace windows, so nothing waits. process.kill is replaced, so no signal is sent.
-  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number; isAlive?: (pid: number) => boolean; clock?: { ms: number }; readStartTime?: (pid: number) => string | null } = {}) {
+  async function retireOnPosix(options: { groupKill?: 'accepted' | 'refused'; deadlineMs?: number; isAlive?: (pid: number) => boolean; clock?: { ms: number }; readStartTime?: (pid: number) => string | null; pidFileWorker?: () => number | null } = {}) {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
     const clock = options.clock ?? { ms: 0 }
     const now = vi.spyOn(Date, 'now').mockImplementation(() => clock.ms)
@@ -110,7 +110,7 @@ describe('retireStrayResidents second POSIX pass', () => {
     })
     Object.defineProperty(process, 'platform', { value: 'linux' })
     try {
-      const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: options.deadlineMs ?? 1_000, readCommandLine: workerLine, readStartTime: options.readStartTime })
+      const report = await retireStrayResidents({ installId: ID, kinds: ['worker'], deadlineMs: options.deadlineMs ?? 1_000, readCommandLine: workerLine, readStartTime: options.readStartTime, pidFileWorker: options.pidFileWorker })
       const secondPassKills = spies.terminate.mock.calls.filter((call) => (call as unknown as unknown[])[1] === true)
       return { report, kills: [...kill.mock.calls], secondPassKills }
     } finally {
@@ -119,6 +119,11 @@ describe('retireStrayResidents second POSIX pass', () => {
       kill.mockRestore()
     }
   }
+
+  it('a pid the pid file starts naming during the grace period is not force-killed', async () => {
+    const { kills } = await retireOnPosix({ pidFileWorker: () => (spies.terminate.mock.calls.length > 0 ? PIDS[0] : null) })
+    expect(kills.map(([pid]) => Math.abs(pid)), 'the worker the pid file names is never signalled in the second pass').not.toContain(PIDS[0])
+  })
 
   it('does not force-end a first pid whose start time changed since its match, though its id still names this install', async () => {
     // HAND-DERIVED: PIDS[0] is reused after its first end: its line keeps this install's id, but its start time is a later one.

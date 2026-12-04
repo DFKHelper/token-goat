@@ -43,7 +43,7 @@ setTimeout(() => {
     return
   }
   process.kill(process.pid, 'SIGKILL')
-}, workerData.delayMs)
+}, Math.min(${TIMER_MAX_MS}, Math.max(1, workerData.firesAt - Date.now())))
 `
 
 export interface HookWatchdog {
@@ -53,8 +53,8 @@ export interface HookWatchdog {
   watchdogWon(): boolean
   /** Marks the claimed answer as flushed: from then on the worker's deadline ends only the worker thread. */
   markFlushed(): void
-  /** Ends the worker on a normal exit path; the process is then no longer supervised. */
-  disarm(): void
+  /** Ends the worker and resolves once it has ended; the process is then no longer supervised. */
+  disarm(): Promise<void>
 }
 
 export interface ArmOptions {
@@ -82,14 +82,18 @@ export function watchdogDelayMs(env: NodeJS.ProcessEnv, now: number, uptimeMs: n
 }
 
 let current: HookWatchdog | undefined
+let armedFiresAt: number | undefined
 
 /** Arms the watchdog for this process once, as early as the caller can, and returns it; undefined when not armed (native fallback, or the worker could not start). Never throws. */
 export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefined {
   if (current !== undefined) return current
   const base = options.env ?? process.env
   const env = options.harness !== undefined && base[ENV_KEYS.HARNESS_OVERRIDE] === undefined ? { ...base, [ENV_KEYS.HARNESS_OVERRIDE]: options.harness } : base
-  const delayMs = watchdogDelayMs(env, (options.now ?? Date.now)())
+  const now = (options.now ?? Date.now)()
+  const delayMs = watchdogDelayMs(env, now)
   if (delayMs === undefined) return undefined
+  // An absolute instant: the worker's own startup time is then not added to the delay.
+  const firesAt = now + delayMs
   try {
     const flag = new SharedArrayBuffer(4)
     const cell = new Int32Array(flag)
@@ -97,7 +101,7 @@ export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefi
       eval: true,
       // Not the process's --import/--require flags: they would load into the worker too, and a loader stalled behind them delays the one thing this thread is for.
       execArgv: [],
-      workerData: { flag, delayMs },
+      workerData: { flag, firesAt },
     })
     // owner: this hook process; dies when the hook disarms it, the process exits, or its own deadline ends the process.
     worker.unref()
@@ -106,10 +110,11 @@ export function armHookWatchdog(options: ArmOptions = {}): HookWatchdog | undefi
       claimAnswer: () => Atomics.compareExchange(cell, 0, ARMED, MAIN_WROTE) === ARMED,
       watchdogWon: () => Atomics.load(cell, 0) === FIRED,
       markFlushed: () => { Atomics.compareExchange(cell, 0, MAIN_WROTE, FLUSHED) },
-      disarm: () => {
-        void worker.terminate().catch(() => {})
+      disarm: async () => {
+        await worker.terminate().catch(() => {})
       },
     }
+    armedFiresAt = firesAt
     return current
   } catch {
     return undefined
@@ -132,7 +137,7 @@ export function writeHookStdout(text: string, onFlushed?: () => void): boolean {
   // The flush callback ends the claim: a write that never drains keeps it open until the deadline.
   process.stdout.write(text, () => {
     watchdog.markFlushed()
-    watchdog.disarm()
+    void watchdog.disarm()
     onFlushed?.()
   })
   return true
@@ -143,8 +148,14 @@ export function currentHookWatchdog(): HookWatchdog | undefined {
   return current
 }
 
+/** Milliseconds until the armed watchdog fires and ends this process, or undefined when none is armed. */
+export function watchdogRemainingMs(now: number = Date.now()): number | undefined {
+  return current === undefined || armedFiresAt === undefined ? undefined : armedFiresAt - now
+}
+
 /** Forget the armed watchdog, for a test that arms one per case. */
 export function resetHookWatchdog(): void {
-  current?.disarm()
+  void current?.disarm()
   current = undefined
+  armedFiresAt = undefined
 }

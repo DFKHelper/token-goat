@@ -199,7 +199,7 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
     // Once an earlier end has waited, the list above is stale: each later pid is judged again right before its signal.
     let waited = false
     for (const pid of mine) {
-      // Past the deadline no table is read: a later pid is left alone, not judged on a stale list.
+      // Past the deadline after a wait a pid is left alone; otherwise it is judged below.
       if (waited && Date.now() >= deadline) continue
       // The first pid is judged on the list read just before; a later one on a fresh read. Both need the recorded start time too.
       const fresh = waited ? identityIn(matchingPids(opts), pid) : identityIn(again, pid)
@@ -210,6 +210,7 @@ export async function retireStrayResidents(opts: RetireOptions): Promise<RetireR
         if (identity === 'reused' && running([pid], false).length > 0) notOurs.push(pid)
         continue
       }
+      if (opts.pidFileWorker?.() === pid) continue
       // Past the deadline: SIGKILL the pid's group, then the pid; this branch reads no process table itself.
       if (Date.now() >= deadline) {
         if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {

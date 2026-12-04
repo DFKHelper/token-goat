@@ -236,7 +236,7 @@ describe('arming is the process entry\'s call, never the library\'s', () => {
       await run(['node', 'token-goat', 'hook', '--help'])
       expect(currentHookWatchdog(), 'no worker was started for a library call').toBeUndefined()
     } finally {
-      currentHookWatchdog()?.disarm()
+      void currentHookWatchdog()?.disarm()
       resetHookWatchdog()
       process.exitCode = undefined
     }
@@ -251,7 +251,7 @@ describe('arming is the process entry\'s call, never the library\'s', () => {
       await run(['node', 'token-goat', 'hook', '--help'], { armHookWatchdog: true })
       expect(currentHookWatchdog(), 'the bin entry\'s call armed it').toBeDefined()
     } finally {
-      currentHookWatchdog()?.disarm()
+      void currentHookWatchdog()?.disarm()
       resetHookWatchdog()
       if (prior !== undefined) process.env[NATIVE_FALLBACK_ENV] = prior
       process.exitCode = undefined
@@ -309,7 +309,7 @@ describe('a shim script is a hook process and arms the hook library around relay
 
   it.each(shims)('the %s shim arms, relays, then claims the answer and disarms before writing it', (_name, script, eventName) => {
     const run = shimOrder(script, eventName)
-    expect(run.calls, 'arm before relay, claim then disarm after').toEqual(['arm', 'relay', 'claim', 'disarm'])
+    expect(run.calls, 'arm before relay, disarm (worker ended) before the claim').toEqual(['arm', 'relay', 'disarm', 'claim'])
   })
 
   it.each(shims)('the %s shim writes nothing when the watchdog won the flag, so stdout is exactly one JSON value', (_name, script, eventName) => {
@@ -354,7 +354,7 @@ describe('a refused claim never leaves the process alive past the bound', () => 
       vi.useRealTimers()
       exit.mockRestore()
       spy.mockRestore()
-      currentHookWatchdog()?.disarm()
+      void currentHookWatchdog()?.disarm()
       resetHookWatchdog()
       if (prior !== undefined) process.env[NATIVE_FALLBACK_ENV] = prior
     }
@@ -381,7 +381,7 @@ describe('a second answer from this process schedules no exit', () => {
       vi.useRealTimers()
       exit.mockRestore()
       spy.mockRestore()
-      currentHookWatchdog()?.disarm()
+      void currentHookWatchdog()?.disarm()
       resetHookWatchdog()
       if (prior !== undefined) process.env[NATIVE_FALLBACK_ENV] = prior
     }
@@ -404,7 +404,7 @@ describe('one answer per process', () => {
       expect(writes).toEqual(['first'])
     } finally {
       spy.mockRestore()
-      currentHookWatchdog()?.disarm()
+      void currentHookWatchdog()?.disarm()
       resetHookWatchdog()
       if (prior !== undefined) process.env[NATIVE_FALLBACK_ENV] = prior
     }

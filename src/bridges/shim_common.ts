@@ -52,14 +52,12 @@ export const SHIM_WATCHDOG = `let shimWatchdog
 function shimArmWatchdog(mod) {
   if (typeof mod.armHookWatchdog === 'function') shimWatchdog = mod.armHookWatchdog()
 }
-// disarm() only ends the worker asynchronously, so the answer is claimed first; a lost claim means the worker is writing its own '{}' and ends the process, so this script parks and writes nothing. The park is bounded by a timer that is not unref'd, in case the worker died after taking the flag.
+// Claim after disarm(); a lost claim parks on a ref'd timer in case the worker died holding the flag.
 async function shimClaimAnswer() {
   const watchdog = shimWatchdog
   if (!watchdog) return
-  if (watchdog.claimAnswer()) {
-    watchdog.disarm()
-    return
-  }
+  await watchdog.disarm()
+  if (watchdog.claimAnswer()) return
   setTimeout(() => process.exit(0), ${SHIM_WATCHDOG_PARK_MS})
   await new Promise(() => {})
 }`

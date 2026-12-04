@@ -51,10 +51,10 @@ const probeAtArm = () => {
 const Orig = workerThreads.Worker
 workerThreads.Worker = class Gated extends Orig {
   constructor(src, opts) {
-    const watchdog = opts && opts.workerData && 'flag' in opts.workerData && typeof opts.workerData.delayMs === 'number'
+    const watchdog = opts && opts.workerData && 'flag' in opts.workerData && typeof opts.workerData.firesAt === 'number'
     if (!watchdog) { super(src, opts); return }
     log('armed-at ' + lastNow)
-    log('armed-fire ' + (lastNow + opts.workerData.delayMs))
+    log('armed-fire ' + opts.workerData.firesAt)
     if (!holdTimer) { super(src, opts); probeAtArm(); return }
     super(prelude + String.fromCharCode(10) + src, { ...opts, workerData: { ...opts.workerData, gate: gate.buffer } })
   }
