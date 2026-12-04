@@ -5,7 +5,7 @@
 
 # Mirrors the CI `secrets` job: same binary, config and flags.
 
-# With no ref lines, the commits HEAD adds beyond every remote ref are scanned.
+# With no ref lines, HEAD's whole history is scanned.
 
 set -euo pipefail
 
@@ -29,7 +29,7 @@ tree="$scratch/tracked"
 mkdir -p -- "$tree"
 GIT_INDEX_FILE="$scratch/index" git read-tree HEAD
 GIT_INDEX_FILE="$scratch/index" git checkout-index -a --prefix="$tree/"
-(cd "$tree" && gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner)
+(cd "$tree" && gitleaks dir . --config=.gitleaks.toml --redact --exit-code 1 --no-banner --verbose)
 
 input="$(cat)"
 if [[ -z "$input" ]]; then
@@ -41,7 +41,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   # A deleted ref adds no commits.
   if [[ "$local_sha" =~ $zero_re ]]; then continue; fi
   if [[ "$remote_sha" =~ $zero_re ]]; then
-    rev=("$local_sha" --not --remotes)
+    # A new ref scans its whole history: a remote-tracking ref may hold a commit this push still sends.
+    rev=("$local_sha")
   else
     rev=("$remote_sha..$local_sha")
   fi
@@ -51,7 +52,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     status=1
     continue
   fi
-  if ! (cd "$repo" && gitleaks git . --log-opts="${rev[*]}" --config=.gitleaks.toml --redact --exit-code 1 --no-banner --verbose) </dev/null; then
+  # Runs from the pushed tree so --config names the .gitleaks.toml being pushed, not the working copy.
+  if ! (cd "$tree" && gitleaks git "$repo" --log-opts="${rev[*]}" --config=.gitleaks.toml --redact --exit-code 1 --no-banner --verbose) </dev/null; then
     status=1
   fi
 done <<<"$input"

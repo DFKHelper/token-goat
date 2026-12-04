@@ -1,6 +1,6 @@
 /** The pre-push secret scan (.lefthook-scripts/secrets-push.sh) run for real on temp git repositories. Provenance: HAND-DERIVED. Each repository, its commits and the pushed ref lines are written here from the push rules in the script's header, not read from the script. The fake key is an AWS-shaped string built from a fixed suffix: it matches the default aws-access-token rule and is not a credential. */
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -93,7 +93,7 @@ describe.skipIf(!runnable)('secrets-push.sh range scan', () => {
     expect(r.status, r.out).toBe(0)
   })
 
-  it('treats a new branch as the commits no remote ref holds, so the key is found', () => {
+  it('treats a new branch as the commits its remote does not hold, so the key is found', () => {
     const r = scan(repo.dir, path.join(scratch, 'c'), `refs/heads/feature ${repo.removes} refs/heads/feature ${ZERO}\n`)
     expect(r.status, r.out).not.toBe(0)
     expect(r.out).toContain(repo.adds)
@@ -125,5 +125,29 @@ describe.skipIf(!runnable)('secrets-push.sh range scan', () => {
     const r = scan(repo.dir, dir, `refs/heads/main ${repo.removes} refs/heads/main ${repo.removes}\n`)
     expect(r.status, r.out).toBe(0)
     expect(existsSync(dir), 'the scratch copy outlived the scan').toBe(false)
+  })
+
+  it('scans a new branch from its whole history, so a commit another remote holds is still scanned', () => {
+    git(repo.dir, ['update-ref', 'refs/remotes/other/main', repo.adds])
+    try {
+      const r = scan(repo.dir, path.join(scratch, 'g'), `refs/heads/feature ${repo.removes} refs/heads/feature ${ZERO}\n`)
+      expect(r.status, r.out).not.toBe(0)
+      expect(r.out, 'the other remote hid the commit that adds the key').toContain(repo.adds)
+    } finally {
+      git(repo.dir, ['update-ref', '-d', 'refs/remotes/other/main'])
+    }
+  })
+
+  it('scans with the config the pushed commit records, not a loosened working-copy copy', () => {
+    const cfg = path.join(repo.dir, '.gitleaks.toml')
+    const recorded = readFileSync(cfg, 'utf8')
+    writeFileSync(cfg, `${recorded}\n[[allowlists]]\nregexes = ['''AKIA''']\n`)
+    try {
+      const r = scan(repo.dir, path.join(scratch, 'h'), `refs/heads/main ${repo.removes} refs/heads/main ${repo.base}\n`)
+      expect(r.status, r.out).not.toBe(0)
+      expect(r.out).toContain(repo.adds)
+    } finally {
+      writeFileSync(cfg, recorded)
+    }
   })
 })

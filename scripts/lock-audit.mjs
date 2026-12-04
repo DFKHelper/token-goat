@@ -11,7 +11,7 @@ const ADVISORY_ID = /\b(?:GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}|CVE-\d{4}-\d{
 /** The first `body` line that names `name` and a GHSA or CVE id: the review waiving its cooldown. */
 function advisoryReviewLine(body, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const named = new RegExp(`(?<![\\w@./-])${escaped}(?![\\w-])`)
+  const named = new RegExp(`(?<![\\w@./-])${escaped}(?![\\w-]|\\.[\\w-])`)
   return body.split('\n').find((line) => ADVISORY_ID.test(line) && named.test(line))?.trim() ?? null
 }
 

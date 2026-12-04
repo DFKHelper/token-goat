@@ -25,6 +25,7 @@ export function auditLockChange(options: {
   oldLock: unknown
   newLock: unknown
   overrides?: Record<string, unknown>
+  body?: string
   cooldownDays: number
   at: Date
   lookup: (name: string, version: string) => Promise<RegistryAnswer> | RegistryAnswer
