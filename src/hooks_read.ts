@@ -721,6 +721,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   if (filePath === undefined) return passOutput()
 
   const normalized = normalizePath(filePath)
+  // ICO files are non-text but aren't handled by the image pipeline's isImagePath list.
+  const isImageAsset = isImagePath(normalized) || path.extname(normalized).toLowerCase() === '.ico'
   const shown = displaySafePath(normalized)
   // The index key the session, snapshots and hints are keyed on is not always a path this host can open: on WSL a drive-letter key (a path typed as `C:\x`, or one recorded by an earlier version) names its mount. Every stat and read below goes through `onDisk`.
   const onDisk = hostPathOfIndexKey(normalized)
@@ -1237,7 +1239,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
 
   // Grep's cost/relevance depends on its pattern, not just the directory/file it's scoped to — re-scoping several Greps at the same path with different patterns is a legitimate workflow, so Grep is exempt from the count-based re-read dedup below (unlike a repeated whole-file Read).
-  if (event.toolName !== 'Grep' && !isImagePath(normalized) && wasFileReadThisSession(normalized)) {
+  if (event.toolName !== 'Grep' && !isImageAsset && wasFileReadThisSession(normalized)) {
     const entry = getSessionFileEntry(normalized)
     const editedPagingHint = entry?.wasEdited === true
       ? ' Recently edited -- run `git diff HEAD -- ' + quotedArg(shown) + '` or `token-goat changed --symbol` to inspect recent changes.'
@@ -1521,7 +1523,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     event.toolName !== 'Grep' &&
     size !== null &&
     !wasFileReadThisSession(normalized) &&
-    !isImagePath(normalized) &&
+    !isImageAsset &&
     !isDispatchedFileType(normalized)
   ) {
     const hints = loadConfig().hints
@@ -1531,7 +1533,13 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
 
   // Grep never reads/returns the whole file — its cost is the search pattern's match count, not the file's total size (same rationale as the re-read dedup exemption above), and estimateRequestedSlice() always reports 'unbounded' for it (no offset/limit on its schema), which would otherwise gate it on the full file size and hard-deny it with an "edit it anyway" message that makes no sense for a search operation.
-  if (event.toolName !== 'Grep' && size !== null && size >= LARGE_FILE_BYTES && !isImagePath(normalized) && !isDispatchedFileType(normalized)) {
+  if (
+    event.toolName !== 'Grep' &&
+    size !== null &&
+    size >= LARGE_FILE_BYTES &&
+    !isImageAsset &&
+    !isDispatchedFileType(normalized)
+  ) {
     // A genuine, bounded offset/limit request gates on the requested slice's size instead of the whole file's — a small window into a huge file should be let through. Whole-file requests (no offset/limit, or an unboundable window) keep gating on the real file size.
     const slice = estimateRequestedSlice(event, normalized)
     const gateSize = slice.kind === 'bytes' ? Math.min(slice.bytes, size) : size
@@ -1574,7 +1582,11 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   const fileStatSize = size ?? statSize(onDisk) ?? 0
   const isKnownFileType = DISPATCHED_FILE_TYPE_EXTS.has(fileTypeExt)
   // Same Grep exemption as the large-file gate above: this catch-all's per-type handlers (handleTxt/handleCsv/handleHtml/handleGenericLarge/handlePdf/handleOfficeBinary) block purely on the whole file's size/type, with no notion of a search pattern — without this, a Grep call would fall through from the exempted gate above straight into an equally tool-blind deny here for any large .txt/.log/.csv/.html/binary file.
-  if (event.toolName !== 'Grep' && !isImagePath(normalized) && (isKnownFileType || fileStatSize >= FILE_TYPE_THRESHOLDS.generic)) {
+  if (
+    event.toolName !== 'Grep' &&
+    !isImageAsset &&
+    (isKnownFileType || fileStatSize >= FILE_TYPE_THRESHOLDS.generic)
+  ) {
     // Same offset/limit honoring as above: gate the per-type handlers (handleTxt/handleCsv/ handleHtml/handleGenericLarge) on the requested slice's size when one was given.
     const ftSlice = estimateRequestedSlice(event, normalized)
     const ftEffectiveLength = ftSlice.kind === 'bytes' ? Math.min(ftSlice.bytes, fileStatSize) : fileStatSize
@@ -1602,13 +1614,19 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     }
   }
 
-  // Lightweight pre-tool-call check and runtime nudge for indexed and ranged reads on .xml / .dtsx / .ampkg / .xaml, .md, PowerShell (.ps1 / .psm1), and any indexed file where a read spans >80% Exempt dispatched non-code large file types (e.g. CSV, PDF, Office) that are handled by the universal file type handler.
+  // Lightweight pre-tool-call nudge for XML/DTSX/AMPKG/XAML, Markdown, PowerShell, and
+  // indexed non-image files read across >80%. Large CSV, PDF, and Office files use the universal handler.
   const isXmlNudge = /\.(xml|dtsx|ampkg|xaml)$/i.test(basename)
   const isDocNudge = /\.(md|mdx|markdown)$/i.test(basename)
   const isScriptNudge = /\.(ps1|psm1)$/i.test(basename)
 
   // Grep is exempt from pre-read nudges: it performs content searches, not reads.
-  if (event.toolName !== 'Grep' && !BINARY_FILE_TYPE_EXTS.has(fileTypeExt) && (!isKnownFileType || isXmlNudge)) {
+  if (
+    event.toolName !== 'Grep' &&
+    !isImageAsset &&
+    !BINARY_FILE_TYPE_EXTS.has(fileTypeExt) &&
+    (!isKnownFileType || isXmlNudge)
+  ) {
     const reqWindow = readRequestedSliceWindow(event)
     const lineCount = lineCountForSurgicalHint(normalized, fileStatSize, readPreimageText)
     const isSubstantial = fileStatSize >= 5 * 1024 || lineCount >= 50
