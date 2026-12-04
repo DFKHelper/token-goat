@@ -21,6 +21,7 @@ import { neutralizeSpokenMarkers, UNTRUSTED_FILE_TAG } from './injection_scan.js
 import { projectNotesFor } from './project_memory.js'
 import { fitSections } from './manifest_fit.js'
 import type { FitSection } from './manifest_fit.js'
+import { MAX_OPEN_TASK_ROWS, openTaskRows, taskState } from './task_list.js'
 
 /** Bound on how long we'll wait for `mem epoch` before giving up -- see {@link buildMemEpochSection}. The launcher is a `.cmd` file on Windows, so each call pays a cmd.exe start: 20 calls to an echo-only one took 93-213 ms with 3 stalls of 729-1043 ms on a loaded machine, and the earlier 800 ms cap dropped the epoch on those. 2000 ms clears the worst stall about twice over and stays a small share of SHIM_FALLBACK_TIMEOUT_MS.claudecode (src/bridges/shim_common.ts), the whole budget the Claude Code shim gives a spawned hook; tests/manifest_mem_epoch_shim.test.ts fails if the two drift apart. */
 export const MEM_EPOCH_TIMEOUT_MS = 2000
@@ -144,9 +145,12 @@ function buildManifestParts(
   const notes = projectNotesFor(cwd)
   const webRows = renderWebFetchRows(webFetches)
   const forRecovery = options?.forRecovery === true
+  const taskRows = openTaskRows(taskState.tasks, displaySafeText)
   const sections: FitSection[] = [
     { header: ['## Session context', `Files read: ${readFiles.length}`, `Files edited: ${editedFiles.length}`], priority: 0 },
     ...fileSection('### Edited files', editedFiles, (entry) => `- ${displaySafePath(entry.path)}`, 1),
+    // Open tasks are reserved (filled right after the session header, bounded to a quarter of the budget) with priority 2 behind it: up to 40 long edited-file rows (priority 1) can use the whole budget, and the checklist is the one thing the model cannot rebuild from the files it touched.
+    ...(taskRows.length === 0 ? [] : [{ header: ['', '### Open tasks (as this session last saw them; confirm with TaskList)'], rows: taskRows, priority: 2, reserved: true, maxRows: MAX_OPEN_TASK_ROWS }]),
     ...(notes === null ? [] : [notesSection(notes)]),
     ...fileSection('### Surgically read files (symbol/section reads, never read whole)', symbolOnlyFiles, renderSymbolReadRow, 3),
     ...fileSection('### Read files', readFiles, renderReadRow, 4),

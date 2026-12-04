@@ -4,6 +4,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Added
+
+- **The pre-compact manifest lists the session's open tasks.** Claude Code's `TaskCreate`, `TaskUpdate` and `TaskList` results are kept per session, and pending and in_progress tasks (in_progress first, at most 10 rows) appear under `### Open tasks (as this session last saw them; confirm with TaskList)` inside the existing `compact_assist.max_manifest_chars` budget. A task's new status comes from the host's `statusChange`, and a task reported `deleted` is dropped; no capture has shown a deletion, so that shape is unverified. Copilot CLI and Codex drop pre-compact output, so nothing changes there.
+
 ### Fixed
 
 - The generic indexed-read nudge skips binary image assets, including `.ico`.

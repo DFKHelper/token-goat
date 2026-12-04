@@ -1,0 +1,29 @@
+{
+  "session_id": "neutral-session-id",
+  "transcript_path": "/neutral/transcript.jsonl",
+  "cwd": "/neutral/project",
+  "prompt_id": "618f2635-a9e4-4ff6-a84c-97a12612e972",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "TaskUpdate",
+  "tool_input": {
+    "taskId": "2",
+    "status": "in_progress"
+  },
+  "tool_response": {
+    "success": true,
+    "taskId": "2",
+    "updatedFields": [
+      "status"
+    ],
+    "statusChange": {
+      "from": "pending",
+      "to": "in_progress"
+    }
+  },
+  "tool_use_id": "toolu_01VHE58ExSgecYNFHu8mHs1y",
+  "duration_ms": 9
+}

@@ -10,6 +10,7 @@ import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
 import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type SerializedSession, type VerificationRun } from './session.js'
+import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
 import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from './shared_memory_db.js'
 
@@ -271,6 +272,10 @@ function coerce(raw: unknown): SerializedSession {
       )
     : []
   const rangeIdentities = asRangeIdentities(o['fileLineRangeIdentities'])
+  // Subjects were redacted when stored, and the save path's redactSerializedJson backstop covers them again; here only the shape is checked.
+  const tasks = Array.isArray(o['tasks'])
+    ? (o['tasks'] as unknown[]).filter((t): t is TaskItem => typeof t === 'object' && t !== null && typeof (t as TaskItem).id === 'string' && typeof (t as TaskItem).subject === 'string' && typeof (t as TaskItem).status === 'string' && ((t as TaskItem).updated === undefined || typeof (t as TaskItem).updated === 'number'))
+    : []
   return {
     files,
     hintsShown,
@@ -293,6 +298,7 @@ function coerce(raw: unknown): SerializedSession {
     ...(seenImageHashes.length > 0 ? { seenImageHashes } : {}),
     ...(verificationRuns.length > 0 ? { verificationRuns } : {}),
     ...(typeof o['compactedAt'] === 'number' ? { compactedAt: o['compactedAt'] } : {}),
+    ...(tasks.length > 0 ? { tasks } : {}),
     ...(typeof o['created_ts'] === 'number' ? { created_ts: o['created_ts'] } : {}),
   }
 }
@@ -475,7 +481,14 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const fileLineRanges = mergeLineRanges(diskRanges, memRanges)
   const diskRangeEvasion = (disk.compactedAt ?? 0) === compactedAt ? (disk.readRangeEvasion ?? []) : []
   const memRangeEvasion = (mem.compactedAt ?? 0) === compactedAt ? (mem.readRangeEvasion ?? []) : []
-  // A file's range identity goes and comes with its ranges: the same epoch filter and cleared-file tombstones, this process's stamp over disk's, and none kept for a file left without ranges.
+  // A file's range identity goes and comes with its ranges: the same epoch filter and cleared-file tombstones, this process's stamp over disk's, and none kept for a file left without ranges. Tasks merge by id: a row only on disk survives (another hook process added it), and a shared id keeps the copy with the larger `updated` stamp, ties going to mem. A removal travels as a `deleted` tombstone row, so only a snapshot or an explicit delete can take a row away.
+  const taskById = new Map<string, TaskItem>()
+  for (const t of disk.tasks ?? []) taskById.set(t.id, t)
+  for (const t of mem.tasks ?? []) {
+    const prev = taskById.get(t.id)
+    if (prev === undefined || (t.updated ?? 0) >= (prev.updated ?? 0)) taskById.set(t.id, t)
+  }
+  const mergedTasks = taskById.size > 0 ? [...taskById.values()].slice(-MAX_STORED_TASKS) : undefined
   const rangedFiles = new Set(fileLineRanges.map(([path]) => path))
   const rawDiskIdentities = (disk.compactedAt ?? 0) === compactedAt ? (disk.fileLineRangeIdentities ?? []) : []
   const memIdentities = (mem.compactedAt ?? 0) === compactedAt ? (mem.fileLineRangeIdentities ?? []) : []
@@ -508,6 +521,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     outstandingAgentSpawns: mergeOutstandingAgentSpawns(disk.outstandingAgentSpawns ?? [], mem.outstandingAgentSpawns ?? []),
     // An accumulating collection, so union rather than pick a winner: two hook processes can each see a screenshot the other never did. Disk first, then mem, so the order stays oldest-to-newest and the cap evicts the oldest -- the same policy recordSeenImage applies in memory, applied again here because a union of two capped lists can exceed the cap.
     seenImageHashes: mergeSeenImageHashes(disk.seenImageHashes ?? [], mem.seenImageHashes ?? []),
+    ...(mergedTasks !== undefined ? { tasks: mergedTasks } : {}),
     ...(verificationRuns.length > 0 ? { verificationRuns } : {}),
     // Last-seen scalar, not an accumulating collection: prefer mem's value (this process's freshest observation) over disk's, since a newer write always supersedes an older one.
     ...(mem.lastTabContextDigest !== undefined

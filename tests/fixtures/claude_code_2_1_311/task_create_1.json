@@ -1,0 +1,24 @@
+{
+  "session_id": "neutral-session-id",
+  "transcript_path": "/neutral/transcript.jsonl",
+  "cwd": "/neutral/project",
+  "prompt_id": "618f2635-a9e4-4ff6-a84c-97a12612e972",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "TaskCreate",
+  "tool_input": {
+    "subject": "write parser",
+    "description": "write parser"
+  },
+  "tool_response": {
+    "task": {
+      "id": "1",
+      "subject": "write parser"
+    }
+  },
+  "tool_use_id": "toolu_01LEpwwivmFEccuZQomZcj8e",
+  "duration_ms": 12
+}
