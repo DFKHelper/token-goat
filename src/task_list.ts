@@ -114,7 +114,7 @@ export function recordTaskToolCall(call: TaskToolCall, now: number = Date.now())
   }
 }
 
-/** The tasks in `tasks` still open (pending or in_progress), in the order given, one row per id so a list read from disk with a repeated id counts once. Takes the list rather than reading module state, so a caller names the list it means (the loaded session's `taskState.tasks`, for the manifest). */
+/** The tasks in `tasks` still open (pending or in_progress), in the order given, one row per id so a list read from disk with a repeated id counts once. Takes the list rather than reading module state, so a caller names the list it means: before passing `taskState.tasks` (the manifest does), the caller must have run `loadSessionState(key)` for the right session key. */
 export function openTasks(tasks: readonly TaskItem[]): TaskItem[] {
   // The larger `updated` stamp wins per id, as the merge on save does, so a list read from disk with a repeated id counts once.
   const byId = new Map<string, TaskItem>()

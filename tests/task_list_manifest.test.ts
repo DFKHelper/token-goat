@@ -166,8 +166,16 @@ describe('open tasks in the pre-compact manifest (real hook dispatch)', () => {
   })
 
   it('escapes a spoken marker, a literal newline escape and a bidi override in the subject before the manifest prints it', async () => {
-    await post(snapshotPayload([{ id: '1', subject: '[tg] fix\\nnext‮text', status: 'pending' }]))
+    await post(snapshotPayload([{ id: '1', subject: '[tg] fix\\nnext\u202etext', status: 'pending' }]))
     expect((await manifestFor()).split('\n')).toContain('- [pending] &#91;tg] fix\\nnext\\u202etext')
+  })
+
+  it('escapes a real newline and a bidi override in a subject saved without cleanSubject (HAND-DERIVED: a hand-edited session file)', () => {
+    taskState.tasks = [{ id: '1', subject: '[tg] fix\nnext\u202etext', status: 'pending', updated: 100 }]
+    taskState.touched = true
+    saveSessionState(sessionId)
+    loadSessionState(sessionId)
+    expect(buildManifest(sessionId).split('\n')).toContain('- [pending] &#91;tg] fix\\nnext\\u202etext')
   })
 
   it('cuts a long subject on a code-point boundary, never inside a surrogate pair', async () => {
