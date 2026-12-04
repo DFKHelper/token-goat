@@ -91,6 +91,8 @@ function sandboxEnv(base: string, dataDir: string): Env {
     XDG_CONFIG_HOME: path.join(base, '.config'),
     TOKEN_GOAT_HOME: path.join(base, 'tg-home'),
     TOKEN_GOAT_HOOK_SERVER: '0',
+    // Off: each row judges a first read, which an earlier row's read of notes.md would turn into an advisory.
+    TOKEN_GOAT_CROSS_SESSION_READ_DEDUP: '0',
   }
 }
 
@@ -311,7 +313,7 @@ const ANCHORS: Record<string, { stdout: string | RegExp; exit?: number }> = {
   'copilot_cli|bash deny with toolArgs as a JSON string': { stdout: /^\{"permissionDecision":"deny"/ },
   'copilot_cli|the same bash failure twice (repeat notice)': { stdout: /^\{"additionalContext":"\[token-goat\] Bash just failed with the same error/ },
   'copilot_cli|edit failure (old_str not found)': { stdout: /^\{"additionalContext":"\[token-goat\] Edit failed: string not found in notes\.md/ },
-  'copilot_cli|view, remapped to Read with path to file_path': { stdout: /notes\.md\\" \\"/ },
+  'copilot_cli|view, remapped to Read with path to file_path': { stdout: /notes\.md::Alpha\\" --_section-read-receipt / },
   'copilot_cli|agent stop': { stdout: '{"decision":"allow"}' },
   'copilot_cli|subagent stop with a long report': { stdout: /^\{"modifiedResponse":"Here is what I found\.\\n```\\ngate output line 0/ },
   'copilot_cli|subagent start': { stdout: /^\{"additionalContext":"## Session briefing/ },

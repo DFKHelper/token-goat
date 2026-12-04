@@ -5,7 +5,7 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { logHintEmission, resetHintStats, resolvePendingHintsForEvent } from '../src/hint_stats.js'
+import { HINT_TEXT_REVISIONS, logHintEmission, resetHintStats, resolvePendingHintsForEvent } from '../src/hint_stats.js'
 import { getHintStatsSummary } from '../src/hint_stats_read.js'
 import { getHarnessName } from '../src/bridges/registry.js'
 import { configPath, globalDbPath } from '../src/constants.js'
@@ -146,10 +146,10 @@ describe('an emission still waiting on its verdict is not scored', () => {
     expireWindow(scored)
     getDb(globalDbPath())
       .prepare(
-        `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable)
-         VALUES (?, ?, ?, 'src/paths.ts', ?, 0, 1, 3, 100, 1)`,
+        `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, text_revision)
+         VALUES (?, ?, ?, 'src/paths.ts', ?, 0, 1, 3, 100, 1, ?)`,
       )
-      .run(REDIRECT, nonce(), getHarnessName(), Date.now())
+      .run(REDIRECT, nonce(), getHarnessName(), Date.now(), HINT_TEXT_REVISIONS[REDIRECT])
 
     const row = summaryFor(REDIRECT)
     expect(row.emitted).toBe(1)

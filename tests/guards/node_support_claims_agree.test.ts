@@ -106,9 +106,11 @@ describe('Node support claims', () => {
     const cases: [string, boolean][] = [
       ['22.9.0', false],
       ['22', false],
-      ['22.16', true],
-      ['22.16.0', true],
-      ['22.23.3', true],
+      ['22.16', false],
+      ['22.16.0', false],
+      ['22.23.3', false],
+      ['22.23.4', true],
+      ['22.23.10', true],
       ['23.0.0', true],
     ]
     for (const [version, expected] of cases) {

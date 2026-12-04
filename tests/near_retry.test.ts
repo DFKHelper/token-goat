@@ -181,10 +181,12 @@ describe('search retries near-word names on a miss', () => {
   })
 
   it('rereads matching text that does not fit the request-local cache budget', async () => {
-    const content = `parseFile${'x'.repeat(199_991)}`
-    expect(Buffer.byteLength(content, 'utf8')).toBe(200_000)
     for (let i = 0; i < 336; i++) {
-      const filePath = path.join(root, `cache-${String(i).padStart(3, '0')}.md`)
+      const tag = String(i).padStart(3, '0')
+      // Each file differs inside the preview window, or the search collapses byte-identical previews across files into one result.
+      const content = `parseFile ${tag}${'x'.repeat(199_987)}`
+      expect(Buffer.byteLength(content, 'utf8')).toBe(200_000)
+      const filePath = path.join(root, `cache-${tag}.md`)
       fs.writeFileSync(filePath, content)
       indexFileSync(filePath, globalDbPath())
     }

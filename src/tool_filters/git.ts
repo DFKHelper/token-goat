@@ -20,6 +20,7 @@ import {
   squeezeBlankLines,
 } from './helpers.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
+import { lockfileDiffSummary } from '../lockfiles.js'
 
 // git flags that take a value in the following token. When scanning argv for subcommand-identifying positional tokens (matches()/compress() subcommand detection), the value token of one of these must be skipped entirely, not scanned for a word that happens to match another filter's subcommand keyword -- e.g. `git commit -m "please push and rebase"` must never be mistaken for a `push`/`rebase` command just because that word appears inside the message text.
 const _GIT_VALUE_FLAGS = new Set([
@@ -622,6 +623,9 @@ function _compressGitDiffBody(stdout: string, stderr: string, maxHunksPerFile = 
       continue
     }
 
+    const lock = lockfileDiffSummary(blockLines[0] ?? '', hunks)
+    if (lock !== null) hunks = lock.rest
+
     const { hunks: cappedHunks, note: hunkCapNote } = _capHunksByDensity(hunks, maxHunksPerFile)
     hunks = cappedHunks
 
@@ -672,6 +676,7 @@ function _compressGitDiffBody(stdout: string, stderr: string, maxHunksPerFile = 
         }
       }
     }
+    if (lock !== null) compressedHunks.splice(1, 0, ...lock.lines)
     if (hunkCapNote) compressedHunks.push(hunkCapNote)
     outBlocks.push(compressedHunks.join('\n'))
   }

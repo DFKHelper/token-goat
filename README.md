@@ -111,7 +111,7 @@ The fastest way to reduce AI token costs is fixing these six, not writing shorte
 | Typoed `token-goat symbol getUserr` | `symbol` matches on exact name; a miss returns `No matches for 'getUserr'` (no fuzzy/auto-redirect) — use `token-goat find getUserr` for a typo-tolerant name lookup, or `token-goat semantic "<what it does>"` when you don't know the name at all |
 | `grep`/`rg` returns 50+ match lines | File-level summary: top 20 files by match count; full result cached, ~80% smaller |
 | Same "already read" hint fires on every re-read | Suppressed after first injection; SHA-256 fingerprinting prevents the same nag twice per session |
-| A file already read in another session is requested unchanged | With `hints.cross_session_read_dedup = true`, a project-scoped SHA-256 evidence record adds a compact advisory instead of replaying content. Changed files are named at startup for a fresh surgical read; cached bodies are never injected |
+| A file already read in another session is requested unchanged | On by default: a project-scoped SHA-256 evidence record adds a compact advisory instead of replaying content. Turn it off with `hints.cross_session_read_dedup = false` or `TOKEN_GOAT_CROSS_SESSION_READ_DEDUP=0`. Changed files are named at startup for a fresh surgical read; cached bodies are never injected |
 | `token-goat semantic` finds no indexed source match | It falls back to up to 100 recent, project-scoped, secret-redacted workspace-evidence entries. Vectors are created only for this explicit command and cached locally; results are labeled as cached evidence rather than live source |
 | Same bash command runs 3+ times in one session | Escalating warning: "ran 2×" on repeat, "WARNING: ran N×" by the third; output always cached |
 | Agent starts cold with no git context in a dirty repo | Branch, change counts, and 5 recent commits injected at startup (~50 tokens) |
@@ -373,7 +373,7 @@ Token-Goat's surgical commands (`read "file::symbol"`, `section "file::Heading"`
 
 ## Install
 
-**Requirements:** Node.js 22.16 or later, on any platform.
+**Requirements:** Node.js 22.23.4 or later (24.22.1 or later on Node 24, 26.12.1 or later on Node 26), on any platform. These are the releases that carry the October 2026 Node.js security fixes; `token-goat doctor` warns on an older one.
 
 ```
 npm install -g token-goat

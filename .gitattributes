@@ -6,3 +6,4 @@
 # match the index on every platform.
 * text=auto eol=lf
 *.pdf binary
+tests/fixtures/git_show_package_lock_7c1aef53d.diff.txt -whitespace

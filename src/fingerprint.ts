@@ -73,3 +73,9 @@ export function mtimeProvesUnchanged(entry: RowStamp, diskMtimeMs: number): bool
 export function mtimeEqualsRow(entry: RowStamp, diskMtimeMs: number): boolean {
   return entry.mtime !== 0 && diskMtimeMs / 1000 === entry.mtime
 }
+
+/** What a caller reads just before it hashes a file: the file's mtime in seconds, then the clock. The stat comes BEFORE the bytes are hashed, so the mtime is the stamp the hashed bytes carried (a stat after the hash could record the stamp of a later edit against the old bytes); the clock is read no later than the hash, so any edit made after the hash happened after it. */
+export interface PreHashStamp {
+  readonly mtimeSec: number
+  readonly clockSec: number
+}

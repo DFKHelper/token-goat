@@ -21,6 +21,7 @@ import { deliveredOutputBytes, clipToDeliveryCap } from './delivery_cap.js'
 import { foldDelivery, foldingEnabled, type FoldRow } from './fold_delivery.js'
 import { isStructuralRewriteAccepted, planMarkdownOutline, planSourceSkeleton } from './fold_structure.js'
 import { fileSubject, quotedArg } from './hint_suggestion_guard.js'
+import { fullRecallSizeNote } from './overflow_guard.js'
 import { foldDetail, type BodyFold } from './code_fold.js'
 import { redactSecrets } from './secret_redact.js'
 import { findProject } from './project.js'
@@ -378,11 +379,13 @@ async function maybeCompressCompoundOutput(
   const { body: untrusted, notices } = splitOwnTrailingNotices(compressed.text)
   const marker = compressed.withMarker(minNet).slice(compressed.text.length)
   // Checked against the redacted copy storeBashOutput writes below, which is what `bash-output --lines` reads.
+  let recallPointer = '\n[token-goat] full output: token-goat bash-output ' + id + ' --full'
+  recallPointer += fullRecallSizeNote(output)
   const body =
     fenceUntrusted(untrusted, UNTRUSTED_TOOL_TAG) +
     notices +
     marker +
-    '\n[token-goat] full output: token-goat bash-output ' + id + ' --full' +
+    recallPointer +
     elidedLinesPointer(id, () => redactSecrets(output).text, untrusted)
   // Unlike bash_runner's pipeline, this path appends a recall pointer on top of the filter's own marker, so `compressed.bytesSaved` (which prices in neither) is not what the model gains. Gate and record against the body actually emitted, matching the shared contract every other rewrite hook follows via isRewriteWorthwhile/emitRewrite.
   const emittedBytes = Buffer.byteLength(body, 'utf-8')
@@ -948,7 +951,9 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const delta = summarizeOutputDelta(priorEntry.output, output)
       if (delta !== null) {
         recordStat('session_hint', 0, 0)
-        return contextOutput(delta + ' — full output: token-goat bash-output ' + id + ' --full')
+        let deltaPointer = delta + ' — full output: token-goat bash-output ' + id + ' --full'
+        deltaPointer += fullRecallSizeNote(output)
+        return contextOutput(deltaPointer)
       }
     }
     // A curl of an HTML page is folded before the ansi-only pass, since the ansi pass alone cannot help a page that carries no escape codes at all.

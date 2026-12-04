@@ -21,7 +21,7 @@ function withinFusionWindow(aStart: number, aEnd: number, bStart: number, bEnd: 
 /** Fuses ranked results from multiple search channels using Reciprocal Rank Fusion (RRF). Consolidates overlapping or identical hits from different angles and ranks by multi-channel consensus. Each channel contributes at most once per fused item (using its highest rank) to prevent single-channel clustering from artificially inflating consensus scores. */
 export function fuseChannelHits(
   channelHitsMap: Map<SearchChannel, ChannelHit[]>,
-  options: { limit?: number | undefined; k?: number | undefined; minScore?: number | undefined; weightOf?: ((filePath: string) => number) | undefined } = {},
+  options: { limit?: number | undefined; k?: number | undefined; minScore?: number | undefined; weightOf?: ((filePath: string) => number) | undefined; collapseCopies?: boolean | undefined } = {},
 ): FusedSearchResult[] {
   if (options.limit === 0) return [];
 
@@ -213,5 +213,33 @@ export function fuseChannelHits(
       (a.name ?? '').localeCompare(b.name ?? ''),
   );
 
-  return results.slice(0, limit);
+  // A caller that reorders rows after fusing (parallel_search sinks gone files) collapses afterwards, so a gone row never absorbs its live copy.
+  return (options.collapseCopies === false ? results : collapseIdenticalCopies(results)).slice(0, limit);
+}
+
+/** Collapses results whose preview is byte-identical across distinct files into the first (highest-scored) one, noting the dropped copies on its preview; same-file repeats stay separate. */
+export function collapseIdenticalCopies(results: FusedSearchResult[]): FusedSearchResult[] {
+  const firstByPreview = new Map<string, FusedSearchResult>();
+  const copiesOf = new Map<FusedSearchResult, number>();
+  const kept: FusedSearchResult[] = [];
+  for (const result of results) {
+    const first = result.preview ? firstByPreview.get(result.preview) : undefined;
+    if (first && first.filePath !== result.filePath) {
+      copiesOf.set(first, (copiesOf.get(first) ?? 0) + 1);
+      continue;
+    }
+    if (result.preview && !first) firstByPreview.set(result.preview, result);
+    kept.push(result);
+  }
+  return kept.map((result) => {
+    const copies = copiesOf.get(result);
+    if (!copies) return result;
+    // The CLI prints matchPreview in place of preview for a text-matched result, so the note goes on both.
+    const note = ` (+${copies} copies)`;
+    return {
+      ...result,
+      preview: `${result.preview}${note}`,
+      ...(result.matchPreview !== undefined ? { matchPreview: `${result.matchPreview}${note}` } : {}),
+    };
+  });
 }

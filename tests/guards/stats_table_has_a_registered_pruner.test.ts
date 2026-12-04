@@ -32,6 +32,18 @@ describe('the stats table has a registered, wired-in, read-back-complete pruner 
     )
   })
 
+  it('every telemetry table created in stats.ts or the lazy input_key_drift.ts has a retention DELETE in stats.ts, not only `stats`', () => {
+    // HAND-DERIVED exemptions, each verified by reading its DDL in stats.ts: stats_daily_rollup is one row per (day, kind, harness, tg_version) and is the pruner's own aggregate; stats_maintenance and stats_flags hold a fixed handful of keyed rows.
+    const exempt = new Set(['stats_daily_rollup', 'stats_maintenance', 'stats_flags'])
+    const driftSrc = readFileSync(new URL('../../src/input_key_drift.ts', import.meta.url), 'utf-8')
+    const tables = [...(STATS_SRC + driftSrc).matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1] as string)
+    expect(tables, 'the scan must find the telemetry tables at all, or an empty list passes vacuously').toEqual(expect.arrayContaining(['stats', 'unmapped_tools', 'unmapped_input_keys']))
+    for (const table of tables) {
+      if (exempt.has(table)) continue
+      expect(STATS_SRC, `${table} is created but stats.ts has no \`DELETE FROM ${table} WHERE\`: an unpruned telemetry table grows forever`).toMatch(new RegExp(`DELETE FROM ${table} WHERE`))
+    }
+  })
+
   it('recordStat calls the throttled maintenance wrapper, so the prune is actually reachable from the live write path, not just defined and never invoked', () => {
     const body = functionBody(STATS_SRC, 'export function recordStat')
     expect(body, 'recordStat must call maybeRunStatsMaintenance -- a pruner that exists but is never called from the write path is the same defect as no pruner at all').toMatch(

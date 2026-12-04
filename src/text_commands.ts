@@ -20,6 +20,7 @@ import { echoedValue } from './hint_suggestion_guard.js'
 import { foldPath, requirePositiveStrictInt } from './util.js'
 import { suggestPackageNames } from './util_suggest.js'
 import { detectWalkMode } from './walk_mode.js'
+import { LOCK_PRIORITY } from './lockfiles.js'
 import { cmdTodo } from './text_todo.js'
 import { cmdTrace, isPathUnderRoot } from './text_trace.js'
 import { cmdLogfold } from './text_logfold.js'
@@ -43,16 +44,6 @@ export interface DepEntry {
   version: string
   kind: 'direct' | 'transitive' | 'unknown'
 }
-
-const LOCK_PRIORITY = [
-  'package-lock.json',
-  'yarn.lock',
-  'pnpm-lock.yaml',
-  'poetry.lock',
-  'uv.lock',
-  'Pipfile.lock',
-  'Cargo.lock',
-] as const
 
 export function findLockfile(startPath: string): { file: string; others: string[] } | null {
   const stat = fs.statSync(startPath, { throwIfNoEntry: false })

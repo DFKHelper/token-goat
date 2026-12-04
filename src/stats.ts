@@ -667,6 +667,12 @@ export function rollupAndPruneStats(db: SqliteDatabase, retentionDays: number = 
       } catch {
         // Table may not exist yet on pre-migration database
       }
+      try {
+        const keysCutoff = Math.floor(Date.now() / 1000) - UNMAPPED_TOOL_RETENTION_DAYS * 86400
+        db.prepare(`DELETE FROM unmapped_input_keys WHERE last_seen < ?`).run(keysCutoff)
+      } catch {
+        // Its own try so an unmapped_tools failure cannot skip it; the table is created lazily on first drift and may not exist yet.
+      }
     })
     run(cutoffTs)
   } catch {
@@ -867,6 +873,7 @@ function recordStatWriteFailure(kind: string, err: unknown, dir: string = dataDi
     // Best-effort out-of-band sink -- if even this fails, there is nowhere else for it to go.
   }
 }
+export { recordStatWriteFailure }
 
 // getDb()'s connection to global.db is shared with the indexer and worker and gets db.ts's connectionWaitBudgets busy_timeout on purpose (initConnection): 15000ms in the worker and the CLI, the hook's 250ms in a hook process; telemetry writes (recordStat, recordSemanticQuery) have the opposite contract -- a lost row costs a measurement, never a result, so withTelemetryWriteDb gives each write its own short-budget connection, opened and closed per call, instead of ever waiting out indexing's contention. 200ms is sized against the hook path's own ~65-92ms synchronous cost, not against 15000ms.
 const STATS_WRITE_BUSY_TIMEOUT_MS = 200

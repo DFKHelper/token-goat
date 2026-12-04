@@ -92,6 +92,9 @@ let _filesFullReadCountAtLoad = new Map<string, number>()
 // Hint fingerprints already emitted this session (dedup, matches session.py mark_hint_seen / has_hint_fingerprint).
 let _hintsShown = new Set<string>()
 
+// Hint scopes whose trigger this process changed since load, so the session merge lets this process's trigger beat disk's for them and disk's beat a merely carried one.
+export const hintScopesTouched = new Set<string>()
+
 // sessionId -> number of scheduled prompts observed. The prompt marker is a scheduler identifier in some hosts, so it cannot reliably represent the number of deliveries.
 let _scheduledPromptCounts = new Map<string, number>()
 
@@ -377,6 +380,20 @@ export function wasHintShown(hintKey: string): boolean {
 /** Mark `hintKey` as shown so a later {@link wasHintShown} returns true. */
 export function markHintShown(hintKey: string): void {
   _hintsShown.add(hintKey)
+}
+
+/** Matches a `hint_once:` hintsShown entry (scope, '#', 16-hex trigger digest); group 1 is the scope. Any other entry is its own scope. */
+export const HINT_ONCE_ENTRY = /^(hint_once:.*)#[0-9a-f]{16}$/
+
+/** Keep the latest trigger for `scope` (a hint's category and key) in one hintsShown entry, replacing the previous trigger's. True when the trigger differs from the stored one. */
+export function setHintTrigger(scope: string, trigger: string): boolean {
+  const onceScope = 'hint_once:' + scope
+  const entry = onceScope + '#' + shortFingerprint(trigger)
+  if (_hintsShown.has(entry)) return false
+  for (const k of _hintsShown) if (k.replace(HINT_ONCE_ENTRY, '$1') === onceScope) _hintsShown.delete(k)
+  _hintsShown.add(entry)
+  hintScopesTouched.add(onceScope)
+  return true
 }
 
 /** Record one scheduled-prompt delivery and return its session-local occurrence number. */
@@ -982,6 +999,7 @@ export function importSessionState(s: SerializedSession): void {
   _filesAtLoad = new Map(Array.from(_files, ([key, e]) => [key, e.readCount]))
   _filesFullReadCountAtLoad = new Map(Array.from(_files, ([key, e]) => [key, e.fullReadCount ?? 0]))
   _hintsShown = new Set(s.hintsShown)
+  hintScopesTouched.clear()
   _scheduledPromptCounts = new Map(s.scheduledPromptCounts ?? [])
   _webFetches = new Map(s.webFetches)
   _bashOutputs = new Map(s.bashOutputs)
@@ -1015,6 +1033,7 @@ registerReset(() => {
   _filesAtLoad = new Map()
   _filesFullReadCountAtLoad = new Map()
   _hintsShown = new Set()
+  hintScopesTouched.clear()
   _scheduledPromptCounts = new Map()
   _webFetches = new Map()
   _bashOutputs = new Map()

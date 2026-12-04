@@ -7,7 +7,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { redactIfDotenv } from './dotenv_redact.js'
 import { redactSecrets } from './secret_redact.js'
 import { embedTexts, isAvailable } from './embeddings.js'
-import { decodeSource, ensureDirSync, statSize } from './util.js'
+import { atomicWriteText, decodeSource, ensureDirSync, statSize, withFileLock } from './util.js'
 
 const MAX_ENTRIES = 500
 const MAX_TEXT_BYTES = 128 * 1024
@@ -36,30 +36,63 @@ function hash(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex')
 }
 
-function load(): EvidenceEntry[] {
+/** What reading the cache file found: `absent` and `ok` are safe to write over, `corrupt` is not a cache at all (its bytes must be kept aside first), `unreadable` is a file that may be fine but could not be read now. */
+type CacheRead = { state: 'ok' | 'absent' | 'corrupt' | 'unreadable'; entries: EvidenceEntry[] }
+
+function isEntry(entry: unknown): entry is EvidenceEntry {
+  return typeof entry === 'object' && entry !== null &&
+    typeof (entry as EvidenceEntry).id === 'string' &&
+    typeof (entry as EvidenceEntry).projectRoot === 'string' &&
+    typeof (entry as EvidenceEntry).source === 'string' &&
+    ((entry as EvidenceEntry).representation === 'file' || (entry as EvidenceEntry).representation === 'tool-output') &&
+    typeof (entry as EvidenceEntry).contentHash === 'string' &&
+    typeof (entry as EvidenceEntry).text === 'string' &&
+    typeof (entry as EvidenceEntry).createdAt === 'number' &&
+    ((entry as EvidenceEntry).embedding === undefined || typeof (entry as EvidenceEntry).embedding === 'string')
+}
+
+function readCache(): CacheRead {
+  let raw: string
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(cachePath(), 'utf8'))
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((entry): entry is EvidenceEntry =>
-      typeof entry === 'object' && entry !== null &&
-      typeof (entry as EvidenceEntry).id === 'string' &&
-      typeof (entry as EvidenceEntry).projectRoot === 'string' &&
-      typeof (entry as EvidenceEntry).source === 'string' &&
-      ((entry as EvidenceEntry).representation === 'file' || (entry as EvidenceEntry).representation === 'tool-output') &&
-      typeof (entry as EvidenceEntry).contentHash === 'string' &&
-      typeof (entry as EvidenceEntry).text === 'string' &&
-      typeof (entry as EvidenceEntry).createdAt === 'number' &&
-      ((entry as EvidenceEntry).embedding === undefined || typeof (entry as EvidenceEntry).embedding === 'string'),
-    )
+    raw = fs.readFileSync(cachePath(), 'utf8')
+  } catch (err) {
+    return { state: (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unreadable', entries: [] }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
   } catch {
-    return []
+    return { state: 'corrupt', entries: [] }
+  }
+  if (!Array.isArray(parsed)) return { state: 'corrupt', entries: [] }
+  return { state: 'ok', entries: parsed.filter(isEntry) }
+}
+
+function load(): EvidenceEntry[] {
+  return readCache().entries
+}
+
+/** Moves a cache file that does not parse to a sibling name so its bytes stay recoverable, and says whether the live name is now free. One fixed sibling name bounds the leftovers at one file, so a second corruption replaces the first. */
+function setCorruptCacheAside(): boolean {
+  try {
+    fs.renameSync(cachePath(), `${cachePath()}.corrupt`)
+    return true
+  } catch {
+    return false
   }
 }
 
-function save(entries: readonly EvidenceEntry[]): void {
+/** Read-modify-write of the cache under a cross-process lock, written through a temp file and rename so a concurrent reader never sees a torn file. Every hook is its own process, so an unlocked rewrite loses a concurrent record. Writes nothing when the file could not be read (it would drop what it holds) or the lock was not won in time: evidence caching is an optimization and must never block the caller. A file that does not parse is kept aside, then replaced. */
+function updateCache(change: (entries: EvidenceEntry[]) => EvidenceEntry[]): void {
   try {
     ensureDirSync(dataDir())
-    fs.writeFileSync(cachePath(), JSON.stringify(entries.slice(0, MAX_ENTRIES)), 'utf8')
+    // limit: a record is dropped when the lock stays held past the wait revisit-when: evidence misses show up under parallel sessions
+    withFileLock(`${cachePath()}.lock`, () => {
+      const current = readCache()
+      if (current.state === 'unreadable') return
+      if (current.state === 'corrupt' && !setCorruptCacheAside()) return
+      atomicWriteText(cachePath(), JSON.stringify(change(current.entries).slice(0, MAX_ENTRIES)))
+    })
   } catch {
     // Evidence caching is an optimization and must never block the caller.
   }
@@ -96,13 +129,14 @@ export function recordEvidence(input: {
     text,
     createdAt: Date.now(),
   }
-  const entries = load().filter((candidate) =>
-    candidate.projectRoot !== projectRoot ||
-    candidate.source !== source ||
-    candidate.representation !== input.representation,
-  )
-  entries.unshift(entry)
-  save(entries)
+  updateCache((entries) => [
+    entry,
+    ...entries.filter((candidate) =>
+      candidate.projectRoot !== projectRoot ||
+      candidate.source !== source ||
+      candidate.representation !== input.representation,
+    ),
+  ])
   return entry
 }
 
@@ -191,7 +225,7 @@ export async function searchEvidenceSemantically(projectRoot: string, query: str
     }
     if (missing.length > 0) {
       const updated = new Map(entries.map((entry) => [entry.id, entry]))
-      save(load().map((entry) => updated.get(entry.id) ?? entry))
+      updateCache((current) => current.map((entry) => updated.get(entry.id) ?? entry))
     }
 
     const queryValues = Float32Array.from(queryVector)

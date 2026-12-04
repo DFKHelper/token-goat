@@ -25,6 +25,22 @@ vi.mock('../src/fingerprint.js', async (importOriginal) => {
   }
 })
 
+const rewrite = vi.hoisted(() => ({ name: null as string | null, content: '', mtimeSec: 0 }))
+// Provenance: HAND-DERIVED the wrapper rewrites the armed file to its second version, with an mtime 10 s older than the first, straight after the first read of it returns, which is the window between indexFileSync's read and its stat.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>()
+  const readFileSync = ((p: unknown, ...rest: unknown[]) => {
+    const result = (actual.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)
+    if (rewrite.name !== null && path.basename(String(p)) === rewrite.name) {
+      rewrite.name = null
+      actual.writeFileSync(String(p), rewrite.content)
+      actual.utimesSync(String(p), rewrite.mtimeSec, rewrite.mtimeSec)
+    }
+    return result
+  }) as typeof actual.readFileSync
+  return { ...actual, readFileSync, default: { ...actual, readFileSync } }
+})
+
 const FUTURE = 4_000_000_000
 const OLD = 1_000_000_000
 const BEFORE = 'export const value = 1\n'
@@ -79,6 +95,7 @@ beforeEach(() => {
 afterEach(() => {
   runTeardown([
     () => vi.restoreAllMocks(),
+    () => { rewrite.name = null },
     () => getDb(dbPath).close(),
     () => fs.rmSync(projectDir, { recursive: true, force: true }),
     () => {
@@ -157,5 +174,21 @@ describe('reconcileProject racy-clean mtime gate', () => {
 
     expect(result.changed.map((p) => path.basename(p))).not.toContain('loose.ts')
     expect(hashed.calls, 'an unambiguous untracked file was hashed').toBe(0)
+  })
+
+  it('reports a file rewritten between indexFileSync reading it and stamping it, when the rewrite left an older mtime', () => {
+    // HAND-DERIVED: first version mtime OLD, second version mtime OLD - 10, written inside indexFileSync's read-to-stat window.
+    fs.writeFileSync(path.join(projectDir, 'raced_read.ts'), BEFORE)
+    fs.utimesSync(path.join(projectDir, 'raced_read.ts'), OLD, OLD)
+    git('add', '-A')
+    rewrite.name = 'raced_read.ts'
+    rewrite.content = AFTER
+    rewrite.mtimeSec = OLD - 10
+
+    indexFileSync(resolveIndexPath('raced_read.ts', projectDir), dbPath)
+
+    const result = sweep('raced_read.ts')
+
+    expect(result.changed.map((p) => path.basename(p))).toContain('raced_read.ts')
   })
 })

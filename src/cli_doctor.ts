@@ -8,7 +8,7 @@ import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
 import { spawnResolvedSync } from './process_util.js'
 import { displaySafeText } from './paths.js'
-import { PACKAGE_NAME } from './version.js'
+import { ISSUES_URL, PACKAGE_NAME } from './version.js'
 import { compareSemver } from './cli_upgrade.js'
 import { serverStatuses } from './hook_client.js'
 import { checkBuild } from './build_stamp.js'
@@ -45,6 +45,7 @@ import { nonTreeSitterLanguageCount, TREE_SITTER_LANGUAGES } from './parser_type
 import { checkSymbolBodySize } from './symbol_body_probe.js'
 import { getDb } from './db.js'
 import { HOOK_PROBE_ENV, firstReceiptShownAt, readUnmappedTools, pruneStalePatternCoveredUnmappedTools } from './stats.js'
+import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
 import { checkNativeHooks } from './cli_doctor_native.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
@@ -58,7 +59,7 @@ import { checkInstructionGates, checkHarnessCacheEfficiency } from './cli_doctor
 import { checkHarnessSessionStorage, checkAntivirusExclusionPosture, startWindowsDefenderExclusionQuery } from './cli_doctor_harness_perf.js'
 import { repairBlocker, runDoctorRepair } from './cli_doctor_repair.js'
 export { autoReclaimRow, repairBlocker, runDoctorRepair, type DoctorRepairResult } from './cli_doctor_repair.js'
-import { checkSecurityPosture } from './cli_doctor_security.js'
+import { checkNodeSecurityFixes, checkSecurityPosture } from './cli_doctor_security.js'
 import { stripBom } from './jsonc_text.js'
 import { echoedValue, fencedCommand } from './hint_suggestion_guard.js'
 
@@ -733,6 +734,29 @@ const UNMAPPED_TOOL_SAMPLE = 5
 /** A near-miss not observed within this window is treated as resolved residue (e.g. the mapping was added in a later release), not a live bridge failure. */
 const UNMAPPED_TOOL_MAX_AGE_DAYS = 7
 
+/** Warn when a tool that always names a file (Read, Edit, Write, NotebookEdit) reached a hook with no readable path but with a path-like key the hooks do not map, seen within the retention window: the host has probably renamed that key, so dedup hints, image shrink and read refusals are silently off for it. Keys only; names go through echoedValue. There is no config key that maps an input key, so the next step is a report. */
+export function checkUnmappedInputKeys(dbPath: string, options?: { maxAgeDays?: number; nowSecs?: number }): DoctorResult {
+  const name = 'Tool input keys'
+  if (!fs.existsSync(dbPath)) return { name, status: 'ok', message: 'no database yet' }
+  try {
+    const nowSecs = options?.nowSecs ?? Math.floor(Date.now() / 1000)
+    const maxAgeSecs = (options?.maxAgeDays ?? UNMAPPED_TOOL_MAX_AGE_DAYS) * 86400
+    const live = readUnmappedInputKeys(dbPath).filter((r) => !(r.last_seen > 0 && nowSecs - r.last_seen > maxAgeSecs))
+    if (live.length === 0) return { name, status: 'ok', message: 'no pathless Read, Edit, Write or NotebookEdit call carried an unmapped path key' }
+    const shown = live
+      .slice(0, UNMAPPED_TOOL_SAMPLE)
+      .map((r) => `${r.harness} sent ${echoedValue(r.tool_name)} with unmapped path key ${echoedValue(r.key_name)} (${r.hits}x)`)
+    const more = live.length > UNMAPPED_TOOL_SAMPLE ? ` (+${live.length - UNMAPPED_TOOL_SAMPLE} more)` : ''
+    return {
+      name,
+      status: 'warn',
+      message: `${shown.join('; ')}${more} -- the host likely renamed that key, so read hints and image shrink are off for those calls; no config key maps it, so open an issue at ${ISSUES_URL} naming the host, tool and key above`,
+    }
+  } catch (e) {
+    return { name, status: 'warn', message: `could not read the input-key histogram: ${extractErrorMessage(e)}` }
+  }
+}
+
 /** Report the tool names that reached token-goat's hooks and matched no handler. This is the only bridge check here that is not a restatement of a belief. `bridges-status` says which events a bridge *should* wire; the harness fixture matrix says what a payload *should* look like; the Copilot shape manifest says what the vendor *declares*. Each of those was written from the same understanding that produced the bridge, so a bridge built on a misunderstanding agrees with all three -- which is exactly how four separate features shipped wired, tested, green and inert. This one reads back what a harness actually sent. A warning fires only for a *near miss*: a name that differs from one token-goat handles by case or separators alone, e.g. `bash` arriving where `Bash` is handled. That is the fingerprint of a bridge's tool-rename step not being applied, and it is the only inference available without knowing what the harness meant. Everything else is reported as-is rather than judged: a name with no handler is usually just a tool token-goat has nothing to say about. A row whose near miss equals its own tool name is not a near miss at all -- the dispatcher returns before recording when a handler asked for that exact spelling, so such a row can only come from a database written by an older or in-development build. Warning on it would print a sentence that contradicts itself (sent "Bash" where "Bash" is handled) and would never clear, so it falls through to the informational line instead. */
 export function checkUnmappedTools(dbPath: string, options?: { maxAgeDays?: number; nowSecs?: number }): DoctorResult {
   const name = 'Tool names'
@@ -859,6 +883,7 @@ function collectDoctorRows(
   // Basic checks
   results.push(checkInstall())
   results.push(checkBuild())
+  results.push(checkNodeSecurityFixes())
   results.push(checkTsCompiler())
   results.push(checkTreeSitter())
   results.push(checkStrayClaudeMdBlocks())
@@ -875,6 +900,7 @@ function collectDoctorRows(
   results.push(checkHookLatency(path.join(actualDataDir, 'global.db')))
   results.push(checkDeferredSessionStarts(path.join(actualDataDir, 'global.db')))
   results.push(checkUnmappedTools(path.join(actualDataDir, 'global.db')))
+  results.push(checkUnmappedInputKeys(path.join(actualDataDir, 'global.db')))
   results.push(checkSavingsReceipt(path.join(actualDataDir, 'global.db')))
 
   const actualConfigPath = configPath || defaultConfigPath()
@@ -944,6 +970,7 @@ export function printDoctorResults(results: DoctorResult[]): void {
 
   const categoryMap: Record<string, string> = {
     Installation: 'System & Runtime',
+    Node: 'System & Runtime',
     TypeScript: 'System & Runtime',
     'Tree-sitter': 'System & Runtime',
     Worker: 'System & Runtime',

@@ -18,7 +18,7 @@ import { buildEmbeddingBoundaries } from './embedding_boundaries.js'
 import { EMBED_FINGERPRINT } from './embed_fingerprint.js'
 import { isEmbeddableDocument, extractEmbeddableDocumentText, isDocumentRefusal, isTransientDocumentRefusal } from './doc_embed_extract.js'
 import { MAX_DOCUMENT_WORK_MILLIS } from './document_refusal.js'
-import { fingerprintContent } from './fingerprint.js'
+import { fingerprintContent, type PreHashStamp } from './fingerprint.js'
 import { pathEqClause } from './sql_path.js'
 import { hasSkipSegmentBelowRoot } from './skip_scope.js'
 import { normalizeSourceText } from './source_text.js'
@@ -595,14 +595,15 @@ function writeParseResult(
   content: Buffer,
   result: ParseResult,
   dbPath: string,
+  stamp: PreHashStamp,
   precomputedSha?: string,
 ): void {
   const db = getDb(dbPath)
 
   // Hash the SAME raw bytes that were actually parsed, not a fresh disk re-read: if the file changes between the parse read and this write, a re-read here would record a SHA that does not match the symbols/refs actually written below, and the worker's SHA-gated incremental drain would skip reindexing a file whose stored SHA happens to match a later version, leaving it permanently stuck with stale symbols. Takes the raw Buffer (not the utf8-decoded string used for parsing) so this SHA is computed over the same bytes worker.ts's gate hashes via fingerprintFile() -- a lossy utf8 decode/re-encode round-trip on invalid-UTF-8 content would otherwise produce a different digest than hashing the raw bytes directly, permanently defeating the gate for any such file. writeParseResult's only caller (indexFileSync) always has a successfully-read Buffer in hand by the time it calls this -- a read failure returns or throws before reaching this call -- so there is never a "content is unreadable" case to fall back to a disk re-read for.
   const sha = precomputedSha ?? fingerprintContent(content)
-  const mtime = safeMtime(filePath)
-  const now = Date.now() / 1000
+  const mtime = stamp.mtimeSec
+  const now = stamp.clockSec
 
   // embed_sha is the OTHER freshness key this same row carries (see files.embed_sha / makeIndexer in worker.ts): it answers "were the current chunks/vectors embedded from this exact content", independent of files.parser_sha answering "did this extractor version write the symbol/ref rows below". A parser-only reparse -- this write happening because parser_sha was stale while the bytes on disk never moved -- must not silently reset that independent answer to unknown. Read the prior row BEFORE deleteFileRows below removes it: once the DELETE runs there is nothing left to read this from, and the whole point is to carry it across that delete.
   const priorRow = db
@@ -659,14 +660,26 @@ function writeParseResult(
   writeAll.immediate()
 }
 
+/** Bytes a caller already read, with the {@link PreHashStamp} it took before that read and, for the worker, the SHA its freshness gate computed over those bytes; see {@link indexFileSync}. A missing stamp means the caller could not stat the file before reading it, so the row records mtime 0, which the racy gate never trusts. */
+export interface PreReadBytes {
+  readonly bytes: Buffer
+  readonly stamp?: PreHashStamp | undefined
+  readonly sha?: string
+}
+/** The stamp a parse takes before it reads a file's bytes: the mtime (0 when the file cannot be statted, which the racy gate never trusts), then the clock. Same stamp as reconcile.ts readPreHashStamp, kept here so this eager module does not import the reconcile code. */
+export function readParseStamp(filePath: string): PreHashStamp {
+  let mtimeSec = 0
+  try {
+    mtimeSec = fs.statSync(filePath).mtimeMs / 1000
+  } catch {
+    // Unstattable: the 0 above is the answer.
+  }
+  return { mtimeSec, clockSec: Date.now() / 1000 }
+}
+
 /** Synchronous index: consume a supplied byte snapshot or read, parse, and persist one file's rows. An ENOENT on the direct-read path is skipped; other read failures propagate to the caller. */
-// Confinement-pinned read_commands callers pass bytes only after checking file identity; the worker passes the same bytes and their precomputed SHA from its freshness gate so parsing and persistence neither reopen nor rehash that snapshot. Other callers omit the snapshot and retain this function's own read and hash.
-export function indexFileSync(
-  rawPath: string,
-  dbPath: string = globalDbPath(),
-  preReadBytes?: Buffer,
-  preReadSha?: string,
-): void {
+// Confinement-pinned read_commands callers pass bytes only after checking file identity, with the stamp they took before that read; the worker passes the same bytes, the stamp it took before hashing and the SHA from its freshness gate, so parsing and persistence neither reopen nor rehash that snapshot and the row records the mtime of the bytes indexed. Other callers omit the snapshot and this function stamps, reads and hashes the file itself.
+export function indexFileSync(rawPath: string, dbPath: string = globalDbPath(), preRead?: PreReadBytes): void {
   // Every symbols/refs/files row this call writes derives from this one spelling, so the whole parse side of the index agrees on a single name for the file. See canonicalizeIndexPath.
   const filePath = canonicalizeIndexPath(rawPath)
   const ixCfg = loadConfig().indexing
@@ -678,9 +691,11 @@ export function indexFileSync(
     return
   }
   const pathLanguage = detectLanguage(filePath)
+  // Stamped before the bytes are read, so the row's mtime is the one those bytes carry; a rewrite after the read must not be recorded under them.
+  const stamp = preRead === undefined ? readParseStamp(filePath) : (preRead.stamp ?? { mtimeSec: 0, clockSec: Date.now() / 1000 })
   let raw: Buffer
-  if (preReadBytes !== undefined) {
-    raw = preReadBytes
+  if (preRead !== undefined) {
+    raw = preRead.bytes
   } else {
     try {
       raw = fs.readFileSync(filePath)
@@ -692,13 +707,7 @@ export function indexFileSync(
   const content = decodeSource(raw)
   const language = refineLanguageByContent(filePath, pathLanguage, content)
   const { symbols, refs } = parseContent(content, filePath, language)
-  writeParseResult(
-    filePath,
-    raw,
-    { symbols, refs, language, duration: 0 },
-    dbPath,
-    preReadBytes === undefined ? undefined : preReadSha,
-  )
+  writeParseResult(filePath, raw, { symbols, refs, language, duration: 0 }, dbPath, stamp, preRead?.sha)
 }
 
 // buildEmbeddingBoundaries moved to embedding_boundaries.ts so EMBED_FINGERPRINT can hash exactly the sources that decide chunk boundaries without pulling in the rest of this file, and without PARSER_FINGERPRINT hashing embedding-only code. Re-exported here so every existing caller and test importing it from parser.ts keeps working.
@@ -1030,12 +1039,4 @@ function stampEmbedSha(
     foldPath(filePath),
     sha,
   )
-}
-
-function safeMtime(filePath: string): number {
-  try {
-    return fs.statSync(filePath).mtimeMs / 1000
-  } catch {
-    return 0
-  }
 }

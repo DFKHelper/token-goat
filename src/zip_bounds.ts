@@ -6,6 +6,9 @@ export const MAX_ZIP_INPUT_BYTES = 50 * 1024 * 1024
 // How much decompressed output a single archive read may produce in total, across every entry unzipBounded is asked to extract. Generous for a legitimate document: OOXML content (XML parts) compresses well, but the bulk of a real .docx/.pptx/.xlsx's size is usually already-compressed embedded media, which expands close to 1:1.
 export const MAX_ZIP_OUTPUT_BYTES = 500 * 1024 * 1024
 
+/** The most entries a zip listing names. The input cap alone lets a 50 MB archive hold about a million entries, each one a line of output; past this the listing says it was cut. */
+export const MAX_ZIP_LISTED_ENTRIES = 10_000
+
 /** How many compressed bytes `unzipBounded` feeds fflate's streaming decompressor per call. Caps how much over-budget output a single slice can produce before the running-total check fires (worst case: this many bytes times DEFLATE's ~1032:1 ratio), independent of the archive's own size. */
 // Type-only, so it is erased at build time: this module deliberately takes fflate as a parameter rather than importing it, so each caller keeps its own lazy loader and its own "fflate is not installed" message. The handler signature has to name fflate's real error type rather than `unknown`, because strictFunctionTypes compares parameters contravariantly and `unknown` is not assignable to `FlateError | null`.
 import type { FlateError, UnzipDecoderConstructor } from 'fflate'

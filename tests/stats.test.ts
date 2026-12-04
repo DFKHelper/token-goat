@@ -5,7 +5,11 @@ import * as os from 'node:os'
 import Database from '../src/sqlite_driver.js'
 import { closeAllDbs, getDb } from '../src/db.js'
 import { dataDirForHome, globalDbPath } from '../src/constants.js'
+import type { HookEvent } from '../src/hook_registry.js'
+import { readUnmappedInputKeys, recordUnmappedPathKeys } from '../src/input_key_drift.js'
 import {
+  getGlobalDb,
+  UNMAPPED_TOOL_RETENTION_DAYS,
   summarize,
   kindToSource,
   recordStat,
@@ -968,6 +972,42 @@ describe('stats', () => {
       } finally {
         if (originalTz === undefined) delete process.env['TZ']
         else process.env['TZ'] = originalTz
+      }
+    })
+  })
+
+  describe('rollupAndPruneStats on the global db', () => {
+    afterEach(() => {
+      closeAllDbs()
+    })
+
+    // HAND-DERIVED: the absolute_path and dir_path keys on a Read event are invented fixtures for the retention rule, not captured payloads.
+    it('rollupAndPruneStats, run for real on the global db, deletes an unmapped_input_keys row past retention and keeps a fresh one', () => {
+      const event = (toolInput: Record<string, unknown>): HookEvent => ({ eventName: 'pre_tool_use', toolName: 'Read', toolInput, sessionId: 's1', agentId: undefined, raw: {} })
+      const db = getGlobalDb()
+      db.exec('DROP TABLE IF EXISTS unmapped_input_keys')
+      recordUnmappedPathKeys(event({ absolute_path: '/w/a.ts' }))
+      recordUnmappedPathKeys(event({ dir_path: '/w/b' }))
+      const expired = Math.floor(Date.now() / 1000) - (UNMAPPED_TOOL_RETENTION_DAYS + 1) * 86400
+      db.prepare('UPDATE unmapped_input_keys SET last_seen = ? WHERE key_name = ?').run(expired, 'absolute_path')
+      rollupAndPruneStats(db)
+      expect(readUnmappedInputKeys().map((r) => r.key_name)).toEqual(['dir_path'])
+    })
+
+    // HAND-DERIVED: SQLite refuses a DELETE on a view, which stands in for any failure of the earlier unmapped_tools DELETE.
+    it('still prunes unmapped_input_keys when the unmapped_tools DELETE throws before it', () => {
+      const db = openStatsDb(path.join(tempDir, 'rollup-earlier-delete-throws.db'))
+      try {
+        db.exec('DROP TABLE unmapped_tools; CREATE VIEW unmapped_tools AS SELECT 1 AS last_seen')
+        db.exec('CREATE TABLE unmapped_input_keys (key_name TEXT, last_seen INTEGER)')
+        const nowSec = Math.floor(Date.now() / 1000)
+        const insert = db.prepare('INSERT INTO unmapped_input_keys (key_name, last_seen) VALUES (?, ?)')
+        insert.run('stale_key', nowSec - (UNMAPPED_TOOL_RETENTION_DAYS + 1) * 86400)
+        insert.run('fresh_key', nowSec)
+        rollupAndPruneStats(db)
+        expect((db.prepare('SELECT key_name FROM unmapped_input_keys').all() as Array<{ key_name: string }>).map((r) => r.key_name)).toEqual(['fresh_key'])
+      } finally {
+        db.close()
       }
     })
   })

@@ -28,7 +28,9 @@ export const HINT_CATEGORIES = [
   'edit_near_miss',
   // path_miss.ts: a tool call named a path that does not exist and an existing path is plausibly the one meant. Logged with no correlator: the corrected call may name the path in any spelling, so it counts as spend and emissions but never a verdict.
   'path_miss',
+  // edit_callers_tests.ts (upcoming): after an edit, the callers and tests of the edited symbol, emitted through showHintOnce so it repeats only when they change.
   'edit_callers_tests',
+  // duplicate_function.ts (upcoming): after an edit, a warning that the new function duplicates an existing one, emitted through showHintOnce so it repeats only when the duplicate changes.
   'duplicate_function',
   // hooks_tool_failure.ts: a failed call whose exact error this session already advised on. Logged with no correlator, so it counts as spend and emissions but never a verdict.
   'repeat_failure',
@@ -38,6 +40,25 @@ export type HintCategory = (typeof HINT_CATEGORIES)[number]
 
 export function isHintCategory(value: string): value is HintCategory {
   return (HINT_CATEGORIES as readonly string[]).includes(value)
+}
+
+// Wording revision per category: bump a category's number when its hint text changes, so its verdict is earned by the new wording alone. Rows stamped with any other number (including the 0 that pre-v18 rows carry) are excluded from categoryStats.
+export const HINT_TEXT_REVISIONS: Readonly<Record<HintCategory, number>> = {
+  bash_redirect: 1,
+  bash_recall: 1,
+  read_reread_dedup: 1,
+  read_structural_nav: 1,
+  edit_reread_suggest: 1,
+  read_batch: 1,
+  search_brake: 1,
+  grep_dedup_hint: 1,
+  glob_dedup_hint: 1,
+  recovery_pair: 1,
+  edit_near_miss: 1,
+  path_miss: 1,
+  edit_callers_tests: 1,
+  duplicate_function: 1,
+  repeat_failure: 1,
 }
 
 // How many subsequent tool-use events (any tool) a pending hint stays eligible for auto-detected credit before it's given up on as "not acted on." 5 is deliberately small: the categories tracked here are all "do the narrower thing right now instead" nudges, so a genuine follow-through should show up within the immediate next couple of tool calls, not dozens of turns later where crediting it to this specific hint would stop being credible.
@@ -200,10 +221,10 @@ export function logSuppressedDetection(category: HintCategory, sessionId: string
   try {
     getDb(globalDbPath())
       .prepare(
-        `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, displayed)
-         VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, 1, 0, 0, 0, 0, 0)`,
+        `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, displayed, text_revision)
+         VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, 1, 0, 0, 0, 0, 0, @textRevision)`,
       )
-      .run({ category, sessionId, harness: getHarnessName(), correlator, emittedAt: Date.now() })
+      .run({ category, sessionId, harness: getHarnessName(), correlator, emittedAt: Date.now(), textRevision: HINT_TEXT_REVISIONS[category] })
   } catch {
     // Fail-soft, same contract as logHintEmission: a tracking failure must never change what the hook returns.
   }
@@ -218,8 +239,8 @@ export function logHintEmission(category: HintCategory, sessionId: string, corre
     // A row with no correlator names nothing a later command could match, so no verdict about it is ever observed. It used to be booked as a failure here, except in a suppression category where it was booked as a success instead -- two opposite fabrications, both averaged into a measured rate. It is now marked unobservable and left at acted_on=0, which the efficacy queries skip entirely rather than read; see the hint_emissions.observable schema comment in db.ts.
     const window = ACTED_ON_WINDOW + (compensateSelfResolve ? 1 : 0)
     db.prepare(
-      `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable)
-       VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, @resolved, 0, @callsRemaining, @bytesEmitted, @observable)`,
+      `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, text_revision)
+       VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, @resolved, 0, @callsRemaining, @bytesEmitted, @observable, @textRevision)`,
     ).run({
       category,
       sessionId,
@@ -230,6 +251,7 @@ export function logHintEmission(category: HintCategory, sessionId: string, corre
       callsRemaining: observable ? window : 0,
       bytesEmitted,
       observable: observable ? 1 : 0,
+      textRevision: HINT_TEXT_REVISIONS[category],
     })
   } catch {
     // Fail-soft: a hint-tracking failure must never block the hint (or the tool call) it accompanies.
@@ -408,9 +430,9 @@ export function categoryStats(category: HintCategory, sessionId?: string): Emiss
               COALESCE(SUM(CASE WHEN displayed = 0 THEN 1 ELSE 0 END), 0) AS detected,
               SUM(bytes_emitted) AS bytesEmitted,
               SUM(CASE WHEN bytes_emitted IS NULL THEN 1 ELSE 0 END) AS legacyEmissions
-       FROM hint_emissions WHERE category = ? AND ${scope}`,
+       FROM hint_emissions WHERE category = ? AND text_revision = ? AND ${scope}`,
     )
-    .get(category, sessionId ?? getHarnessName()) as EmissionRow | undefined
+    .get(category, HINT_TEXT_REVISIONS[category], sessionId ?? getHarnessName()) as EmissionRow | undefined
   return row ?? { emitted: 0, actedOn: 0, pending: 0, unobservable: 0, detected: 0, bytesEmitted: null, legacyEmissions: 0 }
 }
 

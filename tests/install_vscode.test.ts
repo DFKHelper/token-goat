@@ -400,6 +400,18 @@ describe('VS Code agent hooks share the Copilot hooks file (ownership)', () => {
     expect(fs.existsSync(configPath())).toBe(true)
     expect(isCopilotCliInstalled({ local: true })).toBe(true)
   })
+
+  // HAND-DERIVED: a directory at the owners path makes readFileSync fail with EISDIR, a non-ENOENT read error standing in for the EACCES/EBUSY/EPERM locks the audit named; a directory is used because a Windows test cannot deny reads with chmod.
+  it('a copilot uninstall keeps the shared hooks file when the owners record exists but cannot be read', () => {
+    installCopilotCli({ local: true })
+    installVscode({ project: true, projectRoot: project })
+    fs.rmSync(copilotHooksOwnersPath(hooksDir()))
+    fs.mkdirSync(copilotHooksOwnersPath(hooksDir()))
+
+    uninstallCopilotCli({ local: true })
+    expect(fs.existsSync(configPath())).toBe(true)
+    expect(fs.existsSync(shimPath())).toBe(true)
+  })
 })
 
 describe('chat.useClaudeHooks double-fire detection', () => {

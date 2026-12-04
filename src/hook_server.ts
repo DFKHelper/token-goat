@@ -40,6 +40,18 @@ import { VERSION } from './version.js'
 
 /** The first slot stays up through a normal pause between turns; the overflow slots exist only for bursts of parallel tool calls and go away soon after one. */
 const IDLE_EXIT_MS = { primary: 30 * 60_000, overflow: 3 * 60_000 }
+/** The longest one request may hold the server before it is abandoned and the server exits. Longest client wait read: 120 s (hook_client RESPONSE_TIMEOUT_MS; Copilot at most 45 s; relay queue wait 65 s), so 600 s leaves 5x margin; a cli request waits unbounded client-side but its work is synchronous, so only a hung one reaches this. */
+const REQUEST_DEADLINE_MS = 10 * 60_000
+/** Thrown by the per-request race when {@link REQUEST_DEADLINE_MS} (or the test override) passes first. */
+class RequestDeadlineError extends Error {}
+/** Idle exit for `slot`: its default, or a smaller TG_HOOK_SERVER_IDLE_EXIT_MS (positive whole ms). */
+export function resolveIdleExitMs(slot: number, env: NodeJS.ProcessEnv = process.env): number {
+  const fallback = slot === 0 ? IDLE_EXIT_MS.primary : IDLE_EXIT_MS.overflow
+  const given = env['TG_HOOK_SERVER_IDLE_EXIT_MS']?.trim() ?? ''
+  if (!/^\d+$/.test(given)) return fallback
+  const ms = Number(given)
+  return Number.isSafeInteger(ms) && ms > 0 ? Math.min(ms, fallback) : fallback
+}
 /** How often a server checks that its key file is still there. Deleting it (`uninstall --purge`, or a test run cleaning up its data directory) retires every server keyed on it within this interval; one stat every two seconds costs an idle process nothing measurable. */
 const KEY_CHECK_MS = 2_000
 /** Retire a server at 1 GiB RSS so the next hook can start a fresh copy. */
@@ -202,7 +214,7 @@ function listen(server: net.Server, endpoint: string): Promise<boolean> {
 }
 
 /** Run a server on `slot` until it retires. `runCli` is the CLI entry point, passed in rather than imported because the CLI is what imports this module. */
-export async function runHookServer(slot: number, runCli: RunCli): Promise<void> {
+export async function runHookServer(slot: number, runCli: RunCli, opts: { requestDeadlineMs?: number } = {}): Promise<void> {
   if (!Number.isInteger(slot) || slot < 0 || slot >= SERVER_SLOTS) throw new Error(`--slot must be an integer from 0 to ${SERVER_SLOTS - 1}`)
   if (!hookServerEnabled()) {
     touchMarker('disabled', configStamp())
@@ -214,6 +226,8 @@ export async function runHookServer(slot: number, runCli: RunCli): Promise<void>
   const key = ensureServerKey()
   const keyPath = serverKeyPath()
   const loadedStamp = bundleStamp()
+  // Read here, before any request swaps in its caller's environment: the idle period is the server's own, not a caller's.
+  const idleExitMs = resolveIdleExitMs(slot)
   const endpoint = endpointFor(slot)
   // Relative paths anywhere below resolve against the caller's directory, which each request sets. Between requests the server sits in the temp directory: a working directory cannot be deleted on Windows, and the temp directory is the one place nothing ever tries to.
   process.chdir(os.tmpdir())
@@ -250,13 +264,16 @@ export async function runHookServer(slot: number, runCli: RunCli): Promise<void>
   const server = net.createServer((socket) => serveConnection(socket))
   const exitOnceFlushed = (): void => void Promise.all(flushing).then(() => process.exit(0))
   // Stop accepting at once, and exit as soon as no request is in flight; one that is finishes and exits on its way out.
-  const stop = (): void => {
+  const retire = (): void => {
     retiring = true
     if (idleTimer !== undefined) clearTimeout(idleTimer)
     // Closing a Unix socket server unlinks its path, which by now may belong to another server; exiting without the close leaves that file alone.
     if (ownsEndpoint()) server.close()
     for (const socket of awaitingRequest) endWith(socket, { t: 'stale' })
     awaitingRequest.clear()
+  }
+  const stop = (): void => {
+    retire()
     if (!busy) exitOnceFlushed()
   }
   const retireForMemory = (): boolean => {
@@ -266,10 +283,28 @@ export async function runHookServer(slot: number, runCli: RunCli): Promise<void>
     stop()
     return true
   }
+  const requestDeadlineMs = opts.requestDeadlineMs ?? REQUEST_DEADLINE_MS
+  // Rejects with RequestDeadlineError once the deadline passes. The hung work is never cancelled and `busy` stays set: env and cwd are process state it may still touch, so the caller answers fail-open and exits.
+  const withDeadline = async (work: Promise<void>): Promise<void> => {
+    let timer: NodeJS.Timeout | undefined
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new RequestDeadlineError(`request exceeded ${requestDeadlineMs} ms`)), requestDeadlineMs)
+    })
+    try {
+      await Promise.race([work, expired])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  // The request in flight will not finish: refuse new contact and leave through the flush every answer already sent waits on.
+  const abandonAndExit = (): void => {
+    retire()
+    exitOnceFlushed()
+  }
   const armIdle = (): void => {
     if (retireForMemory()) return
     if (idleTimer !== undefined) clearTimeout(idleTimer)
-    idleTimer = setTimeout(stop, slot === 0 ? IDLE_EXIT_MS.primary : IDLE_EXIT_MS.overflow)
+    idleTimer = setTimeout(stop, idleExitMs)
   }
 
   function serveConnection(socket: net.Socket): void {
@@ -345,12 +380,13 @@ export async function runHookServer(slot: number, runCli: RunCli): Promise<void>
         }
         void (async () => {
           try {
-            await handleHarness(request, h, early, finish)
+            await withDeadline(handleHarness(request, h, early, finish))
             status.served++
-          } catch {
+          } catch (e) {
             status.errors++
             // What this harness prints when a request is lost, which is what the v1 path fails open to once the shim has translated it.
             finish(noopFor(h, request.event), 0)
+            if (e instanceof RequestDeadlineError) return abandonAndExit()
           }
           busy = false
           status.lastUsedAt = Date.now()
@@ -397,11 +433,12 @@ export async function runHookServer(slot: number, runCli: RunCli): Promise<void>
         void (async () => {
           try {
             if (request === undefined) throw parseError
-            await handle(request as WorkRequest, runCli, reply)
+            await withDeadline(handle(request as WorkRequest, runCli, reply))
             status.served++
           } catch (e) {
             status.errors++
             reply({ ok: false, error: e instanceof Error ? e.message : String(e) })
+            if (e instanceof RequestDeadlineError) return abandonAndExit()
           }
           busy = false
           status.lastUsedAt = Date.now()
