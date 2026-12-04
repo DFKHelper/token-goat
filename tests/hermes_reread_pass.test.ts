@@ -9,7 +9,7 @@ import type { HookEvent } from '../src/hook_registry.js'
 import { HERMES_HASH_MAX_BYTES, hermesRereadKey, hermesRereadPass, hermesRereadPathKey, preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { normalizePath } from '../src/paths.js'
-import { markHintShown, onceCurrentFileHash, wasHintShown } from '../src/session.js'
+import { getFileServedOutputs, getSessionFileEntry, markHintShown, onceCurrentFileHash, wasHintShown } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 
 // Provenance: the Hermes read result is HAND-DERIVED from the { content, total_lines } shape the B6 rows in tests/hermes_blocking_fixes.test.ts pin for read_file; the Read events carry the _tg_harness tag src/hooks_cli.ts sets for a Hermes call.
@@ -95,6 +95,78 @@ describe('Hermes re-reads take the pass answer on every refusal branch (Ruling 2
     expect(body.length).toBeGreaterThanOrEqual(8192)
     expect(secondReadPre('data.json', body).hookType).toBe('pass')
     expect(JSON.stringify(secondReadPost('data.json', body))).toMatch(/was already read this session/)
+  })
+})
+
+/** Hosts of the re-read rows; Copilot CLI toolArgs is an object or a JSON string (hook_adapters.ts). */
+type ReadHost = 'hermes' | 'claude' | 'copilot-object' | 'copilot-string'
+const READ_HOSTS: ReadHost[] = ['hermes', 'claude', 'copilot-object', 'copilot-string']
+
+/** The pre-read event one host sends for `file`; the Copilot string form is parsed like the adapter's. */
+function hostReadEvent(host: ReadHost, sid: string, root: string, file: string): HookEvent {
+  if (host === 'hermes' || host === 'claude') {
+    const args: Record<string, unknown> = { file_path: file }
+    const raw = host === 'hermes' ? { cwd: root, _tg_harness: 'hermes' } : { cwd: root, tool_name: 'Read', tool_input: args }
+    return { eventName: 'pre_tool_use', toolName: 'Read', toolInput: args, sessionId: sid, agentId: undefined, raw }
+  }
+  // toolArgs object: CAPTURE (copilot_cli_1_0_88 view); JSON string: FORMAT-DERIVED (hook_adapters.ts).
+  const toolArgs = { path: file }
+  const payload = { sessionId: sid, cwd: root, toolName: 'view', toolArgs: host === 'copilot-string' ? JSON.stringify(toolArgs) : toolArgs }
+  const parsedArgs = typeof payload.toolArgs === 'string' ? (JSON.parse(payload.toolArgs) as Record<string, unknown>) : payload.toolArgs
+  const toolInput: Record<string, unknown> = { file_path: parsedArgs['path'] }
+  const raw = { cwd: payload.cwd, _tg_harness: 'copilot_cli', tool_name: 'Read', tool_input: toolInput }
+  return { eventName: 'pre_tool_use', toolName: 'Read', toolInput, sessionId: sid, agentId: undefined, raw }
+}
+
+/** The post-read event for the same host, carrying the bytes the model was handed. */
+function hostResultEvent(host: ReadHost, sid: string, root: string, file: string, body: string): HookEvent {
+  const pre = hostReadEvent(host, sid, root, file)
+  return { ...pre, eventName: 'post_tool_use', raw: { ...pre.raw, tool_response: { content: body, total_lines: body.split('\n').length } } }
+}
+
+describe('the Hermes pass books one read and never converts a size guard (F2-3, S1-16)', () => {
+  const SERVED_BODY = Array.from({ length: 40 }, (_, i) => `line ${i}: alpha ${'q'.repeat(60)}`).join('\n') + '\n'
+
+  it('a served Hermes whole-file re-read passes and books the read once', () => {
+    const { root, file } = project('served.ts', SERVED_BODY)
+    const sid = newSession()
+    asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+    asHook(sid, () => postReadHandler(readResult(sid, root, file, SERVED_BODY)))
+    // The first read is a served output, so the re-read below takes the served-output proof path.
+    expect(getFileServedOutputs(file).length).toBeGreaterThan(0)
+    const again = asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
+    expect(again.hookType).toBe('pass')
+    // Two Reads reached the model, so the count is two; the pass used to book a second record.
+    expect(getSessionFileEntry(file)?.readCount).toBe(2)
+  })
+
+  it.each(['claude', 'copilot-object', 'copilot-string'] as const)('a served re-read is still denied with the proof text on %s', (host) => {
+    const { root, file } = project('served.ts', SERVED_BODY)
+    const sid = newSession()
+    asHook(sid, () => preReadHandler(hostReadEvent(host, sid, root, file)))
+    asHook(sid, () => postReadHandler(hostResultEvent(host, sid, root, file, SERVED_BODY)))
+    const again = asHook(sid, () => preReadHandler(hostReadEvent(host, sid, root, file)))
+    expect(again.hookType).toBe('deny')
+    expect(JSON.stringify(again)).toMatch(/byte for byte/)
+  })
+
+  it.each(READ_HOSTS)('a task output grown past 20 KB is denied with the size text on %s', (host) => {
+    const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hermes-task-')))
+    dirs.push(root)
+    fs.mkdirSync(path.join(root, 'tasks'))
+    const file = normalizePath(path.join(root, 'tasks', 'a1b2c3.output'))
+    const sid = newSession()
+    const small = 'first line\n'
+    fs.writeFileSync(file, small)
+    asHook(sid, () => preReadHandler(hostReadEvent(host, sid, root, file)))
+    asHook(sid, () => postReadHandler(hostResultEvent(host, sid, root, file, small)))
+    const big = Array.from({ length: 400 }, (_, i) => `row ${i} ${'q'.repeat(60)}`).join('\n') + '\n'
+    fs.writeFileSync(file, big)
+    // Sizes are asserted, not assumed: 20 KB is TASK_OUTPUT_DENY_BYTES (hooks_read.ts).
+    expect(fs.statSync(file).size).toBeGreaterThanOrEqual(20 * 1024)
+    const out = asHook(sid, () => preReadHandler(hostReadEvent(host, sid, root, file)))
+    expect(out.hookType).toBe('deny')
+    expect(JSON.stringify(out)).toMatch(/Session transcript is large/)
   })
 })
 
