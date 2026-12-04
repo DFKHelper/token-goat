@@ -10,28 +10,32 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CRATE_DIR = path.join(ROOT, 'native', 'tg-hook')
 const cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo')
 
-function resolveCargoExe() {
-  if (process.platform !== 'win32') return 'cargo'
+// A cmd or bat shim cannot be spawned without a shell on Windows, so a shim-only PATH runs it through the shell.
+function resolveCargo() {
+  if (process.platform !== 'win32') return { file: 'cargo', shell: false }
   const pathVal = Object.entries(process.env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? ''
+  let shim = null
   for (const dir of pathVal.split(path.delimiter).filter(Boolean)) {
-    if (existsSync(path.join(dir, 'cargo.exe'))) return path.join(dir, 'cargo.exe')
+    if (existsSync(path.join(dir, 'cargo.exe'))) return { file: path.join(dir, 'cargo.exe'), shell: false }
     if (existsSync(path.join(dir, 'cargo.cmd')) || existsSync(path.join(dir, 'cargo.bat'))) {
       const candidate = path.join(cargoHome, 'bin', 'cargo.exe')
-      if (existsSync(candidate)) return candidate
+      if (existsSync(candidate)) return { file: candidate, shell: false }
+      if (shim === null) shim = path.join(dir, existsSync(path.join(dir, 'cargo.cmd')) ? 'cargo.cmd' : 'cargo.bat')
     }
   }
   const fallback = path.join(cargoHome, 'bin', 'cargo.exe')
-  return existsSync(fallback) ? fallback : 'cargo'
+  if (existsSync(fallback)) return { file: fallback, shell: false }
+  return shim === null ? { file: 'cargo', shell: false } : { file: `"${shim}"`, shell: true }
 }
 
-const cargo = resolveCargoExe()
+const cargo = resolveCargo()
 for (const args of [
   ['fmt', '--', '--check'],
   ['clippy', '--locked', '--all-targets', '--', '-D', 'warnings'],
 ]) {
-  const result = spawnSync(cargo, args, { cwd: CRATE_DIR, stdio: 'inherit', windowsHide: true })
+  const result = spawnSync(cargo.file, args, { cwd: CRATE_DIR, stdio: 'inherit', windowsHide: true, shell: cargo.shell })
   if (result.error) {
-    process.stderr.write(`rust-lint: failed to start ${cargo}: ${result.error.message}\n`)
+    process.stderr.write(`rust-lint: failed to start ${cargo.file}: ${result.error.message}\n`)
     process.exit(1)
   }
   if (result.status !== 0) process.exit(result.status ?? 1)
