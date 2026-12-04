@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -135,6 +135,45 @@ describe('parser fingerprint gate at commit time', () => {
       editUtil(dir);
       const run = runHook(dir);
       expect(run.status, run.stdout + run.stderr).toBe(0);
+    });
+  });
+
+  // Provenance: HAND-DERIVED: the generator gains one digest source (src/db.ts) while the checked-in digest predates it.
+  it('refuses a staged generator whose source set moved without a regenerated digest', () => {
+    withFixture((dir) => {
+      const script = path.join(dir, 'scripts', GENERATOR);
+      const text = readFileSync(script, 'utf8');
+      writeFileSync(script, text.replace("path.join(ROOT, 'src', 'util.ts'),", "path.join(ROOT, 'src', 'util.ts'),\n  path.join(ROOT, 'src', 'db.ts'),"));
+      git(dir, ['add', 'scripts/parser-fingerprint.mjs']);
+      const run = runHook(dir);
+      expect(run.status, 'the hook exit status').toBe(1);
+      expect(run.stdout + run.stderr, 'the refusal names the stale digest').toContain('src/parser_fingerprint.ts is stale');
+    });
+  });
+
+  // Provenance: HAND-DERIVED: a comment-only generator edit leaves the source set and the digest unchanged, so it passes.
+  it('accepts a staged generator edit that leaves the digest sources unchanged', () => {
+    withFixture((dir) => {
+      const script = path.join(dir, 'scripts', GENERATOR);
+      appendFileSync(script, '\n// fixture comment\n');
+      git(dir, ['add', 'scripts/parser-fingerprint.mjs']);
+      const run = runHook(dir);
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+    });
+  });
+
+  // Provenance: CAPTURE: git 2.53 on Windows rejects a newline in an index path; U+2028 is accepted, and `.` skips it too.
+  it('refuses a staged language module whose path holds U+2028 and whose digest is not staged', () => {
+    withFixture((dir) => {
+      const blob = execFileSync('git', ['-C', dir, 'hash-object', '-w', '--stdin'], {
+        env: ENV,
+        input: 'export const x = 1;\n',
+        encoding: 'utf8',
+      }).trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `100644,${blob},src/languages/foo\u2028bar.ts`]);
+      const run = runHook(dir);
+      expect(run.status, 'the hook exit status').toBe(1);
+      expect(run.stdout + run.stderr, 'the refusal names the stale digest').toContain('src/parser_fingerprint.ts is stale');
     });
   });
 });

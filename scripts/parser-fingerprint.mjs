@@ -344,7 +344,9 @@ function gitRecords(args) {
 
 // Decided by name alone: a commit staging no covered source or digest exits before any hashing.
 function stagedPathsCovered() {
-  const files = [...DECISION_SOURCES, ...embedFingerprintSources(), PARSER_OUT, EMBED_OUT]
+  // The generator itself: editing its source set moves the digest without touching a source file.
+  const self = fileURLToPath(import.meta.url)
+  const files = [...DECISION_SOURCES, ...embedFingerprintSources(), PARSER_OUT, EMBED_OUT, self]
   const covered = new Set(files.map(repoPath))
   const languagePrefix = repoPath(LANGUAGES_DIR) + '/'
   return gitRecords(['diff', '--cached', '--name-only', '--no-renames', '-z']).some(
@@ -356,7 +358,8 @@ function stagedPathsCovered() {
 function indexView() {
   const shas = new Map()
   for (const record of gitRecords(['ls-files', '-s', '-z', '--', 'src'])) {
-    const match = /^\d+ ([0-9a-f]+) 0\t(.+)$/.exec(record)
+    // [\s\S], not ., so a path holding a line separator still matches: . skips \n, \r, U+2028 and U+2029.
+    const match = /^\d+ ([0-9a-f]+) 0\t([\s\S]+)$/.exec(record)
     if (match) shas.set(match[2], match[1])
   }
   const paths = [...shas.keys()]
