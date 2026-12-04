@@ -2,7 +2,7 @@
 
 import { spawnSync } from 'node:child_process'
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process'
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
 import * as path from 'node:path'
 
 import { quotedArg } from './hint_suggestion_guard.js'
@@ -224,7 +224,12 @@ export function resolveOnPath(label: string, hits: PathHits = 'any'): string | n
     for (const ext of searchExts) {
       const candidate = path.join(resolvedDir, label + ext)
       if (ruledOut(candidate, hits)) continue
-      try { if (statSync(candidate).isFile()) return candidate } catch { /* try the next extension */ }
+      try {
+        if (statSync(candidate).isFile()) {
+          if (!onWindows) accessSync(candidate, constants.X_OK) // a non-executable file on PATH is no match
+          return candidate
+        }
+      } catch { /* not an executable file here: try the next extension */ }
     }
   }
   return null
