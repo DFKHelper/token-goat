@@ -56,18 +56,30 @@ function fakeGroupAlive(): { signals: string[]; restore: () => void } {
 
 afterEach(async () => {
   vi.restoreAllMocks()
-  const scriptedStdout = ps.stdout
-  ps.stdout = null
+  const scriptedTarget = ps.target
+  ps.target = null
   ps.calls = 0
+  const errors: unknown[] = []
   try {
-    killAllIfCommandLine(grandchildPids.splice(0), (commandLine) => commandLine.includes(GRANDCHILD_MARKER))
+    for (const pid of grandchildPids.splice(0)) {
+      try {
+        killAllIfCommandLine([pid], (commandLine) => commandLine.includes(GRANDCHILD_MARKER))
+      } catch (error) {
+        errors.push(error)
+      }
+    }
   } finally {
-    ps.stdout = scriptedStdout
-    for (const child of children.splice(0)) {
+    ps.target = scriptedTarget
+  }
+  for (const child of children.splice(0)) {
+    try {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       await exited(child)
+    } catch (error) {
+      errors.push(error)
     }
   }
+  if (errors.length > 0) throw errors[0]
 })
 
 describe.skipIf(process.platform === 'win32')('terminateOwnedTree', () => {
