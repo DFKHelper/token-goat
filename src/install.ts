@@ -40,7 +40,7 @@ import {
 } from './bridges/created_configs.js'
 import { isReferenced, removeHookTargetFile } from './purge.js'
 import { assertWriteInScope, withInstallScope } from './bridges/project_scope_guard.js'
-import { atomicWriteText, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor, stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util.js'
+import { atomicWriteText, backupFile, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor, stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util.js'
 import { commandHookFields, isOwnHookEntry } from './util_config.js'
 import { stripBom } from './jsonc_text.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -834,7 +834,7 @@ function installSkillScoped(scope: HookScope): SkillInstallResult {
   const skillContent = skillMdContent()
   if (existing === skillContent) return { path: p, alreadyInstalled: true }
   recordCreatedBy([skillDir(scope)], () => ensureDirSync(skillDir(scope)))
-  // Not backed up: skillMdContent() is the whole file, so a reinstall rewrites everything a backup would hold.
+  backupFile(p)
   atomicWriteText(p, skillContent)
   return { path: p, alreadyInstalled: false }
 }

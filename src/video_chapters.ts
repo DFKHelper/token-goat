@@ -21,7 +21,10 @@ function ffprobePath(): string | null {
     })
     // a hung probe throws without caching, so the next call probes again
     if (typeof probe.signal === 'string') {
-      throw new Error(`ffprobe did not answer -version within ${EXTERNAL_TOOL_TIMEOUT_MS / 1000} s`)
+      if ((probe.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+        throw new Error(`ffprobe did not answer -version within ${EXTERNAL_TOOL_TIMEOUT_MS / 1000} s`)
+      }
+      throw new Error(`ffprobe was killed by ${probe.signal} running -version`)
     }
     if (probe.status === 0) runnable = onDisk
   }

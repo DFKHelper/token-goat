@@ -86,7 +86,7 @@ export function parsePrSliceArg(raw: string): PrSliceSpec | null {
 function ghErrorMessage(res: { error?: NodeJS.ErrnoException; stderr?: string; stdout?: string; signal?: string | null }): string {
   if (res.error?.code === 'ETIMEDOUT') return `timed out after ${EXTERNAL_TOOL_TIMEOUT_MS / 1000} s`
   if (res.error?.code === 'ENOBUFS') return 'output too large: gh was stopped at its buffer limit'
-  if (typeof res.signal === 'string') return `timed out after ${EXTERNAL_TOOL_TIMEOUT_MS / 1000} s`
+  if (typeof res.signal === 'string') return `gh was killed by ${res.signal}`
   const stderr = (res.stderr ?? '').trim()
   if (stderr.length > 0) return stderr
   return (res.stdout ?? '').trim()

@@ -3,11 +3,11 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ADAPTER_HARNESSES, noopOutputs } from '../src/hook_adapters.js'
 import { checkHookBroken } from '../src/cli_doctor_native.js'
-import { clearHookBroken, hookBrokenPath, hookPointerPath, readHookBroken, readHookPointer, validateHookPointer, writeHookPointer } from '../src/hook_pointer.js'
+import { clearHookBroken, hookBrokenPath, hookPointerPath, readHookBroken, readHookPointer, removeLegacyShimPointer, validateHookPointer, writeHookPointer } from '../src/hook_pointer.js'
 
 interface Case {
   name: string
@@ -21,6 +21,18 @@ interface Case {
 const EXE = process.platform === 'win32' ? '.exe' : ''
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'hook_pointer', 'cases.json'), 'utf8')) as { cases: Case[] }
 const roots: string[] = []
+
+// Paths the wrapper below reports as a FIFO-like non-file; no real FIFO is created, so a red run cannot block.
+const fifoLike = vi.hoisted(() => ({ paths: new Set<string>(), reads: [] as string[] }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>()
+  const statSync = ((p: string, ...rest: unknown[]) => (fifoLike.paths.has(p) ? { size: 0, isFile: () => false } : (actual.statSync as (...a: unknown[]) => unknown)(p, ...rest))) as unknown as typeof actual.statSync
+  const readFileSync = ((p: string, ...rest: unknown[]) => {
+    if (fifoLike.paths.has(p)) fifoLike.reads.push(p)
+    return (actual.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)
+  }) as unknown as typeof actual.readFileSync
+  return { ...actual, statSync, readFileSync }
+})
 
 function scratch(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-ptr-'))
@@ -143,6 +155,35 @@ describe('the hook-broken notice', () => {
     const home = scratch()
     fs.writeFileSync(hookBrokenPath(home), '{"schema":9}')
     expect(readHookBroken(home)).toBeUndefined()
+  })
+})
+
+describe('a pointer or notice the reader cannot take as a regular file', () => {
+  // HAND-DERIVED: a FIFO reports size 0 and would block the read; the wrapper stands in for one, so no real FIFO is created.
+  it('reads no hook-broken notice from a path that is not a regular file', () => {
+    const home = scratch()
+    fs.writeFileSync(hookBrokenPath(home), JSON.stringify({ schema: 1, first: 'a', last: 'b', count: 1, events: [] }))
+    fifoLike.paths.add(hookBrokenPath(home))
+    try {
+      expect(readHookBroken(home)).toBeUndefined()
+      expect(fifoLike.reads).not.toContain(hookBrokenPath(home))
+    } finally {
+      fifoLike.paths.clear()
+      fifoLike.reads.length = 0
+    }
+  })
+
+  it('reads no legacy shim pointer from a path that is not a regular file', () => {
+    const home = scratch()
+    const dir = scratch()
+    fifoLike.paths.add(hookPointerPath(dir))
+    try {
+      expect(removeLegacyShimPointer(dir, home)).toBe(false)
+      expect(fifoLike.reads).not.toContain(hookPointerPath(dir))
+    } finally {
+      fifoLike.paths.clear()
+      fifoLike.reads.length = 0
+    }
   })
 })
 

@@ -298,10 +298,8 @@ export async function serverStatuses(dir?: string): Promise<ServerStatus[]> {
   return (await queryServers('status', dir)).flatMap(({ reply }) => (reply.ok && 'info' in reply ? [reply.info] : []))
 }
 
-/** Every slot's final outcome for a control request, `busy` only once {@link CONTROL_WAIT_MS} has passed. Empty when there is no server key. `slotAttempt` is the seam tests use to stand in for the socket attempt. */
-async function querySlots(kind: 'status' | 'stop', dir?: string, slotAttempt: typeof attempt = attempt): Promise<Array<{ slot: number; outcome: Outcome }>> {
-  const key = readServerKey(dir)
-  if (key === undefined) return []
+/** Every slot's final outcome for a control request, `busy` only once {@link CONTROL_WAIT_MS} has passed. The caller reads the server key once and passes it in. `slotAttempt` is the seam tests use to stand in for the socket attempt. */
+async function querySlots(kind: 'status' | 'stop', key: Buffer, dir?: string, slotAttempt: typeof attempt = attempt): Promise<Array<{ slot: number; outcome: Outcome }>> {
   const deadline = Date.now() + CONTROL_WAIT_MS
   const outcomes: Array<{ slot: number; outcome: Outcome }> = []
   for (let slot = 0; slot < SERVER_SLOTS; slot++) {
@@ -314,13 +312,16 @@ async function querySlots(kind: 'status' | 'stop', dir?: string, slotAttempt: ty
 
 /** Ask every slot for its status, or tell every slot to stop. Never starts a server. Returns one entry per slot that answered. A server takes these in the middle of another request, and one too deep in synchronous work to answer the handshake is asked again until {@link CONTROL_WAIT_MS} has passed, so a slot is left out only when it is not running or never came free. */
 export async function queryServers(kind: 'status' | 'stop', dir?: string): Promise<Array<{ slot: number; reply: ServerReply }>> {
-  return (await querySlots(kind, dir)).flatMap(({ slot, outcome }) => (outcome.kind === 'served' ? [{ slot, reply: outcome.reply }] : []))
+  const key = readServerKey(dir)
+  if (key === undefined) return []
+  return (await querySlots(kind, key, dir)).flatMap(({ slot, outcome }) => (outcome.kind === 'served' ? [{ slot, reply: outcome.reply }] : []))
 }
 
 /** Every running server's status, and whether every slot settled: it answered, or no server holds it. A slot that was refused, lost, stale, oversize or still busy at the deadline is unsettled, so a live server may sit behind it. With no server key a server cannot be answering (one exits when its key file is deleted), so the sweep is settled with no statuses; a key file that exists but cannot be read is unsettled. */
 export async function serverStatusSweep(dir?: string, slotAttempt: typeof attempt = attempt): Promise<{ statuses: ServerStatus[]; conclusive: boolean }> {
-  if (readServerKey(dir) === undefined) return { statuses: [], conclusive: !fs.existsSync(serverKeyPath(dir ?? dataDir())) }
-  const outcomes = await querySlots('status', dir, slotAttempt)
+  const key = readServerKey(dir)
+  if (key === undefined) return { statuses: [], conclusive: !fs.existsSync(serverKeyPath(dir ?? dataDir())) }
+  const outcomes = await querySlots('status', key, dir, slotAttempt)
   return {
     statuses: outcomes.flatMap(({ outcome }) => (outcome.kind === 'served' && outcome.reply.ok && 'info' in outcome.reply ? [outcome.reply.info] : [])),
     conclusive: outcomes.every(({ outcome }) => outcome.kind === 'absent' || (outcome.kind === 'served' && outcome.reply.ok && 'info' in outcome.reply)),

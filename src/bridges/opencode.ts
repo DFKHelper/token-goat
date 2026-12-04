@@ -215,6 +215,22 @@ function invertKeys(renames) {
   return out
 }
 
+// The amended text replaces a v2 result's text parts; non-text parts keep their place.
+function v2WithText(result, text) {
+  const content = result.content
+  if (!Array.isArray(content)) return text
+  const out = []
+  let placed = false
+  for (const part of content) {
+    if (part && part.type === "text") {
+      if (!placed) out.push({ ...part, text })
+      placed = true
+    } else out.push(part)
+  }
+  if (!placed) out.unshift({ type: "text", text })
+  return out
+}
+
 // A v2 tool result carries text in content (a string or a list of parts) or, for a tool with no content, in a string output.
 function v2ResultText(result) {
   const content = result.content
@@ -252,7 +268,7 @@ const tokenGoatV2 = {
       const [tool, renames] = entry
       const args = isRecordValue(event.input) ? renameKeys(event.input, renames) : {}
       const next = await postToolUse(directory, tool, event.sessionID, args, v2ResultText(event.result), v2ExitCode(event.result))
-      if (next !== undefined) event.result = { ...event.result, content: next }
+      if (next !== undefined) event.result = { ...event.result, content: v2WithText(event.result, next) }
     })
 
     await ctx.session.hook("compaction", async (event) => {

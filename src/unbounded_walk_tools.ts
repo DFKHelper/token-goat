@@ -130,8 +130,8 @@ export function inspectFindstr(args: readonly Word[]): WalkRefusal | null {
 const CMD_SCRIPT = /^(?:\/{1,2}[a-z][^/]*)*?\/{1,2}[ckr]/i
 const POSIX_SHELLS = new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish'])
 export const SHELLS = new Set([...POSIX_SHELLS, 'cmd', 'pwsh', 'powershell'])
-// These take a shell script after `-c` like a shell does: `su -c 'find /'`, `runuser -c ...`, `flock file -c ...`.
-const COMMAND_STRING_RUNNERS = new Set(['su', 'runuser', 'flock'])
+// Run a script after `-c`: `su -c 'find /'`, `sg docker -c 'find /'`, `runuser -c ...`, `flock file -c ...`.
+const COMMAND_STRING_RUNNERS = new Set(['su', 'sg', 'runuser', 'flock'])
 
 /** The script a shell wrapper runs (`bash -c`, `cmd /c`, `powershell -Command`), or null when the command is not one. */
 export function nestedScript(name: string, args: readonly Word[], windowsHost = false): string | null {
@@ -155,6 +155,12 @@ export function nestedScript(name: string, args: readonly Word[], windowsHost = 
     return script!.replace(/\$\{?([0-9])\}?|\$[@*]/g, (m, d?: string) =>
       d === undefined ? params.slice(1).join(' ') : (params[Number(d)] ?? m),
     )
+  }
+  // `watch 'find /'` runs its quoted operand as a command line, after any `-n 5` option.
+  if (name === 'watch') {
+    let k = 0
+    while (k < args.length && args[k]!.text.startsWith('-')) k += ['-n', '--interval'].includes(args[k]!.text) ? 2 : 1
+    return args[k]?.text ?? null
   }
   if (name === 'eval') return args.length > 0 ? args.map((w) => w.text).join(' ') : null
   // PowerShell's `iex` and `Invoke-Expression` run their string as a script (5fffc7910 captured `iex 'Write-Output iex-ran'`).

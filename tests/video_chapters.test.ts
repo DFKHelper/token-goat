@@ -104,4 +104,11 @@ describe('extractVideoChapters', () => {
     expect(spawnSyncMock.mock.calls[0]?.[2]).toMatchObject({ timeout: expect.any(Number), killSignal: 'SIGKILL' })
     expect(extractVideoChapters('b.mp4').chapters).toEqual([])
   })
+
+  // HAND-DERIVED: a probe killed by a signal other than its own timeout (a crash) is named by that signal.
+  it('names the signal when the ffprobe probe is killed by something other than its timeout', async () => {
+    spawnSyncMock.mockReturnValueOnce({ status: null, signal: 'SIGSEGV' })
+    const { extractVideoChapters } = await loadModule()
+    expect(() => extractVideoChapters('a.mp4')).toThrow(/ffprobe was killed by SIGSEGV running -version/)
+  })
 })
