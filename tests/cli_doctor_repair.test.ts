@@ -54,6 +54,8 @@ describe('doctor auto-repair and embedding model checks', () => {
   let projectRoot: string
 
   beforeEach(() => {
+    // Stubbed to its inherited value first, so unstubAllEnvs restores it after the delete below.
+    vi.stubEnv('TOKEN_GOAT_MODEL_CACHE_DIR', process.env['TOKEN_GOAT_MODEL_CACHE_DIR'])
     delete process.env['TOKEN_GOAT_MODEL_CACHE_DIR']
     vi.restoreAllMocks()
     // A repair that reaches the network or an install without its own stub fails here by name. Unstubbed, step 7 ran a real `npm install -g token-goat@latest` in a tree with no .git (the dev-checkout test below read it as a published install) and stalled a WSL run with the network cut for 300 s.
@@ -84,6 +86,8 @@ describe('doctor auto-repair and embedding model checks', () => {
     clearUpdateCheck()
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
+    // The data dir is cached from LOCALAPPDATA/XDG_DATA_HOME, so recompute it once those are restored.
+    _resetDataDirCacheForTesting()
     fs.rmSync(userHome, { recursive: true, force: true })
     fs.rmSync(projectRoot, { recursive: true, force: true })
   })
@@ -546,8 +550,8 @@ describe('doctor auto-repair and embedding model checks', () => {
         mcpPath = path.join(project, '.vscode', 'mcp.json')
         // The created-config ledger lives under dataDir(); point it at a scratch dir so the record/take below cannot touch (or be touched by) the real ledger.
         dataHome = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-repair-datadir-'))
-        process.env['LOCALAPPDATA'] = dataHome
-        process.env['XDG_DATA_HOME'] = dataHome
+        vi.stubEnv('LOCALAPPDATA', dataHome)
+        vi.stubEnv('XDG_DATA_HOME', dataHome)
         _resetDataDirCacheForTesting()
         seedUpdateCheck()
       })
