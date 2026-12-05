@@ -77,6 +77,9 @@ describe('recordStat when the write to global.db itself fails', () => {
       expect(lines, 'the out-of-band log, not the database, must record the failure').toHaveLength(1)
       expect(lines[0]).toContain('read_replacement')
       expect(lines[0]).toMatch(/locked|busy/i)
+      expect(lines[0], 'the record must name the process that failed to write').toContain(`pid=${process.pid}`)
+      expect(lines[0], 'the record must carry the SQLite error code').toContain('code=SQLITE_BUSY')
+      expect(lines[0], 'the lock holder is not knowable from SQLite, so the record must say so').toContain('holder=unknown')
     } finally {
       blocker.exec('ROLLBACK')
       blocker.close()

@@ -824,7 +824,7 @@ export function statsWriteFailuresLine(failures: StatsWriteFailures): string {
   return displaySafeText(`${head}${when}: ${failures.latest_reason}`)
 }
 
-/** Out-of-band record of a {@link recordStat} write that never reached `global.db`, mirroring worker.ts's `worker-errors.log` pattern (a plain appended file, one line per event) rather than inventing a new mechanism -- but into its own file, not that one, since worker-errors.log is the worker daemon's own log and this failure can happen from any process that calls recordStat. Writing the failure back into `global.db` itself would be circular: that database is what just refused the write. Records the kind and the error, not the lost bytes/tokens/detail payload -- the diagnostic value here is "the stats database is refusing writes", not a reconstruction of the row that was lost. Throttled by {@link STATS_WRITE_FAILURE_LOG_MIN_INTERVAL_MS} so an actual outage does not turn this file into its own unbounded-growth incident. Best-effort: never throws, matching recordStat's own contract that it must never block or slow the hook path. */
+/** Out-of-band record of a {@link recordStat} write that never reached `global.db`, mirroring worker.ts's `worker-errors.log` pattern (a plain appended file, one line per event) rather than inventing a new mechanism -- but into its own file, not that one, since worker-errors.log is the worker daemon's own log and this failure can happen from any process that calls recordStat. Writing the failure back into `global.db` itself would be circular: that database is what just refused the write. Records the kind, the error, the writing pid, its SQLite code and a holder field (SQLite does not expose the lock holder, so it is recorded as unknown), not the lost bytes/tokens/detail payload -- the diagnostic value here is "the stats database is refusing writes", not a reconstruction of the row that was lost. Throttled by {@link STATS_WRITE_FAILURE_LOG_MIN_INTERVAL_MS} so an actual outage does not turn this file into its own unbounded-growth incident. Best-effort: never throws, matching recordStat's own contract that it must never block or slow the hook path. */
 function recordStatWriteFailure(kind: string, err: unknown, dir: string = dataDir()): void {
   try {
     const markerPath = statsWriteFailureMarkerPath(dir)
@@ -835,7 +835,8 @@ function recordStatWriteFailure(kind: string, err: unknown, dir: string = dataDi
     }
     ensureDirSync(dir)
     fs.writeFileSync(markerPath, '')
-    const line = `${new Date().toISOString()} recordStat write failed for kind=${kind}: ${extractErrorMessage(err)}`
+    const code = typeof err === 'object' && err !== null && typeof (err as { code?: unknown }).code === 'string' ? (err as { code: string }).code : 'unknown'
+    const line = `${new Date().toISOString()} recordStat write failed for kind=${kind}: ${extractErrorMessage(err)} [pid=${process.pid} code=${code} holder=unknown]`
     const logPath = statsWriteFailureLogPath(dir)
     const entry = displaySafeText(line.replace(/[\n\r]+$/, '')) + '\n'
     const entryBytes = Buffer.byteLength(entry)
