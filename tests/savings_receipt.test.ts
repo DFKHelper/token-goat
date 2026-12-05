@@ -64,6 +64,12 @@ describe('claimFirstSavingsReceipt', () => {
     expect(summarize(0, db).total_tokens_saved).toBe(SEEDED_TOTAL)
   })
 
+  it('counts the raw rows alone when the rollup table is absent, rather than claiming nothing', () => {
+    db.prepare('INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, harness) VALUES (?, ?, ?, ?, ?)').run(1, 'surgical_read', 0, 7_001, 'claudecode')
+    db.exec('DROP TABLE stats_daily_rollup')
+    expect(claimFirstSavingsReceipt(db)).toBe(7_001)
+  })
+
   it('is shown once: every later claim is null, and the flag records when', () => {
     seed(db)
     // HAND-DERIVED: 2026-09-29T12:00:00Z, stored in whole seconds.

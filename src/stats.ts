@@ -1046,6 +1046,11 @@ function allTimeTokensSaved(db: SqliteDatabase): number {
   const kinds = [...COUNT_ONLY_KINDS]
   const notCount = kinds.length > 0 ? `WHERE kind NOT IN (${kinds.map(() => '?').join(', ')})` : ''
   const raw = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats ${notCount}`).get(...kinds) as { t: number }).t
+  // A read-only global.db from before the rollup table has no such table: its days count as zero.
+  const rollupTable = db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
+    .get()
+  if (rollupTable === undefined) return raw
   const rolled = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats_daily_rollup ${notCount}`).get(...kinds) as { t: number }).t
   return raw + rolled
 }

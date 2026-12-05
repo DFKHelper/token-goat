@@ -1,4 +1,4 @@
-// Provenance: harness keys FORMAT-DERIVED from recordStat (src/stats.ts:919) and rollupAndPruneStats (src/stats.ts:648); wiring entries HAND-DERIVED.
+// FORMAT-DERIVED from `src/stats.ts::recordStat` and `src/stats.ts::rollupAndPruneStats`; wiring HAND-DERIVED.
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
