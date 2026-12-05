@@ -16,6 +16,8 @@ export interface TotalStats {
   bytes_delta?: number | null
   tokens_delta?: number | null
   sparklines?: Sparklines | null
+  /** Hook calls in the window; null when a source could not be read. */
+  hook_calls?: number | null
 }
 
 /** Statistics for one event kind (e.g., 'Read', 'image_shrink', 'Grep'). If bytes_mode_only is true, tokens are not reported (render as "—") because they are model-specific and not reliably measurable (used for vision-token kinds like image_shrink). */

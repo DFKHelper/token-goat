@@ -10,7 +10,9 @@ import { clearModuleCaches } from '../src/reset.js'
 import Database from '../src/sqlite_driver.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
 import { GLOBAL_SCHEMA_SQL, summarize, toLocalDateKey } from '../src/stats.js'
-import { renderShortStats, renderStats as _renderStats } from '../src/stats_report.js'
+import { _buildStatsDataForTest, renderShortStats, renderStats as _renderStats } from '../src/stats_report.js'
+import { stripAnsiEscapes } from '../src/render/ansi.js'
+import { renderStats as renderRichStats } from '../src/render/stats_renderer.js'
 
 const DAY_SECONDS = 24 * 60 * 60
 
@@ -165,6 +167,26 @@ describe('hook latency rows stay out of the event total', () => {
 
     expect(output, 'Total events counts only the real events').toMatch(/^Total events:\s+2$/m)
     expect(output, 'the bare view gets the hook calls line').toMatch(/^Hook calls:\s+4$/m)
+  })
+
+  it('shows the hook calls in the rich TTY view', () => {
+    const home = seededHome('tg-hook-rich-', seedMixed)
+    homes.push(home)
+
+    const summary = summarize(30, undefined, home)
+    const rendered = stripAnsiEscapes(renderRichStats(_buildStatsDataForTest(summary, 30)))
+
+    expect(rendered, 'the rich view gets the hook calls line').toMatch(/Hook calls\s+4\b/)
+  })
+
+  it('shows hook calls as unknown in the rich view when a source could not be read', () => {
+    const home = seededHome('tg-hook-rich-unknown-', seedMixed)
+    homes.push(home)
+
+    const summary = { ...summarize(30, undefined, home), totals_unknown_reason: 'stats table unreadable' }
+    const rendered = stripAnsiEscapes(renderRichStats(_buildStatsDataForTest(summary, 30)))
+
+    expect(rendered, 'an unreadable source is not shown as a number').toMatch(/Hook calls\s+unknown/)
   })
 
   it('shows a hook-only window in the bare stats view instead of the empty-store message', () => {

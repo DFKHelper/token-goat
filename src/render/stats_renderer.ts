@@ -424,6 +424,12 @@ function _renderKpiSection(stats: StatsData): string[] {
     lines.push(framed(c1[2] + c2[2] + c3[2]))
   }
   lines.push(`${_M}${border}╰${frameBar}╯${RESET}`)
+  if (totals.hook_calls !== undefined) {
+    const muted = fg(C.TEXT_MUTED[0], C.TEXT_MUTED[1], C.TEXT_MUTED[2])
+    const bright = fg(C.TEXT_BRIGHT[0], C.TEXT_BRIGHT[1], C.TEXT_BRIGHT[2])
+    const hookValue = totals.hook_calls === null ? 'unknown' : totals.hook_calls.toLocaleString()
+    lines.push(`${_M}${muted}Hook calls${RESET}  ${bright}${hookValue}${RESET}`)
+  }
   return lines
 }
 

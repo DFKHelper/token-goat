@@ -186,6 +186,7 @@ function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
       events: summary.total_events,
       bytes: summary.total_bytes_saved,
       tokens: summary.total_tokens_saved,
+      hook_calls: _totalsUnknown(summary) ? null : summary.hook_calls,
       sparklines,
     },
     by_kind: Object.entries(summary.by_kind)
