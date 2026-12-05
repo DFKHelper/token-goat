@@ -49,7 +49,7 @@ The failed commands token-goat learns fixes for are kept only as keyed digests, 
 
 ## Dependency advisories
 
-`npm audit` reports Token-Goat clean for anyone who installs it, and that has been true of a default install since the embedding library that carried every finding was removed. This repository's own tree is clean too, development dependencies included: `adm-zip`, `proxy-addr`, `source-map-js`, `fast-xml-parser` and `minimatch` were resolved to patched versions through the lock-file refresh, not bumped by hand the day a fix was published -- see [`.github/dependabot.yml`](.github/dependabot.yml) for why a plain `npm update` isn't the fix. All three numbers below are reproducible with the commands shown. The one place an advisory can still reach is the optional native runtime, which a default install does not carry, and it is described further down rather than folded into these rows.
+`npm audit` reports Token-Goat clean for anyone who installs it, and that has been true of a default install since the embedding library that carried every finding was removed. This repository's own production tree is clean, but its development dependencies are not: `npm audit` reports 5 moderate development-only findings there, all on the open glob advisory chain (GHSA-c6wh-w8c3-cv3g, through `archiver-utils`, `archiver`, `exceljs` and `zip-stream`), whose only npm fix is `exceljs` 0.3.0, a semver-major downgrade, so it is not taken. Other development advisories were resolved to patched versions through the lock-file refresh, including `adm-zip`, `proxy-addr`, `source-map-js`, `fast-xml-parser` and `minimatch`, not bumped by hand the day a fix was published -- see [`.github/dependabot.yml`](.github/dependabot.yml) for why a plain `npm update` isn't the fix. All three numbers below are reproducible with the commands shown. The one place an advisory can still reach is the optional native runtime, which a default install does not carry, and it is described further down rather than folded into these rows.
 
 | What you scan | Command | Result |
 | --- | --- | --- |
@@ -199,8 +199,8 @@ nothing to apply policy to. They arrived through `exceljs`, which depends on `un
 depended on `binary`, which depended on all three. `unzipper` dropped `binary` in 0.11, so an
 override to `^0.12.5` removes the sub-chain, and the deprecated `fstream` with it. `exceljs` is now
 a development dependency, so none of that chain reaches an installed copy either way; the override
-stays because it is what keeps this repository's own `npm audit`, which includes development
-dependencies, clean.
+stays because it keeps this repository's own `npm audit`, which includes development
+dependencies, from reporting that sub-chain; it does not cover the open glob advisory chain that the scan table names for this repository.
 
 Reproduce the whole picture:
 
