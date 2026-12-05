@@ -356,11 +356,13 @@ export function readHookCallsInWindow(dbPath: string, nowTs: number = Math.floor
   }
 }
 
-/** Whether the stats hold a row of any kind a window old: one bounded MIN per table. */
+/** Whether the stats hold a row of any kind a window old; without the rollup table, the raw rows alone. */
 function holdsRowOlderThanWindow(db: SqliteDatabase, nowTs: number): boolean {
   const cutoffTs = nowTs - HOOK_STATS_RETENTION_DAYS * 86400
   const raw = db.prepare('SELECT MIN(ts) AS oldest FROM stats').get() as { oldest: number | null }
   if (raw.oldest !== null && raw.oldest <= cutoffTs) return true
+  const rollupTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`).get()
+  if (rollupTable === undefined) return false
   const rolled = db.prepare('SELECT MIN(day) AS oldest FROM stats_daily_rollup').get() as { oldest: string | null }
   return rolled.oldest !== null && rolled.oldest <= toLocalDateKey(new Date(cutoffTs * 1000))
 }

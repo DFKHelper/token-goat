@@ -1,11 +1,11 @@
-// Provenance: harness keys FORMAT-DERIVED from cli_doctor_native.ts:80 and :93; wiring entries HAND-DERIVED.
+// Provenance: harness keys FORMAT-DERIVED from recordStat (src/stats.ts:919) and rollupAndPruneStats (src/stats.ts:648); wiring entries HAND-DERIVED.
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { checkWiredHostSilence, hookCallsInWindow, readHookCallsInWindow, type HookCallReading, type NativeWiring } from '../src/cli_doctor_native.js'
+import { checkWiredHostSilence, hookCallsInWindow, nativeWirings, readHookCallsInWindow, type HookCallReading, type NativeWiring } from '../src/cli_doctor_native.js'
 import { closeDb } from '../src/db.js'
 import Database from '../src/sqlite_driver.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
@@ -44,9 +44,25 @@ function seedStats(dir: string, rows: readonly SeedRow[]): string {
 
 /** A wiring file whose mtime is `ageDays` before NOW, as a host's settings file is (HAND-DERIVED). */
 function wiringFileAged(dir: string, ageDays: number): string {
+  return wiringFileAt(dir, NOW - ageDays * DAY)
+}
+
+/** A wiring file whose mtime is the absolute second `mtime`, so a test can sit exactly on the window's edge (HAND-DERIVED). */
+function wiringFileAt(dir: string, mtime: number): string {
   const file = path.join(dir, 'wiring.json')
   fs.writeFileSync(file, '{}')
-  fs.utimesSync(file, NOW - ageDays * DAY, NOW - ageDays * DAY)
+  fs.utimesSync(file, mtime, mtime)
+  return file
+}
+
+/** Drops the rollup table, the state a global.db written before that table existed is in (HAND-DERIVED). */
+function withoutRollupTable(file: string): string {
+  const db = new Database(file)
+  try {
+    db.exec('DROP TABLE stats_daily_rollup')
+  } finally {
+    db.close()
+  }
   return file
 }
 
@@ -125,6 +141,32 @@ describe('checkWiredHostSilence', () => {
   it('does not FAIL a host whose wiring file cannot be statted', () => {
     const reading = readHookCallsInWindow(seedStats(dir, [{ ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }]), NOW)
     expect(checkWiredHostSilence({ ...COPILOT, wiringFile: path.join(dir, 'absent.json') }, reading, NOW), 'a stat error gives no row, not a WARN').toBeNull()
+  })
+
+  it('judges a stats file without the rollup table from its raw rows: a fresh one gives no row, not a WARN', () => {
+    const reading = readHookCallsInWindow(withoutRollupTable(seedStats(dir, [{ ts: NOW - DAY, kind: 'symbol_read', harness: null }])), NOW)
+    expect(checkWiredHostSilence({ ...CLAUDE, wiringFile: wiringFileAged(dir, 8) }, reading, NOW), 'fresh raw rows observe no window, so no row').toBeNull()
+  })
+
+  it('still FAILs a wired host over old raw rows when the rollup table is missing', () => {
+    const reading = readHookCallsInWindow(withoutRollupTable(seedStats(dir, [{ ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }])), NOW)
+    expect(checkWiredHostSilence({ ...CLAUDE, wiringFile: wiringFileAged(dir, 8) }, reading, NOW)?.status, 'old raw rows observe the window without the rollup table').toBe('fail')
+  })
+
+  it('does not FAIL a wired host whose raw rows are all inside the window, even with old wiring', () => {
+    const rows = [{ ts: NOW - 6 * DAY, kind: 'symbol_read', harness: null }, { ts: NOW - DAY, kind: 'symbol_read', harness: null }]
+    const reading = readHookCallsInWindow(seedStats(dir, rows), NOW)
+    expect(checkWiredHostSilence({ ...CLAUDE, wiringFile: wiringFileAged(dir, 8) }, reading, NOW), 'no raw row a window old is no observed window').toBeNull()
+  })
+
+  it('FAILs at exactly a window old, on both the wiring file and the oldest row', () => {
+    const reading = readHookCallsInWindow(seedStats(dir, [{ ts: NOW - 7 * DAY, kind: 'symbol_read', harness: null }]), NOW)
+    expect(checkWiredHostSilence({ ...CLAUDE, wiringFile: wiringFileAt(dir, NOW - 7 * DAY) }, reading, NOW)?.status, 'the window edge is inclusive').toBe('fail')
+  })
+
+  it('does not FAIL when the oldest row is one second inside the window edge', () => {
+    const reading = readHookCallsInWindow(seedStats(dir, [{ ts: NOW - 7 * DAY + 1, kind: 'symbol_read', harness: null }]), NOW)
+    expect(checkWiredHostSilence({ ...CLAUDE, wiringFile: wiringFileAt(dir, NOW - 7 * DAY) }, reading, NOW), 'one second inside the edge is no window').toBeNull()
   })
 })
 
@@ -234,5 +276,35 @@ describe('readHookCallsInWindow', () => {
     } finally {
       closeDb(file)
     }
+  })
+})
+
+describe('nativeWirings', () => {
+  let home: string
+  const saved = new Map<string, string | undefined>()
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-host-silence-home-'))
+    for (const key of ['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME']) saved.set(key, process.env[key])
+    process.env['HOME'] = home
+    process.env['USERPROFILE'] = home
+    process.env['CLAUDE_CONFIG_DIR'] = path.join(home, 'claude')
+    process.env['COPILOT_HOME'] = path.join(home, 'copilot')
+  })
+
+  afterEach(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    saved.clear()
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  it('names the wiring file of each user-scope host, read from the isolated home', () => {
+    const wiringFiles = new Map(nativeWirings().map((w) => [w.label, w.wiringFile]))
+    // settings.json under CLAUDE_CONFIG_DIR (install.ts settingsPath); token-goat.json under COPILOT_HOME/hooks (copilot_hooks_owners.ts HOOKS_CONFIG_FILE).
+    expect(wiringFiles.get('Claude Code (user)'), 'the Claude user row reads settings.json under CLAUDE_CONFIG_DIR').toBe(path.join(home, 'claude', 'settings.json'))
+    expect(wiringFiles.get('Copilot CLI (user)'), 'the Copilot user row reads token-goat.json under COPILOT_HOME/hooks').toBe(path.join(home, 'copilot', 'hooks', 'token-goat.json'))
   })
 })
