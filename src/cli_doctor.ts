@@ -16,7 +16,7 @@ import { readMarker, type ServerStatus } from './hook_ipc.js'
 import { dataDirWriteRefusal } from './worker_lifecycle.js'
 import { dataDir as defaultDataDir, configPath as defaultConfigPath } from './constants.js'
 import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo } from './config.js'
-import { readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
+import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 import type { Config } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
 import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
@@ -367,7 +367,7 @@ export function checkCopilotHooksDirVersion(
 
 /** Checks the installed Copilot CLI hook end-to-end: config is valid JSON with a preToolUse entry, the node binary baked into that entry's command still exists on disk (it goes stale after an nvm/fnm/volta node upgrade removes the old version -- a silent deny-all trigger, since Copilot's command hooks fail closed on a process that never launches), and running the exact command Copilot itself would run -- through a shell, the same win32 cmd.exe path Copilot uses -- against a synthetic preToolUse payload returns exit 0 and parseable JSON. Returns null (not a result) when Copilot CLI integration isn't installed: this is an opt-in feature, not a core component, so silence rather than a permanent 'warn' entry is correct for users who have never touched `--copilot`. The project scope is `<cwd>/.github/hooks`, which a cloned repository controls, so its command runs only when the created-configs ledger, kept outside the clone, records that an install on this machine wrote that config. */
 
-export function checkCopilotCli(configPath: string, scriptPath: string, scope: 'user' | 'project' = 'user'): DoctorResult | null {
+export function checkCopilotCli(configPath: string, scriptPath: string, scope: 'user' | 'project' = 'user', ctx?: ReadDenyContext): DoctorResult | null {
   if (!fs.existsSync(configPath)) {
     return null
   }
@@ -384,8 +384,9 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
   // Which shim files the config's commands run decides what a missing file means: the .cjs install runs token-goat-shim.cjs (and keeps a .js forwarder for sessions that cached the old path), an install from before the rename runs token-goat-shim.js itself.
   let configText = ''
   try {
-    configText = fs.readFileSync(configPath, 'utf-8')
-  } catch {
+    configText = readCheckedConfigText(configPath, ctx)
+  } catch (err) {
+    if (err instanceof ReadDeniedError) return deniedReadRow(name, configPath, err)
     // An unreadable config is reported by the JSON check below once the shim is known to be present.
   }
   const named = hookShimFilesNamed([configText])
@@ -414,8 +415,9 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     }>>>
   }
   try {
-    config = JSON.parse(stripBom(fs.readFileSync(configPath, 'utf-8')))
+    config = JSON.parse(stripBom(readCheckedConfigText(configPath, ctx)))
   } catch (err) {
+    if (err instanceof ReadDeniedError) return deniedReadRow(name, configPath, err)
     return {
       name,
       status: 'fail',
@@ -560,7 +562,14 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     }
   }
 
-  if (!shimIsCurrent(scriptPath, COPILOT_CLI_HOOK_SCRIPT)) {
+  let shimCurrent: boolean
+  try {
+    shimCurrent = shimIsCurrent(scriptPath, COPILOT_CLI_HOOK_SCRIPT, ctx)
+  } catch (err) {
+    if (err instanceof ReadDeniedError) return deniedReadRow(name, scriptPath, err)
+    throw err
+  }
+  if (!shimCurrent) {
     return { name, status: 'warn', message: staleShimMessage(scriptPath, 'Copilot', install) + `, then fully restart ${harness}.` }
   }
 
@@ -588,8 +597,13 @@ function missingShimResult(name: string, shimPath: string, harness: string, rein
   return { name, status: 'fail', message: `hook shim at ${shimPath} is missing, but your hooks still run it, so every hook call fails to start. Recovery: run ${fencedCommand(reinstall)} (or ${fencedCommand('token-goat doctor --repair')}), then fully restart ${harness}.` }
 }
 
-function shimIsCurrent(scriptPath: string, expected: string): boolean {
-  return fs.readFileSync(scriptPath, 'utf-8').replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
+/** A denied file is reported as a warning: its text is never compared or parsed. */
+function deniedReadRow(name: string, file: string, err: ReadDeniedError): DoctorResult {
+  return { name, status: 'warn', message: `could not check ${file}: ${err.message}` }
+}
+
+function shimIsCurrent(scriptPath: string, expected: string, ctx?: ReadDenyContext): boolean {
+  return readCheckedConfigText(scriptPath, ctx).replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
 }
 
 function staleShimMessage(scriptPath: string, harness: string, reinstall: string): string {
@@ -597,7 +611,7 @@ function staleShimMessage(scriptPath: string, harness: string, reinstall: string
 }
 
 /** Checks one installed hook shim against the script this build would write in its place. Null when the shim is not installed, so a harness nobody uses adds no row. */
-export function checkHookShim(name: string, scriptPath: string, expected: string, reinstall: string, wiredCommands: readonly string[] = []): DoctorResult | null {
+export function checkHookShim(name: string, scriptPath: string, expected: string, reinstall: string, wiredCommands: readonly string[] = [], ctx?: ReadDenyContext): DoctorResult | null {
   const legacyPath = path.join(path.dirname(scriptPath), LEGACY_SHIM_FILE)
   const named = hookShimFilesNamed(wiredCommands)
   if (!fs.existsSync(scriptPath)) {
@@ -614,7 +628,14 @@ export function checkHookShim(name: string, scriptPath: string, expected: string
   }
   // A command that still runs the .js forwarder fails once that file is gone, even with the .cjs intact.
   if (named.legacy && !fs.existsSync(legacyPath)) return missingShimResult(name, legacyPath, name, reinstall)
-  if (shimIsCurrent(scriptPath, expected)) return { name, status: 'ok', message: `hook shim at ${scriptPath} matches this build` }
+  let shimCurrent: boolean
+  try {
+    shimCurrent = shimIsCurrent(scriptPath, expected, ctx)
+  } catch (err) {
+    if (err instanceof ReadDeniedError) return deniedReadRow(name, scriptPath, err)
+    throw err
+  }
+  if (shimCurrent) return { name, status: 'ok', message: `hook shim at ${scriptPath} matches this build` }
   return { name, status: 'warn', message: staleShimMessage(scriptPath, name, reinstall) + ', then restart any running session.' }
 }
 

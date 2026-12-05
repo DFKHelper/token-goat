@@ -48,13 +48,18 @@ import { disableVscodeClaudeHooks, vscodeHooksInstalled, vscodeRunsTokenGoatClau
 import { VSCODE_CLAUDE_HOOKS_TURNED_OFF_TEXT } from './cli_doctor_platforms.js'
 import { assertHookEntryAllowed } from './install_entry.js'
 import { HermesConfigParseError, hermesStatus, refreshHermesFiles } from './bridges/hermes_install.js'
+import { ReadDeniedError, readCheckedConfigText } from './read_deny.js'
 
 export function shimIsCurrent(scriptPath: string, expected: string): boolean {
+  let text: string
   try {
-    return fs.readFileSync(scriptPath, 'utf-8').replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
-  } catch {
+    text = readCheckedConfigText(scriptPath)
+  } catch (err) {
+    // A refusal is rethrown so the caller's catch reports it; it is never read as a stale shim.
+    if (err instanceof ReadDeniedError) throw err
     return false
   }
+  return text.replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
 }
 
 /** A hook shim file name, current `.cjs` or pre-rename `.js`, under either path separator. */
