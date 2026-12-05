@@ -108,6 +108,14 @@ describe('unrecognized tool-name histogram', () => {
 
     expect(rowFor('tgtest_catch_all_sibling')).toBeUndefined()
   })
+
+  it('records a name beside a followsMatcher handler that is not a catch-all', async () => {
+    registerHook('pre_tool_use', async () => ({ hookType: 'pass' }), { followsMatcher: true })
+    registerHook('pre_tool_use', async () => ({ hookType: 'pass' }), { toolName: 'TgTestKnown' })
+    await dispatch('tgtest_follows_matcher')
+
+    expect(rowFor('tgtest_follows_matcher')).toBeDefined()
+  })
 })
 
 describe('doctor reads the histogram', () => {
@@ -130,11 +138,11 @@ describe('doctor reads the histogram', () => {
   // A real, recent epoch, not a placeholder: the doctor's retention filter only applies to rows carrying a real timestamp, so a fixture that wants to be seen as live must look like one -- and "live" means inside the 7-day window measured against the wall clock, not a fixed date that ages out.
   const FIXTURE_EPOCH = Math.floor(Date.now() / 1000) - 3600
 
-  function insert(toolName: string, nearMiss: string | null, hits: number, eventName = 'pre_tool_use'): void {
+  function insert(toolName: string, nearMiss: string | null, hits: number, eventName = 'pre_tool_use', lastSeen = FIXTURE_EPOCH): void {
     const db = new Database(dbPath)
     db.prepare(
       'INSERT INTO unmapped_tools (harness, tool_name, event_name, near_miss, first_seen, last_seen, hits) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    ).run('copilot_cli', toolName, eventName, nearMiss, FIXTURE_EPOCH - 100, FIXTURE_EPOCH, hits)
+    ).run('copilot_cli', toolName, eventName, nearMiss, FIXTURE_EPOCH - 100, lastSeen, hits)
     db.close()
   }
 
@@ -264,5 +272,11 @@ describe('doctor reads the histogram', () => {
     expect(message).toContain('tgtest_live_claude (claudecode pre_tool_use)')
     expect(message).not.toContain('tgtest_long_gone')
     expect(message).not.toContain('900x')
+  })
+
+  it('keeps a row whose last_seen is unknown instead of aging it out', () => {
+    insert('tgtest_no_age', null, 1, 'pre_tool_use', 0)
+    const { message } = checkUnmappedTools(dbPath, { nowSecs: FIXTURE_EPOCH + 60 * 86400 })
+    expect(message).toContain('tgtest_no_age')
   })
 })
