@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { isHookServerCommandLine, isWorkerDaemonCommandLine, killAllIfCommandLine, killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
+import { isHookServerCommandLine, isWorkerDaemonCommandLine, killAllIfCommandLine, killIfCommandLine, killIfCommandLineOwned, tiedToHandles } from './helpers/kill_if_command_line.js'
 
 const children: ChildProcess[] = []
 // Pids of grandchildren a test started through a parent it then killed, ended here when the kill under test did not.
@@ -104,7 +104,8 @@ describe('killIfCommandLine', () => {
     const pid = parent.pid as number
     expect(killIfCommandLine(pid, (line) => line.includes('tg-kill-no-such'), { tree: true })).toBe(false)
     expect(() => process.kill(grandchildPid, 0)).not.toThrow()
-    const treeKilled = killIfCommandLine(pid, (line) => line.includes(marker), { tree: true })
+    // Owned verdict: judged from the exit event; the sync one ps-reads the group after the kill.
+    const treeKilled = await killIfCommandLineOwned(parent, (line) => line.includes(marker), { tree: true })
     expect(treeKilled, treeKilled ? undefined : groupPsMessage(pid)).toBe(true)
     await exited(parent)
     // A grandchild that survived the tree kill keeps the pipe open and this wait runs into the test timeout.

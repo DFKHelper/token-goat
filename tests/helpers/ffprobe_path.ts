@@ -7,7 +7,8 @@ export function pointPathAtFfprobe(state: 'found' | 'missing'): () => void {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'ffprobe-path-'))
   const saved = process.env['PATH']
   if (state === 'found') {
-    writeFileSync(path.join(dir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'), '')
+    // Written executable: on POSIX a PATH hit needs its execute bit (resolveOnPath checks X_OK).
+    writeFileSync(path.join(dir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'), '', { mode: 0o755 })
     process.env['PATH'] = saved === undefined ? dir : `${dir}${path.delimiter}${saved}`
   } else {
     process.env['PATH'] = dir

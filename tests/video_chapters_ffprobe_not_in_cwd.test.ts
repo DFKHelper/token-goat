@@ -26,7 +26,8 @@ describe('extractVideoChapters with a planted ffprobe in the working directory',
     cwdDir = path.join(scratch, 'planted')
     mkdirSync(pathDir)
     mkdirSync(cwdDir)
-    writeFileSync(path.join(pathDir, EXE), '')
+    // The PATH copy is runnable, as an install is; the planted cwd copy is not, so it cannot run on POSIX.
+    writeFileSync(path.join(pathDir, EXE), '', { mode: 0o755 })
     writeFileSync(path.join(cwdDir, EXE), '')
     savedPath = process.env['PATH']
     savedCwd = process.cwd()

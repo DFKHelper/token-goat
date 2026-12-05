@@ -44,7 +44,8 @@ function npmLauncherDir(text: string): string {
   } else {
     const bundle = path.join(TMP, 'lib', 'token-goat', 'dist', 'token-goat.mjs')
     fs.mkdirSync(path.dirname(bundle), { recursive: true })
-    fs.writeFileSync(bundle, text)
+    // Written executable: the PATH launcher is a symlink to it, and resolveOnPath checks X_OK on POSIX.
+    fs.writeFileSync(bundle, text, { mode: 0o755 })
     fs.symlinkSync(bundle, path.join(dir, 'token-goat'))
   }
   return dir
