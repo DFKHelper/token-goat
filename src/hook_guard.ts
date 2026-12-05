@@ -121,7 +121,8 @@ const SH_HOLD_OK = '[ -f "$1" ] && [ -f "$2" ]'
 const SH_MKTEMP_TMP = '"$(mktemp /tmp/tg-guard.XXXXXX 2>/dev/null)"'
 const SH_TMP_IN_TMP = `set -- ${SH_MKTEMP_TMP} ${SH_MKTEMP_TMP}`
 const SH_STDERR =
-  `set -- "$(mktemp 2>/dev/null)" "$(mktemp 2>/dev/null)"; ` +
+  `set -- "$(mktemp 2>/dev/null)"; [ -f "$1" ] && set -C && true 2>/dev/null >"$1.o" ` +
+  `&& set -- "$1" "$1.o"; set +C; ` +
   `${SH_HOLD_OK} || { ${SH_RM_ERR}; ${SH_TMP_IN_TMP}; }; ` +
   `${SH_HOLD_OK} || { ${SH_RM_ERR}; set -- "" ""; }; exec 3>&2 4>&1; [ -z "$1" ] || exec 2>>"$1" >>"$2"`
 
