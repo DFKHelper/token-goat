@@ -62,7 +62,7 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
   })
 
   it('accepts a BOM-prefixed hooks-dir json that declares schema one', () => {
-    fs.writeFileSync(path.join(dir, 'token-goat.json'), '﻿' + JSON.stringify({ version: 1, hooks: {} }))
+    fs.writeFileSync(path.join(dir, 'token-goat.json'), '\uFEFF' + JSON.stringify({ version: 1, hooks: {} }))
     expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
