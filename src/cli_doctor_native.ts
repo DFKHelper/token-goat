@@ -17,7 +17,8 @@ import { wiredClaudeHookEntries } from './install.js'
 import { nativeCopyCurrent, nativeCopyPath, nativeHookBinary, nativeSelftest, packagedNativeBinary, parseNativeInvocation, type NativeSelftest, type WiredHookEntry } from './native_hook.js'
 import { displaySafeText } from './paths.js'
 import { resolveOnPath } from './process_util.js'
-import { HOOK_STATS_RETENTION_DAYS } from './stats.js'
+import type { SqliteDatabase } from './sqlite_driver.js'
+import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn } from './stats.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
 
 /** One harness scope's wiring, as its installer reads it back. */
@@ -325,13 +326,45 @@ function readNativeHookCounts(dbPath: string): Map<string, NativeHookCounts> {
   }
 }
 
+/** Hook calls per harness inside the window; undefined when no harness column can tell the rows apart. */
+export function hookCallsInWindow(db: SqliteDatabase, nowTs: number = Math.floor(Date.now() / 1000)): Map<string, number> | undefined {
+  if (!statsHasHarnessColumn(db)) return undefined
+  const rows = db
+    .prepare(`SELECT COALESCE(harness, '') AS harness, COUNT(*) AS n FROM stats WHERE kind LIKE 'hook:%' AND ts >= ? GROUP BY 1`)
+    .all(nowTs - HOOK_STATS_RETENTION_DAYS * 86400) as Array<{ harness: string; n: number }>
+  return new Map(rows.map((r) => [r.harness, r.n]))
+}
+
+/** The window's hook calls from the stats file at dbPath; undefined when it is missing or unreadable. */
+function readHookCallsInWindow(dbPath: string): Map<string, number> | undefined {
+  if (!fs.existsSync(dbPath)) return undefined
+  try {
+    return hookCallsInWindow(getDb(dbPath))
+  } catch {
+    return undefined
+  }
+}
+
+/** FAIL when a wired host recorded no hook call in the window; no row if unwired, refused, or calls unknown. */
+export function checkWiredHostSilence(wiring: NativeWiring, calls: ReadonlyMap<string, number> | undefined): DoctorResult | null {
+  if (calls === undefined || wiring.refusal !== undefined || wiring.entries.length === 0) return null
+  const recorded = wiring.harnesses.reduce((sum, h) => sum + (calls.get(h) ?? 0), 0)
+  if (recorded > 0) return null
+  return {
+    name: `Hook activity (${wiring.label})`,
+    status: 'fail',
+    message: `${wiring.label}: hooks are wired, but no hook call was recorded in the last ${HOOK_STATS_RETENTION_DAYS} days; start a session in that host to confirm, or run ${fencedCommand(wiring.install)} to rewrite its entries`,
+  }
+}
+
 /** Every native hook row for this machine, with counts read from the stats database at `dbPath` (none when it does not exist yet). */
 export function checkNativeHooks(dbPath: string): DoctorResult[] {
   const avail = nativeAvailability()
   const counts = readNativeHookCounts(dbPath)
+  const calls = readHookCallsInWindow(dbPath)
   const broken = checkHookBroken(path.dirname(dbPath))
   const wiringRows = nativeWirings()
-    .flatMap((w) => [checkNativeHookWiring(w, avail, counts), checkNativeEntryPaths(w)])
+    .flatMap((w) => [checkNativeHookWiring(w, avail, counts), checkNativeEntryPaths(w), checkWiredHostSilence(w, calls)])
     .filter((r): r is DoctorResult => r !== null)
   return [...broken, ...wiringRows]
 }
