@@ -4,6 +4,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+## [2.9.38] - 2026-12-05
+
 ### Added
 
 - **The pre-compact manifest lists the session's open tasks.** Claude Code's `TaskCreate`, `TaskUpdate` and `TaskList` results are kept per session, and pending and in_progress tasks (in_progress first, at most 10 rows) appear under `### Open tasks (as this session last saw them; confirm with TaskList)` inside the existing `compact_assist.max_manifest_chars` budget. A task's new status comes from the host's `statusChange`, and a task reported `deleted` is dropped; no capture has shown a deletion, so that shape is unverified. Copilot CLI and Codex drop pre-compact output, so nothing changes there.
@@ -14,10 +16,21 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **token-goat now asks for a newer Node.js.** package.json's `engines` field used to allow Node 22.16.0 and newer. It now allows only Node 22.23.4 or newer, 24.22.1 or newer, or 26.12.1 or newer, the releases that carry the October 2026 security fixes. Node 23, Node 25 and every release before those minimums are outside that range. npm warns about an engine mismatch when you install on one, and `token-goat doctor` reports it as a warning.
+- **The index database moves to a newer format.** Upgrading is automatic. An older token-goat refuses an index this version wrote and says `index schema version 18 is newer than this token-goat build supports`; to go back, delete the index database and let it rebuild.
 - **The hint for a file another session just read now leads with a command.** It opens with the `token-goat read` slice to run instead of asking the model to consider whether it already has the content.
 - **The re-read note names the lines you already hold.** When a file was read in slices, the note lists the merged line ranges already served (for example lines 1-200 and 640-700), or says the whole file was read, so the next read can ask only for the gap. The note never claims the whole file after a truncated read, a change on disk or a compaction, and names no line ranges for a file that changed.
 - **Read hints no longer print commands with a placeholder to fill in.** A code file with no symbols is pointed at `skeleton` and `outline`, and a plain `.txt` at a read of its first lines, instead of a `read` of a symbol name or a `grep` pattern the file does not hold.
 - **More read hints print a command you can run as shown.** The truncated-read deny, the XML hint, the large-symbol hint and the heading-less document note no longer print `::SymbolName`, `<selector>`, `<pattern>` or `::SectionName`; they point at `outline`, `xml-outline`, a line-range `read` or `section --list`.
+
+**Deferred to 2.9.39.** Not in this release: the hook latency work (tracked as FW-54); four test-isolation defects that show up only in the full test suite (gate_ends_orphaned_descendant, native_hook_conformance, prepush_cap_smoke and prepush_jobrun); loosening the walk check for `${VAR}` and `{...}` shell words; and the cost of the brace fallback.
+
+### Security
+
+- **The minimatch copy token-goat ships is now 11.0.10.** GHSA-3924-r96c-gp9w (low) covers minimatch 11.0.6 through 11.0.9, and version 2.9.37 shipped 11.0.9 inside the package.
+- **cross-spawn is now 7.1.2, in development tooling only.** GHSA-w3gc-668g-rf8f (high) is fixed in cross-spawn 7.1.1. The published package does not contain cross-spawn.
+
+Both updates came ahead of the usual seven-day wait, after our own review of each diff, its maintainer and its install scripts.
 
 ## [2.9.37] - 2026-12-03
 
