@@ -10,7 +10,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import Database from '../src/sqlite_driver.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
 import { GLOBAL_SCHEMA_SQL, summarize, toLocalDateKey } from '../src/stats.js'
-import { renderStats as _renderStats } from '../src/stats_report.js'
+import { renderShortStats, renderStats as _renderStats } from '../src/stats_report.js'
 
 const DAY_SECONDS = 24 * 60 * 60
 
@@ -152,6 +152,30 @@ describe('hook latency rows stay out of the event total', () => {
     homes.push(home)
 
     const output = captureStats(() => _renderStats({ windowDays: 30, homeDir: home }))
+
+    expect(output, 'a window with only hook rows is not an empty store').not.toContain('No stats')
+    expect(output, 'the hook calls are still shown').toMatch(/^Hook calls:\s+2$/m)
+  })
+
+  it('prints the hook calls in the bare stats totals, the view a pipe gets by default', () => {
+    const home = seededHome('tg-hook-short-', seedMixed)
+    homes.push(home)
+
+    const output = captureStats(() => renderShortStats({ windowDays: 30, homeDir: home }))
+
+    expect(output, 'Total events counts only the real events').toMatch(/^Total events:\s+2$/m)
+    expect(output, 'the bare view gets the hook calls line').toMatch(/^Hook calls:\s+4$/m)
+  })
+
+  it('shows a hook-only window in the bare stats view instead of the empty-store message', () => {
+    const home = seededHome('tg-hook-short-only-', (db) => {
+      const now = Math.floor(Date.now() / 1000)
+      insertStat(db, now, 'hook:pre_tool_use', 0, 0, 'claudecode')
+      insertStat(db, now, 'hook:pre_tool_use', 0, 0, 'claudecode')
+    })
+    homes.push(home)
+
+    const output = captureStats(() => renderShortStats({ windowDays: 30, homeDir: home }))
 
     expect(output, 'a window with only hook rows is not an empty store').not.toContain('No stats')
     expect(output, 'the hook calls are still shown').toMatch(/^Hook calls:\s+2$/m)
