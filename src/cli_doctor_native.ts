@@ -385,7 +385,7 @@ export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallRea
   return {
     name: `Hook activity (${wiring.label})`,
     status: 'fail',
-    message: `${wiring.label}: hooks are wired, but no hook call was recorded in the last ${HOOK_STATS_RETENTION_DAYS} days; start a session in that host to confirm, or run ${fencedCommand(wiring.install)} to rewrite its entries`,
+    message: `${wiring.label}: hooks are wired, but no hook call was recorded in the last ${HOOK_STATS_RETENTION_DAYS} days, so they have not reached token-goat; start a session in that host and run doctor again to confirm`,
   }
 }
 

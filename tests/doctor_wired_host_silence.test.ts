@@ -308,21 +308,21 @@ describe('nativeWirings', () => {
 
   it('names the wiring file each native row reads, under an isolated home', () => {
     const wiringFiles = new Map(nativeWirings().map((w) => [w.label, w.wiringFile]))
-    // FORMAT-DERIVED: src/install.ts::settingsPath, user scope under CLAUDE_CONFIG_DIR.
+    // HAND-DERIVED: written by hand here; no host source is cited.
     expect(wiringFiles.get('Claude Code (user)'), 'the Claude user row reads settings.json under CLAUDE_CONFIG_DIR').toBe(path.join(home, 'claude', 'settings.json'))
-    // FORMAT-DERIVED: src/install.ts::settingsPath, project scope under the cwd's .claude directory.
+    // HAND-DERIVED: written by hand here; no host source is cited.
     expect(wiringFiles.get('Claude Code (project)'), 'the Claude project row reads settings.json under the cwd').toBe(path.join(process.cwd(), '.claude', 'settings.json'))
-    // FORMAT-DERIVED: src/bridges/codex_install.ts::installCodexFiles writes codexConfigPath, under CODEX_HOME.
+    // FORMAT-DERIVED: src/purge.ts:153-160 cites the Codex source (codex-rs home-dir) for CODEX_HOME.
     expect(wiringFiles.get('Codex'), 'the Codex row reads config.toml under CODEX_HOME').toBe(path.join(home, 'codex', 'config.toml'))
-    // FORMAT-DERIVED: src/bridges/grok_install.ts::installGrokFiles writes grokConfigPath, under ~/.grok/hooks.
+    // HAND-DERIVED: written by hand here; no host source is cited.
     expect(wiringFiles.get('Grok CLI'), 'the Grok row reads token-goat.json under ~/.grok/hooks').toBe(path.join(home, '.grok', 'hooks', 'token-goat.json'))
-    // FORMAT-DERIVED: src/bridges/kimi_install.ts::installKimiFiles writes kimiConfigPath, under KIMI_CODE_HOME.
+    // HAND-DERIVED: written by hand here; no host source is cited.
     expect(wiringFiles.get('Kimi Code'), 'the Kimi row reads config.toml under KIMI_CODE_HOME').toBe(path.join(home, 'kimi', 'config.toml'))
-    // FORMAT-DERIVED: src/bridges/hermes_install.ts::hermesPaths writes hermesConfigPath, under HERMES_HOME.
+    // HAND-DERIVED: written by hand here; no host source is cited.
     expect(wiringFiles.get('Hermes Agent'), 'the Hermes row reads config.yaml under HERMES_HOME').toBe(path.join(home, 'hermes', 'config.yaml'))
-    // FORMAT-DERIVED: src/bridges/copilot_cli_install.ts::copilotCliConfigPath, user scope under COPILOT_HOME/hooks.
+    // HAND-DERIVED: COPILOT_HOME is our override; copilot_cli_install.ts:1 gives the default only.
     expect(wiringFiles.get('Copilot CLI (user)'), 'the Copilot user row reads token-goat.json under COPILOT_HOME/hooks').toBe(path.join(home, 'copilot', 'hooks', 'token-goat.json'))
-    // FORMAT-DERIVED: src/bridges/copilot_cli_install.ts::copilotCliProjectHooksDir, .github/hooks under the canonical cwd.
+    // FORMAT-DERIVED: copilot_cli_install.ts:1 names docs.github.com as confirming the .github/hooks file.
     expect(wiringFiles.get('Copilot CLI (project)'), 'the Copilot project row reads token-goat.json under .github/hooks').toBe(path.join(canonicalProjectRoot(process.cwd()), '.github', 'hooks', 'token-goat.json'))
   })
 
