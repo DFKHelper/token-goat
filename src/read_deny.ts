@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { normalizeDarwinSystemAlias, normalizePath } from './paths.js'
 import { CliError } from './command_error.js'
 import { loadConfig } from './config.js'
+import { readConfigSource } from './config_project.js'
 import { emitErr } from './emit.js'
 import {
   loadPermissionSnapshotOrThrow,
@@ -410,6 +411,12 @@ export function assertReadAllowed(target: string, ctx: ReadDenyContext = {}): vo
       `read refused: ${target} is denied by ${plainText(hit.source)}: ${plainText(hit.rule)}`,
     )
   }
+}
+
+/** Reads a config file's text after the host Read-deny check; throws ReadDeniedError on a denied path. */
+export function readCheckedConfigText(p: string, ctx?: ReadDenyContext): string {
+  assertReadAllowed(p, ctx)
+  return readConfigSource(p)
 }
 
 /** The refusal line for `target`, or null when it may be shown; never throws, a failure counts as a refusal. */

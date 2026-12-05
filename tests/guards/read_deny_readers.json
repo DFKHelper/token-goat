@@ -200,7 +200,7 @@
     "reason": "no source path: the hook payload on fd 0"
   },
   "cli_doctor.ts": {
-    "reads": 6,
+    "reads": 5,
     "accessors": 0,
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
   },

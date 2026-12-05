@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url'
 
 import { checkCopilotHooksDirVersion } from '../src/cli_doctor.js'
 
-/** A hooks-dir json with a version other than 1 is refused by the host: that wiring is dead, so doctor must fail. */
+// Host Read-deny is off here: this file tests the version rule; read_checked.test.ts tests the deny.
+const NO_HOST_DENY = { enabled: false }
+
+/** Doctor fails a hooks-dir json whose `version` is present and is not the number 1. */
 describe('doctor fails a Copilot hooks dir the host rejects', () => {
   let dir: string
 
@@ -25,7 +28,7 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
 
   it('fails a hooks-dir file whose version is not 1', () => {
     fs.writeFileSync(path.join(dir, 'hook-entry.json'), JSON.stringify({ version: 2, hooks: {} }))
-    const result = checkCopilotHooksDirVersion(dir, 'user')
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
 
     expect(result?.status).toBe('fail')
     expect(result?.message).toContain('hook-entry.json')
@@ -34,35 +37,82 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
 
   it('passes a hooks-dir file that declares schema one', () => {
     fs.writeFileSync(path.join(dir, 'token-goat.json'), JSON.stringify({ version: 1, hooks: {} }))
-    expect(checkCopilotHooksDirVersion(dir, 'user')).toBeNull()
+    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
   it('does not judge a file that declares no version', () => {
     fs.writeFileSync(path.join(dir, 'token-goat.json'), JSON.stringify({ hooks: {} }))
-    expect(checkCopilotHooksDirVersion(dir, 'user')).toBeNull()
+    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
   it('ignores a json file in a subdirectory', () => {
     fs.mkdirSync(path.join(dir, 'nested'))
-    fs.writeFileSync(path.join(dir, 'nested', 'hook-entry.json'), JSON.stringify({ version: 2 }))
-    expect(checkCopilotHooksDirVersion(dir, 'user')).toBeNull()
+    fs.writeFileSync(path.join(dir, 'nested', 'hook-entry.json'), JSON.stringify({ version: 2, hooks: {} }))
+    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
-  it('warns, naming the file, when a hooks-dir json does not parse', () => {
+  it('warns on a hooks-dir json that does not parse, naming the file', () => {
     fs.writeFileSync(path.join(dir, 'token-goat.json'), '{ not json')
-    const result = checkCopilotHooksDirVersion(dir, 'user')
-
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
     expect(result?.status).toBe('warn')
     expect(result?.message).toContain('token-goat.json')
   })
 
+  it('accepts a BOM-prefixed hooks-dir json that declares schema one', () => {
+    fs.writeFileSync(path.join(dir, 'token-goat.json'), '﻿' + JSON.stringify({ version: 1, hooks: {} }))
+    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
+  })
+
+  it('fails a null version on a hooks-dir json', () => {
+    fs.writeFileSync(path.join(dir, 'hook-entry.json'), JSON.stringify({ version: null, hooks: {} }))
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
+    expect(result?.status).toBe('fail')
+    expect(result?.message).toContain('declares version null')
+  })
+
   it('returns null when the hooks dir does not exist', () => {
-    expect(checkCopilotHooksDirVersion(path.join(dir, 'missing'), 'user')).toBeNull()
+    expect(checkCopilotHooksDirVersion(path.join(dir, 'missing'), 'user', NO_HOST_DENY)).toBeNull()
   })
 
   it('names the project scope in the row', () => {
-    fs.writeFileSync(path.join(dir, 'hook-entry.json'), JSON.stringify({ version: 2 }))
-    expect(checkCopilotHooksDirVersion(dir, 'project')?.name).toContain('project')
-    expect(checkCopilotHooksDirVersion(dir, 'user')?.name).not.toContain('project')
+    fs.writeFileSync(path.join(dir, 'hook-entry.json'), JSON.stringify({ version: 2, hooks: {} }))
+    expect(checkCopilotHooksDirVersion(dir, 'project', NO_HOST_DENY)?.name).toContain('project')
+    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)?.name).not.toContain('project')
+  })
+
+  it('fails a json with no hooks object when its version is not 1', () => {
+    fs.writeFileSync(path.join(dir, 'third-party.json'), JSON.stringify({ version: 2 }))
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
+    expect(result?.status).toBe('fail')
+    expect(result?.message).toContain('third-party.json')
+  })
+
+  it('fails a string version other than 1', () => {
+    fs.writeFileSync(path.join(dir, 'hook-entry.json'), JSON.stringify({ version: '2', hooks: {} }))
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
+    expect(result?.status).toBe('fail')
+    expect(result?.message).toContain('declares version "2"')
+  })
+
+  it('escapes a line separator in a file name before printing it', () => {
+    fs.writeFileSync(path.join(dir, 'hook entry.json'), JSON.stringify({ version: 2, hooks: {} }))
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
+    expect(result?.message).not.toContain(' ')
+    expect(result?.message).toContain('\\u2028')
+  })
+
+  it.skipIf(process.platform === 'win32')('does not print a newline from a file name raw', () => {
+    fs.writeFileSync(path.join(dir, 'hook\nentry.json'), JSON.stringify({ version: 2, hooks: {} }))
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
+    expect(result?.message).not.toContain('\n')
+    expect(result?.message).toContain('\\n')
+  })
+
+  it('reports a reason, not a crash, when the hooks dir cannot be listed', () => {
+    const notDir = path.join(dir, 'not-a-dir')
+    fs.writeFileSync(notDir, '')
+    const result = checkCopilotHooksDirVersion(notDir, 'user', NO_HOST_DENY)
+    expect(result?.status).toBe('warn')
+    expect(result?.message).toMatch(/could not read the hooks dir .+: \S/)
   })
 })

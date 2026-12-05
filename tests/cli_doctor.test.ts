@@ -1272,6 +1272,21 @@ describe('cli_doctor', () => {
   })
 
   describe('runDoctor', () => {
+    // The Copilot hooks-dir check is Copilot-only, so a Claude Code install must add no Copilot row.
+    it('emits no Copilot hooks-dir row when the Copilot home has no hooks folder', async () => {
+      const copilotHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-doctor-copilot-home-'))
+      const saved = process.env['COPILOT_HOME']
+      process.env['COPILOT_HOME'] = copilotHome
+      try {
+        const results = await runDoctor(tempDir, path.join(tempDir, 'config.json'), undefined, NO_PROCESSES)
+        expect(results.filter((r) => r.name.startsWith('Copilot CLI hooks'))).toEqual([])
+      } finally {
+        if (saved === undefined) delete process.env['COPILOT_HOME']
+        else process.env['COPILOT_HOME'] = saved
+        fs.rmSync(copilotHome, { recursive: true, force: true })
+      }
+    })
+
     // The one test that leaves `processes` undefined, so the real gather runs. Without it the gather would be dead code that no test ever reaches -- every other test here supplies the argument, which is exactly the injected-seam shape where a shipping path rots unnoticed. It was already untested before the argument existed: checkMcpProcessHealth had synthetic-row coverage, but nothing asserted runDoctor wires it in at all.
     it.runIf(process.platform === 'win32')('gathers the Windows process list itself when none is supplied', async () => {
       const results = await runDoctor(tempDir, path.join(tempDir, 'config.json'))

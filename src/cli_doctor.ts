@@ -16,6 +16,7 @@ import { readMarker, type ServerStatus } from './hook_ipc.js'
 import { dataDirWriteRefusal } from './worker_lifecycle.js'
 import { dataDir as defaultDataDir, configPath as defaultConfigPath } from './constants.js'
 import { hookServerEnabled, loadConfig, readConfigSource, getProjectConfigInfo } from './config.js'
+import { readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 import type { Config } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
 import { downloadAdvice, runtimeDownloadAdvice } from './embed_preflight.js'
@@ -327,8 +328,12 @@ const HOOK_PROBE_DEFAULT_BUDGET_MS = 15000
 /** The longest the preToolUse probe waits, in seconds, whatever timeoutSec the hook config asks for: a config that lets Copilot wait ten minutes must not make `doctor` hang for ten minutes. */
 const HOOK_PROBE_MAX_BUDGET_SEC = 60
 
-/** Copilot refuses a hooks-dir json whose numeric `version` is not 1, so its hooks never run. */
-export function checkCopilotHooksDirVersion(dir: string, scope: 'user' | 'project' = 'user'): DoctorResult | null {
+/** Copilot refuses a hooks-dir json whose `version` is present and is not the number 1. */
+export function checkCopilotHooksDirVersion(
+  dir: string,
+  scope: 'user' | 'project' = 'user',
+  ctx?: ReadDenyContext,
+): DoctorResult | null {
   if (!fs.existsSync(dir)) return null
   const name = scope === 'project' ? 'Copilot CLI hooks (project)' : 'Copilot CLI hooks'
   const refused: string[] = []
@@ -336,15 +341,16 @@ export function checkCopilotHooksDirVersion(dir: string, scope: 'user' | 'projec
   try {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      const file = echoedValue(entry.name)
       let parsed: unknown
       try {
-        parsed = JSON.parse(fs.readFileSync(path.join(dir, entry.name), 'utf8'))
+        parsed = JSON.parse(readCheckedConfigText(path.join(dir, entry.name), ctx))
       } catch (e) {
-        unreadable.push(`${entry.name} (${extractErrorMessage(e)})`)
+        unreadable.push(`${file} (${extractErrorMessage(e)})`)
         continue
       }
       const version = typeof parsed === 'object' && parsed !== null ? (parsed as { version?: unknown }).version : undefined
-      if (typeof version === 'number' && version !== 1) refused.push(`${entry.name} declares version ${version}`)
+      if (version !== undefined && version !== 1) refused.push(`${file} declares version ${displaySafeText(JSON.stringify(version))}`)
     }
   } catch (e) {
     return { name, status: 'warn', message: `could not read the hooks dir ${dir}: ${extractErrorMessage(e)}` }
