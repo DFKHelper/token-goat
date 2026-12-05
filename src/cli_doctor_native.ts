@@ -19,6 +19,7 @@ import { displaySafeText } from './paths.js'
 import { resolveOnPath } from './process_util.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn } from './stats.js'
+import { extractErrorMessage } from './util.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
 
 /** One harness scope's wiring, as its installer reads it back. */
@@ -335,20 +336,31 @@ export function hookCallsInWindow(db: SqliteDatabase, nowTs: number = Math.floor
   return new Map(rows.map((r) => [r.harness, r.n]))
 }
 
-/** The window's hook calls from the stats file at dbPath; undefined when it is missing or unreadable. */
-function readHookCallsInWindow(dbPath: string): Map<string, number> | undefined {
-  if (!fs.existsSync(dbPath)) return undefined
+/** The window's hook calls per harness, or why they are unknown (missing, unreadable, or no harness column). */
+export type HookCallReading = { readonly calls: ReadonlyMap<string, number> } | { readonly unknown: string }
+
+/** The window's hook calls from the stats file at dbPath, or the reason they are unknown. */
+export function readHookCallsInWindow(dbPath: string): HookCallReading {
+  if (!fs.existsSync(dbPath)) return { unknown: 'the stats file is missing' }
   try {
-    return hookCallsInWindow(getDb(dbPath))
-  } catch {
-    return undefined
+    const calls = hookCallsInWindow(getDb(dbPath))
+    return calls === undefined ? { unknown: 'the stats table has no harness column' } : { calls }
+  } catch (error) {
+    return { unknown: `the stats file could not be read: ${displaySafeText(extractErrorMessage(error))}` }
   }
 }
 
-/** FAIL when a wired host recorded no hook call in the window; no row if unwired, refused, or calls unknown. */
-export function checkWiredHostSilence(wiring: NativeWiring, calls: ReadonlyMap<string, number> | undefined): DoctorResult | null {
-  if (calls === undefined || wiring.refusal !== undefined || wiring.entries.length === 0) return null
-  const recorded = wiring.harnesses.reduce((sum, h) => sum + (calls.get(h) ?? 0), 0)
+/** FAIL for a wired host with no call in the window, WARN when unknown; no row if unwired or refused. */
+export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallReading): DoctorResult | null {
+  if (wiring.refusal !== undefined || wiring.entries.length === 0) return null
+  if ('unknown' in reading) {
+    return {
+      name: `Hook activity (${wiring.label})`,
+      status: 'warn',
+      message: `${wiring.label}: hook calls unknown (${reading.unknown}), so hook activity is unconfirmed; the Database row names the repair`,
+    }
+  }
+  const recorded = wiring.harnesses.reduce((sum, h) => sum + (reading.calls.get(h) ?? 0), 0)
   if (recorded > 0) return null
   return {
     name: `Hook activity (${wiring.label})`,
@@ -361,10 +373,10 @@ export function checkWiredHostSilence(wiring: NativeWiring, calls: ReadonlyMap<s
 export function checkNativeHooks(dbPath: string): DoctorResult[] {
   const avail = nativeAvailability()
   const counts = readNativeHookCounts(dbPath)
-  const calls = readHookCallsInWindow(dbPath)
+  const reading = readHookCallsInWindow(dbPath)
   const broken = checkHookBroken(path.dirname(dbPath))
   const wiringRows = nativeWirings()
-    .flatMap((w) => [checkNativeHookWiring(w, avail, counts), checkNativeEntryPaths(w), checkWiredHostSilence(w, calls)])
+    .flatMap((w) => [checkNativeHookWiring(w, avail, counts), checkNativeEntryPaths(w), checkWiredHostSilence(w, reading)])
     .filter((r): r is DoctorResult => r !== null)
   return [...broken, ...wiringRows]
 }
