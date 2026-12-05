@@ -9,7 +9,7 @@ import { checkCopilotHooksDirVersion } from '../src/cli_doctor.js'
 // Host Read-deny is off here: this file tests the version rule; read_checked.test.ts tests the deny.
 const NO_HOST_DENY = { enabled: false }
 
-/** Doctor fails a hooks-dir json whose `version` is not 1, and warns on a missing or null one. */
+/** Doctor fails a hooks-dir json whose `version` is not 1, and warns on a missing or null one when the file has a hooks key. */
 describe('doctor fails a Copilot hooks dir the host rejects', () => {
   let dir: string
 
@@ -91,10 +91,18 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
     expect(result?.message).toContain('third-party.json')
   })
 
-  // PROVENANCE: HAND-DERIVED. The files are made up to carry no top-level hooks key; the rule that Copilot only reads hook configs follows from the fixture above, which names a hook-entry.json.
-  it('gives no row for json without a top-level hooks key, whatever its version', () => {
-    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ theme: 'dark' }))
+  // PROVENANCE: HAND-DERIVED. The files are made up; the owner's ruling is that a version other than 1 fails with or without a hooks key, because Copilot rejects the file either way and missing dead wiring is the costly error.
+  it('fails a json file whose version is not 1 even with no hooks key', () => {
     fs.writeFileSync(path.join(dir, 'other.json'), JSON.stringify({ version: 2 }))
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
+    expect(result?.status).toBe('fail')
+    expect(result?.message).toContain('other.json')
+    expect(result?.message).toContain('version 2')
+  })
+
+  // PROVENANCE: HAND-DERIVED. The files are made up to carry neither a version nor a top-level hooks key, or to be an array.
+  it('gives no row for json with no hooks key and no version, nor for array json', () => {
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ theme: 'dark' }))
     fs.writeFileSync(path.join(dir, 'list.json'), JSON.stringify([1, 2]))
     expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })

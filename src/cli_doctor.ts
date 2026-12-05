@@ -329,7 +329,7 @@ const HOOK_PROBE_DEFAULT_BUDGET_MS = 15000
 /** The longest the preToolUse probe waits, in seconds, whatever timeoutSec the hook config asks for: a config that lets Copilot wait ten minutes must not make `doctor` hang for ten minutes. */
 const HOOK_PROBE_MAX_BUDGET_SEC = 60
 
-/** Copilot refuses a hooks-dir json with a `version` other than 1; a missing or null one is unverified. */
+/** Copilot refuses a hooks-dir json with a `version` other than 1; a missing or null one is unverified when the file has a top-level hooks key. */
 export function checkCopilotHooksDirVersion(
   dir: string,
   scope: 'user' | 'project' = 'user',
@@ -351,11 +351,12 @@ export function checkCopilotHooksDirVersion(
         unreadable.push(`${file} (${extractErrorMessage(e)})`)
         continue
       }
-      // Only a file with a top-level `hooks` key looks like a hook config; any other json in the dir is not Copilot's to reject.
-      if (typeof parsed !== 'object' || parsed === null || !('hooks' in parsed)) continue
+      // Any version other than 1 is refused with or without a hooks key (missing the dead wiring is the costly error); a missing or null version is only worth a warning on a file with a top-level hooks key.
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
       const version = (parsed as { version?: unknown }).version
-      if (version === undefined || version === null) unverified.push(file)
-      else if (version !== 1) refused.push(`${file} declares version ${displaySafeText(JSON.stringify(version))}`)
+      if (version === undefined || version === null) {
+        if ('hooks' in parsed) unverified.push(file)
+      } else if (version !== 1) refused.push(`${file} declares version ${displaySafeText(JSON.stringify(version))}`)
     }
   } catch (e) {
     return { name, status: 'warn', message: `could not read the hooks dir ${dir}: ${extractErrorMessage(e)}` }

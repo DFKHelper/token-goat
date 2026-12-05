@@ -31,7 +31,19 @@ import { closeAllDbs } from '../src/db.js'
 import * as dbIntegrity from '../src/db_integrity.js'
 import { GLOBAL_SCHEMA_SQL, readUnmappedTools } from '../src/stats.js'
 
+// A per-test hook into fs.statSync: returns undefined to fall through to the real call. ESM namespaces cannot be spied on, so the module is wrapped.
+const statOverride = vi.hoisted(() => ({ fn: undefined as undefined | ((p: string) => unknown) }))
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof fs>()
+  const statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+    const forced = statOverride.fn?.(String(p))
+    return forced === undefined ? (real.statSync as (...a: unknown[]) => unknown)(p, ...rest) : forced
+  }) as typeof real.statSync
+  return { ...real, statSync, default: { ...real, statSync } }
+})
+
 afterEach(() => {
+  statOverride.fn = undefined
   vi.restoreAllMocks()
 })
 
@@ -662,7 +674,79 @@ describe('doctor auto-repair and embedding model checks', () => {
       }
     })
 
-    // PROVENANCE: HAND-DERIVED. The live global.db row (244 hits) is quoted in unmapped_tool_histogram.test.ts; this test builds its own copy.
+    const COVERED_TOOL = 'mcp__plugin_github_github__get_file_contents'
+
+    // PROVENANCE: HAND-DERIVED. The failure injected is an EACCES from the stat call, the shape fs.statSync throws for an unreadable path; the seeded row is the one quoted in the next test.
+    it('leaves a stale pattern-covered row alone when the stat of global.db fails', async () => {
+      const { dataDir, dbFile } = seedUnmappedDb()
+      statOverride.fn = (p) => {
+        if (p === dbFile) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+        return undefined
+      }
+      try {
+        const result = await runDoctorRepair({ dataDir, rootDir: projectRoot })
+
+        statOverride.fn = undefined
+        expect(result.errors.some((e) => e.includes('Could not inspect global.db'))).toBe(true)
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain(COVERED_TOOL)
+      } finally {
+        closeAllDbs()
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+
+    // PROVENANCE: HAND-DERIVED. The failure injected is an EACCES from the header read, the shape openSync throws for an unreadable file; hasSqliteHeader reports it through its onError callback (src/db_integrity.ts).
+    it('leaves a stale pattern-covered row alone when the header read of global.db fails', async () => {
+      const { dataDir, dbFile } = seedUnmappedDb()
+      vi.spyOn(dbIntegrity, 'hasSqliteHeader').mockImplementation((_p, onError) => {
+        onError?.(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
+        return false
+      })
+      try {
+        const result = await runDoctorRepair({ dataDir, rootDir: projectRoot })
+
+        expect(result.errors.some((e) => e.includes('Could not read global.db'))).toBe(true)
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain(COVERED_TOOL)
+      } finally {
+        closeAllDbs()
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+
+    // PROVENANCE: HAND-DERIVED. A real zero-length file holds no row to protect, so the stat reports size 0 for a db that does hold one; that is the state where doctor skips the probe (src/cli_doctor_repair.ts dbSize > 0).
+    it('leaves a stale pattern-covered row alone when global.db reads as zero bytes and no probe runs', async () => {
+      const { dataDir, dbFile } = seedUnmappedDb()
+      const probe = vi.spyOn(dbIntegrity, 'checkDbIntegrity')
+      statOverride.fn = (p) => (p === dbFile ? ({ size: 0 } as fs.Stats) : undefined)
+      try {
+        await runDoctorRepair({ dataDir, rootDir: projectRoot })
+
+        statOverride.fn = undefined
+        expect(probe).not.toHaveBeenCalled()
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain(COVERED_TOOL)
+      } finally {
+        closeAllDbs()
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+
+    // PROVENANCE: HAND-DERIVED. The corrupt verdict and the failed quarantine are written to match the shapes src/db_integrity.ts returns (CheckResult with corrupt true, QuarantineResult status failed); a db that cannot be moved aside stays in place, which is the case where the delete could reach it.
+    it('leaves a stale pattern-covered row alone in a malformed db that could not be moved aside', async () => {
+      const { dataDir, dbFile } = seedUnmappedDb()
+      vi.spyOn(dbIntegrity, 'checkDbIntegrity').mockReturnValue({ ok: false, detail: 'database disk image is malformed', corrupt: true, mode: 'full' })
+      vi.spyOn(dbIntegrity, 'quarantineMalformedDb').mockReturnValue({ status: 'failed', error: 'file is in use' })
+      try {
+        const result = await runDoctorRepair({ dataDir, rootDir: projectRoot })
+
+        expect(result.errors.some((e) => e.includes('global.db is malformed'))).toBe(true)
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain(COVERED_TOOL)
+      } finally {
+        closeAllDbs()
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+
+    // PROVENANCE: CAPTURE for the tool name, 244 pre_tool_use hits: a live global.db row recorded in tests/unmapped_tool_histogram.test.ts line 68; harness and timestamps are HAND-DERIVED. This test builds its own copy.
     it('deletes a stale pattern-covered unmapped-tool row that a plain doctor only hides', async () => {
       const { dataDir, dbFile } = seedUnmappedDb()
       try {
