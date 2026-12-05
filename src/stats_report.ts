@@ -51,6 +51,7 @@ function _totalsLines(summary: StatsSummary): string[] {
     `Total events:   ${unknown ? `unknown (${summary.totals_unknown_reason})` : summary.total_events}`,
     `Bytes saved:    ${unknown ? 'unknown (see Total events)' : fmtBytes(summary.total_bytes_saved)}`,
     `Tokens saved:   ${unknown ? 'unknown (see Total events)' : summary.total_tokens_saved}`,
+    `Hook calls:     ${unknown ? 'unknown (see Total events)' : summary.hook_calls}`,
     // Disclosure, not a correction: `total_tokens_saved` above sums rows written under whichever pricing formula was live when each was recorded, and `tg_version` cannot be read back into "which formula" for a row from before this disclosure existed (PRICING_VERSION_UNRECORDED is the overwhelming majority of all-time rows). Excluding those rows from the headline would discard nearly the whole figure rather than fix it, so the honest move is to keep the sum and say plainly that it spans more than one era, not to quietly present a mixed total as single-formula.
     ...(hasMixedPricingEras(summary)
       ? [
@@ -235,7 +236,7 @@ export function renderShortStats(opts?: { windowDays?: number; homeDir?: string;
   const windowDays = opts?.windowDays ?? 30
   const summary = summarize(windowDays, undefined, opts?.homeDir)
 
-  if (summary.total_events === 0 && !_totalsUnknown(summary)) {
+  if (summary.total_events === 0 && summary.hook_calls === 0 && !_totalsUnknown(summary)) {
     console.log(noStatsMessage(windowDays, opts?.homeDir))
     return
   }
@@ -257,7 +258,7 @@ export function renderStats(opts?: { windowDays?: number; homeDir?: string }): v
   const windowDays = opts?.windowDays ?? 30
   const summary = summarize(windowDays, undefined, opts?.homeDir)
 
-  if (summary.total_events === 0 && !_totalsUnknown(summary)) {
+  if (summary.total_events === 0 && summary.hook_calls === 0 && !_totalsUnknown(summary)) {
     console.log(noStatsMessage(windowDays, opts?.homeDir))
     return
   }

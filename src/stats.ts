@@ -39,6 +39,8 @@ export interface StatsSummary {
   total_events: number
   total_bytes_saved: number
   total_tokens_saved: number
+  /** Hook latency rows (`hook:*`, one per hook call): counted here, outside every event total and bucket. */
+  hook_calls: number
   by_kind: Record<string, StatsBucket>
   by_day: DayRow[]
   by_project: ProjectRow[]
@@ -258,6 +260,9 @@ const KIND_TO_SOURCE: Record<string, string> = {
 /** `bash_generic_head:<head>` counts one generic bash filter run; summarize reports it as generic_heads. */
 export const GENERIC_HEAD_KIND_PREFIX = 'bash_generic_head:'
 
+/** `hook:<event>` rows are hook latency timings, one per hook call (relay.ts); summarize counts them as hook_calls. */
+const HOOK_KIND_PREFIX = 'hook:'
+
 const KIND_PREFIX_TO_SOURCE: Array<[string, string]> = [
   ['bash_compress:', SOURCE_BASH],
   [GENERIC_HEAD_KIND_PREFIX, SOURCE_OTHER],
@@ -269,7 +274,7 @@ const KIND_PREFIX_TO_SOURCE: Array<[string, string]> = [
   ['bashoutput:', SOURCE_BASH],
   ['taskoutput:', SOURCE_CONTENT],
   // Hook wall-clock timing (relay.ts's relayInProcess), one row per invocation, always 0 bytes/0 tokens: it measures token-goat's own overhead, not a saving. See hook_latency.ts's hookLatencyBreakdown() for the dedicated read path and pruneHookStats() below for its own (shorter) retention.
-  ['hook:', SOURCE_OTHER],
+  [HOOK_KIND_PREFIX, SOURCE_OTHER],
   // See recordStaleServed (read_commands.ts).
   ['stale_served:', SOURCE_OTHER],
   // See recordAnswer (answer_router.ts).
@@ -1110,7 +1115,13 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
   }>
   const counts: Record<string, number> = {}
   const genericHeads: Record<string, number> = {}
+  let hookCalls = 0
+  // Hook latency rows and generic-head counts are tallied here, outside every event bucket and the total.
   const tallyHead = (kind: string, n: number): boolean => {
+    if (kind.startsWith(HOOK_KIND_PREFIX)) {
+      hookCalls += n
+      return true
+    }
     if (!kind.startsWith(GENERIC_HEAD_KIND_PREFIX)) return false
     const head = kind.slice(GENERIC_HEAD_KIND_PREFIX.length)
     genericHeads[head] = (genericHeads[head] ?? 0) + n
@@ -1247,6 +1258,7 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     total_events: totalEvents,
     total_bytes_saved: totalBytes,
     total_tokens_saved: totalTokens,
+    hook_calls: hookCalls,
     by_kind: byKind,
     by_day: byDayList,
     by_project: byProjectList,
