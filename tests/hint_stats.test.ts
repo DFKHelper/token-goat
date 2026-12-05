@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { applyHintTracking, classifyBashHint, classifyEditHint, classifyReadHint, extractPathCorrelator, isHintCategory, isProbeOccasion, logHintEmission, markCategoryEffective, markCategoryIneffective, meetsSavingsFloor, resetHintStats, resolvePendingHintsForEvent, shouldSuppress, categoryStats, HINT_CATEGORIES, type HintCategory } from '../src/hint_stats.js'
 import { getHarnessName } from '../src/bridges/registry.js'
 import { getHintStatsSummary, getHintStatsTotals } from '../src/hint_stats_read.js'
-import { recordStat, GLOBAL_SCHEMA_SQL, pruneHintEmissions } from '../src/stats.js'
+import { GLOBAL_SCHEMA_SQL, maybeRunStatsMaintenance, pruneHintEmissions } from '../src/stats.js'
 import { getDb } from '../src/db.js'
 import { globalDbPath, configPath } from '../src/constants.js'
 import { defaultConfig, loadConfig, saveConfig, invalidateConfigCache } from '../src/config.js'
@@ -897,7 +897,7 @@ describe('manual marks', () => {
   })
 })
 
-// HAND-DERIVED: hint_emissions/hint_suppression_probes have no retention policy (resetHintStats only clears everything, on demand) -- recordStat's real maintenance entry point (stats.ts's maybeRunStatsMaintenance, throttled via the shared stats_maintenance row) must age hint_emissions out the same way it already does for `stats`, without changing shouldSuppress's verdict since categoryStats aggregates hint_emissions all-time with no window of its own.
+// HAND-DERIVED: hint_emissions age out via maybeRunStatsMaintenance; shouldSuppress verdict must not change.
 describe('pruneHintEmissions (retention via the shared stats maintenance throttle)', () => {
   it('deletes hint_emissions rows older than the retention window and leaves recent rows, keeping shouldSuppress\'s verdict unchanged', () => {
     const cfg = defaultConfig()
@@ -908,7 +908,7 @@ describe('pruneHintEmissions (retention via the shared stats maintenance throttl
     const db = getDb(globalDbPath())
     db.exec(GLOBAL_SCHEMA_SQL) // idempotent: brings stats/stats_daily_rollup/stats_maintenance onto this same connection, same as production's getGlobalDb()
     db.prepare('DELETE FROM hint_emissions').run()
-    db.prepare('DELETE FROM stats_maintenance').run() // force maybeRunStatsMaintenance to run on the next recordStat below
+    db.prepare('DELETE FROM stats_maintenance').run() // force maybeRunStatsMaintenance to run on the call below
 
     const oldMs = Date.now() - 200 * 86400 * 1000
     const insertOld = db.prepare(
@@ -922,7 +922,7 @@ describe('pruneHintEmissions (retention via the shared stats maintenance throttl
 
     expect(shouldSuppress('bash_redirect', nonce()), 'setup: suppressed before pruning').toBe(true)
 
-    recordStat('read_replacement', 0, 0, db) // real entry point: recordStat -> maybeRunStatsMaintenance -> pruneHintEmissions, same throttle as rollupAndPruneStats
+    maybeRunStatsMaintenance(db) // worker-loop entry point, same throttle as rollupAndPruneStats
 
     const oldSurvivors = db.prepare(`SELECT COUNT(*) as c FROM hint_emissions WHERE emitted_at < ?`).get(oldMs + 1) as { c: number }
     expect(oldSurvivors.c).toBe(0)

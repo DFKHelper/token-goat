@@ -29,6 +29,7 @@ import {
   PRICING_VERSION_UNRECORDED,
   rollupAndPruneStats,
   pruneTestIsolationLeakRows,
+  maybeRunStatsMaintenance,
 } from '../src/stats.js'
 import { renderStats as _renderStats, renderShortStats as _renderShortStats, _useRichStats } from '../src/stats_report.js'
 
@@ -1052,7 +1053,7 @@ describe('stats', () => {
     })
   })
 
-  // A per-process open (getGlobalDb via migrateGlobalSchema, which every hook invocation runs exactly once since each is its own process) must never run this DELETE -- it used to, making an unindexed-by-detail full scan of the whole stats table part of the hot path with no further effect once the leak was gone. Only the throttled maintenance pass (recordStat -> maybeRunStatsMaintenance, the same gate rollupAndPruneStats and pruneHintEmissions share) should ever run it.
+  // Per-process opens never run this DELETE; only the throttled maintenance pass (maybeRunStatsMaintenance) does.
   describe('pruneTestIsolationLeakRows wiring (throttled maintenance only, never per-process schema setup)', () => {
     it('a fresh per-process db open leaves a leak-shaped row alone; the throttled maintenance pass removes it', () => {
       const db = getDb(globalDbPath())
@@ -1065,8 +1066,8 @@ describe('stats', () => {
       const afterOpen = db.prepare(`SELECT COUNT(*) as c FROM stats`).get() as { c: number }
       expect(afterOpen.c, 'per-process schema setup must not delete the leak row').toBe(1)
 
-      db.prepare('DELETE FROM stats_maintenance').run() // force maybeRunStatsMaintenance to run on the next recordStat below
-      recordStat('read_replacement', 0, 0) // real entry point: recordStat -> maybeRunStatsMaintenance -> pruneTestIsolationLeakRows
+      db.prepare('DELETE FROM stats_maintenance').run() // force the throttle open so the call below runs the pass
+      maybeRunStatsMaintenance(db) // the worker loop's entry point -> pruneTestIsolationLeakRows
 
       const afterMaintenance = db.prepare(`SELECT COUNT(*) as c FROM stats WHERE detail = '/fake/src/foo.py'`).get() as { c: number }
       expect(afterMaintenance.c, 'the throttled maintenance pass must delete the leak row').toBe(0)
@@ -1090,14 +1091,14 @@ describe('stats', () => {
       const afterOpen = db.prepare(`SELECT COUNT(*) as c FROM sqlite_master WHERE type='table' AND name IN ('grep_patterns', 'miss_patterns', 'wal_bloat')`).get() as { c: number }
       expect(afterOpen.c, 'per-process schema setup must not drop retired tables').toBe(3)
 
-      db.prepare('DELETE FROM stats_maintenance').run() // force maybeRunStatsMaintenance to run on the next recordStat below
-      recordStat('read_replacement', 0, 0) // real entry point: recordStat -> maybeRunStatsMaintenance -> dropRetiredPythonTables
+      db.prepare('DELETE FROM stats_maintenance').run() // force the throttle open so the call below runs the pass
+      maybeRunStatsMaintenance(db) // the worker loop's entry point -> dropRetiredPythonTables
 
       const afterMaintenance = db.prepare(`SELECT COUNT(*) as c FROM sqlite_master WHERE type='table' AND name IN ('grep_patterns', 'miss_patterns', 'wal_bloat')`).get() as { c: number }
       expect(afterMaintenance.c, 'the throttled maintenance pass must drop the retired tables').toBe(0)
 
       db.prepare('DELETE FROM stats_maintenance').run() // force the maintenance pass again
-      recordStat('read_replacement', 0, 0) // running again should not throw (DROP TABLE IF EXISTS is idempotent)
+      maybeRunStatsMaintenance(db) // running again should not throw (DROP TABLE IF EXISTS is idempotent)
       // If we reach here, the second maintenance pass succeeded without throwing
 
       closeAllDbs()

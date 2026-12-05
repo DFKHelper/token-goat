@@ -39,6 +39,7 @@ import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, parseDi
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { appendWorkerErrorLog, claimCurrentWorker, readPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
+import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -1082,6 +1083,15 @@ export async function runWorkerLoop(
           // Best-effort non-blocking maintenance; a pass that threw counts as refused so the log still says the reclaim is not getting done.
           logIdleReclaimPoll(dir, reclaimTarget, idleReclaimRefusals, { settled: false, error: err })
         }
+      }
+    }
+    // Stats retention runs here, not on the hook's stat write, so a hook call never pays for a delete pass.
+    if (!foregroundBusy) {
+      try {
+        maybeRunStatsMaintenance(getGlobalDb())
+      } catch (err) {
+        // Best-effort housekeeping; a maintenance failure must not kill the daemon.
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} stats maintenance failed: ${extractErrorMessage(err)}`)
       }
     }
     if (shouldStop()) break

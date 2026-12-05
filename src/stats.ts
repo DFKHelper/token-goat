@@ -705,18 +705,27 @@ export const HOOK_STATS_RETENTION_DAYS = 7
 /** Set to `1` on a hook call a diagnostic makes itself (doctor's Copilot CLI check runs the wired preToolUse command to prove it still launches), so that call leaves no `hook:*` row. Those rows are what doctor reports as the harness's own hook calls, in its latency check and its native hook client counts, and a probe counted among them reports doctor's own call as one the harness made. */
 export const HOOK_PROBE_ENV = 'TOKEN_GOAT_HOOK_PROBE'
 
+// Rows per DELETE batch; each batch autocommits, so the write lock is released between batches.
+const HOOK_STATS_PRUNE_BATCH_ROWS = 5000
+// limit: 20 batches of 5000 rows per pass revisit-when: hook backlog outlasts one maintenance pass
+const HOOK_STATS_PRUNE_MAX_BATCHES = 20
+
 /** Delete `hook:*` rows older than `retentionDays` -- see {@link HOOK_STATS_RETENTION_DAYS}'s doc comment for why this runs ahead of the general rollup instead of feeding it. */
 export function pruneHookStats(db: SqliteDatabase, retentionDays: number = HOOK_STATS_RETENTION_DAYS): void {
   try {
     const cutoffTs = Math.floor(Date.now() / 1000) - retentionDays * 86400
-    db.prepare(`DELETE FROM stats WHERE kind LIKE 'hook:%' AND ts < ?`).run(cutoffTs)
+    const deleteBatch = db.prepare(`DELETE FROM stats WHERE id IN (SELECT id FROM stats WHERE kind LIKE 'hook:%' AND ts < ? LIMIT ?)`)
+    for (let batch = 0; batch < HOOK_STATS_PRUNE_MAX_BATCHES; batch++) {
+      const { changes } = deleteBatch.run(cutoffTs, HOOK_STATS_PRUNE_BATCH_ROWS)
+      if (Number(changes) < HOOK_STATS_PRUNE_BATCH_ROWS) break
+    }
   } catch {
-    // Fail-soft: never block the stat write that triggers this (see recordStat's call site).
+    // Fail-soft: a failed batch leaves the rest for the next maintenance pass.
   }
 }
 
-/** Run {@link rollupAndPruneStats}, {@link pruneHintEmissions} and {@link pruneHookStats} if it hasn't run in the last {@link STATS_ROLLUP_INTERVAL_MS}, recorded via the single-row `stats_maintenance` throttle shared by all three. Fail-soft: any error here (including on a pre-migration database missing the throttle table) never blocks the stat write it accompanies. */
-function maybeRunStatsMaintenance(db: SqliteDatabase): void {
+/** Run {@link rollupAndPruneStats}, {@link pruneHintEmissions} and {@link pruneHookStats} if it hasn't run in the last {@link STATS_ROLLUP_INTERVAL_MS}, recorded via the single-row `stats_maintenance` throttle shared by all three. Called from the worker loop, never from a stat write, so a hook call does not pay for a delete pass. Fail-soft: any error here (including on a pre-migration database missing the throttle table) is swallowed, and the throttle row is already written, so the next attempt waits a full interval. */
+export function maybeRunStatsMaintenance(db: SqliteDatabase): void {
   try {
     const now = Date.now()
     const row = db.prepare(`SELECT last_rollup_ts FROM stats_maintenance WHERE id = 1`).get() as
@@ -940,7 +949,6 @@ export function recordStat(
     db.prepare(
       `INSERT INTO stats (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
     ).run(...vals)
-    maybeRunStatsMaintenance(db)
   }
   try {
     if (_testDb) write(_testDb)
