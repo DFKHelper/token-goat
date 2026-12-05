@@ -1,0 +1,12 @@
+{
+  "bridges/hermes_install.ts": 9,
+  "bridges/vscode_install.ts": 2,
+  "cli_doctor.ts": 1,
+  "config.ts": 4,
+  "config_commands.ts": 2,
+  "config_project.ts": 5,
+  "host_file_limits.ts": 1,
+  "purge.ts": 1,
+  "read_deny.ts": 1,
+  "ts_refs.ts": 1
+}

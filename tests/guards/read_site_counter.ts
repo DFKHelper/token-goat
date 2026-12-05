@@ -82,3 +82,19 @@ export function countSites(source: string): SiteCounts {
   const reads = named + aliasImports + handles + opens
   return { reads, accessors: countOf(code, ACCESSORS) }
 }
+
+/** A call of a readConfig-prefixed name; the lookbehind skips a declaration such as `function readConfigX(`. */
+const CONFIG_CALL = /(?<![\w$])(?<!\bfunction\s+)readConfig[\w$]*\s*\(/g
+
+/** The call-only readConfig* sites of one source: a call by name or through an import alias, never a declaration. */
+export function countConfigCallers(source: string): number {
+  const aliases: string[] = []
+  const code = withoutComments(source).replace(IMPORT_BRACES, (_all, specs: string) => {
+    for (const spec of specs.split(',')) {
+      const m = /^\s*(?:type\s+)?readConfig[\w$]*\s+as\s+([\w$]+)\s*$/.exec(spec)
+      if (m !== null) aliases.push(m[1]!)
+    }
+    return ''
+  })
+  return (code.match(CONFIG_CALL) ?? []).length + countOf(code, [...new Set(aliases)])
+}

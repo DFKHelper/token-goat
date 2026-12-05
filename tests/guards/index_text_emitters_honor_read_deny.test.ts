@@ -7,11 +7,12 @@ import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
 import { pinnedPopulation } from './population.js'
-import { countSites, withoutComments, type SiteCounts } from './read_site_counter.js'
+import { countConfigCallers, countSites, withoutComments, type SiteCounts } from './read_site_counter.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC = path.join(HERE, '..', '..', 'src')
 const TABLE_JSON = path.join(HERE, 'read_deny_readers.json')
+const CONFIG_TABLE_JSON = path.join(HERE, 'read_config_callers.json')
 
 const DENY_HELPERS: ReadonlySet<string> = new Set([
   'dropDeniedRows',
@@ -71,11 +72,7 @@ export interface ReaderEntry {
 }
 export type ReaderTable = Readonly<Record<string, ReaderEntry>>
 
-/**
- * The kinds a reason may start with. `guarded at <file>:<symbol>:` names where the check lives; that file must
- * call a deny helper; `file:a+b` names several symbols of one file. `unreviewed` is not accepted once the
- * table has been reviewed (see REVIEWED).
- */
+/** The kinds a reason may start with. `guarded at <file>:<symbol>:` names where the check lives; that file must call a deny helper; `file:a+b` names several symbols of one file. `unreviewed` is not accepted once the table has been reviewed (see REVIEWED). */
 export const KINDS = [
   'own state:',
   'fixed path:',
@@ -178,10 +175,46 @@ function walk(dir: string, out: Map<string, string>, base = dir): void {
   }
 }
 
+/** The readConfig* call sites of each file that has any, declarations and comments excluded. */
+function countConfigAll(files: ReadonlyMap<string, string>): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const [file, text] of files) {
+    const n = countConfigCallers(text)
+    if (n > 0) out.set(file, n)
+  }
+  return out
+}
+
+/** readConfig* pin breaches: a rise, a fall, a missing row, or a stale row. */
+function configCallerViolations(
+  counts: ReadonlyMap<string, number>,
+  pins: Readonly<Record<string, number>>,
+): string[] {
+  const found: string[] = []
+  for (const [file, n] of counts) {
+    const pin = pins[file]
+    if (pin === undefined) {
+      found.push(`${file}: ${n} readConfig* call(s), no row in read_config_callers.json: review it`)
+    } else if (n > pin) {
+      found.push(`${file}: readConfig* call sites rose from ${pin} to ${n}: classify the new one`)
+    } else if (n < pin) {
+      found.push(`${file}: readConfig* call sites fell from ${pin} to ${n}: lower the pin`)
+    }
+  }
+  for (const [file, pin] of Object.entries(pins)) {
+    if (!counts.has(file)) {
+      found.push(`${file}: pinned at ${pin} readConfig* call(s) but no longer calls one: remove the row`)
+    }
+  }
+  return found
+}
+
 describe('index text emitters honor the host Read deny rules', () => {
   const files = new Map<string, string>()
   walk(SRC, files)
   const counts = countAll(files)
+  const configCounts = countConfigAll(files)
+  const configPins = JSON.parse(fs.readFileSync(CONFIG_TABLE_JSON, 'utf8')) as Record<string, number>
   pinnedPopulation({
     what: 'TypeScript files under src/',
     items: [...files.keys()],
@@ -197,6 +230,14 @@ describe('index text emitters honor the host Read deny rules', () => {
     replaced.delete(file)
     for (const [k, v] of countAll(new Map([[file, text]]))) replaced.set(k, v)
     return { files: planted, counts: replaced }
+  }
+
+  /** The readConfig* counts of the tree with one file replaced or added. */
+  function plantConfig(file: string, text: string): Map<string, number> {
+    const replaced = new Map(configCounts)
+    replaced.delete(file)
+    for (const [k, v] of countConfigAll(new Map([[file, text]]))) replaced.set(k, v)
+    return replaced
   }
 
   it('every file that reads file text or stored index text has its count pinned and classified', () => {
@@ -379,6 +420,49 @@ describe('index text emitters honor the host Read deny rules', () => {
         ])
       }
     })
+  })
+
+  it('pins the readConfig* call sites of every src file by count', () => {
+    expect(configCallerViolations(configCounts, configPins)).toEqual([])
+  })
+
+  it('fails by name on a planted second readConfig* call in a pinned file', () => {
+    const extra = '\nexport const plantedCall = () => readConfigSource(\'x\')\n'
+    const planted = plantConfig('cli_doctor.ts', files.get('cli_doctor.ts')! + extra)
+    expect(configCallerViolations(planted, configPins)).toEqual([
+      'cli_doctor.ts: readConfig* call sites rose from 1 to 2: classify the new one',
+    ])
+  })
+
+  it('fails by name on a planted readConfig* call in a file with no row', () => {
+    const planted = plantConfig('planted_config.ts', "export const f = () => readConfigSource('x')\n")
+    expect(configCallerViolations(planted, configPins)).toEqual([
+      'planted_config.ts: 1 readConfig* call(s), no row in read_config_callers.json: review it',
+    ])
+  })
+
+  it('fails by name when a pinned file no longer calls readConfig*', () => {
+    const planted = plantConfig('cli_doctor.ts', 'export const x = 1\n')
+    expect(configCallerViolations(planted, configPins)).toEqual([
+      'cli_doctor.ts: pinned at 1 readConfig* call(s) but no longer calls one: remove the row',
+    ])
+  })
+
+  it('counts a call once, through an import alias too, and never a declaration or a comment', () => {
+    expect(countConfigCallers("const x = readConfigSource('a')\n")).toBe(1)
+    const aliased = [
+      "import { readConfigSource as load } from './config_project.js'",
+      "export const a = load('x')",
+      "export const b = load('y')",
+    ].join('\n')
+    expect(countConfigCallers(aliased)).toBe(2)
+    const decl = [
+      'export function readConfigSource(p: string): string {',
+      '  return p',
+      '}',
+      "// readConfigSource('x')",
+    ].join('\n')
+    expect(countConfigCallers(decl)).toBe(0)
   })
 
   it('counts a database opened from a caller path, a direct driver open and an indexFileSync call', () => {
