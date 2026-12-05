@@ -53,7 +53,7 @@ The failed commands token-goat learns fixes for are kept only as keyed digests, 
 
 | What you scan | Command | Result |
 | --- | --- | --- |
-| this repository | `npm audit` | clean, development dependencies included |
+| this repository | `npm audit` | 5 moderate findings, all development-only: advisory GHSA-c6wh-w8c3-cv3g on glob, reached through archiver-utils, archiver, exceljs and zip-stream; the only npm fix for that chain is exceljs 0.3.0, a semver-major downgrade, so it is not taken; npm reports zip-stream as fixable, but a non-force audit fix leaves it unchanged; production dependencies have no findings |
 | an install without optional packages | `npm install --omit=optional token-goat` then `npm audit --omit=dev --omit=optional` | clean, 2 packages |
 | a default install | `npm install token-goat` then `npm audit --omit=dev` | clean, 62 packages |
 
