@@ -45,7 +45,7 @@ import { treeSitterCoreAvailable, treeSitterCoreLoadError, isTreeSitterAvailable
 import { nonTreeSitterLanguageCount, TREE_SITTER_LANGUAGES } from './parser_types.js'
 import { checkSymbolBodySize } from './symbol_body_probe.js'
 import { getDb } from './db.js'
-import { HOOK_PROBE_ENV, firstReceiptShownAt, readUnmappedTools, pruneStalePatternCoveredUnmappedTools } from './stats.js'
+import { HOOK_PROBE_ENV, firstReceiptShownAt, patternCoverage, readUnmappedTools } from './stats.js'
 import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
 import { checkNativeHooks } from './cli_doctor_native.js'
@@ -820,9 +820,9 @@ export function checkUnmappedTools(dbPath: string, options?: { maxAgeDays?: numb
     return { name, status: 'ok', message: 'no database yet' }
   }
   try {
-    // Clean up rows recorded before noteUnrecognizedTool (hook_registry.ts) learned to check a handler's toolPattern, not just its exact toolName -- a pattern-covered tool name (every MCP tool preMcpHandler/postMcpHandler's '^mcp__' pattern already covers) was never actually unmapped. Only reached from an explicit `token-goat doctor` run, not on every process, so this needs no throttle of its own.
-    pruneStalePatternCoveredUnmappedTools(getDb(dbPath), [MCP_TOOL_PATTERN])
-    const rows = readUnmappedTools(dbPath)
+    // A row recorded before noteUnrecognizedTool checked toolPattern is hidden here; `doctor --fix` deletes it.
+    const covered = patternCoverage([MCP_TOOL_PATTERN])
+    const rows = readUnmappedTools(dbPath).filter((r) => !covered(r.tool_name))
     const maxAgeDays = options?.maxAgeDays ?? UNMAPPED_TOOL_MAX_AGE_DAYS
     const nowSecs = options?.nowSecs ?? Math.floor(Date.now() / 1000)
     const maxAgeSecs = maxAgeDays * 86400

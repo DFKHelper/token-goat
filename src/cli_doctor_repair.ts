@@ -31,6 +31,9 @@ import {
 import { checkParserFreshness } from './cli_doctor_index.js'
 import { comparableSizes, indexSizeBytes, mb, reclaimIndex, reclaimNotes, type ReclaimResult } from './index_reclaim.js'
 import { repairInstructionGates } from './cli_doctor_guidance.js'
+import { getDb } from './db.js'
+import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
+import { pruneStalePatternCoveredUnmappedTools } from './stats.js'
 
 export interface DoctorRepairResult {
   readonly repairs: string[]
@@ -97,6 +100,12 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   if (report.unreadable !== undefined) notices.push(unreadableNotice(report.unreadable))
   const errors = report.survivors.filter((pid) => !notTried.includes(pid)).map((pid) => `Could not end stray pid ${pid}; end it yourself.`)
   return { repairs, notices, errors }
+}
+
+/** Deletes unmapped-tool rows a handler pattern covers from the global db at dbPath, when it exists. */
+export function clearCoveredUnmappedToolRows(dbPath: string): void {
+  if (!fs.existsSync(dbPath)) return
+  pruneStalePatternCoveredUnmappedTools(getDb(dbPath), [MCP_TOOL_PATTERN])
 }
 
 /** Automatically repairs known issues (restrictive posture; semantic models missing after offline rollout). */
@@ -305,6 +314,13 @@ export async function runDoctorRepair(opts?: {
   const hookRepair = repairHarnessHooks(opts?.rootDir, { dev: opts?.dev === true })
   repairs.push(...hookRepair.repairs)
   errors.push(...hookRepair.errors)
+
+  // 6d. Delete unmapped-tool rows a handler pattern covers; the plain doctor only hides them
+  try {
+    clearCoveredUnmappedToolRows(dbPath)
+  } catch (e) {
+    errors.push(`Could not clear covered unmapped-tool rows from global.db (${extractErrorMessage(e)})`)
+  }
 
   // 6c. Repair parser freshness mismatch by enqueuing project for background reindexing
   try {

@@ -9,6 +9,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import { registerHook, runHook } from '../src/hook_registry.js'
 import { readUnmappedTools, pruneStalePatternCoveredUnmappedTools, GLOBAL_SCHEMA_SQL } from '../src/stats.js'
 import { checkUnmappedTools } from '../src/cli_doctor.js'
+import { clearCoveredUnmappedToolRows } from '../src/cli_doctor_repair.js'
 import { MCP_TOOL_PATTERN } from '../src/mcp_tool_pattern.js'
 
 /** The unrecognized-tool histogram, driven through the real `runHook` rather than around it. The gap this whole mechanism exists to close is the injected-seam trap: a test hands a handler the payload the shipping path drops upstream, so the drop is invisible. Testing the recorder in isolation would repeat that mistake one level out -- the question is not "does the INSERT work", it is "does dispatch notice a name no handler wanted". So these register real handlers and call the real dispatcher. Tool names are prefixed `TgTest`/`tgtest_` because `recordUnmappedTool` writes to the process's one real global database, which the whole suite shares. Unique names make each assertion depend only on the rows this file created. */
@@ -209,6 +210,23 @@ describe('doctor reads the histogram', () => {
 
     expect(result.message).not.toContain('get_file_contents')
     expect(result.message).toContain('tgtest_genuinely_unmapped')
+  })
+
+  it('a plain doctor hides a pattern-covered row but leaves it in the table', () => {
+    insert('mcp__plugin_github_github__get_file_contents', null, 244)
+
+    checkUnmappedTools(dbPath)
+
+    expect(readUnmappedTools(dbPath).map((r) => r.tool_name)).toEqual(['mcp__plugin_github_github__get_file_contents'])
+  })
+
+  it('clearCoveredUnmappedToolRows, the doctor --fix step, deletes the covered row and keeps a genuine one', () => {
+    insert('mcp__plugin_github_github__get_file_contents', null, 244)
+    insert('tgtest_genuinely_unmapped', null, 5)
+
+    clearCoveredUnmappedToolRows(dbPath)
+
+    expect(readUnmappedTools(dbPath).map((r) => r.tool_name)).toEqual(['tgtest_genuinely_unmapped'])
   })
 
   it('pruneStalePatternCoveredUnmappedTools leaves a non-matching row untouched', () => {
