@@ -17,8 +17,19 @@ const PRELUDE_SUBSTITUTIONS = 3
 // Forward slashes keep a Windows path whole inside the sh command text.
 const shPath = (p: string): string => p.split(path.sep).join('/')
 
-const substitutionsBeforeExec = (cmd: string): number =>
-  cmd.slice(0, cmd.indexOf('exec 3>&2')).split('$(').length - 1
+// The prelude ends at `exec 3>&2`; a command without that marker has no prelude to count.
+const execAt = (cmd: string): number => {
+  const at = cmd.indexOf('exec 3>&2')
+  if (at === -1) throw new Error('no `exec 3>&2` marker: the prelude moved, so its substitutions are unknown')
+  return at
+}
+const substitutionsBeforeExec = (cmd: string): number => cmd.slice(0, execAt(cmd)).split('$(').length - 1
+
+// Writes `on` to the probe file when the host shell still has noclobber set where the route begins.
+const withProbe = (cmd: string, probe: string): string => {
+  const at = execAt(cmd)
+  return `${cmd.slice(0, at)}case $- in *C*) echo on >> '${probe}';; esac; ${cmd.slice(at)}`
+}
 
 interface GuardRun {
   status: number | null
@@ -26,12 +37,22 @@ interface GuardRun {
   mktempCalls: number
 }
 
-function runGuard(dir: string, hookBody: string): GuardRun {
+// The host shell's state when the guarded command starts: an inherited set -u, a host set -C, the fake mktemp's mode.
+interface Host {
+  nounset?: boolean
+  noclobber?: boolean
+  mktemp?: 'fails' | 'hold-and-sibling'
+  probeNoclobber?: boolean
+}
+
+function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
   if (SH === null) throw new Error('no sh on this host')
   const calls = path.join(dir, 'calls')
+  const fails = host.mktemp === 'fails' ? 'exit 1\n' : ''
+  const sibling = host.mktemp === 'hold-and-sibling' ? ': > "$f.o"\n' : ''
   fs.writeFileSync(
     path.join(dir, 'mktemp'),
-    `#!/bin/sh\necho x >> "${shPath(calls)}"\nf="${shPath(dir)}/hold.$$"\n: > "$f"\necho "$f"\n`,
+    `#!/bin/sh\necho x >> "${shPath(calls)}"\n${fails}f="${shPath(dir)}/hold.$$"\n: > "$f"\n${sibling}echo "$f"\n`,
     { mode: 0o755 },
   )
   fs.writeFileSync(path.join(dir, 'hook.sh'), hookBody)
@@ -41,7 +62,9 @@ function runGuard(dir: string, hookBody: string): GuardRun {
     safe: SAFE,
     marker: shPath(path.join(dir, 'notice')),
   })
-  const o = spawnSync(SH, ['-c', cmd], {
+  const probed = host.probeNoclobber ? withProbe(cmd, shPath(path.join(dir, 'probe'))) : cmd
+  const script = `${host.nounset ? 'set -u; ' : ''}${host.noclobber ? 'set -C; ' : ''}${probed}`
+  const o = spawnSync(SH, ['-c', script], {
     cwd: dir,
     env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env['PATH'] ?? ''}` },
     encoding: 'utf8',
@@ -85,6 +108,38 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
       stdout: SAFE,
       mktempCalls: 1,
     })
+  })
+
+  runIf('a pre-existing $1.o under an inherited set -u still gets the healthy hook answer', () => {
+    const o = runGuard(scratch(), `printf '%s' '{"ok":1}'\n`, { nounset: true, mktemp: 'hold-and-sibling' })
+    expect(o, 'the refused noclobber takes the /tmp fallback, and $2 must be set for set -u').toEqual({
+      status: 0,
+      stdout: '{"ok":1}',
+      mktempCalls: 3,
+    })
+  })
+
+  runIf('a host set -C is still on when the route begins', () => {
+    const dir = scratch()
+    const o = runGuard(dir, `printf '%s' '{"ok":1}'\n`, { noclobber: true, probeNoclobber: true })
+    const probe = path.join(dir, 'probe')
+    expect(o.status, 'the healthy hook still answers with exit 0').toBe(0)
+    expect(fs.existsSync(probe) ? fs.readFileSync(probe, 'utf8') : '', 'the prelude must not clear host noclobber').toBe(
+      'on\n',
+    )
+  })
+
+  runIf('a failed mktemp under an inherited set -u still gives the safe answer', () => {
+    const o = runGuard(scratch(), `printf '%s' '{"ok":1}'\n`, { nounset: true, mktemp: 'fails' })
+    expect(o, 'no hold file means no route, so the safe answer prints with exit 0').toEqual({
+      status: 0,
+      stdout: SAFE,
+      mktempCalls: 3,
+    })
+  })
+
+  it('a command with no exec marker is refused rather than counted', () => {
+    expect(() => substitutionsBeforeExec('set -- "$(mktemp)"')).toThrow('no `exec 3>&2` marker')
   })
 
   it('the prelude before exec holds three command substitutions', () => {
