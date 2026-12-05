@@ -29,6 +29,7 @@ import { copilotMcpConfigPath } from '../src/bridges/copilot_mcp_install.js'
 import Database from '../src/sqlite_driver.js'
 import { closeAllDbs } from '../src/db.js'
 import * as dbIntegrity from '../src/db_integrity.js'
+import * as indexReclaim from '../src/index_reclaim.js'
 import { GLOBAL_SCHEMA_SQL, readUnmappedTools } from '../src/stats.js'
 
 // A per-test hook into fs.statSync: returns undefined to fall through to the real call. ESM namespaces cannot be spied on, so the module is wrapped.
@@ -746,7 +747,33 @@ describe('doctor auto-repair and embedding model checks', () => {
       }
     })
 
-    // PROVENANCE: CAPTURE for the tool name, 244 pre_tool_use hits: a live global.db row recorded in tests/unmapped_tool_histogram.test.ts line 68; harness and timestamps are HAND-DERIVED. This test builds its own copy.
+    // PROVENANCE: HAND-DERIVED. Reclaim throws SQLITE_CORRUPT, the code isSqliteCorruptionError matches.
+    it('keeps a stale covered row when auto-reclaim finds a malformed db it cannot move aside', async () => {
+      const { dataDir, dbFile } = seedUnmappedDb()
+      const padded = new Database(dbFile)
+      padded.exec('CREATE TABLE pad (b BLOB)')
+      padded.prepare('INSERT INTO pad (b) VALUES (?)').run(Buffer.alloc(1200 * 1024, 1))
+      padded.close()
+      const config = configModule.defaultConfig()
+      config.indexing.auto_reclaim_embeddings = true
+      config.indexing.max_db_size_mb = 1
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue(config)
+      vi.spyOn(indexReclaim, 'reclaimIndex').mockImplementation(() => {
+        throw Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' })
+      })
+      vi.spyOn(dbIntegrity, 'quarantineMalformedDb').mockReturnValue({ status: 'failed', error: 'file is in use' })
+      try {
+        const result = await runDoctorRepair({ dataDir, rootDir: projectRoot })
+
+        expect(result.errors.some((e) => e.includes('global.db is malformed'))).toBe(true)
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain(COVERED_TOOL)
+      } finally {
+        closeAllDbs()
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+
+    // PROVENANCE: HAND-DERIVED. Tool name and 244 hits copied from tests/unmapped_tool_histogram.test.ts:68.
     it('deletes a stale pattern-covered unmapped-tool row that a plain doctor only hides', async () => {
       const { dataDir, dbFile } = seedUnmappedDb()
       try {

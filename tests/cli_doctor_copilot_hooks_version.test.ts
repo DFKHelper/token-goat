@@ -107,6 +107,12 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
     expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
+  // PROVENANCE: HAND-DERIVED. The file is made up: a null version with no hooks key, which the version rule has nothing to check.
+  it('gives no row for json whose version is null and that has no hooks key', () => {
+    fs.writeFileSync(path.join(dir, 'other.json'), JSON.stringify({ version: null }))
+    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
+  })
+
   it('fails a string version other than 1', () => {
     fs.writeFileSync(path.join(dir, 'hook-entry.json'), JSON.stringify({ version: '2', hooks: {} }))
     const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
