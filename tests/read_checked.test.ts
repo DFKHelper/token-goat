@@ -76,7 +76,7 @@ describe('readCheckedConfigText', () => {
   it('strips a byte-order mark, so the hooks file parses', () => {
     const { proj, ctx } = projectDenying([])
     const file = path.join(proj, 'hook-entry.json')
-    fs.writeFileSync(file, '﻿{"version":1,"hooks":{}}')
+    fs.writeFileSync(file, '\uFEFF{"version":1,"hooks":{}}')
     expect(JSON.parse(readCheckedConfigText(file, ctx))).toEqual({ version: 1, hooks: {} })
   })
 })
