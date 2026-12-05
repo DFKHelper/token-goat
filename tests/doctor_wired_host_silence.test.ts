@@ -5,6 +5,8 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { installCodex } from '../src/bridges/codex_install.js'
+import { canonicalProjectRoot } from '../src/bridges/copilot_cli_install.js'
 import { checkWiredHostSilence, hookCallsInWindow, nativeWirings, readHookCallsInWindow, type HookCallReading, type NativeWiring } from '../src/cli_doctor_native.js'
 import { closeDb } from '../src/db.js'
 import Database from '../src/sqlite_driver.js'
@@ -251,12 +253,12 @@ describe('readHookCallsInWindow', () => {
     const seed = new Database(file)
     try {
       seed.exec(GLOBAL_SCHEMA_SQL)
-      seed.prepare('INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, detail, harness) VALUES (?, ?, ?, ?, ?, ?)').run(Math.floor(Date.now() / 1000), 'hook:pre_tool_use', 0, 0, null, 'claudecode')
+      seed.prepare('INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, detail, harness) VALUES (?, ?, ?, ?, ?, ?)').run(NOW, 'hook:pre_tool_use', 0, 0, null, 'claudecode')
     } finally {
       seed.close()
     }
     try {
-      expect(readHookCallsInWindow(file), 'a readable stats file gives its counts').toEqual({ calls: new Map([['claudecode', 1]]), windowObserved: false })
+      expect(readHookCallsInWindow(file, NOW), 'a readable stats file gives its counts').toEqual({ calls: new Map([['claudecode', 1]]), windowObserved: false })
     } finally {
       closeDb(file)
     }
@@ -285,11 +287,14 @@ describe('nativeWirings', () => {
 
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-host-silence-home-'))
-    for (const key of ['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME']) saved.set(key, process.env[key])
+    for (const key of ['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'CODEX_HOME', 'KIMI_CODE_HOME', 'HERMES_HOME']) saved.set(key, process.env[key])
     process.env['HOME'] = home
     process.env['USERPROFILE'] = home
     process.env['CLAUDE_CONFIG_DIR'] = path.join(home, 'claude')
     process.env['COPILOT_HOME'] = path.join(home, 'copilot')
+    process.env['CODEX_HOME'] = path.join(home, 'codex')
+    process.env['KIMI_CODE_HOME'] = path.join(home, 'kimi')
+    process.env['HERMES_HOME'] = path.join(home, 'hermes')
   })
 
   afterEach(() => {
@@ -301,10 +306,40 @@ describe('nativeWirings', () => {
     fs.rmSync(home, { recursive: true, force: true })
   })
 
-  it('names the wiring file of each user-scope host, read from the isolated home', () => {
+  it('names the wiring file each native row reads, under an isolated home', () => {
     const wiringFiles = new Map(nativeWirings().map((w) => [w.label, w.wiringFile]))
-    // settings.json under CLAUDE_CONFIG_DIR (install.ts settingsPath); token-goat.json under COPILOT_HOME/hooks (copilot_hooks_owners.ts HOOKS_CONFIG_FILE).
+    // FORMAT-DERIVED: src/install.ts::settingsPath, user scope under CLAUDE_CONFIG_DIR.
     expect(wiringFiles.get('Claude Code (user)'), 'the Claude user row reads settings.json under CLAUDE_CONFIG_DIR').toBe(path.join(home, 'claude', 'settings.json'))
+    // FORMAT-DERIVED: src/install.ts::settingsPath, project scope under the cwd's .claude directory.
+    expect(wiringFiles.get('Claude Code (project)'), 'the Claude project row reads settings.json under the cwd').toBe(path.join(process.cwd(), '.claude', 'settings.json'))
+    // FORMAT-DERIVED: src/bridges/codex_install.ts::installCodexFiles writes codexConfigPath, under CODEX_HOME.
+    expect(wiringFiles.get('Codex'), 'the Codex row reads config.toml under CODEX_HOME').toBe(path.join(home, 'codex', 'config.toml'))
+    // FORMAT-DERIVED: src/bridges/grok_install.ts::installGrokFiles writes grokConfigPath, under ~/.grok/hooks.
+    expect(wiringFiles.get('Grok CLI'), 'the Grok row reads token-goat.json under ~/.grok/hooks').toBe(path.join(home, '.grok', 'hooks', 'token-goat.json'))
+    // FORMAT-DERIVED: src/bridges/kimi_install.ts::installKimiFiles writes kimiConfigPath, under KIMI_CODE_HOME.
+    expect(wiringFiles.get('Kimi Code'), 'the Kimi row reads config.toml under KIMI_CODE_HOME').toBe(path.join(home, 'kimi', 'config.toml'))
+    // FORMAT-DERIVED: src/bridges/hermes_install.ts::hermesPaths writes hermesConfigPath, under HERMES_HOME.
+    expect(wiringFiles.get('Hermes Agent'), 'the Hermes row reads config.yaml under HERMES_HOME').toBe(path.join(home, 'hermes', 'config.yaml'))
+    // FORMAT-DERIVED: src/bridges/copilot_cli_install.ts::copilotCliConfigPath, user scope under COPILOT_HOME/hooks.
     expect(wiringFiles.get('Copilot CLI (user)'), 'the Copilot user row reads token-goat.json under COPILOT_HOME/hooks').toBe(path.join(home, 'copilot', 'hooks', 'token-goat.json'))
+    // FORMAT-DERIVED: src/bridges/copilot_cli_install.ts::copilotCliProjectHooksDir, .github/hooks under the canonical cwd.
+    expect(wiringFiles.get('Copilot CLI (project)'), 'the Copilot project row reads token-goat.json under .github/hooks').toBe(path.join(canonicalProjectRoot(process.cwd()), '.github', 'hooks', 'token-goat.json'))
+  })
+
+  it('FAILs a wired Codex host whose config and stats are both a window old, with no Codex call', () => {
+    const installed = installCodex()
+    // FORMAT-DERIVED: src/bridges/codex_install.ts::installCodex returns the config it wrote as configPath.
+    expect(installed.configPath, 'installCodex writes the config the Codex row reads').toBe(path.join(home, 'codex', 'config.toml'))
+    fs.utimesSync(installed.configPath, NOW - 8 * DAY, NOW - 8 * DAY)
+    const file = seedStats(home, [{ ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }])
+    try {
+      const codex = nativeWirings().find((w) => w.label === 'Codex')
+      expect(codex?.entries.length, 'installCodex leaves the Codex host wired').toBeGreaterThan(0)
+      const row = codex && checkWiredHostSilence(codex, readHookCallsInWindow(file, NOW), NOW)
+      expect(row?.status, 'a wired Codex host with no Codex call over an observed window must FAIL').toBe('fail')
+      expect(row?.message, 'the message names the Codex host').toContain('Codex')
+    } finally {
+      closeDb(file)
+    }
   })
 })

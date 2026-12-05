@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { wiredCodexHookWords } from './bridges/codex_install.js'
 import { copilotCliConfigPath, wiredCopilotHookWords } from './bridges/copilot_cli_install.js'
 import { wiredGrokHookWords } from './bridges/grok_install.js'
-import { wiredHermesHookWords } from './bridges/hermes_install.js'
+import { hermesConfigPath, wiredHermesHookWords } from './bridges/hermes_install.js'
 import { wiredKimiHookWords } from './bridges/kimi_install.js'
 import { SHIM_FILE_WORD } from './cli_doctor_hooks.js'
 import { nativeHooksEnabled } from './config.js'
@@ -17,6 +17,7 @@ import { settingsPath, wiredClaudeHookEntries } from './install.js'
 import { nativeCopyCurrent, nativeCopyPath, nativeHookBinary, nativeSelftest, packagedNativeBinary, parseNativeInvocation, type NativeSelftest, type WiredHookEntry } from './native_hook.js'
 import { displaySafeText } from './paths.js'
 import { resolveOnPath } from './process_util.js'
+import { codexConfigPath, grokConfigPath, kimiConfigPath } from './purge.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn, toLocalDateKey } from './stats.js'
 import { extractErrorMessage } from './util.js'
@@ -91,10 +92,10 @@ export function nativeWirings(): NativeWiring[] {
       entries: wiredClaudeHookEntries('project'),
       wiringFile: settingsPath('project'),
     },
-    { label: 'Codex', install: 'token-goat install --codex', harnesses: ['codex'], entries: wiredCodexHookWords() },
-    { label: 'Grok CLI', install: 'token-goat install --grok', harnesses: ['grok'], entries: wiredGrokHookWords() },
-    { label: 'Kimi Code', install: 'token-goat install --kimi', harnesses: ['kimi'], entries: wiredKimiHookWords() },
-    { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], ...wiredHermesHookWords() },
+    { label: 'Codex', install: 'token-goat install --codex', harnesses: ['codex'], entries: wiredCodexHookWords(), wiringFile: codexConfigPath() },
+    { label: 'Grok CLI', install: 'token-goat install --grok', harnesses: ['grok'], entries: wiredGrokHookWords(), wiringFile: grokConfigPath() },
+    { label: 'Kimi Code', install: 'token-goat install --kimi', harnesses: ['kimi'], entries: wiredKimiHookWords(), wiringFile: kimiConfigPath() },
+    { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], ...wiredHermesHookWords(), wiringFile: hermesConfigPath() },
     { label: 'Copilot CLI (user)', install: 'token-goat install --copilot', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords(), wiringFile: copilotCliConfigPath() },
     { label: 'Copilot CLI (project)', install: 'token-goat install --copilot --local', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }), wiringFile: copilotCliConfigPath({ local: true }) },
   ]

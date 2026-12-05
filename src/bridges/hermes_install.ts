@@ -90,11 +90,16 @@ export function hermesHomeDir(): string {
   return path.join(os.homedir(), '.hermes')
 }
 
+/** Absolute path to `config.yaml` in the Hermes home, the file its hook entries are registered in. */
+export function hermesConfigPath(): string {
+  return path.join(hermesHomeDir(), 'config.yaml')
+}
+
 function hermesPaths(): HermesPaths {
   const home = hermesHomeDir()
   const pluginDir = path.join(home, 'plugins', PLUGIN_NAME)
   return {
-    configPath: path.join(home, 'config.yaml'),
+    configPath: hermesConfigPath(),
     shimPath: path.join(home, 'hooks', SHIM_FILE),
     pluginDir,
     pluginYamlPath: path.join(pluginDir, 'plugin.yaml'),
