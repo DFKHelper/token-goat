@@ -48,18 +48,22 @@ import { disableVscodeClaudeHooks, vscodeHooksInstalled, vscodeRunsTokenGoatClau
 import { VSCODE_CLAUDE_HOOKS_TURNED_OFF_TEXT } from './cli_doctor_platforms.js'
 import { assertHookEntryAllowed } from './install_entry.js'
 import { HermesConfigParseError, hermesStatus, refreshHermesFiles } from './bridges/hermes_install.js'
-import { ReadDeniedError, readCheckedConfigText } from './read_deny.js'
+import { ReadDeniedError, readCheckedConfigText, type ReadDenyContext } from './read_deny.js'
 
-export function shimIsCurrent(scriptPath: string, expected: string): boolean {
-  let text: string
+/** Whether the shim at scriptPath matches expected; a refused read throws, never reads as stale. */
+export function shimIsCurrent(scriptPath: string, expected: string, ctx?: ReadDenyContext): boolean {
+  return readCheckedConfigText(scriptPath, ctx).replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
+}
+
+/** The rewrite-due view: an unreadable shim is stale, so a rewrite replaces it; a refused read still throws. */
+export function shimIsStale(scriptPath: string, expected: string, ctx?: ReadDenyContext): boolean {
   try {
-    text = readCheckedConfigText(scriptPath)
+    return !shimIsCurrent(scriptPath, expected, ctx)
   } catch (err) {
     // A refusal is rethrown so the caller's catch reports it; it is never read as a stale shim.
     if (err instanceof ReadDeniedError) throw err
-    return false
+    return true
   }
-  return text.replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
 }
 
 /** A hook shim file name, current `.cjs` or pre-rename `.js`, under either path separator. */
@@ -97,7 +101,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const userGaps = hookEventGaps('user')
     const userInstalled = isInstalled('user') || fs.existsSync(userShim) || userGaps !== null
     if (userInstalled) {
-      const isStaleShim = fs.existsSync(userShim) && !shimIsCurrent(userShim, CLAUDECODE_HOOK_SCRIPT)
+      const isStaleShim = fs.existsSync(userShim) && shimIsStale(userShim, CLAUDECODE_HOOK_SCRIPT)
       // hookEventGaps compares each entry with the one this build writes, so it also catches an entry left by an older build, and a shim that is gone leaves every event it wired missing.
       if (isStaleShim || hasHookEventGaps(userGaps)) {
         installHooks('user', { dev: opts.dev === true })
@@ -114,7 +118,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const projGaps = hookEventGaps('project')
     const projInstalled = isInstalled('project') || projGaps !== null
     if (projInstalled) {
-      const isStaleShim = fs.existsSync(projShim) && !shimIsCurrent(projShim, CLAUDECODE_HOOK_SCRIPT)
+      const isStaleShim = fs.existsSync(projShim) && shimIsStale(projShim, CLAUDECODE_HOOK_SCRIPT)
       if (isStaleShim || hasHookEventGaps(projGaps)) {
         installHooks('project', { dev: opts.dev === true })
         repairs.push('Repaired Claude Code (project) hooks and shim')
@@ -130,7 +134,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const userConfig = copilotCliConfigPath()
     const userInstalled = isCopilotCliInstalled() || fs.existsSync(userConfig) || fs.existsSync(userShim)
     if (userInstalled) {
-      const isStaleShim = fs.existsSync(userShim) && !shimIsCurrent(userShim, COPILOT_CLI_HOOK_SCRIPT)
+      const isStaleShim = fs.existsSync(userShim) && shimIsStale(userShim, COPILOT_CLI_HOOK_SCRIPT)
       const wired = wiredCopilotHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
@@ -150,7 +154,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const projConfig = copilotCliConfigPath(copilotLocalOpts)
     const projInstalled = isCopilotCliInstalled(copilotLocalOpts) || fs.existsSync(projConfig) || fs.existsSync(projShim)
     if (projInstalled) {
-      const isStaleShim = fs.existsSync(projShim) && !shimIsCurrent(projShim, COPILOT_CLI_HOOK_SCRIPT)
+      const isStaleShim = fs.existsSync(projShim) && shimIsStale(projShim, COPILOT_CLI_HOOK_SCRIPT)
       const wired = wiredCopilotHookWords(copilotLocalOpts)
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       // A cloned repository can commit this hooks file, so a missing file it names is only rewritten when this machine wrote the config.
@@ -171,7 +175,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const codexCfg = codexConfigPath()
     const codexInstalled = isCodexInstalled() || fs.existsSync(codexCfg) || fs.existsSync(codexShim)
     if (codexInstalled) {
-      const isStaleShim = fs.existsSync(codexShim) && !shimIsCurrent(codexShim, CODEX_HOOK_SCRIPT)
+      const isStaleShim = fs.existsSync(codexShim) && shimIsStale(codexShim, CODEX_HOOK_SCRIPT)
       const wired = wiredCodexHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
@@ -190,7 +194,7 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const grokCfg = grokConfigPath()
     const grokInstalled = isGrokInstalled() || fs.existsSync(grokCfg) || fs.existsSync(grokShim)
     if (grokInstalled) {
-      const isStaleShim = fs.existsSync(grokShim) && !shimIsCurrent(grokShim, GROK_HOOK_SCRIPT)
+      const isStaleShim = fs.existsSync(grokShim) && shimIsStale(grokShim, GROK_HOOK_SCRIPT)
       const wired = wiredGrokHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {

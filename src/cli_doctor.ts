@@ -49,6 +49,7 @@ import { HOOK_PROBE_ENV, firstReceiptShownAt, readUnmappedTools, pruneStalePatte
 import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
 import { checkNativeHooks } from './cli_doctor_native.js'
+import { shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
 import { checkDbExists, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
 import type { IntegrityCheckResult } from './db_integrity.js'
@@ -600,10 +601,6 @@ function missingShimResult(name: string, shimPath: string, harness: string, rein
 /** A denied file is reported as a warning: its text is never compared or parsed. */
 function deniedReadRow(name: string, file: string, err: ReadDeniedError): DoctorResult {
   return { name, status: 'warn', message: `could not check ${file}: ${err.message}` }
-}
-
-function shimIsCurrent(scriptPath: string, expected: string, ctx?: ReadDenyContext): boolean {
-  return readCheckedConfigText(scriptPath, ctx).replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n')
 }
 
 function staleShimMessage(scriptPath: string, harness: string, reinstall: string): string {
