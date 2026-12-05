@@ -933,6 +933,12 @@ describe('the pre_tool_use hook entry', () => {
     expect(form(`find {/,${siblings}} -name x`, POSIX)).toBe('find')
   })
 
+  // HAND-DERIVED: 7 nested groups make 128 walk leaves, past the 64 cap; the fallback must not apply.
+  it('refuses a root hidden under seven nested brace groups, and six', () => {
+    expect(form('find {a,{a,{a,{a,{a,{a,{a,/}}}}}}} -name x', POSIX)).toBe('find')
+    expect(form('find {a,{a,{a,{a,{a,{a,/}}}}}} -name x', POSIX)).toBe('find')
+  })
+
   it('denies a root walk with each other tool from Claude Code', async () => {
     for (const command of ['fd x /', 'rg --files ~', 'grep -r foo /', 'ls -R /', 'du /', 'tree /']) {
       expect(denied(await relayInProcess('pre_tool_use', claudePayload(command)))).toBe(true)

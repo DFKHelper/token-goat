@@ -509,7 +509,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## minimatch 11.0.9
+## minimatch 11.0.10
 
 License: BlueOak-1.0.0
 

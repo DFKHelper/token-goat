@@ -26,7 +26,8 @@ const bracesOf = (text: string): string[] => {
   if (walk(text, 0)) return out
   // limit: 64 expansions; a product past it fails to root. revisit-when: a real command needs more.
   const groups = text.match(/\{[^{},]*,[^{}]*\}/g) ?? []
-  if (groups.length !== 1) return ['/']
+  // A second '{' means nested groups: expanding the lone one would leave braces in the word.
+  if (groups.length !== 1 || text.indexOf('{') !== text.lastIndexOf('{')) return ['/']
   return groups[0]!.slice(1, -1).split(',').map((alt) => text.replace(groups[0]!, () => alt))
 }
 
