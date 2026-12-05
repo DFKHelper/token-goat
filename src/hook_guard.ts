@@ -99,7 +99,8 @@ const SH_WORDS = `[ -n "$(tr -d '[:space:]' <"$1" 2>/dev/null)" ] || ` +
   `{ [ -n "$2" ] && ${SH_OUT_SQUEEZED} '{'*'}') true;; *) false;; esac; }`
 // Exit 2 speaks as non-blank stderr or stdout shaped as an object (a decision); `tr` runs on exits 0 and 2 only.
 const SH_SPOKE = `{ ${SH_WORDS}; }`
-const SH_CLEAR = ': >"$1"; [ -z "$2" ] || : >"$2"'
+// Holds are emptied with >| (here and in SH_LEAD): a host's noclobber (set -C) refuses a plain > on an existing file.
+const SH_CLEAR = ': >|"$1"; [ -z "$2" ] || : >|"$2"'
 const caseSh = (rule: AnswerRule): string =>
   `case $? in 0) if ${shOutOk(rule)}; then ${SH_REPLAY}; exit 0; fi; ${SH_CLEAR};; ` +
   `2) if ${SH_SPOKE}; then ${SH_REPLAY}; exit 2; fi; ${SH_CLEAR};; *) ${SH_CLEAR};; esac`
@@ -111,7 +112,7 @@ const ASYNC_EVENTS: ReadonlySet<string> = new Set(['subagent_stop', 'post_tool_u
 const SH_LEAD =
   'dd bs=1 count=15 >>"$2" 2>/dev/null; ' +
   `if [ "$(cat "$2" 2>/dev/null; echo .)" = ${ASYNC_QUOTED}"$(echo; echo .)" ]; then ` +
-  `: >"$2"; echo ${ASYNC_QUOTED} >&4; echo m; fi; cat >>"$2"`
+  `: >|"$2"; echo ${ASYNC_QUOTED} >&4; echo m; fi; cat >>"$2"`
 // Accepted outcomes are judged as in CASE_SH; after a forwarded marker a failed run prints nothing and exits 0.
 const caseShLead = (rule: AnswerRule): string =>
   `case "$3" in *x0x*) if ${shOutOk(rule)}; then ${SH_REPLAY}; exit 0; fi; ${SH_CLEAR};; ` +

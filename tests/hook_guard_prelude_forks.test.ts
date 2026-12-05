@@ -1,4 +1,4 @@
-// PROVENANCE: HAND-DERIVED: a fake mktemp prints one new path per call, as mktemp does.
+// PROVENANCE: HAND-DERIVED: a fake mktemp prints one new path per call, as mktemp does; a fake node answers the second route.
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -34,15 +34,17 @@ const withProbe = (cmd: string, probe: string): string => {
 interface GuardRun {
   status: number | null
   stdout: string
+  stderr: string
   mktempCalls: number
 }
 
-// The host shell's state when the guarded command starts: an inherited set -u, a host set -C, the fake mktemp's mode.
+// The host shell's state when the guarded command starts: an inherited set -u, a host set -C, the fake mktemp's mode, the hook event.
 interface Host {
   nounset?: boolean
   noclobber?: boolean
   mktemp?: 'fails' | 'hold-and-sibling'
   probeNoclobber?: boolean
+  event?: 'subagent_stop'
 }
 
 function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
@@ -58,7 +60,7 @@ function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
   fs.writeFileSync(path.join(dir, 'hook.sh'), hookBody)
   const cmd = buildGuardedCommand({
     shell: 'sh',
-    native: ['/bin/sh', shPath(path.join(dir, 'hook.sh'))],
+    native: ['/bin/sh', shPath(path.join(dir, 'hook.sh')), ...(host.event ? [host.event] : [])],
     safe: SAFE,
     marker: shPath(path.join(dir, 'notice')),
   })
@@ -73,7 +75,7 @@ function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
   const mktempCalls = fs.existsSync(calls)
     ? fs.readFileSync(calls, 'utf8').split('\n').filter((l) => l !== '').length
     : 0
-  return { status: o.status, stdout: o.stdout, mktempCalls }
+  return { status: o.status, stdout: o.stdout, stderr: o.stderr, mktempCalls }
 }
 
 describe('the guard prelude spends one mktemp per job, not two', () => {
@@ -97,6 +99,7 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
     expect(o, 'the happy path spends one mktemp and replays the hook answer').toEqual({
       status: 0,
       stdout: '{"ok":1}',
+      stderr: '',
       mktempCalls: 1,
     })
   })
@@ -106,6 +109,7 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
     expect(o, 'a broken hook falls through to the safe answer').toEqual({
       status: 0,
       stdout: SAFE,
+      stderr: '',
       mktempCalls: 1,
     })
   })
@@ -115,6 +119,7 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
     expect(o, 'the refused noclobber takes the /tmp fallback, and $2 must be set for set -u').toEqual({
       status: 0,
       stdout: '{"ok":1}',
+      stderr: '',
       mktempCalls: 3,
     })
   })
@@ -129,11 +134,37 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
     )
   })
 
+  runIf('a crashed route under a host set -C empties its holds, so the next route answers cleanly', () => {
+    const dir = scratch()
+    fs.writeFileSync(path.join(dir, 'node'), `#!/bin/sh\nprintf '%s' '{"ok":2}'\n`, { mode: 0o755 })
+    const o = runGuard(dir, `printf 'junk'\nexit 1\n`, { noclobber: true })
+    expect(o, 'a refused > leaves junk and a shell error in the holds for the next route to replay').toEqual({
+      status: 0,
+      stdout: '{"ok":2}',
+      stderr: '',
+      mktempCalls: 1,
+    })
+  })
+
+  runIf('a forwarded async marker under a host set -C is sent once, then the answer follows it', () => {
+    const o = runGuard(scratch(), `printf '%s\\n' '{"async":true}'\nprintf '%s' '{"ok":1}'\n`, {
+      noclobber: true,
+      event: 'subagent_stop',
+    })
+    expect(o, 'a refused > keeps the marker in the stdout hold, so the host gets it twice').toEqual({
+      status: 0,
+      stdout: '{"async":true}\n{"ok":1}',
+      stderr: '',
+      mktempCalls: 1,
+    })
+  })
+
   runIf('a failed mktemp under an inherited set -u still gives the safe answer', () => {
     const o = runGuard(scratch(), `printf '%s' '{"ok":1}'\n`, { nounset: true, mktemp: 'fails' })
     expect(o, 'no hold file means no route, so the safe answer prints with exit 0').toEqual({
       status: 0,
       stdout: SAFE,
+      stderr: '',
       mktempCalls: 3,
     })
   })
