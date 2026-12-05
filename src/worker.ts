@@ -38,7 +38,7 @@ import { failedAtOf } from './model_download_gate.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, parseDirtyQueueLines } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, readPidFile, resolvePollIntervalMs, retireDisplacedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, readPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -217,23 +217,13 @@ export function clearRetryCount(dbPath: string, absPath: string): void {
   }
 }
 
-/** Cap on worker-errors.log's size before {@link cleanupWorkerStateFiles} rotates (truncates) it. Mirrors disk_cache.ts's pruneBlobs size/age-cutoff pattern for keeping other accumulating state bounded over a long-lived daemon's lifetime -- nothing previously rotated this file, so it could otherwise grow unbounded across a project's entire index lifetime. */
-const WORKER_ERROR_LOG_MAX_BYTES = 5 * 1024 * 1024
-
 /** How old a `.draining.corrupt-<timestamp>` quarantine file (see drainOnce's cleanup-failure fallback) must be before {@link cleanupWorkerStateFiles} removes it. Mirrors disk_cache.ts's pruneBlobs age cutoff and snapshots.ts's cleanup_stale 24h window, scaled up: a quarantine file is kept around long enough to be manually inspected after a persistent lock/corruption issue, not treated as routine cache churn. */
 const CORRUPT_QUARANTINE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
-/** Best-effort housekeeping for the worker's own accumulating state files under `dir`: - rotates (truncates) `worker-errors.log` once it exceeds {@link WORKER_ERROR_LOG_MAX_BYTES}. - removes `.corrupt-*` dirty-queue quarantine files older than {@link CORRUPT_QUARANTINE_MAX_AGE_MS}. - removes expired `known-root-record-*.marker` throttle files (see {@link sweepExpiredKnownRootMarkers}). None had any rotation/cleanup before this, so all could grow unbounded over a project's index lifetime. Mirrors the size/age-cutoff cleanup pattern already used elsewhere in this codebase for other accumulating state (disk_cache.ts's pruneBlobs, snapshots.ts's cleanup_stale). Fail-soft: never throws. Called on the same periodic sweep as cleanup_stale in {@link runWorkerLoop}; exported so tests can drive it directly without waiting on real time. */
+/** Fail-soft housekeeping: rotates worker-errors.log and prunes aged quarantine and marker files. */
 export function cleanupWorkerStateFiles(dir: string): void {
   try {
-    const logPath = workerErrorLogPath(dir)
-    const stat = fs.statSync(logPath)
-    if (stat.size > WORKER_ERROR_LOG_MAX_BYTES) {
-      fs.writeFileSync(
-        logPath,
-        `${new Date().toISOString()} worker-errors.log rotated (exceeded ${WORKER_ERROR_LOG_MAX_BYTES} bytes)\n`,
-      )
-    }
+    rotateWorkerErrorLog(workerErrorLogPath(dir))
   } catch {
     // Missing log file, or a stat/write failure -- nothing to rotate.
   }

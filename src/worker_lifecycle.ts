@@ -134,10 +134,82 @@ export function oneLogLine(line: string): string {
   return displaySafeText(line.replace(/[\n\r]+$/, '')) + '\n'
 }
 
+/** Cap on worker-errors.log at every writer; enforced by rotateWorkerErrorLog. */
+export const WORKER_ERROR_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+const ERROR_LOG_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /
+/** The last entry this process wrote to a log, and the file's size right after it. */
+interface ErrorLogFold {
+  head: string
+  message: string
+  count: number
+  lineStart: number
+  size: number
+}
+
+// limit: a run folds only within one process revisit-when: two processes append to one error log
+const errorLogFolds = new Map<string, ErrorLogFold>()
+
+function logSize(logPath: string): number {
+  return fs.statSync(logPath, { throwIfNoEntry: false })?.size ?? 0
+}
+
+/** Rotate to one marker line when `incomingBytes` more would pass the cap; the sweep passes none. */
+export function rotateWorkerErrorLog(logPath: string, incomingBytes = 0): void {
+  if (logSize(logPath) + incomingBytes <= WORKER_ERROR_LOG_MAX_BYTES) return
+  errorLogFolds.delete(logPath)
+  fs.writeFileSync(
+    logPath,
+    `${new Date().toISOString()} worker-errors.log rotated (exceeded ${WORKER_ERROR_LOG_MAX_BYTES} bytes)\n`,
+  )
+}
+
+/** Clip an entry to half the cap on a UTF-8 boundary, so a rotation leaves room for it. */
+function boundErrorLogEntry(entry: string): string {
+  const limit = WORKER_ERROR_LOG_MAX_BYTES / 2
+  if (Buffer.byteLength(entry) <= limit) return entry
+  const bytes = Buffer.from(entry)
+  let end = limit - 1
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) {
+    end -= 1
+  }
+  return `${bytes.subarray(0, end).toString('utf8')}\n`
+}
+
+/** A fold is safe only while the file is still the size this process left after its last write. */
+function foldableTail(logPath: string, fold: ErrorLogFold): boolean {
+  return logSize(logPath) === fold.size
+}
+
+/** Write one oneLogLine entry: fold a repeat of the last line, else rotate if needed, then append. */
+function writeWorkerErrorLine(logPath: string, oneLine: string): void {
+  const entry = boundErrorLogEntry(oneLine)
+  const body = entry.slice(0, -1)
+  const message = body.replace(ERROR_LOG_STAMP, '')
+  const fold = errorLogFolds.get(logPath)
+  if (fold !== undefined && fold.message === message && foldableTail(logPath, fold)) {
+    const folded = `${fold.head} (repeated ${fold.count + 1} times)\n`
+    const foldedSize = fold.lineStart + Buffer.byteLength(folded)
+    if (foldedSize <= WORKER_ERROR_LOG_MAX_BYTES) {
+      fs.truncateSync(logPath, fold.lineStart)
+      fs.appendFileSync(logPath, folded)
+      const next = { ...fold, count: fold.count + 1, size: foldedSize }
+      errorLogFolds.set(logPath, next)
+      return
+    }
+  }
+  const bytes = Buffer.byteLength(entry)
+  rotateWorkerErrorLog(logPath, bytes)
+  const lineStart = logSize(logPath)
+  fs.appendFileSync(logPath, entry)
+  const size = lineStart + bytes
+  errorLogFolds.set(logPath, { head: body, message, count: 1, lineStart, size })
+}
+
 /** Append one failure line to the error log for `dir`. Best-effort: a failure to write the log itself must not throw back out of the indexer's own catch handler. */
 export function appendWorkerErrorLog(dir: string, line: string): void {
   try {
-    fs.appendFileSync(workerErrorLogPath(dir), oneLogLine(line))
+    writeWorkerErrorLine(workerErrorLogPath(dir), oneLogLine(line))
   } catch {
     // best-effort: nothing more we can do if even the log write itself fails.
   }
