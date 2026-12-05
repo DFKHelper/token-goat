@@ -28,6 +28,7 @@ import { copilotCliConfigPath, copilotCliHooksDir, copilotCliInstructionsPath, c
 import { copilotMcpConfigPath } from '../src/bridges/copilot_mcp_install.js'
 import Database from '../src/sqlite_driver.js'
 import { closeAllDbs } from '../src/db.js'
+import * as dbIntegrity from '../src/db_integrity.js'
 import { GLOBAL_SCHEMA_SQL, readUnmappedTools } from '../src/stats.js'
 
 afterEach(() => {
@@ -633,8 +634,7 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(result.errors.filter((e) => e.includes('pgrade'))).toHaveLength(0)
     })
 
-    // Provenance: CAPTURE, the live global.db row quoted in unmapped_tool_histogram.test.ts (244 hits).
-    it('deletes a stale pattern-covered unmapped-tool row that a plain doctor only hides', async () => {
+    function seedUnmappedDb(): { dataDir: string; dbFile: string } {
       const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-repair-data-'))
       const dbFile = path.join(dataDir, 'global.db')
       const lastSeen = Math.floor(Date.now() / 1000) - 3600
@@ -644,6 +644,27 @@ describe('doctor auto-repair and embedding model checks', () => {
       insertRow.run('copilot_cli', 'mcp__plugin_github_github__get_file_contents', 'pre_tool_use', null, lastSeen - 100, lastSeen, 244)
       insertRow.run('copilot_cli', 'tgtest_genuinely_unmapped', 'pre_tool_use', null, lastSeen - 100, lastSeen, 5)
       db.close()
+      return { dataDir, dbFile }
+    }
+
+    // PROVENANCE: HAND-DERIVED. The incomplete probe result is written to match the shape quickCheckDb returns for a non-corruption failure (src/db_integrity.ts); the row is the one quoted in the next test.
+    it('leaves a stale pattern-covered row alone when the integrity probe could not complete', async () => {
+      const { dataDir, dbFile } = seedUnmappedDb()
+      vi.spyOn(dbIntegrity, 'checkDbIntegrity').mockReturnValue({ ok: false, detail: 'database is locked', corrupt: false, mode: 'full' })
+      try {
+        const result = await runDoctorRepair({ dataDir, rootDir: projectRoot })
+
+        expect(result.errors.some((e) => e.includes('integrity probe could not complete'))).toBe(true)
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain('mcp__plugin_github_github__get_file_contents')
+      } finally {
+        closeAllDbs()
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+
+    // PROVENANCE: HAND-DERIVED. The live global.db row (244 hits) is quoted in unmapped_tool_histogram.test.ts; this test builds its own copy.
+    it('deletes a stale pattern-covered unmapped-tool row that a plain doctor only hides', async () => {
+      const { dataDir, dbFile } = seedUnmappedDb()
       try {
         checkUnmappedTools(dbFile)
         expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain('mcp__plugin_github_github__get_file_contents')

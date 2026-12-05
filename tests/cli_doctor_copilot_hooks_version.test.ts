@@ -84,11 +84,19 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
     expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)?.name).not.toContain('project')
   })
 
-  it('fails a json with no hooks object when its version is not 1', () => {
-    fs.writeFileSync(path.join(dir, 'third-party.json'), JSON.stringify({ version: 2 }))
+  it('fails a hook config whose hooks object is empty when its version is not 1', () => {
+    fs.writeFileSync(path.join(dir, 'third-party.json'), JSON.stringify({ version: 2, hooks: {} }))
     const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
     expect(result?.status).toBe('fail')
     expect(result?.message).toContain('third-party.json')
+  })
+
+  // PROVENANCE: HAND-DERIVED. The files are made up to carry no top-level hooks key; the rule that Copilot only reads hook configs follows from the fixture above, which names a hook-entry.json.
+  it('gives no row for json without a top-level hooks key, whatever its version', () => {
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ theme: 'dark' }))
+    fs.writeFileSync(path.join(dir, 'other.json'), JSON.stringify({ version: 2 }))
+    fs.writeFileSync(path.join(dir, 'list.json'), JSON.stringify([1, 2]))
+    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
   it('fails a string version other than 1', () => {
@@ -99,9 +107,9 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
   })
 
   it('escapes a line separator in a file name before printing it', () => {
-    fs.writeFileSync(path.join(dir, 'hook entry.json'), JSON.stringify({ version: 2, hooks: {} }))
+    fs.writeFileSync(path.join(dir, 'hook\u2028entry.json'), JSON.stringify({ version: 2, hooks: {} }))
     const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
-    expect(result?.message).not.toContain(' ')
+    expect(result?.message).not.toContain('\u2028')
     expect(result?.message).toContain('\\u2028')
   })
 

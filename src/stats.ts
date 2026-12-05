@@ -1023,7 +1023,7 @@ export function patternCoverage(patterns: readonly string[]): (toolName: string)
   return (toolName) => regexes.some((re) => re.test(toolName))
 }
 
-/** Deletes unmapped_tools rows a handler pattern covers (older builds). Run by `doctor --fix` only. */
+/** Deletes unmapped_tools rows a handler pattern covers (older builds). Run by `doctor --repair` only. */
 export function pruneStalePatternCoveredUnmappedTools(db: SqliteDatabase, patterns: readonly string[]): void {
   if (patterns.length === 0) return
   const covered = patternCoverage(patterns)

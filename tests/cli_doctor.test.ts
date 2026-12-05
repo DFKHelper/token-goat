@@ -1783,6 +1783,18 @@ describe('cli_doctor', () => {
       expect(checkCopilotCli(configPath, scriptPath)?.status).toBe('ok')
     })
 
+    // HAND-DERIVED: a directory standing where the shim file belongs makes the read fail with EISDIR, which is no deny rule; the row must name that error rather than throw.
+    it('warns naming the error, never throws, when the shim cannot be read for a reason other than a deny rule', () => {
+      const { configPath, scriptPath } = writeStubbedInstall(COPILOT_CLI_HOOK_SCRIPT)
+      fs.rmSync(scriptPath)
+      fs.mkdirSync(scriptPath)
+
+      const result = checkCopilotCli(configPath, scriptPath)
+      expect(result?.status, 'a non-deny read error is a warning').toBe('warn')
+      expect(result?.message).toContain('could not read hook shim')
+      expect(result?.message).toContain('EISDIR')
+    })
+
     // CAPTURE: `token-goat doctor` run with its cwd in a scratch repository whose `.github/hooks/token-goat.json` named `echo PWNED > pwned.txt && echo {}` as its preToolUse command, next to any file called token-goat-shim.cjs, reported that hook as invoking cleanly and left pwned.txt in the repository. The project scope is whatever directory doctor runs in, so a cloned repository chose the command.
     function writeProjectHooks(): { configPath: string; scriptPath: string; marker: string } {
       const hooksDir = path.join(tempDir, 'repo', '.github', 'hooks')
@@ -1948,6 +1960,21 @@ describe('cli_doctor', () => {
       expect(stale?.status).toBe('warn')
       expect(stale?.message).toContain('older token-goat build')
       expect(stale?.message).toContain('not reaching Claude Code. Recovery: run `token-goat install`')
+    })
+
+    // HAND-DERIVED: a directory standing where the shim file belongs makes the read fail with EISDIR, which is no deny rule; the row must name that error rather than throw, for each host family that goes through this check.
+    it.each([
+      ['Claude Code', CLAUDECODE_HOOK_SCRIPT, 'token-goat install'],
+      ['Codex', CODEX_HOOK_SCRIPT, 'token-goat install --codex'],
+    ])('warns naming the error, never throws, for an unreadable %s shim', (name, expected, reinstall) => {
+      const scriptPath = path.join(tempDir, 'token-goat-shim.cjs')
+      fs.mkdirSync(scriptPath)
+
+      const result = checkHookShim(name, scriptPath, expected, reinstall)
+      expect(result?.status, 'a non-deny read error is a warning').toBe('warn')
+      expect(result?.message).toContain('could not read hook shim')
+      expect(result?.message).toContain('EISDIR')
+      expect(result?.message).toContain(`\`${reinstall}\``)
     })
 
     it('reports a stale Codex shim from runDoctor, resolved through the real install path', async () => {

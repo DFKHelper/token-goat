@@ -351,7 +351,9 @@ export function checkCopilotHooksDirVersion(
         unreadable.push(`${file} (${extractErrorMessage(e)})`)
         continue
       }
-      const version = typeof parsed === 'object' && parsed !== null ? (parsed as { version?: unknown }).version : undefined
+      // Only a file with a top-level `hooks` key looks like a hook config; any other json in the dir is not Copilot's to reject.
+      if (typeof parsed !== 'object' || parsed === null || !('hooks' in parsed)) continue
+      const version = (parsed as { version?: unknown }).version
       if (version === undefined || version === null) unverified.push(file)
       else if (version !== 1) refused.push(`${file} declares version ${displaySafeText(JSON.stringify(version))}`)
     }
@@ -570,7 +572,7 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     shimCurrent = shimIsCurrent(scriptPath, COPILOT_CLI_HOOK_SCRIPT, ctx)
   } catch (err) {
     if (err instanceof ReadDeniedError) return deniedReadRow(name, scriptPath, err)
-    throw err
+    return unreadableShimRow(name, scriptPath, err, install)
   }
   if (!shimCurrent) {
     return { name, status: 'warn', message: staleShimMessage(scriptPath, 'Copilot', install) + `, then fully restart ${harness}.` }
@@ -605,6 +607,11 @@ function deniedReadRow(name: string, file: string, err: ReadDeniedError): Doctor
   return { name, status: 'warn', message: `could not check ${file}: ${err.message}` }
 }
 
+/** A shim that exists but could not be read for a reason other than a deny rule: a warning naming the error, never a crash and never a silent stale verdict; `doctor --repair` rewrites it. */
+function unreadableShimRow(name: string, file: string, err: unknown, reinstall: string): DoctorResult {
+  return { name, status: 'warn', message: `could not read hook shim ${file}: ${extractErrorMessage(err)}. Recovery: run ${fencedCommand(reinstall)} or ${fencedCommand('token-goat doctor --repair')} to rewrite it.` }
+}
+
 function staleShimMessage(scriptPath: string, harness: string, reinstall: string): string {
   return `hook shim at ${scriptPath} was written by an older token-goat build, so fixes to it since then are not reaching ${harness}. Recovery: run ${fencedCommand(reinstall)}`
 }
@@ -632,7 +639,7 @@ export function checkHookShim(name: string, scriptPath: string, expected: string
     shimCurrent = shimIsCurrent(scriptPath, expected, ctx)
   } catch (err) {
     if (err instanceof ReadDeniedError) return deniedReadRow(name, scriptPath, err)
-    throw err
+    return unreadableShimRow(name, scriptPath, err, reinstall)
   }
   if (shimCurrent) return { name, status: 'ok', message: `hook shim at ${scriptPath} matches this build` }
   return { name, status: 'warn', message: staleShimMessage(scriptPath, name, reinstall) + ', then restart any running session.' }
@@ -822,7 +829,7 @@ export function checkUnmappedTools(dbPath: string, options?: { maxAgeDays?: numb
     return { name, status: 'ok', message: 'no database yet' }
   }
   try {
-    // A row recorded before noteUnrecognizedTool checked toolPattern is hidden here; `doctor --fix` deletes it.
+    // A row recorded before noteUnrecognizedTool checked toolPattern is hidden here; `doctor --repair` deletes it.
     const covered = patternCoverage([MCP_TOOL_PATTERN])
     const rows = readUnmappedTools(dbPath).filter((r) => !covered(r.tool_name))
     const maxAgeDays = options?.maxAgeDays ?? UNMAPPED_TOOL_MAX_AGE_DAYS

@@ -221,12 +221,14 @@ export async function runDoctorRepair(opts?: {
   const dbPath = path.join(actualDataDir, 'global.db')
   let rebuiltDb = false
   let malformedDb = false
+  let integrityUnknown = false
   let checkedIntegrity: IntegrityCheckResult | undefined
   let dbSize: number | undefined
   try {
     dbSize = fs.statSync(dbPath).size
   } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      integrityUnknown = true
       errors.push(`Could not inspect global.db at ${displaySafeText(dbPath)}: ${extractErrorMessage(e)}; left it untouched`)
     }
   }
@@ -238,6 +240,7 @@ export async function runDoctorRepair(opts?: {
       headerError = error
     })
     if (headerReadFailed) {
+      integrityUnknown = true
       if ((headerError as NodeJS.ErrnoException)?.code !== 'ENOENT') {
         errors.push(
           `Could not read global.db at ${displaySafeText(dbPath)}: ${extractErrorMessage(headerError)}; left it untouched`,
@@ -254,6 +257,7 @@ export async function runDoctorRepair(opts?: {
       else if (check.corrupt) malformedDb = true
       else {
         checkedIntegrity = check
+        integrityUnknown = true
         errors.push(`Database integrity probe could not complete (${check.detail}) — left ${dbPath} untouched`)
       }
     } else {
@@ -315,11 +319,13 @@ export async function runDoctorRepair(opts?: {
   repairs.push(...hookRepair.repairs)
   errors.push(...hookRepair.errors)
 
-  // 6d. Delete unmapped-tool rows a handler pattern covers; the plain doctor only hides them
-  try {
-    clearCoveredUnmappedToolRows(dbPath)
-  } catch (e) {
-    errors.push(`Could not clear covered unmapped-tool rows from global.db (${extractErrorMessage(e)})`)
+  // 6d. Delete unmapped-tool rows a handler pattern covers; the plain doctor only hides them. Never write to a db whose integrity is unknown or malformed.
+  if (!malformedDb && !integrityUnknown) {
+    try {
+      clearCoveredUnmappedToolRows(dbPath)
+    } catch (e) {
+      errors.push(`Could not clear covered unmapped-tool rows from global.db (${extractErrorMessage(e)})`)
+    }
   }
 
   // 6c. Repair parser freshness mismatch by enqueuing project for background reindexing
