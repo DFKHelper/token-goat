@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import type { Config } from '../src/config.js'
-import { checkEmbeddingModel, runDoctorAndExit, runDoctorRepair } from '../src/cli_doctor.js'
+import { checkEmbeddingModel, checkUnmappedTools, runDoctorAndExit, runDoctorRepair } from '../src/cli_doctor.js'
 import * as embedModel from '../src/embed_model.js'
 import * as embedRuntime from '../src/embed_runtime.js'
 import * as cliUpgrade from '../src/cli_upgrade.js'
@@ -26,6 +26,9 @@ import { CliError, formatCommandError } from '../src/command_error.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { copilotCliConfigPath, copilotCliHooksDir, copilotCliInstructionsPath, copilotCliScriptPath, installCopilotHooksFile, wiredCopilotHookWords, writeCopilotInstructionsBlock } from '../src/bridges/copilot_cli_install.js'
 import { copilotMcpConfigPath } from '../src/bridges/copilot_mcp_install.js'
+import Database from '../src/sqlite_driver.js'
+import { closeAllDbs } from '../src/db.js'
+import { GLOBAL_SCHEMA_SQL, readUnmappedTools } from '../src/stats.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -628,6 +631,31 @@ describe('doctor auto-repair and embedding model checks', () => {
 
       expect(result.repairs.filter((r) => r.includes('pdate') || r.includes('pgrade'))).toHaveLength(0)
       expect(result.errors.filter((e) => e.includes('pgrade'))).toHaveLength(0)
+    })
+
+    // Provenance: CAPTURE, the live global.db row quoted in unmapped_tool_histogram.test.ts (244 hits).
+    it('deletes a stale pattern-covered unmapped-tool row that a plain doctor only hides', async () => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-repair-data-'))
+      const dbFile = path.join(dataDir, 'global.db')
+      const lastSeen = Math.floor(Date.now() / 1000) - 3600
+      const db = new Database(dbFile)
+      db.exec(GLOBAL_SCHEMA_SQL)
+      const insertRow = db.prepare('INSERT INTO unmapped_tools (harness, tool_name, event_name, near_miss, first_seen, last_seen, hits) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      insertRow.run('copilot_cli', 'mcp__plugin_github_github__get_file_contents', 'pre_tool_use', null, lastSeen - 100, lastSeen, 244)
+      insertRow.run('copilot_cli', 'tgtest_genuinely_unmapped', 'pre_tool_use', null, lastSeen - 100, lastSeen, 5)
+      db.close()
+      try {
+        checkUnmappedTools(dbFile)
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toContain('mcp__plugin_github_github__get_file_contents')
+
+        const result = await runDoctorRepair({ dataDir, rootDir: projectRoot })
+
+        expect(result.errors.filter((e) => e.includes('covered unmapped-tool rows'))).toEqual([])
+        expect(readUnmappedTools(dbFile).map((r) => r.tool_name)).toEqual(['tgtest_genuinely_unmapped'])
+      } finally {
+        closeAllDbs()
+        fs.rmSync(dataDir, { recursive: true, force: true })
+      }
     })
   })
 
