@@ -329,7 +329,7 @@ const HOOK_PROBE_DEFAULT_BUDGET_MS = 15000
 /** The longest the preToolUse probe waits, in seconds, whatever timeoutSec the hook config asks for: a config that lets Copilot wait ten minutes must not make `doctor` hang for ten minutes. */
 const HOOK_PROBE_MAX_BUDGET_SEC = 60
 
-/** Copilot refuses a hooks-dir json whose `version` is present and is not the number 1. */
+/** Copilot refuses a hooks-dir json with a `version` other than 1; a missing or null one is unverified. */
 export function checkCopilotHooksDirVersion(
   dir: string,
   scope: 'user' | 'project' = 'user',
@@ -339,6 +339,7 @@ export function checkCopilotHooksDirVersion(
   const name = scope === 'project' ? 'Copilot CLI hooks (project)' : 'Copilot CLI hooks'
   const refused: string[] = []
   const unreadable: string[] = []
+  const unverified: string[] = []
   try {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue
@@ -351,7 +352,8 @@ export function checkCopilotHooksDirVersion(
         continue
       }
       const version = typeof parsed === 'object' && parsed !== null ? (parsed as { version?: unknown }).version : undefined
-      if (version !== undefined && version !== 1) refused.push(`${file} declares version ${displaySafeText(JSON.stringify(version))}`)
+      if (version === undefined || version === null) unverified.push(file)
+      else if (version !== 1) refused.push(`${file} declares version ${displaySafeText(JSON.stringify(version))}`)
     }
   } catch (e) {
     return { name, status: 'warn', message: `could not read the hooks dir ${dir}: ${extractErrorMessage(e)}` }
@@ -360,10 +362,10 @@ export function checkCopilotHooksDirVersion(
     const more = unreadable.length > 0 ? `; could not read ${unreadable.join(', ')}` : ''
     return { name, status: 'fail', message: `${refused.join(', ')} -- Copilot rejects a hooks file whose version is not 1, so its hooks never run; set it to 1 or remove it${more}` }
   }
-  if (unreadable.length > 0) {
-    return { name, status: 'warn', message: `could not read ${unreadable.join(', ')}, so its hook version is unknown` }
-  }
-  return null
+  const notes: string[] = []
+  if (unverified.length > 0) notes.push(`${unverified.join(', ')} version unverified (no version, or null): set "version": 1 if Copilot reads it, or ignore it if it is not a hooks file`)
+  if (unreadable.length > 0) notes.push(`could not read ${unreadable.join(', ')}, so its hook version is unknown`)
+  return notes.length > 0 ? { name, status: 'warn', message: notes.join('; ') } : null
 }
 
 /** Checks the installed Copilot CLI hook end-to-end: config is valid JSON with a preToolUse entry, the node binary baked into that entry's command still exists on disk (it goes stale after an nvm/fnm/volta node upgrade removes the old version -- a silent deny-all trigger, since Copilot's command hooks fail closed on a process that never launches), and running the exact command Copilot itself would run -- through a shell, the same win32 cmd.exe path Copilot uses -- against a synthetic preToolUse payload returns exit 0 and parseable JSON. Returns null (not a result) when Copilot CLI integration isn't installed: this is an opt-in feature, not a core component, so silence rather than a permanent 'warn' entry is correct for users who have never touched `--copilot`. The project scope is `<cwd>/.github/hooks`, which a cloned repository controls, so its command runs only when the created-configs ledger, kept outside the clone, records that an install on this machine wrote that config. */

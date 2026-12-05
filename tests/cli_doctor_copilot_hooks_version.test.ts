@@ -9,7 +9,7 @@ import { checkCopilotHooksDirVersion } from '../src/cli_doctor.js'
 // Host Read-deny is off here: this file tests the version rule; read_checked.test.ts tests the deny.
 const NO_HOST_DENY = { enabled: false }
 
-/** Doctor fails a hooks-dir json whose `version` is present and is not the number 1. */
+/** Doctor fails a hooks-dir json whose `version` is not 1, and warns on a missing or null one. */
 describe('doctor fails a Copilot hooks dir the host rejects', () => {
   let dir: string
 
@@ -40,9 +40,12 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
     expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
-  it('does not judge a file that declares no version', () => {
+  it('warns that a file declaring no version is unverified, naming it', () => {
     fs.writeFileSync(path.join(dir, 'token-goat.json'), JSON.stringify({ hooks: {} }))
-    expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
+    const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
+    expect(result?.status).toBe('warn')
+    expect(result?.message).toContain('token-goat.json')
+    expect(result?.message).toContain('version unverified')
   })
 
   it('ignores a json file in a subdirectory', () => {
@@ -63,11 +66,12 @@ describe('doctor fails a Copilot hooks dir the host rejects', () => {
     expect(checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)).toBeNull()
   })
 
-  it('fails a null version on a hooks-dir json', () => {
+  it('warns that a null version is unverified rather than failing it', () => {
     fs.writeFileSync(path.join(dir, 'hook-entry.json'), JSON.stringify({ version: null, hooks: {} }))
     const result = checkCopilotHooksDirVersion(dir, 'user', NO_HOST_DENY)
-    expect(result?.status).toBe('fail')
-    expect(result?.message).toContain('declares version null')
+    expect(result?.status).toBe('warn')
+    expect(result?.message).toContain('hook-entry.json')
+    expect(result?.message).toContain('version unverified')
   })
 
   it('returns null when the hooks dir does not exist', () => {
