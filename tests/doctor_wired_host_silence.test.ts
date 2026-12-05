@@ -9,7 +9,7 @@ import { checkWiredHostSilence, hookCallsInWindow, readHookCallsInWindow, type H
 import { closeDb } from '../src/db.js'
 import Database from '../src/sqlite_driver.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
-import { GLOBAL_SCHEMA_SQL, HOOK_STATS_RETENTION_DAYS } from '../src/stats.js'
+import { GLOBAL_SCHEMA_SQL, HOOK_STATS_RETENTION_DAYS, toLocalDateKey } from '../src/stats.js'
 
 const DAY = 24 * 60 * 60
 const NOW = 1_800_000_000
@@ -23,19 +23,59 @@ const CLAUDE = wiringFor('Claude Code (user)', 'token-goat install', ['claudecod
 const CLAUDE_UNWIRED = wiringFor('Claude Code (user)', 'token-goat install', ['claudecode'], false)
 const COPILOT = wiringFor('Copilot CLI (user)', 'token-goat install --copilot', ['copilot_cli', 'vscode'], true)
 
-/** A readable count per harness, as readHookCallsInWindow returns it. */
-const counted = (calls: Map<string, number>): HookCallReading => ({ calls })
+/** A readable count per harness, as readHookCallsInWindow returns it; windowObserved is the window's claim. */
+const counted = (calls: Map<string, number>, windowObserved = false): HookCallReading => ({ calls, windowObserved })
+
+type SeedRow = { readonly ts: number; readonly kind: string; readonly harness: string | null }
+
+/** Writes a stats file holding `rows` and returns its path (columns ts, kind and harness: HAND-DERIVED). */
+function seedStats(dir: string, rows: readonly SeedRow[]): string {
+  const file = path.join(dir, 'global.db')
+  const seed = new Database(file)
+  try {
+    seed.exec(GLOBAL_SCHEMA_SQL)
+    const insert = seed.prepare('INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, detail, harness) VALUES (?, ?, ?, ?, ?, ?)')
+    for (const row of rows) insert.run(row.ts, row.kind, 0, 0, null, row.harness)
+  } finally {
+    seed.close()
+  }
+  return file
+}
+
+/** A wiring file whose mtime is `ageDays` before NOW, as a host's settings file is (HAND-DERIVED). */
+function wiringFileAged(dir: string, ageDays: number): string {
+  const file = path.join(dir, 'wiring.json')
+  fs.writeFileSync(file, '{}')
+  fs.utimesSync(file, NOW - ageDays * DAY, NOW - ageDays * DAY)
+  return file
+}
 
 describe('checkWiredHostSilence', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-host-silence-row-'))
+  })
+
+  afterEach(() => {
+    closeDb(path.join(dir, 'global.db'))
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
   it('fails a wired Claude Code host with no hook call in the window, naming the host and the window', () => {
-    const row = checkWiredHostSilence(CLAUDE, counted(new Map<string, number>()))
-    expect(row?.status, 'a wired host with zero calls must FAIL').toBe('fail')
+    const wiring = { ...CLAUDE, wiringFile: wiringFileAged(dir, 8) }
+    const reading = readHookCallsInWindow(seedStats(dir, [{ ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }]), NOW)
+    const row = checkWiredHostSilence(wiring, reading, NOW)
+    expect(row?.status, 'a wired host with zero calls over an observed window must FAIL').toBe('fail')
     expect(row?.message, 'the message names the host').toContain('Claude Code (user)')
     expect(row?.message, 'the message names the 7-day window').toContain('last 7 days')
   })
 
   it('fails a wired Copilot CLI host with no call from Copilot CLI or VS Code', () => {
-    const row = checkWiredHostSilence(COPILOT, counted(new Map<string, number>([['claudecode', 5]])))
+    const wiring = { ...COPILOT, wiringFile: wiringFileAged(dir, 8) }
+    const hookRows = Array.from({ length: 5 }, () => ({ ts: NOW, kind: 'hook:pre_tool_use', harness: 'claudecode' }))
+    const reading = readHookCallsInWindow(seedStats(dir, [...hookRows, { ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }]), NOW)
+    const row = checkWiredHostSilence(wiring, reading, NOW)
     expect(row?.status, 'Claude calls do not clear a Copilot CLI wiring').toBe('fail')
     expect(row?.message, 'the message names the Copilot CLI host').toContain('Copilot CLI (user)')
   })
@@ -63,6 +103,28 @@ describe('checkWiredHostSilence', () => {
   it('returns no row for a refused wiring, which cannot be judged', () => {
     const refused = { ...CLAUDE, refusal: 'a home path cmd.exe cannot hold' }
     expect(checkWiredHostSilence(refused, counted(new Map<string, number>())), 'a refused wiring is not judged').toBeNull()
+  })
+
+  for (const host of [CLAUDE, COPILOT]) {
+    it(`does not FAIL ${host.label} whose wiring is only a day old, even over old stats`, () => {
+      const reading = readHookCallsInWindow(seedStats(dir, [{ ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }]), NOW)
+      expect(checkWiredHostSilence({ ...host, wiringFile: wiringFileAged(dir, 1) }, reading, NOW), 'a wiring a day old is not a window').toBeNull()
+    })
+
+    it(`does not FAIL ${host.label} over an empty stats file, even with old wiring`, () => {
+      const reading = readHookCallsInWindow(seedStats(dir, []), NOW)
+      expect(checkWiredHostSilence({ ...host, wiringFile: wiringFileAged(dir, 8) }, reading, NOW), 'empty stats hold no observed window').toBeNull()
+    })
+  }
+
+  it('does not FAIL a host with no wiring file path, as for hosts nativeWirings does not read', () => {
+    const reading = readHookCallsInWindow(seedStats(dir, [{ ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }]), NOW)
+    expect(checkWiredHostSilence(CLAUDE, reading, NOW), 'no wiring path gives no row, not a WARN').toBeNull()
+  })
+
+  it('does not FAIL a host whose wiring file cannot be statted', () => {
+    const reading = readHookCallsInWindow(seedStats(dir, [{ ts: NOW - 8 * DAY, kind: 'symbol_read', harness: null }]), NOW)
+    expect(checkWiredHostSilence({ ...COPILOT, wiringFile: path.join(dir, 'absent.json') }, reading, NOW), 'a stat error gives no row, not a WARN').toBeNull()
   })
 })
 
@@ -152,7 +214,23 @@ describe('readHookCallsInWindow', () => {
       seed.close()
     }
     try {
-      expect(readHookCallsInWindow(file), 'a readable stats file gives its counts').toEqual({ calls: new Map([['claudecode', 1]]) })
+      expect(readHookCallsInWindow(file), 'a readable stats file gives its counts').toEqual({ calls: new Map([['claudecode', 1]]), windowObserved: false })
+    } finally {
+      closeDb(file)
+    }
+  })
+
+  it('reads an observed window from a rollup row alone, once the raw rows are pruned', () => {
+    const file = path.join(dir, 'rolled.db')
+    const seed = new Database(file)
+    try {
+      seed.exec(GLOBAL_SCHEMA_SQL)
+      seed.prepare('INSERT INTO stats_daily_rollup (day, kind, harness, tg_version, events, bytes_saved, tokens_saved) VALUES (?, ?, ?, ?, ?, ?, ?)').run(toLocalDateKey(new Date((NOW - 8 * DAY) * 1000)), 'symbol_read', '', '', 1, 0, 0)
+    } finally {
+      seed.close()
+    }
+    try {
+      expect(readHookCallsInWindow(file, NOW), 'a rollup day a window old is an observed window').toEqual({ calls: new Map(), windowObserved: true })
     } finally {
       closeDb(file)
     }

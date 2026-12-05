@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { wiredCodexHookWords } from './bridges/codex_install.js'
-import { wiredCopilotHookWords } from './bridges/copilot_cli_install.js'
+import { copilotCliConfigPath, wiredCopilotHookWords } from './bridges/copilot_cli_install.js'
 import { wiredGrokHookWords } from './bridges/grok_install.js'
 import { wiredHermesHookWords } from './bridges/hermes_install.js'
 import { wiredKimiHookWords } from './bridges/kimi_install.js'
@@ -13,12 +13,12 @@ import { getDb } from './db.js'
 import type { DoctorResult } from './doctor_result.js'
 import { nativeHookCounts, type NativeHookCounts } from './hook_latency.js'
 import { HOOK_BROKEN_FILE, hookPointerPath, readHookBroken, readHookPointer } from './hook_pointer.js'
-import { wiredClaudeHookEntries } from './install.js'
+import { settingsPath, wiredClaudeHookEntries } from './install.js'
 import { nativeCopyCurrent, nativeCopyPath, nativeHookBinary, nativeSelftest, packagedNativeBinary, parseNativeInvocation, type NativeSelftest, type WiredHookEntry } from './native_hook.js'
 import { displaySafeText } from './paths.js'
 import { resolveOnPath } from './process_util.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
-import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn } from './stats.js'
+import { HOOK_STATS_RETENTION_DAYS, statsHasHarnessColumn, toLocalDateKey } from './stats.js'
 import { extractErrorMessage } from './util.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
 
@@ -32,6 +32,8 @@ export interface NativeWiring {
   readonly harnesses: readonly string[]
   /** Each token-goat hook entry wired there. */
   readonly entries: readonly WiredHookEntry[]
+  /** The file the entries are read from; its mtime dates the wiring. Absent when none is known. */
+  readonly wiringFile?: string
   /** Why the entries cannot be judged on this machine, e.g. a home path cmd.exe cannot hold. */
   readonly refusal?: string
 }
@@ -80,19 +82,21 @@ export function nativeWirings(): NativeWiring[] {
       install: 'token-goat install',
       harnesses: ['claudecode'],
       entries: wiredClaudeHookEntries('user'),
+      wiringFile: settingsPath('user'),
     },
     {
       label: 'Claude Code (project)',
       install: 'token-goat install --project',
       harnesses: ['claudecode'],
       entries: wiredClaudeHookEntries('project'),
+      wiringFile: settingsPath('project'),
     },
     { label: 'Codex', install: 'token-goat install --codex', harnesses: ['codex'], entries: wiredCodexHookWords() },
     { label: 'Grok CLI', install: 'token-goat install --grok', harnesses: ['grok'], entries: wiredGrokHookWords() },
     { label: 'Kimi Code', install: 'token-goat install --kimi', harnesses: ['kimi'], entries: wiredKimiHookWords() },
     { label: 'Hermes Agent', install: 'token-goat install --hermes', harnesses: ['hermes'], ...wiredHermesHookWords() },
-    { label: 'Copilot CLI (user)', install: 'token-goat install --copilot', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords() },
-    { label: 'Copilot CLI (project)', install: 'token-goat install --copilot --local', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }) },
+    { label: 'Copilot CLI (user)', install: 'token-goat install --copilot', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords(), wiringFile: copilotCliConfigPath() },
+    { label: 'Copilot CLI (project)', install: 'token-goat install --copilot --local', harnesses: ['copilot_cli', 'vscode'], entries: wiredCopilotHookWords({ local: true }), wiringFile: copilotCliConfigPath({ local: true }) },
   ]
 }
 
@@ -336,22 +340,33 @@ export function hookCallsInWindow(db: SqliteDatabase, nowTs: number = Math.floor
   return new Map(rows.map((r) => [r.harness, r.n]))
 }
 
-/** The window's hook calls per harness, or why they are unknown (missing, unreadable, or no harness column). */
-export type HookCallReading = { readonly calls: ReadonlyMap<string, number> } | { readonly unknown: string }
+/** The window's hook calls per harness, whether the window is observed, or why they are unknown. */
+export type HookCallReading = { readonly calls: ReadonlyMap<string, number>; readonly windowObserved: boolean } | { readonly unknown: string }
 
 /** The window's hook calls from the stats file at dbPath, or the reason they are unknown. */
-export function readHookCallsInWindow(dbPath: string): HookCallReading {
+export function readHookCallsInWindow(dbPath: string, nowTs: number = Math.floor(Date.now() / 1000)): HookCallReading {
   if (!fs.existsSync(dbPath)) return { unknown: 'the stats file is missing' }
   try {
-    const calls = hookCallsInWindow(getDb(dbPath))
-    return calls === undefined ? { unknown: 'the stats table has no harness column' } : { calls }
+    const db = getDb(dbPath)
+    const calls = hookCallsInWindow(db, nowTs)
+    if (calls === undefined) return { unknown: 'the stats table has no harness column' }
+    return { calls, windowObserved: holdsRowOlderThanWindow(db, nowTs) }
   } catch (error) {
     return { unknown: `the stats file could not be read: ${displaySafeText(extractErrorMessage(error))}` }
   }
 }
 
-/** FAIL for a wired host with no call in the window, WARN when unknown; no row if unwired or refused. */
-export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallReading): DoctorResult | null {
+/** Whether the stats hold a row of any kind a window old: one bounded MIN per table. */
+function holdsRowOlderThanWindow(db: SqliteDatabase, nowTs: number): boolean {
+  const cutoffTs = nowTs - HOOK_STATS_RETENTION_DAYS * 86400
+  const raw = db.prepare('SELECT MIN(ts) AS oldest FROM stats').get() as { oldest: number | null }
+  if (raw.oldest !== null && raw.oldest <= cutoffTs) return true
+  const rolled = db.prepare('SELECT MIN(day) AS oldest FROM stats_daily_rollup').get() as { oldest: string | null }
+  return rolled.oldest !== null && rolled.oldest <= toLocalDateKey(new Date(cutoffTs * 1000))
+}
+
+/** FAIL for a wired host silent over an observed window, WARN when unknown; no row otherwise. */
+export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallReading, nowTs: number = Math.floor(Date.now() / 1000)): DoctorResult | null {
   if (wiring.refusal !== undefined || wiring.entries.length === 0) return null
   if ('unknown' in reading) {
     return {
@@ -362,6 +377,8 @@ export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallRea
   }
   const recorded = wiring.harnesses.reduce((sum, h) => sum + (reading.calls.get(h) ?? 0), 0)
   if (recorded > 0) return null
+  // A silent window needs the wiring a window old and a stats row that old; otherwise there is no row.
+  if (!reading.windowObserved || !wiringOlderThanWindow(wiring.wiringFile, nowTs)) return null
   return {
     name: `Hook activity (${wiring.label})`,
     status: 'fail',
@@ -369,14 +386,26 @@ export function checkWiredHostSilence(wiring: NativeWiring, reading: HookCallRea
   }
 }
 
+/** Whether the wiring file's mtime is a window old; a missing path or a stat error answers false. */
+function wiringOlderThanWindow(file: string | undefined, nowTs: number): boolean {
+  if (file === undefined) return false
+  try {
+    return fs.statSync(file).mtimeMs / 1000 <= nowTs - HOOK_STATS_RETENTION_DAYS * 86400
+  } catch {
+    // An unreadable wiring file is no evidence that the hooks went unused, so the row stays off.
+    return false
+  }
+}
+
 /** Every native hook row for this machine, with counts read from the stats database at `dbPath` (none when it does not exist yet). */
 export function checkNativeHooks(dbPath: string): DoctorResult[] {
   const avail = nativeAvailability()
   const counts = readNativeHookCounts(dbPath)
-  const reading = readHookCallsInWindow(dbPath)
+  const nowTs = Math.floor(Date.now() / 1000)
+  const reading = readHookCallsInWindow(dbPath, nowTs)
   const broken = checkHookBroken(path.dirname(dbPath))
   const wiringRows = nativeWirings()
-    .flatMap((w) => [checkNativeHookWiring(w, avail, counts), checkNativeEntryPaths(w), checkWiredHostSilence(w, reading)])
+    .flatMap((w) => [checkNativeHookWiring(w, avail, counts), checkNativeEntryPaths(w), checkWiredHostSilence(w, reading, nowTs)])
     .filter((r): r is DoctorResult => r !== null)
   return [...broken, ...wiringRows]
 }
