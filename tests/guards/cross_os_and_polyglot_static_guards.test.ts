@@ -155,7 +155,7 @@ describe('cross-OS and polyglot static checks', () => {
   })
 
   it('parses every workflow and JSON schema', () => {
-    const workflows = pinnedFiles(path.join(ROOT, '.github', 'workflows'), '.yml', 6, 6)
+    const workflows = pinnedFiles(path.join(ROOT, '.github', 'workflows'), '.yml', 7, 7)
     const schemas = pinnedFiles(path.join(ROOT, 'schemas'), '.json', 1, 1)
     for (const file of workflows) loadYaml(fs.readFileSync(file, 'utf8'), { filename: file })
     for (const file of schemas) JSON.parse(fs.readFileSync(file, 'utf8'))

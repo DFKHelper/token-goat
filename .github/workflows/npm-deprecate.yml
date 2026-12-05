@@ -1,0 +1,60 @@
+name: Deprecate an npm version
+
+# Marks one published token-goat version deprecated; manual only, and it never publishes.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published token-goat version to deprecate, as X.Y.Z'
+        required: true
+        type: string
+      message:
+        description: 'Deprecation message that npm shows to anyone installing that version'
+        required: true
+        type: string
+
+# Read-only default: this job needs no GITHUB_TOKEN write scope.
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  deprecate:
+    name: Deprecate on npm
+    runs-on: ubuntu-latest
+    # A manual run must come off main, the same gate publish.yml applies to its manual route.
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: npm
+    steps:
+      # No checkout: nothing from the repository runs here, only npm talking to the registry.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      # Inputs reach the shell only through env; NODE_AUTH_TOKEN is set on this step alone.
+      - name: Deprecate the version
+        env:
+          VERSION: ${{ inputs.version }}
+          MESSAGE: ${{ inputs.message }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::version must be X.Y.Z" >&2
+            exit 1
+          fi
+          # npm reads an empty message as undeprecate; refuse blank ones too.
+          if [ -z "$(printf '%s' "$MESSAGE" | tr -d '[:space:]')" ]; then
+            echo "::error::message must not be empty or blank" >&2
+            exit 1
+          fi
+          # npm may read a message that starts with a dash as one of its own options, so refuse it.
+          if [[ "$MESSAGE" == -* ]]; then
+            echo "::error::message must not start with a dash" >&2
+            exit 1
+          fi
+          npm deprecate "token-goat@$VERSION" "$MESSAGE"
+          npm view "token-goat@$VERSION" deprecated
