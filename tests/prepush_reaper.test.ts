@@ -199,6 +199,26 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(readFileSync(file('driver.out'), 'utf8')).not.toContain('cleanup process')
   })
 
+  // The cleanup process is alive and never says it is up, but its recorded start time is wrong, which is the last line the hook reads for it, so an anchor check reads it as gone at once. Judged by liveness it is still running: the push waits to the hard stop and fails with the budget notice, never the exited-before-start one.
+  it.skipIf(!bashAvailable)('keeps waiting for a live cleanup process whose recorded start time is wrong', () => {
+    const stub = file('stub-wrong-anchor')
+    mkdirSync(stub)
+    const script = path.join(stub, 'prepush-reaper.sh')
+    writeFileSync(script, [
+      '#!/usr/bin/env bash',
+      'for ((i = 0; i < 600; i++)); do grep -q "^$$ pending " "$2/starts" 2>/dev/null && break; sleep 0.05; done',
+      'printf \'%s 1\\n\' "$$" >>"$2/starts"',
+      'while kill -0 "$1" 2>/dev/null; do sleep 0.05; done',
+      '',
+    ].join('\n'))
+    chmodSync(script, 0o755)
+    runDriver([], { STUB_REAPER_DIR: slash(stub), PREPUSH_HARD_STOP_S: '3' }, undefined, 1)
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'a live cleanup process was judged gone by its recorded start time').not.toContain('exited before it started')
+    expect(said).toContain('hard-stop budget')
+    expect(existsSync(file('leg.winpid')), 'a leg started with no cleanup process up').toBe(false)
+  })
+
   // The cleanup process exits before it writes `up`: the push fails at once with a notice that says so, and no leg starts.
   it.skipIf(!bashAvailable)('fails the push with a notice when the cleanup process exits before it is up', () => {
     runDriver([], { STUB_REAPER_DIR: writeStubReaper(null) }, undefined, 1)

@@ -48,8 +48,14 @@ cap_identity_known() {
 cap_same() {
   if [[ "$2" == "*" ]]; then kill -0 "$1" 2>/dev/null; else proc_is_same "$1" "$2"; fi
 }
+# True while the cleanup process $1 runs, judged by liveness: its start time can still be settling after the fork, so cap_same is not the test here; a zombie (exited, not yet reaped) is not running.
+cap_reaper_alive() {
+  kill -0 "$1" 2>/dev/null || return 1
+  proc_id "$1"
+  [[ "$ST" != Z && "$ST" != X ]]
+}
 
-# Seconds on the hook clock a pending pid gets to finish its exec, which changes its start time and winpid: five whole seconds guarantee more than four real seconds, far past the measured exec of about 200 ms.
+# Seconds on the hook clock a pending pid is trusted by liveness before its start time is anchored: a fresh msys pid's start time settles within a few seconds after the fork, so the anchor waits that long.
 CAP_SETTLE_S=5
 # Records pid $1 in the registry so a later signal can prove the pid is still that process: $2 is an explicit start time to record; without it the pid is recorded pending and cap_leg_is reads its start time once CAP_SETTLE_S has passed; without /proc it is recorded liveness-only.
 cap_record_start() {
@@ -123,13 +129,14 @@ cap_reaper_start() {
     stop_at=$HARD_STOP_DEFAULT_S
     if [[ "${PREPUSH_HARD_STOP_S:-}" =~ ^[0-9]{1,4}$ ]] && (( 10#$PREPUSH_HARD_STOP_S > 0 && 10#$PREPUSH_HARD_STOP_S < stop_at )); then stop_at=$((10#$PREPUSH_HARD_STOP_S)); fi
   fi
-  while [[ ! -e "$REAP_DIR/up" ]] && cap_leg_is "$REAP_PID" && { [[ -z "$stop_at" ]] || (( SECONDS < stop_at )); }; do cap_tick; done
+  # Judged by liveness and the cleanup process's own `up` event, never by the start time recorded for it: a fresh msys pid's start time settles for a few seconds after the fork, so an anchor taken on the hook's clock can predate the settled value and read a live process as gone.
+  while [[ ! -e "$REAP_DIR/up" ]] && cap_reaper_alive "$REAP_PID" && { [[ -z "$stop_at" ]] || (( SECONDS < stop_at )); }; do cap_tick; done
   if [[ ! -e "$REAP_DIR/up" ]]; then
-    if cap_leg_is "$REAP_PID"; then
-      # One TERM can be lost or ignored while the process is still starting: send it each tick until the recorded pid is gone, then KILL it after CAP_KILL_WIN_S ticks; only our own child's pid is signalled.
-      while cap_leg_is "$REAP_PID"; do
-        if (( n >= CAP_KILL_WIN_S )); then cap_signal 9 "$REAP_PID"; break; fi
-        cap_signal TERM "$REAP_PID"
+    if cap_reaper_alive "$REAP_PID"; then
+      # One TERM can be lost or ignored while the process is still starting: send it each tick until it is gone, then KILL it after CAP_KILL_WIN_S ticks; the pid is our own child's, so it is signalled directly.
+      while cap_reaper_alive "$REAP_PID"; do
+        if (( n >= CAP_KILL_WIN_S )); then kill -9 "$REAP_PID" 2>/dev/null || true; break; fi
+        kill -TERM "$REAP_PID" 2>/dev/null || true
         cap_tick
         n=$((n + 1))
       done

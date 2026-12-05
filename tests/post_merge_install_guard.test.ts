@@ -4,6 +4,8 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import Database from '../src/sqlite_driver.js'
+import { GLOBAL_SCHEMA_SQL } from '../src/stats.js'
 import { POST_MERGE_DOCTOR_DEV_ARGV } from './helpers/post_merge_argv.js'
 import { stopOwnedChild, trackOwnedChild } from './helpers/stop_owned_child.js'
 import { tempDir } from './helpers/temp-config.js'
@@ -93,6 +95,11 @@ function scratchEnv(checkout: Checkout, extra: Record<string, string>): NodeJS.P
   }
 }
 
+/** FORMAT-DERIVED from src/constants.ts defaultDataDir: win32 reads LOCALAPPDATA, every other platform reads XDG_DATA_HOME, which scratchEnv sets. */
+function scratchDataDir(checkout: Checkout): string {
+  return process.platform === 'win32' ? path.join(checkout.home, 'local', 'dfk-helper', 'token-goat') : path.join(checkout.home, 'data', 'token-goat')
+}
+
 /** Runs `node <script> <args>`; every exit path, including vitest's test timeout, ends the whole tree. */
 async function runNode(
   script: string,
@@ -175,6 +182,16 @@ describe('post-merge registers a checkout bundle with --dev only where an entry 
     fs.mkdirSync(path.dirname(projectSettings), { recursive: true })
     fs.writeFileSync(projectSettings, JSON.stringify({ hooks: { SessionStart: userSettings.hooks.SessionStart } }))
 
+    // A hook call from this host inside the 7-day window, in the global.db doctor reads; the stats columns are FORMAT-DERIVED from GLOBAL_SCHEMA_SQL in src/stats.ts.
+    const globalDb = path.join(scratchDataDir(checkout), 'global.db')
+    fs.mkdirSync(path.dirname(globalDb), { recursive: true })
+    const seed = new Database(globalDb)
+    try {
+      seed.exec(GLOBAL_SCHEMA_SQL)
+      seed.prepare('INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, detail, harness) VALUES (?, ?, ?, ?, ?, ?)').run(Math.floor(Date.now() / 1000), 'hook:pre_tool_use', 0, 0, null, 'claudecode')
+    } finally {
+      seed.close()
+    }
     const res = await runBundle(checkout, [...POST_MERGE_DOCTOR_DEV_ARGV])
     expect(res.status, output(res)).toBe(0)
     expect(output(res)).not.toContain(GUARD_MESSAGE)
