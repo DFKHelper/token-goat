@@ -9,10 +9,15 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Added
 
 - **The pre-compact manifest lists the session's open tasks.** Claude Code's `TaskCreate`, `TaskUpdate` and `TaskList` results are kept per session, and pending and in_progress tasks (in_progress first, at most 10 rows) appear under `### Open tasks (as this session last saw them; confirm with TaskList)` inside the existing `compact_assist.max_manifest_chars` budget. A task's new status comes from the host's `statusChange`, and a task reported `deleted` is dropped; no capture has shown a deletion, so that shape is unverified. Copilot CLI and Codex drop pre-compact output, so nothing changes there.
+- **`doctor` fails a host whose hooks are wired but recorded no call in the last 7 days.** Each host gets a `Hook activity` row that names the command to rewrite its entries. The row is a WARN, saying the hook calls are unknown, when the stats file is missing, cannot be read, or lacks the harness column.
+- **`stats` shows hook calls on their own line.** A `Hook calls` line appears in the short and rich views. `stats --json` gains a `hook_calls` field, which is `null` when the totals are unknown.
+- **`doctor` checks the Copilot CLI hooks folder for a `version` other than 1.** Copilot CLI refuses such a file, so its hooks never run. `doctor` fails on that file, and warns when the `version` is missing or null.
 
 ### Fixed
 
 - The generic indexed-read nudge skips binary image assets, including `.ico`.
+- **Stats cleanup no longer slows a hook call.** Pruning old stats rows used to run on the hook's stat write. It now runs in the background worker, so a hook call does not wait for a delete pass.
+- **`worker-errors.log` is capped at 5 MB.** Every process that writes the log applies the same cap. When a new line would pass it, the file is reset to one marker line. A line that repeats the one before it, from the same process, is folded into a count, such as `(repeated 3 times)`.
 
 ### Changed
 
@@ -22,6 +27,15 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **The re-read note names the lines you already hold.** When a file was read in slices, the note lists the merged line ranges already served (for example lines 1-200 and 640-700), or says the whole file was read, so the next read can ask only for the gap. The note never claims the whole file after a truncated read, a change on disk or a compaction, and names no line ranges for a file that changed.
 - **Read hints no longer print commands with a placeholder to fill in.** A code file with no symbols is pointed at `skeleton` and `outline`, and a plain `.txt` at a read of its first lines, instead of a `read` of a symbol name or a `grep` pattern the file does not hold.
 - **More read hints print a command you can run as shown.** The truncated-read deny, the XML hint, the large-symbol hint and the heading-less document note no longer print `::SymbolName`, `<selector>`, `<pattern>` or `::SectionName`; they point at `outline`, `xml-outline`, a line-range `read` or `section --list`.
+- **Hook latency rows no longer count as events.** Each hook call writes a `hook:` timing row. `stats` now counts those rows only in the `Hook calls` line, so `Total events` and every total and bucket leave them out.
+- **Plain `doctor` no longer deletes unmapped-tool rows.** It only hides the stale rows that a handler pattern covers. `doctor --repair` (or `--fix`) deletes them.
+- **`doctor` reads Copilot CLI config and hook shims through the Read-deny check.** That is the check that honors the host's Read deny rules (the `reads.honor_host_deny` setting). A file the rules refuse shows as a WARN row instead of being read.
+- **The `Tool names` check in `doctor` skips catch-all handlers.** A call that a catch-all handler takes is no longer listed. Each name shows the harness and hook event it came from, and the list covers the last 7 days.
+- **Stats write failures name the writing process.** The record in `stats-write-failed.log` now holds the process id and the SQLite error code. SQLite does not expose the lock holder, so the `holder` field always reads `unknown`.
+
+### Security
+
+- **Two dependency updates fix security advisories.** `minimatch` moves to 11.0.10 for a low-severity advisory, [GitHub advisory GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w). `cross-spawn` moves to 7.1.1 for [GitHub advisory GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f), a command injection on Windows. Both packages are development-only entries in the lock file, so an installed copy of token-goat does not pull them in. Both were reviewed and taken ahead of the seven-day dependency cooldown, as the project's security rule allows.
 
 **Deferred to 2.9.39.** Not in this release: the hook latency work (tracked as FW-54); four test-isolation defects that show up only in the full test suite (gate_ends_orphaned_descendant, native_hook_conformance, prepush_cap_smoke and prepush_jobrun); loosening the walk check for `${VAR}` and `{...}` shell words; and the cost of the brace fallback.
 
