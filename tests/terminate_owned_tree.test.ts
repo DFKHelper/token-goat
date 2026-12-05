@@ -7,7 +7,7 @@ import { psBinary } from '../src/process_gone.js'
 import * as residentProcess from '../src/resident_process.js'
 import { killAllIfCommandLine } from './helpers/kill_if_command_line.js'
 
-// The ps seam: a spawnSync run of the ps binary is answered here (stdout null means the run failed), every other spawnSync passes through; queued answers go first, in order.
+// The ps seam: ps spawnSync runs take queued answers in order (null stdout = failed run); others pass through.
 const ps = vi.hoisted(() => ({ target: null as string | null, stdout: null as string | null, sequence: [] as (string | null)[], calls: 0 }))
 
 vi.mock('node:child_process', async (importOriginal) => {

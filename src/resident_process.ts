@@ -178,7 +178,7 @@ export function zombiePids(pids: readonly number[], cheapOnly: boolean): number[
   return res.error !== undefined || typeof res.stdout !== 'string' ? [] : zombiesInPsRows(res.stdout)
 }
 
-/** Ends an own child's tree and resolves to whether it is gone: the group takes the signal, the child's exit event is awaited for at most GONE_BUDGET_MS so a zombie leader is reaped before the group is read, and then the group is polled for the same budget as the synchronous verdict, so a member the signal has reached but not yet torn down (still listed live at the first read) is not a survivor; a group still listing a live member, or a failed ps read, once that budget is spent, is. */
+/** Polls the group for the sync budget after the leader exits; busy or unreadable once spent is a survivor. */
 export async function terminateOwnedTree(child: ChildProcess, force: boolean): Promise<boolean> {
   const pid = child.pid
   if (pid === undefined || pid <= 1 || pid === process.pid) return false

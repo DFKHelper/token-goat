@@ -104,7 +104,7 @@ describe('killIfCommandLine', () => {
     const pid = parent.pid as number
     expect(killIfCommandLine(pid, (line) => line.includes('tg-kill-no-such'), { tree: true })).toBe(false)
     expect(() => process.kill(grandchildPid, 0)).not.toThrow()
-    // Owned verdict: the leader's exit event, then the group polled for the budget, the same check the sync verdict makes.
+    // Owned verdict: the leader's exit event, then the group polled for the budget, as the sync verdict does.
     const treeKilled = await killIfCommandLineOwned(parent, (line) => line.includes(marker), { tree: true })
     expect(treeKilled, treeKilled ? undefined : groupPsMessage(pid)).toBe(true)
     await exited(parent)
