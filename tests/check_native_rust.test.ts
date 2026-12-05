@@ -1,4 +1,4 @@
-/** The Rust lint gate (scripts/check-native-rust.mjs) run as a child process on Windows, with only a cargo.cmd shim on PATH. Provenance: HAND-DERIVED. The shim is a fake cargo.cmd that records its arguments; no real cargo runs. */
+/** Lint gate as a child on Windows; fake cargo.cmd records args, no real cargo. Provenance: HAND-DERIVED. */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

@@ -64,7 +64,7 @@ function hintStats(): number {
   return vi.mocked(recordStat).mock.calls.filter((c) => c[0] === 'edit_callers_hint').length
 }
 
-/** Two functions sharing a parameter list, so one replace_all rewrites both signature lines; use.ts calls each on line 2. */
+/** Two functions sharing a parameter list: one replace_all rewrites both signatures; use.ts calls each. */
 function twoSignatures(): { lib: string; first: string; second: string } {
   const first = freshName()
   const second = freshName()
@@ -73,7 +73,7 @@ function twoSignatures(): { lib: string; first: string; second: string } {
   return { lib, first, second }
 }
 
-// HAND-DERIVED: Copilot's edit args (path, old_str, new_str) per the key map in src/hooks_cli.ts; its replace-all key is unverified, so the object row uses replace_all and the JSON-string row replaceAll.
+// HAND-DERIVED: Copilot edit args per src/hooks_cli.ts; replace-all key unverified, rows use both spellings.
 async function copilotEditContext(file: string, oldStr: string, newStr: string, extra: Record<string, unknown>, asString: boolean): Promise<string> {
   const toolArgs: Record<string, unknown> = { path: file, old_str: oldStr, new_str: newStr, ...extra }
   const input = JSON.stringify({ sessionId: 'edit-callers-copilot', workingDirectory: root, toolName: 'edit', toolArgs: asString ? JSON.stringify(toolArgs) : toolArgs })

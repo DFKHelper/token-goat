@@ -88,7 +88,7 @@ describe('the exited-shell cleanup shares one overall deadline', () => {
     const killed: number[] = []
     const deps: ExitedRootDeps = {
       rows: () => [[601, ROOT, SPAWNED], [602, ROOT, SPAWNED], [603, ROOT, SPAWNED], [604, ROOT, SPAWNED]],
-      // Each re-read costs 10 ms of the fake clock, so the 25 ms budget covers three children and not the fourth.
+      // Each re-read costs 10 ms of fake clock, so the 25 ms budget covers three children, not the fourth.
       recheck: () => {
         clock += 10
         return 'same'

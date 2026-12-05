@@ -352,7 +352,7 @@ describe('installHermes / uninstallHermes', () => {
     expect(fs.existsSync(shimPath)).toBe(false)
   })
 
-  // provenance: HAND-DERIVED from the commented PROBE_CONFIG fixture above, with one token-goat entry's timeout set to 99 by the test.
+  // provenance: HAND-DERIVED from the commented PROBE_CONFIG above; the test sets one token-goat timeout to 99.
   it('F0-1: a reinstall over a stale token-goat entry in a commented config replaces it instead of refusing', () => {
     const ourHooks = (): { command: string; timeout?: number }[] =>
       Object.values(readYaml(configPath).hooks as Record<string, { command: string; timeout?: number }[]>)
@@ -380,7 +380,7 @@ describe('installHermes / uninstallHermes', () => {
     expect(config.plugins).toEqual({ enabled: ['tgprobe', 'token-goat'] })
   })
 
-  // provenance: HAND-DERIVED: plugins.enabled items written at the key's own indent, not the two-space form PROBE_CONFIG uses.
+  // provenance: HAND-DERIVED: plugins.enabled items at the key's own indent, not PROBE_CONFIG's two-space form.
   it('S4-11: install adds a plugin at the indent the list already uses, and uninstall restores the bytes', () => {
     fs.mkdirSync(home, { recursive: true })
     const original = '# my hooks, kept by hand\nplugins:\n  enabled:\n  - tgprobe\nhooks:\n  pre_tool_call:\n    - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"\n      matcher: "read_file"\n      timeout: 20\n'
@@ -392,7 +392,7 @@ describe('installHermes / uninstallHermes', () => {
     expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
   })
 
-  // provenance: HAND-DERIVED: the plugin line install writes is also a user's own list item under skills, later in the file.
+  // provenance: HAND-DERIVED: install's plugin line is also a user's own list item under skills, later.
   it('S4-12: uninstall takes token-goat\'s line from plugins.enabled, not an identical line under another key', () => {
     fs.mkdirSync(home, { recursive: true })
     const original = `# my hooks, kept by hand\nplugins:\n  enabled:\n    - tgprobe\nskills:\n    - token-goat\n${PROBE_CONFIG.slice(PROBE_CONFIG.indexOf('hooks:'))}`
@@ -412,7 +412,7 @@ describe('installHermes / uninstallHermes', () => {
     expect(text.startsWith('# my hooks, kept by hand\n')).toBe(true)
     expect(text).toContain('plugins:\r\n')
   })
-  // provenance: HAND-DERIVED: PROBE_CONFIG's hook items written at the event key's own indent, not the four-space form.
+  // provenance: HAND-DERIVED: PROBE_CONFIG's hook items at the event key's own indent, not four-space.
   it('S4-11b: install adds token-goat hook items at the indent the event list already uses', () => {
     fs.mkdirSync(home, { recursive: true })
     const original = '# my hooks, kept by hand\nplugins:\n  enabled:\n    - tgprobe\nhooks:\n  pre_tool_call:\n  - command: "python -I C:/tgwt/hermes_probe/deny_hook.py"\n    matcher: "read_file"\n    timeout: 20\n'

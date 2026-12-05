@@ -490,7 +490,7 @@ describe('detectUnboundedWalk -- PowerShell assignments and expression statement
     ["$h[ k ] = 'a'"],
     ['$a=$b=5'],
     ['[int]$x = 5'],
-    // HAND-DERIVED: balanced index and quoted-bracket statements from PowerShell lines; the `(` cut splits them.
+    // HAND-DERIVED: balanced index and quoted-bracket PowerShell statements; the `(` cut splits them.
     ['$v = $map[$key.ToLower()]'],
     ['$a[($i+1)]'],
     ['$counts[$_.Name.ToLower()] += 1'],
@@ -889,7 +889,7 @@ describe('the pre_tool_use hook entry', () => {
     }
   })
 
-  // HAND-DERIVED: a balanced PowerShell index is allowed and an unclosed one hiding gci is refused, on both hosts.
+  // HAND-DERIVED: a balanced PowerShell index is allowed; an unclosed one hiding gci is refused, both hosts.
   it('judges a PowerShell index line the same from Claude Code and Copilot CLI on Windows', async () => {
     setPlatform('win32')
     const balanced = '$v = $map[$key.ToLower()]'
@@ -903,7 +903,7 @@ describe('the pre_tool_use hook entry', () => {
     expect(denied(await relayInProcess('pre_tool_use', copilotPayload(hidden)))).toBe(true)
   })
 
-  // HAND-DERIVED: `sg` runs the script after `-c` as `su` does, so `sg docker -c 'find /'` is a root walk in a group shell.
+  // HAND-DERIVED: `sg` runs the script after `-c` as `su` does, so `sg docker -c 'find /'` is a root walk.
   it('reads the script of sg -c as the walk it runs', () => {
     expect(form("sg docker -c 'find /'", POSIX)).toBe('find')
   })
@@ -926,7 +926,7 @@ describe('the pre_tool_use hook entry', () => {
     expect(form("su --command='find /' root", POSIX)).toBe('find')
   })
 
-  // HAND-DERIVED: a brace list past the 64-expansion cap still checks each alternative, and never fabricates a root.
+  // HAND-DERIVED: a brace list past the 64-expansion cap still checks each alternative; no fabricated root.
   it('checks every alternative of a brace list past the expansion cap', () => {
     const siblings = Array.from({ length: 65 }, (_, i) => `d${i}`).join(',')
     expect(form(`find ./fixtures/{${siblings}} -name x`, POSIX)).toBeNull()

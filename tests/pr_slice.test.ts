@@ -395,7 +395,7 @@ describe('gh probes bound a hung child', () => {
     expect(() => fetchPrDiff('7', 'o/r')).toThrow(/output too large/)
   })
 
-  // HAND-DERIVED: a gh killed by a signal other than its timeout is named by the signal, not reported as a timeout.
+  // HAND-DERIVED: a gh killed by a signal other than its timeout is named by the signal, not as a timeout.
   it('names the signal when gh is killed by something other than its timeout', async () => {
     spawnSyncMock.mockReturnValueOnce({ status: null, signal: 'SIGSEGV' })
     vi.resetModules()

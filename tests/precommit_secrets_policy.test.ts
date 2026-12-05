@@ -1,4 +1,4 @@
-/** The pre-commit secret scan (.lefthook-scripts/run-secrets.sh) run for real on a temp git repository. Provenance: HAND-DERIVED. The repository, the staged key and the loosened working-copy config are written here from the rule that the scan reads the config the commit records. The fake key is an AWS-shaped string built from a fixed suffix: it matches the default aws-access-token rule and is not a credential. */
+/** Secret scan run for real on temp repo. Provenance: HAND-DERIVED. Fake AWS key matching aws-access-token. */
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

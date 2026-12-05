@@ -138,7 +138,7 @@ describe('parser fingerprint gate at commit time', () => {
     });
   });
 
-  // Provenance: HAND-DERIVED: the generator gains one digest source (src/db.ts) while the checked-in digest predates it.
+  // Provenance: HAND-DERIVED: the generator gains one digest source (src/db.ts); the digest predates it.
   it('refuses a staged generator whose source set moved without a regenerated digest', () => {
     withFixture((dir) => {
       const script = path.join(dir, 'scripts', GENERATOR);
@@ -151,7 +151,7 @@ describe('parser fingerprint gate at commit time', () => {
     });
   });
 
-  // Provenance: HAND-DERIVED: a comment-only generator edit leaves the source set and the digest unchanged, so it passes.
+  // Provenance: HAND-DERIVED: a comment-only generator edit leaves source set and digest unchanged; it passes.
   it('accepts a staged generator edit that leaves the digest sources unchanged', () => {
     withFixture((dir) => {
       const script = path.join(dir, 'scripts', GENERATOR);
@@ -162,7 +162,7 @@ describe('parser fingerprint gate at commit time', () => {
     });
   });
 
-  // Provenance: CAPTURE: git 2.53 on Windows rejects a newline in an index path; U+2028 is accepted, and `.` skips it too.
+  // Provenance: CAPTURE: git 2.53 on Windows rejects a newline in an index path; U+2028 passes, `.` skips it.
   it('refuses a staged language module whose path holds U+2028 and whose digest is not staged', () => {
     withFixture((dir) => {
       const blob = execFileSync('git', ['-C', dir, 'hash-object', '-w', '--stdin'], {

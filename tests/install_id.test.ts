@@ -129,7 +129,7 @@ describe('install id creation is atomic', () => {
     expect(readInstallId(dir).status).toBe('ok')
   })
 
-  // Provenance: HAND-DERIVED. FAKE_PID is no live process (kill(2) and libuv report ESRCH); the test's own pid is live.
+  // Provenance: HAND-DERIVED. FAKE_PID is no live process (kill(2) and libuv report ESRCH); own pid is live.
   it('removes a staged name whose writer is gone, and keeps one whose writer is still running', () => {
     const gone = path.join(dir, `install-id.${FAKE_PID}.0a1b2c3d.tmp`)
     const live = path.join(dir, `install-id.${process.pid}.0a1b2c3d.tmp`)

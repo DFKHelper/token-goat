@@ -159,7 +159,7 @@ describe('the hook-broken notice', () => {
 })
 
 describe('a pointer or notice the reader cannot take as a regular file', () => {
-  // HAND-DERIVED: a FIFO reports size 0 and would block the read; the wrapper stands in for one, so no real FIFO is created.
+  // HAND-DERIVED: a FIFO reports size 0 and would block a read; the wrapper stands in, so no FIFO is created.
   it('reads no hook-broken notice from a path that is not a regular file', () => {
     const home = scratch()
     fs.writeFileSync(hookBrokenPath(home), JSON.stringify({ schema: 1, first: 'a', last: 'b', count: 1, events: [] }))

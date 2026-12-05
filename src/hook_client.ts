@@ -298,7 +298,7 @@ export async function serverStatuses(dir?: string): Promise<ServerStatus[]> {
   return (await queryServers('status', dir)).flatMap(({ reply }) => (reply.ok && 'info' in reply ? [reply.info] : []))
 }
 
-/** Every slot's final outcome for a control request, `busy` only once {@link CONTROL_WAIT_MS} has passed. The caller reads the server key once and passes it in. `slotAttempt` is the seam tests use to stand in for the socket attempt. */
+/** Slot's final outcome; `busy` only past CONTROL_WAIT_MS. Caller reads key once; `slotAttempt`: test seam. */
 async function querySlots(kind: 'status' | 'stop', key: Buffer, dir?: string, slotAttempt: typeof attempt = attempt): Promise<Array<{ slot: number; outcome: Outcome }>> {
   const deadline = Date.now() + CONTROL_WAIT_MS
   const outcomes: Array<{ slot: number; outcome: Outcome }> = []

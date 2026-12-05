@@ -87,7 +87,7 @@ describe('serverStatusSweep reads the server key once', () => {
   })
 
   it('asks the slot with the key it read at the start, so a second unreadable read cannot empty the answer', async () => {
-    // HAND-DERIVED: the queued reads are a key, then unreadable; a sweep that reads the key again asks no slot and reports no statuses.
+    // HAND-DERIVED: queued reads: a key, then unreadable; a sweep rereading the key asks no slot, reports none.
     keyReads.next.push(randomBytes(KEY_BYTES), undefined)
     expect(await serverStatusSweep(dir, slotZero({ kind: 'served', reply: { ok: true, info: STATUS } }))).toEqual({ statuses: [STATUS], conclusive: true })
   })

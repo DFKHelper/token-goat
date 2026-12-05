@@ -70,7 +70,7 @@ describe('a group leader is judged by one ps run that the full budget covers', (
 })
 
 describe('stillRunning probes once more after its final pause', () => {
-  /** A seam whose clock only the injected pause advances; a pid is gone when `isGone` says so at that moment. */
+  /** A seam whose clock only the injected pause advances; a pid is gone when `isGone` says so then. */
   const fakeClock = (isGone: () => boolean): TreeEndSeam => ({ isGone, now: () => scripts.clock, pause: (ms) => { scripts.clock += ms } })
 
   it('a pid that exits during the final pause is not reported running from the probe before it', () => {

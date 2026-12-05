@@ -356,7 +356,7 @@ export function readInstallId(dir: string): InstallIdRead {
 
 const STAGED_INSTALL_ID = new RegExp(`^${INSTALL_ID_FILE}\\.(\\d+)\\.[0-9a-f]{8}\\.tmp$`)
 
-/** Removes the staged names in `dir` whose writer has exited, as an interrupted write leaves them: one listing, no walk. */
+/** Removes staged names in `dir` whose writer exited (interrupted writes leave them): one listing, no walk. */
 function sweepStagedInstallIds(dir: string): void {
   let names: string[]
   try {

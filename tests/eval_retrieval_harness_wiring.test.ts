@@ -118,7 +118,7 @@ describe('resolveOnPath executable check', () => {
     }
   })
 
-  // HAND-DERIVED: an absolute label must exist and, on POSIX, carry an execute bit; this row covers the executable and missing cases.
+  // HAND-DERIVED: an absolute label must exist (execute bit on POSIX); this row covers executable and missing.
   it('resolves an absolute label to an existing executable and to nothing when the file is missing', () => {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'abs-')))
     const present = path.join(dir, 'tool')
@@ -128,7 +128,7 @@ describe('resolveOnPath executable check', () => {
     expect(resolveOnPath(path.join(dir, 'ghost'))).toBeNull()
   })
 
-  // HAND-DERIVED: on POSIX an absolute label is a match only with an execute bit, so this row runs only off win32.
+  // HAND-DERIVED: on POSIX an absolute label matches only with an execute bit; this row runs off win32.
   it.skipIf(process.platform === 'win32')('does not resolve an absolute label to a file without an execute bit', () => {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'abs-noexec-')))
     const present = path.join(dir, 'tool')

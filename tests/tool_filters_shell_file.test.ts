@@ -88,7 +88,7 @@ describe('GrepFilter compression', () => {
     }
   })
 
-  // HAND-DERIVED from the flag spelling in the lane brief: `--json=<value>` is read as `--json`; no captured rg run.
+  // HAND-DERIVED from the lane brief's flag spelling: `--json=<value>` is read as `--json`; no captured rg run.
   it('releases a --json=<value> search whole, as it does --json (the prefixed spelling fell to the summarizer)', () => {
     const out = Array.from({ length: 40 }, (_, i) =>
       `{"type":"match","data":{"path":{"text":"big.ts"},"line_number":${i + 1}}}`).join('\n')

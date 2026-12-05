@@ -10,7 +10,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CRATE_DIR = path.join(ROOT, 'native', 'tg-hook')
 const cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo')
 
-// A cmd or bat shim cannot be spawned without a shell on Windows, so a shim-only PATH runs it through the shell.
+// A cmd or bat shim cannot be spawned without a shell on Windows, so a shim-only PATH runs it via the shell.
 function resolveCargo() {
   if (process.platform !== 'win32') return { file: 'cargo', shell: false }
   const pathVal = Object.entries(process.env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? ''
