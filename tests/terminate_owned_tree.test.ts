@@ -7,8 +7,8 @@ import { psBinary } from '../src/process_gone.js'
 import * as residentProcess from '../src/resident_process.js'
 import { killAllIfCommandLine } from './helpers/kill_if_command_line.js'
 
-// The ps seam: a spawnSync run of the ps binary is answered here (stdout null means the run failed), every other spawnSync passes through.
-const ps = vi.hoisted(() => ({ target: null as string | null, stdout: null as string | null, calls: 0 }))
+// The ps seam: a spawnSync run of the ps binary is answered here (stdout null means the run failed), every other spawnSync passes through; queued answers go first, in order.
+const ps = vi.hoisted(() => ({ target: null as string | null, stdout: null as string | null, sequence: [] as (string | null)[], calls: 0 }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof NodeChildProcess>()
@@ -16,8 +16,10 @@ vi.mock('node:child_process', async (importOriginal) => {
   const scripted = (file: string, ...rest: unknown[]): unknown => {
     if (ps.target === null || file !== ps.target) return passThrough(file, ...rest)
     ps.calls++
-    if (ps.stdout === null) return { status: null, stdout: '', stderr: '', pid: 0, output: [], signal: null, error: new Error('ps refused') }
-    return { status: 0, stdout: ps.stdout, stderr: '', pid: 0, output: [], signal: null }
+    const queued = ps.sequence.shift()
+    const stdout = queued === undefined ? ps.stdout : queued
+    if (stdout === null) return { status: null, stdout: '', stderr: '', pid: 0, output: [], signal: null, error: new Error('ps refused') }
+    return { status: 0, stdout, stderr: '', pid: 0, output: [], signal: null }
   }
   return { ...real, spawnSync: scripted as unknown as typeof real.spawnSync }
 })
@@ -59,6 +61,7 @@ afterEach(async () => {
   const scriptedTarget = ps.target
   ps.target = null
   ps.calls = 0
+  ps.sequence.length = 0
   const errors: unknown[] = []
   try {
     for (const pid of grandchildPids.splice(0)) {
@@ -103,7 +106,8 @@ describe.skipIf(process.platform === 'win32')('terminateOwnedTree', () => {
     ps.stdout = null
     expect(await residentProcess.terminateOwnedTree(parent, true)).toBe(false)
     expect(signals).toContain('SIGKILL')
-    expect(ps.calls).toBe(1)
+    // The group is re-read until the budget is spent, so the count is not fixed: a failed read stays busy.
+    expect(ps.calls).toBeGreaterThan(0)
     restore()
     expect(() => process.kill(grandchild, 0)).not.toThrow()
   })
@@ -115,5 +119,15 @@ describe.skipIf(process.platform === 'win32')('terminateOwnedTree', () => {
     ps.stdout = `${child.pid} ${child.pid} Z\n`
     expect(await residentProcess.terminateOwnedTree(child, true)).toBe(true)
     expect(ps.calls).toBe(1)
+  })
+
+  it('does not count a member still listed live at the first read as a survivor when the next read finds it gone', async () => {
+    const child = spawnDetached('0')
+    await exited(child)
+    fakeGroupAlive()
+    ps.stdout = null
+    ps.sequence.push(`${child.pid} ${child.pid} S\n`, '')
+    expect(await residentProcess.terminateOwnedTree(child, true)).toBe(true)
+    expect(ps.calls).toBe(2)
   })
 })

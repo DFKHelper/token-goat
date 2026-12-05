@@ -11,14 +11,14 @@ const grandchildren: number[] = []
 const GRANDCHILD_MARKER = 'tg-kill-tree-grandchild'
 // Bounds the single ps call that evidences a false tree kill; it runs only after that kill has failed.
 const GROUP_PS_BOUND_MS = 2000
-const GROUP_PS_COLUMNS = 'pid=,ppid=,pgid=,stat=,etime=,args='
+const GROUP_PS_COLUMNS = 'pid=,ppid=,pgid=,stat=,args='
 // Rows whose pgid is the leader's pid: a lingering member or a zombie leader (stat Z) appears here.
 function groupPsMessage(leaderPid: number): string {
   if (process.platform === 'win32') return 'group ps rows are POSIX-only'
   const ps = spawnSync('ps', ['-ww', '-A', '-o', GROUP_PS_COLUMNS], { encoding: 'utf8', timeout: GROUP_PS_BOUND_MS })
   if (ps.error !== undefined || ps.status !== 0) return `ps failed (status ${String(ps.status)}, signal ${String(ps.signal)}): ${ps.error?.message ?? ps.stderr.trim()}`
   const rows = ps.stdout.split('\n').filter((row) => row.trim().split(/\s+/)[2] === String(leaderPid))
-  return rows.length > 0 ? `group ${leaderPid} ps rows (pid ppid pgid stat etime args):\n${rows.join('\n')}` : `no ps rows with pgid ${leaderPid}`
+  return rows.length > 0 ? `group ${leaderPid} ps rows (pid ppid pgid stat args):\n${rows.join('\n')}` : `no ps rows with pgid ${leaderPid}`
 }
 
 // owner: this test file; dies on its own after 60 s, and afterEach ends it through its handle sooner.
@@ -104,7 +104,7 @@ describe('killIfCommandLine', () => {
     const pid = parent.pid as number
     expect(killIfCommandLine(pid, (line) => line.includes('tg-kill-no-such'), { tree: true })).toBe(false)
     expect(() => process.kill(grandchildPid, 0)).not.toThrow()
-    // Owned verdict: judged from the exit event; the sync one ps-reads the group after the kill.
+    // Owned verdict: the leader's exit event, then the group polled for the budget, the same check the sync verdict makes.
     const treeKilled = await killIfCommandLineOwned(parent, (line) => line.includes(marker), { tree: true })
     expect(treeKilled, treeKilled ? undefined : groupPsMessage(pid)).toBe(true)
     await exited(parent)

@@ -5,7 +5,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { GONE_BUDGET_MS, groupHasLiveMember, LEADER_TREE_END, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
+import { GONE_BUDGET_MS, LEADER_TREE_END, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
 
@@ -178,7 +178,7 @@ export function zombiePids(pids: readonly number[], cheapOnly: boolean): number[
   return res.error !== undefined || typeof res.stdout !== 'string' ? [] : zombiesInPsRows(res.stdout)
 }
 
-/** Ends an own child's tree and resolves to whether it is gone: the group takes the signal, the child's exit event is awaited for at most GONE_BUDGET_MS so a zombie leader is reaped before the group is read, and a group still listing a live member, or a failed ps read, is a survivor. */
+/** Ends an own child's tree and resolves to whether it is gone: the group takes the signal, the child's exit event is awaited for at most GONE_BUDGET_MS so a zombie leader is reaped before the group is read, and then the group is polled for the same budget as the synchronous verdict, so a member the signal has reached but not yet torn down (still listed live at the first read) is not a survivor; a group still listing a live member, or a failed ps read, once that budget is spent, is. */
 export async function terminateOwnedTree(child: ChildProcess, force: boolean): Promise<boolean> {
   const pid = child.pid
   if (pid === undefined || pid <= 1 || pid === process.pid) return false
@@ -188,7 +188,7 @@ export async function terminateOwnedTree(child: ChildProcess, force: boolean): P
   if (!force) return true
   if (child.exitCode === null && child.signalCode === null) await exitWithin(child, GONE_BUDGET_MS)
   if (target === 'leader') return child.exitCode !== null || child.signalCode !== null
-  return !groupHasLiveMember(pid, GONE_BUDGET_MS)
+  return stillRunning([pid], LEADER_TREE_END).length === 0
 }
 
 /** Signals the process group of pid, or pid alone when it leads no group, and reports which took the signal. */
