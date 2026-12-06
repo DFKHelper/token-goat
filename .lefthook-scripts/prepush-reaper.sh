@@ -29,6 +29,8 @@ K_GONE=()
 K_N=0
 # Ticks of the one-second loop so far, read against K_BORN (the tick that registered each entry).
 TICKS=0
+# Ticks a zombie read may last after an entry registers (a fork in progress); past it, Z is gone.
+SETTLE_TICKS=5
 PIDS_SEEN=0
 REQ_SEEN=0
 TK_JOBS=" "
@@ -94,7 +96,7 @@ backstop() {
   fi
 }
 
-# An entry takes its start time on the first tick after it was registered: a forked child's start time changes when it execs. Until then it is alive while its pid reads and is not a zombie.
+# A fork's start time changes at exec, so an entry anchors on a later tick; Z before SETTLE_TICKS is a fork.
 ent_alive() {
   local i=$1
   backstop
@@ -105,6 +107,7 @@ ent_alive() {
       if (( TICKS > ${K_BORN[$i]} )); then K_START[$i]=$SS; fi
       return 0
     fi
+    if [[ "$ST" == Z ]] && (( TICKS - ${K_BORN[$i]} < SETTLE_TICKS )); then return 0; fi
     K_GONE[$i]=1
     return 1
   fi

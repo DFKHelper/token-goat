@@ -7,6 +7,7 @@ REAP_GRACE_S=30
 HARD_STOP_DEFAULT_S=540
 REAP_DIR=""
 REAP_PID=""
+REAP_BORN=0
 REAP_RECORD=""
 # The directory is cut off the path with parameter expansion: a dirname process is a fork and an exec on every source of this file (0.3 to 1.5 s each on a Windows host), and the hook sources it twice.
 if [[ "${BASH_SOURCE[0]}" == */* ]]; then CAP_SELF_DIR="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"; else CAP_SELF_DIR="$(pwd)"; fi
@@ -48,11 +49,12 @@ cap_identity_known() {
 cap_same() {
   if [[ "$2" == "*" ]]; then kill -0 "$1" 2>/dev/null; else proc_is_same "$1" "$2"; fi
 }
-# True while cleanup process $1 runs; a Z read is not yet up, so only a gone pid or X is not running.
+# True while cleanup process $1 runs; Z is a fork before its exec, so up only within CAP_SETTLE_S of launch.
 cap_reaper_alive() {
   kill -0 "$1" 2>/dev/null || return 1
   proc_id "$1"
-  [[ "$ST" != X ]]
+  [[ "$ST" != X ]] || return 1
+  [[ "$ST" != Z ]] || (( SECONDS - REAP_BORN < CAP_SETTLE_S ))
 }
 
 # Seconds on the hook clock a pending pid is trusted by liveness before its start time is anchored.
@@ -121,6 +123,7 @@ cap_reaper_start() {
   : >"$REAP_DIR/requests"
   life=0
   if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then life=$(( ${HOOK_LIMIT_S:-600} + REAP_GRACE_S )); fi
+  REAP_BORN=$SECONDS
   "$BASH" "$CAP_SELF_DIR/prepush-reaper.sh" "$$" "$REAP_DIR" "$REAP_RECORD" "$life" "$REAP_GRACE_S" "$CAP_KILL_WIN_S" </dev/null >/dev/null 2>&1 9<&- &
   REAP_PID=$!
   cap_record_start "$REAP_PID"

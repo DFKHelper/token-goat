@@ -250,6 +250,60 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(said, 'a zombie read was judged as dead and failed the wait with the budget notice').not.toContain('hard-stop budget')
   })
 
+  // A zombie cleanup process is up only for the settle window: the push fails there, not at the hard stop.
+  it.skipIf(!bashAvailable)('judges a zombie cleanup process dead after the settle window, not at the hard stop', () => {
+    const stub = file('stub-zombie-always')
+    mkdirSync(stub)
+    // A stand-in that stays alive, so only the Z read decides; its sleep carries the row tag for the sweep.
+    const script = path.join(stub, 'prepush-reaper.sh')
+    writeFileSync(script, ['#!/usr/bin/env bash', `sleep 300.${tag}`, ''].join('\n'))
+    chmodSync(script, 0o755)
+    const lines = [
+      'export D="$DRIVER_DIR"',
+      'ROOT_DIR="$DRIVER_ROOT"',
+      'LOG_DIR="$D/log"',
+      'FAILED_STORE="$D/store/last-failed.json"',
+      'PIDS=()',
+      'HARD_FLAG=""',
+      `source "${slash(CAP_SCRIPT)}"`,
+      `CAP_SELF_DIR="${slash(stub)}"`,
+      'proc_id() {',
+      '  ST=""',
+      '  SS=""',
+      '  [[ "${FUNCNAME[1]:-}" == cap_reaper_alive ]] || return 0',
+      '  ST=Z',
+      '}',
+      // Each tick advances the hook clock a second without waiting; the trap prints the loop's own count.
+      'cap_tick() { SECONDS=$((SECONDS + 1)); }',
+      'T0=$SECONDS',
+      'trap \'echo "elapsed=$((SECONDS - T0))"\' EXIT',
+      'cap_reaper_start',
+      'echo "STARTED"',
+      '',
+    ]
+    writeFileSync(file('driver.sh'), lines.join('\n'))
+    const out = openSync(file('driver.out'), 'w')
+    spawned = true
+    let r: SpawnSyncReturns<Buffer>
+    try {
+      r = spawnSync(GIT_BASH, [slash(file('driver.sh'))], {
+        env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) },
+        stdio: ['ignore', out, out],
+        timeout: SPAWN_TIMEOUT_MS,
+      })
+    } finally {
+      closeSync(out)
+    }
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(r.error, said).toBeUndefined()
+    expect(r.status, said).toBe(1)
+    expect(said, 'a zombie read stayed alive past the settle window').toContain('the cleanup process exited before it started')
+    expect(said, 'the push waited for the hard stop instead of judging the zombie dead').not.toContain('hard-stop budget')
+    const elapsed = /elapsed=(\d+)/.exec(said)
+    expect(elapsed, `the hook clock was not reported: ${said}`).not.toBeNull()
+    expect(Number(elapsed?.[1]), 'hook seconds before the zombie was judged dead').toBeLessThanOrEqual(10)
+  })
+
   // The cleanup process is alive and never says it is up, but its recorded start time is wrong, which is the last line the hook reads for it, so an anchor check reads it as gone at once. Judged by liveness it is still running: the push waits to the hard stop and fails with the budget notice, never the exited-before-start one.
   it.skipIf(!bashAvailable)('keeps waiting for a live cleanup process whose recorded start time is wrong', () => {
     const stub = file('stub-wrong-anchor')
@@ -582,6 +636,28 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(got.life, 'a process far past its life limit kept running inside a loop').toBeUndefined()
     expect(got.gone, 'a process far past its grace after the hook was gone kept running inside a loop').toBeUndefined()
     expect(got.nolimit, 'a run with no life limit and a live hook must not stop itself').toBe('survived')
+  })
+
+  // A zombie read inside the settle window is a fork: the entry stays alive, not gone, and anchors on exec.
+  it.skipIf(!bashAvailable)('keeps an entry caught as a zombie inside the settle window alive, then anchors it on exec', () => {
+    const got = runLib([
+      'K_N=1; K_PID[0]=424242; K_START[0]=""; K_BORN[0]=$TICKS; K_GONE[0]=""',
+      'proc_id() { ST=Z; SS=424242; }',
+      'ent_alive 0; echo young_z=$?',
+      'echo gone_after_young="${K_GONE[0]}"',
+      'proc_id() { ST=S; SS=424242; }',
+      'TICKS=$((TICKS + 1))',
+      'ent_alive 0; echo execed=$?',
+      'echo anchored="${K_START[0]}"',
+      'K_START[0]=""; K_GONE[0]=""; K_BORN[0]=0; TICKS=$SETTLE_TICKS',
+      'proc_id() { ST=Z; SS=424242; }',
+      'ent_alive 0; echo old_z=$?',
+    ])
+    expect(got.young_z, 'a zombie read inside the settle window read the entry gone, so a kill request skips a leg caught mid-fork').toBe('0')
+    expect(got.gone_after_young, 'a zombie read inside the settle window set the entry gone for good').toBe('')
+    expect(got.execed, 'an entry that execed after its settle window read dead').toBe('0')
+    expect(got.anchored, 'an entry that execed did not anchor its start time').toBe('424242')
+    expect(got.old_z, 'a zombie read at the end of the settle window read alive').toBe('1')
   })
 
   // Two cleanup processes spun a core each for 7 to 13 hours past their hook and life limit (11-11, 11-17). The tick fix did not end the second pair, so the process is also bounded from outside and by its directory. The driver stays up as the parent (an orphaned stopped process is continued) and ends the hook last. `mid` runs once the cleanup process is up, then the driver waits for its exit.
