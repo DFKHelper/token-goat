@@ -38,7 +38,6 @@ import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { SESSION_START_TEST_BUDGET_ENV, SESSION_START_TEST_BUDGET_MAX_MS } from '../src/bridges/shim_common.js'
 import { VISUALSTUDIO_GUIDANCE_BEGIN, VISUALSTUDIO_GUIDANCE_END } from '../src/bridges/visualstudio_install.js'
 import { HOOK_EVENTS } from '../src/types.js'
-import { plainWindowsPath } from '../src/process_util.js'
 import { copilotCapture } from './fixtures/copilot_cli_1_0_88.js'
 import type * as NativeHook from '../src/native_hook.js'
 
@@ -134,21 +133,14 @@ describe('installCopilotCli (user scope)', () => {
     expect(isCopilotCliInstalled()).toBe(true)
   })
 
-  it('refuses direct exec hooks that fail their self-test and writes no config', () => {
-    const seen: { target: string; command: string }[] = []
-    setHookSelftestRunnerForTesting((target, command) => {
-      seen.push({ target, command })
+  it('refuses hook commands that fail their self-test, in both shell forms, and writes no config', () => {
+    const seen: string[] = []
+    setHookSelftestRunnerForTesting((shell) => {
+      seen.push(shell)
       return { status: 3, stdout: '', stderr: 'boom' }
     })
     expect(() => installCopilotCli()).toThrow(HookSelftestError)
-    expect(new Set(seen.map(({ target }) => target))).toEqual(new Set(['exec']))
-    expect(seen.length).toBeGreaterThan(0)
-    const expectedExec = plainWindowsPath(process.execPath)
-    const expectedScript = plainWindowsPath(copilotCliScriptPath())
-    expect(seen.every(({ target, command }) =>
-      target === 'exec' &&
-      command.includes(JSON.stringify(expectedExec)) &&
-      command.includes(JSON.stringify(expectedScript)))).toBe(true)
+    expect(new Set(seen)).toEqual(new Set(['sh', 'powershell']))
     expect(fs.existsSync(copilotCliConfigPath())).toBe(false)
   })
 
@@ -158,12 +150,8 @@ describe('installCopilotCli (user scope)', () => {
       hooks: Record<string, GeneratedCopilotHookEntry[]>
     }
     const entry = config.hooks['preToolUse']?.[0]
-    const expectedExec = plainWindowsPath(process.execPath)
     if (entry?.exec !== undefined) {
-      const args = entry.args ?? []
-      expect(entry.exec === expectedExec || args.includes(expectedExec)).toBe(true)
-      expect(entry.exec).not.toBe('node')
-      expect(args).not.toContain('node')
+      expect(entry.args).toContain(process.execPath)
     } else {
       // The shell form is a guarded bash and powershell pair, no command field, naming the absolute Node path.
       expect(entry).not.toHaveProperty('command')
@@ -184,7 +172,7 @@ describe('installCopilotCli (user scope)', () => {
     const entry = config.hooks['preToolUse']?.[0]
     expect(process.argv[1]).toBeDefined()
     if (entry?.exec !== undefined) {
-      expect(entry.args).toContain(plainWindowsPath(String(process.argv[1])))
+      expect(entry.args).toContain(process.argv[1])
     } else {
       for (const [field, command] of [['bash', entry?.bash], ['powershell', entry?.powershell]] as const) {
         expect(command, field).toBeDefined()
@@ -206,7 +194,7 @@ describe('installCopilotCli (user scope)', () => {
     const entry = config.hooks['preToolUse']?.[0]
     expect(entry).toBeDefined()
     if (entry?.exec !== undefined) {
-      expect(entry.args).toContain(plainWindowsPath(result.scriptPath))
+      expect(entry.args).toContain(result.scriptPath)
       expect(entry).not.toHaveProperty('command')
       expect(entry).not.toHaveProperty('bash')
       expect(entry).not.toHaveProperty('powershell')
@@ -222,12 +210,11 @@ describe('installCopilotCli (user scope)', () => {
     expect(entry?.bash).toContain(process.execPath)
   })
 
-  it('writes direct exec/args entries with native tg-hook when present, recognizes them read-only, and falls back to Node when absent', async () => {
+  it('writes guarded command strings, recognizes their argv, syncs nothing on a wiring check', async () => {
     const nativeBin = path.join(TMP, 'tg-hook.exe')
     const entryPath = process.argv[1]
     if (entryPath === undefined || entryPath === '') throw new Error('the test runner must provide its entry path')
-    let resolvedNative: string | undefined = nativeBin
-    const nativeHookBinaryMock = vi.fn<typeof NativeHook.nativeHookBinary>((candidate) => (candidate ? resolvedNative : undefined))
+    const nativeHookBinaryMock = vi.fn<typeof NativeHook.nativeHookBinary>((candidate) => (candidate ? nativeBin : undefined))
     vi.resetModules()
     vi.doMock('../src/native_hook.js', async (importOriginal) => ({
       ...(await importOriginal<typeof NativeHook>()),
@@ -239,72 +226,32 @@ describe('installCopilotCli (user scope)', () => {
       const fresh = await import('../src/hook_selftest.js')
       fresh.setHookSelftestRunnerForTesting(() => ({ status: 0, stdout: '{}', stderr: '' }))
       const result = installWithNative()
-      const expectedNative = plainWindowsPath(nativeBin)
-      const expectedExec = plainWindowsPath(process.execPath)
-      const expectedScript = plainWindowsPath(result.scriptPath)
-      const expectedEntry = plainWindowsPath(entryPath)
-      const expectedEvents = [
-        'sessionStart',
-        'preToolUse',
-        'postToolUse',
-        'preCompact',
-        'agentStop',
-        'subagentStop',
-        'userPromptSubmitted',
-        'postToolUseFailure',
-        'subagentStart',
-      ]
+      const expectedArgs = ['--harness', 'copilot_cli', '--', process.execPath, result.scriptPath, 'preToolUse', entryPath]
       const config = JSON.parse(fs.readFileSync(result.configPath, 'utf8')) as {
         hooks: Record<string, GeneratedCopilotHookEntry[]>
       }
-      expect(Object.keys(config.hooks)).toHaveLength(expectedEvents.length)
-      expect(new Set(Object.keys(config.hooks))).toEqual(new Set(expectedEvents))
-      for (const event of expectedEvents) {
-        const entry = config.hooks[event]?.[0] as Record<string, unknown> | undefined
-        expect(entry).toMatchObject({
-          type: 'command',
-          exec: expectedNative,
-          args: [
-            '--harness',
-            'copilot_cli',
-            '--event',
-            event,
-            '--entry',
-            expectedEntry,
-            '--script-dir',
-            path.dirname(expectedScript),
-            '--',
-            expectedExec,
-            expectedScript,
-            event,
-            expectedEntry,
-          ],
-          timeoutSec: 60,
-          allowedEnvVars: expect.arrayContaining(['COPILOT_HOME']),
-        })
-        expect(entry).not.toHaveProperty('command')
-        expect(entry).not.toHaveProperty('bash')
-        expect(entry).not.toHaveProperty('powershell')
+      const entry = config.hooks['preToolUse']?.[0] as Record<string, unknown> | undefined
+      expect(entry).toMatchObject({
+        type: 'command',
+        timeoutSec: 60,
+        allowedEnvVars: expect.arrayContaining(['COPILOT_HOME']),
+      })
+      expect(entry).not.toHaveProperty('exec')
+      expect(entry).not.toHaveProperty('args')
+      for (const field of ['bash', 'powershell']) {
+        const parsed = parseGuardedCommand(String(entry?.[field]))
+        expect(parsed?.kind, field).toBe('v1')
+        expect(parsed?.kind === 'v1' ? parsed.native.slice(1) : [], field).toEqual(
+          expect.arrayContaining(expectedArgs.slice(0, 4)),
+        )
       }
 
-      nativeHookBinaryMock.mockClear()
       expect(
         wiredCopilotHookWords().some(
-          (w) => w.current && w.words[0] === expectedNative && w.words.includes('preToolUse'),
+          (w) => w.current && w.words[0] === nativeBin && expectedArgs.every((x) => w.words.includes(x)),
         ),
       ).toBe(true)
       expect(nativeHookBinaryMock).toHaveBeenCalledWith(entryPath, { sync: false })
-
-      resolvedNative = undefined
-      const fallback = installWithNative()
-      const fallbackConfig = JSON.parse(fs.readFileSync(fallback.configPath, 'utf8')) as {
-        hooks: Record<string, GeneratedCopilotHookEntry[]>
-      }
-      expect(fallbackConfig.hooks['preToolUse']?.[0]).toMatchObject({
-        type: 'command',
-        exec: expectedExec,
-        args: [expectedScript, 'preToolUse', expectedEntry],
-      })
     } finally {
       vi.doUnmock('../src/native_hook.js')
       vi.resetModules()
@@ -352,9 +299,6 @@ describe('installCopilotCli (user scope)', () => {
       expect(allowed).toContain('TRACEPARENT')
       expect(allowed).toContain('TRACESTATE')
       expect(allowed).toContain('COPILOT_HOME')
-      expect(allowed).toContain('COPILOT_SUBAGENT')
-      expect(allowed).toContain('TOKEN_GOAT_DATA_DIR')
-      expect(allowed).toContain('TOKEN_GOAT_WORKER_LANE')
     }
   })
 

@@ -455,9 +455,9 @@
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },
   "hooks_agent_spawn.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: ledger files in the token-goat data directory"
+    "reason": "own state: ledger files and briefing project map cache in the token-goat data directory"
   },
   "hooks_bash.ts": {
     "reads": 2,
@@ -493,6 +493,11 @@
     "reads": 3,
     "accessors": 0,
     "reason": "guarded at hooks_read.ts:preReadHandler: its only caller runs after the pre and post checks"
+  },
+  "hooks_session_start.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: session-start core cache in the token-goat data directory"
   },
   "hooks_skill.ts": {
     "reads": 2,
