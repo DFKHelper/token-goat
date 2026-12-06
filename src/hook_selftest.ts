@@ -28,8 +28,8 @@ export interface ShellRun {
   readonly stderr: string
 }
 
-/** Runs `command` in `shell` with `input` on stdin; the seam a test replaces to simulate a broken command. */
-export type ShellRunner = (shell: GuardShell, command: string, input: string) => ShellRun | null
+/** Run a shell command or direct exec probe; tests replace this runner. */
+export type ShellRunner = (target: GuardShell | 'exec', command: string, input: string) => ShellRun | null
 
 const SELFTEST_TIMEOUT_MS = 60_000
 
@@ -37,6 +37,36 @@ interface ShellSpawn {
   readonly program: string
   readonly args: string[]
   readonly verbatim: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function stringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items: unknown[] = value
+  const out: string[] = []
+  for (const item of items) {
+    if (typeof item !== 'string') return undefined
+    out.push(item)
+  }
+  return out
+}
+
+function directExecSpawn(command: string): ShellSpawn | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(command)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(value)) return undefined
+  const exec = value['exec']
+  if (typeof exec !== 'string') return undefined
+  const args = stringArray(value['args'])
+  if (args === undefined) return undefined
+  return { program: exec, args, verbatim: false }
 }
 
 /** The host program and arguments for `command` in `shell`; null if that shell is absent. */
@@ -107,9 +137,10 @@ export function directShellRun(spec: ShellSpawn, input: string, timeoutMs: numbe
   }
 }
 
-/** One run in the host shell for the form, as a host spawns a command; null if the shell is absent. */
-export const realShellRunner: ShellRunner = (shell, command, input) => {
-  const spec = shellSpawn(shell, command)
+/** Run one shell command or direct executable; null only when the requested shell is absent. */
+export const realShellRunner: ShellRunner = (target, command, input) => {
+  const spec = target === 'exec' ? directExecSpawn(command) : shellSpawn(target, command)
+  if (spec === undefined) return { status: 1, stdout: '', stderr: 'invalid direct-exec self-test request' }
   if (spec === null) return null
   return runInHelper([{ ...spec, input }], 1, SELFTEST_TIMEOUT_MS)?.[0] ?? directShellRun(spec, input)
 }
@@ -317,7 +348,7 @@ function runJobsOnce(jobs: readonly Job[]): (ShellRun | null)[] {
 
 let runner: ShellRunner = realShellRunner
 
-/** Replace the shell runner, or restore the real one with undefined. */
+/** Replace shell and direct-exec probes, or restore the real runner with undefined. */
 export function setHookSelftestRunnerForTesting(next: ShellRunner | undefined): void {
   runner = next ?? realShellRunner
 }
@@ -328,6 +359,17 @@ export interface SelftestOutcome {
   readonly tested: number
   /** Commands not run, each with why (unguarded form, no shell on this machine). */
   readonly skipped: string[]
+}
+
+export interface DirectExecEntry {
+  readonly event: string
+  readonly exec: string
+  readonly args: readonly string[]
+}
+
+/** Only the writer that owns a direct-exec format should opt into probing it. */
+export interface VerifiedInstallOptions {
+  readonly directExecEntriesInText?: (raw: string) => readonly DirectExecEntry[]
 }
 
 function flagValue(argv: readonly string[], flag: string): string | undefined {
@@ -497,9 +539,108 @@ export function assertRegisteredCommandsWork(commands: readonly string[], where:
   return outcome
 }
 
+interface DirectExecJob extends ShellSpawn {
+  readonly input: string
+}
+
+function runDirectExecJobs(jobs: readonly DirectExecJob[]): (ShellRun | null)[] {
+  const sequential = (): (ShellRun | null)[] => jobs.map((job) =>
+    runner('exec', JSON.stringify({ exec: job.program, args: job.args }), job.input))
+  if (runner !== realShellRunner || jobs.length < 2) return sequential()
+  const concurrency = Math.max(1, Math.min(8, os.availableParallelism()))
+  const results = runInHelper(jobs, concurrency, SELFTEST_TIMEOUT_MS)
+  if (results !== undefined) return results
+  return jobs.map(({ input, ...spec }) => directShellRun(spec, input))
+}
+
+function assertRegisteredDirectExecEntriesWork(
+  entries: readonly DirectExecEntry[],
+  where: string,
+): void {
+  const unique = new Map<string, DirectExecEntry>()
+  for (const entry of entries) {
+    unique.set(JSON.stringify([entry.event, entry.exec, entry.args]), entry)
+  }
+  const registered = [...unique.values()]
+  if (registered.length === 0) return
+
+  const input = JSON.stringify({
+    sessionId: 'tg-selftest',
+    timestamp: '2000-01-01T00:00:00.000Z',
+    cwd: process.cwd(),
+    toolName: 'view',
+    toolArgs: '{}',
+    toolResult: { resultType: 'success', textResultForLlm: '' },
+  })
+  const jobs = registered.map((entry) => ({
+    program: entry.exec,
+    args: [...entry.args],
+    verbatim: false,
+    input,
+  }))
+  const runs = runDirectExecJobs(jobs)
+  const failures: string[] = []
+  registered.forEach((entry, index) => {
+    const run = runs[index]
+    const label = `Copilot CLI ${entry.event}`
+    if (run === null || run === undefined) {
+      failures.push(`${label}: direct exec probe did not run`)
+    } else if (run.status !== 0) {
+      failures.push(`${label}: exit ${String(run.status)}: ${run.stderr.trim().slice(0, 300)}`)
+    } else if (withoutNodeWarnings(run.stderr) !== '') {
+      failures.push(`${label}: wrote to stderr: ${withoutNodeWarnings(run.stderr).slice(0, 300)}`)
+    } else if (!validAnswer(undefined, entry.event, run.stdout, '{}')) {
+      failures.push(`${label}: not a valid answer: ${run.stdout.trim().slice(0, 200)}`)
+    }
+  })
+  if (failures.length > 0) {
+    throw new HookSelftestError(
+      `the direct exec hooks written to ${where} failed their self-test, so the previous registration was kept: ` +
+        `${failures.join('; ')}`,
+    )
+  }
+}
+
 /** The guarded commands a config file's text holds: every string literal that starts like a guard. */
 export function guardedCommandsInText(raw: string): string[] {
   return stringLiterals(raw).filter((lit) => guardVersionOf(lit) !== undefined)
+}
+
+/** Direct command hooks in a Copilot hooks config, with the event key supplied as the probe event. */
+export function directExecEntriesInText(raw: string): DirectExecEntry[] {
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    throw new HookSelftestError('the Copilot hooks config is not valid JSON for direct-exec self-test')
+  }
+  if (!isRecord(value)) {
+    throw new HookSelftestError('the Copilot hooks config has no object to self-test')
+  }
+  const hooks = value['hooks']
+  if (!isRecord(hooks)) {
+    throw new HookSelftestError('the Copilot hooks config has no hook map to self-test')
+  }
+  const out: DirectExecEntry[] = []
+  for (const [event, entries] of Object.entries(hooks)) {
+    if (!Array.isArray(entries)) {
+      throw new HookSelftestError(`the Copilot hook list for ${event} is malformed`)
+    }
+    const hookEntries: unknown[] = entries
+    for (const entry of hookEntries) {
+      if (!isRecord(entry) || entry['type'] !== 'command') {
+        throw new HookSelftestError(`the Copilot hook entry for ${event} is malformed`)
+      }
+      if (entry['exec'] === undefined && entry['args'] === undefined) continue
+      const exec = entry['exec']
+      const args = stringArray(entry['args'])
+      if (typeof exec !== 'string' || args === undefined) {
+        throw new HookSelftestError(`the direct exec hook for ${event} is malformed`)
+      }
+      out.push({ event, exec, args })
+    }
+  }
+  return out
 }
 
 /** Newest guard version `raw` holds if newer than {@link GUARD_VERSION}, else undefined. */
@@ -529,9 +670,13 @@ function sameSnapshot(a: Buffer | undefined | null, b: Buffer | undefined | null
 }
 
 /** Run `write` with `files` held back, self-test the commands they carry, then publish them. */
-export function verifiedInstall<T>(files: readonly string[], write: () => T): T {
+export function verifiedInstall<T>(
+  files: readonly string[],
+  write: () => T,
+  options: VerifiedInstallOptions = {},
+): T {
   for (let round = 1; ; round++) {
-    const outcome = installRound(files, write)
+    const outcome = installRound(files, write, options)
     if (outcome.raced === undefined) return outcome.result
     // The staged bytes were built from a config another writer has since changed: build them again from it.
     if (round >= MAX_PUBLISH_ROUNDS) {
@@ -544,7 +689,11 @@ export function verifiedInstall<T>(files: readonly string[], write: () => T): T 
 }
 
 /** One probe-then-publish pass; `raced` names the file a second writer changed before it could be published. */
-function installRound<T>(files: readonly string[], write: () => T): { result: T; raced?: string } {
+function installRound<T>(
+  files: readonly string[],
+  write: () => T,
+  options: VerifiedInstallOptions,
+): { result: T; raced?: string } {
   const before = files.map(snapshot)
   if (before.includes(null)) return { result: write() }
   const { result, staged } = withStagedWrites(files, write)
@@ -582,10 +731,23 @@ function installRound<T>(files: readonly string[], write: () => T): { result: T;
     && before[i]!.equals(after[i]!))) {
     return publish()
   }
-  const commands = after.flatMap((buf) =>
-    buf === undefined || buf === null ? [] : guardedCommandsInText(buf.toString('utf8')))
   try {
-    assertRegisteredCommandsWork(commands, files.join(', '))
+    const commands = after.flatMap((buf) =>
+      buf === undefined || buf === null ? [] : guardedCommandsInText(buf.toString('utf8')))
+    if (commands.length > 0) assertRegisteredCommandsWork(commands, files.join(', '))
+    const directExecEntriesInText = options.directExecEntriesInText
+    const directExecEntries: DirectExecEntry[] = []
+    if (directExecEntriesInText !== undefined) {
+      // Probe only this install's staged bytes, never a concurrent writer's disk file.
+      for (const file of files) {
+        const buf = staged.get(file)
+        if (buf !== undefined) directExecEntries.push(...directExecEntriesInText(buf.toString('utf8')))
+      }
+    }
+    if (directExecEntriesInText !== undefined && commands.length === 0 && directExecEntries.length === 0) {
+      throw new HookSelftestError(`no shell or direct exec hook command was found in ${files.join(', ')}`)
+    }
+    assertRegisteredDirectExecEntriesWork(directExecEntries, files.join(', '))
   } catch (e) {
     files.forEach((f, i) => {
       // A held write was never published, so there is nothing of this install on disk to take back.

@@ -389,4 +389,25 @@ describe('the update reminder at session start', () => {
   it('says nothing about an update while offline, when upgrade would do nothing', async () => {
     expect(await contextWithUpdate(true)).not.toContain('update available')
   })
+
+  it('reuses the session-start core cache across repeat starts and skips heavy checks in worker lanes', async () => {
+    const spy = vi.spyOn(symbolBodyProbe, 'checkSymbolBodySize')
+    try {
+      const first = await sessionStartHandler(makeEvent(undefined))
+      expect(first.hookType).toBe('context')
+      expect(spy).toHaveBeenCalledTimes(1)
+
+      const second = await sessionStartHandler(makeEvent(undefined))
+      expect(second).toEqual(first)
+      expect(spy).toHaveBeenCalledTimes(1)
+
+      spy.mockClear()
+      vi.stubEnv('TOKEN_GOAT_WORKER_LANE', '1')
+      const workerResult = await sessionStartHandler(makeEvent(undefined))
+      expect(workerResult.hookType).toBe('context')
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

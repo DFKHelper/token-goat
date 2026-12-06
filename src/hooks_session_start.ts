@@ -1,11 +1,13 @@
 /** session_start hook: re-inject a short command-routing reminder every time a session starts, resumes, or restarts after compaction. install.ts's `buildClaudeMdBlock()` writes a one-time static routing block into ~/.claude/CLAUDE.md at install time, and `token-goat install` also drops a SKILL.md -- but neither is reinforced again during a session. Over a long session that one-time prose competes against a strong base-training prior toward the Read/Grep tools with zero reinforcement, and the reactive PreToolUse hints (hooks_read.ts etc.) only fire after the model has already reached for the wrong tool. This hook re-surfaces the highest-leverage commands at every SessionStart source Claude Code fires (startup, resume, clear, compact). On the one source that follows a compaction it also carries the resume packet -- see {@link postCompactRecovery}, which is why the handler is async. Kept deliberately short (a handful of commands, not the full CLAUDE.md block) since it costs tokens on every session start. Project-aware when cheap: if the cwd resolves to an indexed project, names a concrete symbol count instead of generic boilerplate. Gated on `hints.session_start_reminder` (default true). Fails soft -- any error inside the handler returns `pass`, never blocks session start. */
 
+import { createHash } from 'node:crypto'
+import * as fs from 'node:fs'
 import { registerHook } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { passOutput, contextOutput, getCwd } from './hooks_common.js'
 import { loadConfig } from './config.js'
-import { globalDbPath } from './constants.js'
+import { configPath, dataDir, globalDbPath, VERSION } from './constants.js'
 import { checkSymbolBodySize } from './symbol_body_probe.js'
 import { buildDeltaCapsule } from './evidence_cache.js'
 import { ENV_KEYS } from './constants.js'
@@ -20,6 +22,87 @@ import { buildReminder } from './session_reminder.js'
 import { recordSessionStartBegun, recordSessionStartSettled } from './session_start_owed.js'
 import { resolveIndexPath } from './paths.js'
 import { clearListingSlow, listingKnownSlow, markListingSlow, sweptRecently } from './reconcile_stamp.js'
+import { registerReset } from './reset.js'
+
+const SESSION_START_CORE_CACHE_TTL_MS = 60_000
+
+function isSessionStartWorkerLane(event: HookEvent): boolean {
+  if (event.agentId !== undefined && event.agentId.trim() !== '') return true
+  if (typeof event.raw['agent_id'] === 'string' && event.raw['agent_id'].trim() !== '') return true
+  if (process.env['TOKEN_GOAT_WORKER_LANE'] === '1' || process.env['COPILOT_SUBAGENT'] === '1') return true
+  const agentName = (process.env['CLAUDE_AGENT_NAME'] ?? '').trim()
+  return agentName !== '' && agentName !== 'orchestrator' && agentName !== 'orchestrator-main'
+}
+
+function statSignature(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath)
+    if (!st.isFile()) return 'nonfile'
+    return `${String(st.size)}:${String(Math.trunc(st.mtimeMs))}`
+  } catch {
+    return 'absent'
+  }
+}
+
+function sessionStartCacheDir(): string {
+  return path.join(dataDir(), 'cache', 'session-start')
+}
+
+function sessionStartCacheKey(cwd: string | undefined, indexed: boolean): string {
+  const payload = JSON.stringify({
+    v: 1,
+    version: VERSION,
+    cwd: cwd ?? '',
+    indexed,
+    offline: envBool('TOKEN_GOAT_OFFLINE', false),
+    db: statSignature(globalDbPath()),
+    cfg: statSignature(configPath()),
+    upd: statSignature(path.join(dataDir(), 'update_check.json')),
+  })
+  return createHash('sha256').update(payload).digest('hex').slice(0, 32)
+}
+
+function readSessionStartCoreCache(key: string): string | undefined {
+  try {
+    const raw = fs.readFileSync(path.join(sessionStartCacheDir(), `${key}.json`), 'utf8')
+    const parsed = JSON.parse(raw) as { v?: unknown; createdAt?: unknown; core?: unknown }
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.createdAt !== 'number' ||
+      !Number.isFinite(parsed.createdAt) ||
+      typeof parsed.core !== 'string' ||
+      Date.now() - parsed.createdAt >= SESSION_START_CORE_CACHE_TTL_MS
+    ) {
+      return undefined
+    }
+    return parsed.core
+  } catch {
+    return undefined
+  }
+}
+
+function writeSessionStartCoreCache(key: string, core: string): void {
+  try {
+    const dir = sessionStartCacheDir()
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const target = path.join(dir, `${key}.json`)
+    const tmp = `${target}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, createdAt: Date.now(), core }), { mode: 0o600 })
+    fs.renameSync(tmp, target)
+  } catch {
+    // fail-open
+  }
+}
+
+export function resetSessionStartCache(): void {
+  try {
+    fs.rmSync(sessionStartCacheDir(), { recursive: true, force: true })
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+registerReset(resetSessionStartCache)
 
 /** How long the hook waits for `git ls-files` before it hands the sweep to the worker (the listing sits outside the sweep budget). */
 export const SESSION_START_LISTING_DEADLINE_MS = 300
@@ -150,38 +233,55 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
     // Computed once and passed to both the reminder and the drift sweep: a second lookup could disagree with the first if an index finished between them. Loaded here rather than imported, like note_anchor.js above, to keep it off the eager path of every other hook.
     const { isIndexedRoot } = await import('./indexed_roots.js')
     const indexed = isIndexedRoot(cwd)
+    const workerLane = isSessionStartWorkerLane(event)
     let context = buildReminder(indexed)
+    let drift: string | null = null
     if (cwd !== undefined) {
-      // Runs before the capsule so a drifted file is already queued while the rest of the hook finishes: the worker picks it up on its next 2 s drain rather than on the next command.
-      const drift = await reconcileNote(cwd, indexed)
-      if (drift !== null) context += `\n\n${drift}`
+      // Runs before the capsule so a drifted file is already queued while the rest of the hook finishes: the worker picks it up on its next 2 s drain rather than on the next command. Worker lanes skip the git/index drift sweep because the parent session owns repository reconciliation.
+      if (!workerLane) {
+        drift = await reconcileNote(cwd, indexed)
+        if (drift !== null) context += `\n\n${drift}`
+      }
       const capsule = buildDeltaCapsule(cwd)
       if (capsule !== null) context += `\n\n${capsule}`
     }
-    try {
-      const dbHealth = checkSymbolBodySize(globalDbPath())
-      if (dbHealth.status === 'warn') {
-        context += ` token-goat: ${dbHealth.message}`
+    if (!workerLane) {
+      const cacheKey = drift === null ? sessionStartCacheKey(cwd, indexed) : undefined
+      const cachedCore = cacheKey === undefined ? undefined : readSessionStartCoreCache(cacheKey)
+      if (cachedCore !== undefined) {
+        context += cachedCore
+      } else {
+        let coreChecks = ''
+        try {
+          const dbHealth = checkSymbolBodySize(globalDbPath())
+          if (dbHealth.status === 'warn') {
+            coreChecks += ` token-goat: ${dbHealth.message}`
+          }
+        } catch {
+          // dodgy DB health check must never block the base reminder
+        }
+        try {
+          const { currentUpgradeDecision, getCachedUpdateStatus, updateAdvice } = await import('./cli_upgrade.js')
+          const update = getCachedUpdateStatus()
+          const advice = update === null ? null : updateAdvice(currentUpgradeDecision(update))
+          if (update?.latest && advice !== null) {
+            coreChecks += `\n[token-goat update available: v${update.current} -> v${update.latest}. ${advice}]`
+          }
+        } catch {
+          // non-fatal
+        }
+        try {
+          const { staleBuildNote } = await import('./build_stamp.js')
+          const stale = staleBuildNote()
+          if (stale !== null) coreChecks += `\n${stale}`
+        } catch {
+          // non-fatal
+        }
+        if (cacheKey !== undefined) {
+          writeSessionStartCoreCache(cacheKey, coreChecks)
+        }
+        context += coreChecks
       }
-    } catch {
-      // dodgy DB health check must never block the base reminder
-    }
-    try {
-      const { currentUpgradeDecision, getCachedUpdateStatus, updateAdvice } = await import('./cli_upgrade.js')
-      const update = getCachedUpdateStatus()
-      const advice = update === null ? null : updateAdvice(currentUpgradeDecision(update))
-      if (update?.latest && advice !== null) {
-        context += `\n[token-goat update available: v${update.current} -> v${update.latest}. ${advice}]`
-      }
-    } catch {
-      // non-fatal
-    }
-    try {
-      const { staleBuildNote } = await import('./build_stamp.js')
-      const stale = staleBuildNote()
-      if (stale !== null) context += `\n${stale}`
-    } catch {
-      // non-fatal
     }
     if (tail !== '') context += `\n\n${tail}`
     return contextOutput(context)

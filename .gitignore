@@ -149,6 +149,7 @@ patantsub.pdf
 
 # Copilot CLI hooks written by `token-goat install --copilot --local` or `--vscode`: local state, and the env guard skips them
 .github/hooks/
+.github/copilot/
 
 # Claude Code project instructions — kept local, not for public repo
 CLAUDE.md

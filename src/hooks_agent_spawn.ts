@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { claudeConfigDir } from './claude_config_dir.js'
+import { dataDir } from './constants.js'
+import { registerReset } from './reset.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { dropsResultRewrite, emitRewrite, passOutput, contextOutput, denyOutput, extractToolResultText, getCwd } from './hooks_common.js'
@@ -37,10 +39,61 @@ const CACHED_IDS_LISTED = 3
 /** Longest command text shown beside a cached id; the full command is one recall away. */
 const CACHED_COMMAND_PREVIEW_CHARS = 60
 
-/** Briefing project map cache: avoiding repeated recursive directory traversal across subagent spawns. */
+/** Briefing project map cache: avoiding repeated recursive directory traversal across subagent spawns and short-lived hook processes. */
 const PROJECT_MAP_BRIEFING_TTL_MS = 300_000
 const PROJECT_MAP_BRIEFING_CACHE_MAX = 16
 const projectMapBriefingCache = new Map<string, { createdAt: number; text: string }>()
+
+function projectMapBriefingDiskDir(): string {
+  return path.join(dataDir(), 'cache', 'project-map-briefing')
+}
+
+function projectMapBriefingDiskPath(root: string): string {
+  const key = createHash('sha256').update(root).digest('hex').slice(0, 32)
+  return path.join(projectMapBriefingDiskDir(), `${key}.json`)
+}
+
+function readDiskProjectMapBriefing(root: string, now: number): { createdAt: number; text: string } | undefined {
+  try {
+    const raw = fs.readFileSync(projectMapBriefingDiskPath(root), 'utf8')
+    const parsed = JSON.parse(raw) as { v?: unknown; createdAt?: unknown; text?: unknown }
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.createdAt !== 'number' ||
+      !Number.isFinite(parsed.createdAt) ||
+      typeof parsed.text !== 'string' ||
+      now - parsed.createdAt >= PROJECT_MAP_BRIEFING_TTL_MS
+    ) {
+      return undefined
+    }
+    return { createdAt: parsed.createdAt, text: parsed.text }
+  } catch {
+    return undefined
+  }
+}
+
+function writeDiskProjectMapBriefing(root: string, entry: { createdAt: number; text: string }): void {
+  try {
+    const dir = projectMapBriefingDiskDir()
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const target = projectMapBriefingDiskPath(root)
+    const tmp = `${target}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, createdAt: entry.createdAt, text: entry.text }), { mode: 0o600 })
+    fs.renameSync(tmp, target)
+  } catch {
+    // fail-open: memory cache still covers the current process
+  }
+}
+
+function rememberProjectMapBriefing(root: string, entry: { createdAt: number; text: string }): void {
+  projectMapBriefingCache.delete(root)
+  projectMapBriefingCache.set(root, entry)
+  while (projectMapBriefingCache.size > PROJECT_MAP_BRIEFING_CACHE_MAX) {
+    const oldest = projectMapBriefingCache.keys().next().value
+    if (oldest === undefined) break
+    projectMapBriefingCache.delete(oldest)
+  }
+}
 
 function cachedProjectMapBriefing(projectRoot: string): string {
   const root = path.resolve(projectRoot)
@@ -51,25 +104,34 @@ function cachedProjectMapBriefing(projectRoot: string): string {
 
   const hit = projectMapBriefingCache.get(root)
   if (hit !== undefined) {
-    projectMapBriefingCache.delete(root)
-    projectMapBriefingCache.set(root, hit)
+    rememberProjectMapBriefing(root, hit)
     return hit.text
+  }
+
+  const diskHit = readDiskProjectMapBriefing(root, now)
+  if (diskHit !== undefined) {
+    rememberProjectMapBriefing(root, diskHit)
+    return diskHit.text
   }
 
   const map = buildProjectMap(root, { compact: true })
   const text = formatProjectMap(map, map.compact)
-  projectMapBriefingCache.set(root, { createdAt: Date.now(), text })
-  while (projectMapBriefingCache.size > PROJECT_MAP_BRIEFING_CACHE_MAX) {
-    const oldest = projectMapBriefingCache.keys().next().value
-    if (oldest === undefined) break
-    projectMapBriefingCache.delete(oldest)
-  }
+  const entry = { createdAt: Date.now(), text }
+  rememberProjectMapBriefing(root, entry)
+  writeDiskProjectMapBriefing(root, entry)
   return text
 }
 
 export function resetProjectMapBriefingCache(): void {
   projectMapBriefingCache.clear()
+  try {
+    fs.rmSync(projectMapBriefingDiskDir(), { recursive: true, force: true })
+  } catch {
+    // best-effort cleanup
+  }
 }
+
+registerReset(resetProjectMapBriefingCache)
 
 /** " (~2KB, 12m ago, `git status`)": size, age and a one-line preview of the command, so a subagent can tell which id answers its question. The command was redacted when it was stored (bash_output_cache.ts); it is flattened to one line and defanged here because it lands in a prompt. */
 function describeCachedOutput(entry: { command: string; output: string; storedAt: number }): string {

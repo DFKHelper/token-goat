@@ -158,6 +158,9 @@ export function combineStreams(stdout: string, stderr: string): string {
 export const ERROR_SIGNAL_RE =
   /error:|Error:|ERROR|FAILED|failed|fatal:|Traceback|exception:|Exception:|AssertionError|assert |panic:/i
 
+/** Compiler-warning diagnostics worth keeping when long output is truncated. */
+const COMPILER_WARNING_RE = /\bwarning(?:\s+[a-z]+\d+)?\s*:/i
+
 /** A resource-table row whose status column reads as anything other than healthy, which is the row the command was almost certainly run to find. Deliberately drawn from the state vocabularies the callers of {@link truncateTableRows} actually print (kubectl pod/node phases and container waiting reasons, AWS resource and instance states, and helm 3's release statuses) rather than from {@link ERROR_SIGNAL_RE}, whose `failed`/`error` substring matching hits a resource merely *named* `error-handler` and would have promoted a healthy row on its name alone. Word-bounded for the same reason. The trailing lowercase entries are helm's: helm 3's release.Status values are lowercase strings that `helm list` prints verbatim, so the capitalised kubectl and CloudFormation entries above matched none of them. They are spelled out one by one rather than by making the whole pattern case-insensitive, because `/i` would additionally promote a kubectl or aws row on a lowercase `error`, `pending` or `terminating` anywhere in a name, namespace or image tag, and would still reach none of helm's statuses that the capitalised entries do not already spell, since the overlap is exactly `failed` and `unknown`. */
 export const TABLE_ROW_ANOMALY_RE =
   /\b(?:CrashLoopBackOff|ImagePullBackOff|ErrImagePull|CreateContainerError|CreateContainerConfigError|InvalidImageName|RunContainerError|OOMKilled|Evicted|Terminating|ContainerCreating|PodInitializing|NotReady|SchedulingDisabled|Unschedulable|Pending|Failed|Error|Unknown|Unhealthy|DEGRADED|UNAVAILABLE|STOPPED|STOPPING|TERMINATED|TERMINATING|FAILED|ROLLBACK_COMPLETE|ROLLBACK_FAILED|CREATE_FAILED|UPDATE_FAILED|DELETE_FAILED|pending-install|pending-upgrade|pending-rollback|uninstalling)\b|(?<![\w-])(?:failed|unknown)(?![\w-])/
@@ -357,8 +360,7 @@ export function dedupeConsecutiveText(
   text: string,
   opts: { minRun?: number; fmt?: (line: string, count: number) => string; entropyBypass?: boolean } = {},
 ): string {
-  // Single-line output cannot contain a repeated run. Keep the common case
-  // allocation-free while preserving the explicit minRun=1 behavior.
+  // Single-line output cannot contain a repeated run. Keep the common case allocation-free while preserving the explicit minRun=1 behavior.
   if ((opts.minRun ?? 2) > 1 && text.indexOf('\n') === -1) return text
 
   function* lines(): IterableIterator<string> {
@@ -418,7 +420,7 @@ export function truncateMiddle(
   return [...lines.slice(0, headKeep), markerFmt(elided), ...lines.slice(lines.length - tailKeep)]
 }
 
-/** Cap `lines` at `maxLines` while preserving error-signal lines from the middle (a stack trace after 200 progress lines must survive). Falls back to `truncateMiddle` when no error signals are present. */
+/** Cap at `maxLines` while preserving error traces and compiler warnings from the middle. */
 export function truncateMiddleSmart(
   lines: string[],
   maxLines: number,
@@ -438,7 +440,10 @@ export function truncateMiddleSmart(
   const markerFmt = opts.markerFmt ?? ((n: number) => `--- ${n} lines omitted ---`)
 
   const errorIndices: number[] = []
-  for (let i = 0; i < lines.length; i++) if (ERROR_SIGNAL_RE.test(lines[i]!)) errorIndices.push(i)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (ERROR_SIGNAL_RE.test(line) || COMPILER_WARNING_RE.test(line)) errorIndices.push(i)
+  }
   if (errorIndices.length === 0) return truncateMiddle(lines, maxLines, { markerFmt })
 
   const total = lines.length

@@ -41,6 +41,28 @@ describe('withProbeIndex', () => {
     expect(withProbeIndex((db) => Number(db.pragma('user_version', { simple: true })), dbPath)).toBe(SCHEMA_VERSION)
   })
 
+  it('applies the requested connection pragmas to read-only opens', () => {
+    const dbPath = makeIndex('read-only-pragmas')
+    const settings = withProbeIndex(
+      (db) => ({
+        journalMode: String(db.pragma('journal_mode', { simple: true })).toLowerCase(),
+        synchronous: Number(db.pragma('synchronous', { simple: true })),
+        cacheSize: Number(db.pragma('cache_size', { simple: true })),
+        tempStore: Number(db.pragma('temp_store', { simple: true })),
+        mmapSize: Number(db.pragma('mmap_size', { simple: true })),
+      }),
+      dbPath,
+    )
+
+    expect(settings).toEqual({
+      journalMode: 'wal',
+      synchronous: 1,
+      cacheSize: -64000,
+      tempStore: 2,
+      mmapSize: 268_435_456,
+    })
+  })
+
   it('is null when there is no index', () => {
     expect(withProbeIndex(() => 'ran', path.join(base, 'absent.db'))).toBeNull()
   })

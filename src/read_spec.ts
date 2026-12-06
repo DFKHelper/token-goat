@@ -5,7 +5,7 @@ import { enqueueDirtyPathSafe } from './hooks_index.js'
 import { querySymbols } from './index_reader.js'
 import { detectLanguage } from './parser_types.js'
 import type { SymbolEntry } from './parser_types.js'
-import { resolveLineRegions, type LineRegion } from './line_regions.js'
+import { resolveLineRegions } from './line_regions.js'
 export { resolveLineRegions, type LineRegion } from './line_regions.js'
 import { displaySafeText, normalizePath, toDisplayPath } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
@@ -27,7 +27,7 @@ import { CliError, formatCommandError } from './command_error.js'
 import { echoedValue, fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { couldNotReadError } from './could_not_read.js'
 import { indexedSourceText, isVirtualIndexedPath } from './indexed_source.js'
-import { sourceLines } from './source_lines.js'
+import { normalizeSourceText } from './source_text.js'
 
 const PARENT_IDENTIFIER_RE = /^[\w$]+$/
 
@@ -152,6 +152,57 @@ export function namedSpecsMergeable(specs: readonly string[]): boolean {
   return specs.every((spec) => spec.includes('::'))
 }
 
+type SourceLineSpan = { start: number; end: number }
+type IndexedSourceLineSpan = SourceLineSpan & { index: number }
+
+/** Count lines and retain requested spans from pre-redacted text. */
+function scanNormalizedLineRanges(
+  text: string,
+  spans: readonly SourceLineSpan[],
+): { totalLines: number; slices: string[][] } {
+  const slices = spans.map(() => [] as string[])
+  const byStart: IndexedSourceLineSpan[] = spans
+    .map((span, index) => ({ ...span, index }))
+    .sort((a, b) => a.start - b.start || a.end - b.end || a.index - b.index)
+  const byEnd = [...byStart].sort((a, b) => a.end - b.end || a.start - b.start || a.index - b.index)
+  const active = new Set<IndexedSourceLineSpan>()
+  let nextStart = 0
+  let nextEnd = 0
+  let lineNumber = 1
+  let lineStart = 0
+  let endedWithBreak = false
+
+  const retainLine = (lineEnd: number): void => {
+    while (nextStart < byStart.length && byStart[nextStart]!.start <= lineNumber) {
+      active.add(byStart[nextStart]!)
+      nextStart += 1
+    }
+    while (nextEnd < byEnd.length && byEnd[nextEnd]!.end < lineNumber) {
+      active.delete(byEnd[nextEnd]!)
+      nextEnd += 1
+    }
+    if (active.size === 0) return
+    const line = text.slice(lineStart, lineEnd)
+    for (const span of active) slices[span.index]!.push(line)
+  }
+
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) !== 10) continue
+    const lineEnd = i > lineStart && text.charCodeAt(i - 1) === 13 ? i - 1 : i
+    retainLine(lineEnd)
+    lineNumber += 1
+    lineStart = i + 1
+    endedWithBreak = lineStart === text.length
+  }
+  // Match callers' trimmed line counts; an empty file still has one logical line.
+  if (!endedWithBreak) retainLine(text.length)
+
+  return {
+    totalLines: endedWithBreak ? lineNumber - 1 : lineNumber,
+    slices,
+  }
+}
+
 export function runLineRange(
   range: { file: string; start: number; end: number },
   opts: ReadOptions,
@@ -168,21 +219,20 @@ export function runLineRange(
   if (text === null) {
     return { text: couldNotReadError(file).message, code: 1 }
   }
-  // A lone CR ends a line here as it does in the index, so `@2-3` on a CR-only file names the lines a symbol range counts.
-  const allLines = sourceLines(text)
-  if (allLines.length > 1 && allLines[allLines.length - 1] === '') allLines.pop()
-  if (start > allLines.length) {
-    return { text: `Line ${start} is past end of file (${countNoun(allLines.length, 'line')}): ${file}`, code: 1 }
+  const normalized = normalizeSourceText(text)
+  const { totalLines, slices } = scanNormalizedLineRanges(normalized, [{ start, end }])
+  if (start > totalLines) {
+    return { text: `Line ${start} is past end of file (${countNoun(totalLines, 'line')}): ${file}`, code: 1 }
   }
-  const clampedEnd = Math.min(end, allLines.length)
-  const slice = allLines.slice(start - 1, clampedEnd)
+  const clampedEnd = Math.min(end, totalLines)
+  const slice = slices[0]!
   if (opts.json === true) {
     return { text: redactReadJson({ file, start, end: clampedEnd, lines: slice }), code: 0 }
   }
   const tok = Math.ceil(slice.join('\n').length / 4)
   return {
     text: guardText(
-      [`# lines ${start}-${clampedEnd} of ${allLines.length} (~${tok} tok)`, slice.join('\n')].join('\n'),
+      [`# lines ${start}-${clampedEnd} of ${totalLines} (~${tok} tok)`, slice.join('\n')].join('\n'),
       'lines',
     ),
     code: 0,
@@ -207,10 +257,10 @@ export function runLineRegion(
   if (document === '' && isVirtualIndexedPath(resolved)) {
     return { text: `${file} has no indexed cell text (not a Python notebook, or not readable as one), so line ${start} cannot be resolved.`, code: 1 }
   }
-  const allLines = sourceLines(redactReadText(document))
-  if (allLines.length > 1 && allLines[allLines.length - 1] === '') allLines.pop()
-  if (start > allLines.length) {
-    return { text: `Line ${start} is past end of file (${countNoun(allLines.length, 'line')}): ${file}`, code: 1 }
+  const normalizedDocument = normalizeSourceText(redactReadText(document))
+  const { totalLines } = scanNormalizedLineRanges(normalizedDocument, [])
+  if (start > totalLines) {
+    return { text: `Line ${start} is past end of file (${countNoun(totalLines, 'line')}): ${file}`, code: 1 }
   }
   if (opts.forceRefresh === true) {
     indexFileSyncPinned(resolved, globalDbPath())
@@ -219,7 +269,7 @@ export function runLineRegion(
     healStaleIndex(resolved)
   }
   const symbols = querySymbols({ filePath: resolved, limit: FIND_SCAN_LIMIT })
-  const regions = resolveLineRegions(symbols, allLines.length, start, end)
+  const regions = resolveLineRegions(symbols, totalLines, start, end)
   const asked = start === end ? `${start}` : `${start}-${end}`
   if (regions.length === 0) {
     return {
@@ -229,7 +279,10 @@ export function runLineRegion(
       code: 1,
     }
   }
-  const slice = (r: LineRegion): string => allLines.slice(r.start - 1, Math.min(r.end, allLines.length)).join('\n')
+  const { slices: regionSlices } = scanNormalizedLineRanges(
+    normalizedDocument,
+    regions.map((r) => ({ start: r.start, end: Math.min(r.end, totalLines) })),
+  )
   if (opts.json === true) {
     const freshness = indexFreshness(resolved)
     recordStaleServed('read', freshness)
@@ -237,12 +290,12 @@ export function runLineRegion(
       text: redactReadJson({
         file,
         requested: { start, end },
-        regions: regions.map((r) => ({
+        regions: regions.map((r, i) => ({
           kind: r.kind,
           label: r.label,
           start: r.start,
-          end: Math.min(r.end, allLines.length),
-          lines: allLines.slice(r.start - 1, Math.min(r.end, allLines.length)),
+          end: Math.min(r.end, totalLines),
+          lines: regionSlices[i]!,
         })),
         // The text form prepends staleWarning's line; these are the keys the other --json outputs use for the same two states (runRead's `deleted`, runSymbol's per-row `stale`).
         ...(freshness === 'deleted' ? { deleted: true } : freshness === 'stale' ? { stale: true } : {}),
@@ -253,9 +306,9 @@ export function runLineRegion(
   const blocks: string[] = []
   if (regions.length > 1) blocks.push(`# ${file}:${asked} -> ${countNoun(regions.length, 'region')}`)
   regions.forEach((r, i) => {
-    const body = slice(r)
+    const body = regionSlices[i]!.join('\n')
     const tag = regions.length > 1 ? `[${i + 1}/${regions.length}] ` : `${file}:${asked} -> `
-    const span = `lines ${r.start}-${Math.min(r.end, allLines.length)} of ${allLines.length}`
+    const span = `lines ${r.start}-${Math.min(r.end, totalLines)} of ${totalLines}`
     blocks.push(`# ${tag}${r.label}  ${span} (~${Math.ceil(body.length / 4)} tok)\n${body}`)
   })
   // The trailing half of the healStaleIndex/staleWarning pair every other single-file surgical-read command runs (runRead's symbol path, read_section, read_outline, cli_file_ops). healStaleIndex fails safe on a reparse it cannot complete: the stale rows stay, and this second look is what tells the reader the regions below were resolved against them.

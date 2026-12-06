@@ -62,11 +62,11 @@ describe('getDb', () => {
   it('sets cache_size, temp_store, and mmap_size for query performance', () => {
     const db = getDb(tmpDbPath())
     const cacheSize = Number(db.pragma('cache_size', { simple: true }))
-    expect(cacheSize).toBe(-32000)
+    expect(cacheSize).toBe(-64000)
     const tempStore = Number(db.pragma('temp_store', { simple: true }))
     expect(tempStore).toBe(2)
     const mmap = Number(db.pragma('mmap_size', { simple: true }))
-    expect(mmap).toBe(134_217_728)
+    expect(mmap).toBe(268_435_456)
   })
 
   it('sets journal_size_limit to the configured WAL bound', () => {
@@ -510,6 +510,7 @@ describe('folded-path expression indexes (full table scan fix)', () => {
         const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>
         const names = new Set(rows.map((row) => row.name))
         expect([
+          'idx_symbols_file_name',
           'idx_symbols_file_span',
           'idx_symbols_file_span_folded',
           'idx_chunks_file_span',
@@ -566,6 +567,25 @@ describe('folded-path expression indexes (full table scan fix)', () => {
 })
 
 describe('composite operational indexes', () => {
+  it('uses the path/name index for exact-path symbol lookups', () => {
+    const db = getDb(tmpDbPath())
+    const plan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM symbols WHERE file_path = ? AND name = ?')
+      .all('C:/proj/file.ts', 'entry') as Array<{ detail: string }>
+    expect(plan.map((row) => row.detail).join(' | ')).toContain('idx_symbols_file_name')
+  })
+
+  it('uses the folded path/name index for case-insensitive symbol lookups', () => {
+    const db = getDb(tmpDbPath())
+    const plan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM symbols WHERE TG_LOWER(file_path) = ? AND name = ?')
+      .all('c:/proj/file.ts', 'entry') as Array<{ detail: string }>
+    const details = plan.map((row) => row.detail).join(' | ')
+    expect(details).toContain('SEARCH symbols USING INDEX')
+    expect(details).toContain('<expr>=?')
+    expect(details).toContain('name=?')
+  })
+
   it('uses the session/resolved hint-emission index for pending-session reads', () => {
     const db = getDb(tmpDbPath())
     const plan = db

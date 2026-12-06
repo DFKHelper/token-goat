@@ -1021,4 +1021,15 @@ describe('fuzzy heading matching for minor phrasing differences', () => {
     const file = tmpFile('fuzzy4.md', md)
     expect(readSection(file, 'Troubleshooting Guide')).toBeNull()
   })
+
+  it.each(['.md', '.txt'])('resolves fuzzy and prefix headings in a long %s document', (extension) => {
+    const sections = Array.from({ length: 300 }, (_, index) => `## Section ${index}\nbody ${index}`)
+    sections.push('## Runtime Configuration Section\nmatch body')
+    const file = tmpFile(`long-section${extension}`, sections.join('\n'))
+
+    expect(readSection(file, 'Runtime')?.heading).toBe('Runtime Configuration Section')
+    const result = readSection(file, 'Runtime Configuraton Section')
+    expect(result?.heading).toBe('Runtime Configuration Section')
+    expect(result?.content).toContain('match body')
+  })
 })

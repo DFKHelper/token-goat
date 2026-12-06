@@ -109,4 +109,43 @@ describe('read --lines on a file with CR-only line endings', () => {
       expect(text.split('\n').slice(1)).toEqual(['two', 'three'])
     }
   })
+
+  it('counts mixed line endings after a BOM and clamps a range at EOF', () => {
+    const file = path.join(dir, 'mixed-lines.txt')
+    writeFileSync(file, '\uFEFFalpha\r\nbeta\rgamma\n', 'utf-8')
+    const opts = { spec: `${file}@2-99`, projectRoot: dir }
+    const result = runLineRange({ file, start: 2, end: 99 }, opts)
+    expect(result.code).toBe(0)
+    expect(result.text.split('\n')[0]).toContain('# lines 2-3 of 3')
+    expect(result.text.split('\n').slice(1)).toEqual(['beta', 'gamma'])
+
+    const json = JSON.parse(runLineRange({ file, start: 2, end: 99 }, { ...opts, json: true }).text) as {
+      end: number
+      lines: string[]
+    }
+    expect(json.end).toBe(3)
+    expect(json.lines).toEqual(['beta', 'gamma'])
+  })
+
+  it('counts a high-line-count file without changing the tail slice', () => {
+    const file = path.join(dir, 'many-lines.txt')
+    writeFileSync(file, 'x\n'.repeat(100_000), 'utf-8')
+    const { text, code } = runLineRange(
+      { file, start: 99_999, end: 100_010 },
+      { spec: `${file}@99999-100010`, projectRoot: dir },
+    )
+    expect(code).toBe(0)
+    expect(text.split('\n')[0]).toContain('# lines 99999-100000 of 100000')
+    expect(text.split('\n').slice(1)).toEqual(['x', 'x'])
+  })
+
+  it('keeps the existing single logical empty line for an empty file', () => {
+    const file = path.join(dir, 'empty.txt')
+    writeFileSync(file, '', 'utf-8')
+    const json = JSON.parse(
+      runLineRange({ file, start: 1, end: 1 }, { spec: `${file}@1-1`, projectRoot: dir, json: true }).text,
+    ) as { end: number; lines: string[] }
+    expect(json.end).toBe(1)
+    expect(json.lines).toEqual([''])
+  })
 })

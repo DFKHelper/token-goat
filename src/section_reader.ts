@@ -314,9 +314,11 @@ function findHtmlHeaders(text: string): SectionHeader[] {
 }
 
 /** Choose the right header finder for `text` given a language hint. Markdown and table/INI are detected by their characteristic header lines even when the language hint is `unknown` (so a raw `.txt` of TOML still parses). Python uses the def/class finder; C# and VB use region directives. Everything else falls back to key-value. Returns both the headers and the kind of finder that produced them so termination rules can be tuned per kind (e.g. table headers use prefix-based termination instead of level-based). */
-function findHeaders(text: string, language: string): { headers: SectionHeader[]; kind: HeaderKind } {
-  const lines = text.split('\n')
-
+function findHeaders(
+  text: string,
+  language: string,
+  lines: string[] = text.split('\n'),
+): { headers: SectionHeader[]; kind: HeaderKind } {
   if (language === 'markdown') return { headers: findMarkdownHeaders(lines), kind: 'markdown' }
   if (language === 'html' || language === 'liquid') return { headers: findHtmlHeaders(text), kind: 'markdown' }
   if (language === 'toml') return { headers: findTableHeaders(lines, true), kind: 'table-toml' }
@@ -389,6 +391,30 @@ function resolveHeaderPos(
   const target = base.toLowerCase()
   const normalizedTarget = normalizeHeading(base).toLowerCase()
   const strippedTarget = normalizeHeadingStrip(base).toLowerCase()
+  const normalizedHeadings: Array<string | undefined> = []
+  const strippedHeadings: Array<string | undefined> = []
+  const normalizedHeadingWords: Array<string[] | undefined> = []
+  const normalizedHeadingAt = (index: number, header: SectionHeader): string => {
+    const cached = normalizedHeadings[index]
+    if (cached !== undefined) return cached
+    const normalized = normalizeHeading(header.heading).toLowerCase()
+    normalizedHeadings[index] = normalized
+    return normalized
+  }
+  const strippedHeadingAt = (index: number, header: SectionHeader): string => {
+    const cached = strippedHeadings[index]
+    if (cached !== undefined) return cached
+    const stripped = normalizeHeadingStrip(header.heading).toLowerCase()
+    strippedHeadings[index] = stripped
+    return stripped
+  }
+  const normalizedWordsAt = (index: number, header: SectionHeader): string[] => {
+    const cached = normalizedHeadingWords[index]
+    if (cached !== undefined) return cached
+    const words = normalizedHeadingAt(index, header).split(/\s+/)
+    normalizedHeadingWords[index] = words
+    return words
+  }
   // Tiered matching: exact equality wins over normalized equality, which wins over stripped equality. Sibling headings that only differ by a parenthetical or subtitle (e.g. "Setup (Windows)" / "Setup (Linux)") both normalize to the same text, so an exact-text query must never fall back to an earlier normalized-tier match — each header is assigned to the single best tier it qualifies for.
   const exactMatches: number[] = []
   const normalizedMatches: number[] = []
@@ -399,9 +425,9 @@ function resolveHeaderPos(
     const headingLower = h.heading.toLowerCase()
     if (headingLower === target) {
       exactMatches.push(i)
-    } else if (normalizeHeading(h.heading).toLowerCase() === normalizedTarget) {
+    } else if (normalizedHeadingAt(i, h) === normalizedTarget) {
       normalizedMatches.push(i)
-    } else if (normalizeHeadingStrip(h.heading).toLowerCase() === strippedTarget) {
+    } else if (strippedHeadingAt(i, h) === strippedTarget) {
       strippedMatches.push(i)
     }
   }
@@ -429,7 +455,7 @@ function resolveHeaderPos(
   for (let i = 0; i < headers.length; i++) {
     const h = headers[i]
     if (h === undefined) continue
-    const norm = normalizeHeading(h.heading).toLowerCase()
+    const norm = normalizedHeadingAt(i, h)
     if (norm.startsWith(normalizedTarget)) {
       distinct.add(norm)
       if (prefixPos === -1) prefixPos = i
@@ -447,7 +473,7 @@ function resolveHeaderPos(
   for (let i = 0; i < headers.length; i++) {
     const h = headers[i]
     if (h === undefined) continue
-    const headingWords = normalizeHeading(h.heading).toLowerCase().split(/\s+/)
+    const headingWords = normalizedWordsAt(i, h)
     // Forward containment only (heading word contains the query word, not the reverse) -- a reverse check would let a short heading word like "title" match an unrelated longer query word that merely happens to contain it (e.g. "subtitle" contains "title").
     const allWordsMatch = queryWords.every((qw) => headingWords.some((hw) => hw.includes(qw)))
     if (allWordsMatch) widenedMatches.push(i)
@@ -501,7 +527,7 @@ const cleanTokens = (str: string): string[] =>
       const hTokens = rawHTokens.filter((t) => !STOP_WORDS.has(t) || rawHTokens.length <= 2)
       if (hTokens.length === 0) continue
 
-      const normH = normalizeHeading(h.heading).toLowerCase()
+      const normH = normalizedHeadingAt(i, h)
       const maxLen = Math.max(normalizedTarget.length, normH.length)
       const editDist = sectionLevenshtein(normalizedTarget, normH)
       const strSim = maxLen > 0 ? 1 - editDist / maxLen : 0
@@ -613,11 +639,10 @@ function resolveSectionFromText(
   language: string,
   allowFuzzy: boolean = true,
 ): SectionResult | null {
-  const { headers, kind } = findHeaders(text, language)
+  const lines = text.split('\n')
+  const { headers, kind } = findHeaders(text, language, lines)
   const { base, ordinal } = parseHeadingSpec(headingSpec, headers)
   if (base.length === 0) return null
-
-  const lines = text.split('\n')
 
   const resolved = resolveHeaderPos(headers, base, ordinal, allowFuzzy)
   if (resolved === null) return null

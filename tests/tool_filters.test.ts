@@ -114,6 +114,24 @@ describe('helpers: capping', () => {
     expect(out.join('\n')).toContain('fatal: boom')
   })
 
+  it('preserves compiler warnings in high-volume generic output', () => {
+    const lines = Array.from({ length: 240 }, (_, i) => `progress ${i}`)
+    const compilerError = 'src/main.ts(4,2): error TS2322: type mismatch'
+    const gccWarning = 'src/main.c:42:8: warning: implicit declaration of a function'
+    const dotnetWarning = 'src/App.cs(9,17): warning CS0168: variable is never used'
+    lines[50] = compilerError
+    lines[90] = gccWarning
+    lines[170] = dotnetWarning
+    lines[120] = 'warning level is configured'
+
+    const output = new GenericFilter().apply(lines.join('\n'), '', 0, [], { maxLines: 40 })
+
+    expect(output.text).toContain(compilerError)
+    expect(output.text).toContain(gccWarning)
+    expect(output.text).toContain(dotnetWarning)
+    expect(output.text).not.toContain('warning level is configured')
+  })
+
   it('capBytes truncates oversized text at a line boundary with a marker', () => {
     const text = Array.from({ length: 50 }, (_, i) => `line-${i}`).join('\n')
     const out = capBytes(text, 60)

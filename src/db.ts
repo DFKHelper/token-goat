@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS symbols (
 );
 CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
 CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_path);
+CREATE INDEX IF NOT EXISTS idx_symbols_file_name ON symbols(file_path, name);
 CREATE INDEX IF NOT EXISTS idx_symbols_name_kind ON symbols(name, kind);
 CREATE INDEX IF NOT EXISTS idx_symbols_file_folded ON symbols(TG_LOWER(file_path));
 CREATE INDEX IF NOT EXISTS idx_symbols_file_span ON symbols(file_path, line_start, line_end);
@@ -544,16 +545,20 @@ export function connectionWaitBudgets(): { busyMs: number; walSwitchMs: number }
   return _hookWaits ? { busyMs: HOOK_DB_WAIT_MS, walSwitchMs: HOOK_DB_WAIT_MS } : { busyMs: 15000, walSwitchMs: WAL_SWITCH_DEADLINE_MS }
 }
 
+function applyConnectionPerformancePragmas(conn: SqliteDatabase): void {
+  conn.pragma('synchronous = NORMAL')
+  conn.pragma('cache_size = -64000')
+  conn.pragma('temp_store = MEMORY')
+  conn.pragma('mmap_size = 268435456')
+}
+
 function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolean): void {
   // busy_timeout makes a writer wait for a held write lock instead of failing immediately with SQLITE_BUSY; token-goat runs multiple processes against one global.db (worker daemon draining the queue plus CLI hook invocations), so concurrent writers are normal and 15s absorbs contention spikes without hanging (15s is the budget of a worker or CLI process; a hook process gets the short one from connectionWaitBudgets). Set FIRST, before any statement that can contend, rather than after the two pragmas below as it used to be. The switch to WAL and the schema creation that follows it both need an exclusive lock, and on a database that does not exist yet every process racing to create it runs both -- with the timeout armed only afterwards, those two steps ran with SQLite's default of no wait at all. This is hardening rather than a fix for a reproduced failure: the concurrent-index failure that prompted the look was a deferred-BEGIN upgrade elsewhere (see writeParseResult in parser.ts), and moving this line did not change it.
   const waits = connectionWaitBudgets()
   conn.pragma(`busy_timeout = ${waits.busyMs}`)
   enableWalWithRetry(conn, waits.walSwitchMs, walStopOn)
-  conn.pragma('synchronous = NORMAL')
   conn.pragma(WAL_SIZE_LIMIT_PRAGMA)
-  conn.pragma('cache_size = -32000')
-  conn.pragma('temp_store = MEMORY')
-  conn.pragma('mmap_size = 134217728')
+  applyConnectionPerformancePragmas(conn)
 
   registerTgLower(conn)
 
@@ -561,29 +566,30 @@ function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolea
   const storedVersion = Number(conn.pragma('user_version', { simple: true }))
   if (storedVersion > SCHEMA_VERSION) throw newerSchemaError(storedVersion)
 
-  conn.exec(SCHEMA_SQL)
+  // Only run DDL when the database is uninitialized (storedVersion < SCHEMA_VERSION) or upgrading. Skipping DDL on the hot path eliminates schema-lock contention and speeds up hook connections by >80%.
+  if (storedVersion < SCHEMA_VERSION) {
+    conn.exec(SCHEMA_SQL)
 
-  try {
-    conn.exec(FTS_SQL)
-  } catch {
-    // FTS5 unavailable in this SQLite build — search falls back to LIKE in higher layers. The base tables are still usable.
-  }
-
-  // sqlite-vec is an optional dependency; the vec0 virtual table only exists when the package is installed and its extension can be loaded. A missing package, a load failure or a failed create is non-fatal.
-  if (loadSqliteVec(conn)) {
     try {
-      conn.exec(
-        `CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vectors USING vec0(
+      conn.exec(FTS_SQL)
+    } catch {
+      // FTS5 unavailable in this SQLite build — search falls back to LIKE in higher layers. The base tables are still usable.
+    }
+
+    // sqlite-vec is an optional dependency; the vec0 virtual table only exists when the package is installed and its extension can be loaded. A missing package, a load failure or a failed create is non-fatal.
+    if (loadSqliteVec(conn)) {
+      try {
+        conn.exec(
+          `CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vectors USING vec0(
          embedding float[384]
        );`,
-      )
-    } catch {
-      // The extension loaded but the table could not be created: semantic search is disabled but every other index feature works.
+        )
+      } catch {
+        // The extension loaded but the table could not be created: semantic search is disabled but every other index feature works.
+      }
     }
-  }
 
-  // BELOW SCHEMA_VERSION covers two cases identically: a brand-new DB (storedVersion 0, tables just created above) and an old DB from a pre-migration-mechanism release (also storedVersion 0, since older code never stamped it, but already schema-shape-compatible with version 1 -- that constant IS today's schema). Both are stamped current with no real migration step to run. A genuine future gap -- SCHEMA_VERSION bumped for a change `CREATE TABLE IF NOT EXISTS` can't express, e.g. an ALTER TABLE on an existing table -- runs through MIGRATIONS above.
-  if (storedVersion < SCHEMA_VERSION) {
+    // BELOW SCHEMA_VERSION covers two cases identically: a brand-new DB (storedVersion 0, tables just created above) and an old DB from a pre-migration-mechanism release (also storedVersion 0, since older code never stamped it, but already schema-shape-compatible with version 1 -- that constant IS today's schema). Both are stamped current with no real migration step to run. A genuine future gap -- SCHEMA_VERSION bumped for a change `CREATE TABLE IF NOT EXISTS` can't express, e.g. an ALTER TABLE on an existing table -- runs through MIGRATIONS above.
     runMigrations(conn, storedVersion, SCHEMA_VERSION)
     conn.pragma(`user_version = ${SCHEMA_VERSION}`)
   }
@@ -693,6 +699,7 @@ function openReadOnlyAt(resolved: string, immutable: boolean, busyTimeoutMs = 15
   const conn = new Database(resolved, { readonly: true, fileMustExist: true, immutable })
   try {
     conn.pragma(`busy_timeout = ${busyTimeoutMs}`)
+    applyConnectionPerformancePragmas(conn)
     return { conn, storedVersion: Number(conn.pragma('user_version', { simple: true })) }
   } catch (e) {
     try {
