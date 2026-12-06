@@ -160,9 +160,10 @@ describe('installCopilotCli (user scope)', () => {
     const entry = config.hooks['preToolUse']?.[0]
     const expectedExec = plainWindowsPath(process.execPath)
     if (entry?.exec !== undefined) {
-      expect(entry.exec === expectedExec || entry.args.includes(expectedExec)).toBe(true)
+      const args = entry.args ?? []
+      expect(entry.exec === expectedExec || args.includes(expectedExec)).toBe(true)
       expect(entry.exec).not.toBe('node')
-      expect(entry.args).not.toContain('node')
+      expect(args).not.toContain('node')
     } else {
       // The shell form is a guarded bash and powershell pair, no command field, naming the absolute Node path.
       expect(entry).not.toHaveProperty('command')

@@ -566,6 +566,8 @@ function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolea
   const storedVersion = Number(conn.pragma('user_version', { simple: true }))
   if (storedVersion > SCHEMA_VERSION) throw newerSchemaError(storedVersion)
 
+  const hasSqliteVec = loadSqliteVec(conn)
+
   // Only run DDL when the database is uninitialized (storedVersion < SCHEMA_VERSION) or upgrading. Skipping DDL on the hot path eliminates schema-lock contention and speeds up hook connections by >80%.
   if (storedVersion < SCHEMA_VERSION) {
     conn.exec(SCHEMA_SQL)
@@ -577,7 +579,7 @@ function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolea
     }
 
     // sqlite-vec is an optional dependency; the vec0 virtual table only exists when the package is installed and its extension can be loaded. A missing package, a load failure or a failed create is non-fatal.
-    if (loadSqliteVec(conn)) {
+    if (hasSqliteVec) {
       try {
         conn.exec(
           `CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vectors USING vec0(
