@@ -54,6 +54,7 @@ cap_reaper_alive() {
   kill -0 "$1" 2>/dev/null || return 1
   proc_id "$1"
   [[ "$ST" != X ]] || return 1
+  # process_alive.ts counts Z dead; a bash fork reads Z until exec, so Z is up only in the settle window.
   [[ "$ST" != Z ]] || (( SECONDS - REAP_BORN < CAP_SETTLE_S ))
 }
 
@@ -150,7 +151,7 @@ cap_reaper_start() {
         echo "pre-push: the cleanup process was not up after ${SECONDS}s (last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
       fi
     else
-      echo "pre-push: the cleanup process exited before it started, so the push fails rather than run legs nothing would end"
+      echo "pre-push: the cleanup process exited before it started (elapsed ${SECONDS}s, last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
     fi
     exit 1
   fi

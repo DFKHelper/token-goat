@@ -42,6 +42,7 @@ DID_ALL=""
 GRACE_WORK=$(( GRACE > 1 ? GRACE - 1 : 0 ))
 FINISHED=""
 SEL=" "
+PENDING=0
 F=""
 W=""
 TICK_FAILS=0
@@ -243,9 +244,13 @@ select_alive() {
   done
 }
 
+# Ruling 41: an entry in its Z window has no start time, so no signal; it stays pending until it anchors.
 kill_entries() {
   local i
-  for i in $SEL; do kill -KILL "${K_PID[$i]}" 2>/dev/null || true; done
+  PENDING=0
+  for i in $SEL; do
+    if ent_ours "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; else PENDING=1; fi
+  done
 }
 
 # Ends this batch's taskkill jobs and whatever they started: a hung taskkill is cut here, and a native taskkill under its msys job does not die with it.
@@ -295,7 +300,8 @@ do_kill() {
     note_owner
   done
   cut_jobs
-  for (( k = 0; k < 3; k++ )); do
+  # A pending entry (still in its Z window) keeps the passes going past three, at most 3 + SETTLE_TICKS in all.
+  for (( k = 0; k < 3 + SETTLE_TICKS && (k < 3 || PENDING); k++ )); do
     ingest
     select_alive "$want"
     [[ "$SEL" != " " ]] || break

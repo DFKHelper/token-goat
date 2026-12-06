@@ -273,7 +273,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       '  [[ "${FUNCNAME[1]:-}" == cap_reaper_alive ]] || return 0',
       '  ST=Z',
       '}',
-      // Each tick advances the hook clock a second without waiting; the trap prints the loop's own count.
+      // Each tick advances the hook clock a second without waiting; the trap prints the seconds it advanced.
       'cap_tick() { SECONDS=$((SECONDS + 1)); }',
       'T0=$SECONDS',
       'trap \'echo "elapsed=$((SECONDS - T0))"\' EXIT',
@@ -658,6 +658,22 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(got.execed, 'an entry that execed after its settle window read dead').toBe('0')
     expect(got.anchored, 'an entry that execed did not anchor its start time').toBe('424242')
     expect(got.old_z, 'a zombie read at the end of the settle window read alive').toBe('1')
+  })
+
+  // Ruling 41: a kill for a leg read as a zombie waits until the leg anchors, then signals it.
+  it.skipIf(!bashAvailable)('holds a kill request for a leg caught as a zombie until it anchors, then signals it', () => {
+    for (const zt of [1, 4]) {
+      const got = runLib([
+        'K_N=1; K_PID[0]=424242; K_TOP[0]=424242; K_JOB[0]=""; K_START[0]=""; K_BORN[0]=$TICKS; K_GONE[0]=""',
+        'sync_pids() { :; }',
+        `proc_id() { SS=424242; if (( TICKS < ${zt} )); then ST=Z; else ST=S; fi; }`,
+        'proc_is_same() { [[ "$1" == 424242 && "$2" == 424242 ]]; }',
+        'SIG=""; kill() { if [[ "$1" == -KILL ]]; then SIG+="$2@$TICKS "; return 0; fi; builtin kill "$@"; }',
+        'do_kill " 424242 "',
+        'echo "first=${SIG%% *}"',
+      ])
+      expect(got.first, `the first signal for a leg that reads S from tick ${zt} (empty: none sent): ${JSON.stringify(got)}`).toBe(`424242@${zt}`)
+    }
   })
 
   // Two cleanup processes spun a core each for 7 to 13 hours past their hook and life limit (11-11, 11-17). The tick fix did not end the second pair, so the process is also bounded from outside and by its directory. The driver stays up as the parent (an orphaned stopped process is continued) and ends the hook last. `mid` runs once the cleanup process is up, then the driver waits for its exit.
