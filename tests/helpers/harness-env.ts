@@ -28,6 +28,7 @@ export const CLAUDE_SESSION_ENV_KEYS = [
   'CLAUDE_CODE_VERSION',
   'CLAUDE_CODE_SESSION_ATTENDED',
   'CLAUDE_CODE_GIT_BASH_PATH',
+  'CLAUDE_AGENT_NAME',
 ] as const
 
 /** Drop the Claude Code session from `env`: every {@link CLAUDE_SESSION_ENV_KEYS} entry, and TERM_PROGRAM when Claude Code set it (another terminal's TERM_PROGRAM is the developer's own and stays). Used by tests/setup/isolate-home.ts, so a suite launched from a Claude Code Bash call runs as it does in CI. */

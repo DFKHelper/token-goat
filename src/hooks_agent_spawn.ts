@@ -15,7 +15,7 @@ import { getOutstandingAgentSpawns, getSessionBashOutputs, markHintShown, record
 import { getBashOutput } from './bash_output_cache.js'
 import { estimateTokens } from './compact.js'
 import { sliceToEstimatedTokens } from './overflow_guard.js'
-import { toKB } from './util.js'
+import { ensureDirSync, toKB } from './util.js'
 import { mcpHash, mcpOutputId, storeMcpOutput } from './mcp_cache.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { redactSecrets } from './secret_redact.js'
@@ -75,7 +75,7 @@ function readDiskProjectMapBriefing(root: string, now: number): { createdAt: num
 function writeDiskProjectMapBriefing(root: string, entry: { createdAt: number; text: string }): void {
   try {
     const dir = projectMapBriefingDiskDir()
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    ensureDirSync(dir)
     const target = projectMapBriefingDiskPath(root)
     const tmp = `${target}.${process.pid}.tmp`
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, createdAt: entry.createdAt, text: entry.text }), { mode: 0o600 })

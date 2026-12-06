@@ -14,7 +14,7 @@ import { ENV_KEYS } from './constants.js'
 import { envBool, envInt } from './env.js'
 import * as path from 'node:path'
 import { getDirtyPaths, requestReconcileSafe } from './hooks_index.js'
-import { countNoun, extractErrorMessage } from './util.js'
+import { countNoun, ensureDirSync, extractErrorMessage } from './util.js'
 import { claimFirstSavingsReceipt, recordStat } from './stats.js'
 import { detectHarness } from './bridges/registry.js'
 import { projectNotesFor } from './project_memory.js'
@@ -84,7 +84,7 @@ function readSessionStartCoreCache(key: string): string | undefined {
 function writeSessionStartCoreCache(key: string, core: string): void {
   try {
     const dir = sessionStartCacheDir()
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    ensureDirSync(dir)
     const target = path.join(dir, `${key}.json`)
     const tmp = `${target}.${process.pid}.tmp`
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, createdAt: Date.now(), core }), { mode: 0o600 })

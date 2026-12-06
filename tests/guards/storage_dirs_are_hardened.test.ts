@@ -141,7 +141,8 @@ describe('every directory token-goat creates in its own storage is hardened', ()
       items: storageDirSites().map((s) => s.key),
       floor: 26, // measured 35 live (raise this to 9999 and read the count out of the failure)
       // Moved 51 -> 52 when src/bridges/hermes_install.ts was added (measured: 52 live directory creations).
-      ceiling: 52,
+      // Moved 52 -> 54 when hooks_agent_spawn.ts::writeDiskProjectMapBriefing and hooks_session_start.ts::writeSessionStartCoreCache were added.
+      ceiling: 54,
       mustInclude: [
         'constants.ts::ensureDataDirPrivate',
         'constants.ts::ensureHomeDirPrivate',
