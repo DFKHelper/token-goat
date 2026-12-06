@@ -48,11 +48,11 @@ cap_identity_known() {
 cap_same() {
   if [[ "$2" == "*" ]]; then kill -0 "$1" 2>/dev/null; else proc_is_same "$1" "$2"; fi
 }
-# True while cleanup process $1 runs, by liveness (start time may still settle); a zombie is not running.
+# True while cleanup process $1 runs; a Z read is not yet up, so only a gone pid or X is not running.
 cap_reaper_alive() {
   kill -0 "$1" 2>/dev/null || return 1
   proc_id "$1"
-  [[ "$ST" != Z && "$ST" != X ]]
+  [[ "$ST" != X ]]
 }
 
 # Seconds on the hook clock a pending pid is trusted by liveness before its start time is anchored.
@@ -140,7 +140,12 @@ cap_reaper_start() {
         cap_tick
         n=$((n + 1))
       done
-      echo "pre-push: the cleanup process was not up by the ${stop_at}s hard-stop budget, so the push fails rather than run legs nothing would end"
+      # Budget wording only once the hard stop has passed; before it, elapsed seconds and last state say why.
+      if [[ -n "$stop_at" ]] && (( SECONDS >= stop_at )); then
+        echo "pre-push: the cleanup process was not up by the ${stop_at}s hard-stop budget (elapsed ${SECONDS}s, last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
+      else
+        echo "pre-push: the cleanup process was not up after ${SECONDS}s (last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
+      fi
     else
       echo "pre-push: the cleanup process exited before it started, so the push fails rather than run legs nothing would end"
     fi

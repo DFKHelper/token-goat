@@ -199,6 +199,57 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(readFileSync(file('driver.out'), 'utf8')).not.toContain('cleanup process')
   })
 
+  // Reads Z first, then S, then up: the wait polls through the Z read rather than judging the process dead.
+  it.skipIf(!bashAvailable)('keeps polling through a zombie state read of a cleanup process that is still starting', () => {
+    const stub = file('stub-zombie-first')
+    mkdirSync(stub)
+    // A stand-in that stays alive while the driver reads it; its sleep carries the row tag for the afterEach sweep.
+    const script = path.join(stub, 'prepush-reaper.sh')
+    writeFileSync(script, ['#!/usr/bin/env bash', `sleep 300.${tag}`, ''].join('\n'))
+    chmodSync(script, 0o755)
+    // proc_id is stubbed for cap_reaper_alive only; the third read writes up as the real cleanup process would.
+    const lines = [
+      'export D="$DRIVER_DIR"',
+      'ROOT_DIR="$DRIVER_ROOT"',
+      'LOG_DIR="$D/log"',
+      'FAILED_STORE="$D/store/last-failed.json"',
+      'PIDS=()',
+      'HARD_FLAG=""',
+      `source "${slash(CAP_SCRIPT)}"`,
+      `CAP_SELF_DIR="${slash(stub)}"`,
+      'n=0',
+      'proc_id() {',
+      '  ST=""',
+      '  SS=""',
+      '  [[ "${FUNCNAME[1]:-}" == cap_reaper_alive ]] || return 0',
+      '  n=$((n + 1))',
+      '  case "$n" in 1) ST=Z ;; *) ST=S ;; esac',
+      '  if (( n == 3 )); then : >"$REAP_DIR/up"; fi',
+      '}',
+      'cap_reaper_start',
+      'echo "STARTED"',
+      '',
+    ]
+    writeFileSync(file('driver.sh'), lines.join('\n'))
+    const out = openSync(file('driver.out'), 'w')
+    spawned = true
+    let r: SpawnSyncReturns<Buffer>
+    try {
+      r = spawnSync(GIT_BASH, [slash(file('driver.sh'))], {
+        env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) },
+        stdio: ['ignore', out, out],
+        timeout: SPAWN_TIMEOUT_MS,
+      })
+    } finally {
+      closeSync(out)
+    }
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(r.error, said).toBeUndefined()
+    expect(r.status, said).toBe(0)
+    expect(said).toContain('STARTED')
+    expect(said, 'a zombie read was judged as dead and failed the wait with the budget notice').not.toContain('hard-stop budget')
+  })
+
   // The cleanup process is alive and never says it is up, but its recorded start time is wrong, which is the last line the hook reads for it, so an anchor check reads it as gone at once. Judged by liveness it is still running: the push waits to the hard stop and fails with the budget notice, never the exited-before-start one.
   it.skipIf(!bashAvailable)('keeps waiting for a live cleanup process whose recorded start time is wrong', () => {
     const stub = file('stub-wrong-anchor')
