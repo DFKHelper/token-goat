@@ -259,7 +259,7 @@ export function serializeOutput(
         },
       })
     case 'rewriteOutput':
-      // Codex's PostToolUse has no updatedToolOutput and its wire struct denies unknown fields, so that field is left out there.
+      // Hosts that drop the rewrite (dropsResultRewriteOn) get no updatedToolOutput key at all.
       return JSON.stringify({
         hookSpecificOutput: {
           hookEventName: 'PostToolUse',

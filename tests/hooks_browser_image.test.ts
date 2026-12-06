@@ -13,10 +13,15 @@ import { postBrowserImageHandler } from '../src/hooks_browser_image.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { defaultConfig, invalidateConfigCache, loadConfig, saveConfig } from '../src/config.js'
 import { lastTabContextMatches } from '../src/session.js'
-import { summarize } from '../src/stats.js'
+import { recordStat, summarize } from '../src/stats.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 import { bareArrayImagePayload } from './fixtures/mcp_bare_array_payloads.js'
 import type { HookEvent } from '../src/hook_registry.js'
+
+vi.mock('../src/stats.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, (...args: never[]) => unknown>>()
+  return { ...original, recordStat: vi.fn(original['recordStat']) }
+})
 
 // Random noise resists compression, guaranteeing a >512KB encoded size at 3000x3000 so the shrink path (downscale to 1568) has real bytes to save — same construction as tests/image_shrink.test.ts's largeJpeg fixture.
 let largeJpegB64: string
@@ -310,5 +315,36 @@ describe('postBrowserImageHandler', () => {
 
     const result = await postBrowserImageHandler(imageEvent(largeJpegB64))
     expect(result.hookType).toBe('pass')
+  })
+
+  // A host that drops the rewrite gets the original bytes, so no saving is booked for them.
+  describe('a rewrite the host drops books no saving', () => {
+    afterEach(() => vi.unstubAllEnvs())
+
+    it.each([
+      { harness: 'claudecode', booked: true },
+      { harness: 'copilot_cli', booked: true },
+      { harness: 'codex', booked: false },
+      { harness: 'vscode', booked: false },
+    ])('image_shrink on $harness: booked=$booked', async ({ harness, booked }) => {
+      vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', harness)
+      vi.mocked(recordStat).mockClear()
+      const result = await postBrowserImageHandler(imageEvent(largeJpegB64))
+      expect(result.hookType).toBe(booked ? 'rewriteOutput' : 'pass')
+      expect(vi.mocked(recordStat).mock.calls.some(([kind]) => kind === 'image_shrink')).toBe(booked)
+    })
+
+    it.each([
+      { harness: 'claudecode', booked: true },
+      { harness: 'codex', booked: false },
+    ])('browser_tab_dedup on $harness: booked=$booked', async ({ harness, booked }) => {
+      vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', harness)
+      const tabList = '\n\nTab Context:\n- Available tabs:\n' + Array.from({ length: 12 }, (_, i) => `  - tabId ${i + 1}: "Tab number ${i + 1}" (https://example.com/page-${i + 1})`).join('\n')
+      await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabList }]))
+      const before = summarize(30).by_kind['browser_tab_dedup']?.tokens_saved ?? 0
+      await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabList }]))
+      const delta = (summarize(30).by_kind['browser_tab_dedup']?.tokens_saved ?? 0) - before
+      expect(delta > 0).toBe(booked)
+    })
   })
 })

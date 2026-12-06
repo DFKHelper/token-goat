@@ -44,13 +44,14 @@ describe('emitRewrite per host: a rewrite is booked only where the host reads up
   beforeEach(() => vi.mocked(recordStat).mockClear())
   afterEach(() => vi.unstubAllEnvs())
 
-  // FORMAT-DERIVED (Codex): openai/codex codex-rs/hooks/src/schema.rs, read 2026-12-06: no updatedToolOutput.
+  // FORMAT-DERIVED (Codex): codex-rs/hooks/src/schema.rs (path and version unverified): no updatedToolOutput.
   const rows: Array<{ host: HarnessName; drops: boolean; envelope: Record<string, unknown> }> = [
     { host: 'claudecode', drops: false, envelope: captured('claudecode', 'short Bash result (async detach)') },
     { host: 'copilot_cli', drops: false, envelope: captured('copilot_cli', 'view result') },
     { host: 'codex', drops: true, envelope: captured('codex', 'Bash result') },
-    // FORMAT-DERIVED (VS Code): <user>/AppData/Local/Programs/Microsoft VS Code/69047191fc/resources/app/extensions/copilot/dist/extension.js, VS Code 1.146.0 with Copilot Chat 0.74.0, sha256 030d2f4e1ff0eda5b4915a9836e48a1ecb5a58b3a83b6dfe0ee220f777a7cd58, read 2026-12-06: no updatedToolOutput string (0 matches); src/bridges/vscode_hooks.ts returns {} for rewriteOutput. Envelope HAND-DERIVED: the Claude Code capture, reused.
+    // FORMAT-DERIVED (VS Code): copilot extension.js 030d2f4e1ff0 (VS Code 1.146.0), no updatedToolOutput.
     { host: 'vscode', drops: true, envelope: captured('claudecode', 'short Bash result (async detach)') },
+    // Envelope HAND-DERIVED: the Claude Code capture, reused.
   ]
 
   it.each(rows)('$host (drops the rewrite: $drops)', ({ host, drops, envelope }) => {

@@ -12,7 +12,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
-- **Codex no longer counts savings for output it does not change.** Codex can replace only an MCP tool's result, and token-goat never sends that field, so on Codex it now sends the original output and stops counting the bytes it would have saved, as it already did for VS Code.
+- **Codex and VS Code no longer count savings for output they do not change.** On both hosts token-goat sends the original output and books no saving for it, including the browser screenshot and tab-list savings. Any extra context that would ride with a replaced result is not sent there either, because it describes a rewrite these hosts drop.
 - **Stats cleanup no longer slows a hook call.** Pruning old stats rows used to run on the hook's stat write. It now runs in the background worker, so a hook call does not wait for a delete pass.
 - **`worker-errors.log` is capped at 5 MB.** Every process that writes the log applies the same cap. When a new line would pass it, the file is reset to one marker line. A line that repeats the one before it, from the same process, is folded into a count, such as `(repeated 3 times)`.
 
