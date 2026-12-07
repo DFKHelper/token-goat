@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import * as path from 'node:path'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -14,7 +14,7 @@ import {
   GLOBAL_SCHEMA_SQL,
   HOOK_STATS_RETENTION_DAYS,
 } from '../src/stats.js'
-import { hookLatencyBreakdown } from '../src/hook_latency.js'
+import { hookLatencyBreakdown, renderHookLatencyStats } from '../src/hook_latency.js'
 
 /** The `stats` table exactly as it existed before this change added `duration_ms` -- same FORMAT-DERIVED provenance as `stats_harness_column.test.ts`'s `PRE_HARNESS_SCHEMA_SQL`: read off `GLOBAL_SCHEMA_SQL` as it stood immediately before this commit, so an install created by any earlier release is exercised without waiting for one to actually exist. */
 const PRE_DURATION_SCHEMA_SQL = `
@@ -242,6 +242,23 @@ describe('stats duration_ms column and hook latency (Batch S)', () => {
       { tool: 'Edit', count: 1 },
     ])
     db.close()
+  })
+
+  it('neutralizes control characters in a recorded tool name when it prints the breakdown', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-attribution-control-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(GLOBAL_SCHEMA_SQL)
+    recordStat('hook:pre_tool_use', 0, 0, db, undefined, undefined, 10, 'Edit\u001b[2J', 1)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      renderHookLatencyStats(db)
+      const out = log.mock.calls.map((args) => args.join(' ')).join('\n')
+      expect(out).not.toContain('\u001b')
+      expect(out).toContain('Edit\\x1b[2J')
+    } finally {
+      log.mockRestore()
+      db.close()
+    }
   })
 
   it('keeps hook: rows out of total_events and counts them in hook_calls', () => {

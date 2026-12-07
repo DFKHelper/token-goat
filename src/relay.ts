@@ -63,8 +63,9 @@ export function buildEvent(eventName: HookEventName, payload: unknown): HookEven
       ? (payload as Record<string, unknown>)
       : {}
 
-  const rawToolName = obj['tool_name']
-  const toolName = typeof rawToolName === 'string' && rawToolName.trim() !== '' ? rawToolName : undefined
+  // Claude Code sends tool_name; Copilot CLI sends toolName, which hookToolName maps to the canonical name.
+  const hookTool = hookToolName(obj)
+  const toolName = typeof hookTool === 'string' && hookTool.trim() !== '' ? hookTool : undefined
 
   const rawInput = obj['tool_input']
   const toolInput: Record<string, unknown> =

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerHook } from '../src/hook_registry.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { _resetDataDirCacheForTesting, dataDirForHome } from '../src/constants.js'
-import { relayInProcess } from '../src/relay.js'
+import { buildEvent, relayInProcess } from '../src/relay.js'
 import { getDb, closeAllDbs } from '../src/db.js'
 import * as statsModule from '../src/stats.js'
 
@@ -202,6 +202,16 @@ describe('relayInProcess records the tool and queue time behind each hook row', 
     registerHook('pre_tool_use', () => ({ hookType: 'pass' }))
     await relayInProcess('pre_tool_use', { session_id: 's1', toolName: 'bash' })
     expect(latestHookAttribution()?.tool).toBe('Bash')
+  })
+
+  // FORMAT-DERIVED: Claude Code tool_name, read by hook_adapters.ts:425-448.
+  it('reads the tool from a Claude Code tool_name in buildEvent', () => {
+    expect(buildEvent('pre_tool_use', { session_id: 's1', tool_name: 'Edit' }).toolName).toBe('Edit')
+  })
+
+  // FORMAT-DERIVED: Copilot CLI toolName, mapped by copilot_tool_names.ts:2-6 (bash -> Bash).
+  it('reads the mapped tool from a Copilot CLI toolName in buildEvent', () => {
+    expect(buildEvent('pre_tool_use', { session_id: 's1', toolName: 'bash' }).toolName).toBe('Bash')
   })
 
   it('records queue_ms as a non-negative whole number of milliseconds', async () => {

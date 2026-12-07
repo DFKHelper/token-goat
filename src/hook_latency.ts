@@ -3,6 +3,7 @@
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { readGlobalDb, statsHasAttributionColumns, statsHasDurationColumn, statsHasHarnessColumn, HOOK_STATS_RETENTION_DAYS } from './stats.js'
 import { countNoun } from './util.js'
+import { displaySafeText } from './paths.js'
 
 /** Nearest-rank percentile of an ascending-sorted array. 0 for an empty array. */
 function percentile(sorted: readonly number[], p: number): number {
@@ -92,7 +93,7 @@ export function renderHookLatencyStats(testDb?: SqliteDatabase, homeDir?: string
   for (const r of rows) {
     const age = formatAgeSeconds(Math.max(0, nowTs - r.newest_ts))
     console.log(
-      `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} ${(r.tool || '-').padEnd(16)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}`,
+      `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} ${displaySafeText(r.tool || '-').padEnd(16)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}`,
     )
   }
 }
