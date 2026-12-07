@@ -297,7 +297,8 @@ fi
 # The last output, so total= covers every step that forks; only the exit trap (no forks on this path) follows it.
 leg_secs ts-checks; lint_s=$LEG_SECS
 leg_secs typecheck; typecheck_s=$LEG_SECS
+leg_secs secrets; secrets_s=$LEG_SECS
 leg_secs tests; win_s=$LEG_SECS
 leg_secs wsl-test; wsl_s=$LEG_SECS
-echo "pre-push: legs: lint=$lint_s typecheck=$typecheck_s win=$win_s wsl=$wsl_s total=${SECONDS}s"
+echo "pre-push: legs: lint=$lint_s typecheck=$typecheck_s secrets=$secrets_s win=$win_s wsl=$wsl_s total=${SECONDS}s"
 exit "$FAIL"

@@ -491,6 +491,7 @@ cap_report_stop() {
     case "$name" in
       typecheck) echo "pre-push: typecheck was still running at the ${HARD_STOP_S}s hard stop (${elapsed}s); the push fails because it was not verified." ;;
       ts-checks) echo "pre-push: lint was still running at the ${HARD_STOP_S}s hard stop (${elapsed}s); the push fails because it was not verified." ;;
+      secrets) echo "pre-push: secrets was still running at the ${HARD_STOP_S}s hard stop (${elapsed}s); the push fails because it was not verified." ;;
       tests) cap_suite_notice win tests "$elapsed" ;;
       wsl-test) cap_suite_notice wsl wsl-test "$elapsed" ;;
     esac

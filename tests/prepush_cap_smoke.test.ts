@@ -477,6 +477,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
       '  sleep 3',
       'fi',
       `if [[ "\${STUB_FIRE_STOP:-}" == "${leg.leg}" ]]; then`,
+      // STUB_AWAIT_DONE names the legs whose done marker the firing stub waits for, so the stop comes after they end.
+      '  for w in ${STUB_AWAIT_DONE:-}; do until [[ -e "$STUB_DIR/$w.done" ]]; do sleep 1; done; done',
       // The watchdog's pid is read first, so the instant recorded is followed only by builtins up to the signal: a slow fork in the stub is not part of the hook's tail. STUB_FORK_DELAY stands in for a fork that takes that many seconds on an overloaded host.
       '  hard_pid="$(sleep "${STUB_FORK_DELAY:-0}"; cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
       '  printf "%s\\n" "$EPOCHREALTIME" >"$STUB_DIR/fired.epoch"',
@@ -630,14 +632,28 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect((q.stdout ?? '').trim(), 'processes naming the row directory outlived the ended hook').toBe('')
   }, true)
 
+  // The scan stub writes its done marker last; the firing stub waits for the three markers, so the stop comes after each leg ends.
   hookRow('a stopped test leg is ended at the stop, and the push still passes', () => {
-    const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TESTS_S: '60' })
+    writeFileSync(path.join(dir, '.lefthook-scripts', 'secrets-push.sh'), '#!/usr/bin/env bash\n: >"$STUB_DIR/secrets.done"\n')
+    const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TESTS_S: '60', STUB_AWAIT_DONE: 'typecheck ts-checks secrets' })
     expect(r.timedOut, r.out).toBe(false)
     expect(r.tailS, r.out).not.toBeNull()
     expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
     expect(r.out).toContain('stopped the win leg after')
     expect(r.out).toMatch(/win=aborted/)
     expect(r.status, r.out).toBe(0)
+  })
+
+  // A scan still running at the stop is never verified, so the push fails, and the line names the scan.
+  hookRow('a stopped secrets scan fails the push and names the leg', () => {
+    writeFileSync(path.join(dir, '.lefthook-scripts', 'secrets-push.sh'), '#!/usr/bin/env bash\nsleep 60\n')
+    const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TESTS_S: '60' })
+    expect(r.timedOut, r.out).toBe(false)
+    expect(r.tailS, r.out).not.toBeNull()
+    expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
+    expect(r.out).toContain(`secrets was still running at the ${HOOK_STOP_S}s hard stop`)
+    expect(r.out).toMatch(/secrets=aborted/)
+    expect(r.status, r.out).toBe(1)
   })
 
   hookRow('a stopped typecheck fails the push', () => {
@@ -699,7 +715,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
     chmodSync(gitleaks, 0o755)
     const r = runHook({ PATH: `${slash(bin)}${path.delimiter}${process.env.PATH ?? ''}` })
     expect(r.timedOut, r.out).toBe(false)
-    // The stop fired, and the push fails because a stopped scan was never verified. cap_report_stop has no line for a stopped secrets leg, so the row does not assert one.
+    // A stopped scan was never verified, so the push fails; the stopped-secrets row asserts its line.
     expect(r.out).toContain(`hard stop at ${HOOK_STOP_S}s`)
     expect(r.status, r.out).not.toBe(0)
     const names = existsSync(found) ? readFileSync(found, 'utf8').split('\n').filter((n) => n !== '') : []
