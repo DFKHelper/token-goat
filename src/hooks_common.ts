@@ -223,9 +223,8 @@ export function withPreservedBlocks(output: HookOutput, blocks: readonly Record<
   return { ...output, updatedBlocks: [{ type: 'text', text: output.updatedOutput }, ...blocks] }
 }
 
-/** Whether the host has no field that replaces a tool result, so a rewriteOutput never reaches the model. */
+/** Whether the host has no field that replaces a tool result, so a rewriteOutput never reaches the model. VS Code is one: its PostToolUse reads only `additionalContext` and a block (see bridges/vscode_hooks.ts, which returns `{}` for a rewrite). Codex is the other: its PostToolUse has no `updatedToolOutput` (codex-rs/hooks/src/schema.rs, read 2026-12-06; its one replacement field, `updatedMCPToolOutput`, is for MCP tools). A handler that holds something it must deliver (an evidence receipt) sends it as context there instead of folding it into a rewrite. */
 export function dropsResultRewriteOn(harness: HarnessName): boolean {
-  // VS Code and Codex; a handler that must deliver a receipt sends it as context there, not in a rewrite.
   return harness === 'vscode' || harness === 'codex'
 }
 
@@ -289,7 +288,7 @@ export function emitRewriteIfChanged(original: string, emitted: string, detail: 
   return emitRewrite(emitted, detail)
 }
 
-/** {@link emitRewrite} with `context` beside the body; the saving is net of it. A passing host drops it. */
+/** {@link emitRewrite} with `context` delivered beside the rewritten body instead of inside it (see the `context` field of HookOutput's `rewriteOutput`). The saving booked is net of the context, because those bytes reach the model too. Where emitRewrite passes instead (VS Code, Codex), the context goes with it: it describes a rewrite that never happened. */
 export function emitRewriteWithContext(updatedOutput: string, context: string, detail: string, savings: RewriteSavings): HookOutput {
   const out = emitRewrite(updatedOutput, detail, { ...savings, originalBytes: savings.originalBytes - Buffer.byteLength(context, 'utf-8') })
   return out.hookType === 'rewriteOutput' ? { ...out, context } : out

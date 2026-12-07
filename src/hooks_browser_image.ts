@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { registerHook, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { dropsResultRewrite, emitRewrite, getToolName, passOutput } from './hooks_common.js'
+import { emitRewrite, getToolName, passOutput } from './hooks_common.js'
 import { loadConfig } from './config.js'
 import { formatShrinkSummary, imageQualifiesForShrink, probeImageMeta, shrinkImage, visionTokens, visionTokensSaved } from './image_shrink.js'
 import { BROWSER_TOOL_RE } from './mcp_compress_packs.js'
@@ -117,15 +117,13 @@ export async function postBrowserImageHandler(event: HookEvent): Promise<HookOut
     if (blocks === null || blocks.length === 0) return passOutput()
 
     let anyChanged = false
-    // A host that drops the rewrite delivers the original bytes, so no saving is booked for them.
-    const rewriteDelivered = !dropsResultRewrite()
     const parts: string[] = []
     for (const block of blocks) {
       if (block.type === 'image') {
         const { text, changed, savedBytes, savedTokens } = await shrinkImageBlock(block)
         if (changed) {
           anyChanged = true
-          if (rewriteDelivered) recordStat('image_shrink', savedBytes, savedTokens, undefined, toolName)
+          recordStat('image_shrink', savedBytes, savedTokens, undefined, toolName)
         }
         parts.push(text)
       } else if (block.type === 'text' && typeof block.text === 'string') {
@@ -134,7 +132,7 @@ export async function postBrowserImageHandler(event: HookEvent): Promise<HookOut
           anyChanged = true
           // Measured against the string this loop actually emits, the same way emitRewrite computes its savings, rather than from the notice constant: a hand-written figure beside an emit is the per-branch fragility that has produced a wrong credit here before. Without this the tab-context dedup shipped a real saving and recorded nothing at all, so `token-goat stats` showed a total that omitted the whole mechanism while the image branch beside it was credited.
           const savedBytes = Buffer.byteLength(block.text, 'utf-8') - Buffer.byteLength(text, 'utf-8')
-          if (savedBytes > 0 && rewriteDelivered) recordStat('browser_tab_dedup', savedBytes, savedTokensFromBytes(savedBytes), undefined, toolName)
+          if (savedBytes > 0) recordStat('browser_tab_dedup', savedBytes, savedTokensFromBytes(savedBytes), undefined, toolName)
         }
         parts.push(text)
       } else {
