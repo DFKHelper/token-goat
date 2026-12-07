@@ -1,7 +1,7 @@
 /** Read/render side of Batch S's hook wall-clock timing: `token-goat stats --hooks` and `doctor`'s Hook latency check both go through hookLatencyBreakdown(). Kept out of stats.ts on purpose. relay.ts's relayInProcess imports recordStat from stats.ts on every hook invocation, which the hook entry bundle's regression-ceiling guard (tests/guards/dist_chunks_deduped.test.ts) therefore loads eagerly for every hook call. This module is CLI/doctor-only -- nothing on the hook path calls it -- so a separate chunk keeps it out of that eager set instead of riding along with stats.ts just because it happens to read the same table. */
 
 import type { SqliteDatabase } from './sqlite_driver.js'
-import { readGlobalDb, statsHasDurationColumn, statsHasHarnessColumn, HOOK_STATS_RETENTION_DAYS } from './stats.js'
+import { readGlobalDb, statsHasAttributionColumns, statsHasDurationColumn, statsHasHarnessColumn, HOOK_STATS_RETENTION_DAYS } from './stats.js'
 import { countNoun } from './util.js'
 
 /** Nearest-rank percentile of an ascending-sorted array. 0 for an empty array. */
@@ -19,10 +19,12 @@ export function formatAgeSeconds(seconds: number): string {
   return `${Math.floor(seconds / 86400)}d ago`
 }
 
-/** One (event, harness) pair's latency summary over the rows stats.ts's pruneHookStats has not yet aged out. */
+/** One (event, harness, tool) group's latency over the rows pruneHookStats has not yet aged out. */
 export interface HookLatencyRow {
   event: string
   harness: string
+  /** The tool the call concerned; empty when the row names none. */
+  tool: string
   count: number
   median_ms: number
   p95_ms: number
@@ -30,25 +32,29 @@ export interface HookLatencyRow {
   newest_ts: number
 }
 
-/** Per-(event, harness) hook latency breakdown: how many invocations, the median/p95/slowest duration, and how recently one was recorded -- the "how many, median, p95, slowest, how recent" surface Batch S asks for. Reads raw `stats` rows directly rather than through summarize()'s byte/token aggregation, since `duration_ms` is a distribution summarize() has no notion of. Bounded by stats.ts's pruneHookStats retention window, so this never scans more than a few days of hook traffic regardless of how long the install has run. Sorted worst-p95-first so a bad tail is the first thing a reader sees. Returns `[]` on any error (including a database that predates the `duration_ms` column), never throws -- this is a diagnostic view, not a path anything else depends on. */
+/** Per-(event, harness, tool) latency: count, median, p95, max, recency, worst p95 first. Never throws. */
 export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string): HookLatencyRow[] {
   try {
     const db = testDb ?? readGlobalDb(homeDir)
     if (!statsHasDurationColumn(db)) return []
     const harnessExpr = statsHasHarnessColumn(db) ? "COALESCE(harness, '')" : "''"
+    const toolExpr = statsHasAttributionColumns(db) ? "COALESCE(tool, '')" : "''"
     const rows = db
       .prepare(
-        `SELECT kind, ${harnessExpr} AS harness, duration_ms, ts FROM stats
+        `SELECT kind, ${harnessExpr} AS harness, ${toolExpr} AS tool, duration_ms, ts FROM stats
          WHERE kind LIKE 'hook:%' AND duration_ms IS NOT NULL ORDER BY ts DESC`,
       )
-      .all() as Array<{ kind: string; harness: string; duration_ms: number; ts: number }>
-    const grouped = new Map<string, { event: string; harness: string; durations: number[]; newest_ts: number }>()
+      .all() as Array<{ kind: string; harness: string; tool: string; duration_ms: number; ts: number }>
+    const grouped = new Map<
+      string,
+      { event: string; harness: string; tool: string; durations: number[]; newest_ts: number }
+    >()
     for (const row of rows) {
       const event = row.kind.slice('hook:'.length)
-      const key = `${event}::${row.harness}`
+      const key = `${event}::${row.harness}::${row.tool}`
       let g = grouped.get(key)
       if (g === undefined) {
-        g = { event, harness: row.harness, durations: [], newest_ts: row.ts }
+        g = { event, harness: row.harness, tool: row.tool, durations: [], newest_ts: row.ts }
         grouped.set(key, g)
       }
       g.durations.push(row.duration_ms)
@@ -60,6 +66,7 @@ export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string):
         return {
           event: g.event,
           harness: g.harness,
+          tool: g.tool,
           count: sorted.length,
           median_ms: percentile(sorted, 50),
           p95_ms: percentile(sorted, 95),
@@ -85,7 +92,7 @@ export function renderHookLatencyStats(testDb?: SqliteDatabase, homeDir?: string
   for (const r of rows) {
     const age = formatAgeSeconds(Math.max(0, nowTs - r.newest_ts))
     console.log(
-      `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}`,
+      `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} ${(r.tool || '-').padEnd(16)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}`,
     )
   }
 }

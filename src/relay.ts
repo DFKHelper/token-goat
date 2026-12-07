@@ -16,6 +16,8 @@ import { HOOK_EVENTS, type HookEventName, type HookOutput } from './types.js'
 import { loadSessionState, saveSessionState } from './session_store.js'
 import { setTranscriptPath } from './session.js'
 import { HOOK_PROBE_ENV, recordStat } from './stats.js'
+import { COPILOT_CLI_TOOL_NAME_MAP } from './copilot_tool_names.js'
+import { ownGet } from './own_lookup.js'
 import { readStdinJson } from './stdin_json.js'
 import { shouldSuppressDuplicateVscodeHook } from './vscode_duplicate.js'
 import { NATIVE_FALLBACK_ENV, writeHookStdout } from './hook_watchdog.js'
@@ -209,11 +211,23 @@ export function relayInProcess(eventName: string, rawPayload: unknown, harnessWa
   })
 }
 
+/** The tool a hook call concerns: `tool_name`, else Copilot's `toolName` mapped to its canonical name. */
+function hookToolName(rawPayload: unknown): string | undefined {
+  if (rawPayload === null || typeof rawPayload !== 'object') return undefined
+  const { tool_name: claudeName, toolName: copilotName } = rawPayload as { tool_name?: unknown; toolName?: unknown }
+  if (typeof claudeName === 'string') return claudeName
+  if (typeof copilotName === 'string') return ownGet(COPILOT_CLI_TOOL_NAME_MAP, copilotName) ?? copilotName
+  return undefined
+}
+
 /** One {@link relayInProcess} call, run once {@link awaitTurn} lets it start. */
 async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: number | undefined, receivedAt: number, elapsedMs: () => number, afterReply?: (work: () => void) => void, detail?: string, probe = false): Promise<string> {
   if (!isHookEventName(eventName)) {
     return '{}'
   }
+  // queue_ms: wait behind earlier calls, from relayInProcess entry to this turn starting. limit: queue_ms excludes hook_server buffering; revisit-when: that buffering enters scope
+  const queueMs = Math.max(0, Date.now() - receivedAt)
+  const tool = hookToolName(rawPayload)
   // Wall-clock from process start, not from this line: what a harness actually waits on is everything since `node` began -- module load and import resolution included -- not just dispatch, which used to be all this recorded (~28ms of an ~89ms real wait, confirmed against an external stopwatch on the production shim). `performance.now()` reads elapsed time since `performance.timeOrigin` (process start), so reading it once in the finally block below, rather than diffing two timestamps taken inside this function, is what makes the total include everything before this function ever ran -- true for every synchronous call, and for an async-detached one whose caller did not pass `harnessWaitMs`.
   let spentEvent: ReturnType<typeof buildEvent> | undefined
   try {
@@ -282,7 +296,7 @@ async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: n
     const durationMs = harnessWaitMs ?? elapsedMs()
     // A diagnostic's own call (HOOK_PROBE_ENV) is not one the harness made, so it leaves no row to be counted as one.
     const record = (): void => {
-      if (!probe) recordStat(`hook:${eventName}`, 0, 0, undefined, detail, undefined, durationMs)
+      if (!probe) recordStat(`hook:${eventName}`, 0, 0, undefined, detail, undefined, durationMs, tool, queueMs)
     }
     if (afterReply) afterReply(record)
     else record()

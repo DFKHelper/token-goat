@@ -420,7 +420,9 @@ CREATE TABLE IF NOT EXISTS stats (
   harness TEXT,
   traceparent TEXT,
   tg_version TEXT,
-  duration_ms INTEGER
+  duration_ms INTEGER,
+  tool TEXT,
+  queue_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_stats_ts ON stats(ts);
 CREATE INDEX IF NOT EXISTS idx_stats_kind ON stats(kind);
@@ -500,6 +502,17 @@ function migrateGlobalSchema(db: SqliteDatabase): void {
   // What the caller actually waited on, in whole milliseconds: relayInProcess's (relay.ts) own end-to-end processing time for a synchronous call, or the Claude Code shim's async-detach marker time for a call the harness stopped waiting on early (see relayInProcess's harnessWaitMs parameter) -- one meaning for every row this column holds, never a mix of the two per row. Nullable: a row from before this column existed, or one written for an event the caller could not time without re-blocking, carries no measurement rather than a manufactured zero.
   try {
     db.exec('ALTER TABLE stats ADD COLUMN duration_ms INTEGER')
+  } catch (err) {
+    if (!(err instanceof Error) || !/duplicate column/i.test(err.message)) throw err
+  }
+  // Nullable and unbackfilled, as for duration_ms above: an older row gets no guessed tool or queue time.
+  try {
+    db.exec('ALTER TABLE stats ADD COLUMN tool TEXT')
+  } catch (err) {
+    if (!(err instanceof Error) || !/duplicate column/i.test(err.message)) throw err
+  }
+  try {
+    db.exec('ALTER TABLE stats ADD COLUMN queue_ms INTEGER')
   } catch (err) {
     if (!(err instanceof Error) || !/duplicate column/i.test(err.message)) throw err
   }
@@ -915,6 +928,22 @@ export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void 
   }
 }
 
+/** Probe for the `tool` and `queue_ms` columns; both must exist, see {@link statsHasDurationColumn}. */
+const _attributionColumnsByDb = new WeakMap<object, boolean>()
+export function statsHasAttributionColumns(db: SqliteDatabase): boolean {
+  const cached = _attributionColumnsByDb.get(db as unknown as object)
+  if (cached !== undefined) return cached
+  let present: boolean
+  try {
+    const names = (db.prepare('PRAGMA table_info(stats)').all() as { name?: string }[]).map((c) => c.name)
+    present = names.includes('tool') && names.includes('queue_ms')
+  } catch {
+    present = false
+  }
+  _attributionColumnsByDb.set(db as unknown as object, present)
+  return present
+}
+
 /** Record a stat event in the global database. Silently no-ops on any error so hook paths are never blocked. Pass `_testDb` in tests to inject a pre-initialized database. */
 export function recordStat(
   kind: string,
@@ -924,6 +953,8 @@ export function recordStat(
   detail?: string,
   traceparent?: string,
   durationMs?: number,
+  tool?: string,
+  queueMs?: number,
 ): void {
   // A diagnostic's own hook call (doctor's preToolUse check, the headless probe) is not one the harness made: it leaves no row, and on a machine nothing was indexed on it must not create the ledger either.
   if (_testDb === undefined && process.env[HOOK_PROBE_ENV] === '1') return
@@ -950,6 +981,16 @@ export function recordStat(
     if (durationMs !== undefined && statsHasDurationColumn(db)) {
       cols.push('duration_ms')
       vals.push(Math.round(durationMs))
+    }
+    if (statsHasAttributionColumns(db)) {
+      if (tool !== undefined) {
+        cols.push('tool')
+        vals.push(tool)
+      }
+      if (queueMs !== undefined) {
+        cols.push('queue_ms')
+        vals.push(Math.round(queueMs))
+      }
     }
     db.prepare(
       `INSERT INTO stats (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,

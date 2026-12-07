@@ -10,6 +10,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import {
   recordStat,
   pruneHookStats,
+  summarize,
   GLOBAL_SCHEMA_SQL,
   HOOK_STATS_RETENTION_DAYS,
 } from '../src/stats.js'
@@ -195,6 +196,66 @@ describe('stats duration_ms column and hook latency (Batch S)', () => {
       { kind: 'hook:pre_tool_use', duration_ms: 40 },
       { kind: 'read_replacement', duration_ms: null },
     ])
+    db.close()
+  })
+
+  it('adds tool and queue_ms to a database an older release created', () => {
+    const { customHome, dbPath } = makeHome('tg-attribution-migrate-')
+    homes.push(customHome)
+
+    const old = new Database(dbPath)
+    old.exec(PRE_DURATION_SCHEMA_SQL)
+    old.close()
+
+    hookLatencyBreakdown(undefined, customHome)
+    closeAllDbs()
+
+    expect(columnNames(dbPath)).toContain('tool')
+    expect(columnNames(dbPath)).toContain('queue_ms')
+  })
+
+  it('writes the duration and drops tool and queue_ms on a table that lacks them', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-attribution-legacy-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(PRE_DURATION_SCHEMA_SQL)
+    db.exec('ALTER TABLE stats ADD COLUMN duration_ms INTEGER')
+
+    recordStat('hook:pre_tool_use', 0, 0, db, undefined, undefined, 42, 'Edit', 7)
+
+    const rows = db.prepare('SELECT kind, duration_ms FROM stats').all() as { kind: string; duration_ms: number | null }[]
+    expect(rows).toEqual([{ kind: 'hook:pre_tool_use', duration_ms: 42 }])
+    db.close()
+  })
+
+  it('groups hook latency by tool, so two tools under one event are two rows', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-attribution-group-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(GLOBAL_SCHEMA_SQL)
+    recordStat('hook:pre_tool_use', 0, 0, db, undefined, undefined, 10, 'Edit', 1)
+    recordStat('hook:pre_tool_use', 0, 0, db, undefined, undefined, 20, 'Bash', 2)
+
+    const rows = hookLatencyBreakdown(db)
+      .map((r) => ({ tool: r.tool, count: r.count }))
+      .sort((a, b) => a.tool.localeCompare(b.tool))
+    expect(rows).toEqual([
+      { tool: 'Bash', count: 1 },
+      { tool: 'Edit', count: 1 },
+    ])
+    db.close()
+  })
+
+  it('keeps hook: rows out of total_events and counts them in hook_calls', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-attribution-summary-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(GLOBAL_SCHEMA_SQL)
+    recordStat('hook:pre_tool_use', 0, 0, db, undefined, undefined, 10, 'Edit', 1)
+    db.prepare("INSERT INTO stats (ts, kind, bytes_saved, tokens_saved) VALUES (?, 'read_replacement', 400, 100)").run(
+      Math.floor(Date.now() / 1000),
+    )
+
+    const summary = summarize(30, db)
+    expect(summary.total_events).toBe(1)
+    expect(summary.hook_calls).toBe(1)
     db.close()
   })
 })

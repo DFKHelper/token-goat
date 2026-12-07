@@ -117,6 +117,8 @@ describe('relayInProcess records total wall-clock since process start, not just 
       undefined,
       undefined,
       fakeElapsedSinceProcessStart,
+      undefined,
+      expect.any(Number),
     )
     const row = latestHookRow()
     expect(row?.duration_ms).toBe(Math.round(fakeElapsedSinceProcessStart))
@@ -138,7 +140,7 @@ describe('relayInProcess records what the harness actually waited on, not always
       performance.now = originalNow
     }
 
-    expect(recordStatSpy).toHaveBeenCalledWith('hook:subagent_stop', 0, 0, undefined, undefined, undefined, harnessWaitMs)
+    expect(recordStatSpy).toHaveBeenCalledWith('hook:subagent_stop', 0, 0, undefined, undefined, undefined, harnessWaitMs, undefined, expect.any(Number))
     const row = latestHookRow()
     expect(row?.duration_ms).toBe(Math.round(harnessWaitMs))
   })
@@ -155,7 +157,7 @@ describe('relayInProcess records what the harness actually waited on, not always
       performance.now = originalNow
     }
 
-    expect(recordStatSpy).toHaveBeenCalledWith('hook:notification', 0, 0, undefined, undefined, undefined, fakeElapsed)
+    expect(recordStatSpy).toHaveBeenCalledWith('hook:notification', 0, 0, undefined, undefined, undefined, fakeElapsed, undefined, expect.any(Number))
     const row = latestHookRow()
     expect(row?.duration_ms).toBe(Math.round(fakeElapsed))
   })
@@ -177,5 +179,36 @@ describe('relayInProcess hands its stats row to a caller that answers first', ()
     expect(hookRowCount()).toBe(0)
     deferred[0]!()
     expect(latestHookRow()).toEqual({ kind: 'hook:notification', duration_ms: 42 })
+  })
+})
+
+describe('relayInProcess records the tool and queue time behind each hook row', () => {
+  function latestHookAttribution(): { kind: string; tool: string | null; queue_ms: number | null } | undefined {
+    const db = getDb(path.join(dataDirForHome(home), 'global.db'))
+    return db
+      .prepare("SELECT kind, tool, queue_ms FROM stats WHERE kind LIKE 'hook:%' ORDER BY rowid DESC LIMIT 1")
+      .get() as { kind: string; tool: string | null; queue_ms: number | null } | undefined
+  }
+
+  // FORMAT-DERIVED: Claude Code tool_name, read by hook_adapters.ts:425-448.
+  it('takes the tool from a Claude Code payload tool_name', async () => {
+    registerHook('pre_tool_use', () => ({ hookType: 'pass' }))
+    await relayInProcess('pre_tool_use', { session_id: 's1', tool_name: 'Edit' })
+    expect(latestHookAttribution()?.tool).toBe('Edit')
+  })
+
+  // FORMAT-DERIVED: Copilot CLI toolName, mapped by copilot_tool_names.ts:2-6 (bash -> Bash).
+  it('takes the tool from a Copilot CLI payload toolName, mapped to its canonical name', async () => {
+    registerHook('pre_tool_use', () => ({ hookType: 'pass' }))
+    await relayInProcess('pre_tool_use', { session_id: 's1', toolName: 'bash' })
+    expect(latestHookAttribution()?.tool).toBe('Bash')
+  })
+
+  it('records queue_ms as a non-negative whole number of milliseconds', async () => {
+    registerHook('notification', () => ({ hookType: 'pass' }))
+    await relayInProcess('notification', { session_id: 's1' })
+    const queueMs = latestHookAttribution()?.queue_ms
+    expect(Number.isInteger(queueMs)).toBe(true)
+    expect(queueMs!).toBeGreaterThanOrEqual(0)
   })
 })

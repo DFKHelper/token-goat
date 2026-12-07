@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Added
 
+- **`stats --hooks` shows the tool behind each hook latency row.** Each row records the tool a hook call concerned and how long the call queued before it ran. A database an older release created gains both columns on its next open; rows from before then show no tool.
 - **`doctor` fails a host whose hooks are wired but recorded no call in the last 7 days.** Each host gets a `Hook activity` row that says to start a session in that host and run doctor again. The row is a WARN, saying the hook calls are unknown, when the stats file is missing, cannot be read, or lacks the harness column.
 - **`stats` shows hook calls on their own line.** A `Hook calls` line appears in the short and rich views. `stats --json` gains a `hook_calls` field, which is `null` when the totals are unknown.
 - **`doctor` checks the Copilot CLI hooks folder for a `version` other than 1.** Copilot CLI refuses such a file, so its hooks never run. `doctor` fails on that file, and warns when the `version` is missing or null.
