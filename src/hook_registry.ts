@@ -5,7 +5,7 @@ import { registerReset } from './reset.js'
 import { foldToolName } from './tool_name_fold.js'
 import { recordUnmappedTool, recordStatWriteFailure } from './stats.js'
 import type { HookEventName, HookOutput } from './types.js'
-import { dropsResultRewriteOn, getFilePaths, replaceToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, BODY_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
+import { getFilePaths, replaceToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, BODY_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
 import { isShrunkImagePayload, serializeVscodeOutput } from './bridges/vscode_hooks.js'
 import { serializeAntigravityOutput } from './bridges/antigravity_hooks.js'
 
@@ -259,17 +259,14 @@ export function serializeOutput(
         },
       })
     case 'rewriteOutput':
-      // Codex's PostToolUse has no updatedToolOutput and its wire struct denies unknown fields, so that field is left out there.
       return JSON.stringify({
         hookSpecificOutput: {
           hookEventName: 'PostToolUse',
           // A block array is emitted only when the handler built one, and only for Claude Code: every other harness token-goat bridges to reads this field as a plain string into a text block of its own, so handing it an array there is the same mistake in the other direction. See HookOutput's `updatedBlocks` for the capture that proves Claude Code takes the array.
-          ...(dropsResultRewriteOn(harness) ? {} : {
-            updatedToolOutput:
-              output.updatedBlocks !== undefined && harness === 'claudecode'
-                ? output.updatedBlocks
-                : shapedUpdatedToolOutput(output.updatedOutput, harness, event),
-          }),
+          updatedToolOutput:
+            output.updatedBlocks !== undefined && harness === 'claudecode'
+              ? output.updatedBlocks
+              : shapedUpdatedToolOutput(output.updatedOutput, harness, event),
           ...(output.context !== undefined ? { additionalContext: output.context } : {}),
         },
       })
