@@ -96,6 +96,9 @@ describe.skipIf(!canRun)('semantic on the bundled WebAssembly runtime, from an i
     for (const name of Object.keys(vecManifest.optionalDependencies ?? {})) {
       if (fs.existsSync(path.join(ROOT, 'node_modules', name))) copyPackage(name)
     }
+    // Resolution climbs every ancestor node_modules of the temp root; on this machine C:/node_modules is a link to the checkout's, which holds onnxruntime-node. An exports map with no entries stops resolution at this copy and fails it, the outcome an install without the package has.
+    fs.mkdirSync(path.join(pkg, 'node_modules', 'onnxruntime-node'), { recursive: true })
+    fs.writeFileSync(path.join(pkg, 'node_modules', 'onnxruntime-node', 'package.json'), JSON.stringify({ name: 'onnxruntime-node', version: '0.0.0', exports: {} }))
   }, 60_000)
 
   afterAll(() => {
