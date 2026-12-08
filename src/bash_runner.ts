@@ -324,6 +324,9 @@ function decode(buf: Buffer | string | null | undefined): string {
   return typeof buf === 'string' ? buf : buf.toString('utf8')
 }
 
+/** Ms the output pipes may stay open after the shell exits before a process still holding them is ended. */
+export const PIPE_DRAIN_GRACE_MS = 1000
+
 /** Run *command* with output capture, apply *filter*, print the compressed view. `argv` is the dispatch argv the filter was selected from (see {@link resolveFilter}), NOT re-derived here. */
 async function wrapAndCompress(
   command: string,
@@ -353,10 +356,14 @@ async function wrapAndCompress(
   const heartbeat = scheduleHeartbeat(startTime, opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS, (elapsed) => {
     writeStderr(`[token-goat compress] still running, ${elapsed}s elapsed\n`)
   })
+  // Ends this run's whole tree; the deadline and the drain grace both end it through here.
+  const endTree = (): void => {
+    owned.kill()
+  }
   const timeoutHandle = setTimeout(() => {
     // A shell that already exited keeps its own status (its descendant holding the pipes is what the deadline ends); one still running is a timeout.
     timedOut = child.exitCode === null && child.signalCode === null
-    owned.kill()
+    endTree()
     // A descendant that was reparented away from the shell can hold the pipes open past the shell's death and 'close' would never fire: once the shell is gone (now, or when its exit event arrives after the kill) stop reading them so the run settles as a timeout.
     const stopReading = (): void => {
       child.stdout?.destroy()
@@ -365,6 +372,18 @@ async function wrapAndCompress(
     if (child.exitCode !== null || child.signalCode !== null) stopReading()
     else child.once('exit', stopReading)
   }, timeout * 1000)
+  // Once the shell has exited, a descendant still holding the pipes keeps 'close' pending until the deadline: end it after the drain grace and say so in the output.
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
+  let heldPipesEnded = false
+  child.once('exit', () => {
+    if (timedOut) return
+    drainTimer = setTimeout(() => {
+      heldPipesEnded = true
+      endTree()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }, PIPE_DRAIN_GRACE_MS)
+  })
 
   const onData = (sink: CaptureSink) => (chunk: Buffer): void => {
     heartbeat.onOutput()
@@ -388,6 +407,7 @@ async function wrapAndCompress(
   })
   heartbeat.stop()
   clearTimeout(timeoutHandle)
+  clearTimeout(drainTimer)
   if (opts.endTreeAfterExit === true) owned.endLeftovers()
   owned.release()
   // Release the caller's stdin explicitly instead of relying on the pipe's own cleanup, so a library caller's event loop is never held open by it.
@@ -404,6 +424,7 @@ async function wrapAndCompress(
 
   if (spawnError !== null) stderrText = (stderrText ? stderrText + '\n' : '') + `[token-goat: ${displaySafeText((spawnError as Error).message)}]`
   const end = normalizeChildEnd(code, signal, process.platform, origin)
+  if (heldPipesEnded) stderrText = (stderrText ? stderrText + '\n' : '') + '[token-goat: a background process kept the output pipes open after the shell exited; the pipes were closed and the processes it could find were ended]'
   let exitCode: number
   if (timedOut) {
     exitCode = 124

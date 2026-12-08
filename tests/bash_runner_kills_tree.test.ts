@@ -7,7 +7,7 @@ import * as path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { run, runRaw } from '../src/bash_runner.js'
+import { PIPE_DRAIN_GRACE_MS, run, runRaw } from '../src/bash_runner.js'
 import { psBinary } from '../src/process_gone.js'
 import { BUNDLE, tgIsolatedEnv } from './helpers/bundle.js'
 import { killIfCommandLine, type KillOptions } from './helpers/kill_if_command_line.js'
@@ -211,6 +211,42 @@ describe('a timeout settles even when the shell has already exited', () => {
     await new Promise<void>((resolve) => setImmediate(resolve))
     vi.advanceTimersByTime(RUNNER_TIMEOUT_SECONDS * 1000)
     expect(await started, 'the shell exited 0 before the deadline, so that status is the result').toBe(0)
+    pending = undefined
+  })
+})
+
+describe('a descendant that keeps the output pipes after the shell exits', () => {
+  it('is ended after the drain grace, so the run settles before the deadline and the output says so', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-runner-tree-'))
+    const holder = path.join(dir, 'grandchild.cjs')
+    fs.writeFileSync(holder, GRANDCHILD_SCRIPT)
+    spawned.length = 0
+    const output: string[] = []
+    let settled = false
+    const started = run(`${quoted(process.execPath)} ${quoted(holder)} ${quoted(dir)} & echo held`, {
+      filterName: 'generic',
+      timeout: RUNNER_TIMEOUT_SECONDS,
+      writeStdout: (s: string) => { output.push(s) },
+      writeStderr: (s: string) => { output.push(s) },
+    })
+    pending = started
+    started.then(() => { settled = true }, () => { settled = true })
+    const pidFile = path.join(dir, 'gc.pid')
+    await pollUntil(() => fs.existsSync(pidFile))
+    const holderPid = Number(fs.readFileSync(pidFile, 'utf8'))
+    grandchildPid = holderPid
+    const shell = spawned[0] as ChildProcess
+    if (shell.exitCode === null && shell.signalCode === null) await exitOf(shell)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(settled, 'the held pipe keeps the run pending once the shell has exited').toBe(false)
+    const calls = passes.length
+    vi.advanceTimersByTime(PIPE_DRAIN_GRACE_MS)
+    expect(passes.length, 'the grace makes a synchronous process call that ends the held tree').toBeGreaterThan(calls)
+    await pollUntil(() => settled)
+    expect(await started, 'the shell exited 0, and that status is the result').toBe(0)
+    expect(output.join(''), 'the output says a background process was ended').toContain('kept the output pipes open after the shell exited')
+    await pollUntil(() => !alive(holderPid))
     pending = undefined
   })
 })
