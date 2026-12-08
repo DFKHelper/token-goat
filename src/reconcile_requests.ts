@@ -134,7 +134,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       }
       const top = await runGitAsyncLazy(['rev-parse', '--show-toplevel'], { cwd: projectDir, timeoutMs: 5000 })
       progressed()
-      // A git that ran past its 5 s budget has not said this is no repository; dropping the request there lost the branch switch the hook had handed over, so the project goes back for the next cycle. A directory that is gone cannot be entered at all, so that spawn failure is no answer about a repository and the request is dropped as before.
+      // A git past its 5 s budget has not answered: held for a back-off retry. A gone directory is dropped.
       if (top.unfinished && fs.existsSync(projectDir)) {
         const failures = (retry?.failures ?? 0) + 1
         const waitCycles = Math.min(2 ** (failures - 1), GIT_TIMEOUT_BACKOFF_CAP_CYCLES)

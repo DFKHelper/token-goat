@@ -118,7 +118,7 @@ describe('a reconcile request whose sweep git could not list', () => {
     expect(fs.existsSync(reconcileRequestPathFor(_testDataDir))).toBe(false)
   })
 
-  it('goes back for the next cycle when ls-files is killed by a signal', async () => {
+  it('goes back for a later sweep when ls-files is killed by a signal', async () => {
     git.answer = (args) => (args[0] === 'ls-files' ? SIGNAL_KILLED : ok(`${projectDir}\n`))
     appendReconcileRequest(_testDataDir, projectDir)
     expect(await drainReconcileRequestsAsync(_testDataDir)).toBe(1)
