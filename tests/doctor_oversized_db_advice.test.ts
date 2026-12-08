@@ -271,6 +271,34 @@ describe('tableRowEstimates bound and plan', () => {
       ],
     })
   })
+
+  // HAND-DERIVED: a generated column named rowid hides the rowid alias; the real rowids are 1 to 3.
+  it('bounds a table by its real rowid when a generated column is named rowid', () => {
+    const dbPath = path.join(tempDir(), 'global.db')
+    const db = new Database(dbPath)
+    try {
+      db.exec('CREATE TABLE gen_t (a INTEGER, rowid INTEGER GENERATED ALWAYS AS (a * 10) VIRTUAL)')
+      db.exec('INSERT INTO gen_t (a) VALUES (1), (2), (3)')
+    } finally {
+      db.close()
+    }
+
+    expect(tableRowEstimates(dbPath)).toEqual({ tables: [{ table: 'gen_t', rows: 3 }] })
+  })
+
+  // HAND-DERIVED: an upper-case ROWID column hides the rowid alias; the real rowids are 1 to 2.
+  it('bounds a table by its real rowid when a user column is named ROWID', () => {
+    const dbPath = path.join(tempDir(), 'global.db')
+    const db = new Database(dbPath)
+    try {
+      db.exec('CREATE TABLE upper_t (ROWID INTEGER, v TEXT)')
+      db.exec("INSERT INTO upper_t (ROWID, v) VALUES (900, 'a'), (901, 'b')")
+    } finally {
+      db.close()
+    }
+
+    expect(tableRowEstimates(dbPath)).toEqual({ tables: [{ table: 'upper_t', rows: 2 }] })
+  })
 })
 
 describe('tableRowEstimates error path', () => {

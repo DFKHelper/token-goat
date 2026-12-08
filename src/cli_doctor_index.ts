@@ -103,7 +103,7 @@ export function minRowidSql(table: string, rowidName: RowidName = 'rowid'): stri
 
 /** The first rowid name that no column of the table hides, or undefined when every name is a column. */
 function rowidNameFor(db: ReturnType<typeof openReadonlySqlite>, table: string): RowidName | undefined {
-  const columns = new Set((db.prepare(`PRAGMA table_info(${quoteIdent(table)})`).all() as Array<{ name: string }>).map((c) => c.name.toLowerCase()))
+  const columns = new Set((db.prepare(`PRAGMA table_xinfo(${quoteIdent(table)})`).all() as Array<{ name: string }>).map((c) => c.name.toLowerCase()))
   return ROWID_NAMES.find((name) => !columns.has(name))
 }
 
