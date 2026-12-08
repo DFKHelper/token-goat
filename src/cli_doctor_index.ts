@@ -87,12 +87,27 @@ export interface TableRowEstimates {
   unavailable?: string
 }
 
-/** The estimator's per-table statement: one seek to the highest rowid; a bound while rowids are positive. */
-export function maxRowidSql(table: string): string {
-  return `SELECT max(rowid) AS n FROM ${quoteIdent(table)}`
+/** The names SQLite answers to for a table's rowid; a user column of the same name hides that name. */
+const ROWID_NAMES = ['rowid', '_rowid_', 'oid'] as const
+type RowidName = (typeof ROWID_NAMES)[number]
+
+/** The highest rowid, read by one seek: the top of a table's rowid span. */
+export function maxRowidSql(table: string, rowidName: RowidName = 'rowid'): string {
+  return `SELECT max(${rowidName}) AS n FROM ${quoteIdent(table)}`
 }
 
-/** Largest tables by row upper bound: highest rowid per table, one seek. Gaps and deletes overstate it. */
+/** The lowest rowid, read by one seek: with maxRowidSql it bounds rows when a rowid is below one. */
+export function minRowidSql(table: string, rowidName: RowidName = 'rowid'): string {
+  return `SELECT min(${rowidName}) AS n FROM ${quoteIdent(table)}`
+}
+
+/** The first rowid name that no column of the table hides, or undefined when every name is a column. */
+function rowidNameFor(db: ReturnType<typeof openReadonlySqlite>, table: string): RowidName | undefined {
+  const columns = new Set((db.prepare(`PRAGMA table_info(${quoteIdent(table)})`).all() as Array<{ name: string }>).map((c) => c.name.toLowerCase()))
+  return ROWID_NAMES.find((name) => !columns.has(name))
+}
+
+/** Largest tables by row upper bound from the rowid range, two seeks each. Gaps and deletes overstate it. */
 export function tableRowEstimates(dbPath: string, limit = 3): TableRowEstimates {
   let db: ReturnType<typeof openReadonlySqlite> | undefined
   try {
@@ -100,10 +115,20 @@ export function tableRowEstimates(dbPath: string, limit = 3): TableRowEstimates 
     // WITHOUT ROWID tables have no rowid to seek to, so they are left out rather than failing the whole read.
     const named = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND sql NOT LIKE 'CREATE VIRTUAL%' AND sql NOT LIKE '%WITHOUT ROWID%'`).all() as Array<{ name: string }>
     const tables: TableRowEstimate[] = []
-    // limit: max(rowid) bounds rows only for positive rowids. revisit-when: a writer inserts explicit rowids
+    // limit: rows is the rowid span, an upper bound. revisit-when: a caller needs exact counts
     for (const { name } of named) {
-      const row = db.prepare(maxRowidSql(name)).get() as { n: number | null } | undefined
-      if (row?.n) tables.push({ table: name, rows: row.n })
+      const alias = rowidNameFor(db, name)
+      // Every rowid name is a user column here, so this table has no rowid to bound by.
+      if (alias === undefined) continue
+      const row = db.prepare(maxRowidSql(name, alias)).get() as { n: number | null } | undefined
+      const high = row?.n
+      // A max(rowid) of zero or below bounds no row count, so the table is left out rather than listed.
+      if (typeof high !== 'number' || high <= 0) continue
+      const lowRow = db.prepare(minRowidSql(name, alias)).get() as { n: number | null } | undefined
+      const low = lowRow?.n
+      if (typeof low !== 'number') continue
+      // Integers from low to high are at most high - low + 1; with low at least 1, high alone bounds them.
+      tables.push({ table: name, rows: low < 1 ? high - low + 1 : high })
     }
     return { tables: tables.sort((a, b) => b.rows - a.rows).slice(0, limit) }
   } catch (error) {
@@ -121,7 +146,7 @@ function rowShareText(estimates: TableRowEstimates): string {
   return ` Biggest tables, by row upper bound: ${listed}.`
 }
 
-/** Names only recoverable space: no free pages means no VACUUM gain. Tables are row upper bounds. */
+/** VACUUM is needed because SQLite does not return freed pages to the OS after deletes. Rows: upper bounds. */
 export function oversizeDbMessage(
   dbPath: string,
   sizeBytes: number,

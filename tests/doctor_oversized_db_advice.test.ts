@@ -5,7 +5,7 @@ import * as path from 'node:path'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { checkDbExists, freelistBytes, maxRowidSql, oversizeDbMessage, tableRowEstimates } from '../src/cli_doctor_index.js'
+import { checkDbExists, freelistBytes, maxRowidSql, minRowidSql, oversizeDbMessage, tableRowEstimates } from '../src/cli_doctor_index.js'
 import { stripUnsafeSuggestions } from '../src/hint_suggestion_guard.js'
 import type * as SqliteQueryModule from '../src/sqlite_query.js'
 import { tempDir } from './helpers/temp-config.js'
@@ -204,6 +204,72 @@ describe('tableRowEstimates bound and plan', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('plans the lowest-rowid statement as a seek, never a scan', () => {
+    const db = new Database(sparseRowidDb())
+    try {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${minRowidSql('sparse_t')}`).all() as Array<{ detail: string }>
+      const detail = plan.map((row) => row.detail).join('\n')
+      expect(detail, 'the lowest-rowid statement must not scan the table').not.toMatch(/SCAN/)
+      expect(detail, 'the lowest-rowid statement must seek the table').toMatch(/SEARCH/)
+    } finally {
+      db.close()
+    }
+  })
+
+  // HAND-DERIVED: the rowids are set by this test; the bound follows from them alone.
+  it('bounds a table by its rowid span when a rowid is below one', () => {
+    const dbPath = path.join(tempDir(), 'mixed.db')
+    const db = new Database(dbPath)
+    try {
+      db.exec('CREATE TABLE mixed_t (v INTEGER)')
+      db.exec('INSERT INTO mixed_t (rowid, v) VALUES (-5, 1), (1, 2), (2, 3), (3, 4)')
+    } finally {
+      db.close()
+    }
+
+    // Rowids -5 to 3 hold at most 3 - (-5) + 1 = 9 rows; max(rowid) alone would print 3, an undercount.
+    expect(tableRowEstimates(dbPath)).toEqual({ tables: [{ table: 'mixed_t', rows: 9 }] })
+  })
+
+  // HAND-DERIVED: the rowids are set by this test, so the expected output follows from the rowid values alone.
+  it('claims no row bound for a table whose rowids are not positive', () => {
+    const dbPath = path.join(tempDir(), 'global.db')
+    const db = new Database(dbPath)
+    try {
+      db.exec('CREATE TABLE zero_t (v INTEGER)')
+      db.exec('INSERT INTO zero_t (rowid, v) VALUES (0, 1)')
+      db.exec('CREATE TABLE neg_t (v INTEGER)')
+      db.exec('INSERT INTO neg_t (rowid, v) VALUES (-5, 1), (-3, 2)')
+    } finally {
+      db.close()
+    }
+
+    // max(rowid) is -3 for neg_t: an 'at most -3 rows' line would be false, so neither table is listed.
+    expect(tableRowEstimates(dbPath)).toEqual({ tables: [] })
+  })
+
+  // HAND-DERIVED: the column names and values are set by this test; the real rowids are 1 to 3 and 1 to 4.
+  it('bounds a table by its real rowid when user columns are named rowid or _rowid_', () => {
+    const dbPath = path.join(tempDir(), 'global.db')
+    const db = new Database(dbPath)
+    // With a column named rowid, `max(rowid)` reads that column (902 here), not the table's rowids.
+    try {
+      db.exec('CREATE TABLE shadow_t (rowid INTEGER, v TEXT)')
+      db.exec("INSERT INTO shadow_t (rowid, v) VALUES (900, 'a'), (901, 'b'), (902, 'c')")
+      db.exec('CREATE TABLE shadow2_t (rowid INTEGER, _rowid_ INTEGER, v TEXT)')
+      db.exec("INSERT INTO shadow2_t (rowid, _rowid_, v) VALUES (500, 600, 'a'), (501, 601, 'b'), (502, 602, 'c'), (503, 603, 'd')")
+    } finally {
+      db.close()
+    }
+
+    expect(tableRowEstimates(dbPath)).toEqual({
+      tables: [
+        { table: 'shadow2_t', rows: 4 },
+        { table: 'shadow_t', rows: 3 },
+      ],
+    })
   })
 })
 
