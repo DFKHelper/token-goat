@@ -56,6 +56,7 @@ import {
   isFullRecallCommand,
   isRecallCommand,
   isTokenGoatOwnCommand,
+  headBoundedPipelineLines,
   pureFileReadPath,
   deliveredLineNumbers,
   isWholeFileDump,
@@ -330,6 +331,19 @@ async function maybeElideServedGenericOutput(
 
 const FAILURE_TRACE_FILTER_NAMES = new Set(['jest', 'vitest', 'node-test', 'pytest', 'dotnet'])
 
+/** True when a `| head -n N` body fits the byte cap: it then passes whole, with secret redaction only. */
+function isHeadBoundedWithinCap(cmd: string, output: string): boolean {
+  if (headBoundedPipelineLines(cmd) === null) return false
+  if (isTokenGoatOwnCommand(cmd) || isFullRecallCommand(cmd)) return false
+  let cfg: { enabled: boolean; max_bytes: number }
+  try {
+    cfg = loadConfig().bash_compress
+  } catch {
+    return false
+  }
+  return cfg.enabled && Buffer.byteLength(output, 'utf8') <= cfg.max_bytes
+}
+
 async function maybeCompressCompoundOutput(
   cmd: string,
   optedOut: boolean,
@@ -346,6 +360,14 @@ async function maybeCompressCompoundOutput(
   if (isFullRecallCommand(cmd)) return null
   // token-goat's own commands already print the narrow form, whatever launcher spelled them, so piping one through head or 2>&1 must not run it through generic compression.
   if (isTokenGoatOwnCommand(cmd)) return null
+  // Head-bounded output within the cap passes whole: only redaction runs, and no saving is booked.
+  if (isHeadBoundedWithinCap(cmd, output)) {
+    const redacted = redactSecrets(output)
+    if (redacted.count === 0) return null
+    // Fenced like the other Bash rewrites: the redacted bytes are the command's own output, and the cap clip keeps the closing tag.
+    const fenced = fenceRewriteWithinCap([{ text: redacted.text }])
+    return emitRewrite(fenced, 'bash')
+  }
   // Keep unrelated non-zero output verbatim. A dedicated test-runner filter preserves the failure details while distilling framework frames.
   const failedTestRun = exitCode !== null && exitCode !== 0
   if (failedTestRun && !isTestRunnerCommand(cmd)) return null
@@ -646,6 +668,8 @@ async function maybeEmitLargeUncompressedHint(
     (exitCode !== null && exitCode !== 0) ||
     // token-goat's own output is already the narrow form; telling the model to compress it is noise.
     isTokenGoatOwnCommand(cmd) ||
+    // Head-bounded output within the cap passes whole, so a size hint would only tell the model to compress what its command already bounded.
+    (isUnwrapped && isHeadBoundedWithinCap(cmd, output)) ||
     // a line-range read, piped or repeated, is already the narrow slice; compressing it saves nothing.
     extractLineRangeReadsCompound(cmd) !== null ||
     // nor does compressing a whole-file read such as `cat f | head -200`: the file-read branch already folded whatever it could, and when it found nothing to fold this hint used to fire in its place.
@@ -925,7 +949,8 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
         if (compound !== null) return compound
       }
       // A file read stays out of the generic list entirely, including the two-or-more-file compound shape `pureFileReadPath` itself declines to name (a single `filePath` has nowhere to put a second file): it already has its own per-file served store above, and letting a `sed`/`awk` range read's content leak into the session-wide list here is how a second, unrelated file that happens to share text with the first gets a stretch of itself withheld on the strength of a read of a DIFFERENT file -- exactly what the per-file scoping above exists to prevent.
-      if (!isFileRead && extractLineRangeReadsCompound(cmd) === null) {
+      if (!isFileRead && extractLineRangeReadsCompound(cmd) === null &&
+        !(isUnwrapped && isHeadBoundedWithinCap(cmd, output))) {
         const genericElision = await maybeElideServedGenericOutput(cmd, optedOut, output, exitCode, runDir, cacheMinBytes, persisted)
         if (genericElision !== null) return genericElision
       }
