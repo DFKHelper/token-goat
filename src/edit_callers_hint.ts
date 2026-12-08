@@ -1,6 +1,7 @@
 /** The pre-edit callers note: an Edit or MultiEdit that rewrites the signature line of an indexed function, method or class draws a once-per-session list of call sites in other files and the refs command that lists them all. Loaded on demand by hooks_write.ts, only for an Edit or MultiEdit that passed the placeholder guard, so the hook entry's eager set does not carry the index reader. */
 
-import { dirname } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { loadConfig } from './config.js'
 import { quotedArg } from './hint_suggestion_guard.js'
 import { escapeHintName } from './hint_target.js'
@@ -10,7 +11,7 @@ import { indexMatchesDisk } from './index_freshness.js'
 import { countSymbols, queryRefs, querySymbols } from './index_reader.js'
 import { displaySafePath, toDisplayPath } from './paths.js'
 import { findProject } from './project.js'
-import { dropDeniedRows } from './read_deny.js'
+import { assertReadAllowed, dropDeniedRows } from './read_deny.js'
 import { markHintShown, wasHintShown } from './session.js'
 import { recordStat } from './stats.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
@@ -173,4 +174,61 @@ export function editCallersHint(event: HookEvent): string | null {
   for (const key of keys) markHintShown(key)
   recordStat('edit_callers_hint', 0, 0, undefined, 'symbols=' + notes.length)
   return notes.join(' ')
+}
+
+/** The architecture doc whose headings own the paths below, project-root relative. */
+export const ARCH_DOC = 'CLAUDE.arch.md'
+
+/** Heading in ARCH_DOC -> source paths (project-root relative) that must read it first. */
+export const ARCH_OWNED_PATHS: Readonly<Record<string, readonly string[]>> = {
+  'Security Boundaries': [
+    'src/disk_cache.ts',
+    'src/skill_cache.ts',
+    'src/session_store.ts',
+    'src/session.ts',
+    'src/rewrite_permission.ts',
+    'src/windows_system32.ts',
+    'src/claude_hidden_rules.ts',
+    'src/tool_filters/dispatch.ts',
+    'src/mcp_cache.ts',
+    'src/hooks_mcp.ts',
+    // The component map names secret_redact.ts, not the section; CLAUDE.md routes redaction here.
+    'src/secret_redact.ts',
+  ],
+}
+
+// A doc over this size is not read, so the pointer stays silent rather than scan it.
+const MAX_DOC_BYTES = 1024 * 1024
+
+/** The pre-edit pointer for an owned path, or null (fails open); no index is read. */
+export function archOwnerPointer(event: HookEvent): string | null {
+  const filePath = getFilePath(event)
+  if (filePath === undefined) return null
+  const normalized = filePath.replace(/\\/g, '/')
+  for (const [heading, paths] of Object.entries(ARCH_OWNED_PATHS)) {
+    const rel = paths.find((candidate) => normalized.endsWith('/' + candidate))
+    if (rel === undefined) continue
+    if (preToolPathDeclined(event, filePath)) return null
+    const key = 'arch_owner:' + heading
+    if (wasHintShown(key)) return null
+    const rootDir = normalized.slice(0, normalized.length - rel.length - 1)
+    if (!docHasHeading(join(rootDir, ARCH_DOC), heading, rootDir)) return null
+    markHintShown(key)
+    return 'Before changing this file read: token-goat section ' + quotedArg(ARCH_DOC + '::' + heading)
+  }
+  return null
+}
+
+// Reads the doc, not the index, through the read-deny gate: a deny, a read failure or no heading is false.
+function docHasHeading(docPath: string, heading: string, cwd: string): boolean {
+  let text: string
+  try {
+    if (statSync(docPath).size > MAX_DOC_BYTES) return false
+    assertReadAllowed(docPath, { cwd })
+    text = readFileSync(docPath, 'utf8')
+  } catch {
+    return false
+  }
+  const headings = text.split(/\r?\n/).filter((line) => /^#{1,6} /.test(line))
+  return headings.some((line) => line.replace(/^#{1,6} /, '').trim() === heading)
 }

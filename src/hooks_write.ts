@@ -24,8 +24,10 @@ export async function preWriteRewriteHandler(event: HookEvent): Promise<HookOutp
       const guards = await loadGuards()
       const verdict = guards.preEditPlaceholderGuard(event)
       if (verdict.hookType !== 'pass') return verdict
-      const callers = (await import('./edit_callers_hint.js')).editCallersHint(event)
-      return callers === null ? verdict : contextOutput(callers)
+      const hint = await import('./edit_callers_hint.js')
+      const notes = [hint.editCallersHint(event), hint.archOwnerPointer(event)]
+      const present = notes.filter((note): note is string => note !== null)
+      return present.length === 0 ? verdict : contextOutput(present.join('\n'))
     }
     if (toolName !== 'Write') return passOutput()
     const filePath = getFilePath(event)
