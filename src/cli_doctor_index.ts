@@ -24,6 +24,7 @@ import {
 import type { DoctorResult } from './doctor_result.js'
 import { fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { indexSizeBytes } from './index_reclaim.js'
+import { openReadonlySqlite, quoteIdent } from './sqlite_query.js'
 
 /** Size at which the index DB stops being merely large and starts being a functional problem: write transactions scale with it, and once one outlasts db.ts's 15s `busy_timeout` the failure reaches the user as "database is locked" rather than as anything mentioning size. A healthy index for a large multi-project tree is tens of MB, so exceeding max_db_size_mb (default 1500 MB) is well clear of normal use and still catches the pathology early. */
 export const DB_SIZE_WARN_BYTES = 1500 * 1024 * 1024
@@ -74,7 +75,78 @@ export function dbCategoryBreakdown(dbPath: string): CategoryByteShare[] {
   return shares.filter((share) => share.bytes > 0).sort((a, b) => b.bytes - a.bytes)
 }
 
-/** The oversized-index warning, naming only what is measurably there to recover: sending someone to VACUUM a file with no free pages has them wait on a rewrite of gigabytes that frees nothing. */
+/** One table's row estimate in an oversized global.db: its highest rowid, which bounds the row count. */
+export interface TableRowEstimate {
+  table: string
+  rows: number
+}
+
+/** Row estimates for the largest tables; when the read fails, `unavailable` names why and `tables` is empty. */
+export interface TableRowEstimates {
+  tables: TableRowEstimate[]
+  unavailable?: string
+}
+
+/** The names SQLite answers to for a table's rowid; a user column of the same name hides that name. */
+const ROWID_NAMES = ['rowid', '_rowid_', 'oid'] as const
+type RowidName = (typeof ROWID_NAMES)[number]
+
+/** The highest rowid, read by one seek: the top of a table's rowid span. */
+export function maxRowidSql(table: string, rowidName: RowidName = 'rowid'): string {
+  return `SELECT max(${rowidName}) AS n FROM ${quoteIdent(table)}`
+}
+
+/** The lowest rowid, read by one seek: with maxRowidSql it bounds rows when a rowid is below one. */
+export function minRowidSql(table: string, rowidName: RowidName = 'rowid'): string {
+  return `SELECT min(${rowidName}) AS n FROM ${quoteIdent(table)}`
+}
+
+/** The first rowid name that no column of the table hides, or undefined when every name is a column. */
+function rowidNameFor(db: ReturnType<typeof openReadonlySqlite>, table: string): RowidName | undefined {
+  const columns = new Set((db.prepare(`PRAGMA table_xinfo(${quoteIdent(table)})`).all() as Array<{ name: string }>).map((c) => c.name.toLowerCase()))
+  return ROWID_NAMES.find((name) => !columns.has(name))
+}
+
+/** Largest tables by row upper bound from the rowid range, two seeks each. Gaps and deletes overstate it. */
+export function tableRowEstimates(dbPath: string, limit = 3): TableRowEstimates {
+  let db: ReturnType<typeof openReadonlySqlite> | undefined
+  try {
+    db = openReadonlySqlite(dbPath)
+    // WITHOUT ROWID tables have no rowid to seek to, so they are left out rather than failing the whole read.
+    const named = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND sql NOT LIKE 'CREATE VIRTUAL%' AND sql NOT LIKE '%WITHOUT ROWID%'`).all() as Array<{ name: string }>
+    const tables: TableRowEstimate[] = []
+    // limit: rows is the rowid span, an upper bound. revisit-when: a caller needs exact counts
+    for (const { name } of named) {
+      const alias = rowidNameFor(db, name)
+      // Every rowid name is a user column here, so this table has no rowid to bound by.
+      if (alias === undefined) continue
+      const row = db.prepare(maxRowidSql(name, alias)).get() as { n: number | null } | undefined
+      const high = row?.n
+      // A max(rowid) of zero or below bounds no row count, so the table is left out rather than listed.
+      if (typeof high !== 'number' || high <= 0) continue
+      const lowRow = db.prepare(minRowidSql(name, alias)).get() as { n: number | null } | undefined
+      const low = lowRow?.n
+      if (typeof low !== 'number') continue
+      // Integers from low to high are at most high - low + 1; with low at least 1, high alone bounds them.
+      tables.push({ table: name, rows: low < 1 ? high - low + 1 : high })
+    }
+    return { tables: tables.sort((a, b) => b.rows - a.rows).slice(0, limit) }
+  } catch (error) {
+    return { tables: [], unavailable: extractErrorMessage(error) }
+  } finally {
+    db?.close()
+  }
+}
+
+/** The row-estimate clause of the oversize message: the largest tables, or why they could not be read. */
+function rowShareText(estimates: TableRowEstimates): string {
+  if (estimates.unavailable !== undefined) return ` Could not estimate which tables are biggest (${estimates.unavailable}).`
+  if (estimates.tables.length === 0) return ''
+  const listed = estimates.tables.map((t) => `${t.table} at most ${t.rows} rows`).join('; ')
+  return ` Biggest tables, by row upper bound: ${listed}.`
+}
+
+/** VACUUM is needed because SQLite does not return freed pages to the OS after deletes. Rows: upper bounds. */
 export function oversizeDbMessage(
   dbPath: string,
   sizeBytes: number,
@@ -84,6 +156,7 @@ export function oversizeDbMessage(
   topConsumers: ProjectIndexConsumer[] = [],
   thresholdMb: number = 1500,
   autoReclaimEmbeddings: boolean = false,
+  rowEstimates: TableRowEstimates = { tables: [] },
 ): string {
   const mb = (bytes: number): number => Math.round(bytes / (1024 * 1024))
   const advice: string[] = []
@@ -97,6 +170,8 @@ export function oversizeDbMessage(
   const totalCategoryBytes = listed.reduce((sum, c) => sum + c.bytes, 0)
   // Each share is of the whole file, because "where it went" is a claim about the file the sentence just sized. The groups are measured in pages, indexes included, so together they come to the file less its free pages; whatever the listed groups leave over is named rather than left to be inferred from shares that do not sum to 100.
   const unmeasuredBytes = sizeBytes - totalCategoryBytes
+  // A skipped page walk leaves no byte breakdown, so the row estimate stands in for it.
+  const rowShare = rowShareText(rowEstimates)
   const breakdown =
     totalCategoryBytes > 0 && sizeBytes > 0
       ? ` Where it went: ${listed
@@ -106,7 +181,7 @@ export function oversizeDbMessage(
             ? ` The other ${mb(unmeasuredBytes)} MB is smaller tables and free pages.`
             : ''
         }`
-      : ''
+      : rowShare
   let base = advice.length > 0 ? `${head}${advice.join('; ')}.${breakdown}` : `${head}Only ${mb(freeBytes)} MB of it is free pages and none of it is temp-dir scratch, so it is live index data that neither 'reclaim-index' nor 'project prune' will shrink.${breakdown}`
   const [top] = topConsumers
   if (top !== undefined) {
@@ -222,9 +297,11 @@ export function checkDbExists(
       }
     }
     const topConsumers = opts?.fast ? [] : findTopIndexedProjects(dbPath, 3)
+    // Fast mode names no tables, so the size warning on that path never queries one.
+    const rowEstimates = skipHeavyPageWalk && !opts?.fast ? tableRowEstimates(dbPath) : undefined
     const smokeNote =
       check.mode === 'smoke'
-        ? ` (smoke-checked; full page-by-page quick_check skipped ${opts?.fast ? 'in fast mode' : 'due to size'})`
+        ? ` The file was smoke-checked; full page-by-page quick_check skipped ${opts?.fast ? 'in fast mode' : 'due to size'}.`
         : ''
     return {
       name: 'Database',
@@ -238,6 +315,7 @@ export function checkDbExists(
         topConsumers,
         thresholdMb,
         cfg.indexing.auto_reclaim_embeddings,
+        rowEstimates,
       )}${smokeNote}`,
     }
   }

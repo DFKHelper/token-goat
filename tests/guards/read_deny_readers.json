@@ -215,9 +215,9 @@
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
   },
   "cli_doctor_index.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "count only: the SQLite header bytes are checked and no content is shown"
+    "reason": "count only: the SQLite header bytes are checked, and the largest-table estimate reads only table names and max(rowid) integers; it prints those names and row upper bounds, never row content"
   },
   "cli_doctor_native.ts": {
     "reads": 1,
