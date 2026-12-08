@@ -54,7 +54,7 @@ export function openReadonlySqlite(filePath: string): SqliteDatabase {
   }
 }
 
-function quoteIdent(name: string): string {
+export function quoteIdent(name: string): string {
   // PRAGMA statements can't take bound (`?`) parameters in SQLite -- the table/index name has to be interpolated into the statement text. Standard SQLite double-quoted-identifier escaping (embedded `"` doubled) makes this safe even though the name isn't attacker input in the adversarial sense (it always comes from this same database's own sqlite_master, not from the CLI caller).
   return `"${name.replace(/"/g, '""')}"`
 }
