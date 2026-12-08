@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { HARD_STOP_DEFAULT_S, HARD_STOP_MAX_S, HOOK_LIMIT_S, STARTUP_RESERVE_S, STOP_CLEANUP_S, TERM_WAIT_S, hardStopOf, postStopOf } from '../scripts/prepush-budget.mjs'
+import { HARD_STOP_DEFAULT_S, HARD_STOP_MAX_S, HOOK_LIMIT_S, STARTUP_RESERVE_S, STOP_CLEANUP_S, TERM_WAIT_S, hardStopOf, postStopOf, stopCleanupOf, termWaitOf } from '../scripts/prepush-budget.mjs'
 import { unfinishedFiles, writeOwed } from '../scripts/prepush-failed.mjs'
 import { killAllIfCommandLine, killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
 import { reaperRecordPid } from './helpers/reaper_record.js'
@@ -207,6 +207,31 @@ describe('the stop budget sums to within the hook limit', () => {
     const [stop, limit, post, term, cleanup] = r.stdout.trim().split(' ').map(Number)
     expect([stop, limit, post, term, cleanup]).toEqual([HARD_STOP_DEFAULT_S, HOOK_LIMIT_S, 20, TERM_WAIT_S, STOP_CLEANUP_S])
     expect((stop ?? 0) + (post ?? 0) + (term ?? 0) + (cleanup ?? 0) + STARTUP_RESERVE_S).toBeLessThanOrEqual(HOOK_LIMIT_S)
+  })
+})
+
+// The two test-only waits, PREPUSH_TERM_WAIT_S and PREPUSH_STOP_CLEANUP_S, may only lower the shipped TERM and cleanup: the shipped values are pinned here, and a larger, zero, negative, fractional or non-numeric value falls back to the shipped one.
+describe('the stop waits the hook reads from scripts/prepush-budget.mjs', () => {
+  it('keeps the shipped TERM and cleanup waits when the knobs are unset', () => {
+    expect(termWaitOf({}).seconds).toBe(10)
+    expect(stopCleanupOf({}).seconds).toBe(20)
+    expect(termWaitOf({}).seconds).toBe(TERM_WAIT_S)
+    expect(stopCleanupOf({}).seconds).toBe(STOP_CLEANUP_S)
+  })
+
+  it('lowers each wait to the value its knob names', () => {
+    expect(termWaitOf({ PREPUSH_TERM_WAIT_S: '3' }).seconds).toBe(3)
+    expect(stopCleanupOf({ PREPUSH_STOP_CLEANUP_S: '8' }).seconds).toBe(8)
+  })
+
+  it('never raises a wait above its shipped value', () => {
+    expect(termWaitOf({ PREPUSH_TERM_WAIT_S: '99' }).seconds).toBe(10)
+    expect(stopCleanupOf({ PREPUSH_STOP_CLEANUP_S: '999' }).seconds).toBe(20)
+  })
+
+  it.each(['0', '-3', '2.5', 'abc', ' 3', '3s'])('ignores the value %s as a wait', (raw) => {
+    expect(termWaitOf({ PREPUSH_TERM_WAIT_S: raw }).seconds).toBe(10)
+    expect(stopCleanupOf({ PREPUSH_STOP_CLEANUP_S: raw }).seconds).toBe(20)
   })
 })
 
@@ -454,8 +479,11 @@ describe('the hard stop ends the legs of a real hook run', () => {
   const POST_STOP_S = 2
   // Bash start-up before the hook's first line and process exit after its EXIT trap run outside the hook's clock, and the hook forks about six more processes after the stop (the reused-lines grep, the outcome record, the cut report) that no clock bounds, up to 3 s each on a loaded Windows host; this is that slack, stated, not measured.
   const SPAWN_SLACK_S = 20
+  // The TERM wait and the cleanup the rows run with: the lowered values runHook passes as PREPUSH_TERM_WAIT_S and PREPUSH_STOP_CLEANUP_S, each at or below its shipped value.
+  const TERM_S = 3
+  const CLEAN_S = STOP_CLEANUP_S
   // From the event to the hook's return: the post-stop allowance, the TERM wait, the cleanup the hook keeps for itself, plus the spawn slack. A hook that waited for a stopped leg takes that leg's whole sleep, far past this.
-  const TAIL_BOUND_S = POST_STOP_S + TERM_WAIT_S + STOP_CLEANUP_S + SPAWN_SLACK_S
+  const TAIL_BOUND_S = POST_STOP_S + TERM_S + CLEAN_S + SPAWN_SLACK_S
   const LEGS = [
     { file: 'run-typecheck.sh', leg: 'typecheck', env: 'STUB_TYPECHECK_S' },
     { file: 'run-ts-checks.sh', leg: 'ts-checks', env: 'STUB_TS_CHECKS_S' },
@@ -546,6 +574,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
     Object.assign(env, {
       PREPUSH_HARD_STOP_S: String(HOOK_STOP_S),
       PREPUSH_POST_STOP_S: String(POST_STOP_S),
+      PREPUSH_TERM_WAIT_S: String(TERM_S),
+      PREPUSH_STOP_CLEANUP_S: String(CLEAN_S),
       PREPUSH_REAP_GRACE_S: String(REAP_GRACE_S),
       TG_PREPUSH_WSL: '0',
       PREPUSH_FAILED_STORE: slash(path.join(dir, 'store', 'last-failed.json')),

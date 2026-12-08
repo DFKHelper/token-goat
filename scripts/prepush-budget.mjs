@@ -117,6 +117,32 @@ export function postStopOf(stopS, env) {
   return { seconds: n, source: `${POST_STOP_ENV}=${raw}` }
 }
 
+// PREPUSH_TERM_WAIT_S and PREPUSH_STOP_CLEANUP_S are honoured in production too, so each only ever shortens its wait: a larger value is clamped to the shipped one, and a value that is not a positive whole number is ignored.
+export const TERM_ENV = 'PREPUSH_TERM_WAIT_S'
+export const CLEANUP_ENV = 'PREPUSH_STOP_CLEANUP_S'
+
+/** @param {string} name the environment variable @param {number} shipped the shipped value, which the variable may only lower @param {Record<string, string | undefined>} env @returns {{seconds: number, source: string}} the seconds env[name] names when it is a positive whole number at or below shipped, else shipped, with the reason in source */
+function shortenOf(name, shipped, env) {
+  const raw = env[name]
+  if (raw === undefined || raw === '') return { seconds: shipped, source: 'default' }
+  const n = Number(raw)
+  if (!/^[0-9]+$/.test(raw) || !Number.isFinite(n) || n <= 0) {
+    return { seconds: shipped, source: `default (${name}=${raw} is not a positive whole number, ignored)` }
+  }
+  if (n > shipped) return { seconds: shipped, source: `${name}=${raw} capped at the ${shipped} s default, since it may only lower the wait` }
+  return { seconds: n, source: `${name}=${raw}` }
+}
+
+/** @param {Record<string, string | undefined>} env @returns {{seconds: number, source: string}} the TERM wait a stopped leg gets: PREPUSH_TERM_WAIT_S when it shortens TERM_WAIT_S, else TERM_WAIT_S */
+export function termWaitOf(env) {
+  return shortenOf(TERM_ENV, TERM_WAIT_S, env)
+}
+
+/** @param {Record<string, string | undefined>} env @returns {{seconds: number, source: string}} the cleanup the hook keeps after a stop: PREPUSH_STOP_CLEANUP_S when it shortens STOP_CLEANUP_S, else STOP_CLEANUP_S */
+export function stopCleanupOf(env) {
+  return shortenOf(CLEANUP_ENV, STOP_CLEANUP_S, env)
+}
+
 /** @param {number[]} values @returns {number | null} the arithmetic mean rounded to whole ms, or null for no values */
 function meanOf(values) {
   if (values.length === 0) return null
@@ -159,7 +185,7 @@ export function fillBudget({ fixed, ordered, cost, workers, budgetS }) {
 if (isMainModule(import.meta.url)) {
   if (process.argv[2] === 'hard-stop') {
     const h = hardStopOf(process.env)
-    process.stdout.write(`${h.seconds} ${HOOK_LIMIT_S} ${postStopOf(h.seconds, process.env).seconds} ${TERM_WAIT_S} ${STOP_CLEANUP_S} ${h.source}\n`)
+    process.stdout.write(`${h.seconds} ${HOOK_LIMIT_S} ${postStopOf(h.seconds, process.env).seconds} ${termWaitOf(process.env).seconds} ${stopCleanupOf(process.env).seconds} ${h.source}\n`)
   } else {
     process.stderr.write('usage: node scripts/prepush-budget.mjs hard-stop\n')
     process.exit(2)

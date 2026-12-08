@@ -510,6 +510,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const exited = stamp('exit')
     expect(gone, `the record has no hook-gone stamp\n${record()}`).not.toBeNull()
     expect(exited, `the record has no exit stamp\n${record()}`).not.toBeNull()
+    expect((exited ?? 0) - (gone ?? 0), 'the cleanup process quit before the grace counted from the hook exit').toBeGreaterThanOrEqual(graceS - 1)
     expect((exited ?? 0) - (gone ?? 0), 'the cleanup process outlived the grace counted from the hook exit').toBeLessThanOrEqual(graceS)
   })
 

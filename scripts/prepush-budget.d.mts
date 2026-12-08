@@ -27,3 +27,7 @@ export const STOP_CLEANUP_S: number
 export const STARTUP_RESERVE_S: number
 export const POST_STOP_ENV: string
 export function postStopOf(stopS: number, env: Record<string, string | undefined>): { seconds: number; source: string }
+export const TERM_ENV: string
+export const CLEANUP_ENV: string
+export function termWaitOf(env: Record<string, string | undefined>): { seconds: number; source: string }
+export function stopCleanupOf(env: Record<string, string | undefined>): { seconds: number; source: string }
