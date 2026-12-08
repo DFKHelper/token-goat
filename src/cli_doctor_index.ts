@@ -109,10 +109,10 @@ export function tableRowEstimates(dbPath: string, limit = 3): TableRowEstimates 
 
 /** The row-estimate clause of the oversize message: the largest tables, or why they could not be read. */
 function rowShareText(estimates: TableRowEstimates): string {
-  if (estimates.unavailable !== undefined) return ` Largest-table row estimate unavailable (${estimates.unavailable}).`
+  if (estimates.unavailable !== undefined) return ` Could not estimate which tables are biggest (${estimates.unavailable}).`
   if (estimates.tables.length === 0) return ''
   const listed = estimates.tables.map((t) => `${t.table} ~${t.rows} rows`).join('; ')
-  return ` Largest tables by row estimate (the byte breakdown was skipped): ${listed}.`
+  return ` Biggest tables (estimated rows; a full size check was skipped because the file is large): ${listed}.`
 }
 
 /** The oversized-index warning, naming only what is measurably there to recover: sending someone to VACUUM a file with no free pages has them wait on a rewrite of gigabytes that frees nothing. */

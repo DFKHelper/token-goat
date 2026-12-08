@@ -122,7 +122,7 @@ describe('checkDbExists when the page walk is skipped', () => {
   it('names the largest table by row estimate and keeps the skip notice', () => {
     const message = String(checkDbExists(oversizedDataDir(), 1, undefined, { maxFullScanBytes: 1 }).message)
     // big_rows is listed first, and the ';' means another table follows it in the same list.
-    expect(message).toContain('Largest tables by row estimate (the byte breakdown was skipped): big_rows ~3000 rows;')
+    expect(message).toContain('Biggest tables (estimated rows; a full size check was skipped because the file is large): big_rows ~3000 rows;')
     expect(message).toContain('full page-by-page quick_check skipped due to size')
   })
 
@@ -135,7 +135,14 @@ describe('checkDbExists when the page walk is skipped', () => {
   it('names no table in fast mode, where the row estimate is not read', () => {
     const message = String(checkDbExists(oversizedDataDir(), 1, undefined, { fast: true, maxFullScanBytes: 1 }).message)
     expect(message).toContain('global.db is')
-    expect(message).not.toContain('Largest tables')
+    expect(message).not.toContain('Biggest tables')
+    expect(message).not.toContain('big_rows')
+  })
+
+  it('prints the free-page bytes in fast mode and still names no table', () => {
+    const message = String(checkDbExists(oversizedDataDir(), 1, undefined, { fast: true, maxFullScanBytes: 1 }).message)
+    expect(message).toMatch(/[1-9]\d* MB of it (?:that )?is free pages/)
+    expect(message).not.toContain('Biggest tables')
     expect(message).not.toContain('big_rows')
   })
 
@@ -143,6 +150,6 @@ describe('checkDbExists when the page walk is skipped', () => {
     const missing = tableRowEstimates(path.join(tempDir(), 'missing.db'))
     expect(missing).toEqual({ tables: [], unavailable: expect.stringContaining('file not found') })
     const message = oversizeDbMessage(path.join(tempDir(), 'global.db'), 3 * MB, 0, 0, [], [], 1, false, missing)
-    expect(message).toContain('Largest-table row estimate unavailable (file not found')
+    expect(message).toContain('Could not estimate which tables are biggest (file not found')
   })
 })
