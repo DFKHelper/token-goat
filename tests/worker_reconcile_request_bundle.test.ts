@@ -119,7 +119,7 @@ function workerLog(dir: string): string {
   }
 }
 
-/** Runs a bundle daemon over a project with a drifted file and a file added after the index was built, and waits for both symbols. With a `gate`, every git the daemon starts blocks on it: the daemon's own 5 s limit on its first `rev-parse` ends that git and logs that the project goes back for the next cycle, and only then is the gate released, so the symbols arrive only if the request survived the timeout. */
+/** Bundle daemon, drifted project; a `gate` holds every git until `git did not answer in time` logs. */
 async function sweepsDriftedProject(gate?: GitGate): Promise<void> {
   const { root, env: base } = makeBundleProject('tg-reconcile-bundle-')
   // Outside the OS temp directory, which the worker does not enqueue files from (see tests/helpers/temp-config.ts::indexableDir); the home and data directories stay under the temp root.

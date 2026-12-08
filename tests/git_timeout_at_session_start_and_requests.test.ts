@@ -38,8 +38,9 @@ import { sessionStartHandler } from '../src/hooks_session_start.js'
 import { recordIndexedRoot } from '../src/indexed_roots.js'
 import { resolveIndexPath } from '../src/paths.js'
 import { clearListingSlow } from '../src/reconcile_stamp.js'
-import { drainReconcileRequestsAsync } from '../src/reconcile_requests.js'
+import { drainReconcileRequestsAsync, SWEEP_MIN_INTERVAL_MS } from '../src/reconcile_requests.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { workerErrorLogPath } from '../src/worker_lifecycle.js'
 
 const KILLED: GitResult = { stdout: '', stderr: 'spawnSync git ETIMEDOUT', exitCode: -1, unfinished: true, timedOut: true }
 const SIGNAL_KILLED: GitResult = { stdout: '', stderr: 'git was killed by SIGKILL', exitCode: -1, unfinished: true, signal: 'SIGKILL' }
@@ -95,7 +96,30 @@ describe('a reconcile request whose sweep git could not list', () => {
     }
   }
 
-  it('goes back for the next cycle when ls-files is killed', async () => {
+  it('drops a request after six ls-files timeouts in a row, with one log line naming it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      let listings = 0
+      git.answer = (args) => {
+        if (args[0] !== 'ls-files') return ok(`${projectDir}\n`)
+        listings += 1
+        return KILLED
+      }
+      appendReconcileRequest(_testDataDir, projectDir)
+      for (let drain = 1; drain <= 6; drain++) {
+        await drainReconcileRequestsAsync(_testDataDir)
+        vi.setSystemTime(Date.now() + SWEEP_MIN_INTERVAL_MS)
+      }
+      expect(listings).toBe(6)
+      expect(requested()).toEqual([])
+      const dropped = fs.readFileSync(workerErrorLogPath(_testDataDir), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git timeouts'))
+      expect(dropped).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('goes back for a later sweep when ls-files is killed', async () => {
     git.answer = (args) => (args[0] === 'ls-files' ? KILLED : ok(`${projectDir}\n`))
     appendReconcileRequest(_testDataDir, projectDir)
     expect(await drainReconcileRequestsAsync(_testDataDir)).toBe(1)
