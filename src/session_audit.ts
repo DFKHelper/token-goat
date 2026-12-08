@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { splitShellSegments } from './bash_extractors.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { dropDeniedRows } from './read_deny.js'
@@ -167,6 +168,8 @@ export interface SessionAuditSummary {
   laneAgentTypes: LaneTypeRollup[]
   readInterception: ReadInterceptionRollup
   bashInterception: BashInterceptionRollup
+  /** Claude Code Bash tool_use calls with a string command; commands = top-level segments. */
+  shellCommands: { calls: number; commands: number; meanCommandsPerCall: number | null }
   /** Per-kind census of what actually happened after a token-goat Read deny: substituted (surgical command), shell_read (a shell reader binary on the same basename), retried (plain re-read), abandoned, compacted (a later re-read is correct by design), or unresolved (transcript ended too soon to tell). */
   denyOutcomes: DenyOutcomeKindRollup[]
   /** Corpus-wide Edit tool_result error rate, independent of any deny. Each kind's editErrorWithin10Count / editWithin10Count ratio (errors per Edit on denied paths) should be compared against this baseline. */
@@ -825,6 +828,8 @@ async function auditOneFile(filePath: string, s: SessionAuditSummary, toolMap: M
               let editNorm: string | undefined
               if (name === 'Bash' && typeof input['command'] === 'string') {
                 bashHeadById.set(block['id'], commandHead(input['command']))
+                s.shellCommands.calls += 1
+                s.shellCommands.commands += splitShellSegments(input['command']).length
                 bashCommandById.set(block['id'], input['command'])
               } else if (name === 'Read' && typeof input['file_path'] === 'string') {
                 readNorm = normalizeReadPath(resolveReadPath(input['file_path'], obj['cwd']))
@@ -1283,6 +1288,7 @@ export async function auditSessionCorpus(opts: SessionAuditOptions = {}): Promis
     laneAgentTypes: [],
     readInterception: { readResults: 0, divertedByMarker: 0, divertedBytes: 0, fullServesOver10k: 0, fullServeBytesOver10k: 0, fullServesFirstRead: 0, fullServesRepeat: 0, repeatBytes: 0, repeatWithRange: 0, repeatFullNoRange: 0, repeatInHookedSessions: 0, repeatFullNoRangeInHookedSessions: 0, repeatFullNoRangeHookedAfterCompaction: 0, fullServesPathUnknown: 0 },
     bashInterception: { bashResults: 0, markedByFilter: 0, markedBytes: 0, smallUntouched: 0, smallUntouchedBytes: 0, untouched: 0, untouchedBytes: 0, untouchedEstTokens: 0, untouchedRereadTokens: 0, untouchedBilledEquivTokens: 0, untouchedHeads: [] },
+    shellCommands: { calls: 0, commands: 0, meanCommandsPerCall: null },
     denyOutcomes: [],
     editErrorBaseline: { totalEdits: 0, totalErrors: 0, rate: 0 },
     lineTypes: {},
@@ -1336,6 +1342,7 @@ export async function auditSessionCorpus(opts: SessionAuditOptions = {}): Promis
   }).sort((a, b) => b.lanes - a.lanes || a.agentType.localeCompare(b.agentType))
   summary.bashInterception.untouchedBilledEquivTokens = Math.round(CACHE_WRITE_MULTIPLIER * summary.bashInterception.untouchedEstTokens + CACHE_READ_MULTIPLIER * summary.bashInterception.untouchedRereadTokens)
   summary.bashInterception.untouchedHeads = [...bashHeadMap.values()].sort((a, b) => b.bytes - a.bytes || b.results - a.results || a.head.localeCompare(b.head))
+  summary.shellCommands.meanCommandsPerCall = summary.shellCommands.calls === 0 ? null : summary.shellCommands.commands / summary.shellCommands.calls
   summary.tools = [...toolMap.values()].sort((a, b) => b.resultBytes - a.resultBytes || a.name.localeCompare(b.name))
   for (const roll of attachmentMap.values()) {
     roll.billedEquivTokens = Math.round(CACHE_WRITE_MULTIPLIER * roll.estTokens + CACHE_READ_MULTIPLIER * roll.rereadTokens)

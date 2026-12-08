@@ -131,6 +131,9 @@ export function formatSessionAudit(s: SessionAuditSummary): string {
   const bi = s.bashInterception
   lines.push(`Bash results: ${fmt(bi.bashResults)}; marked by a filter: ${fmt(bi.markedByFilter)} (${fmt(bi.markedBytes)} bytes); small unmarked <${fmt(BASH_SMALL_RESULT_MAX_BYTES)} B: ${fmt(bi.smallUntouched)} (${fmt(bi.smallUntouchedBytes)} bytes)`)
   lines.push(`Untouched >=${fmt(BASH_SMALL_RESULT_MAX_BYTES)} B: ${fmt(bi.untouched)} (${fmt(bi.untouchedBytes)} bytes, est-tokens ${fmt(bi.untouchedEstTokens)}, billed-equiv ${fmt(bi.untouchedBilledEquivTokens)})`)
+  const meanCommands = s.shellCommands.meanCommandsPerCall === null ? 'n/a' : s.shellCommands.meanCommandsPerCall.toFixed(2)
+  lines.push(`Shell calls: ${fmt(s.shellCommands.calls)}; mean commands per shell call: ${meanCommands}`)
+  lines.push('Shell census: Claude Code Bash tool_use only; shell calls on other hosts are not counted')
   lines.push('A filter that matched but fell under the 100-byte net-savings floor leaves no transcript trace and counts as untouched here.')
   for (const h of bi.untouchedHeads.slice(0, 15)) {
     lines.push(`  ${h.head.padEnd(28)} results ${fmt(h.results).padStart(9)}  bytes ${fmt(h.bytes).padStart(15)}`)
