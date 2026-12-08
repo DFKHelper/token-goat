@@ -118,4 +118,13 @@ describe('repeated identical consecutive lines', () => {
     for (let i = 0; i < 500; i++) appendWorkerErrorLog(dir, `${later(i % 60)} ${LABEL}`)
     expect(fs.readFileSync(logPath, 'utf8')).toBe(`${STAMP} ${LABEL} (repeated 500 times)\n`)
   })
+
+  it('fold 1000 identical git-timeout requeues into one counted line', () => {
+    const outcome = 'git did not answer in time, continuing next cycle'
+    for (let i = 0; i < 1000; i++) {
+      appendWorkerErrorLog(dir, `${later(i % 60)} reconcile request for /repo: ${outcome}`)
+    }
+    const head = `${STAMP} reconcile request for /repo: ${outcome}`
+    expect(fs.readFileSync(logPath, 'utf8')).toBe(`${head} (repeated 1000 times)\n`)
+  })
 })
