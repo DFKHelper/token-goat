@@ -22,14 +22,16 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-// HAND-DERIVED: PreToolUse stdin fields the hook reads (session_id, cwd, tool_name, tool_input.file_path).
+// FORMAT-DERIVED: PreToolUse stdin keys as captured in tests/fixtures/claude_code_2_1_281/edit_not_found.json
 function editHook(sessionId: string, filePath: string): string {
   const payload = {
     session_id: sessionId,
     cwd: root,
+    permission_mode: 'default',
     hook_event_name: 'PreToolUse',
     tool_name: 'Edit',
     tool_input: { file_path: filePath, old_string: 'token = 1', new_string: 'token = 2' },
+    tool_use_id: 'toolu_arch_owner_bundle',
   }
   const run = spawnSync(process.execPath, [BUNDLE, 'hook', 'pre_tool_use'], {
     input: JSON.stringify(payload),

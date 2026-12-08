@@ -5,10 +5,16 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { preWriteRewriteHandler } = await import('../src/hooks_write.js')
+import type * as HookAdapters from '../src/hook_adapters.js'
+import type * as HooksWrite from '../src/hooks_write.js'
+import type * as Relay from '../src/relay.js'
+
 const { makeHookEvent } = await import('./helpers/hook-event.js')
-const { runAdapter } = await import('../src/hook_adapters.js')
-const { relayInProcess } = await import('../src/relay.js')
+
+// Loaded afresh in beforeEach: clearModuleCaches() would drop every hook handler of a graph imported once (hook_registry.ts::clearHooks), and the handlers register only when relay.ts is first imported, so the Copilot row's relay would dispatch to nothing and answer `{}`. A fresh graph per row registers them again, as a spawned hook does, and starts with empty shown-hint state.
+let preWriteRewriteHandler: typeof HooksWrite.preWriteRewriteHandler
+let runAdapter: typeof HookAdapters.runAdapter
+let relayInProcess: typeof Relay.relayInProcess
 
 const POINTER = 'Before changing this file read: token-goat section "CLAUDE.arch.md::Security Boundaries"'
 // The same text inside a JSON-encoded hook output, where each quote is escaped.
@@ -18,7 +24,11 @@ const WITH_HEADING = '# Architecture\n\n## Security Boundaries\n\nRedaction runs
 
 let root = ''
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.resetModules()
+  ;({ preWriteRewriteHandler } = await import('../src/hooks_write.js'))
+  ;({ runAdapter } = await import('../src/hook_adapters.js'))
+  ;({ relayInProcess } = await import('../src/relay.js'))
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-archowner-'))
   fs.writeFileSync(path.join(root, ARCH_DOC), WITH_HEADING)
 })
@@ -39,10 +49,10 @@ function edit(file: string, oldString: string, newString: string, sessionId: str
   return makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Edit', toolInput, raw: { cwd: root }, sessionId })
 }
 
-// HAND-DERIVED: Copilot CLI edit args (path, old_str, new_str), the shape src/hooks_cli.ts maps to Edit.
+// FORMAT-DERIVED: src/hook_adapters.ts:432 reads cwd or workingDirectory; args per src/hooks_cli.ts.
 async function copilotEdit(file: string, oldStr: string, newStr: string): Promise<string> {
   const toolArgs = { path: file, old_str: oldStr, new_str: newStr }
-  const input = JSON.stringify({ sessionId: 'arch-owner-copilot', workingDirectory: root, toolName: 'edit', toolArgs })
+  const input = JSON.stringify({ sessionId: 'arch-owner-copilot', cwd: root, toolName: 'edit', toolArgs })
   const result = await runAdapter('copilot_cli', { event: 'preToolUse', input }, { early: () => 0, relay: (event, payload, harnessWaitMs) => relayInProcess(event, payload, harnessWaitMs) })
   expect(result.exit).toBe(0)
   const context = result.stdout === '' ? undefined : (JSON.parse(result.stdout) as { additionalContext?: unknown }).additionalContext
@@ -70,12 +80,9 @@ describe('security-boundary pointer on Edit', () => {
   })
 
   it('names the owning heading when the doc exists without it: existence is the only doc check', async () => {
-    // Shown-hint state is process-wide and earlier rows mark it, so load a fresh module graph here.
-    vi.resetModules()
-    const { preWriteRewriteHandler: freshHandler } = await import('../src/hooks_write.js')
     fs.writeFileSync(path.join(root, ARCH_DOC), '# Architecture\n\n## Other Section\n\nText.\n')
     const file = put('src/secret_redact.ts', 'export const token = 1\n')
-    expect(JSON.stringify(await freshHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-noheading')))).toContain(POINTER_IN_JSON)
+    expect(JSON.stringify(await preWriteRewriteHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-noheading')))).toContain(POINTER_IN_JSON)
   })
 
   it('stays silent when the project has no CLAUDE.arch.md, because the doc is never read', async () => {
@@ -89,5 +96,23 @@ describe('security-boundary pointer on Edit', () => {
     const patch = '*** Begin Patch\n*** Update File: src/session.ts\n@@\n-old\n+new\n*** End Patch'
     const event = makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Edit', toolInput: { command: patch }, raw: { cwd: root }, sessionId: 'arch-owner-codex' })
     expect(JSON.stringify(await preWriteRewriteHandler(event))).not.toContain(POINTER_IN_JSON)
+  })
+
+  it('names the owning heading for an Edit with file_path, so the apply_patch silence above is not vacuous', async () => {
+    // HAND-DERIVED: the same Codex-style event as the apply_patch row above, with a file_path input key.
+    const file = put('src/session.ts', 'export const session = 1\n')
+    const event = makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Edit', toolInput: { file_path: file, old_string: 'session = 1', new_string: 'session = 2' }, raw: { cwd: root }, sessionId: 'arch-owner-codex-control' })
+    expect(JSON.stringify(await preWriteRewriteHandler(event))).toContain(POINTER_IN_JSON)
+  })
+
+  it('stays silent for a nested package whose only doc is the root CLAUDE.arch.md', async () => {
+    const file = put('packages/web/src/secret_redact.ts', 'export const token = 1\n')
+    expect(JSON.stringify(await preWriteRewriteHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-nested-silent')))).not.toContain(POINTER_IN_JSON)
+  })
+
+  it('names the owning heading for a nested package once its own CLAUDE.arch.md exists', async () => {
+    put('packages/web/CLAUDE.arch.md', WITH_HEADING)
+    const file = put('packages/web/src/secret_redact.ts', 'export const token = 1\n')
+    expect(JSON.stringify(await preWriteRewriteHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-nested-doc')))).toContain(POINTER_IN_JSON)
   })
 })

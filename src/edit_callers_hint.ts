@@ -206,6 +206,7 @@ export function archOwnerPointer(event: HookEvent): string | null {
     const rel = paths.find((candidate) => normalized.endsWith('/' + candidate))
     if (rel === undefined) continue
     if (preToolPathDeclined(event, filePath)) return null
+    // findProject not used: it checks every marker at each ancestor per hook call; rootDir strips the suffix.
     const rootDir = normalized.slice(0, normalized.length - rel.length - 1)
     if (!existsSync(join(rootDir, ARCH_DOC))) return null
     const key = 'arch_owner:' + heading
