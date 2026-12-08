@@ -1,6 +1,6 @@
 /** The pre-edit callers note: an Edit or MultiEdit that rewrites the signature line of an indexed function, method or class draws a once-per-session list of call sites in other files and the refs command that lists them all. Loaded on demand by hooks_write.ts, only for an Edit or MultiEdit that passed the placeholder guard, so the hook entry's eager set does not carry the index reader. */
 
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { loadConfig } from './config.js'
 import { quotedArg } from './hint_suggestion_guard.js'
@@ -11,7 +11,7 @@ import { indexMatchesDisk } from './index_freshness.js'
 import { countSymbols, queryRefs, querySymbols } from './index_reader.js'
 import { displaySafePath, toDisplayPath } from './paths.js'
 import { findProject } from './project.js'
-import { assertReadAllowed, dropDeniedRows } from './read_deny.js'
+import { dropDeniedRows } from './read_deny.js'
 import { markHintShown, wasHintShown } from './session.js'
 import { recordStat } from './stats.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
@@ -197,10 +197,7 @@ export const ARCH_OWNED_PATHS: Readonly<Record<string, readonly string[]>> = {
   ],
 }
 
-// A doc over this size is not read, so the pointer stays silent rather than scan it.
-const MAX_DOC_BYTES = 1024 * 1024
-
-/** The pre-edit pointer for an owned path, or null (fails open); no index is read. */
+/** The pre-edit pointer for an owned path, or null (fails open); the doc is stat-checked, never read. */
 export function archOwnerPointer(event: HookEvent): string | null {
   const filePath = getFilePath(event)
   if (filePath === undefined) return null
@@ -209,26 +206,12 @@ export function archOwnerPointer(event: HookEvent): string | null {
     const rel = paths.find((candidate) => normalized.endsWith('/' + candidate))
     if (rel === undefined) continue
     if (preToolPathDeclined(event, filePath)) return null
+    const rootDir = normalized.slice(0, normalized.length - rel.length - 1)
+    if (!existsSync(join(rootDir, ARCH_DOC))) return null
     const key = 'arch_owner:' + heading
     if (wasHintShown(key)) return null
-    const rootDir = normalized.slice(0, normalized.length - rel.length - 1)
-    if (!docHasHeading(join(rootDir, ARCH_DOC), heading, rootDir)) return null
     markHintShown(key)
     return 'Before changing this file read: token-goat section ' + quotedArg(ARCH_DOC + '::' + heading)
   }
   return null
-}
-
-// Reads the doc, not the index, through the read-deny gate: a deny, a read failure or no heading is false.
-function docHasHeading(docPath: string, heading: string, cwd: string): boolean {
-  let text: string
-  try {
-    if (statSync(docPath).size > MAX_DOC_BYTES) return false
-    assertReadAllowed(docPath, { cwd })
-    text = readFileSync(docPath, 'utf8')
-  } catch {
-    return false
-  }
-  const headings = text.split(/\r?\n/).filter((line) => /^#{1,6} /.test(line))
-  return headings.some((line) => line.replace(/^#{1,6} /, '').trim() === heading)
 }

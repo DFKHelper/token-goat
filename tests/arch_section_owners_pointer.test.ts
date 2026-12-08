@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { preWriteRewriteHandler } = await import('../src/hooks_write.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
@@ -50,7 +50,7 @@ async function copilotEdit(file: string, oldStr: string, newStr: string): Promis
 }
 
 describe('security-boundary pointer on Edit', () => {
-  // No index is built anywhere in this file: the heading check reads the doc itself.
+  // No index is built anywhere in this file: the pointer needs the owner table and the doc's existence.
   it('names the owning heading on the first Edit of a mapped path, then stays silent', async () => {
     const file = put('src/secret_redact.ts', 'export const token = 1\n')
     const first = await preWriteRewriteHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-cc'))
@@ -69,13 +69,16 @@ describe('security-boundary pointer on Edit', () => {
     expect(JSON.stringify(await preWriteRewriteHandler(edit(file, 'row = 1', 'row = 2', 'arch-owner-unmapped')))).not.toContain(POINTER_IN_JSON)
   })
 
-  it('stays silent when the doc has no Security Boundaries heading', async () => {
+  it('names the owning heading when the doc exists without it: existence is the only doc check', async () => {
+    // Shown-hint state is process-wide and earlier rows mark it, so load a fresh module graph here.
+    vi.resetModules()
+    const { preWriteRewriteHandler: freshHandler } = await import('../src/hooks_write.js')
     fs.writeFileSync(path.join(root, ARCH_DOC), '# Architecture\n\n## Other Section\n\nText.\n')
     const file = put('src/secret_redact.ts', 'export const token = 1\n')
-    expect(JSON.stringify(await preWriteRewriteHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-noheading')))).not.toContain(POINTER_IN_JSON)
+    expect(JSON.stringify(await freshHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-noheading')))).toContain(POINTER_IN_JSON)
   })
 
-  it('stays silent when the project has no CLAUDE.arch.md', async () => {
+  it('stays silent when the project has no CLAUDE.arch.md, because the doc is never read', async () => {
     fs.rmSync(path.join(root, ARCH_DOC))
     const file = put('src/secret_redact.ts', 'export const token = 1\n')
     expect(JSON.stringify(await preWriteRewriteHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-nodoc')))).not.toContain(POINTER_IN_JSON)

@@ -350,9 +350,9 @@
     "reason": "in-process: prints nothing; callers ask read_deny.ts:indexVerdict before parser.ts:indexFileSync"
   },
   "edit_callers_hint.ts": {
-    "reads": 2,
+    "reads": 1,
     "accessors": 2,
-    "reason": "guarded at edit_callers_hint.ts:callersOf: refs rows pass dropDeniedRows before any call-site path is named, the edited file text is read in process to find its changed lines and is never emitted, and the note carries symbol names, paths and line numbers only; edit_callers_hint.ts:docHasHeading reads the architecture doc only after assertReadAllowed, and returns a heading match, never its text"
+    "reason": "guarded at edit_callers_hint.ts:callersOf: refs rows pass dropDeniedRows before any call-site path is named, the edited file text is read in process to find its changed lines and is never emitted, and the note carries symbol names, paths and line numbers only"
   },
   "embed_model.ts": {
     "reads": 1,
