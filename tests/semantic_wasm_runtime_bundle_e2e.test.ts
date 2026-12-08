@@ -134,6 +134,7 @@ describe.skipIf(!canRun)('semantic on the bundled WebAssembly runtime, from an i
 
     const doctor = run(['doctor'])
     expect(doctor.stdout).toMatch(new RegExp(`Embeddings: available \\(bundled WebAssembly runtime, onnxruntime-web ${ORT_WEB_VERSION.replaceAll('.', '\\.')}; runtime binary downloaded\\)`))
+    expect(doctor.stdout).toContain('; for the native runtime instead: npm install -g onnxruntime-node (drop -g if token-goat is a project dependency)')
 
     const dbs = filesNamed(home, 'global.db')
     expect(dbs).toHaveLength(1)
