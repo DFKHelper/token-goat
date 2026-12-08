@@ -111,6 +111,9 @@ describe('a reconcile request whose sweep git could not list', () => {
     fs.rmSync(reconcileRequestPathFor(_testDataDir), { force: true })
     git.answer = () => REFUSED
     appendReconcileRequest(_testDataDir, projectDir)
+    // After one timeout the back-off skips a cycle before git is asked again; the drop comes after it.
+    expect(await drainReconcileRequestsAsync(_testDataDir)).toBe(0)
+    expect(requested()).toEqual([projectDir])
     expect(await drainReconcileRequestsAsync(_testDataDir)).toBe(0)
     expect(fs.existsSync(reconcileRequestPathFor(_testDataDir))).toBe(false)
   })
