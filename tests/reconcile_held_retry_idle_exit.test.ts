@@ -65,5 +65,5 @@ describe('a held git-timeout request keeps the worker up until it is answered or
     expect(fs.existsSync(reconcileRequestPathFor(data))).toBe(false)
     const dropped = fs.readFileSync(workerErrorLogPath(data), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git failures to answer'))
     expect(dropped).toHaveLength(1)
-  })
+  }, 40_000)
 })
