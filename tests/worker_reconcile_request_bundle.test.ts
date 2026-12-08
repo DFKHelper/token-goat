@@ -162,7 +162,7 @@ async function sweepsDriftedProject(gate?: GitGate): Promise<void> {
 
     if (gate !== undefined) {
       await gate.reached
-      await untilReady({ dir, daemon, stderr: () => stderr, ready: () => workerLog(dir).includes('git did not answer in time, continuing next cycle') })
+      await untilReady({ dir, daemon, stderr: () => stderr, ready: () => workerLog(dir).includes('git did not answer in time, retrying after 1 more cycle') })
       gate.release()
     }
     await untilReady({ dir, daemon, stderr: () => stderr, ready: () => [NEW_SYMBOL, ADDED_SYMBOL].every((name) => querySymbols({ name }, dbPath as string).length > 0) })
