@@ -236,14 +236,12 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
     }
   })
 
-  it('drops a listing cut short by its budget six sweeps in a row with no file scanned, and a sweep that scans a file restarts the count', async () => {
+  it('keeps a listing cut short by its budget queued however many sweeps run with no file scanned', async () => {
     const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
-    const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
     const project = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-project-'))
     let nowMs = Date.now()
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
-    const cutDropLines = (): string[] => fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes('consecutive budget-cut sweeps'))
     const sweeps = async (count: number): Promise<void> => {
       for (let cycle = 1; cycle <= count; cycle++) {
         nowMs += 31_000
@@ -257,19 +255,15 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
       await sweeps(5)
       expect(reconcileProjectWith).toHaveBeenCalledTimes(5)
       expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'five cut-short sweeps with no file scanned stay queued').toBe(true)
-      expect(cutDropLines()).toHaveLength(0)
       reconcileProjectWith.mockReturnValue({ scanned: 3, enqueued: 0, gitTimedOut: false, budgetExhausted: true })
       await sweeps(1)
       reconcileProjectWith.mockReturnValue({ scanned: 0, enqueued: 0, gitTimedOut: false, budgetExhausted: true })
       await sweeps(5)
       expect(reconcileProjectWith).toHaveBeenCalledTimes(11)
-      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'a sweep that scanned a file restarts the count, so five more stay queued').toBe(true)
-      expect(cutDropLines()).toHaveLength(0)
+      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'a sweep that scanned a file keeps the request queued, so five more stay queued').toBe(true)
       await sweeps(1)
-      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'the sixth sweep with no file scanned drops the request').toBe(false)
       expect(reconcileProjectWith).toHaveBeenCalledTimes(12)
-      expect(cutDropLines()).toHaveLength(1)
-      expect(cutDropLines()[0]).toContain(project)
+      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'a budget cut with no file scanned never drops the request, however many sweeps run').toBe(true)
     } finally {
       clock.mockRestore()
       fs.rmSync(dataDir, { recursive: true, force: true })

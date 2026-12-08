@@ -49,12 +49,10 @@ const GIT_TIMEOUT_BACKOFF_CAP_CYCLES = 8
 // limit: dropped after 6 git failures to answer in a row; revisit-when: a dropped repo answers git
 const GIT_TIMEOUT_DROP_AFTER = 6
 const gitTimeoutRetry = new Map<string, { failures: number; retryAtCycle: number }>()
-// Per requested root: consecutive git timeouts (timeouts) and budget cuts with no file scanned (cuts).
-const listingStreaks = new Map<string, { timeouts: number; cuts: number; dropLogged: boolean }>()
+// Per requested root: consecutive git timeouts (timeouts).
+const listingStreaks = new Map<string, { timeouts: number; dropLogged: boolean }>()
 // limit: 256 repositories per counter, oldest evicted; revisit-when: more than 256 repos stall at once
 const GIT_TIMEOUT_TRACKED_REPOS = 256
-// limit: 6 budget-cut sweeps in a row with no file scanned; revisit-when: a dropped repo finishes a sweep
-const BUDGET_CUT_DROP_AFTER = 6
 
 function requestKey(dir: string, projectDir: string): string {
   return `${dir}\u0000${projectDir}`
@@ -192,18 +190,15 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       const listingKey = requestKey(dir, root)
       const prior = listingStreaks.get(listingKey)
       const timeouts = result.gitTimedOut ? (prior?.timeouts ?? 0) + 1 : 0
-      // A budget cut that scanned no file moves no cursor (reconcile.ts): it counts toward the cap.
-      const cuts = result.budgetExhausted && result.scanned === 0 ? (prior?.cuts ?? 0) + 1 : 0
-      if (timeouts === 0 && cuts === 0) listingStreaks.delete(listingKey)
+      if (timeouts === 0) listingStreaks.delete(listingKey)
       const dropByTimeouts = timeouts >= GIT_TIMEOUT_DROP_AFTER && !result.budgetExhausted
-      const dropByCuts = cuts >= BUDGET_CUT_DROP_AFTER
-      const dropped = dropByTimeouts || dropByCuts
-      if (timeouts > 0 || cuts > 0) setTimeoutCount(listingStreaks, listingKey, { timeouts, cuts, dropLogged: prior?.dropLogged === true || dropped })
+      const dropped = dropByTimeouts
+      if (timeouts > 0) setTimeoutCount(listingStreaks, listingKey, { timeouts, dropLogged: prior?.dropLogged === true || dropped })
       if (dropped) {
         // The window still bounds how often a hung repository is listed again.
         markSwept(dir, root)
         if (result.enqueued > 0) busy++
-        if (prior?.dropLogged !== true) logOutcome(dir, projectDir, dropByCuts ? `dropped after ${cuts} consecutive budget-cut sweeps with no file scanned, listing the files of ${root}` : `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
+        if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
         continue
       }
       // A listing git did not finish found no new files, so the request is not spent: it is retried later.
