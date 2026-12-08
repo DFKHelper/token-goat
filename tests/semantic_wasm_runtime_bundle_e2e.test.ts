@@ -96,6 +96,9 @@ describe.skipIf(!canRun)('semantic on the bundled WebAssembly runtime, from an i
     for (const name of Object.keys(vecManifest.optionalDependencies ?? {})) {
       if (fs.existsSync(path.join(ROOT, 'node_modules', name))) copyPackage(name)
     }
+    // Dev hosts' ancestor node_modules has onnxruntime-node; this stub reports it absent (MODULE_NOT_FOUND).
+    fs.mkdirSync(path.join(pkg, 'node_modules', 'onnxruntime-node'), { recursive: true })
+    fs.writeFileSync(path.join(pkg, 'node_modules', 'onnxruntime-node', 'package.json'), JSON.stringify({ name: 'onnxruntime-node', version: '0.0.0', main: 'absent.js' }))
   }, 60_000)
 
   afterAll(() => {
@@ -105,7 +108,7 @@ describe.skipIf(!canRun)('semantic on the bundled WebAssembly runtime, from an i
   it('cannot resolve onnxruntime-node from where the copied bundle sits, so the run below cannot reach it', () => {
     const env: NodeJS.ProcessEnv = { ...process.env }
     delete env['NODE_PATH']
-    const probe = spawnSync(process.execPath, ['-e', "try { require.resolve('onnxruntime-node'); console.log('resolved') } catch { console.log('absent') }"], { cwd: path.join(pkg, 'dist'), env, encoding: 'utf8' })
+    const probe = spawnSync(process.execPath, ['-e', "try { require.resolve('onnxruntime-node'); console.log('resolved') } catch (e) { console.log(e.code === 'MODULE_NOT_FOUND' ? 'absent' : 'threw ' + e.code) }"], { cwd: path.join(pkg, 'dist'), env, encoding: 'utf8' })
     expect(probe.stdout.trim()).toBe('absent')
   })
 
