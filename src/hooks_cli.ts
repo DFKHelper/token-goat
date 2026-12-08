@@ -447,6 +447,16 @@ function aliasLlmContentToOutput(result: Record<string, unknown>): void {
   }
 }
 
+// Copilot CLI sends camelCase toolName with no tool_name; only claude and copilot_cli map it.
+function copilotCamelToolName(obj: Record<string, unknown>, harness: Harness): Record<string, unknown> {
+  const camel = obj['toolName']
+  if (obj['tool_name'] !== undefined || (harness !== 'claude' && harness !== 'copilot_cli')) return obj
+  if (typeof camel !== 'string' || !camel.trim()) return obj
+  const builtIn = normalizeToolNameWithMap(camel, COPILOT_CLI_TOOL_NAME_MAP)
+  // Only a name the built-in map did not resolve may read the MCP cache.
+  return { ...obj, tool_name: builtIn !== camel ? builtIn : canonicalizeCopilotMcpToolName(camel) }
+}
+
 /** Translate harness-specific payload to internal format. Codex sends snake_case tool names; Claude uses PascalCase. Gemini sends snake_case tool names and may use functionCallId instead of toolUseId. Grok sends an entirely camelCase wire payload with its own tool-name vocabulary. Returns an empty dict on validation failures (non-dict, empty, missing tool_name) so handlers degrade gracefully. */
 export function normalizePayload(payload: unknown, harness: Harness = 'claude'): HookPayload {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -455,7 +465,8 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
   }
 
   const rawObj = payload as Record<string, unknown>
-  const obj = harness === 'grok' ? grokToCanonicalWire(rawObj) : harness === 'antigravity' ? antigravityToCanonicalWire(rawObj) : rawObj
+  const converted = harness === 'grok' ? grokToCanonicalWire(rawObj) : harness === 'antigravity' ? antigravityToCanonicalWire(rawObj) : rawObj
+  const obj = copilotCamelToolName(converted, harness)
   const toolName = obj['tool_name']
   if (typeof toolName !== 'string' || !toolName.trim()) {
     _LOG.debug('normalizePayload: tool_name missing or invalid; received %s', toolName)

@@ -325,7 +325,7 @@ describe('draining reconcile requests', () => {
 
     await workerCycle()
 
-    expect(workerLog()).toMatch(/git did not answer in time, continuing next cycle/)
+    expect(workerLog()).toMatch(/git did not answer in time, retrying after 1 more cycle\b/)
     expect(workerLog(), 'a slow git is not a directory that stopped being a repository').not.toMatch(/dropped/)
     expect(parseReconcileRequests(requestFile()).map(foldPath)).toEqual([foldPath(repo)])
     await drainTwice()

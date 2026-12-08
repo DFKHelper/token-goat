@@ -42,6 +42,11 @@ interface DeferredRequest {
 const lastSweptMs = new Map<string, number>()
 const rootOfRequest = new Map<string, string>()
 const deferredRequests = new Map<string, DeferredRequest>()
+// Drain calls so far in this process; the git-timeout backoff counts its wait in these.
+let drainCycle = 0
+// limit: git-timeout retry wait doubles 1, 2, 4 to 8 cycles; revisit-when: timeouts repeat at the cap
+const GIT_TIMEOUT_BACKOFF_CAP_CYCLES = 8
+const gitTimeoutRetry = new Map<string, { failures: number; retryAtCycle: number }>()
 
 function requestKey(dir: string, projectDir: string): string {
   return `${dir}\u0000${projectDir}`
@@ -80,6 +85,7 @@ function takeDueDeferredRequests(dir: string, nowMs: number = Date.now()): strin
 
 /** Sweep every project named in the reconcile-request file under `dir` against the index in `dir`'s global.db, enqueueing the files that drifted for the next drain cycle. Only a project indexed on purpose is swept (see indexed_roots.ts), the rule session start applies; a request whose directory git cannot place in a repository any more, or whose project was not indexed on purpose, is dropped with a line in the worker error log. A sweep that ran out of its budget puts its project back so the next cycle resumes at the saved cursor. Git runs without blocking the event loop, so a repository whose git hangs delays this sweep without freezing the event loop: signal handlers and timers keep running. Returns how many projects were swept. Never throws. */
 export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number }): Promise<number> {
+  drainCycle += 1
   let claimed: string | null
   try {
     claimed = claimReconcileRequests(dir)
@@ -97,6 +103,12 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   }
   // Requests the rate bound held back come back here once their window has passed, so they are swept without another request arriving.
   requested = [...new Set([...takeDueDeferredRequests(dir), ...requested])]
+  // A project whose request left the queue has nothing to wait for, so its retry entry goes too.
+  const pending = new Set(requested.map((projectDir) => requestKey(dir, projectDir)))
+  const retryPrefix = requestKey(dir, '')
+  for (const key of gitTimeoutRetry.keys()) {
+    if (key.startsWith(retryPrefix) && !pending.has(key)) gitTimeoutRetry.delete(key)
+  }
   // An empty claim still falls through to its removal below: returning here would leave it, and claimReconcileRequests hands a leftover claim back before any new request.
   if (requested.length === 0 && claimed === null) return 0
   const dbPath = path.join(dir, 'global.db')
@@ -115,14 +127,23 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
         requeue.push(projectDir)
         continue
       }
+      const retry = gitTimeoutRetry.get(requestKey(dir, projectDir))
+      if (retry !== undefined && drainCycle < retry.retryAtCycle) {
+        requeue.push(projectDir)
+        continue
+      }
       const top = await runGitAsyncLazy(['rev-parse', '--show-toplevel'], { cwd: projectDir, timeoutMs: 5000 })
       progressed()
       // A git that ran past its 5 s budget has not said this is no repository; dropping the request there lost the branch switch the hook had handed over, so the project goes back for the next cycle. A directory that is gone cannot be entered at all, so that spawn failure is no answer about a repository and the request is dropped as before.
       if (top.unfinished && fs.existsSync(projectDir)) {
+        const failures = (retry?.failures ?? 0) + 1
+        const waitCycles = Math.min(2 ** (failures - 1), GIT_TIMEOUT_BACKOFF_CAP_CYCLES)
+        gitTimeoutRetry.set(requestKey(dir, projectDir), { failures, retryAtCycle: drainCycle + waitCycles + 1 })
         requeue.push(projectDir)
-        logOutcome(dir, projectDir, 'git did not answer in time, continuing next cycle')
+        logOutcome(dir, projectDir, `git did not answer in time, retrying after ${waitCycles} more cycle${waitCycles === 1 ? '' : 's'}`)
         continue
       }
+      gitTimeoutRetry.delete(requestKey(dir, projectDir))
       const root = top.exitCode === 0 ? top.stdout.trim() : ''
       if (root === '') {
         logOutcome(dir, projectDir, 'dropped, git names no repository there')
