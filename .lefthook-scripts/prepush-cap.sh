@@ -3,6 +3,8 @@
 
 # The cleanup process (prepush-reaper.sh) does every kill. It is started once, outlives the hook only while a registered leg is alive, and ends each leg's whole tree on a request or when the hook is gone; the hook only registers pids and sends requests. REAP_GRACE_S is how long after the hook exits it may keep ending legs.
 REAP_GRACE_S=30
+# PREPUSH_REAP_GRACE_S lowers the grace (the tests set a few seconds): a whole number from 1 to 29 is honoured; an unset, invalid or larger value keeps 30.
+if [[ "${PREPUSH_REAP_GRACE_S:-}" =~ ^[1-9][0-9]?$ ]] && (( PREPUSH_REAP_GRACE_S < REAP_GRACE_S )); then REAP_GRACE_S=$PREPUSH_REAP_GRACE_S; fi
 # The default hard stop in seconds; scripts/prepush-budget.mjs derives the same value (HARD_STOP_DEFAULT_S) and a test fails if the two differ.
 HARD_STOP_DEFAULT_S=540
 REAP_DIR=""

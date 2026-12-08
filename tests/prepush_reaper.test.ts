@@ -19,12 +19,17 @@ const slash = (p: string): string => p.replace(/\\/g, '/')
 const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
 // Bound on the driver: it starts the cleanup process (5 one-second ticks at most), waits up to 30 ticks for its leg and up to 60 more for a record line, and every fork costs seconds on a loaded host.
 const SPAWN_TIMEOUT_MS = 240_000
-// How long after the hook's exit the cleanup process may keep ending legs; read from the script so a change to the constant cannot pass unnoticed.
-const REAP_GRACE_S = ((): number => {
+// The grace the script ships, read from it so a change to the constant cannot pass unnoticed; the test below pins it.
+const SHIPPED_REAP_GRACE_S = ((): number => {
   const n = Number(/^REAP_GRACE_S=(\d+)$/m.exec(readFileSync(CAP_SCRIPT, 'utf8'))?.[1])
   if (!Number.isInteger(n)) throw new Error('REAP_GRACE_S=<seconds> was not found in prepush-cap.sh')
   return n
 })()
+// The grace every driver run uses unless a row names its own: 8 s rather than the shipped 30 s, and not less, since the kill window is 5 s. Every bound in this file reads this one value.
+const REAP_GRACE_S = 8
+it('the script ships a 30 s cleanup grace', () => {
+  expect(SHIPPED_REAP_GRACE_S).toBe(30)
+})
 // The cleanup process's own exit lies this far past the last leg it ends: its confirm ticks and the removal of its directory.
 const REAP_EXIT_SLACK_S = 5
 // One tag per run: each sleep this file starts carries `300.<RUN_TAG><row>`, so a sweep finds it by its command line even when its owner died before it recorded the pid.
@@ -137,7 +142,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'PIDS=()',
       'HARD_FLAG=""',
       `source "${slash(CAP_SCRIPT)}"`,
-      ...(graceS === undefined ? [] : [`REAP_GRACE_S=${graceS}`]),
+      `REAP_GRACE_S=${graceS ?? REAP_GRACE_S}`,
       // A stub directory holding its own prepush-reaper.sh stands in for the cleanup process the cap starts.
       'if [[ -n "${STUB_REAPER_DIR:-}" ]]; then CAP_SELF_DIR="$STUB_REAPER_DIR"; fi',
       // A stub directory is put first on the PATH in the POSIX form: a Windows PATH list handed to Git Bash is not reliably searched in order.
@@ -456,7 +461,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       shadow,
       ['kill() {', '  local a m=""', '  if [[ -r "$DRIVER_DIR/sleep.pid" ]]; then read -r m <"$DRIVER_DIR/sleep.pid" || true; fi', '  for a in "$@"; do', '    if [[ -n "$m" && "$a" == "$m" && "$*" == *-KILL* ]]; then return 0; fi', '  done', '  builtin kill "$@"', '}', ''].join('\n'),
     )
-    const graceS = 12
+    const graceS = REAP_GRACE_S
     runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(bin) }, graceS)
     // The cleanup process ends the leg's bash itself; only the shadowed sleep stays.
     expect(goneWithin(num('leg.winpid'), graceS + REAP_EXIT_SLACK_S), 'the leg outlived the hook').toBe(true)
@@ -477,7 +482,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       shadow,
       ['kill() {', '  local a m=""', '  if [[ -r "$DRIVER_DIR/leg.pid" ]]; then read -r m <"$DRIVER_DIR/leg.pid" || true; fi', '  for a in "$@"; do', '    if [[ -n "$m" && "$a" == "$m" && "$*" == *-KILL* ]]; then return 0; fi', '  done', '  builtin kill "$@"', '}', ''].join('\n'),
     )
-    const graceS = 12
+    const graceS = REAP_GRACE_S
     runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(bin) }, graceS)
     expect(goneWithin(num('reaper.winpid'), graceS + 2 * REAP_EXIT_SLACK_S), 'the cleanup process outlived its deadline').toBe(true)
     expect(goneWithin(num('leg.winpid'), 1), 'the leg is still running, so a record of it as ended would be false').toBe(true)
@@ -497,7 +502,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       shadow,
       ['kill() {', '  local a m=""', '  if [[ -r "$DRIVER_DIR/sleep.pid" ]]; then read -r m <"$DRIVER_DIR/sleep.pid" || true; fi', '  for a in "$@"; do', '    if [[ -n "$m" && "$a" == "$m" && "$*" == *-KILL* ]]; then return 0; fi', '  done', '  builtin kill "$@"', '}', ''].join('\n'),
     )
-    const graceS = 12
+    const graceS = REAP_GRACE_S
     runDriver(['cap_request_kill "$LEG"', 'cap_tick'], { BASH_ENV: slash(shadow), STUB_BIN: slash(bin) }, graceS)
     // The exit is awaited as an event; the grace is then read off the cleanup process's own clock, the stamps it wrote when it first saw the hook gone and when it exited, so host load moves neither.
     expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the cleanup process did not exit').toBe(true)

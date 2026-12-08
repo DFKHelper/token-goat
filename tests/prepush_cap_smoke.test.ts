@@ -115,12 +115,17 @@ const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.e
 const HOOK_BASH_HAS_ASSOC = process.platform === 'win32' || spawnSync(GIT_BASH, ['-c', 'declare -A probe', RUN_TAG], { encoding: 'utf8' }).status === 0
 const CAP_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-cap.sh', import.meta.url))
 const slash = (p: string): string => p.replace(/\\/g, '/')
-// How long after the hook's exit the cleanup process may keep ending legs, read from the script so a change to the constant cannot pass unnoticed.
-const REAP_GRACE_S = ((): number => {
+// The grace the script ships, read from it so a change to the constant cannot pass unnoticed; the test below pins it.
+const SHIPPED_REAP_GRACE_S = ((): number => {
   const n = Number(/^REAP_GRACE_S=(\d+)$/m.exec(readFileSync(CAP_SCRIPT, 'utf8'))?.[1])
   if (!Number.isInteger(n)) throw new Error('REAP_GRACE_S=<seconds> was not found in prepush-cap.sh')
   return n
 })()
+// The grace the rows run the hook with, passed as PREPUSH_REAP_GRACE_S: 8 s and not less, since the kill window is 5 s and a leg ended at the window's end must still fall inside the grace the rows assert. Every row bound reads this one value.
+const REAP_GRACE_S = 8
+it('the script ships a 30 s cleanup grace', () => {
+  expect(SHIPPED_REAP_GRACE_S).toBe(30)
+})
 
 describe('cap_run_stoppable', () => {
   const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
@@ -541,6 +546,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
     Object.assign(env, {
       PREPUSH_HARD_STOP_S: String(HOOK_STOP_S),
       PREPUSH_POST_STOP_S: String(POST_STOP_S),
+      PREPUSH_REAP_GRACE_S: String(REAP_GRACE_S),
       TG_PREPUSH_WSL: '0',
       PREPUSH_FAILED_STORE: slash(path.join(dir, 'store', 'last-failed.json')),
       TMPDIR: slash(path.join(dir, 'tmp')),
