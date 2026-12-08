@@ -49,7 +49,7 @@ describe('Copilot MCP tool names on both hook paths', () => {
     process.env['COPILOT_HOME'] = path.join(root, 'home')
     process.env['COPILOT_CACHE_HOME'] = root
     fs.mkdirSync(copilotCliMcpToolsDir(), { recursive: true })
-    // HAND-DERIVED: cache shaped as src/copilot_mcp_tools.ts reads it, not a Copilot capture.
+    // HAND-DERIVED: hook_adapters, hooks_cli canonicalize alike. Wire format: tests/copilot_mcp_tools.test.ts
     const cache = { serverName: 'github', updatedAt: '2026-01-01T00:00:00.000Z', tools: [{ name: 'create_issue' }] }
     fs.writeFileSync(path.join(copilotCliMcpToolsDir(), 'github.json'), JSON.stringify(cache))
     resetCopilotMcpToolNameCache()

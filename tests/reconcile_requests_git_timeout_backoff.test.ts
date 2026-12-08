@@ -18,7 +18,7 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
     runGitAsyncLazy.mockReset()
   })
 
-  it('words the retry wait in the plural once it is more than one cycle', async () => {
+  it('words the retry wait in the singular for one cycle and the plural after it', async () => {
     const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
     const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
@@ -28,7 +28,9 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
       appendReconcileRequest(dataDir, project)
       // Cycle 1 fails and waits one cycle (singular); cycle 3 fails again and waits two (plural).
       for (let cycle = 1; cycle <= 3; cycle++) await drainReconcileRequestsAsync(dataDir)
-      expect(fs.readFileSync(workerErrorLogPath(dataDir), 'utf8')).toContain('retrying after 2 more cycles')
+      const log = fs.readFileSync(workerErrorLogPath(dataDir), 'utf8')
+      expect(log).toMatch(/retrying after 1 more cycle\b/)
+      expect(log).toContain('retrying after 2 more cycles')
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true })
       fs.rmSync(project, { recursive: true, force: true })
