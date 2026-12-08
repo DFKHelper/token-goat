@@ -46,11 +46,13 @@ const deferredRequests = new Map<string, DeferredRequest>()
 let drainCycle = 0
 // limit: git-timeout retry wait doubles 1, 2, 4 to 8 cycles; revisit-when: timeouts repeat at the cap
 const GIT_TIMEOUT_BACKOFF_CAP_CYCLES = 8
-// limit: a request is dropped after 6 git timeouts in a row; revisit-when: a dropped repo later answers git
+// limit: dropped after 6 git failures to answer in a row; revisit-when: a dropped repo answers git
 const GIT_TIMEOUT_DROP_AFTER = 6
 const gitTimeoutRetry = new Map<string, { failures: number; retryAtCycle: number }>()
-// Consecutive git timeouts listing the files of each requested root; reset by an answered listing.
-const listingTimeouts = new Map<string, number>()
+// Consecutive git failures to answer while listing each requested root; an answered listing resets it. dropLogged: the drop line for the current streak is written.
+const listingTimeouts = new Map<string, { timeouts: number; dropLogged: boolean }>()
+// limit: 256 repositories per counter, oldest evicted; revisit-when: more than 256 repos stop answering git
+const GIT_TIMEOUT_TRACKED_REPOS = 256
 
 function requestKey(dir: string, projectDir: string): string {
   return `${dir}\u0000${projectDir}`
@@ -87,6 +89,16 @@ function takeDueDeferredRequests(dir: string, nowMs: number = Date.now()): strin
   return due
 }
 
+// Keeps the newest GIT_TIMEOUT_TRACKED_REPOS counters: a set moves its key to the end of the map.
+function setTimeoutCount<V>(entries: Map<string, V>, key: string, value: V): void {
+  entries.delete(key)
+  entries.set(key, value)
+  for (const oldest of entries.keys()) {
+    if (entries.size <= GIT_TIMEOUT_TRACKED_REPOS) break
+    entries.delete(oldest)
+  }
+}
+
 /** Sweep every project named in the reconcile-request file under `dir` against the index in `dir`'s global.db, enqueueing the files that drifted for the next drain cycle. Only a project indexed on purpose is swept (see indexed_roots.ts), the rule session start applies; a request whose directory git cannot place in a repository any more, or whose project was not indexed on purpose, is dropped with a line in the worker error log. A sweep that ran out of its budget puts its project back so the next cycle resumes at the saved cursor. Git runs without blocking the event loop, so a repository whose git hangs delays this sweep without freezing the event loop: signal handlers and timers keep running. Returns how many projects were swept. Never throws. */
 export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number }): Promise<number> {
   drainCycle += 1
@@ -107,14 +119,6 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   }
   // Requests the rate bound held back come back here once their window has passed, so they are swept without another request arriving.
   requested = [...new Set([...takeDueDeferredRequests(dir), ...requested])]
-  // A project whose request left the queue has nothing to wait for, so its retry and listing entries go too.
-  const pending = new Set(requested.map((projectDir) => requestKey(dir, projectDir)))
-  const retryPrefix = requestKey(dir, '')
-  for (const entries of [gitTimeoutRetry, listingTimeouts]) {
-    for (const key of entries.keys()) {
-      if (key.startsWith(retryPrefix) && !pending.has(key)) entries.delete(key)
-    }
-  }
   // An empty claim still falls through to its removal below: returning here would leave it, and claimReconcileRequests hands a leftover claim back before any new request.
   if (requested.length === 0 && claimed === null) return 0
   const dbPath = path.join(dir, 'global.db')
@@ -141,22 +145,24 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       }
       const top = await runGitAsyncLazy(['rev-parse', '--show-toplevel'], { cwd: projectDir, timeoutMs: 5000 })
       progressed()
-      // A git past its 5 s budget has not answered: held for a back-off retry, or dropped at the cap. A gone directory is dropped.
+      // Git did not answer within 5 s: held for a retry, or dropped at the cap. A gone directory is dropped.
       if (top.unfinished && fs.existsSync(projectDir)) {
         const failures = (retry?.failures ?? 0) + 1
+        // Per requested directory: at the cap the count stays, so each new request gets one attempt.
         if (failures >= GIT_TIMEOUT_DROP_AFTER) {
-          gitTimeoutRetry.delete(requestKey(dir, projectDir))
-          logOutcome(dir, projectDir, `dropped after ${GIT_TIMEOUT_DROP_AFTER} consecutive git timeouts`)
+          setTimeoutCount(gitTimeoutRetry, requestKey(dir, projectDir), { failures, retryAtCycle: drainCycle })
+          if (failures === GIT_TIMEOUT_DROP_AFTER) logOutcome(dir, projectDir, `dropped after ${GIT_TIMEOUT_DROP_AFTER} consecutive git failures to answer`)
           continue
         }
         const waitCycles = Math.min(2 ** (failures - 1), GIT_TIMEOUT_BACKOFF_CAP_CYCLES)
-        gitTimeoutRetry.set(requestKey(dir, projectDir), { failures, retryAtCycle: drainCycle + waitCycles + 1 })
+        setTimeoutCount(gitTimeoutRetry, requestKey(dir, projectDir), { failures, retryAtCycle: drainCycle + waitCycles + 1 })
         busy++
         requeue.push(projectDir)
         logOutcome(dir, projectDir, `git did not answer in time, retrying after ${waitCycles} more cycle${waitCycles === 1 ? '' : 's'}`)
         continue
       }
-      gitTimeoutRetry.delete(requestKey(dir, projectDir))
+      // An answer, even a refusal, ends the streak; only a git that did not answer keeps it.
+      if (!top.unfinished) gitTimeoutRetry.delete(requestKey(dir, projectDir))
       const root = top.exitCode === 0 ? top.stdout.trim() : ''
       if (root === '') {
         logOutcome(dir, projectDir, 'dropped, git names no repository there')
@@ -182,17 +188,18 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       progressed()
       swept++
       const listingKey = requestKey(dir, root)
-      const timeouts = result.gitTimedOut ? (listingTimeouts.get(listingKey) ?? 0) + 1 : 0
-      if (timeouts >= GIT_TIMEOUT_DROP_AFTER && !result.budgetExhausted) {
-        listingTimeouts.delete(listingKey)
+      const prior = listingTimeouts.get(listingKey)
+      const timeouts = result.gitTimedOut ? (prior?.timeouts ?? 0) + 1 : 0
+      if (timeouts === 0) listingTimeouts.delete(listingKey)
+      const dropped = timeouts >= GIT_TIMEOUT_DROP_AFTER && !result.budgetExhausted
+      if (timeouts > 0) setTimeoutCount(listingTimeouts, listingKey, { timeouts, dropLogged: prior?.dropLogged === true || dropped })
+      if (dropped) {
         // The window still bounds how often a hung repository is listed again.
         markSwept(dir, root)
         if (result.enqueued > 0) busy++
-        logOutcome(dir, projectDir, `dropped after ${GIT_TIMEOUT_DROP_AFTER} consecutive git timeouts listing the files of ${root}`)
+        if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
         continue
       }
-      if (timeouts === 0) listingTimeouts.delete(listingKey)
-      else listingTimeouts.set(listingKey, timeouts)
       // A listing git did not finish found no new files, so the request is not spent: it is retried later.
       if (result.enqueued > 0 || result.budgetExhausted || result.gitTimedOut) busy++
       // A budget-cut sweep continues next cycle; a git timeout retries only once the window has passed.
@@ -224,7 +231,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     } catch (e) {
       reason = e instanceof Error ? e.message : String(e)
     }
-    logOutcome(dir, root, `requeue failed, the request is not retried: ${reason}`)
+    logOutcome(dir, root, `requeue failed, its line is not back in the queue file: ${reason}`)
   }
   // Only a sweep that queued files or went back for another cycle is work; one that found nothing must not hold an idle daemon open.
   if (outcome) outcome.busy = busy

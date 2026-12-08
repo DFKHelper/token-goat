@@ -112,7 +112,7 @@ describe('a reconcile request whose sweep git could not list', () => {
       }
       expect(listings).toBe(6)
       expect(requested()).toEqual([])
-      const dropped = fs.readFileSync(workerErrorLogPath(_testDataDir), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git timeouts'))
+      const dropped = fs.readFileSync(workerErrorLogPath(_testDataDir), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git failures to answer'))
       expect(dropped).toHaveLength(1)
     } finally {
       vi.useRealTimers()

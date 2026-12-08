@@ -119,7 +119,7 @@ function workerLog(dir: string): string {
   }
 }
 
-/** Bundle daemon, drifted project; a `gate` holds every git until `git did not answer in time` logs. */
+/** Gate holds every git; the 5 s rev-parse timeout requeues the request, so symbols need it to survive. */
 async function sweepsDriftedProject(gate?: GitGate): Promise<void> {
   const { root, env: base } = makeBundleProject('tg-reconcile-bundle-')
   // Outside the OS temp directory, which the worker does not enqueue files from (see tests/helpers/temp-config.ts::indexableDir); the home and data directories stay under the temp root.

@@ -5,7 +5,10 @@ import * as path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { appendReconcileRequest, reconcileRequestPathFor } from '../src/dirty_queue.js'
 
-const { runGitAsyncLazy } = vi.hoisted(() => ({ runGitAsyncLazy: vi.fn() }))
+const { runGitAsyncLazy, reconcileProjectWith } = vi.hoisted(() => ({ runGitAsyncLazy: vi.fn(), reconcileProjectWith: vi.fn() }))
+vi.mock('../src/reconcile.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), reconcileProjectWith }))
+vi.mock('../src/indexed_roots.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), isIndexedRoot: () => true }))
+vi.mock('../src/repomap.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), listTrackedFilesAsync: async () => [] }))
 vi.mock('../src/util.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   runGitAsyncLazy,
@@ -20,6 +23,7 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
   beforeEach(() => {
     vi.resetModules()
     runGitAsyncLazy.mockReset()
+    reconcileProjectWith.mockReset()
   })
 
   it('words the retry wait in the singular for one cycle and the plural after it', async () => {
@@ -41,7 +45,7 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
     }
   })
 
-  it('drops the retry entry of a project that left the queue', async () => {
+  it('keeps the retry entry of a project that left the queue, so its next request waits out the back-off', async () => {
     const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
     const { reconcileRequestPathFor } = await import('../src/dirty_queue.js')
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
@@ -51,23 +55,27 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
       appendReconcileRequest(dataDir, project)
       for (let cycle = 1; cycle <= 6; cycle++) await drainReconcileRequestsAsync(dataDir)
       expect(runGitAsyncLazy.mock.calls.length).toBe(3)
-      // The project leaves the queue; cycle 7 drains another request and prunes its retry entry.
+      // The project leaves the queue; cycle 7 drains another request.
       fs.rmSync(reconcileRequestPathFor(dataDir), { force: true })
       appendReconcileRequest(dataDir, path.join(dataDir, 'gone'))
       await drainReconcileRequestsAsync(dataDir)
-      // Cycle 8 re-queues the project: pruned, it is attempted at once rather than held until cycle 11.
+      // The wait written at cycle 6 holds the project through cycle 10, so it is attempted at cycle 11.
       fs.rmSync(reconcileRequestPathFor(dataDir), { force: true })
       appendReconcileRequest(dataDir, project)
-      const before = runGitAsyncLazy.mock.calls.length
-      await drainReconcileRequestsAsync(dataDir)
-      expect(runGitAsyncLazy.mock.calls.length - before).toBe(1)
+      const attempted: number[] = []
+      for (let cycle = 8; cycle <= 11; cycle++) {
+        const before = runGitAsyncLazy.mock.calls.length
+        await drainReconcileRequestsAsync(dataDir)
+        if (runGitAsyncLazy.mock.calls.length > before) attempted.push(cycle)
+      }
+      expect(attempted).toEqual([11])
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true })
       fs.rmSync(project, { recursive: true, force: true })
     }
   })
 
-  it('waits 1, 2, 4, 8, 8 cycles between git retries, then drops the request at the sixth timeout', async () => {
+  it('retries 2, 3, 5, 9, 9 cycles after each timeout, then drops the request at the sixth', async () => {
     const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
     const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
@@ -84,7 +92,7 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
       expect(attemptCycles).toEqual([1, 3, 6, 11, 20, 29])
       // The sixth attempt, at cycle 29, drops the request; the wait would have retried at cycle 38.
       expect(fs.existsSync(reconcileRequestPathFor(dataDir))).toBe(false)
-      const dropped = fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git timeouts'))
+      const dropped = fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git failures to answer'))
       expect(dropped).toHaveLength(1)
       expect(dropped[0]).toContain(project)
     } finally {
@@ -115,6 +123,145 @@ describe('drainReconcileRequestsAsync git-timeout backoff', () => {
       expect(failed[1]).toContain('queue file is locked')
       expect(fs.existsSync(reconcileRequestPathFor(dataDir))).toBe(false)
     } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('spends one git attempt on each request after the drop, and logs the drop once', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-project-'))
+    try {
+      runGitAsyncLazy.mockResolvedValue({ unfinished: true, exitCode: null, stdout: '', stderr: '' })
+      appendReconcileRequest(dataDir, project)
+      for (let cycle = 1; cycle <= 29; cycle++) await drainReconcileRequestsAsync(dataDir)
+      expect(runGitAsyncLazy.mock.calls.length).toBe(6)
+      // Three separate requests for the same hung repository, each drained on its own.
+      for (let arrival = 1; arrival <= 3; arrival++) {
+        appendReconcileRequest(dataDir, project)
+        await drainReconcileRequestsAsync(dataDir)
+        expect(fs.existsSync(reconcileRequestPathFor(dataDir)), `request ${arrival} after the drop leaves no queue line`).toBe(false)
+      }
+      expect(runGitAsyncLazy.mock.calls.length, 'six attempts to the drop, then one attempt per later request').toBe(9)
+      const dropped = fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git failures to answer'))
+      expect(dropped).toHaveLength(1)
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('ends a streak when git answers, so the next timeout starts a new count', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-project-'))
+    try {
+      let attempts = 0
+      runGitAsyncLazy.mockImplementation(async () => {
+        attempts += 1
+        // The sixth attempt, at cycle 29, gets an answer: git does not know the directory.
+        if (attempts === 6) return { unfinished: false, exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }
+        return { unfinished: true, exitCode: null, stdout: '', stderr: '' }
+      })
+      appendReconcileRequest(dataDir, project)
+      for (let cycle = 1; cycle <= 29; cycle++) await drainReconcileRequestsAsync(dataDir)
+      expect(attempts).toBe(6)
+      appendReconcileRequest(dataDir, project)
+      await drainReconcileRequestsAsync(dataDir)
+      // A fresh streak: its first timeout is held for a retry, not dropped.
+      const lines = fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes(project))
+      expect(lines[lines.length - 1]).toContain('git did not answer in time, retrying after 1 more cycle')
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the newest 256 repositories: the 257th evicts the oldest counter, which then starts a fresh streak', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    try {
+      const repos = Array.from({ length: 257 }, (_, i) => path.join(dataDir, `repo-${i}`))
+      for (const repo of repos) fs.mkdirSync(repo)
+      runGitAsyncLazy.mockResolvedValue({ unfinished: true, exitCode: null, stdout: '', stderr: '' })
+      // Cycle 1: 256 repositories time out once each, so all 256 counters are kept and none is evicted.
+      for (const repo of repos.slice(0, 256)) appendReconcileRequest(dataDir, repo)
+      await drainReconcileRequestsAsync(dataDir)
+      // Cycle 2: repo-256 evicts repo-0 (the oldest) before repo-0 is read; repo-1 is still held.
+      fs.rmSync(reconcileRequestPathFor(dataDir), { force: true })
+      for (const repo of [repos[1], repos[256], repos[0]]) appendReconcileRequest(dataDir, repo)
+      const before = runGitAsyncLazy.mock.calls.length
+      await drainReconcileRequestsAsync(dataDir)
+      const cwds = runGitAsyncLazy.mock.calls.slice(before).map((call) => (call[1] as { cwd: string }).cwd)
+      expect(cwds, 'repo-1 is held, repo-256 is attempted, and the evicted repo-0 starts a fresh streak').toEqual([repos[256], repos[0]])
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('drops a request whose listing times out six times in a row, with one drop line naming the repository', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-project-'))
+    let nowMs = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    try {
+      runGitAsyncLazy.mockResolvedValue({ unfinished: false, exitCode: 0, stdout: `${project}\n`, stderr: '' })
+      reconcileProjectWith.mockReturnValue({ scanned: 0, enqueued: 0, gitTimedOut: true, budgetExhausted: false })
+      appendReconcileRequest(dataDir, project)
+      for (let cycle = 1; cycle <= 6; cycle++) {
+        nowMs += 31_000 // past the 30 s sweep window, so each cycle lists the repository again
+        await drainReconcileRequestsAsync(dataDir)
+      }
+      expect(reconcileProjectWith).toHaveBeenCalledTimes(6)
+      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'the sixth listing drops the request').toBe(false)
+      const dropped = fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes('dropped after 6 consecutive git failures to answer listing'))
+      expect(dropped).toHaveLength(1)
+      expect(dropped[0]).toContain(project)
+      // A later arrival: the window has passed, so it is listed once more, with no second drop line.
+      appendReconcileRequest(dataDir, project)
+      nowMs += 31_000
+      await drainReconcileRequestsAsync(dataDir)
+      expect(reconcileProjectWith, 'an arrival after the drop is listed once more').toHaveBeenCalledTimes(7)
+      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'an arrival after the drop is dropped again').toBe(false)
+      expect(fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes('consecutive git failures to answer listing'))).toHaveLength(1)
+    } finally {
+      clock.mockRestore()
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a listing cut short by its budget queued past six timeouts, and drops it once a sweep is not cut short', async () => {
+    const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
+    const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-data-'))
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-backoff-project-'))
+    let nowMs = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    const dropLines = (): string[] => fs.readFileSync(workerErrorLogPath(dataDir), 'utf8').split('\n').filter((line) => line.includes('consecutive git failures to answer listing'))
+    try {
+      runGitAsyncLazy.mockResolvedValue({ unfinished: false, exitCode: 0, stdout: `${project}\n`, stderr: '' })
+      reconcileProjectWith.mockReturnValue({ scanned: 0, enqueued: 0, gitTimedOut: true, budgetExhausted: true })
+      appendReconcileRequest(dataDir, project)
+      for (let cycle = 1; cycle <= 6; cycle++) {
+        nowMs += 31_000
+        await drainReconcileRequestsAsync(dataDir)
+      }
+      expect(reconcileProjectWith).toHaveBeenCalledTimes(6)
+      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'a cut-short listing stays queued').toBe(true)
+      expect(dropLines()).toHaveLength(0)
+      reconcileProjectWith.mockReturnValue({ scanned: 0, enqueued: 0, gitTimedOut: true, budgetExhausted: false })
+      nowMs += 31_000
+      await drainReconcileRequestsAsync(dataDir)
+      expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'the first sweep not cut short drops the request').toBe(false)
+      expect(dropLines()).toHaveLength(1)
+    } finally {
+      clock.mockRestore()
       fs.rmSync(dataDir, { recursive: true, force: true })
       fs.rmSync(project, { recursive: true, force: true })
     }
