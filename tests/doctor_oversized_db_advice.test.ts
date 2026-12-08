@@ -3,11 +3,26 @@ import Database from 'better-sqlite3'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { checkDbExists, freelistBytes, oversizeDbMessage, tableRowEstimates } from '../src/cli_doctor_index.js'
+import { checkDbExists, freelistBytes, maxRowidSql, oversizeDbMessage, tableRowEstimates } from '../src/cli_doctor_index.js'
 import { stripUnsafeSuggestions } from '../src/hint_suggestion_guard.js'
+import type * as SqliteQueryModule from '../src/sqlite_query.js'
 import { tempDir } from './helpers/temp-config.js'
+
+// Records each read-only handle the estimator opens, so a test can ask the real handle whether it closed.
+const openedHandles = vi.hoisted(() => [] as Array<{ open: boolean }>)
+vi.mock('../src/sqlite_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SqliteQueryModule>()
+  return {
+    ...actual,
+    openReadonlySqlite: (filePath: string) => {
+      const handle = actual.openReadonlySqlite(filePath)
+      openedHandles.push(handle)
+      return handle
+    },
+  }
+})
 
 const MB = 1024 * 1024
 
@@ -107,11 +122,16 @@ function oversizedDataDir(): string {
   db.exec('INSERT INTO small_t VALUES (1), (2), (3)')
   db.exec('CREATE TABLE big_rows (payload BLOB)')
   const insert = db.prepare('INSERT INTO big_rows VALUES (?)')
-  for (let i = 0; i < 3000; i++) insert.run(Buffer.alloc(1024))
+  // One transaction per table: a commit per row made this fixture take tens of seconds.
+  db.transaction(() => {
+    for (let i = 0; i < 3000; i++) insert.run(Buffer.alloc(1024))
+  })()
   // A dropped table leaves its pages on the freelist, so the file has free pages to report.
   db.exec('CREATE TABLE scratch (payload BLOB)')
   const scratch = db.prepare('INSERT INTO scratch VALUES (?)')
-  for (let i = 0; i < 2000; i++) scratch.run(Buffer.alloc(1024))
+  db.transaction(() => {
+    for (let i = 0; i < 2000; i++) scratch.run(Buffer.alloc(1024))
+  })()
   db.exec('DROP TABLE scratch')
   db.close()
   return dataDir
@@ -122,8 +142,9 @@ describe('checkDbExists when the page walk is skipped', () => {
   it('names the largest table by row estimate and keeps the skip notice', () => {
     const message = String(checkDbExists(oversizedDataDir(), 1, undefined, { maxFullScanBytes: 1 }).message)
     // big_rows is listed first, and the ';' means another table follows it in the same list.
-    expect(message).toContain('Biggest tables (estimated rows; a full size check was skipped because the file is large): big_rows ~3000 rows;')
+    expect(message).toContain('Biggest tables, by row upper bound: big_rows at most 3000 rows;')
     expect(message).toContain('full page-by-page quick_check skipped due to size')
+    expect(message.match(/skipped/g) ?? [], 'the skip must be stated once, in one sentence').toHaveLength(1)
   })
 
   it('prints the free-page bytes on the same skipped-walk path', () => {
@@ -151,5 +172,60 @@ describe('checkDbExists when the page walk is skipped', () => {
     expect(missing).toEqual({ tables: [], unavailable: expect.stringContaining('file not found') })
     const message = oversizeDbMessage(path.join(tempDir(), 'global.db'), 3 * MB, 0, 0, [], [], 1, false, missing)
     expect(message).toContain('Could not estimate which tables are biggest (file not found')
+  })
+})
+
+describe('tableRowEstimates bound and plan', () => {
+  function sparseRowidDb(): string {
+    const dbPath = path.join(tempDir(), 'global.db')
+    const db = new Database(dbPath)
+    db.exec('CREATE TABLE sparse_t (v INTEGER)')
+    db.exec('INSERT INTO sparse_t (rowid, v) VALUES (1, 1), (2, 2), (1000000, 3)')
+    db.close()
+    return dbPath
+  }
+
+  it('prints the highest rowid as the upper bound when rowids have gaps', () => {
+    const dbPath = sparseRowidDb()
+
+    // count(*) over these three rows would print 3; the printed bound must be the highest rowid.
+    expect(tableRowEstimates(dbPath)).toEqual({ tables: [{ table: 'sparse_t', rows: 1000000 }] })
+    const message = oversizeDbMessage(dbPath, 3 * MB, 0, 0, [], [], 1, false, tableRowEstimates(dbPath))
+    expect(message).toContain('Biggest tables, by row upper bound: sparse_t at most 1000000 rows.')
+  })
+
+  it('plans the estimator statement as a seek, never a scan', () => {
+    const db = new Database(sparseRowidDb())
+    try {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${maxRowidSql('sparse_t')}`).all() as Array<{ detail: string }>
+      const detail = plan.map((row) => row.detail).join('\n')
+      expect(detail, 'the estimator statement must not scan the table').not.toMatch(/SCAN/)
+      expect(detail, 'the estimator statement must seek the table').toMatch(/SEARCH/)
+    } finally {
+      db.close()
+    }
+  })
+})
+
+describe('tableRowEstimates error path', () => {
+  beforeEach(() => {
+    openedHandles.length = 0
+  })
+
+  it('closes its database when the read fails after opening it', () => {
+    const dataDir = tempDir()
+    const dbPath = path.join(dataDir, 'global.db')
+    const db = new Database(dbPath)
+    db.exec('CREATE TABLE t (x INTEGER)')
+    db.close()
+    // Page 1 holds the schema behind a 100-byte header: the file still opens, and the first query fails.
+    const bytes = fs.readFileSync(dbPath)
+    bytes.fill(0xff, 100)
+    fs.writeFileSync(dbPath, bytes)
+
+    const estimates = tableRowEstimates(dbPath)
+
+    expect(estimates.unavailable, 'the corrupt schema must fail the read, or the close path is not exercised').toBeDefined()
+    expect(openedHandles.map((handle) => handle.open), 'the estimator must close its database in the finally block').toEqual([false])
   })
 })

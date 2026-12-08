@@ -87,7 +87,12 @@ export interface TableRowEstimates {
   unavailable?: string
 }
 
-/** Largest tables by row estimate, for when the page walk is skipped. A highest rowid is one seek. */
+/** The estimator's per-table statement: one seek to the highest rowid; a bound while rowids are positive. */
+export function maxRowidSql(table: string): string {
+  return `SELECT max(rowid) AS n FROM ${quoteIdent(table)}`
+}
+
+/** Largest tables by row upper bound: highest rowid per table, one seek. Gaps and deletes overstate it. */
 export function tableRowEstimates(dbPath: string, limit = 3): TableRowEstimates {
   let db: ReturnType<typeof openReadonlySqlite> | undefined
   try {
@@ -95,8 +100,9 @@ export function tableRowEstimates(dbPath: string, limit = 3): TableRowEstimates 
     // WITHOUT ROWID tables have no rowid to seek to, so they are left out rather than failing the whole read.
     const named = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND sql NOT LIKE 'CREATE VIRTUAL%' AND sql NOT LIKE '%WITHOUT ROWID%'`).all() as Array<{ name: string }>
     const tables: TableRowEstimate[] = []
+    // limit: max(rowid) bounds rows only for positive rowids. revisit-when: a writer inserts explicit rowids
     for (const { name } of named) {
-      const row = db.prepare(`SELECT max(rowid) AS n FROM ${quoteIdent(name)}`).get() as { n: number | null } | undefined
+      const row = db.prepare(maxRowidSql(name)).get() as { n: number | null } | undefined
       if (row?.n) tables.push({ table: name, rows: row.n })
     }
     return { tables: tables.sort((a, b) => b.rows - a.rows).slice(0, limit) }
@@ -111,11 +117,11 @@ export function tableRowEstimates(dbPath: string, limit = 3): TableRowEstimates 
 function rowShareText(estimates: TableRowEstimates): string {
   if (estimates.unavailable !== undefined) return ` Could not estimate which tables are biggest (${estimates.unavailable}).`
   if (estimates.tables.length === 0) return ''
-  const listed = estimates.tables.map((t) => `${t.table} ~${t.rows} rows`).join('; ')
-  return ` Biggest tables (estimated rows; a full size check was skipped because the file is large): ${listed}.`
+  const listed = estimates.tables.map((t) => `${t.table} at most ${t.rows} rows`).join('; ')
+  return ` Biggest tables, by row upper bound: ${listed}.`
 }
 
-/** The oversized-index warning, naming only what is measurably there to recover: sending someone to VACUUM a file with no free pages has them wait on a rewrite of gigabytes that frees nothing. */
+/** Names only recoverable space: no free pages means no VACUUM gain. Tables are row upper bounds. */
 export function oversizeDbMessage(
   dbPath: string,
   sizeBytes: number,
@@ -270,7 +276,7 @@ export function checkDbExists(
     const rowEstimates = skipHeavyPageWalk && !opts?.fast ? tableRowEstimates(dbPath) : undefined
     const smokeNote =
       check.mode === 'smoke'
-        ? ` (smoke-checked; full page-by-page quick_check skipped ${opts?.fast ? 'in fast mode' : 'due to size'})`
+        ? ` The file was smoke-checked; full page-by-page quick_check skipped ${opts?.fast ? 'in fast mode' : 'due to size'}.`
         : ''
     return {
       name: 'Database',
