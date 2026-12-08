@@ -103,6 +103,12 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   }
   // Requests the rate bound held back come back here once their window has passed, so they are swept without another request arriving.
   requested = [...new Set([...takeDueDeferredRequests(dir), ...requested])]
+  // A project whose request left the queue has nothing to wait for, so its retry entry goes too.
+  const pending = new Set(requested.map((projectDir) => requestKey(dir, projectDir)))
+  const retryPrefix = requestKey(dir, '')
+  for (const key of gitTimeoutRetry.keys()) {
+    if (key.startsWith(retryPrefix) && !pending.has(key)) gitTimeoutRetry.delete(key)
+  }
   // An empty claim still falls through to its removal below: returning here would leave it, and claimReconcileRequests hands a leftover claim back before any new request.
   if (requested.length === 0 && claimed === null) return 0
   const dbPath = path.join(dir, 'global.db')

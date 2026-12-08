@@ -452,7 +452,9 @@ function copilotCamelToolName(obj: Record<string, unknown>, harness: Harness): R
   const camel = obj['toolName']
   if (obj['tool_name'] !== undefined || (harness !== 'claude' && harness !== 'copilot_cli')) return obj
   if (typeof camel !== 'string' || !camel.trim()) return obj
-  return { ...obj, tool_name: canonicalizeCopilotMcpToolName(normalizeToolNameWithMap(camel, COPILOT_CLI_TOOL_NAME_MAP)) }
+  const builtIn = normalizeToolNameWithMap(camel, COPILOT_CLI_TOOL_NAME_MAP)
+  // Only a name the built-in map did not resolve may read the MCP cache.
+  return { ...obj, tool_name: builtIn !== camel ? builtIn : canonicalizeCopilotMcpToolName(camel) }
 }
 
 /** Translate harness-specific payload to internal format. Codex sends snake_case tool names; Claude uses PascalCase. Gemini sends snake_case tool names and may use functionCallId instead of toolUseId. Grok sends an entirely camelCase wire payload with its own tool-name vocabulary. Returns an empty dict on validation failures (non-dict, empty, missing tool_name) so handlers degrade gracefully. */

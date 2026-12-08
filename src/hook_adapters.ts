@@ -3,6 +3,7 @@ import * as crypto from 'node:crypto'
 
 import { hermesPromptInput, hermesToolName, hermesTranslate } from './bridges/hermes_hooks.js'
 import { materializeShrunkImageFile } from './bridges/vscode_hooks.js'
+import { canonicalizeCopilotMcpToolName } from './copilot_mcp_names.js'
 import { COPILOT_CLI_TOOL_NAME_MAP } from './copilot_tool_names.js'
 import { ownGet } from './own_lookup.js'
 import { foldToolName } from './tool_name_fold.js'
@@ -318,7 +319,8 @@ function copilotCanonicalToolName(name: unknown): unknown {
   const stripped = unqualified(name)
   const strippedDirect = ownLookup(COPILOT_CLI_TOOL_NAME_MAP, stripped)
   if (strippedDirect !== undefined) return strippedDirect
-  return ownGet(FOLDED_COPILOT_TOOL_TO_TG, foldToolName(name)) || ownGet(FOLDED_COPILOT_TOOL_TO_TG, foldToolName(stripped)) || name
+  const folded = ownGet(FOLDED_COPILOT_TOOL_TO_TG, foldToolName(name)) || ownGet(FOLDED_COPILOT_TOOL_TO_TG, foldToolName(stripped))
+  return folded || canonicalizeCopilotMcpToolName(name)
 }
 
 function parseMaybeJsonObject(value: unknown): object {
