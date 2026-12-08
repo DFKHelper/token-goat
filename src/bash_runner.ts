@@ -356,7 +356,7 @@ async function wrapAndCompress(
   const heartbeat = scheduleHeartbeat(startTime, opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS, (elapsed) => {
     writeStderr(`[token-goat compress] still running, ${elapsed}s elapsed\n`)
   })
-  // Ends this run's whole tree; the deadline and the drain grace both end it through here.
+  // Deadline and drain grace end the tree here; on Windows after exit only direct children are reached.
   const endTree = (): void => {
     owned.kill()
   }

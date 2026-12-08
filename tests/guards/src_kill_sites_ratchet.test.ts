@@ -26,7 +26,7 @@ interface Pin {
 
 /** Every src file's pinned kill sites. A file absent here holds none. */
 const PINNED: Readonly<Record<string, Pin>> = {
-  'src/bash_runner.ts': { count: 3, reason: 'owned.kill() ends a spawned shell tree on timeout (295, 358) and on output overflow (373)' },
+  'src/bash_runner.ts': { count: 3, reason: 'owned.kill() ends a spawned shell tree on timeout (296, 361) and on output overflow (393)' },
   'src/bridges/copilot_session_start.ts': { count: 3, reason: 'embedded helper script kills its own group and root pid on failure (278, 291); shim kills its owner on error (383)' },
   'src/bridges/hermes_plugin.ts': { count: 3, reason: 'hermes_plugin.ts::pluginSource (_reap): the taskkill fallback when no Windows job holds the child (line 117), os.killpg of the POSIX child group (line 119), then proc.kill() of its direct child (line 123)' },
   'src/cli_doctor_harness_perf.ts': { count: 1, reason: 'owned Defender-query child is killed when its timer fires (145)' },

@@ -215,6 +215,17 @@ describe('a timeout settles even when the shell has already exited', () => {
   })
 })
 
+// Keeps the shell in the foreground until the release file appears.
+const WAITER_SCRIPT = `
+const fs = require('fs')
+const path = require('path')
+const release = process.argv[2]
+const watcher = fs.watch(path.dirname(release), () => {
+  if (fs.existsSync(release)) { watcher.close(); process.exit(0) }
+})
+if (fs.existsSync(release)) { watcher.close(); process.exit(0) }
+`
+
 describe('a descendant that keeps the output pipes after the shell exits', () => {
   it('is ended after the drain grace, so the run settles before the deadline and the output says so', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -224,7 +235,10 @@ describe('a descendant that keeps the output pipes after the shell exits', () =>
     spawned.length = 0
     const output: string[] = []
     let settled = false
-    const started = run(`${quoted(process.execPath)} ${quoted(holder)} ${quoted(dir)} & echo held`, {
+    const waiter = path.join(dir, 'waiter.cjs')
+    const release = path.join(dir, 'release')
+    fs.writeFileSync(waiter, WAITER_SCRIPT)
+    const started = run(`${quoted(process.execPath)} ${quoted(holder)} ${quoted(dir)} & echo held & ${quoted(process.execPath)} ${quoted(waiter)} ${quoted(release)}`, {
       filterName: 'generic',
       timeout: RUNNER_TIMEOUT_SECONDS,
       writeStdout: (s: string) => { output.push(s) },
@@ -237,7 +251,15 @@ describe('a descendant that keeps the output pipes after the shell exits', () =>
     const holderPid = Number(fs.readFileSync(pidFile, 'utf8'))
     grandchildPid = holderPid
     const shell = spawned[0] as ChildProcess
-    if (shell.exitCode === null && shell.signalCode === null) await exitOf(shell)
+    try {
+      expect(shell.exitCode === null && shell.signalCode === null, 'the waiter keeps the shell running until the release file').toBe(true)
+      const beforeAlive = passes.length
+      vi.advanceTimersByTime(PIPE_DRAIN_GRACE_MS)
+      expect(passes.length, 'no process-tree call while the shell is alive: the grace starts on exit').toBe(beforeAlive)
+    } finally {
+      fs.writeFileSync(release, '')
+    }
+    await exitOf(shell)
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(settled, 'the held pipe keeps the run pending once the shell has exited').toBe(false)
     const calls = passes.length
