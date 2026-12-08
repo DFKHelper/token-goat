@@ -143,7 +143,7 @@ export function environCarriesToken(environ: Buffer, token: string): boolean {
 
 /** What ending a token's carriers reads and does: the pids carrying it (minus the ones already stopped), a fresh per-pid identity check (undefined when unreadable), and the signal. */
 export interface TokenCarrierLookup {
-  list: (token: string, already: ReadonlySet<number>) => number[]
+  list: (token: string, already: ReadonlySet<number>) => number[] | null
   carries: (pid: number, token: string) => boolean | undefined
   signal: (pid: number, signal: NodeJS.Signals) => string | undefined
 }
@@ -157,7 +157,55 @@ function procCarries(pid: number, token: string): boolean | undefined {
   }
 }
 
-/** Linux pids carrying *token* (via /proc). limit: macOS, scrubbed env; revisit-when: a job owner exists. */
+/** Pids whose `ps -E` row (env printed after argv) has the owner chain holding *token* as one element. */
+export function psCarrierPids(listing: string, token: string): number[] {
+  const key = `${OWNER_TOKEN_VAR}=`
+  const found: number[] = []
+  for (const line of listing.split('\n')) {
+    const row = /^\s*(\d+)\s(.*)$/.exec(line)
+    if (row === null) continue
+    const [, pidText = '', rest = ''] = row
+    for (const field of rest.split(/\s+/)) {
+      if (field.startsWith(key) && field.slice(key.length).split(',').includes(token)) {
+        found.push(Number(pidText))
+        break
+      }
+    }
+  }
+  return found
+}
+
+/** One bounded `ps -E` listing (-A, or -p pid), or null when ps cannot run or exits non-zero. */
+function psListing(selector: string[]): string | null {
+  const ps = psBinary()
+  if (ps === null) return null
+  const listed = spawnSync(ps, [...selector, '-E', '-ww', '-o', 'pid=,command='], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+  if (listed.status !== 0 || typeof listed.stdout !== 'string') return null
+  return listed.stdout
+}
+
+/** macOS owner-token lookup: `carries` re-reads a pid before each signal. */
+function psTokenLookup(): TokenCarrierLookup {
+  return {
+    list: (token, already) => {
+      const listing = psListing(['-A'])
+      if (listing === null) return null
+      return psCarrierPids(listing, token).filter((pid) => pid > 1 && pid !== process.pid && !already.has(pid))
+    },
+    carries: (pid, token) => {
+      const listing = psListing(['-p', String(pid)])
+      return listing === null ? undefined : psCarrierPids(listing, token).includes(pid)
+    },
+    signal: signalPid,
+  }
+}
+
+/** Owner-token lookup for this platform: /proc on Linux, `ps -E` on macOS (no /proc there). */
+function tokenLookup(): TokenCarrierLookup {
+  return process.platform === 'darwin' ? psTokenLookup() : procLookup
+}
+
+/** Linux pids carrying *token* (via /proc). limit: scrubbed env; revisit-when: a job owner exists. */
 function pidsCarryingToken(token: string, already: ReadonlySet<number>): number[] {
   const found: number[] = []
   let entries: string[]
@@ -177,11 +225,16 @@ function pidsCarryingToken(token: string, already: ReadonlySet<number>): number[
 const procLookup: TokenCarrierLookup = { list: pidsCarryingToken, carries: procCarries, signal: signalPid }
 
 /** Stops, then kills, every process carrying *token*; unproven pids are named, never signalled. */
-export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLookup, seam: TreeEndSeam = {}): KillResult {
+export function killTokenCarriers(token: string, io: TokenCarrierLookup = tokenLookup(), seam: TreeEndSeam = {}): KillResult {
   const stopped = new Set<number>()
   let lastFound: number[] = []
+  let scanFailed = false
   for (let pass = 0; pass < MAX_FREEZE_PASSES; pass++) {
     const fresh = io.list(token, stopped)
+    if (fresh === null) {
+      scanFailed = true
+      break
+    }
     lastFound = fresh
     if (fresh.length === 0) break
     for (const pid of fresh) {
@@ -205,6 +258,7 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = procLo
   const notes: string[] = []
   if (unproven.length > 0) notes.push(`${unproven.length === 1 ? 'pid' : 'pids'} ${unproven.join(', ')} stopped but not proven ours, not signalled`)
   if (survivors.length > 0) notes.push(`${survivors.length === 1 ? 'pid' : 'pids'} ${survivors.join(', ')} still running after SIGKILL`)
+  if (scanFailed) notes.push('the process table could not be listed, so held processes may still run')
   if (lastFound.length > 0) notes.push(`${lastFound.length === 1 ? 'pid' : 'pids'} ${lastFound.join(', ')} still found after ${MAX_FREEZE_PASSES} passes, so more may be unseen`)
   return notes.length === 0 ? { ok: true } : { ok: false, note: notes.join('; ') }
 }
@@ -293,8 +347,8 @@ export function killChildrenOfExitedRootOutcomes(root: number, spawnedAt: number
 /** A child started by {@link spawnOwned}: `kill` ends its whole tree now (at most once, and never after the child has exited), `release` drops the parent-side hooks once the child has finished. */
 export interface OwnedChild {
   child: ChildProcess
-  kill: () => void
-  /** After close, ends what the child left running. limit: macOS; revisit-when: a process group. */
+  kill: () => KillResult
+  /** After close, ends leftovers by owner token (Linux, macOS). revisit-when: a process group. */
   endLeftovers: () => void
   release: () => void
 }
@@ -337,7 +391,8 @@ function ownerChain(env: NodeJS.ProcessEnv, token: string): string {
 
 /** Spawn *file* as a child this process answers for. The tree is ended when the caller asks (`kill`, for a timeout or an overflow), when this process exits normally, and when it receives INT, TERM or HUP, in each case only while the child is still running. After a signal the process dies of that signal as it would have without the hook (POSIX), or exits 128 plus the signal number (Windows, where a signal cannot be re-raised). The hooks come off when the last live child closes or fails to start. Not covered: this process being killed outright (SIGKILL, TerminateProcess, a harness killing only its pid) runs nothing here. A tree kill that fails (the helper could not run, or a growing tree) is reported on stderr and the root is then ended through its handle, so a caller waiting on its exit is not left waiting. */
 export function spawnOwned(file: string, args: string[], options: SpawnOptions): OwnedChild {
-  const token = process.platform === 'linux' ? randomUUID() : undefined
+  // darwin has no /proc, so its owner token is found with ps -E (psTokenLookup).
+  const token = process.platform === 'linux' || process.platform === 'darwin' ? randomUUID() : undefined
   const inherited = options.env ?? process.env
   const spawnOptions = token === undefined
     ? options
@@ -362,8 +417,8 @@ export function spawnOwned(file: string, args: string[], options: SpawnOptions):
       closed = true
     }
   })
-  // The shell is gone but a descendant may hold its pipes: found by token (Linux) or dead shell pid (Windows).
-  const endSurvivors = (pid: number): void => {
+  // Shell gone, a descendant may hold its pipes: found by token (Linux, macOS) or dead shell pid (Windows).
+  const endSurvivors = (pid: number): KillResult => {
     let result: KillResult = { ok: true }
     if (token !== undefined) result = killTokenCarriers(token)
     else if (process.platform === 'win32') result = killChildrenOfExitedRoot(pid, spawnedAt, exitedAt)
@@ -371,19 +426,23 @@ export function spawnOwned(file: string, args: string[], options: SpawnOptions):
       process.stderr.write(
         `[token-goat: could not end descendants of exited pid ${pid}: ${result.note ?? 'unknown'}]\n`,
       )
+    return result
   }
-  const kill = (): void => {
-    if (killed || closed || child.pid === undefined) return
+  let outcome: KillResult = { ok: true }
+  const kill = (): KillResult => {
+    if (killed || closed || child.pid === undefined) return outcome
     killed = true
     if (ended) {
-      endSurvivors(child.pid)
-      return
+      outcome = endSurvivors(child.pid)
+      return outcome
     }
     const result = killProcessTree(child.pid)
-    if (result.ok || ended) return
+    if (result.ok || ended) return outcome
     process.stderr.write(`[token-goat: could not end the process tree of pid ${child.pid}: ${result.note ?? 'unknown reason'}]\n`)
     // A tree kill that failed reached nothing (taskkill unreachable or wedged), so a caller waiting on the child's exit would wait for ever; the handle Node owns ends the root itself and cannot hit a reused pid, which a signal to the bare pid could.
     child.kill('SIGKILL')
+    outcome = { ok: false, note: result.note ?? 'unknown reason' }
+    return outcome
   }
   const endLeftovers = (): void => {
     if (child.pid !== undefined && closed) endSurvivors(child.pid)

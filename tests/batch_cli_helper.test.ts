@@ -180,7 +180,7 @@ describe('batch client reply lines it cannot read', () => {
     let kills = 0
     const client = createBatchClient((token) => {
       const spawned = spawnOwned(process.execPath, [STAND_IN, token], { stdio: ['pipe', 'pipe', 'pipe'] })
-      return { ...spawned, kill: () => { kills++; spawned.kill() } }
+      return { ...spawned, kill: () => { kills++; return spawned.kill() } }
     })
     clients.push(client)
     const payload = `not-json-${'z'.repeat(500)}`
@@ -202,7 +202,7 @@ describe('batch client exit reporting', () => {
     proc.stdout = stdout
     proc.stderr = new PassThrough()
     const noop = (): undefined => undefined
-    const client = createBatchClient(() => ({ child: proc, kill: noop, endLeftovers: noop, release: noop }))
+    const client = createBatchClient(() => ({ child: proc, kill: () => ({ ok: true }), endLeftovers: noop, release: noop }))
     clients.push(client)
     const request = rejection(client.run(['quit', 'in', 'order']))
     // The client's own close listener ran before this one, so the close has been handled when this resolves.
@@ -226,7 +226,7 @@ describe('batch client cleanup', () => {
     const client = createBatchClient((token) => {
       const spawned = spawnOwned(process.execPath, [STAND_IN, token], { stdio: ['pipe', 'pipe', 'pipe'] })
       real = spawned
-      return { ...spawned, kill: () => { kills++; spawned.kill() } }
+      return { ...spawned, kill: () => { kills++; return spawned.kill() } }
     })
     clients.push(client)
     try {

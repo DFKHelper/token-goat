@@ -14,7 +14,7 @@ import { deliveredOutputBytes } from './delivery_cap.js'
 import { displaySafeText } from './paths.js'
 import { adaptPowerShellCommand } from './powershell_compat.js'
 import { powerShellCommandArgs, resolvePowerShell, wrappedShell } from './shell.js' // tg-powershell-output-unread: runs the user's own command, not a token-goat process query
-import { spawnOwned } from './process_tree.js'
+import { type KillResult, spawnOwned } from './process_tree.js'
 import { recordStat } from './stats.js'
 import { PassthroughFilter } from './tool_filters/generic.js'
 import {
@@ -357,9 +357,7 @@ async function wrapAndCompress(
     writeStderr(`[token-goat compress] still running, ${elapsed}s elapsed\n`)
   })
   // Deadline and drain grace end the tree here; on Windows after exit only direct children are reached.
-  const endTree = (): void => {
-    owned.kill()
-  }
+  const endTree = (): KillResult => owned.kill()
   const timeoutHandle = setTimeout(() => {
     // A shell that already exited keeps its own status (its descendant holding the pipes is what the deadline ends); one still running is a timeout.
     timedOut = child.exitCode === null && child.signalCode === null
@@ -375,11 +373,12 @@ async function wrapAndCompress(
   // Once the shell has exited, a descendant still holding the pipes keeps 'close' pending until the deadline: end it after the drain grace and say so in the output.
   let drainTimer: ReturnType<typeof setTimeout> | undefined
   let heldPipesEnded = false
+  let heldEnd: KillResult = { ok: true }
   child.once('exit', () => {
     if (timedOut) return
     drainTimer = setTimeout(() => {
       heldPipesEnded = true
-      endTree()
+      heldEnd = endTree()
       child.stdout?.destroy()
       child.stderr?.destroy()
     }, PIPE_DRAIN_GRACE_MS)
@@ -424,7 +423,13 @@ async function wrapAndCompress(
 
   if (spawnError !== null) stderrText = (stderrText ? stderrText + '\n' : '') + `[token-goat: ${displaySafeText((spawnError as Error).message)}]`
   const end = normalizeChildEnd(code, signal, process.platform, origin)
-  if (heldPipesEnded) stderrText = (stderrText ? stderrText + '\n' : '') + '[token-goat: a background process kept the output pipes open after the shell exited; the pipes were closed and the processes it could find were ended]'
+  if (heldPipesEnded) {
+    const pipesClosed = 'a background process kept the output pipes open after the shell exited; the pipes were closed'
+    const held = heldEnd.ok
+      ? ' and the processes it could find were ended'
+      : `, but the held processes were NOT ended: ${displaySafeText(heldEnd.note ?? 'unknown reason')}`
+    stderrText = (stderrText ? stderrText + '\n' : '') + `[token-goat: ${pipesClosed}${held}]`
+  }
   let exitCode: number
   if (timedOut) {
     exitCode = 124
