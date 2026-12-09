@@ -17,7 +17,7 @@ const PROC_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-proc.sh'
 const REPO = fileURLToPath(new URL('..', import.meta.url))
 const slash = (p: string): string => p.replace(/\\/g, '/')
 const bashAvailable = process.platform !== 'win32' || existsSync(GIT_BASH)
-// Bound on the driver: it starts the cleanup process (5 one-second ticks at most), waits up to 30 ticks for its leg and up to 60 more for a record line, and every fork costs seconds on a loaded host.
+// Bound on the driver: it starts the cleanup process (5 one-second ticks at most), waits up to 30 s for its leg and up to 60 s more for a record line, and every fork costs seconds on a loaded host.
 const SPAWN_TIMEOUT_MS = 240_000
 // The grace the script ships, read from it so a change to the constant cannot pass unnoticed; the test below pins it.
 const SHIPPED_REAP_GRACE_S = ((): number => {
@@ -87,7 +87,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   afterEach(() => {
     try {
       try {
-        for (const t of tracked) if (t.pid > 1) killIfCommandLine(t.pid, (c) => t.ours.test(c), { tree: true })
+        // A tracked pid that has already exited needs no command-line query: on Windows each query starts PowerShell, and killing an exited pid is a no-op.
+        for (const t of tracked) if (t.pid > 1 && alive(t.pid)) killIfCommandLine(t.pid, (c) => t.ours.test(c), { tree: true })
       } finally {
         // A row that started a process ends every process carrying its tag, so an owner that died before it recorded a pid is still ended.
         if (spawned) killAllIfCommandLine(processesCarrying(`300.${tag}`), (c) => c.includes(`300.${tag}`), { tree: true })
@@ -159,12 +160,12 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'cap_register "$LEG"',
       ...(env.EXEC_AFTER_ANCHOR
         ? [
-            't=0; until grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || (( t >= 60 )); do cap_tick; t=$((t + 1)); done',
-            'grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || { echo "driver: anchored: $LEG never appeared in reaper-last.txt within 60 ticks" >&2; exit 1; }',
+            't0=$SECONDS; until grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || (( SECONDS - t0 >= 60 )); do sleep 0.1; done',
+            'grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || { echo "driver: anchored: $LEG never appeared in reaper-last.txt within 60 s" >&2; exit 1; }',
             ': >"$D/exec-leg"',
           ]
         : []),
-      't=0; until [[ -s "$D/sleep.pid" ]] || (( t >= 30 )); do cap_tick; t=$((t + 1)); done',
+      't0=$SECONDS; until [[ -s "$D/sleep.pid" ]] || (( SECONDS - t0 >= 30 )); do sleep 0.1; done',
       ...extra,
       'w=$REAP_PID; if [[ -r "/proc/$REAP_PID/winpid" ]]; then read -r w <"/proc/$REAP_PID/winpid"; fi',
       'echo "$w" >"$D/reaper.winpid"',
