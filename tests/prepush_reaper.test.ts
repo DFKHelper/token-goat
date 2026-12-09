@@ -388,7 +388,12 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S), 'the cleanup process is still running').toBe(true)
     expect((Date.now() - t0) / 1000).toBeLessThan(REAP_GRACE_S + REAP_EXIT_SLACK_S)
     expect(record()).toContain(`ended: ${num('leg.pid')}`)
-    expect(record(), 'the leg exec landed after its anchor, so the cleanup process must re-anchor it').toContain(`reanchored: ${num('leg.pid')}`)
+    // exec changes the leg's identity only under msys, so only win32 records a re-anchor
+    if (process.platform === 'win32') {
+      expect(record(), 'the leg exec landed after its anchor, so the cleanup process must re-anchor it').toContain(`reanchored: ${num('leg.pid')}`)
+    } else {
+      expect(record(), 'exec keeps the leg pid and start time here, so no re-anchor is recorded').not.toContain('reanchored:')
+    }
     expect(record()).not.toContain('left running')
     expect(readdirSync(file('tmp')).filter((n) => n.startsWith('tg-reap.'))).toEqual([])
   })
