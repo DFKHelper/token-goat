@@ -107,6 +107,8 @@ interface CallKind {
   readonly search: boolean
   /** A `token-goat answer` or `token-goat semantic` call: what the brake asks for. */
   readonly meaningSearch: boolean
+  /** Bash with more than one segment: never hints, and breaks a serial run. */
+  readonly multiSegment?: boolean
 }
 
 const MUTATING: CallKind = { readOnly: false, search: false, meaningSearch: false }
@@ -116,7 +118,16 @@ function isPassThroughStage(stage: string): boolean {
   return head !== 'tee' && PIPELINE_PASSTHROUGH_HEADS.has(head)
 }
 
-/** Classify a Bash command. Read-only means a file read the read gates recognise, or a pipeline whose every stage is a search, a pass-through or a token-goat read with no file-writing redirection. Anything else, `find`/`fd` included (`-exec`, `-delete`, `-x` all mutate), counts as a call that may change what the next one sees. */
+// fd exec flags: --exec, --exec-batch, or a dash cluster of fd short letters holding x or X (fails closed).
+const LISTING_STAGE_RE = /^(?:ls|wc|fd)(?=\s|$)/
+const FD_EXEC_FLAG_RE = /^(?:--exec(?:-batch)?(?:=.*)?|-[HIusigFalLp0dEteScjqChV]*[xX][HIusigFalLp0dEteScjqChV]*(?:=.*)?)$/
+
+function isListingStage(stage: string): boolean {
+  const execFlag = /^fd\b/.test(stage) && stage.split(/\s+/).some((token) => FD_EXEC_FLAG_RE.test(token))
+  return LISTING_STAGE_RE.test(stage) && !execFlag
+}
+
+/** Read-only: a file read, a search, a token-goat read, ls/wc/fd (no exec flag), or a pipeline of those. */
 function bashCallKind(event: HookEvent): CallKind {
   const raw = extractCommand(event)
   if (raw === undefined) return MUTATING
@@ -124,9 +135,9 @@ function bashCallKind(event: HookEvent): CallKind {
   const stages = splitShellSegments(cmd).map((s) => stripLeadingAssignments(s.trim())).filter((s) => s !== '')
   if (stages.length === 0 || stages.some((s) => WRITE_REDIRECT_RE.test(s))) return MUTATING
   const searches = stages.filter((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s))
-  const readOnly = pureFileReadPath(cmd) !== null || stages.every((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s) || TG_READ_RE.test(s) || isPassThroughStage(s))
+  const readOnly = pureFileReadPath(cmd) !== null || stages.every((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s) || TG_READ_RE.test(s) || isPassThroughStage(s) || isListingStage(s))
   if (!readOnly) return MUTATING
-  return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? '') }
+  return { readOnly, search: searches.length > 0, meaningSearch: TG_MEANING_SEARCH_RE.test(stages[0] ?? ''), multiSegment: stages.length > 1 }
 }
 
 function callKind(event: HookEvent): CallKind {
@@ -193,7 +204,8 @@ function onReadOnlyPre(event: HookEvent, state: StreakState, kind: CallKind, now
     settleSelfScoredHints('search_brake', event, kind.meaningSearch)
     state.brakeVerdict = false
   }
-  if (!serial) {
+  // A pipeline or chain is not one serial read: it breaks the run and never hints.
+  if (!serial || kind.multiSegment) {
     state.serialRun = 0
     state.batchShownInRun = false
     return null

@@ -155,6 +155,95 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     expect(third.pre).toBe('[token-goat] 3 reads/searches in a row each waited a full turn. Issue independent reads and searches together in one message.')
   })
 
+  // HAND-DERIVED: a successful Bash post with stdout set; searchResultCount reads it as one hit.
+  const bashPost = (ctx: Ctx, command: string): Record<string, unknown> => ({ ...base(ctx, 'PostToolUse', 'Bash', 'toolu_bash'), tool_input: { command, description: 'Search' }, tool_response: { stdout: 'src/a.ts:1:export const alpha = 1', stderr: '' }, duration_ms: 40 })
+  // One serial Bash read (pre at `t`, successful post after): returns the pre context and next start.
+  const serialBash = async (ctx: Ctx, t: number, command: string): Promise<{ pre: string; next: number }> => {
+    const pre = contextOf(await at(t, 'pre_tool_use', bashPre(ctx, command)))
+    await at(t + POST_AFTER, 'post_tool_use', bashPost(ctx, command))
+    return { pre, next: t + POST_AFTER + SERIAL_STEP }
+  }
+
+  it('three serial single-segment shell reads (rg, ls, fd) get the batch hint on the third pre, and only there', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const second = await serialBash(ctx, first.next, 'ls src')
+    const third = await serialBash(ctx, second.next, 'fd alpha src')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
+  it('a multi-segment shell call neither hints nor counts toward a serial run', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const piped = await serialBash(ctx, first.next, 'rg alpha src | head -n 3')
+    const third = await serialBash(ctx, piped.next, 'rg beta src')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, piped.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  it('an edit between serial shell reads breaks the run', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'rg alpha src')
+    const second = await serialBash(ctx, first.next, 'ls src')
+    const afterEdit = await edit(ctx, second.next)
+    const third = await serialBash(ctx, afterEdit, 'wc -l src/a.ts')
+    const fourth = await serialBash(ctx, third.next, 'rg beta src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  it('fd with an exec flag is not counted as a read-only call', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'ls src')
+    const second = await serialBash(ctx, first.next, 'wc -l src/a.ts')
+    const third = await serialBash(ctx, second.next, 'fd alpha src -x echo')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  it('fd with --max-depth is a read-only call', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'ls src')
+    const second = await serialBash(ctx, first.next, 'wc -l src/a.ts')
+    const third = await serialBash(ctx, second.next, 'fd --max-depth 2 foo')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
+  it('fd -maxdepth is not an exec cluster, so it is a read-only call', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'ls src')
+    const second = await serialBash(ctx, first.next, 'wc -l src/a.ts')
+    const third = await serialBash(ctx, second.next, 'fd -maxdepth 2 foo')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
+  it('fd -x rm is not a read-only call', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'ls src')
+    const second = await serialBash(ctx, first.next, 'wc -l src/a.ts')
+    const third = await serialBash(ctx, second.next, 'fd -x rm')
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  it('the batch hint stops after two per session', async () => {
+    const ctx = newSession()
+    const pres: string[] = []
+    let t = T0
+    for (let run = 0; run < 3; run += 1) {
+      for (const command of ['rg alpha src', 'ls src', 'fd alpha src']) {
+        const read = await serialBash(ctx, t, command)
+        pres.push(read.pre)
+        t = read.next
+      }
+      t = await edit(ctx, t)
+    }
+    expect(pres.filter((pre) => pre.includes(BATCH_MARK))).toHaveLength(MAX_BATCH_HINTS_PER_SESSION)
+    expect(pres[8]).not.toContain(BATCH_MARK)
+  })
+
   // HAND-DERIVED: `export X=1; rg foo` runs the same read-only search as `rg foo`; the post event is the captured failure envelope, whose only use here is to close each call.
   it.each([
     ['export X=1; rg foo', true],
