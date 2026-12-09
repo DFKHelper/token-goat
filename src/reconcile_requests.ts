@@ -53,6 +53,10 @@ const gitTimeoutRetry = new Map<string, { failures: number; retryAtCycle: number
 const listingStreaks = new Map<string, { timeouts: number; dropLogged: boolean }>()
 // limit: 256 repositories per counter, oldest evicted; revisit-when: more than 256 repos stall at once
 const GIT_TIMEOUT_TRACKED_REPOS = 256
+// limit: six budget cuts in a row with no saved cursor drop a request; revisit-when: resume needs no cursor
+const NO_PROGRESS_CUT_DROP_AFTER = 6
+// Per listing key: consecutive budget cuts that saved no resume point.
+const cutsWithoutProgress = new Map<string, number>()
 
 function requestKey(dir: string, projectDir: string): string {
   return `${dir}\u0000${projectDir}`
@@ -191,14 +195,23 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       const prior = listingStreaks.get(listingKey)
       const timeouts = result.gitTimedOut ? (prior?.timeouts ?? 0) + 1 : 0
       if (timeouts === 0) listingStreaks.delete(listingKey)
-      const dropByTimeouts = timeouts >= GIT_TIMEOUT_DROP_AFTER && !result.budgetExhausted
-      const dropped = dropByTimeouts
+      const dropped = timeouts >= GIT_TIMEOUT_DROP_AFTER && !result.budgetExhausted
       if (timeouts > 0) setTimeoutCount(listingStreaks, listingKey, { timeouts, dropLogged: prior?.dropLogged === true || dropped })
       if (dropped) {
         // The window still bounds how often a hung repository is listed again.
         markSwept(dir, root)
         if (result.enqueued > 0) busy++
         if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
+        continue
+      }
+      // A budget cut that saved no resume point is no progress; the sixth in a row drops the request.
+      const cuts = result.budgetExhausted && !result.cursorSaved ? (cutsWithoutProgress.get(listingKey) ?? 0) + 1 : 0
+      if (cuts > 0) cutsWithoutProgress.set(listingKey, cuts)
+      else cutsWithoutProgress.delete(listingKey)
+      if (cuts >= NO_PROGRESS_CUT_DROP_AFTER) {
+        cutsWithoutProgress.delete(listingKey)
+        if (result.enqueued > 0) busy++
+        logOutcome(dir, projectDir, `dropped after ${NO_PROGRESS_CUT_DROP_AFTER} consecutive budget cuts that saved no progress, sweeping ${root}`)
         continue
       }
       // A listing git did not finish found no new files, so the request is not spent: it is retried later.

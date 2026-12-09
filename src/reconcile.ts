@@ -94,15 +94,17 @@ function readReconcileCursor(dbPath: string, root: string): string | null {
 }
 
 /** Persists the last file this sweep finished examining before its budget ran out, so the next sweep resumes right after it. Best-effort: a write failure just means the next sweep starts from the beginning again, never a thrown error. */
-function writeReconcileCursor(dbPath: string, root: string, lastScannedPath: string): void {
+function writeReconcileCursor(dbPath: string, root: string, lastScannedPath: string): boolean {
   try {
     getDb(dbPath)
       .prepare(
         'INSERT INTO reconcile_cursor (root, last_scanned_path, updated_at) VALUES (?, ?, ?) ON CONFLICT(root) DO UPDATE SET last_scanned_path = excluded.last_scanned_path, updated_at = excluded.updated_at',
       )
       .run(root, lastScannedPath, Date.now())
+    return true
   } catch {
     // Best-effort persistence: see the doc comment above.
+    return false
   }
 }
 
@@ -173,6 +175,8 @@ export interface ReconcileResult {
   budgetExhausted: boolean
   /** True when the budget stopped the deletion pass before every untracked indexed row was checked; the next sweep resumes after the last row it examined. */
   deletionsIncomplete: boolean
+  /** True when this sweep saved a resume point; a budget cut that saved none made no progress. */
+  cursorSaved: boolean
   /** True when the tracked-file enumeration came back empty against a non-empty index -- the project is not a git repository, git is missing, or git errored. Distinguished from a genuinely emptied project because the two are identical in the numbers and opposite in what they mean. */
   trackedUnavailable: boolean
   /** True when `git ls-files` was killed for running too long, so what the project tracks is unknown rather than empty. The sweep then checks only what the index already holds; a caller that must not act on a listing it never got (install marking the root indexed) reads this. */
@@ -456,6 +460,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
   if (opts.dryRun !== true && verifiedClean.length > 0) restampVerifiedUnchanged(dbPath, verifiedClean)
 
   let enqueued = 0
+  let cursorSaved = false
   if (opts.dryRun !== true) {
     // Resolved here rather than passed raw: `listTrackedFiles` returns paths joined onto the root it was given, so a relative `cwd` (the natural `token-goat reconcile` from inside the project) yields relative paths, and the worker's sha gate keys on the canonical absolute form. An unresolved relative path enqueues a key no reader can match -- the queue would fill and nothing would ever reindex. Paths from the index are already canonical, so resolving them is a no-op.
     const toEnqueue = [...changed, ...added, ...removed].map((p) => resolveIndexPath(p, cwd))
@@ -463,13 +468,13 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     enqueued = enqueueDirtyPathsSafe(toEnqueue, { alreadyResolved: true, ...(opts.queueDir !== undefined ? { dir: opts.queueDir } : {}) })
     // Cursor upkeep, gated the same as enqueueing above: `--dry-run` reports drift without any side effect, and persisting a resume point is a side effect. A truncated sweep that scanned at least one file saves where it stopped, so the next sweep resumes there; a sweep with nothing scanned (an empty tracked list, since the budget cannot stop a sweep before its first file) leaves whatever cursor already exists untouched rather than clobbering it with nothing. A sweep that completed a full lap clears the cursor, since the next sweep should start a fresh lap from the beginning rather than carry forward an offset a completed lap has made meaningless.
     if (scanExhausted) {
-      if (lastScanned !== null) writeReconcileCursor(dbPath, projectRoot, lastScanned)
+      if (lastScanned !== null) cursorSaved = writeReconcileCursor(dbPath, projectRoot, lastScanned)
     } else if (tracked.length > 0) {
       clearReconcileCursor(dbPath, projectRoot)
     }
     // The deletion pass keeps its own resume point under a second key in the same table (a NUL cannot appear in a path, so it cannot collide with a root): the table shape is unchanged and a build that never reads the key ignores the row.
     if (deletionsIncomplete) {
-      if (lastExamined !== null) writeReconcileCursor(dbPath, deletionKey, lastExamined)
+      if (lastExamined !== null && writeReconcileCursor(dbPath, deletionKey, lastExamined)) cursorSaved = true
     } else if (deletionCursor !== null) {
       clearReconcileCursor(dbPath, deletionKey)
     }
@@ -486,6 +491,7 @@ export function reconcileProjectWith(opts: ReconcileOptions, listing: TrackedFil
     parserStale,
     embedStale,
     budgetExhausted,
+    cursorSaved,
     deletionsIncomplete,
     trackedUnavailable,
     gitTimedOut: listing.timedOut,
