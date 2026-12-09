@@ -219,6 +219,30 @@ describe('call streak through the real relay (clock pinned to captured timings)'
     expect(third.pre).toContain(BATCH_MARK)
   })
 
+  it.each([
+    'ls $(rm -rf build)',
+    'ls <(true)',
+    'ls `rm -rf build`',
+    'fd "-x" rm {}',
+    "fd '-x' rm {}",
+  ])('%s is not a read-only call', async (command) => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'ls src')
+    const second = await serialBash(ctx, first.next, 'wc -l src/a.ts')
+    const third = await serialBash(ctx, second.next, command)
+    const fourth = await serialBash(ctx, third.next, 'ls src')
+    expect([first.pre, second.pre, third.pre, fourth.pre].join('')).not.toContain(BATCH_MARK)
+  })
+
+  it('ls -la src is still a read-only call', async () => {
+    const ctx = newSession()
+    const first = await serialBash(ctx, T0, 'ls src')
+    const second = await serialBash(ctx, first.next, 'wc -l src/a.ts')
+    const third = await serialBash(ctx, second.next, 'ls -la src')
+    expect([first.pre, second.pre].join('')).not.toContain(BATCH_MARK)
+    expect(third.pre).toContain(BATCH_MARK)
+  })
+
   it('fd -x rm is not a read-only call', async () => {
     const ctx = newSession()
     const first = await serialBash(ctx, T0, 'ls src')

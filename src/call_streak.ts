@@ -46,6 +46,9 @@ const TG_READ_RE = /^(?:token-goat|tg)\s+(?:read|section|outline|skeleton|brief)
 /** An output redirection that writes a file; `2>&1` and `>/dev/null` do not. Deliberately loose, so a `>` inside a quoted pattern also disqualifies a command: that only costs a hint, never invents one. */
 const WRITE_REDIRECT_RE = /\d?>>?(?!\s*(?:&\d|\/dev\/null\b))/
 
+/** A command or process substitution runs its inner command, so a command holding one is never read-only. */
+const SUBSTITUTION_RE = /\$\(|`|<\(|>\(/
+
 /** Where a pending acted-on verdict for the batch hint stands: waiting for the first read-only call of a later turn, or for the call after it. */
 type BatchVerdict = 'none' | 'next_turn' | 'second_call'
 
@@ -123,7 +126,7 @@ const LISTING_STAGE_RE = /^(?:ls|wc|fd)(?=\s|$)/
 const FD_EXEC_FLAG_RE = /^(?:--exec(?:-batch)?(?:=.*)?|-[HIusigFalLp0dEteScjqChV]*[xX][HIusigFalLp0dEteScjqChV]*(?:=.*)?)$/
 
 function isListingStage(stage: string): boolean {
-  const execFlag = /^fd\b/.test(stage) && stage.split(/\s+/).some((token) => FD_EXEC_FLAG_RE.test(token))
+  const execFlag = /^fd\b/.test(stage) && stage.split(/\s+/).some((token) => FD_EXEC_FLAG_RE.test(token.replace(/["']/g, '')))
   return LISTING_STAGE_RE.test(stage) && !execFlag
 }
 
@@ -133,7 +136,7 @@ function bashCallKind(event: HookEvent): CallKind {
   if (raw === undefined) return MUTATING
   const cmd = stripCommandPrefix(unwrapCompressCommand(raw) ?? raw)
   const stages = splitShellSegments(cmd).map((s) => stripLeadingAssignments(s.trim())).filter((s) => s !== '')
-  if (stages.length === 0 || stages.some((s) => WRITE_REDIRECT_RE.test(s))) return MUTATING
+  if (stages.length === 0 || stages.some((s) => WRITE_REDIRECT_RE.test(s)) || SUBSTITUTION_RE.test(cmd)) return MUTATING
   const searches = stages.filter((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s))
   const readOnly = pureFileReadPath(cmd) !== null || stages.every((s) => SEARCH_COMMAND_RE.test(s) || TG_SEARCH_RE.test(s) || TG_READ_RE.test(s) || isPassThroughStage(s) || isListingStage(s))
   if (!readOnly) return MUTATING
