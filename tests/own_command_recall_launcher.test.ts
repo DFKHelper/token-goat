@@ -46,6 +46,7 @@ describe('token-goat launcher spellings are token-goat commands', () => {
   })
 
   it('control: a piped foreign script with the same stdout is still compressed', () => {
-    expect(post('python print_demo.py | head -40', 'pipe-foreign', LONG_BODY)).toContain('updatedToolOutput')
+    // Unbounded filter on purpose: head -n output within the byte cap passes whole and is not compressed.
+    expect(post('python print_demo.py | sort', 'pipe-foreign', LONG_BODY)).toContain('updatedToolOutput')
   })
 })
