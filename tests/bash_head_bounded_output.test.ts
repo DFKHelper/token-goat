@@ -145,12 +145,30 @@ describe.each([
     expect((await deliver('echo "rows" | head -n 110', TEN_KB)) ?? '').toContain('elided by token-goat')
   })
 
+  it('strips terminal escapes from a head-bounded body that also holds a secret', async () => {
+    const text = (await deliver('some-cmd | head -n 110', `\x1b[31mred\x1b[0m\n${rows(109, 80, 50)}`)) ?? ''
+    expect(text).toContain('red')
+    expect(text).not.toContain('\u001b[')
+    expect(text).toContain('row 0050')
+    expect(text).not.toContain('AKIAIOSFODNN7EXAMPLE')
+  })
+
   it('still elides when head is not the last stage', async () => {
     expect((await deliver('some-cmd | head -n 110 | sort', TEN_KB)) ?? '').toContain('elided by token-goat')
   })
 })
 
 describe('headBoundedPipelineLines', () => {
+  it('accepts a line count written right after -n, and refuses shapes that hide output', () => {
+    expect(headBoundedPipelineLines('some-cmd | head -50')).toBe(50)
+    expect(headBoundedPipelineLines('some-cmd | head -n50')).toBe(50)
+    expect(headBoundedPipelineLines('some-cmd | head -c 100')).toBeNull()
+    expect(headBoundedPipelineLines('some-cmd | head -n 5; cat big')).toBeNull()
+    expect(headBoundedPipelineLines('cat a && cat b | head -n 5')).toBeNull()
+    expect(headBoundedPipelineLines('some-cmd | head -n 5 > out.txt')).toBeNull()
+    expect(headBoundedPipelineLines('some-cmd | head -n 5 &')).toBeNull()
+  })
+
   it('reads N from a plain final head stage in every spelling', () => {
     expect(headBoundedPipelineLines('some-cmd | head -n 110')).toBe(110)
     expect(headBoundedPipelineLines('some-cmd | head -20')).toBe(20)

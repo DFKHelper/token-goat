@@ -471,7 +471,7 @@ const HEAD_BOUNDED_MAX_LINES = 1000
 /** Lines a final `| head -n N` stage lets through, up to the limit (-n N, -N, --lines=N); else null. */
 export function headBoundedPipelineLines(cmd: string): number | null {
   const bare = cmd.replace(/ 2>(?:&1|\/dev\/null)(?= |$)/g, '')
-  const match = /^[^|&;<>()$`'"\\\n\r#]*\|\s*head\s+(?:-n\s+|--lines=|-)([1-9][0-9]*)\s*$/.exec(bare)
+  const match = /^[^|&;<>()$`'"\\\n\r#]*\|\s*head\s+(?:-n\s*|--lines=|-)([1-9][0-9]*)\s*$/.exec(bare)
   if (match === null) return null
   const lines = Number(match[1])
   return lines <= HEAD_BOUNDED_MAX_LINES ? lines : null
