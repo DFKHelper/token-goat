@@ -105,6 +105,22 @@ describe('security-boundary pointer on Edit', () => {
     expect(JSON.stringify(await preWriteRewriteHandler(event))).toContain(POINTER_IN_JSON)
   })
 
+  it('names the owner of the second file of a multi-file Codex apply_patch', async () => {
+    // FORMAT-DERIVED: src/hooks_cli.ts derivedPaths sends a multi-file patch as file_paths, no file_path.
+    const plain = put('src/plain_module.ts', 'export const plain = 1\n')
+    const owned = put('src/session.ts', 'export const session = 1\n')
+    const event = makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Edit', toolInput: { file_paths: [plain, owned], old_string: 'session = 1', new_string: 'session = 2' }, raw: { cwd: root }, sessionId: 'arch-owner-codex-multi' })
+    expect(JSON.stringify(await preWriteRewriteHandler(event))).toContain(POINTER_IN_JSON)
+  })
+
+  it('stays silent for a multi-file Codex apply_patch when no file has an owner', async () => {
+    // FORMAT-DERIVED: the derivedPaths shape of the row above, with no owned file in the patch.
+    const first = put('src/plain_one.ts', 'export const one = 1\n')
+    const second = put('src/plain_two.ts', 'export const two = 2\n')
+    const event = makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Edit', toolInput: { file_paths: [first, second], old_string: 'one = 1', new_string: 'one = 2' }, raw: { cwd: root }, sessionId: 'arch-owner-codex-multi-silent' })
+    expect(JSON.stringify(await preWriteRewriteHandler(event))).not.toContain(POINTER_IN_JSON)
+  })
+
   it('stays silent for a nested package whose only doc is the root CLAUDE.arch.md', async () => {
     const file = put('packages/web/src/secret_redact.ts', 'export const token = 1\n')
     expect(JSON.stringify(await preWriteRewriteHandler(edit(file, 'token = 1', 'token = 2', 'arch-owner-nested-silent')))).not.toContain(POINTER_IN_JSON)

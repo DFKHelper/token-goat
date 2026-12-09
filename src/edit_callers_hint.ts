@@ -6,7 +6,7 @@ import { loadConfig } from './config.js'
 import { quotedArg } from './hint_suggestion_guard.js'
 import { escapeHintName } from './hint_target.js'
 import type { HookEvent } from './hook_registry.js'
-import { getFilePath, getToolInput, getToolName } from './hooks_common.js'
+import { getFilePath, getFilePaths, getToolInput, getToolName } from './hooks_common.js'
 import { indexMatchesDisk } from './index_freshness.js'
 import { countSymbols, queryRefs, querySymbols } from './index_reader.js'
 import { displaySafePath, toDisplayPath } from './paths.js'
@@ -199,20 +199,21 @@ export const ARCH_OWNED_PATHS: Readonly<Record<string, readonly string[]>> = {
 
 /** The pre-edit pointer for an owned path, or null (fails open); the doc is stat-checked, never read. */
 export function archOwnerPointer(event: HookEvent): string | null {
-  const filePath = getFilePath(event)
-  if (filePath === undefined) return null
-  const normalized = filePath.replace(/\\/g, '/')
-  for (const [heading, paths] of Object.entries(ARCH_OWNED_PATHS)) {
-    const rel = paths.find((candidate) => normalized.endsWith('/' + candidate))
-    if (rel === undefined) continue
-    if (preToolPathDeclined(event, filePath)) return null
-    // findProject not used: it checks every marker at each ancestor per hook call; rootDir strips the suffix.
-    const rootDir = normalized.slice(0, normalized.length - rel.length - 1)
-    if (!existsSync(join(rootDir, ARCH_DOC))) return null
-    const key = 'arch_owner:' + heading
-    if (wasHintShown(key)) return null
-    markHintShown(key)
-    return 'Before changing this file read: token-goat section ' + quotedArg(ARCH_DOC + '::' + heading)
+  // A multi-file Codex patch sets file_paths only, so the first path with an owning section decides.
+  for (const filePath of getFilePaths(event)) {
+    const normalized = filePath.replace(/\\/g, '/')
+    for (const [heading, paths] of Object.entries(ARCH_OWNED_PATHS)) {
+      const rel = paths.find((candidate) => normalized.endsWith('/' + candidate))
+      if (rel === undefined) continue
+      if (preToolPathDeclined(event, filePath)) return null
+      // findProject not used: it checks every marker at each ancestor per hook call; rootDir strips the suffix.
+      const rootDir = normalized.slice(0, normalized.length - rel.length - 1)
+      if (!existsSync(join(rootDir, ARCH_DOC))) return null
+      const key = 'arch_owner:' + heading
+      if (wasHintShown(key)) return null
+      markHintShown(key)
+      return 'Before changing this file read: token-goat section ' + quotedArg(ARCH_DOC + '::' + heading)
+    }
   }
   return null
 }
