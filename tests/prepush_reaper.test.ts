@@ -134,8 +134,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   // Runs one driver: it sources the cap, starts the leg through cap_register, waits until the leg's sleep exists, runs `extra`, writes the cleanup process's Windows pid and returns, which is the hook's exit. Returns once the driver has exited.
   const runDriver = (extra: string[], env: Record<string, string> = {}, graceS?: number, status = 0): void => {
     writeLeg()
-    // With EXEC_AFTER_ANCHOR the leg's fork execs bash only after the cleanup process has anchored the leg, so the exec always lands after the first anchor.
-    const legStart = env.EXEC_AFTER_ANCHOR ? '( until [[ -e "$D/exec-leg" ]]; do sleep 0.05; done; exec "$BASH" "$D/leg.sh" ) 9<&- &' : '"$BASH" "$D/leg.sh" 9<&- &'
+    // With EXEC_AFTER_ANCHOR the fork execs once the leg is anchored, and ends when the driver exits.
+    const legStart = env.EXEC_AFTER_ANCHOR ? '( until [[ -e "$D/exec-leg" ]] || ! kill -0 $$ 2>/dev/null; do sleep 0.05; done; [[ -e "$D/exec-leg" ]] && exec "$BASH" "$D/leg.sh" ) 9<&- &' : '"$BASH" "$D/leg.sh" 9<&- &'
     const lines = [
       'export D="$DRIVER_DIR"',
       'ROOT_DIR="$DRIVER_ROOT"',
@@ -158,7 +158,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'PIDS+=("$LEG")',
       'cap_register "$LEG"',
       ...(env.EXEC_AFTER_ANCHOR
-        ? ['t=0; until grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || (( t >= 60 )); do cap_tick; t=$((t + 1)); done', ': >"$D/exec-leg"']
+        ? [
+            't=0; until grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || (( t >= 60 )); do cap_tick; t=$((t + 1)); done',
+            'grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || { echo "driver: anchored: $LEG never appeared in reaper-last.txt within 60 ticks" >&2; exit 1; }',
+            ': >"$D/exec-leg"',
+          ]
         : []),
       't=0; until [[ -s "$D/sleep.pid" ]] || (( t >= 30 )); do cap_tick; t=$((t + 1)); done',
       ...extra,
@@ -688,6 +692,68 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     }
   })
 
+  // An exec keeps pid and parent: a pid reused under another parent is refused, recorded, never signaled.
+  it.skipIf(!bashAvailable)('refuses to re-anchor a pid reused under another parent, and never signals it', () => {
+    const got = runLib([
+      'K_N=1; K_PID[0]=424242; K_START[0]=""; K_PPID[0]=""; K_BORN[0]=0; K_GONE[0]=""; K_SEEN[0]=""',
+      'SIG=""; kill() { if [[ "$1" == -KILL ]]; then SIG+="$2 "; return 0; fi; builtin kill "$@"; }',
+      'proc_id() { ST=S; SS=111; PP=500; }',
+      'TICKS=1; ent_alive 0; echo anchored_pp="${K_PPID[0]}"',
+      'proc_id() { ST=S; SS=222; PP=600; }',
+      'TICKS=2; ent_alive 0; echo reused=$?',
+      'SEL=" 0 "; kill_entries',
+      'echo signaled="$SIG"',
+      'echo refused=$(grep -c "^refused-reanchor: 424242$" "$DRIVER_DIR/lib-record.txt")',
+    ])
+    expect(got.anchored_pp, 'the anchor did not record the parent pid').toBe('500')
+    expect(got.reused, 'a pid reused under another parent was re-anchored as the same process').toBe('1')
+    expect(got.signaled, 'a pid reused under another parent was signaled').toBe('')
+    expect(got.refused, 'the refused re-anchor was not recorded as refused-reanchor').toBe('1')
+  })
+
+  it.skipIf(!bashAvailable)('re-anchors a pid that execs under the same parent on the next tick', () => {
+    const got = runLib([
+      'K_N=1; K_PID[0]=424242; K_START[0]=""; K_PPID[0]=""; K_BORN[0]=0; K_GONE[0]=""; K_SEEN[0]=""',
+      'proc_id() { ST=S; SS=111; PP=500; }',
+      'TICKS=1; ent_alive 0',
+      'proc_id() { ST=S; SS=222; PP=500; }',
+      'TICKS=2; ent_alive 0; echo execed=$?',
+      'echo start="${K_START[0]}"',
+      'echo gone="${K_GONE[0]}"',
+    ])
+    expect(got.execed, 'a same-parent exec on the next tick was not seen as the same process').toBe('0')
+    expect(got.start, 'the same-parent exec did not re-anchor the new start time').toBe('222')
+    expect(got.gone).toBe('')
+  })
+
+  it.skipIf(!bashAvailable)('refuses a re-anchor whose last identity proof is older than the previous tick', () => {
+    const got = runLib([
+      'K_N=1; K_PID[0]=424242; K_START[0]=""; K_PPID[0]=""; K_BORN[0]=0; K_GONE[0]=""; K_SEEN[0]=""',
+      'proc_id() { ST=S; SS=111; PP=500; }',
+      'TICKS=1; ent_alive 0',
+      'proc_id() { ST=S; SS=222; PP=500; }',
+      'TICKS=3; ent_alive 0; echo stale=$?',
+      'echo gone="${K_GONE[0]}"',
+    ])
+    expect(got.stale, 'a re-anchor on a proof two ticks old was accepted').toBe('1')
+    expect(got.gone).toBe('1')
+  })
+
+  it.skipIf(!bashAvailable)('does not re-anchor a same-parent pid that then reads as a zombie or X', () => {
+    for (const st of ['Z', 'X']) {
+      const got = runLib([
+        'K_N=1; K_PID[0]=424242; K_START[0]=""; K_PPID[0]=""; K_BORN[0]=0; K_GONE[0]=""; K_SEEN[0]=""',
+        'proc_id() { ST=S; SS=111; PP=500; }',
+        'TICKS=1; ent_alive 0',
+        `proc_id() { ST=${st}; SS=222; PP=500; }`,
+        'TICKS=2; ent_alive 0; echo reread=$?',
+        'echo gone="${K_GONE[0]}"',
+      ])
+      expect(got.reread, `a ${st} read re-anchored the entry`).toBe('1')
+      expect(got.gone, `a ${st} read did not set the entry gone`).toBe('1')
+    }
+  })
+
   // Two cleanup processes spun a core each for 7 to 13 hours past their hook and life limit (11-11, 11-17). The tick fix did not end the second pair, so the process is also bounded from outside and by its directory. The driver stays up as the parent (an orphaned stopped process is continued) and ends the hook last. `mid` runs once the cleanup process is up, then the driver waits for its exit.
   const runWatched = (life: number, mid: string[]): number | null => {
     const lines = [
@@ -850,7 +916,7 @@ describe('winpid_checked', () => {
       const count = path.join(dir, 'identity-reads')
       const env: NodeJS.ProcessEnv = { ...process.env, PS_BIN: 'ps', PROC_ROOT: slash(path.join(dir, 'no-proc')), COUNT: slash(count) }
       // The first identity read reports one start time and every later read reports another, so the identity changes between the winpid read and the re-check.
-      const script = 'ps() { local n; n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$COUNT"; if (( n == 1 )); then echo "S Mon Jan 1 00:00:00 2024"; else echo "S Mon Jan 1 00:00:01 2024"; fi; }; source "$1"; winpid_checked "$$"; echo "rc=$? W=[$W]"'
+      const script = 'ps() { local n; n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$COUNT"; if (( n == 1 )); then echo "S 1 Mon Jan 1 00:00:00 2024"; else echo "S 1 Mon Jan 1 00:00:01 2024"; fi; }; source "$1"; winpid_checked "$$"; echo "rc=$? W=[$W]"'
       const r = spawnSync(GIT_BASH, ['-c', script, 'winpid-reread', slash(PROC_SCRIPT)], { env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
       expect(r.stdout.trim(), 'a pid whose identity changed under the read was returned').toBe('rc=1 W=[]')
     } finally {

@@ -24,6 +24,8 @@ K_PID=()
 K_START=()
 # Tick of each entry's last identity proof: an exec on the next tick is the same process (see exec_continues).
 K_SEEN=()
+# Parent pid at each entry's anchor: an exec keeps it, so a reused pid under another parent is refused.
+K_PPID=()
 K_BORN=()
 K_TOP=()
 K_JOB=()
@@ -71,7 +73,7 @@ tick_open() {
   rm -f -- "$fifo"
 }
 tick() {
-  local rc=0 i
+  local rc=0
   backstop
   read -r -t 1 -u 9 _ 2>/dev/null || rc=$?
   if (( rc > 128 )); then
@@ -85,8 +87,6 @@ tick() {
   fi
   # Counted once per tick: an entry is anchored only on a later tick than the one that registered it.
   TICKS=$((TICKS + 1))
-  # Every entry's identity is read once per tick, so an exec is seen on the tick after it.
-  for (( i = 0; i < K_N; i++ )); do ent_alive "$i" || true; done
   backstop
 }
 
@@ -101,11 +101,19 @@ backstop() {
   fi
 }
 
-# An exec keeps the pid and takes a new start time (msys): the same process when this pid was proven alive on the previous tick and is not a zombie or X now.
-# Residual: a pid reused within one tick of its last proof cannot be told from an exec; Cygwin pids were observed to rise in sequence, which is not a proof.
+# msys exec keeps pid: same process if proven last tick, not Z/X, and its parent is the same or has exited.
+
+# limit: pid reused in one tick by an exited parent's orphan reads as exec; revisit-when: stranger re-anchors.
 exec_continues() {
+  local parent_gone=""
+  if [[ -n "${3:-}" ]]; then
+    proc_id "$3"
+    [[ -z "$SS" || "$ST" == Z || "$ST" == X ]] && parent_gone=1
+  fi
   proc_id "$1"
-  [[ -n "$SS" && "$ST" != Z && "$ST" != X && -n "${2:-}" ]] && (( $2 >= TICKS - 1 ))
+  [[ -n "$SS" && "$ST" != Z && "$ST" != X && -n "${2:-}" && -n "${3:-}" ]] || return 1
+  (( $2 >= TICKS - 1 )) || return 1
+  [[ "$PP" == "$3" || -n "$parent_gone" ]]
 }
 # A fork's start time changes at exec, so an entry anchors on a later tick; Z before SETTLE_TICKS is a fork.
 ent_alive() {
@@ -115,7 +123,7 @@ ent_alive() {
   if [[ -z "${K_START[$i]}" ]]; then
     proc_id "${K_PID[$i]}"
     if [[ -n "$SS" && "$ST" != Z && "$ST" != X ]]; then
-      if (( TICKS > ${K_BORN[$i]} )); then K_START[$i]=$SS; K_SEEN[$i]=$TICKS; rec "anchored: ${K_PID[$i]}"; fi
+      if (( TICKS > ${K_BORN[$i]} )); then K_START[$i]=$SS; K_PPID[$i]=$PP; K_SEEN[$i]=$TICKS; rec "anchored: ${K_PID[$i]}"; fi
       return 0
     fi
     if [[ "$ST" == Z ]] && (( TICKS - ${K_BORN[$i]} < SETTLE_TICKS )); then return 0; fi
@@ -123,7 +131,9 @@ ent_alive() {
     return 1
   fi
   if proc_is_same "${K_PID[$i]}" "${K_START[$i]}"; then K_SEEN[$i]=$TICKS; return 0; fi
-  if exec_continues "${K_PID[$i]}" "${K_SEEN[$i]:-}"; then K_START[$i]=$SS; K_SEEN[$i]=$TICKS; rec "reanchored: ${K_PID[$i]}"; return 0; fi
+  if exec_continues "${K_PID[$i]}" "${K_SEEN[$i]:-}" "${K_PPID[$i]:-}"; then K_START[$i]=$SS; K_SEEN[$i]=$TICKS; rec "reanchored: ${K_PID[$i]}"; return 0; fi
+  # Refused, never signaled: a live process this entry cannot prove is its own; the refusal is recorded.
+  if [[ -n "$SS" && "$ST" != Z && "$ST" != X ]]; then rec "refused-reanchor: ${K_PID[$i]}"; fi
   K_GONE[$i]=1
   return 1
 }
@@ -149,6 +159,7 @@ add_known() {
   K_PID[$K_N]=$1
   K_START[$K_N]=""
   K_SEEN[$K_N]=""
+  K_PPID[$K_N]=""
   K_BORN[$K_N]=$TICKS
   K_TOP[$K_N]=$2
   K_JOB[$K_N]=${3:-}
