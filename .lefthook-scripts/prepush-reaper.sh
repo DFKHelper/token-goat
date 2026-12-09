@@ -22,6 +22,8 @@ trap '' INT HUP
 # Known processes: the registered legs (top = own pid), their descendants (top = the leg's pid), and this process's own taskkill jobs (job = 1). A gone entry stays gone.
 K_PID=()
 K_START=()
+# Tick of each entry's last identity proof: an exec on the next tick is the same process (see exec_continues).
+K_SEEN=()
 K_BORN=()
 K_TOP=()
 K_JOB=()
@@ -69,7 +71,7 @@ tick_open() {
   rm -f -- "$fifo"
 }
 tick() {
-  local rc=0
+  local rc=0 i
   backstop
   read -r -t 1 -u 9 _ 2>/dev/null || rc=$?
   if (( rc > 128 )); then
@@ -83,6 +85,8 @@ tick() {
   fi
   # Counted once per tick: an entry is anchored only on a later tick than the one that registered it.
   TICKS=$((TICKS + 1))
+  # Every entry's identity is read once per tick, so an exec is seen on the tick after it.
+  for (( i = 0; i < K_N; i++ )); do ent_alive "$i" || true; done
   backstop
 }
 
@@ -97,6 +101,12 @@ backstop() {
   fi
 }
 
+# An exec keeps the pid and takes a new start time (msys): the same process when this pid was proven alive on the previous tick and is not a zombie or X now.
+# Residual: a pid reused within one tick of its last proof cannot be told from an exec; Cygwin pids were observed to rise in sequence, which is not a proof.
+exec_continues() {
+  proc_id "$1"
+  [[ -n "$SS" && "$ST" != Z && "$ST" != X && -n "${2:-}" ]] && (( $2 >= TICKS - 1 ))
+}
 # A fork's start time changes at exec, so an entry anchors on a later tick; Z before SETTLE_TICKS is a fork.
 ent_alive() {
   local i=$1
@@ -105,14 +115,15 @@ ent_alive() {
   if [[ -z "${K_START[$i]}" ]]; then
     proc_id "${K_PID[$i]}"
     if [[ -n "$SS" && "$ST" != Z && "$ST" != X ]]; then
-      if (( TICKS > ${K_BORN[$i]} )); then K_START[$i]=$SS; fi
+      if (( TICKS > ${K_BORN[$i]} )); then K_START[$i]=$SS; K_SEEN[$i]=$TICKS; rec "anchored: ${K_PID[$i]}"; fi
       return 0
     fi
     if [[ "$ST" == Z ]] && (( TICKS - ${K_BORN[$i]} < SETTLE_TICKS )); then return 0; fi
     K_GONE[$i]=1
     return 1
   fi
-  if proc_is_same "${K_PID[$i]}" "${K_START[$i]}"; then return 0; fi
+  if proc_is_same "${K_PID[$i]}" "${K_START[$i]}"; then K_SEEN[$i]=$TICKS; return 0; fi
+  if exec_continues "${K_PID[$i]}" "${K_SEEN[$i]:-}"; then K_START[$i]=$SS; K_SEEN[$i]=$TICKS; rec "reanchored: ${K_PID[$i]}"; return 0; fi
   K_GONE[$i]=1
   return 1
 }
@@ -137,6 +148,7 @@ add_known() {
   if find_known "$1"; then return 0; fi
   K_PID[$K_N]=$1
   K_START[$K_N]=""
+  K_SEEN[$K_N]=""
   K_BORN[$K_N]=$TICKS
   K_TOP[$K_N]=$2
   K_JOB[$K_N]=${3:-}

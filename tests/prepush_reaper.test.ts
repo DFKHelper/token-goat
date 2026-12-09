@@ -134,6 +134,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   // Runs one driver: it sources the cap, starts the leg through cap_register, waits until the leg's sleep exists, runs `extra`, writes the cleanup process's Windows pid and returns, which is the hook's exit. Returns once the driver has exited.
   const runDriver = (extra: string[], env: Record<string, string> = {}, graceS?: number, status = 0): void => {
     writeLeg()
+    // With EXEC_AFTER_ANCHOR the leg's fork execs bash only after the cleanup process has anchored the leg, so the exec always lands after the first anchor.
+    const legStart = env.EXEC_AFTER_ANCHOR ? '( until [[ -e "$D/exec-leg" ]]; do sleep 0.05; done; exec "$BASH" "$D/leg.sh" ) 9<&- &' : '"$BASH" "$D/leg.sh" 9<&- &'
     const lines = [
       'export D="$DRIVER_DIR"',
       'ROOT_DIR="$DRIVER_ROOT"',
@@ -151,10 +153,13 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'if [[ -n "${STUB_STATE_FILE:-}" ]]; then trap \'if [[ -r "/proc/${REAP_PID:-0}/winpid" ]]; then read -r w <"/proc/$REAP_PID/winpid"; echo "$w" >"$STUB_STATE_FILE"; fi\' EXIT; fi',
       // The hook starts no leg before the cleanup process is up, so the driver starts it first too.
       'cap_reaper_start',
-      '"$BASH" "$D/leg.sh" 9<&- &',
+      legStart,
       'LEG=$!',
       'PIDS+=("$LEG")',
       'cap_register "$LEG"',
+      ...(env.EXEC_AFTER_ANCHOR
+        ? ['t=0; until grep -qxF "anchored: $LEG" "$D/store/reaper-last.txt" 2>/dev/null || (( t >= 60 )); do cap_tick; t=$((t + 1)); done', ': >"$D/exec-leg"']
+        : []),
       't=0; until [[ -s "$D/sleep.pid" ]] || (( t >= 30 )); do cap_tick; t=$((t + 1)); done',
       ...extra,
       'w=$REAP_PID; if [[ -r "/proc/$REAP_PID/winpid" ]]; then read -r w <"/proc/$REAP_PID/winpid"; fi',
@@ -371,13 +376,14 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   })
 
   it.skipIf(!bashAvailable)('ends a leg and its tree within the grace after the hook exits, and exits itself', () => {
-    runDriver([])
+    runDriver([], { EXEC_AFTER_ANCHOR: '1' })
     const t0 = Date.now()
     expect(goneWithin(num('leg.winpid'), REAP_GRACE_S), `leg outlived the hook by more than ${REAP_GRACE_S}s`).toBe(true)
     expect(goneWithin(num('sleep.winpid'), REAP_GRACE_S), 'the leg tree outlived the hook').toBe(true)
     expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S), 'the cleanup process is still running').toBe(true)
     expect((Date.now() - t0) / 1000).toBeLessThan(REAP_GRACE_S + REAP_EXIT_SLACK_S)
     expect(record()).toContain(`ended: ${num('leg.pid')}`)
+    expect(record(), 'the leg exec landed after its anchor, so the cleanup process must re-anchor it').toContain(`reanchored: ${num('leg.pid')}`)
     expect(record()).not.toContain('left running')
     expect(readdirSync(file('tmp')).filter((n) => n.startsWith('tg-reap.'))).toEqual([])
   })
