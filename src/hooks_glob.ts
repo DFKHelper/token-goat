@@ -1,9 +1,15 @@
-/** post_tool_use / pre_tool_use handlers for the Glob tool. Investigated two compression angles for feature-queue #301 before building anything: (a) Session-scoped dedup/hint, mirroring hooks_grep.ts's grep_dedup_hint: like Grep, Glob has zero existing output-side treatment anywhere in the codebase (confirmed via `rg "toolName: 'Glob'" src/*.ts` before this file existed -- zero hits), so a repeated identical Glob pattern+path just silently re-runs and re-returns the same path list, exactly the gap Grep already closes. This is a direct, low-risk mirror of a pattern already proven in hooks_grep.ts. (b) Structural compression of the raw path list itself (group by common directory prefix instead of a flat list), gated on overflow_guard.ts's `trimToBudget`/`capJsonRows` being genuinely inadequate for Glob's shape. Investigation finding: overflow_guard.ts is NOT wired to any raw tool_response reaching the model at all -- its only two callers (read_commands.ts and dep_docs.ts) cap token-goat's own CLI-command output, never a harness tool's raw result. Grep's raw tool_response goes over the wire uncapped today (the same gap Glob has), and hooks_grep.ts deliberately does not add capping for it either -- it only dedups. So the honest comparison isn't "flat truncation is inadequate for Glob's shape" (there is no flat truncation in play to begin with for either tool's raw output); it's "would a *new* compression mechanism, applied only to Glob and not to Grep or any other uncapped raw tool output, be scoped correctly here." It would not: adding path-list grouping here means one tool gets bespoke result-shape compression while every structurally similar tool (Grep's `files_with_matches` mode returns an equally flat, equally directory-clustered file list) does not, which is exactly the kind of one-off, uncoordinated abstraction CLAUDE.md's "no premature abstraction" rule warns against. If raw-tool-response capping is wanted, it belongs as a generic post_tool_use mechanism applied uniformly (a separate, larger design decision, out of scope for #301), not smuggled in as a Glob-only special case. Decision: (a) only. */
+/** post_tool_use / pre_tool_use handlers for the Glob tool. Investigated two compression angles for feature-queue #301 before building anything: (a) Session-scoped dedup/hint, mirroring hooks_grep.ts's grep_dedup_hint: like Grep, Glob has zero existing output-side treatment anywhere in the codebase (confirmed via `rg "toolName: 'Glob'" src/*.ts` before this file existed -- zero hits), so a repeated identical Glob pattern+path just silently re-runs and re-returns the same path list, exactly the gap Grep already closes. This is a direct, low-risk mirror of a pattern already proven in hooks_grep.ts. (b) Structural compression of the raw path list itself (group by common directory prefix instead of a flat list), gated on overflow_guard.ts's `trimToBudget`/`capJsonRows` being genuinely inadequate for Glob's shape. Investigation finding: overflow_guard.ts is NOT wired to any raw tool_response reaching the model at all -- its only two callers (read_commands.ts and dep_docs.ts) cap token-goat's own CLI-command output, never a harness tool's raw result. Grep's raw tool_response goes over the wire uncapped today (the same gap Glob has), and hooks_grep.ts deliberately does not add capping for it either -- it only dedups. So the honest comparison isn't "flat truncation is inadequate for Glob's shape" (there is no flat truncation in play to begin with for either tool's raw output); it's "would a *new* compression mechanism, applied only to Glob and not to Grep or any other uncapped raw tool output, be scoped correctly here." It would not: adding path-list grouping here means one tool gets bespoke result-shape compression while every structurally similar tool (Grep's `files_with_matches` mode returns an equally flat, equally directory-clustered file list) does not, which is exactly the kind of one-off, uncoordinated abstraction CLAUDE.md's "no premature abstraction" rule warns against. If raw-tool-response capping is wanted, it belongs as a generic post_tool_use mechanism applied uniformly (a separate, larger design decision, out of scope for #301), not smuggled in as a Glob-only special case. Decision at the time: (a) only. Revisited since: Grep's content-mode output now has a structural rewrite of its own (hooks_grep.ts foldGrepContentHandler, stat kind `grep:fold`), and the rewrite helper `emitRewrite` is the one place a host that drops result rewrites is handled, so a Glob fold is no longer a bespoke mechanism. postGlobHandler therefore also folds a large result (see foldLargeGlobResult below and glob_fold.ts), still gated by the same net-saving floor as the Grep fold. */
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { registerHook } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { contextOutput, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers } from './hooks_common.js'
+import { contextOutput, emitRewrite, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers } from './hooks_common.js'
+import { storeBashOutputSync } from './bash_output_cache.js'
+import { GLOB_FOLD_MIN_BYTES, foldGlobPaths, globPathsOf } from './glob_fold.js'
+import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
+import { redactSecrets } from './secret_redact.js'
+import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/index.js'
+import { fenceUntrusted } from './untrusted_fence.js'
 import { normalizePath } from './paths.js'
 import { foldPath } from './path_containment.js'
 import { recordGlobQuery, getGlobMatchCount } from './session.js'
@@ -34,7 +40,7 @@ function globSignature(toolInput: Record<string, unknown>): string | null {
   return JSON.stringify([pattern, path])
 }
 
-const { post: postGlobHandler, pre: preGlobDedupHandler } = makeDedupHintHandlers({
+const { post: recordGlobResult, pre: preGlobDedupHandler } = makeDedupHintHandlers({
   toolName: 'Glob',
   buildSignature: globSignature,
   recordQuery: recordGlobQuery,
@@ -42,6 +48,40 @@ const { post: postGlobHandler, pre: preGlobDedupHandler } = makeDedupHintHandler
   minMatchesConfigKey: 'glob_dedup_min_matches',
   statName: 'glob_dedup_hint',
 })
+
+/** Stands in for the recall id while the fold is sized, so the worthwhile gate runs before anything is stored. Same width as a real bash-output cache id. */
+const SIZING_RECALL_ID = '0'.repeat(16)
+
+/** Fold a large Glob result into a head of its paths, a count per top-level directory and the command that recalls the full list, delivered through emitRewrite: a host that drops result rewrites gets a pass there, and no saving is booked for bytes it delivered whole. Null leaves the result exactly as the harness delivered it: not a Glob, no readable paths, under the size floor, or a fold that would not pay for its own notice. */
+function foldLargeGlobResult(event: HookEvent): HookOutput | null {
+  if (getToolName(event) !== 'Glob') return null
+  const found = globPathsOf(event.raw)
+  if (found === null) return null
+  // Redacted where the paths arrive, as the Grep fold does, so what is stored for recall and what is emitted both come from the redacted copy.
+  const paths = found.map((p) => redactSecrets(p).text)
+  const full = paths.join('\n')
+  const originalBytes = Buffer.byteLength(full, 'utf-8')
+  if (originalBytes < GLOB_FOLD_MIN_BYTES) return null
+  const sizingFold = foldGlobPaths(paths, SIZING_RECALL_ID)
+  // The head paths are bytes whoever created those files chose, so they sit inside the fence while token-goat's notice and recall pointer stay outside it; the fence does not depend on the recall id, so one copy serves the sizing pass and the emitted body.
+  const fencedHead = fenceUntrusted(sizingFold.head.join('\n'), UNTRUSTED_TOOL_TAG)
+  const sizing = Buffer.byteLength([...sizingFold.lead, fencedHead].join('\n'), 'utf-8')
+  if (!isRewriteWorthwhile({ originalBytes, rewrittenBytes: sizing, noticeBytes: 0, minNetSavingsBytes: resolveMinNetSavingsBytes() })) return null
+  const pattern = getToolInput(event)['pattern']
+  // The label cannot be a shell command, so a later Bash run of the same text never finds this copy and reads it as its own prior run.
+  const id = storeBashOutputSync(`Glob ${typeof pattern === 'string' ? pattern : ''}`, full, 0, getCwd(event) ?? null)
+  return emitRewrite([...foldGlobPaths(paths, id).lead, fencedHead].join('\n'), 'glob', { kind: 'grep:fold', originalBytes, detail: 'glob' })
+}
+
+/** post_tool_use handler for the Glob tool: records the result's match count for the dedup recall hint, then folds a large result. The recorder always passes, so the fold is the only thing here that can change what the model sees. */
+function postGlobHandler(event: HookEvent): HookOutput {
+  const recorded = recordGlobResult(event)
+  try {
+    return foldLargeGlobResult(event) ?? recorded
+  } catch {
+    return recorded
+  }
+}
 
 /** pre_tool_use handler for the Glob tool. Checks for broad catch-all wildcard patterns and advises `token-goat map --compact`, or delegates to dedup recall hints. */
 function preGlobHandler(event: HookEvent): HookOutput {

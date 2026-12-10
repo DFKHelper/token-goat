@@ -6,6 +6,7 @@ import { foldToolName } from './tool_name_fold.js'
 import { recordUnmappedTool, recordStatWriteFailure } from './stats.js'
 import type { HookEventName, HookOutput } from './types.js'
 import { getFilePaths, replaceToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, BODY_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
+import { shapeGlobToolOutput } from './glob_fold.js'
 import { isShrunkImagePayload, serializeVscodeOutput } from './bridges/vscode_hooks.js'
 import { serializeAntigravityOutput } from './bridges/antigravity_hooks.js'
 
@@ -212,6 +213,9 @@ function shapedUpdatedToolOutput(
   if (harness !== 'claudecode') return updatedOutput
   const resp = event?.raw['tool_response']
   if (resp === null || resp === undefined || typeof resp !== 'object') return updatedOutput
+  // A Glob result is its `filenames` array with no string field, so the generic replacement below finds nothing to replace and the harness would reject the bare string.
+  const globShaped = shapeGlobToolOutput(event?.toolName, resp as Record<string, unknown>, updatedOutput)
+  if (globShaped !== null) return globShaped
   const keys = BODY_FIRST_REWRITE_TOOLS.has(event?.toolName ?? '')
     ? BODY_FIRST_TOOL_RESPONSE_KEYS
     : OUTPUT_FIRST_TOOL_RESPONSE_KEYS
