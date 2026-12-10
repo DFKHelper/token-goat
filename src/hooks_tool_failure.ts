@@ -134,6 +134,9 @@ export async function loadNearMiss(): Promise<void> {
 /** Maximum file size (10 MB) to inspect on an edit failure to avoid memory stalls. */
 const MAX_EDIT_DIAGNOSE_BYTES = 10 * 1024 * 1024
 
+// limit: size searched for an edit's place when the file is stale or unread. revisit-when: hook p95 over budget at 1 MB.
+export const MAX_READ_LOCATE_BYTES = 1024 * 1024
+
 /** Every `old_string` an edit tool call carried: the single key under any host's spelling (Claude Code `old_string`, Copilot CLI `old_str`, a bare `target`, Antigravity `TargetContent`), then each `edits[]` entry of a MultiEdit. Empty strings are dropped, since they match everywhere. */
 function editOldStrings(event: HookEvent): string[] {
   const input = event.toolInput
@@ -177,6 +180,19 @@ function similarLineNumbers(fileContent: string, oldString: string): number[] {
   return found
 }
 
+/** Lines in `text`: a trailing line break ends the last line rather than opening an empty one. */
+function countLines(text: string): number {
+  return sourceLines(text).length - (text.endsWith('\n') ? 1 : 0)
+}
+
+/** The place a stale or unread edit's read names: where the edit lands in `fileContent`, clamped to the file; null when it says nowhere. */
+function locateReadPlace(fileContent: string, oldStrings: readonly string[]): { at: EditNearMiss.LineRange; exact: boolean; lineCount: number } | null {
+  const place = locateEdit(fileContent, oldStrings)
+  if (place === null) return null
+  const lineCount = Math.max(1, countLines(fileContent))
+  return { at: { startLine: place.at.startLine, endLine: Math.min(place.at.endLine, lineCount) }, exact: place.exact, lineCount }
+}
+
 /** Where an edit lands in the file now, so the read it needs can be narrow: `old_string`'s own place, else its closest near miss, else its first line's. Null when the file says nowhere. */
 function locateEdit(fileContent: string, oldStrings: readonly string[]): { at: EditNearMiss.LineRange; exact: boolean } | null {
   const lineIndex = buildLineIndex(fileContent)
@@ -190,7 +206,7 @@ function locateEdit(fileContent: string, oldStrings: readonly string[]): { at: E
   }
   for (const candidate of oldStrings) {
     const startLine = similarLineNumbers(fileContent, candidate)[0]
-    if (startLine !== undefined) return { at: { startLine, endLine: startLine + candidate.split(/\r?\n/).length - 1 }, exact: false }
+    if (startLine !== undefined) return { at: { startLine, endLine: startLine + countLines(candidate) - 1 }, exact: false }
   }
   return null
 }
@@ -229,24 +245,27 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
     const stat = statSync(absPath)
     if (stat.size > MAX_EDIT_DIAGNOSE_BYTES) return null
 
-    const fileContent = readFileSync(absPath, 'utf8')
     const relDisplay = displaySafeText(relative(process.cwd(), absPath).replace(/\\/g, '/') || absPath)
+    const readWhole = (): string => readFileSync(absPath, 'utf8')
     if (readState !== null) {
-      // Nothing to say when the near-miss module is unloaded or the edit's place is unknown: the harness's own message already asks for a read.
-      const place = nearMissLib === undefined ? null : locateEdit(fileContent, oldStrings)
-      if (nearMissLib === undefined || place === null) return null
-      const lineCount = Math.max(1, sourceLines(fileContent).length - (fileContent.endsWith('\n') ? 1 : 0))
-      const rawPath = typeof event.toolInput['file_path'] === 'string' ? event.toolInput['file_path'] : filePath
+      // Nothing to say when the near-miss module is unloaded: the harness's message already asks for a read.
+      if (nearMissLib === undefined) return null
+      const filePathKey = event.toolInput['file_path']
+      const rawPath = typeof filePathKey === 'string' ? filePathKey : filePath
+      // Over the cap nothing is read or searched: the read names no lines, since locating them scans the file.
+      const tooLarge = stat.size > MAX_READ_LOCATE_BYTES
+      const place = tooLarge ? null : locateReadPlace(readWhole(), oldStrings)
+      if (!tooLarge && place === null) return null
       return nearMissLib.describeReadFirst({
         state: readState,
         display: relDisplay,
         path: displaySafeText(rawPath),
-        via: typeof event.toolInput['file_path'] === 'string' ? 'host-read' : 'token-goat-read',
-        at: { startLine: place.at.startLine, endLine: Math.min(place.at.endLine, lineCount) },
-        exact: place.exact,
-        lineCount,
+        via: typeof filePathKey === 'string' ? 'host-read' : 'token-goat-read',
+        place,
       })
     }
+
+    const fileContent = readWhole()
     // A MultiEdit names several old strings and the error text may not say which one failed, so take the first one the file cannot explain: absent for a not-found, repeated for a multiple-match.
     const oldString = oldStrings.length === 1 ? oldStrings[0] : oldStrings.find((candidate) => (isNotFound ? !fileContent.includes(candidate) : fileContent.indexOf(candidate) !== fileContent.lastIndexOf(candidate)))
     if (oldString === undefined) return null
@@ -289,7 +308,7 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
 
       const similarLines = similarLineNumbers(fileContent, oldString)
       if (similarLines.length > 0) {
-        const spans = nearMissLib?.describeSimilarSpans(fileContent, relDisplay, similarLines, oldString.split(/\r?\n/).length) ?? null
+        const spans = nearMissLib?.describeSimilarSpans(fileContent, relDisplay, similarLines, countLines(oldString)) ?? null
         const found = `[token-goat] Edit failed: string not found in ${relDisplay}. A similar line was found on line ${similarLines.join(', ')}`
         return spans === null ? `${found} — view that range to copy exact text.` : `${found}.\n${spans}`
       }

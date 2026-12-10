@@ -1,6 +1,6 @@
 /** Near-miss search for an Edit whose `old_string` is not in the file. The model's copy of the text usually differs from the disk by something invisible in a transcript (trailing blanks, a curly quote, a dash, a non-breaking space, a re-indented block), so the diagnostic that names the exact on-disk lines saves the read-and-retry round trip. findNearMiss is pure; the caller owns the file read and its size cap, and describeNearMiss owns the redaction, caps and fencing of what is printed. */
 
-import { quotedArgs } from './hint_suggestion_guard.js'
+import { canQuoteArg, quotedArgs } from './hint_suggestion_guard.js'
 import { isSecretFileName } from './secret_file_names.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceFileText } from './untrusted_fence.js'
@@ -230,20 +230,22 @@ export interface ReadFirstAdvice {
   path: string
   /** `host-read` names the harness's Read tool (Claude Code's `file_path` spelling); `token-goat-read` names the CLI window for a host whose tool spells the path another way. */
   via: 'host-read' | 'token-goat-read'
-  /** Where `old_string` is, or its closest on-disk match when `exact` is false. */
-  at: LineRange
-  exact: boolean
-  lineCount: number
+  /** Where old_string is (its closest match when not exact); null when the file is too large to search. */
+  place: { at: LineRange; exact: boolean; lineCount: number } | null
 }
 
 /** The narrowest read that clears the harness's read-before-write guard: the lines the edit touches with two lines either side, as the Read tool's offset and limit (or the token-goat window), instead of a whole-file read that costs a turn and the file's tokens. */
 export function describeReadFirst(advice: ReadFirstAdvice): string {
-  const offset = Math.max(1, advice.at.startLine - 2)
-  const last = Math.max(offset, Math.min(advice.lineCount, advice.at.endLine + 2))
+  const why = advice.state === 'never-read' ? `${advice.display} has not been read, and the harness only edits a file it has read` : `${advice.display} changed on disk since it was read (the user or a linter wrote to it), and the harness refuses an edit from a stale read`
+  if (advice.place === null) return `[token-goat] Edit failed: ${why}. Read just the lines you are editing, then repeat the edit (the file is too large to search for old_string here).`
+  const { at, exact, lineCount } = advice.place
+  const offset = Math.max(1, at.startLine - 2)
+  const last = Math.max(offset, Math.min(lineCount, at.endLine + 2))
+  const where = `${exact ? 'old_string is at' : 'the closest on-disk match to old_string is at'} ${rangeWords(at)}`
+  // A path no quote mark holds would print a placeholder in the command, so its lines go in prose.
+  if (!canQuoteArg(advice.path)) return `[token-goat] Edit failed: ${why}. Read lines ${offset}-${last} of ${advice.display}, then repeat the edit (${where}).`
   const [path, rows] = quotedArgs(advice.path, `${offset}-${last}`)
   const read = advice.via === 'host-read' ? `Read ${path} with offset=${offset}, limit=${last - offset + 1}` : `token-goat read ${path} ${rows}`
-  const where = `${advice.exact ? 'old_string is at' : 'the closest on-disk match to old_string is at'} ${rangeWords(advice.at)}`
-  const why = advice.state === 'never-read' ? `${advice.display} has not been read, and the harness only edits a file it has read` : `${advice.display} changed on disk since it was read (the user or a linter wrote to it), and the harness refuses an edit from a stale read`
   return `[token-goat] Edit failed: ${why}. Read just the lines you are editing, then repeat the edit: ${read} (${where}).`
 }
 

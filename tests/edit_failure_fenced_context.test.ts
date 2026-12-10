@@ -1,14 +1,21 @@
-/** A failed Edit hands over the answer so the model need not re-read the file (src/edit_near_miss.ts spans, src/hooks_tool_failure.ts::diagnoseEditFailure). Provenance: the Claude Code error wordings and the payload keys are FORMAT-DERIVED from tests/fixtures/claude_code_2_1_281/edit_multiple_matches.json and edit_not_found.json (rows in PROVENANCE.tsv) and from src/tool_error_class.ts; the Copilot CLI payload is the canonical shape src/hook_adapters.ts builds (path, old_str, new_str), its multiple-match wording is HAND-DERIVED; file bodies are HAND-DERIVED; no CAPTURE of a failed Edit exists in the repo. Codex has no failure event wired (src/bridges_status.ts), so its one row is a HAND-DERIVED negative. */
+/** A failed Edit hands over the answer so the model need not re-read the file (src/edit_near_miss.ts spans, src/hooks_tool_failure.ts::diagnoseEditFailure). Provenance: the Claude Code error wordings and the payload keys are FORMAT-DERIVED from tests/fixtures/claude_code_2_1_281/edit_multiple_matches.json and edit_not_found.json (rows in PROVENANCE.tsv) and from src/tool_error_class.ts; the Copilot CLI payload is the canonical shape src/hook_adapters.ts builds (path, old_str, new_str), its multiple-match wording is HAND-DERIVED; file bodies are HAND-DERIVED; no CAPTURE of a failed Edit exists in the repo. Whether Codex wires a failure event is not verified here (src/bridges/codex.ts:38 maps post_tool_use_failure); its one row is a HAND-DERIVED negative for the tool-name guard only. */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { runBundle, tgIsolatedEnv } from './helpers/bundle.js'
 
-import { MAX_SPAN_BYTES, MAX_SPAN_LINES } from '../src/edit_near_miss.js'
+import { MAX_SPAN_BYTES, MAX_SPAN_LINES, findNearMiss } from '../src/edit_near_miss.js'
+import type * as NearMiss from '../src/edit_near_miss.js'
 import type { HookEvent } from '../src/hook_registry.js'
-import { diagnoseEditFailure, loadNearMiss } from '../src/hooks_tool_failure.js'
+import { diagnoseEditFailure, loadNearMiss, MAX_READ_LOCATE_BYTES } from '../src/hooks_tool_failure.js'
+
+// The near-miss search passes through to the real module; spying on it lets the cap row assert it never ran.
+vi.mock('../src/edit_near_miss.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof NearMiss>()
+  return { ...actual, findNearMiss: vi.fn(actual.findNearMiss) }
+})
 
 const fixture = (name: string): Record<string, unknown> => JSON.parse(readFileSync(join(__dirname, 'fixtures', 'claude_code_2_1_281', name), 'utf8')) as Record<string, unknown>
 const MULTIPLE = fixture('edit_multiple_matches.json')
@@ -115,6 +122,24 @@ describe('old_string not found: the closest candidates, fenced', () => {
     expect(out).not.toContain('other()')
   })
 
+  it('a similar first line, old_string ending in a line break: prints as many lines as it has, not one more', () => {
+    const path = fileWith('function compute() {\n  return alpha + beta\n}\nother()\n')
+    const out = diagnoseEditFailure(claudeEdit(NOT_FOUND, path, { old_string: 'function compute() {\n  return gamma\n}\n' }), claudeError(NOT_FOUND)) ?? ''
+    expect(out).toContain('A similar line was found on line 1.')
+    expect(fenced(out).join('\n')).toContain('}')
+    expect(out).not.toContain('other()')
+  })
+
+  it('a secret on a similar line is redacted from the printed span', () => {
+    // HAND-DERIVED: synthetic ghp_ token shape, joined at runtime so no literal sits in source.
+    const token = ['ghp', 'Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7c'].join('_')
+    const path = fileWith(`const cfg = {\n  auth: "${token}",\n}\n`, 'config.js')
+    const out = diagnoseEditFailure(claudeEdit(NOT_FOUND, path, { old_string: 'const cfg = {\n  auth: "placeholder",\n}' }), claudeError(NOT_FOUND)) ?? ''
+    expect(out).toContain('A similar line was found on line 1.')
+    expect(out).not.toContain(token)
+    expect(out).toContain('[REDACTED:')
+  })
+
   it('Copilot CLI: the similar-line answer from the canonical payload', () => {
     const path = fileWith('function compute() {\n  return alpha + beta\n}\n')
     const out = diagnoseEditFailure(copilotEdit(path, 'function compute() {\n  return gamma\n}'), 'No match found for old_str in notes.md') ?? ''
@@ -154,7 +179,51 @@ describe('the file was never read, or changed since it was read: the narrow read
     expect(diagnoseEditFailure(claudeEdit(NOT_FOUND, path, { old_string: 'nowhere to be seen in this file' }), NEVER_READ)).toBeNull()
   })
 
-  it('Codex: apply_patch is not an edit tool the hook diagnoses, so it answers nothing (no failure event is wired for it)', () => {
+  it('changed since read: a near miss locates the edit, not a similar first line that comes earlier', () => {
+    const path = fileWith('const total = sum(items);\nlog(total);\nmid\nconst total = sum(items);  \nreturn total;\n')
+    const out = diagnoseEditFailure(claudeEdit(NOT_FOUND, path, { old_string: 'const total = sum(items);\nreturn total;' }), STALE) ?? ''
+    expect(out).toContain('the closest on-disk match to old_string is at lines 4-5')
+    expect(out).not.toContain('lines 1-2')
+  })
+
+  it('changed since read: a similar first line locates the edit when no near miss does', () => {
+    const path = fileWith('function compute() {\n  return alpha + beta\n}\nother()\n')
+    const out = diagnoseEditFailure(claudeEdit(NOT_FOUND, path, { old_string: 'function compute() {\n  return gamma\n}' }), STALE) ?? ''
+    expect(out).toContain('the closest on-disk match to old_string is at lines 1-3')
+  })
+
+  it('MultiEdit, never read: locates the edit by the old_string its own entry carries', () => {
+    const path = fileWith(body)
+    const event = editEvent('MultiEdit', { file_path: path, edits: [{ old_string: 'nowhere to be seen in this file', new_string: 'x' }, { old_string: 'line 6', new_string: 'y' }] })
+    const out = diagnoseEditFailure(event, NEVER_READ) ?? ''
+    expect(out).toContain('old_string is at line 6')
+    expect(out).toContain('with offset=4, limit=5')
+  })
+
+  it('a path no quote mark holds: names the lines in prose, and no command carries a placeholder', () => {
+    const path = fileWith(body, "a'b$c.txt")
+    const claude = diagnoseEditFailure(claudeEdit(NOT_FOUND, path, { old_string: 'line 6' }), NEVER_READ) ?? ''
+    const copilot = diagnoseEditFailure(copilotEdit(path, 'line 6'), NEVER_READ) ?? ''
+    for (const out of [claude, copilot]) {
+      expect(out).toContain('Read lines 4-8 of ')
+      expect(out).toContain('old_string is at line 6')
+      expect(out).not.toContain('a value no quote mark can hold')
+    }
+    expect(claude).not.toContain('with offset=')
+    expect(copilot).not.toContain('token-goat read')
+  })
+
+  it('a file over the locate cap: the read advice names no lines, and the near-miss search never runs', () => {
+    vi.mocked(findNearMiss).mockClear()
+    const path = fileWith(`${'pad\n'.repeat(Math.ceil(MAX_READ_LOCATE_BYTES / 4) + 1)}the target line that drifts\n`)
+    const out = diagnoseEditFailure(claudeEdit(NOT_FOUND, path, { old_string: 'the target line that drifts and more' }), NEVER_READ) ?? ''
+    expect(out).toContain('has not been read')
+    expect(out).toContain('too large to search for old_string here')
+    expect(out).not.toContain('offset=')
+    expect(findNearMiss).not.toHaveBeenCalled()
+  })
+
+  it('Codex: apply_patch, the Codex edit tool name, is outside the tool-name guard, so it answers nothing', () => {
     const path = fileWith(body)
     expect(diagnoseEditFailure(editEvent('apply_patch', { path, old_str: 'line 6' }), NEVER_READ)).toBeNull()
   })
