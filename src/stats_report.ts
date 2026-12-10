@@ -4,6 +4,7 @@ import { renderStats as richRenderStats } from './render/stats_renderer.js'
 import { fmtBytes } from './render/ansi.js'
 import { displaySafeText } from './paths.js'
 import type { StatsData } from './render/types.js'
+import { lockHoldersLine } from './db_write_marks.js'
 import { PRICING_VERSION_UNRECORDED, SOURCE_HINT, hasMixedPricingEras, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
 import { countNoun } from './util.js'
 import { VERSION } from './version.js'
@@ -69,6 +70,8 @@ function _totalsLines(summary: StatsSummary): string[] {
     `Window:         ${summary.window_days} days`,
     // A gap in the numbers above is explained here and nowhere else: recordStat is best-effort and never tells its caller a write was lost.
     ...(summary.write_failures !== null ? [statsWriteFailuresLine(summary.write_failures)] : []),
+    // Who held the lock when those writes failed; present only when lock-holders.log has a failure in the window.
+    ...(summary.lock_holders !== null ? [lockHoldersLine(summary.lock_holders, summary.window_days)] : []),
   ]
 }
 
@@ -83,6 +86,7 @@ export function _useRichStats(): boolean {
 /** The rich renderer has no slot for the write-failure note, so it follows the drawn report as one plain line. */
 function _printWriteFailures(summary: StatsSummary): void {
   if (summary.write_failures !== null) console.log(statsWriteFailuresLine(summary.write_failures))
+  if (summary.lock_holders !== null) console.log(lockHoldersLine(summary.lock_holders, summary.window_days))
 }
 
 function _renderShortTotals(summary: StatsSummary): void {

@@ -171,6 +171,7 @@ export function statsJsonPayload(summary: StatsSummary): Record<string, unknown>
     totals_unknown_reason: summary.totals_unknown_reason,
     db_missing: summary.db_missing,
     write_failures: summary.write_failures,
+    lock_holders: summary.lock_holders,
     by_kind: summary.by_kind,
     by_day: summary.by_day,
     by_project: summary.by_project,

@@ -18,6 +18,7 @@ const { summarizeMock } = vi.hoisted(() => {
     totals_unknown_reason: null,
     db_missing: false,
     write_failures: null,
+    lock_holders: null,
   }
   return {
     summarizeMock: vi.fn((windowDays?: number) => ({

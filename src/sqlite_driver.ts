@@ -190,6 +190,8 @@ export interface SqliteOptions {
   timeout?: number
   /** Open through a `file:` URI with `immutable=1`, so SQLite reads the main file alone: no -wal, no -shm, no locks. Not a better-sqlite3 option; db.ts uses it with `readonly` for a WAL index whose directory cannot hold the -shm a plain read-only open needs. */
   immutable?: boolean
+  /** Runs around the outermost BEGIN..COMMIT of every transaction this connection starts, never around a nested SAVEPOINT, and must return what `run` returns. `declaresWrite` is true for `.immediate()` and `.exclusive()` and false for a plain deferred BEGIN, which may only read. Not a better-sqlite3 option; db.ts sets it on the global.db connection so a process can mark the write lock before it takes it (db_write_marks.ts). */
+  aroundOutermostTransaction?: <T>(declaresWrite: boolean, run: () => T) => T
 }
 
 class Statement implements SqliteStatement {
@@ -261,6 +263,7 @@ export default class Database implements SqliteDatabase {
   #path: string
   #readonly: boolean
   #savepoints = 0
+  #aroundOutermost: SqliteOptions['aroundOutermostTransaction']
 
   constructor(dbPath: string, options: SqliteOptions = {}) {
     // better-sqlite3 refuses to create a missing file under either flag; node:sqlite refuses under readOnly but would happily create one under fileMustExist alone. Checked here so the two behave the same, and phrased the way SQLite itself phrases it because callers (see openReadonlySqlite in sqlite_query.ts) wrap this message rather than inspect it.
@@ -278,6 +281,7 @@ export default class Database implements SqliteDatabase {
     }))
     this.#path = dbPath
     this.#readonly = options.readonly === true
+    this.#aroundOutermost = options.aroundOutermostTransaction
   }
 
   get open(): boolean {
@@ -347,19 +351,22 @@ export default class Database implements SqliteDatabase {
             throw e
           }
         }
-        attempt(() => this.#db.exec(beginSql))
-        try {
-          const result = fn(...args)
-          attempt(() => this.#db.exec('COMMIT'))
-          return result
-        } catch (e) {
+        const runOutermost = (): R => {
+          attempt(() => this.#db.exec(beginSql))
           try {
-            attempt(() => this.#db.exec('ROLLBACK'))
-          } catch {
-            // Best-effort; see above.
+            const result = fn(...args)
+            attempt(() => this.#db.exec('COMMIT'))
+            return result
+          } catch (e) {
+            try {
+              attempt(() => this.#db.exec('ROLLBACK'))
+            } catch {
+              // Best-effort; see above.
+            }
+            throw e
           }
-          throw e
         }
+        return this.#aroundOutermost === undefined ? runOutermost() : this.#aroundOutermost(beginSql !== 'BEGIN', runOutermost)
       }
 
     const wrapped = build('BEGIN') as SqliteTransaction<A, R>
