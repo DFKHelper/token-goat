@@ -305,7 +305,7 @@ function answerGraph(intent: 'callers' | 'impact', subject: string, resolved: { 
   return routed('impact', runImpact({ symbol: spec, top: ANSWER_DELEGATE_LIMIT }))
 }
 
-/** Routes an explain question to `brief` only when the subject has exactly one definition in this project (or is spelled `file::symbol`); several definitions, a file, or nothing at all refuses with the next step. */
+/** Briefs one definition outside test files (or a `file::symbol` spec); anything else refuses. */
 function answerExplain(question: string, subject: string, rootDir: string): number | UnresolvedIdentifier {
   let target: { name: string; file: string; qualifier?: string } | null = null
   if (subject.includes('::')) {
@@ -317,7 +317,9 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
     const picks = defs.length > 1 ? picksFor(subject, defs) : []
     const sole = soleNonTestDef(picks)
     if (defs.length > 1 && sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, 'brief')
-    target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : defs[0] !== undefined ? { name: defs[0].name, file: defs[0].filePath } : null
+    // Brief one lone definition only outside test files (docs/cli.md); a test-only copy refuses below.
+    const lone = defs.length === 1 ? defs[0] : undefined
+    target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined && !isTestFile(lone.filePath) ? { name: lone.name, file: lone.filePath } : null
     if (target === null) {
       const file = resolveSubject(subject, 'file-only')
       if (file?.kind === 'file') return refuseFileNeedsSymbol(subject, 'explain', toDisplayPath(rootDir, file.path))
@@ -325,6 +327,7 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
         const first = toDisplayPath(rootDir, file.candidates[0] ?? '')
         return refuse('ambiguous', `${echoedValue(subject)} names ${file.candidates.length} files in this project`, `token-goat outline ${viaArg(first)}`, `token-goat search ${quotedArg(subject)} -p`)
       }
+      if (lone !== undefined) return refuseUnresolved(question, subject, 'an indexed symbol outside test files')
     }
   }
   if (target === null) return unresolvedIdentifier(question, subject, 'an indexed symbol')
@@ -496,15 +499,17 @@ async function answerBySearch(req: UnresolvedIdentifier): Promise<number> {
   const counts = Object.entries(summary.channelCounts).map(([channel, n]) => `${channel}:${n}`).join(', ')
   const header = `${summary.totalHits} result${summary.totalHits === 1 ? '' : 's'} for ${echoedValue(summary.query)} [${counts}]`
   const hits = summary.results.slice(0, ANSWER_SEARCH_LIMIT).map((hit, idx) => formatTerminalHit(hit, idx + 1))
-  emit(`via: token-goat search ${viaArg(displaySafeText(req.subject))} -p -c ${ANSWER_SEARCH_CHANNELS.join(',')} --limit ${ANSWER_SEARCH_LIMIT}`)
-  emit(redactReadText([`${note}${header}`, ...hits].join('\n')))
-  return routed('search', 0)
+  // A search hit is a near match, not an answer: refuse, then print the hits on stderr below it.
+  const refused = refuseUnresolved(req.question, req.subject, req.what, ' (the search hits below are not an answer)')
+  emitErr(`via: token-goat search ${viaArg(displaySafeText(req.subject))} -p -c ${ANSWER_SEARCH_CHANNELS.join(',')} --limit ${ANSWER_SEARCH_LIMIT}`)
+  emitErr(redactReadText([`${note}${header}`, ...hits].join('\n')))
+  return refused
 }
 
 /** The routing core shared by both entry points: a number is the finished exit code, an {@link UnresolvedIdentifier} is a subject only the async entry point can try to find. */
 function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
   const question = rawQuestion.trim()
-  if (question.length === 0) return refuse('empty', 'the question is empty', 'token-goat answer "who calls <symbol>"', 'token-goat map --compact')
+  if (question.length === 0) return refuse('empty', 'the question is empty', 'token-goat answer "who calls parseConfig"', 'token-goat map --compact')
 
   const rootDir = resolveProjectRoot({ project: process.cwd() })
 

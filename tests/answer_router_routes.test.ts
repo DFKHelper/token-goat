@@ -117,6 +117,18 @@ describe('size questions route to tokens', () => {
   })
 })
 
+describe('explain briefs one definition outside test files', () => {
+  it('refuses a lone test-only definition and still briefs a lone source one', () => {
+    indexed('tests/solo_only9r.test.ts', 'export function soloTest9r(): number {\n  return 3\n}\n')
+    expect(runAnswer({ question: 'what does soloTest9r do' })).toBe(1)
+    expectRefusal(/soloTest9r.*is not an indexed symbol outside test files/, /token-goat semantic "what does soloTest9r do"/, /token-goat search "soloTest9r" -p/)
+    stdout = ''
+    stderr = ''
+    expect(runAnswer({ question: 'what does routeOnly9r do' })).toBe(0)
+    expect(firstLine()).toBe('via: token-goat brief route_def9r.ts::routeOnly9r --limit 20')
+  })
+})
+
 describe('heading questions route to section', () => {
   it.each(['the Alpha Heading 9r section of route_doc9r.md', 'what does the Alpha Heading 9r section of route_doc9r.md say', 'section Alpha Heading 9r of route_doc9r.md'])('answers %s with that section only', (question) => {
     stdout = ''
@@ -141,15 +153,15 @@ describe('heading questions route to section', () => {
 })
 
 describe('an unresolved identifier runs an inline search', () => {
-  it('returns the top hits behind a via: line, booked as answer:search', async () => {
+  it('refuses, then prints the top hits on stderr below the refusal, booked as refused unresolved', async () => {
     // `routeTarget` is the shared stem of routeTarget9r, so the symbol channel has a hit for it though no symbol is named exactly that.
     const before = answerRows().length
-    expect(await runAnswerAsync({ question: 'Callers of routeTarget' })).toBe(0)
-    expect(firstLine()).toBe('via: token-goat search routeTarget -p -c symbol,heading,text --limit 10')
-    expect(stdout).toContain('routeTarget9r')
-    expect(stdout).not.toMatch(/\d+ms/)
-    expect(answerRows().slice(before)).toEqual(['answer:search answered'])
-    expect(stderr).toBe('')
+    expect(await runAnswerAsync({ question: 'Callers of routeTarget' })).toBe(1)
+    expectRefusal(/routeTarget.*is not an indexed symbol or file \(the search hits below are not an answer\)/, /token-goat semantic "Callers of routeTarget"/, /token-goat search "routeTarget" -p/)
+    expect(stderr.split('\n')[1]).toBe('via: token-goat search routeTarget -p -c symbol,heading,text --limit 10')
+    expect(stderr).toContain('routeTarget9r')
+    expect(stderr).not.toMatch(/\d+ms/)
+    expect(answerRows().slice(before)).toEqual(['answer:refused unresolved'])
   })
 
   it('refuses with stdout empty when the search finds nothing', async () => {
@@ -179,7 +191,7 @@ describe('every refusal shape names two commands', () => {
   })
 
   it.each([
-    ['empty', '  ', /the question is empty/, /token-goat answer "who calls <symbol>"/, /token-goat map --compact/],
+    ['empty', '  ', /the question is empty/, /token-goat answer "who calls parseConfig"/, /token-goat map --compact/],
     ['judgement', 'Why does routeTarget9r return one', /judgement/, /token-goat semantic "Why does routeTarget9r return one"/, /token-goat search "Why does routeTarget9r return one"/],
     ['no-intent', 'Which job failed 9r', /no intent matched/, /token-goat semantic "Which job failed 9r"/, /token-goat search "Which job failed 9r"/],
     ['file-needs-symbol', 'where is route_def9r.ts defined', /is a file, and where needs a symbol/, /token-goat outline route_def9r\.ts/, /token-goat exports route_def9r\.ts/],
@@ -190,12 +202,12 @@ describe('every refusal shape names two commands', () => {
     expectRefusal(why, first, second)
   })
 
-  it('a refusal reads as refused to the eval parser, and an inline search answer reads as its route', async () => {
+  it('a refusal reads as refused to the eval parser, including an inline search refusal', async () => {
     expect(runAnswer({ question: 'Which job failed 9r' })).toBe(1)
     expect(parseAnswer(stdout, stderr).route).toBe('refused')
     stdout = ''
     stderr = ''
-    expect(await runAnswerAsync({ question: 'Callers of routeTarget' })).toBe(0)
-    expect(parseAnswer(stdout, stderr).route).toBe('search')
+    expect(await runAnswerAsync({ question: 'Callers of routeTarget' })).toBe(1)
+    expect(parseAnswer(stdout, stderr).route).toBe('refused')
   })
 })
