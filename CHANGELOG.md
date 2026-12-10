@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Added
 
+- **`answer` picks the one source definition when a name is also defined in a test.** A name defined once outside test files, and again in tests, now routes to the source definition instead of refusing as ambiguous. A name defined twice in source still refuses.
+- **`answer` routes size and heading questions.** "How big is src/x.ts" and "how many lines are in src/x.ts" run `tokens`. "The Usage section of README.md" runs `section`. A size question about a symbol still refuses, and names `tokens` and `outline` of the file that defines it.
+- **`answer` searches for an identifier it cannot resolve.** A question such as "who calls fooBar", where `fooBar` is not indexed, prints the top search hits behind a `via: token-goat search` line instead of refusing. When the search finds nothing, `answer` refuses as before.
 - **`stats --hooks` shows the tool behind each hook latency row.** Each row records the tool a hook call concerned and how long the call queued before it ran. A database an older release created gains both columns on its next open; rows from before then show no tool.
 - **`doctor` fails a host whose hooks are wired but recorded no call in the last 7 days.** Each host gets a `Hook activity` row that says to start a session in that host and run doctor again. The row is a WARN, saying the hook calls are unknown, when the stats file is missing, cannot be read, or lacks the harness column.
 - **`stats` shows hook calls on their own line.** A `Hook calls` line appears in the short and rich views. `stats --json` gains a `hook_calls` field, which is `null` when the totals are unknown.
@@ -18,6 +21,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **Every `answer` refusal names two commands to run next.** A refusal reads `cannot answer deterministically: <reason>; try: <command>; or: <command>`. The prefix is unchanged.
 - **Hook latency rows no longer count as events.** Each hook call writes a `hook:` timing row. `stats` now counts those rows only in the `Hook calls` line, so `Total events` and every total and bucket leave them out.
 - **Plain `doctor` no longer deletes unmapped-tool rows.** It only hides the stale rows that a handler pattern covers. `doctor --repair` (or `--fix`) deletes them.
 - **`doctor` reads Copilot CLI config and hook shims through the Read-deny check.** That is the check that honors the host's Read deny rules (the `reads.honor_host_deny` setting). A file the rules refuse shows as a WARN row instead of being read.

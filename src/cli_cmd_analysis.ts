@@ -17,7 +17,7 @@ import {
   runBlame,
   runAsk,
 } from './graph_commands.js'
-import { runAnswer } from './answer_router.js'
+import { runAnswerAsync } from './answer_router.js'
 import {
   DEFAULT_AFFECTED_DEPTH,
   runAffected,
@@ -52,6 +52,7 @@ import {
 } from './read_git.js'
 import {
   runExit,
+  runExitAsync,
   runExitText,
   emitExtraFileArgsNote,
   readStdinPaths,
@@ -386,7 +387,7 @@ export function registerAnalysisCommands(program: Command, guard: GuardFn): void
   program
     .command('answer <question>')
     .description('answer a plain-English question from the index alone, or refuse with a reason (no model call, no inference)')
-    .action((question: string) => runExit(() => runAnswer({ question })))
+    .action((question: string) => runExitAsync(() => runAnswerAsync({ question })))
 
   program
     .command('pack [patterns...]')

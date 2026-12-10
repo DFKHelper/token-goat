@@ -24,11 +24,24 @@ export function runExit(fn: () => number): void {
   try {
     process.exitCode = fn()
   } catch (e) {
-    const body = commandFailureJson(e)
-    if (body !== null) out(body)
-    err(formatCommandError(e))
-    process.exitCode = 1
+    exitWithFailure(e)
   }
+}
+
+/** Same adapter as `runExit` for a handler that awaits, such as `answer` running `search` inline. The returned promise settles after `process.exitCode` is set, so `parseAsync` waits for it. */
+export async function runExitAsync(fn: () => Promise<number>): Promise<void> {
+  try {
+    process.exitCode = await fn()
+  } catch (e) {
+    exitWithFailure(e)
+  }
+}
+
+function exitWithFailure(e: unknown): void {
+  const body = commandFailureJson(e)
+  if (body !== null) out(body)
+  err(formatCommandError(e))
+  process.exitCode = 1
 }
 
 /** Same adapter as `runExit`, but for the `run*` handlers that return `{ text, code }` instead of printing directly. Writes `text` to stdout on success (code 0), or to stderr as a command error otherwise, then maps `code` onto `process.exitCode` — preserving which stream each handler's message goes to (these handlers only ever write to one stream per call). */

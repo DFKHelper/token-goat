@@ -24,7 +24,7 @@ interface WeakPageRerun {
 }
 
 /** Formats one fused result as its location line, naming the channels that agreed on it, and a one-line preview. The fusion score stays in `--json`: it orders the list but tells a reader nothing the order does not. */
-function formatTerminalHit(hit: FusedSearchResult, rank: number): string {
+export function formatTerminalHit(hit: FusedSearchResult, rank: number): string {
   const wide = hit.lineStart !== hit.lineEnd;
   const showMatch = hit.matchLine !== undefined && wide;
   const lineRange = showMatch ? `:${hit.matchLine}` : wide ? `:${hit.lineStart}-${hit.lineEnd}` : `:${hit.lineStart}`;
