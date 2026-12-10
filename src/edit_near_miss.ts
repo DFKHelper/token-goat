@@ -1,5 +1,6 @@
 /** Near-miss search for an Edit whose `old_string` is not in the file. The model's copy of the text usually differs from the disk by something invisible in a transcript (trailing blanks, a curly quote, a dash, a non-breaking space, a re-indented block), so the diagnostic that names the exact on-disk lines saves the read-and-retry round trip. findNearMiss is pure; the caller owns the file read and its size cap, and describeNearMiss owns the redaction, caps and fencing of what is printed. */
 
+import { quotedArgs } from './hint_suggestion_guard.js'
 import { isSecretFileName } from './secret_file_names.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { fenceFileText } from './untrusted_fence.js'
@@ -144,6 +145,108 @@ export function isNearMissAdvice(text: string): boolean {
   return /^\[token-goat\] Edit failed: string not found in [^\n]*?, but (?:line \d+ matches|lines \d+-\d+ match|\d+\+? places match),/.test(text)
 }
 
+/** Most spans one diagnostic prints: enough to tell candidates apart; {@link MAX_SPAN_LINES} and {@link MAX_SPAN_BYTES} bound all of them together. */
+export const MAX_SPANS = 3
+
+/** A run of file lines, 1-based and inclusive. */
+export interface LineRange {
+  startLine: number
+  endLine: number
+}
+
+interface SpanPlan extends LineRange {
+  matches: LineRange[]
+}
+
+const rangeWords = (range: LineRange): string => (range.startLine === range.endLine ? `line ${range.startLine}` : `lines ${range.startLine}-${range.endLine}`)
+
+/** `ranges` (ascending) each widened by `context` lines and clipped to the file, with spans that touch folded into one so a line is printed once. */
+function planSpans(ranges: readonly LineRange[], context: number, lineCount: number): SpanPlan[] {
+  const plan: SpanPlan[] = []
+  for (const range of ranges) {
+    const startLine = Math.max(1, range.startLine - context)
+    const endLine = Math.min(lineCount, range.endLine + context)
+    const prev = plan[plan.length - 1]
+    if (prev !== undefined && startLine <= prev.endLine + 1) {
+      prev.endLine = Math.max(prev.endLine, endLine)
+      prev.matches.push(range)
+    } else {
+      plan.push({ startLine, endLine, matches: [range] })
+    }
+  }
+  return plan
+}
+
+/** The on-disk text of up to {@link MAX_SPANS} of `ranges`, each widened by one of `contexts` (the widest that fits is used) and fenced as third-party file text, with its line numbers outside the fence; null when nothing may or can be printed: a file whose name marks it as holding credentials, or a first range that does not fit. The caps bound all spans together and are measured on the redacted text that would be printed; redaction runs before them so a secret cut by a cap cannot survive as a prefix. More spans are kept before a wider context is, since the point of a span is telling the candidates apart. */
+export function fencedSpans(fileText: string, display: string, ranges: readonly LineRange[], contexts: readonly number[]): { text: string; count: number } | null {
+  if (isSecretFileName(display)) return null
+  const lines = splitLines(fileText)
+  const final = lines[lines.length - 1]
+  const lineCount = final !== undefined && lines.length > 1 && final.start === fileText.length ? lines.length - 1 : lines.length
+  const wanted = ranges.slice(0, MAX_SPANS).filter((range) => range.startLine >= 1 && range.startLine <= lineCount).map((range) => ({ startLine: range.startLine, endLine: Math.min(range.endLine, lineCount) }))
+  for (let take = wanted.length; take >= 1; take--) {
+    for (const context of contexts) {
+      const plan = planSpans(wanted.slice(0, take), context, lineCount)
+      const totalLines = plan.reduce((sum, span) => sum + span.endLine - span.startLine + 1, 0)
+      if (totalLines > MAX_SPAN_LINES) continue
+      const raw = plan.map((span) => fileText.slice((lines[span.startLine - 1] as FileLine).start, (lines[span.endLine - 1] as FileLine).end))
+      // Redaction runs over what would be printed, so a span far past the byte cap is skipped before it is scanned.
+      if (raw.reduce((sum, text) => sum + text.length, 0) > MAX_SPAN_BYTES * 4) continue
+      const texts = raw.map((text) => redactOrWithhold(text, true))
+      if (texts.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8'), 0) > MAX_SPAN_BYTES) continue
+      const blocks = plan.map((span, i) => {
+        const exact = span.matches.length === 1 && (span.matches[0] as LineRange).startLine === span.startLine && (span.matches[0] as LineRange).endLine === span.endLine
+        const label = exact ? rangeWords(span) : `${rangeWords(span)} (match${span.matches.length > 1 ? 'es' : ''} at ${span.matches.map(rangeWords).join(', ')})`
+        return `${label}:\n${fenceFileText(texts[i] as string)}`
+      })
+      return { text: blocks.join('\n'), count: take }
+    }
+  }
+  return null
+}
+
+/** What follows the line numbers of an `old_string` that matches more than once: the on-disk lines around the first few matches, so the model can widen `old_string` without reading the file. Null when they cannot be printed (see {@link fencedSpans}); the line numbers alone then stand. */
+export function describeDuplicateSpans(fileText: string, display: string, matches: readonly LineRange[]): string | null {
+  const shown = fencedSpans(fileText, display, matches, [2, 1])
+  if (shown === null) return null
+  return `On-disk lines around the first ${shown.count} (copy the text inside the fences exactly; the line numbers are not part of it):\n${shown.text}`
+}
+
+/** What follows "a similar line was found" for an `old_string` whose first line is on disk but whose whole is not: the on-disk text from each similar line on, as many lines as `old_string` has, since the part that differs is usually after the first line. */
+export function describeSimilarSpans(fileText: string, display: string, startLines: readonly number[], oldLineCount: number): string | null {
+  const shown = fencedSpans(fileText, display, startLines.map((startLine) => ({ startLine, endLine: startLine + Math.max(1, oldLineCount) - 1 })), [0])
+  if (shown === null) return null
+  return `On-disk text from ${shown.count === 1 ? 'there' : `the first ${shown.count}`}, as many lines as old_string has (copy it exactly):\n${shown.text}`
+}
+
+/** How the harness's own read-before-write guard fired: the file was never read, or was written after it was. */
+export type ReadRequirement = 'never-read' | 'changed-since-read'
+
+export interface ReadFirstAdvice {
+  state: ReadRequirement
+  /** The display-safe path for the sentence. */
+  display: string
+  /** The path as the failed call spelled it, display-safe, for the read command. */
+  path: string
+  /** `host-read` names the harness's Read tool (Claude Code's `file_path` spelling); `token-goat-read` names the CLI window for a host whose tool spells the path another way. */
+  via: 'host-read' | 'token-goat-read'
+  /** Where `old_string` is, or its closest on-disk match when `exact` is false. */
+  at: LineRange
+  exact: boolean
+  lineCount: number
+}
+
+/** The narrowest read that clears the harness's read-before-write guard: the lines the edit touches with two lines either side, as the Read tool's offset and limit (or the token-goat window), instead of a whole-file read that costs a turn and the file's tokens. */
+export function describeReadFirst(advice: ReadFirstAdvice): string {
+  const offset = Math.max(1, advice.at.startLine - 2)
+  const last = Math.max(offset, Math.min(advice.lineCount, advice.at.endLine + 2))
+  const [path, rows] = quotedArgs(advice.path, `${offset}-${last}`)
+  const read = advice.via === 'host-read' ? `Read ${path} with offset=${offset}, limit=${last - offset + 1}` : `token-goat read ${path} ${rows}`
+  const where = `${advice.exact ? 'old_string is at' : 'the closest on-disk match to old_string is at'} ${rangeWords(advice.at)}`
+  const why = advice.state === 'never-read' ? `${advice.display} has not been read, and the harness only edits a file it has read` : `${advice.display} changed on disk since it was read (the user or a linter wrote to it), and the harness refuses an edit from a stale read`
+  return `[token-goat] Edit failed: ${why}. Read just the lines you are editing, then repeat the edit: ${read} (${where}).`
+}
+
 /** The advice for a near miss, or null when `miss` has no hit. `display` is the already display-safe path. One hit under the caps returns the on-disk lines, redacted and then fenced as third-party file text; redaction runs before the caps so a secret cut by a cap cannot survive as a prefix, and the cap is measured on what would be printed. A file whose name marks it as holding credentials gets the line numbers only, never its text. */
 export function describeNearMiss(fileText: string, display: string, miss: NearMiss): string | null {
   const [only, ...rest] = miss.hits
@@ -153,7 +256,10 @@ export function describeNearMiss(fileText: string, display: string, miss: NearMi
   if (rest.length > 0) {
     const where = miss.hits.slice(0, 5).map((hit) => (hit.startLine === hit.endLine ? `${hit.startLine}` : `${hit.startLine}-${hit.endLine}`))
     const count = `${miss.hits.length}${miss.truncated ? '+' : ''}`
-    return `${head}, but ${count} places match, ${note} (lines ${where.join(', ')}). View one range and add surrounding context to old_string.`
+    const base = `${head}, but ${count} places match, ${note} (lines ${where.join(', ')}).`
+    const shown = fencedSpans(fileText, display, miss.hits, [0])
+    if (shown === null) return `${base} View one range and add surrounding context to old_string.`
+    return `${base} Add surrounding context to old_string to pick one. On-disk text of the first ${shown.count}, copy the one you mean exactly:\n${shown.text}`
   }
   const range = only.startLine === only.endLine ? `line ${only.startLine} matches` : `lines ${only.startLine}-${only.endLine} match`
   const span = redactOrWithhold(fileText.slice(only.start, only.end), true)

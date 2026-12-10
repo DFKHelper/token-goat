@@ -84,8 +84,7 @@ describe('findNearMiss', () => {
 
   it('matches across CRLF file and LF old_string seamlessly', () => {
     const file = 'function test() {\r\n  return 42;\r\n}\r\n'
-    // Exact match when line endings are normalized is handled before findNearMiss in diagnoseEditFailure,
-    // but if it differs by indentation or whitespace too, it must still match with CRLF
+    // Exact match when line endings are normalized is handled before findNearMiss in diagnoseEditFailure, but if it differs by indentation or whitespace too, it must still match with CRLF
     const hit = findNearMiss(file, '    return 42;')
     expect(hit?.rung).toBe('indentation')
     expect(hit?.hits[0]?.startLine).toBe(2)
@@ -125,11 +124,13 @@ describe('diagnoseEditFailure on a near miss', () => {
     expect(diagnoseEditFailure(editEvent('Edit', input), 'String to replace not found in file.')).toContain('View the target lines')
   })
 
-  it('names only line numbers when several places match', () => {
+  it('names the line numbers and prints each place fenced when several places match', () => {
     const path = fileWith('a = 1;  \nb\na = 1;\t\n')
     const out = diagnoseEditFailure(editEvent('Edit', { file_path: path, old_string: 'a = 1;\n' }), 'String to replace not found in file.')
     expect(out).toContain('2 places match, ignoring trailing whitespace (lines 1, 3)')
-    expect(out).not.toContain('untrusted')
+    expect(out).toContain('line 1:')
+    expect(out).toContain('line 3:')
+    expect(out?.match(/<untrusted-file-content>/g)).toHaveLength(2)
   })
 
   it('gives the line range only when the span passes the line cap', () => {
