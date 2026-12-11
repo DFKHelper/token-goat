@@ -54,7 +54,7 @@ function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
   const sibling = host.mktemp === 'hold-and-sibling' ? ': > "$f.o"\n' : ''
   fs.writeFileSync(
     path.join(dir, 'mktemp'),
-    `#!/bin/sh\necho x >> "${shPath(calls)}"\n${fails}f="${shPath(dir)}/hold.$$"\n: > "$f"\n${sibling}echo "$f"\n`,
+    `#!/bin/sh\necho x >> "${shPath(calls)}"\n${fails}f="${shPath(dir)}/hold.$$"\n: > "$f"\nchmod 600 "$f"\n${sibling}echo "$f"\n`,
     { mode: 0o755 },
   )
   fs.writeFileSync(path.join(dir, 'hook.sh'), hookBody)
@@ -144,6 +144,21 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
       stderr: '',
       mktempCalls: 1,
     })
+  })
+
+  // Skipped on win32: NTFS does not carry the POSIX modes read here; Linux and macOS CI run this row.
+  it.runIf(process.platform !== 'win32')('both hold files are 0600 whatever the host umask', () => {
+    const dir = scratch()
+    const prev = process.umask(0o022)
+    try {
+      const o = runGuard(dir, `ls -l "${shPath(dir)}"/hold.* | awk '{print $1}'\n`)
+      expect(o.stdout.trim().split('\n'), 'the stderr hold and the stdout hold, each listed by mode').toEqual([
+        '-rw-------',
+        '-rw-------',
+      ])
+    } finally {
+      process.umask(prev)
+    }
   })
 
   runIf('a forwarded async marker under a host set -C is sent once, then the answer follows it', () => {
