@@ -214,7 +214,7 @@ function shapedUpdatedToolOutput(
   const resp = event?.raw['tool_response']
   if (resp === null || resp === undefined || typeof resp !== 'object') return updatedOutput
   // A Glob result is its `filenames` array with no string field, so the generic replacement below finds nothing to replace and the harness would reject the bare string.
-  const globShaped = shapeGlobToolOutput(event?.toolName, resp as Record<string, unknown>, updatedOutput)
+  const globShaped = shapeGlobToolOutput(event?.toolName, resp as Record<string, unknown>)
   if (globShaped !== null) return globShaped
   const keys = BODY_FIRST_REWRITE_TOOLS.has(event?.toolName ?? '')
     ? BODY_FIRST_TOOL_RESPONSE_KEYS

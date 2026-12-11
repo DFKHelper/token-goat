@@ -100,6 +100,11 @@ describe('stats', () => {
       expect(kindToSource('grep_dedup_hint')).toBe(SOURCE_HINT)
     })
 
+    it('classifies glob:fold as content, not hint', () => {
+      expect(kindToSource('glob:fold')).toBe(SOURCE_CONTENT)
+      expect(kindToSource('glob:fold')).not.toBe(SOURCE_HINT)
+    })
+
     it('maps overhead kinds to their base source', () => {
       expect(kindToSource('image_shrink_overhead')).toBe(SOURCE_IMAGE)
       expect(kindToSource('session_hint_overhead')).toBe(SOURCE_HINT)

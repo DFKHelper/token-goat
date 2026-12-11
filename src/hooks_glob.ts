@@ -3,8 +3,9 @@ import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { registerHook } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { contextOutput, emitRewrite, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers } from './hooks_common.js'
-import { storeBashOutputSync } from './bash_output_cache.js'
+import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers } from './hooks_common.js'
+import { detectHarness } from './bridges/registry.js'
+import { storeBashOutputResultSync } from './bash_output_cache.js'
 import { GLOB_FOLD_MIN_BYTES, foldGlobPaths, globPathsOf } from './glob_fold.js'
 import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
 import { redactSecrets } from './secret_redact.js'
@@ -52,25 +53,33 @@ const { post: recordGlobResult, pre: preGlobDedupHandler } = makeDedupHintHandle
 /** Stands in for the recall id while the fold is sized, so the worthwhile gate runs before anything is stored. Same width as a real bash-output cache id. */
 const SIZING_RECALL_ID = '0'.repeat(16)
 
-/** Fold a large Glob result into a head of its paths, a count per top-level directory and the command that recalls the full list, delivered through emitRewrite: a host that drops result rewrites gets a pass there, and no saving is booked for bytes it delivered whole. Null leaves the result exactly as the harness delivered it: not a Glob, no readable paths, under the size floor, or a fold that would not pay for its own notice. */
+/** Folds a large Glob result to a head, counts and recall command; null leaves it as delivered. */
 function foldLargeGlobResult(event: HookEvent): HookOutput | null {
-  if (getToolName(event) !== 'Glob') return null
+  if (getToolName(event) !== 'Glob' || dropsResultRewrite()) return null
   const found = globPathsOf(event.raw)
   if (found === null) return null
+  // The floor is judged on the paths as the harness delivered them, before redaction.
+  const originalBytes = Buffer.byteLength(found.join('\n'), 'utf-8')
+  if (originalBytes < GLOB_FOLD_MIN_BYTES) return null
   // Redacted where the paths arrive, as the Grep fold does, so what is stored for recall and what is emitted both come from the redacted copy.
   const paths = found.map((p) => redactSecrets(p).text)
   const full = paths.join('\n')
-  const originalBytes = Buffer.byteLength(full, 'utf-8')
-  if (originalBytes < GLOB_FOLD_MIN_BYTES) return null
   const sizingFold = foldGlobPaths(paths, SIZING_RECALL_ID)
   // The head paths are bytes whoever created those files chose, so they sit inside the fence while token-goat's notice and recall pointer stay outside it; the fence does not depend on the recall id, so one copy serves the sizing pass and the emitted body.
+  const fencedCounts = fenceUntrusted(sizingFold.counts, UNTRUSTED_TOOL_TAG)
   const fencedHead = fenceUntrusted(sizingFold.head.join('\n'), UNTRUSTED_TOOL_TAG)
-  const sizing = Buffer.byteLength([...sizingFold.lead, fencedHead].join('\n'), 'utf-8')
+  const sizing = Buffer.byteLength([sizingFold.notice, fencedCounts, fencedHead].join('\n'), 'utf-8')
   if (!isRewriteWorthwhile({ originalBytes, rewrittenBytes: sizing, noticeBytes: 0, minNetSavingsBytes: resolveMinNetSavingsBytes() })) return null
   const pattern = getToolInput(event)['pattern']
   // The label cannot be a shell command, so a later Bash run of the same text never finds this copy and reads it as its own prior run.
-  const id = storeBashOutputSync(`Glob ${typeof pattern === 'string' ? pattern : ''}`, full, 0, getCwd(event) ?? null)
-  return emitRewrite([...foldGlobPaths(paths, id).lead, fencedHead].join('\n'), 'glob', { kind: 'grep:fold', originalBytes, detail: 'glob' })
+  const { id, persisted } = storeBashOutputResultSync(`Glob ${typeof pattern === 'string' ? pattern : ''}`, full, 0, getCwd(event) ?? null)
+  // A body the cache refused cannot be recalled, so the result passes through unfolded.
+  if (!persisted) return null
+  const { notice } = foldGlobPaths(paths, id)
+  const emitted = emitRewrite([notice, fencedCounts, fencedHead].join('\n'), 'glob', { kind: 'glob:fold', originalBytes, detail: 'glob' })
+  // Claude Code's Glob shape keeps the paths in `filenames`, so the notice and counts ride in `context`.
+  if (detectHarness() !== 'claudecode' || emitted.hookType !== 'rewriteOutput') return emitted
+  return { ...emitted, context: [notice, fencedCounts].join('\n') }
 }
 
 /** post_tool_use handler for the Glob tool: records the result's match count for the dedup recall hint, then folds a large result. The recorder always passes, so the fold is the only thing here that can change what the model sees. */

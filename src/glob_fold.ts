@@ -40,7 +40,7 @@ export function countByTopLevelDir(paths: readonly string[]): Array<{ dir: strin
   let skip = 0
   if (paths.length > 0 && paths.every(isAbsolutePath)) {
     const first = all[0] as string[]
-    const maxShared = Math.min(...all.map((s) => s.length - 1))
+    const maxShared = all.reduce((m, s) => Math.min(m, s.length - 1), Number.POSITIVE_INFINITY)
     while (skip < maxShared && all.every((s) => s[skip] === first[skip])) skip++
   }
   const counts = new Map<string, number>()
@@ -51,20 +51,21 @@ export function countByTopLevelDir(paths: readonly string[]): Array<{ dir: strin
   return [...counts.entries()].map(([dir, count]) => ({ dir, count })).sort((a, b) => b.count - a.count || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
 }
 
-/** A directory name that works as the literal `--grep` filter of a suggested command: letters, digits, `.`, `_` and `-` only, so it means the same as a pattern and as plain text, and nothing in it needs a shell's care. Any other name gets no example; quotedArg still writes the one that is offered. */
-function isPlainDirName(dir: string): boolean {
-  return /^[A-Za-z0-9._-]+$/.test(dir) && dir !== '.'
+/** The paths a fold keeps verbatim: the first GLOB_FOLD_HEAD_PATHS. Shared with the Claude Code shape. */
+export function keptGlobPaths(paths: readonly string[]): string[] {
+  return paths.slice(0, GLOB_FOLD_HEAD_PATHS)
 }
 
-/** A folded Glob result in two parts: `lead` is token-goat's own voice (the notice with the recall pointer, then the per-directory counts) and `head` is the first paths, verbatim and third-party. They are kept apart so the caller can fence `head` while `lead` stays outside the tag. */
+/** Folded Glob parts: `notice` has only our words and the recall id; `counts` and `head` carry repo names. */
 export interface FoldedGlob {
-  readonly lead: readonly string[]
+  readonly notice: string
+  readonly counts: string
   readonly head: readonly string[]
 }
 
-/** The parts of a folded Glob result. The notice leads, because it carries the only pointer back to the full list and the harness truncates from the end; the head paths follow verbatim; no path is rewritten, so what the model sees of those is what the tool returned. `recallId` is the bash-output cache id the full list was stored under. */
+/** The parts of a folded Glob result; `recallId` is the bash-output id the full list is stored under. */
 export function foldGlobPaths(paths: readonly string[], recallId: string): FoldedGlob {
-  const head = paths.slice(0, GLOB_FOLD_HEAD_PATHS)
+  const head = keptGlobPaths(paths)
   const rest = paths.length - head.length
   const dirs = countByTopLevelDir(paths)
   const named = dirs.slice(0, GLOB_FOLD_MAX_DIRS)
@@ -72,19 +73,16 @@ export function foldGlobPaths(paths: readonly string[], recallId: string): Folde
   const counts = named.map((d) => `${displaySafePath(d.dir)}${d.dir === '.' ? '' : '/'} ${d.count}`)
   if (other > 0) counts.push(`other ${other}`)
   const recall = 'token-goat bash-output ' + quotedArg(recallId)
-  const biggest = named.find((d) => isPlainDirName(d.dir))
-  const filter = biggest === undefined ? '' : `; narrow it with \`${recall} --grep ${quotedArg(biggest.dir)}\``
   return {
-    lead: [
-      `[tg] Glob returned ${paths.length} paths; the first ${head.length} follow and ${rest} more are withheld. \`${recall} --full\` prints all of them${filter}.`,
-      `[tg] Paths per top-level directory: ${counts.join(', ')}.`,
-    ],
+    notice: `[tg] Glob returned ${paths.length} paths; the first ${head.length} are kept and ${rest} more are withheld. \`${recall} --full\` prints all of them.`,
+    counts: `Paths per top-level directory: ${counts.join(', ')}.`,
     head,
   }
 }
 
-/** The Claude Code wire shape of a folded Glob result: the response cloned with only `filenames` replaced by the folded lines, which keeps `numFiles`, `durationMs` and every other key the tool's output schema carries. Claude Code rejects a `updatedToolOutput` that does not match the tool's own output shape (hook_registry.ts shapedUpdatedToolOutput), and a Glob result has no string field for the generic replacement to land in. Null when this is not a Glob result with a `filenames` array, so the caller falls back to its generic shaping. */
-export function shapeGlobToolOutput(toolName: string | undefined, resp: Record<string, unknown>, updatedOutput: string): Record<string, unknown> | null {
-  if (toolName !== 'Glob' || !Array.isArray(resp['filenames'])) return null
-  return { ...resp, filenames: updatedOutput.split('\n') }
+/** Claude Code's Glob shape for a fold: `filenames` narrowed to the kept paths, `truncated` set. */
+export function shapeGlobToolOutput(toolName: string | undefined, resp: Record<string, unknown>): Record<string, unknown> | null {
+  const paths = globPathsOf({ tool_response: resp })
+  if (toolName !== 'Glob' || paths === null) return null
+  return { ...resp, filenames: keptGlobPaths(paths), truncated: true }
 }

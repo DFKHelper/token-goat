@@ -578,6 +578,7 @@ const _KIND_GROUPS: KindGroup[] = [
       'agent_report_compact_declined',
       'browser_tab_dedup',
       'grep:fold',
+      'glob:fold',
       'read:served_elide',
       'read:body_fold',
       'read:markdown_outline',

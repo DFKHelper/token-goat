@@ -450,6 +450,11 @@ export function summarizeOutputDelta(oldOutput: string, newOutput: string): stri
 
 /** Store a command's `output` and `exitCode`, returning its id. The id is {@link bashOutputIdSync}, which folds the output into the command hash, so re-running the same command with different output stores a new entry beside the old one rather than overwriting it -- a recall pointer already handed to the model keeps resolving to the body it described. A redirect blob at the plain {@link commandHash} is refreshed to point at the newest entry, so callers that know only the command (cross-run delta folding, `token-goat waste`) still resolve the latest through {@link getBashOutput}. */
 export function storeBashOutputSync(command: string, output: string, exitCode: number, cwd: string | null = null): string {
+  return storeBashOutputResultSync(command, output, exitCode, cwd).id
+}
+
+/** The storeBashOutputSync body; `persisted` is false when storeBlob refused it, so `id` cannot recall. */
+export function storeBashOutputResultSync(command: string, output: string, exitCode: number, cwd: string | null = null): { id: string; persisted: boolean } {
   // The git state costs two git spawns and is the same for the command hash and the fingerprints below, so it is read once, and only if one of them asks for it.
   let gitState: { value: string | null } | null = null
   const gitStateOnce = (): string | null => (gitState ??= { value: cwd ? gitStateFingerprintSync(gitRunDirOf(command, cwd)) : null }).value
@@ -472,12 +477,12 @@ export function storeBashOutputSync(command: string, output: string, exitCode: n
   _byId.set(id, entry)
   _byId.set(commandKey, entry)
   // Persist so a later, separate hook process (and the CLI) can recall it.
-  storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
+  const persisted = storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
   // The redirect carries no body of its own, so refreshing it costs a few dozen bytes and never displaces a cached output under the subdir's byte budget.
   if (commandKey !== id) storeBlob(BASH_OUTPUT_SUBDIR, commandKey, { latestId: id } satisfies BashOutputRedirect)
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.
   indexRecallEntry('bash', id, redactedCommand, `${redactedCommand}\n${redactedOutput}`, entry.storedAt)
-  return id
+  return { id, persisted }
 }
 
 /** A blob that names the newest entry for one command hash instead of holding a body itself. See {@link storeBashOutputSync}. */
