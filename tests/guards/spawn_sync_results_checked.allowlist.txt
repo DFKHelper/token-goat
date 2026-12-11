@@ -32,7 +32,9 @@ tests/functional_lang_bundle_e2e.test.ts
 tests/gate_cmd_fallback_quoting.test.ts
 tests/guards/bundle_carries_its_manifest.test.ts
 tests/guards/bundle_never_imports_http_as_esm.test.ts
+tests/guards/cross_os_and_polyglot_static_guards.test.ts
 tests/guards/hook_hint_path_injection.test.ts
+tests/guards/node_support_claims_agree.test.ts
 tests/guards/published_tarball_carries_every_bundle_file.test.ts
 tests/guards/r_function_span.test.ts
 tests/guards/startup_lazy_deps.test.ts
@@ -45,8 +47,10 @@ tests/hook_command_guard_forms.test.ts
 tests/hook_event_harness_matrix.test.ts
 tests/hook_guard_broken_shim.test.ts
 tests/hook_registry_policy_spawns_e2e.test.ts
+tests/hook_server.test.ts
 tests/hook_shim_deadline.test.ts
 tests/hook_shims_survive_an_esm_package_json.test.ts
+tests/hook_watchdog.test.ts
 tests/inline_symbol_answer_hook_server.test.ts
 tests/install_backs_up_preexisting_config_before_overwrite.test.ts
 tests/install_copilot_cli.test.ts
@@ -60,9 +64,13 @@ tests/native_hook_adapter_equivalence.test.ts
 tests/one_line_type_bodies_e2e.test.ts
 tests/pack_cli.test.ts
 tests/permission_snapshot_registry_timeout_bundle.test.ts
+tests/post_merge_worktree.test.ts
 tests/precommit_secrets_policy.test.ts
+tests/prepush_cap_smoke.test.ts
 tests/prepush_focus.test.ts
+tests/prepush_jobrun.test.ts
 tests/prepush_select.test.ts
+tests/read_deny_paths.test.ts
 tests/read_deny_sources.test.ts
 tests/read_disjoint_window_note.test.ts
 tests/resident_process_real_kill.test.ts

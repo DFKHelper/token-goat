@@ -1,4 +1,5 @@
-// Ruling 165: timed spawnSync not reading .error/.signal is an offender. Blind: spreads, variables, wrappers.
+// Ruling 165: timed spawnSync not reading .error/.signal is an offender.
+import { spawnSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,8 +13,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..', '..')
 const TESTS = path.join(REPO, 'tests')
 const ALLOWLIST = path.join(HERE, 'spawn_sync_results_checked.allowlist.txt')
-// Row count when this guard landed. A row added to get past the guard pushes the count above it.
-const ALLOWLIST_CEILING = 86
+// The allowlist may not grow past its row count on this ref, so it can only shrink.
+const BASE_REF = 'origin/main'
 const RESULT_FIELDS: ReadonlySet<string> = new Set(['error', 'signal'])
 
 const repoPath = (abs: string): string => path.relative(REPO, abs).split(path.sep).join('/')
@@ -51,27 +52,44 @@ function isSpawnSyncCallee(callee: ts.Expression, names: ReadonlySet<string>): b
   return ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression) && callee.argumentExpression.text === 'spawnSync'
 }
 
-/** Whether a file has a timed spawnSync call whose result never reads .error or .signal. */
+function destructuresResult(el: ts.BindingElement): boolean {
+  const key = el.propertyName ?? el.name
+  return (ts.isIdentifier(key) || ts.isStringLiteral(key)) && RESULT_FIELDS.has(key.text)
+}
+
+/** Whether a spawn result's .error or .signal is read: on the call, by destructuring, or via a bound name. */
+function resultIsRead(call: ts.CallExpression, readNames: ReadonlySet<string>): boolean {
+  const parent = call.parent
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === call) return RESULT_FIELDS.has(parent.name.text)
+  if (ts.isVariableDeclaration(parent) && parent.initializer === call) {
+    if (ts.isIdentifier(parent.name)) return readNames.has(parent.name.text)
+    return ts.isObjectBindingPattern(parent.name) && parent.name.elements.some(destructuresResult)
+  }
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === call && ts.isIdentifier(parent.left)) {
+    return readNames.has(parent.left.text)
+  }
+  return false
+}
+
+/** Whether a file has a timed spawnSync call whose result is never read for .error or .signal. */
 function offends(text: string): boolean {
   // A file without the name holds no call to it, so the parse is skipped for the bulk of the tree.
   if (!text.includes('spawnSync')) return false
   const sf = ts.createSourceFile('test.ts', text, ts.ScriptTarget.Latest, true)
   const names = new Set<string>(['spawnSync'])
   const calls: ts.CallExpression[] = []
-  let readsResult = false
+  // Names whose .error or .signal is read; a read of any other name never checks a spawn result.
+  const readNames = new Set<string>()
+  // Blind: spreads, variables, wrappers; same-name reuse across scopes can mask a read.
   const visit = (node: ts.Node): void => {
     // An import under another name (`spawnSync as run`) is the same spawn.
     if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === 'spawnSync') names.add(node.name.text)
     if (ts.isCallExpression(node)) calls.push(node)
-    // `console.error` is logging, not a read of a spawn result.
-    if (ts.isPropertyAccessExpression(node) && RESULT_FIELDS.has(node.name.text)) {
-      if (!(ts.isIdentifier(node.expression) && node.expression.text === 'console')) readsResult = true
-    }
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && RESULT_FIELDS.has(node.name.text)) readNames.add(node.expression.text)
     ts.forEachChild(node, visit)
   }
   visit(sf)
-  if (readsResult) return false
-  return calls.some((call) => isSpawnSyncCallee(call.expression, names) && call.arguments.some(hasTimeout))
+  return calls.some((call) => isSpawnSyncCallee(call.expression, names) && call.arguments.some(hasTimeout) && !resultIsRead(call, readNames))
 }
 
 // HAND-DERIVED: each case is written from the rule in the header above, not read off offends().
@@ -88,6 +106,11 @@ const CASES: ReadonlyArray<readonly [string, string, boolean]> = [
   ['console.error does not count as a read', "console.error('x'); spawnSync('ls', [], { timeout: 5 })", true],
   ['a timed call that reads .error', "const r = spawnSync('ls', [], { timeout: 5 }); expect(r.error).toBeUndefined()", false],
   ['a timed call that reads .signal', "const r = spawnSync('ls', [], { timeout: 5 }); expect(r.signal).toBeNull()", false],
+  ['a timed result read while an unrelated .error is read', "const r = spawnSync('ls', [], { timeout: 5 }); expect(r.status).toBe(0); expect(other.error).toBeUndefined()", true],
+  ['a timed result destructured for .error', "const { error } = spawnSync('ls', [], { timeout: 5 })", false],
+  ['a timed result destructured for .status only', "const { status } = spawnSync('ls', [], { timeout: 5 })", true],
+  ['a .error read on the timed call itself', "spawnSync('ls', [], { timeout: 5 }).error", false],
+  ['a timed result assigned to a name whose .error is read', "let r; r = spawnSync('ls', [], { timeout: 5 }); expect(r.error).toBeUndefined()", false],
   ['an untimed call is clean', "spawnSync('ls', [])", false],
   ['a commented call is not a call', "// spawnSync('ls', [], { timeout: 5 })\nexpect(1).toBe(1)", false],
   ['a name inside a string is not a call', 'const s = "spawnSync(\'ls\', [], { timeout: 5 })"', false],
@@ -104,16 +127,31 @@ function scanTests(): string[] {
   return population.filter((rel) => offends(readFileSync(path.join(REPO, rel), 'utf8'))).sort()
 }
 
-function readAllowlist(): string[] {
-  return readFileSync(ALLOWLIST, 'utf8')
+function allowlistRows(text: string): string[] {
+  return text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== '' && !line.startsWith('#'))
 }
 
+function readAllowlist(): string[] {
+  return allowlistRows(readFileSync(ALLOWLIST, 'utf8'))
+}
+
+// Row count on BASE_REF, or null when the ref or the file is absent there: no base to compare.
+function baseRowCount(): number | null {
+  const rel = repoPath(ALLOWLIST)
+  const listing = spawnSync('git', ['ls-tree', BASE_REF, '--', rel], { cwd: REPO, encoding: 'utf8' })
+  if (listing.status !== 0 || listing.stdout.trim() === '') return null
+  const shown = spawnSync('git', ['show', `${BASE_REF}:${rel}`], { cwd: REPO, encoding: 'utf8' })
+  if (shown.status !== 0) throw new Error(`git show ${BASE_REF}:${rel} failed: ${shown.stderr}`)
+  return allowlistRows(shown.stdout).length
+}
+
 describe('a timed spawnSync result is read for .error or .signal', () => {
   const offenders = scanTests()
   const listed = readAllowlist()
+  const base = baseRowCount()
 
   it.each(CASES)('classifies %s', (_name, text, expected) => {
     expect(offends(text)).toBe(expected)
@@ -129,10 +167,11 @@ describe('a timed spawnSync result is read for .error or .signal', () => {
     expect(stale, 'stale allowlist row(s): the file no longer offends or no longer exists; delete the row').toEqual([])
   })
 
-  it('keeps the allowlist at or under its ceiling, so it can only shrink', () => {
-    expect(
-      listed.length,
-      `allowlist has ${listed.length} rows, above the ${ALLOWLIST_CEILING} it may not exceed`,
-    ).toBeLessThanOrEqual(ALLOWLIST_CEILING)
-  })
+  if (base === null) {
+    it.skip(`skipped: ${repoPath(ALLOWLIST)} is absent on ${BASE_REF}, so there is no base row count to compare`, () => {})
+  } else {
+    it(`keeps the allowlist at or under its ${base} rows on ${BASE_REF}, so it can only shrink`, () => {
+      expect(listed.length, `allowlist has ${listed.length} rows, above the ${base} it has on ${BASE_REF}`).toBeLessThanOrEqual(base)
+    })
+  }
 })

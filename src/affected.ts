@@ -3,7 +3,7 @@ import * as path from 'node:path'
 
 import { buildImportGraph } from './import_graph.js'
 import { normalizePath, toDisplayPath, displaySafeJson } from './paths.js'
-import { getDisplayRoot } from './project.js'
+import { findProject } from './project.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { countNoun, foldPath, isTestFile } from './util.js'
 import { emit, emitErr } from './emit.js'
@@ -51,7 +51,9 @@ function guardedFilter(filter: string): RegExp {
 export function computeAffected(opts: AffectedOptions): AffectedResult {
   const cwd = opts.cwd ?? process.cwd()
   const depth = opts.depth ?? DEFAULT_AFFECTED_DEPTH
-  const { files, importedBy } = buildImportGraph(cwd)
+  // Scoped to the project root, not cwd, so a tests/ importer is seen from src/ and paths stay stable.
+  const root = findProject(cwd)?.root ?? cwd
+  const { files, importedBy } = buildImportGraph(root)
 
   // Both sides go through `normalizePath` before folding. The tracked list comes back in the platform's own separator form (`C:\repo\src\a.ts`) while a resolved seed is normalized to forward slashes with a lowercased drive letter, so folding the raw strings makes every seed on Windows an unknown seed -- a total miss that still exits 0 and prints an empty, plausible "nothing is affected". Normalizing also collapses an 8.3 short-name `%TEMP%` segment, which is the other way the same two spellings of one path fail to meet.
   const trackedByFolded = new Map<string, string>()
@@ -92,7 +94,6 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
   const depthLimited = frontier.length > 0
   // Deliberately not `compileGrepMatcher`: that helper silently degrades an invalid regex to a substring match, which is right for an interactive `grep` and wrong here. `--filter` decides which tests a CI run executes, so a typo quietly matching a different set than intended is the kind of confident wrong answer this command exists to prevent. runAffected validates the pattern up front and refuses instead. Guarded here and not only in runAffected: computeAffected is exported, so the up-front check there is not on the path of every caller, and a gate that measures one compile while a second compile does the work is the shape this repo keeps shipping. It throws rather than returning a code because a refusal cannot reach it through the CLI -- runAffected has already printed and exited 1 -- so this is the direct-caller backstop, not the user-facing message.
   const matcher = opts.filter === undefined ? null : guardedFilter(opts.filter)
-  const root = getDisplayRoot(cwd)
   const isAffectedTest = (f: string): boolean => (matcher === null ? isTestFile(toDisplayPath(root, f)) : matcher.test(f))
   const testFiles = [...seen]
     .filter(isAffectedTest)

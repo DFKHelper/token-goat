@@ -7,47 +7,50 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import { computeAffected } from '../src/affected.js'
+import { globalDbPath } from '../src/constants.js'
+import { getDb } from '../src/db.js'
 import { runCallers, runImpact } from '../src/graph_commands.js'
+import { removeFileFromIndex } from '../src/index_prune.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { captureStdout } from './helpers/capture-stdout.js'
+
+// A git fixture: gc and maintenance are off, or temp-dir removal races maintenance.lock.
+function gitInit(root: string): void {
+  for (const args of [['init', '-q'], ['config', 'gc.auto', '0'], ['config', 'maintenance.auto', 'false'], ['add', '-A']]) {
+    execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+  }
+}
 
 describe('a project whose root sits under a tests/ ancestor', () => {
   it('keeps production files out of the test set when the command runs from a subdirectory', () => {
     const base = mkdtempSync(join(tmpdir(), 'tg-tests-ancestor-'))
     const root = join(base, 'tests', 'proj')
     const src = join(root, 'src')
+    const def = join(src, 'def.ts')
+    const prod = join(src, 'prod-caller.ts')
+    const prodTest = join(src, 'prod-caller.test.ts')
     try {
       mkdirSync(src, { recursive: true })
       mkdirSync(join(root, 'lib'), { recursive: true })
       writeFileSync(join(root, 'package.json'), '{ "name": "proj" }\n')
-      const def = join(src, 'def.ts')
-      const prod = join(src, 'prod-caller.ts')
-      const prodTest = join(src, 'prod-caller.test.ts')
       const sibling = join(root, 'lib', 'x.ts')
       writeFileSync(def, 'export function ancestorTargetFn() { return 1 }\n')
       writeFileSync(prod, "import { ancestorTargetFn } from './def.js'\nexport function ancestorProdCaller() { return ancestorTargetFn() }\n")
       writeFileSync(prodTest, "import { ancestorProdCaller } from './prod-caller.js'\nexport const t = ancestorProdCaller\n")
       writeFileSync(sibling, "import { ancestorTargetFn } from '../src/def.js'\nexport const s = ancestorTargetFn\n")
-      // affected lists git-tracked files, so the fixture must be a git repo with its files added.
-      const git = (...args: string[]): void => {
-        execFileSync('git', args, { cwd: root, stdio: 'ignore' })
-      }
-      git('init', '-q')
-      git('config', 'gc.auto', '0')
-      git('config', 'maintenance.auto', 'false')
-      git('add', '-A')
+      gitInit(root)
       for (const f of [def, prod, prodTest]) indexFileSync(normalizePath(f))
 
       const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(src)
       try {
-        // affected.ts:96: a production source is not a test because an ancestor directory is named tests.
+        // Paths are project-relative, so the tests/ ancestor above the root never makes a source a test.
         const affected = computeAffected({ files: [prod], cwd: src })
-        expect(affected.testFiles, 'a non-test source was classified as an affected test').toEqual(['prod-caller.test.ts'])
-        // lib/ is outside the cwd subtree git lists, so the sibling is an unknown seed, never a test.
+        expect(affected.testFiles, 'a non-test source was classified as an affected test').toEqual(['src/prod-caller.test.ts'])
+        // lib/ sits inside the project root, so git lists it: the seed is tracked, and nothing imports it.
         const outside = computeAffected({ files: [sibling], cwd: src })
         expect(outside.testFiles, 'a sibling-directory file reached testFiles').toEqual([])
-        expect(outside.unknownSeeds, 'the sibling-directory file was not reported as an unknown seed').toEqual([sibling])
+        expect(outside.unknownSeeds, 'a tracked project file was reported as an unknown seed').toEqual([])
 
         // graph_commands.ts:113 (runCallers), :438 (runImpact): a production caller survives --exclude-tests.
         let callersCode = -1
@@ -65,6 +68,27 @@ describe('a project whose root sits under a tests/ ancestor', () => {
       } finally {
         cwdSpy.mockRestore()
       }
+    } finally {
+      for (const f of [def, prod, prodTest]) removeFileFromIndex(getDb(globalDbPath()), normalizePath(f))
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('lists a tests/ importer of a changed source when the command runs from src/', () => {
+    const base = mkdtempSync(join(tmpdir(), 'tg-tests-ancestor-'))
+    const root = join(base, 'tests', 'proj')
+    const src = join(root, 'src')
+    try {
+      mkdirSync(src, { recursive: true })
+      mkdirSync(join(root, 'tests'), { recursive: true })
+      writeFileSync(join(root, 'package.json'), '{ "name": "proj" }\n')
+      const def = join(src, 'def.ts')
+      writeFileSync(def, 'export const importerTargetValue = 1\n')
+      writeFileSync(join(root, 'tests', 'foo.test.ts'), "import { importerTargetValue } from '../src/def.js'\nexport const t = importerTargetValue\n")
+      gitInit(root)
+      // The importer lies outside the cwd subtree, so the graph must be built from the project root.
+      const affected = computeAffected({ files: [def], cwd: src })
+      expect(affected.testFiles, 'a tests/ importer of the changed file was not listed').toEqual(['tests/foo.test.ts'])
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
