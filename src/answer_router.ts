@@ -1,5 +1,6 @@
 /** `token-goat answer` -- a deterministic question router. Classifies a plain-English question to one of a small set of high-precision intents, resolves the question's subject against the index (is it a symbol? is it a file?), and delegates in-process to the existing command that already answers that intent. No model call, no inference, no file bodies. The routing rule is precision over recall: a question that does not match an intent confidently, or whose subject does not resolve to a real index row, is refused with a reason and a suggested command rather than answered approximately. An answer the agent trusts and stops checking is far more expensive than a refusal it can act on. */
 
+import { isAbsolute } from 'node:path'
 import { getFileEntry, querySymbols } from './index_reader.js'
 import { isIgnoredIndexPath } from './baseline.js'
 import { indexedFilesNamed } from './indexed_file_names.js'
@@ -270,8 +271,8 @@ function picksFor(subject: string, defs: SymbolEntry[]): DefinitionPick[] {
 }
 
 /** The one definition a bare name keeps once its definitions in test files are set aside, or null when none or several remain. A name defined once in source and again in a test (a helper, a fixture, a stub of the same name) is not ambiguous to the person asking: the test copy exists to exercise the real one. */
-function soleNonTestDef(picks: DefinitionPick[]): DefinitionPick | null {
-  const kept = picks.filter((p) => !isTestOnlyPath(p.file))
+function soleNonTestDef(picks: DefinitionPick[], rootDir: string): DefinitionPick | null {
+  const kept = picks.filter((p) => !isTestOnlyDefPath(rootDir, p.file))
   return kept.length === 1 ? (kept[0] ?? null) : null
 }
 
@@ -281,10 +282,16 @@ function isTestOnlyPath(p: string): boolean {
   return /(^|[/\\])tests?[/\\]/i.test(p) || /(^|[/\\])[^/\\]*[.](test|spec)[.][^/\\]*$/i.test(p) || /(^|[/\\])[^/\\]*_test[.](go|py)$/i.test(p) || /(^|[/\\])test_[^/\\]*[.]py$/i.test(p)
 }
 
+/** Test-only by the project-relative path; a path outside rootDir is never test-only, by any ancestor. */
+function isTestOnlyDefPath(rootDir: string, p: string): boolean {
+  const rel = toDisplayPath(rootDir, p)
+  return !isAbsolute(rel) && isTestOnlyPath(rel)
+}
+
 /** The note naming a symbol whose every definition sits in a test file; null when one does not. */
 function testOnlyDefsNote(name: string, rootDir: string): string | null {
   const defs = collectSymbolDefs(name, rootDir)
-  if (defs.length === 0 || !defs.every((d) => isTestOnlyPath(d.filePath))) return null
+  if (defs.length === 0 || !defs.every((d) => isTestOnlyDefPath(rootDir, d.filePath))) return null
   const paths = [...new Set(defs.map((d) => displaySafeText(toDisplayPath(rootDir, d.filePath))))]
   const more = paths.length - 5
   return `defined only in test files: ${paths.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}`
@@ -305,7 +312,7 @@ function answerGraph(intent: 'callers' | 'impact', subject: string, resolved: { 
     const defs = collectSymbolDefs(resolved.name, rootDir)
     if (defs.length > 1) {
       const picks = picksFor(subject, defs)
-      const sole = soleNonTestDef(picks)
+      const sole = soleNonTestDef(picks, rootDir)
       if (sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, intent)
       target = { name: resolved.name, file: sole.file, qualifier: sole.qualifier }
     }
@@ -330,7 +337,7 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
   } else if (!/\s/.test(subject)) {
     const defs = collectSymbolDefs(subject, rootDir)
     const picks = defs.length > 1 ? picksFor(subject, defs) : []
-    const sole = soleNonTestDef(picks)
+    const sole = soleNonTestDef(picks, rootDir)
     if (defs.length > 1 && sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, 'brief')
     const lone = defs.length === 1 ? defs[0] : undefined
     target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined ? { name: lone.name, file: lone.filePath } : null

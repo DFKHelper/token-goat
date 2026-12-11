@@ -16,8 +16,8 @@ let origCwd: string
 let stdout: string
 let stderr: string
 
-function indexed(rel: string, body: string): void {
-  const file = join(root, rel)
+function indexed(rel: string, body: string, base: string = root): void {
+  const file = join(base, rel)
   mkdirSync(join(file, '..'), { recursive: true })
   writeFileSync(file, body)
   indexFileSync(normalizePath(file))
@@ -100,6 +100,32 @@ describe('a name defined once outside tests is picked, not refused as ambiguous'
     expectRefusal(/makeFixture.*2 definitions/, /token-goat brief "tests\/(a|b)\.test\.ts::makeFixture"/, /token-goat outline tests\/(a|b)\.test\.ts/)
     expect(stderr).toContain('tests/a.test.ts::makeFixture')
     expect(stderr).toContain('tests/b.test.ts::makeFixture')
+  })
+
+  // HAND-DERIVED: the root sits under tests/, so every path has a tests/ ancestor; src calls ancestorDup9r.
+  it('judges definitions by their path inside the project, not by a tests/ folder above it', () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'tg-answer-ancestor-')))
+    const appRoot = join(base, 'tests', 'app')
+    try {
+      indexed('src/ancestor_dup9r.ts', 'export function ancestorDup9r(): number {\n  return 1\n}\n', appRoot)
+      indexed('tests/ancestor_dup9r.test.ts', 'export function ancestorDup9r(): number {\n  return 2\n}\n', appRoot)
+      indexed('src/ancestor_only9r.ts', 'export function ancestorOnly9r(): number {\n  return 3\n}\n', appRoot)
+      indexed('src/ancestor_use9r.ts', "import { ancestorDup9r } from './ancestor_dup9r.js'\nexport function ancestorUse9r(): number {\n  return ancestorDup9r()\n}\n", appRoot)
+      process.chdir(appRoot)
+      expect(runAnswer({ question: 'Callers of ancestorDup9r' })).toBe(0)
+      expect(firstLine()).toBe('via: token-goat callers src/ancestor_dup9r.ts::ancestorDup9r --limit 20')
+      stdout = ''
+      expect(runAnswer({ question: 'what does ancestorDup9r do' })).toBe(0)
+      expect(firstLine()).toBe('via: token-goat brief src/ancestor_dup9r.ts::ancestorDup9r --limit 20')
+      expect(stdout).not.toContain('defined only in test files')
+      stdout = ''
+      expect(runAnswer({ question: 'what does ancestorOnly9r do' })).toBe(0)
+      expect(firstLine()).toBe('via: token-goat brief src/ancestor_only9r.ts::ancestorOnly9r --limit 20')
+      expect(stdout).not.toContain('defined only in test files')
+    } finally {
+      process.chdir(root)
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 })
 

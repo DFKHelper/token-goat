@@ -15,17 +15,30 @@ import { getGlobalDb, recordStat, summarize } from '../src/stats.js'
 
 type NodeFs = typeof fs
 
-// Reads of the lock-holder log by any module under test, counted at call time.
-const logOpens = vi.hoisted(() => ({ file: '', count: 0 }))
+// Reads of the lock-holder log by any module under test, counted at call time; probes are stat, exists and open calls on it.
+const logOpens = vi.hoisted(() => ({ file: '', count: 0, probes: 0 }))
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<NodeFs>()
+  const onLog = (p: unknown): boolean => logOpens.file !== '' && String(p).endsWith(logOpens.file)
   return {
     ...actual,
     default: actual,
     readFileSync: (p: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
-      if (logOpens.file !== '' && String(p).endsWith(logOpens.file)) logOpens.count++
+      if (onLog(p)) logOpens.count++
       return (actual.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)
+    },
+    statSync: (p: Parameters<typeof actual.statSync>[0], ...rest: unknown[]) => {
+      if (onLog(p)) logOpens.probes++
+      return (actual.statSync as (...a: unknown[]) => unknown)(p, ...rest)
+    },
+    existsSync: (p: Parameters<typeof actual.existsSync>[0]) => {
+      if (onLog(p)) logOpens.probes++
+      return actual.existsSync(p)
+    },
+    openSync: (p: Parameters<typeof actual.openSync>[0], ...rest: unknown[]) => {
+      if (onLog(p)) logOpens.probes++
+      return (actual.openSync as (...a: unknown[]) => unknown)(p, ...rest)
     },
   }
 })
@@ -128,10 +141,12 @@ describe('the stats surfaces and lock-holders.log', () => {
   it('summarize() does not open the lock-holder log', () => {
     plantLog()
     logOpens.count = 0
+    logOpens.probes = 0
 
     const summary = summarize(30, undefined, home)
 
     expect(logOpens.count).toBe(0)
+    expect(logOpens.probes).toBe(0)
     expect(summary.lock_holders).toBeNull()
   })
 
