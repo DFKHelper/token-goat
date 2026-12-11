@@ -21,6 +21,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **Stats cleanup no longer slows a hook call.** Pruning old stats rows used to run on the hook's stat write. It now runs in the background worker, so a hook call does not wait for a delete pass.
 - **`worker-errors.log` is capped at 5 MB.** Every process that writes the log applies the same cap. When a new line would pass it, the file is reset to one marker line. A line that repeats the one before it, from the same process, is folded into a count, such as `(repeated 3 times)`.
 
+- **`affected --filter` matches the project-root-relative path it prints.** A `--filter` pattern was tested against the absolute path, so `--filter '^tests/'` matched nothing. It is now tested against the same root-relative path the output shows, and `affected --help` and `docs/cli.md` say so.
+
 ### Changed
 
 - **Every `answer` refusal the router makes itself names two commands to run next.** A refusal reads `cannot answer deterministically: <reason>; try: <command>; or: <command>`. The prefix is unchanged. A heading miss keeps the message `token-goat section` prints.

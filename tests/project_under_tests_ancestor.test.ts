@@ -93,4 +93,24 @@ describe('a project whose root sits under a tests/ ancestor', () => {
       rmSync(base, { recursive: true, force: true })
     }
   })
+
+  it('tests --filter against the project-root-relative path, so an anchored ^tests/ pattern selects the tests', () => {
+    const base = mkdtempSync(join(tmpdir(), 'tg-tests-ancestor-'))
+    const root = join(base, 'tests', 'proj')
+    const src = join(root, 'src')
+    try {
+      mkdirSync(src, { recursive: true })
+      mkdirSync(join(root, 'tests'), { recursive: true })
+      writeFileSync(join(root, 'package.json'), '{ "name": "proj" }\n')
+      const def = join(src, 'def.ts')
+      writeFileSync(def, 'export const filterTargetValue = 1\n')
+      writeFileSync(join(root, 'tests', 'foo.test.ts'), "import { filterTargetValue } from '../src/def.js'\nexport const t = filterTargetValue\n")
+      gitInit(root)
+      // The output prints root-relative paths, so --filter is matched against that same spelling, not the absolute path.
+      const affected = computeAffected({ files: [def], cwd: src, filter: '^tests/' })
+      expect(affected.testFiles, '--filter ^tests/ matched nothing: the pattern was tested against the absolute path').toEqual(['tests/foo.test.ts'])
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
 })

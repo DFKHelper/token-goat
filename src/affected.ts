@@ -94,7 +94,11 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
   const depthLimited = frontier.length > 0
   // Deliberately not `compileGrepMatcher`: that helper silently degrades an invalid regex to a substring match, which is right for an interactive `grep` and wrong here. `--filter` decides which tests a CI run executes, so a typo quietly matching a different set than intended is the kind of confident wrong answer this command exists to prevent. runAffected validates the pattern up front and refuses instead. Guarded here and not only in runAffected: computeAffected is exported, so the up-front check there is not on the path of every caller, and a gate that measures one compile while a second compile does the work is the shape this repo keeps shipping. It throws rather than returning a code because a refusal cannot reach it through the CLI -- runAffected has already printed and exited 1 -- so this is the direct-caller backstop, not the user-facing message.
   const matcher = opts.filter === undefined ? null : guardedFilter(opts.filter)
-  const isAffectedTest = (f: string): boolean => (matcher === null ? isTestFile(toDisplayPath(root, f)) : matcher.test(f))
+  // Tested against the root-relative path the output prints, so `--filter '^tests/'` matches what the user sees.
+  const isAffectedTest = (f: string): boolean => {
+    const rel = toDisplayPath(root, f)
+    return matcher === null ? isTestFile(rel) : matcher.test(rel)
+  }
   const testFiles = [...seen]
     .filter(isAffectedTest)
     .map((f) => toDisplayPath(root, f))

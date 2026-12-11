@@ -343,10 +343,10 @@ export function registerAnalysisCommands(program: Command, guard: GuardFn): void
 
   program
     .command('affected [files...]')
-    .description('test files that transitively import the given changed files (for narrowing a CI run)')
+    .description('test files that transitively import the given changed files (for narrowing a CI run); printed paths are project-root-relative')
     .option('--stdin', 'read the changed-file list from stdin, one path per line')
     .option('--depth <n>', `max reverse-import hops (default ${DEFAULT_AFFECTED_DEPTH})`)
-    .option('--filter <regex>', 'regex deciding which reached files count as tests (default: the built-in test-file heuristic)')
+    .option('--filter <regex>', 'regex deciding which reached files count as tests, matched against the project-root-relative path (default: the built-in test-file heuristic)')
     .option('-q, --quiet', 'print bare paths only, for piping into a test runner')
     .option('-j, --json', 'output as JSON')
     .action((files: string[], opts: { stdin?: boolean; depth?: string; filter?: string; quiet?: boolean; json?: boolean }) =>
