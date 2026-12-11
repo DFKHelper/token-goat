@@ -333,6 +333,28 @@ describe('cli_stats', () => {
       expect(parsed.lock_holder_marks.unreadable_reason).toBeNull()
     })
 
+    it('stats --hooks drops a reused-pid marker before the hook latency view runs', () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-stats-hooks-reused-'))
+      const markFile = path.join(dataDirForHome(home), 'write-marks', `${process.pid}.json`)
+      let markerAtView: boolean | undefined
+      const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+        // The view writes this line as it reads holders: the sweep must have removed the marker first.
+        if (String(chunk).startsWith('MOCK_HOOK_LATENCY_STATS')) markerAtView = fs.existsSync(markFile)
+        return true
+      })
+      try {
+        fs.mkdirSync(path.dirname(markFile), { recursive: true })
+        // Placed at epoch 0: this live pid started after it, so the marker is a reused pid's.
+        fs.writeFileSync(markFile, JSON.stringify({ pid: process.pid, kind: 'maintenance', started: 0 }))
+        runStats({ hooks: true, homeDir: home })
+      } finally {
+        write.mockRestore()
+        fs.rmSync(home, { recursive: true, force: true })
+      }
+
+      expect(markerAtView, 'the sweep removed the reused-pid marker before the hook latency view read holders').toBe(false)
+    })
+
     it('emits human-readable output by default', () => {
       let output = ''
       const origOut = process.stdout.write.bind(process.stdout)

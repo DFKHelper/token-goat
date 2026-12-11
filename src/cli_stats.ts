@@ -192,13 +192,13 @@ export function runStats(opts: StatsOptions = {}): void {
     renderMethodology(opts.json === true)
     return
   }
+  // Scan before any holder is read, the --hooks view included: a reused pid's marker goes first.
+  const lock_holder_marks = scanWriteMarks(opts.homeDir, queryProcessStartTime)
   if (opts.hooks === true) {
     renderHookLatencyStats(undefined, opts.homeDir)
     return
   }
   const window = opts.windowDays ?? 30
-  // Scan before any holder is read: a reused pid's marker goes first. The human report prints no counts.
-  const lock_holder_marks = scanWriteMarks(opts.homeDir, queryProcessStartTime)
 
   if (opts.json === true) {
     const summary = summarize(window, undefined, opts.homeDir)
