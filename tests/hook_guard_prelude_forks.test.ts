@@ -146,16 +146,18 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
     })
   })
 
-  // Skipped on win32: NTFS does not carry the POSIX modes read here; Linux and macOS CI run this row.
+  // win32 is skipped (NTFS has no POSIX modes); stdout must be an object, so the listing goes to a file.
   it.runIf(process.platform !== 'win32')('both hold files are 0600 whatever the host umask', () => {
     const dir = scratch()
+    const listing = path.join(dir, 'modes.txt')
     const prev = process.umask(0o022)
     try {
-      const o = runGuard(dir, `ls -l "${shPath(dir)}"/hold.* | awk '{print $1}'\n`)
-      expect(o.stdout.trim().split('\n'), 'the stderr hold and the stdout hold, each listed by mode').toEqual([
-        '-rw-------',
-        '-rw-------',
-      ])
+      // Only the ten mode characters: macOS ls appends '@' to a file that carries extended attributes.
+      const list = `ls -l "${shPath(dir)}"/hold.* | awk '{print substr($1,1,10)}' > "${shPath(listing)}"\n`
+      const o = runGuard(dir, `${list}printf '%s' '{"ok":1}'\n`)
+      expect(o.stdout, 'the healthy hook answers, so the listing is not what reached stdout').toBe('{"ok":1}')
+      const modes = fs.readFileSync(listing, 'utf8').trim().split('\n')
+      expect(modes, 'the stderr hold and the stdout hold, each listed by mode').toEqual(['-rw-------', '-rw-------'])
     } finally {
       process.umask(prev)
     }
