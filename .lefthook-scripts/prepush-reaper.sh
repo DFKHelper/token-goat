@@ -295,12 +295,25 @@ do_kill() {
   ingest
   select_alive "$want"
   [[ "$SEL" != " " ]] || return 0
+  # A root whose start time is not yet recorded waits one tick for it, and is held if still unrecorded.
+  for i in $SEL; do
+    if [[ "${K_TOP[$i]}" == "${K_PID[$i]}" ]] && ! ent_ours "$i"; then
+      tick
+      note_owner
+      sync_pids
+      ingest
+      select_alive "$want"
+      [[ "$SEL" != " " ]] || return 0
+      break
+    fi
+  done
   initial=$SEL
   for i in $initial; do list+=" ${K_PID[$i]}"; done
   rec "ending:$list"
   TK_JOBS=" "
   for i in $initial; do
     [[ "${K_TOP[$i]}" == "${K_PID[$i]}" ]] || continue
+    ent_ours "$i" || { rec "held-unanchored: ${K_PID[$i]}"; continue; }
     winpid_checked "${K_PID[$i]}" "${K_START[$i]}" || continue
     winpid=$W
     taskkill //T //F //PID "$winpid" &>/dev/null </dev/null 9<&- &
@@ -315,7 +328,9 @@ do_kill() {
     select_alive "$want"
     [[ "$SEL" != " " ]] || break
     for i in $SEL; do
-      if ! root_alive "${K_TOP[$i]}"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; fi
+      if ! root_alive "${K_TOP[$i]}"; then
+        if ent_ours "$i"; then kill -KILL "${K_PID[$i]}" 2>/dev/null || true; else rec "held-unanchored: ${K_PID[$i]}"; fi
+      fi
     done
     (( SECONDS < cut_at )) || break
     ! grace_over || break
