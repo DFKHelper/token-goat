@@ -16,6 +16,7 @@ import {
   markRemoveFailureCount,
   readLockHolderSummary,
   recordLockHolders,
+  scanWriteMarks,
   setProcessWriteKind,
   sweepUnreadableMarks,
   UNMARKED_HOLDER,
@@ -23,6 +24,7 @@ import {
   WRITE_MARK_MAX_AGE_MS,
   withDbWriteMark,
 } from '../src/db_write_marks.js'
+import { queryProcessStartTime } from '../src/resident_process.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -197,6 +199,59 @@ describe('sweepUnreadableMarks: unreadable markers and failed removals', () => {
     expect(() => sweepUnreadableMarks(dir, later), 'a failed removal must not throw').not.toThrow()
     expect(markRemoveFailureCount() - before, 'one failed removal, counted once').toBe(1)
   })
+
+  it('reports a write-marks path that is a regular file as a reason and never throws', () => {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(markDir(), 'a file where the marker directory belongs')
+
+    expect(() => sweepUnreadableMarks(dir, Date.now()), 'a listing failure must not throw').not.toThrow()
+    expect(sweepUnreadableMarks(dir, Date.now()), 'the listing failure is named, not silent').toContain('could not be listed')
+    expect(scanWriteMarks(tmpRoot, queryProcessStartTime).unreadable_reason, 'the explicit scan reports the same reason').toContain('could not be listed')
+  })
+
+  it('the explicit scan sweeps an aged unreadable marker and counts a removal it cannot make', () => {
+    fs.mkdirSync(markDir(), { recursive: true })
+    fs.writeFileSync(path.join(markDir(), '4444.json'), '{not json')
+    fs.mkdirSync(path.join(markDir(), '4343.json'), { recursive: true })
+    const later = Date.now() + WRITE_MARK_MAX_AGE_MS + 1000
+
+    const scan = scanWriteMarks(tmpRoot, queryProcessStartTime, later)
+    expect(markNames(), 'the scan removes the aged unreadable file, and only that one').toEqual(['4343.json'])
+    expect(scan, 'the directory it cannot unlink is one remove failure').toEqual({ unreadable_reason: null, remove_failures: 1, reused_stale: 0 })
+  })
+
+  it('the explicit scan drops a live marker whose pid started after the marker was placed', () => {
+    const now = Date.now()
+    plantMarker(process.pid, 'maintenance', now)
+    const later = (): string => new Date(now + 60_000).toISOString()
+    expect(scanWriteMarks(tmpRoot, later, now).reused_stale, 'a pid that started after its mark names a reused pid').toBe(1)
+    expect(markNames(), 'the reused pid marker is removed').toEqual([])
+  })
+
+  it('the explicit scan keeps a live marker whose pid started before the mark, or whose start time is unreadable', () => {
+    const now = Date.now()
+    plantMarker(process.pid, 'maintenance', now)
+    const earlier = (): string => new Date(now - 60_000).toISOString()
+    expect(scanWriteMarks(tmpRoot, earlier, now).reused_stale, 'the writer started before its own mark').toBe(0)
+    expect(scanWriteMarks(tmpRoot, () => null, now).reused_stale, 'an unreadable start time is not judged').toBe(0)
+    expect(markNames(), 'and the marker is kept').toEqual([`${process.pid}.json`])
+  })
+
+  it('the real start-time query parses on this host: a pid that started after epoch 0 is a reused pid', () => {
+    plantMarker(process.pid, 'maintenance', 0)
+    expect(scanWriteMarks(tmpRoot, queryProcessStartTime, Date.now()).reused_stale, 'an unparsed start time reads as kept, so this row fails').toBe(1)
+  })
+
+  it('never reads a marker that is a directory or a symlink as a holder', () => {
+    const now = Date.now()
+    fs.mkdirSync(markDir(), { recursive: true })
+    const target = path.join(dir, 'real-marker.json')
+    fs.writeFileSync(target, JSON.stringify({ pid: process.pid, kind: 'maintenance', started: now }))
+    fs.mkdirSync(path.join(markDir(), '4646.json'))
+    fs.symlinkSync(target, path.join(markDir(), '4747.json'), 'file')
+
+    expect(liveWriteMarks(dir, now), 'a directory or a link named N.json names no holder').toEqual([])
+  })
 })
 
 describe('liveWriteMarks', () => {
@@ -333,12 +388,12 @@ describe('readLockHolderSummary and lockHoldersLine', () => {
     expect(readLockHolderSummary(tmpRoot, 7, now), 'the only failure is older than the window').toBeNull()
   })
 
-  it('sweeps an aged unreadable marker when the reader runs, so the hook path never has to', () => {
+  it('leaves an aged unreadable marker alone: the statusline and hint read through here and never sweep', () => {
     fs.mkdirSync(markDir(), { recursive: true })
     fs.writeFileSync(path.join(markDir(), '4444.json'), '{not json')
 
     readLockHolderSummary(tmpRoot, 7, Date.now() + WRITE_MARK_MAX_AGE_MS + 1000)
-    expect(markNames(), 'the reader removes the file once it is past the bound').toEqual([])
+    expect(markNames(), 'the reader must neither list nor unlink: the aged marker survives').toEqual(['4444.json'])
   })
 
   it('counts each failure once per holder it names, and an empty holder list as unmarked', () => {

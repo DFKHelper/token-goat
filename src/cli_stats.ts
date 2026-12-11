@@ -5,6 +5,8 @@ import * as path from 'node:path'
 import { summarize, type StatsSummary } from './stats.js'
 import { renderStats, renderShortStats } from './stats_report.js'
 import { renderHookLatencyStats } from './hook_latency.js'
+import { scanWriteMarks } from './db_write_marks.js'
+import { queryProcessStartTime } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { getSessionFiles } from './session.js'
 import { listSiblingSessionStates, readSessionStateFile } from './session_store.js'
@@ -195,10 +197,12 @@ export function runStats(opts: StatsOptions = {}): void {
     return
   }
   const window = opts.windowDays ?? 30
+  // Scan before any holder is read: a reused pid's marker goes first. The human report prints no counts.
+  const lock_holder_marks = scanWriteMarks(opts.homeDir, queryProcessStartTime)
 
   if (opts.json === true) {
     const summary = summarize(window, undefined, opts.homeDir)
-    process.stdout.write(displaySafeJson(statsJsonPayload(summary), 0) + '\n')
+    process.stdout.write(displaySafeJson({ ...statsJsonPayload(summary), lock_holder_marks }, 0) + '\n')
     return
   }
 

@@ -120,6 +120,8 @@ export function withDbWriteMark<T>(dir: string, kind: string | null, run: () => 
 
 function readMark(file: string): WriteMark | null {
   try {
+    // lstat, not stat: a symlink, FIFO or directory named N.json is never opened or followed.
+    if (!fs.lstatSync(file).isFile()) return null
     const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
     if (typeof raw !== 'object' || raw === null) return null
     const { pid, kind, started } = raw as Record<string, unknown>
@@ -145,7 +147,7 @@ function pidIsLive(pid: number): boolean {
 /** Modification time of `file` in epoch ms, or null when it cannot be stat'd: no age to judge. */
 function modifiedAtMs(file: string): number | null {
   try {
-    return fs.statSync(file).mtimeMs
+    return fs.lstatSync(file).mtimeMs
   } catch {
     return null
   }
@@ -165,7 +167,7 @@ export function liveWriteMarks(dir: string, now: number = Date.now()): WriteMark
     if (!MARK_FILE.test(name)) continue
     const file = path.join(markDir, name)
     const mark = readMark(file)
-    // Unreadable: no owner to name. sweepUnreadableMarks removes it once its file is past the age bound.
+    // Unreadable: no owner to name. The explicit scanWriteMarks run removes it once past the age bound.
     if (mark === null) continue
     if (!pidIsLive(mark.pid)) {
       removeMark(file)
@@ -177,15 +179,15 @@ export function liveWriteMarks(dir: string, now: number = Date.now()): WriteMark
   return live
 }
 
-/** Removes unreadable markers past the age bound, by mtime; readLockHolderSummary runs it, not the hook. */
-export function sweepUnreadableMarks(dir: string, now: number): void {
+/** Removes unreadable markers past the age bound; returns why the directory is unlistable, else null. */
+export function sweepUnreadableMarks(dir: string, now: number): string | null {
   let names: string[]
   try {
     names = fs.readdirSync(path.join(dir, MARK_DIR_NAME))
   } catch (e) {
-    // A missing marker directory has nothing to sweep; any other read failure propagates to the reader.
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw e
+    // A missing marker directory has nothing to sweep; any other listing failure is reported, never thrown.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+    return `${MARK_DIR_NAME} could not be listed: ${e instanceof Error ? e.message : String(e)}`
   }
   for (const name of names) {
     if (!MARK_FILE.test(name)) continue
@@ -194,6 +196,52 @@ export function sweepUnreadableMarks(dir: string, now: number): void {
     const modified = modifiedAtMs(file)
     if (modified !== null && now - modified > WRITE_MARK_MAX_AGE_MS) removeMark(file)
   }
+  return null
+}
+
+/** What the explicit scan found: an unlistable directory, failed removals, and reused-pid markers dropped. */
+export interface MarkScan {
+  unreadable_reason: string | null
+  remove_failures: number
+  reused_stale: number
+}
+
+/** Drops a live marker whose pid started after the marker was placed: a reused pid, not its writer. */
+function dropReusedMarks(dir: string, startTimeOf: (pid: number) => string | null): number {
+  const markDir = path.join(dir, MARK_DIR_NAME)
+  let names: string[]
+  try {
+    names = fs.readdirSync(markDir)
+  } catch {
+    // The listing failure is reported by sweepUnreadableMarks in the same scan, so nothing is lost here.
+    return 0
+  }
+  let reused = 0
+  for (const name of names) {
+    if (!MARK_FILE.test(name)) continue
+    const file = path.join(markDir, name)
+    const mark = readMark(file)
+    if (mark === null || !pidIsLive(mark.pid)) continue
+    // An unknown start time parses to NaN, so the marker is kept rather than judged reused.
+    const startMs = Date.parse(startTimeOf(mark.pid) ?? '')
+    if (Number.isFinite(startMs) && startMs > mark.started) {
+      removeMark(file)
+      reused++
+    }
+  }
+  return reused
+}
+
+/** The explicit scan the stats CLI runs before it reports holders; statusline, hint and hook never call it. */
+export function scanWriteMarks(
+  homeDir: string | undefined,
+  startTimeOf: (pid: number) => string | null,
+  now: number = Date.now(),
+): MarkScan {
+  const dir = homeDir ? dataDirForHome(homeDir) : dataDir()
+  const unreadable_reason = sweepUnreadableMarks(dir, now)
+  const reused_stale = dropReusedMarks(dir, startTimeOf)
+  return { unreadable_reason, remove_failures: markRemoveFailureCount(), reused_stale }
 }
 
 /** Did SQLite refuse because another connection holds the lock? The same prefix test index_reclaim.ts applies, so SQLITE_BUSY_SNAPSHOT and SQLITE_LOCKED_SHAREDCACHE count. */
@@ -257,7 +305,6 @@ export interface LockHolderSummary {
 /** Read lock-holders.log back for the last `windowDays` days (0 = all of it). Null when the log is absent or holds no failure in the window, so a report prints nothing then; a log that exists and cannot be read is reported as such, never as absent. */
 export function readLockHolderSummary(homeDir: string | undefined, windowDays: number, now: number = Date.now()): LockHolderSummary | null {
   const dir = homeDir ? dataDirForHome(homeDir) : dataDir()
-  sweepUnreadableMarks(dir, now)
   const file = path.join(dir, LOCK_HOLDER_LOG_NAME)
   let raw: string
   try {

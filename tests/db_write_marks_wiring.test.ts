@@ -2,6 +2,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import * as vm from 'node:vm'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -33,6 +34,7 @@ vi.mock('../src/db_write_marks.js', async (importOriginal) => {
   }
 })
 
+import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
 import { getHarnessName } from '../src/bridges/registry.js'
 import { closeAllDbs, getDb, limitDbWaitsForHook } from '../src/db.js'
 import {
@@ -43,6 +45,7 @@ import {
   UNMARKED_HOLDER,
   withDbWriteMark,
 } from '../src/db_write_marks.js'
+import { registerHook } from '../src/hook_registry.js'
 import { reclaimIndex } from '../src/index_reclaim.js'
 import { relayInProcess } from '../src/relay.js'
 import { clearModuleCaches, clearPerRequestCaches } from '../src/reset.js'
@@ -85,6 +88,13 @@ function holderRows(): Array<Record<string, unknown>> {
 }
 
 const markCalls = (): number => vi.mocked(withDbWriteMark).mock.calls.length
+
+/** The Copilot shim's event map, read from the script text it ships (a constant there, not an export). */
+function copilotEventMap(): Record<string, string | undefined> {
+  const literal = /const COPILOT_TO_TG_EVENT = (\{[^}]*\})/.exec(COPILOT_CLI_HOOK_SCRIPT)?.[1]
+  if (literal === undefined) throw new Error('the Copilot shim no longer declares COPILOT_TO_TG_EVENT as an object literal')
+  return vm.runInNewContext(`(${literal})`) as Record<string, string | undefined>
+}
 
 /** One real stat write lost to a real lock: a second connection holds BEGIN EXCLUSIVE on global.db while recordStat runs. */
 function loseOneStatWriteToALock(kind = 'read_replacement'): void {
@@ -359,17 +369,20 @@ describe('the hook success path', () => {
 })
 
 describe.each([
-  // copilot_cli.ts's COPILOT_TO_TG_EVENT maps postToolUse to post_tool_use. The shim canonicalizes the payload in code that is not exported, so these rows pass the translated name with the raw host payload.
-  { host: 'copilot_cli', name: 'view result', tgEvent: 'post_tool_use' },
-  { host: 'codex', name: 'Bash result', tgEvent: 'post_tool_use' },
-])('the hook path on $host', ({ host, name, tgEvent }) => {
+  { host: 'claudecode', name: 'short Bash result (async detach)' },
+  { host: 'copilot_cli', name: 'view result' },
+  { host: 'codex', name: 'Bash result' },
+])('the hook path on $host', ({ host, name }) => {
   /** The real fixture for this host, with its placeholders filled by this run's synthetic project dir and session id. */
   function hookInput(): { event: string; payload: unknown } {
     const found = HARNESS_HOOK_PAYLOADS.find((c) => c.harness === host && c.name === name)
     if (found?.payload === undefined) throw new Error(`no ${host} fixture named ${name}`)
+    // A Copilot fixture names its host event (postToolUse); the shim's own map turns it into the tg event.
+    const event = host === 'copilot_cli' ? copilotEventMap()[found.event] : found.event
+    if (event === undefined) throw new Error(`${host} event ${found.event} has no tg event`)
     const proj = _testDataDir.split(path.sep).join('/')
     const filled = JSON.stringify(found.payload).split('{{PROJ}}').join(proj).split('{{SID}}').join('wiring-session-0001')
-    return { event: tgEvent, payload: JSON.parse(filled) as unknown }
+    return { event, payload: JSON.parse(filled) as unknown }
   }
 
   it('places no marker and writes no holder log when the hook stat write lands', async () => {
@@ -408,5 +421,35 @@ describe.each([
     expect(holderRows(), 'the refused hook write is named in the holder log').toContainEqual(
       expect.objectContaining({ kind: expect.stringMatching(/^hook:/), holders: [] }),
     )
+  })
+})
+
+describe('a declared-write transaction inside a hook handler', () => {
+  afterEach(() => {
+    clearModuleCaches()
+  })
+
+  it('places no marker when the handler opens an .immediate() transaction on global.db (W1)', async () => {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+    expect(getHarnessName(), 'the override names this host in this row').toBe('claudecode')
+    limitDbWaitsForHook()
+    getGlobalDb()
+    let handled = false
+    registerHook('post_tool_use', () => {
+      handled = true
+      // .immediate() declares a write whatever the body does; the db.ts wrapper must stay quiet here.
+      getGlobalDb().transaction(() => getGlobalDb().prepare('SELECT 1').get()).immediate()
+      return { hookType: 'pass' }
+    })
+    const found = HARNESS_HOOK_PAYLOADS.find((c) => c.harness === 'claudecode' && c.name === 'short Bash result (async detach)')
+    if (found?.payload === undefined) throw new Error('no claudecode fixture for the W1 row')
+    const proj = _testDataDir.split(path.sep).join('/')
+    const payload = JSON.parse(JSON.stringify(found.payload).split('{{PROJ}}').join(proj).split('{{SID}}').join('wiring-session-0002')) as unknown
+
+    await relayInProcess('post_tool_use', payload)
+
+    expect(handled, 'the registered handler ran, or the zero below proves nothing').toBe(true)
+    expect(markCalls(), 'a declared-write transaction inside a hook must not place a marker').toBe(0)
+    expect(fs.existsSync(markDir()), 'the marker directory was never created').toBe(false)
   })
 })
