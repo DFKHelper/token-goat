@@ -7,7 +7,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Added
 
 - **`answer` picks the one source definition when a name is also defined in a test.** A name defined once outside test files, and again in tests, now routes to the source definition instead of refusing as ambiguous. A name defined twice in source still refuses.
-- **`answer` refuses `what does X do` when X is defined only in a test file.** A test-only copy is not the definition a reader means, so the refusal says X is not an indexed symbol outside test files and names `semantic` and `search` to run next. A name defined once in source still briefs.
+- **`answer` refuses `what does X do` when X is defined only in a test file.** A test file is a path under a `tests/` or `test/` directory, a path containing `.test.`, `.spec.` or `_test.`, or a Python `test_*.py` file. A test-only copy is not the definition a reader means, so the refusal says X is not an indexed symbol outside test files and names `semantic` and `search` to run next. A name defined once in source still briefs, including `vitestFilter` in `src/tool_filters/test_runners.ts`.
 - **`answer` routes size and heading questions.** "How big is src/x.ts" and "how many lines are in src/x.ts" run `tokens`. "The Usage section of README.md" runs `section`. A size question about a symbol still refuses, and names `tokens` and `outline` of the file that defines it.
 - **`answer` refuses an identifier it cannot resolve, and prints the search hits below the refusal.** A question such as "who calls fooBar", where `fooBar` is not indexed, refuses with `cannot answer deterministically:`, then prints the top search hits behind a `via: token-goat search` line on stderr. When the search finds nothing, `answer` refuses without hits.
 - **`stats --hooks` shows the tool behind each hook latency row.** Each row records the tool a hook call concerned and how long the call queued before it ran. A database an older release created gains both columns on its next open; rows from before then show no tool.
@@ -23,6 +23,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - **Every `answer` refusal names two commands to run next.** A refusal reads `cannot answer deterministically: <reason>; try: <command>; or: <command>`. The prefix is unchanged.
+- **An empty `answer` question names a command you can run.** The refusal suggests `token-goat answer "who calls parseConfig"` in place of the `who calls <symbol>` placeholder.
 - **Hook latency rows no longer count as events.** Each hook call writes a `hook:` timing row. `stats` now counts those rows only in the `Hook calls` line, so `Total events` and every total and bucket leave them out.
 - **Plain `doctor` no longer deletes unmapped-tool rows.** It only hides the stale rows that a handler pattern covers. `doctor --repair` (or `--fix`) deletes them.
 - **`doctor` reads Copilot CLI config and hook shims through the Read-deny check.** That is the check that honors the host's Read deny rules (the `reads.honor_host_deny` setting). A file the rules refuse shows as a WARN row instead of being read.

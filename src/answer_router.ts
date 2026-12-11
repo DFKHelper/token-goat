@@ -16,7 +16,7 @@ import { runSymbol } from './read_symbol.js'
 import { runBrief } from './read_brief.js'
 import { runSection } from './read_section.js'
 import { estimateBudget } from './pack.js'
-import { isTestFile, extractErrorMessage } from './util.js'
+import { extractErrorMessage } from './util.js'
 import { formatTerminalHit, searchWithNearRetry } from './search/search_cli.js'
 import type { SearchChannel } from './search/types.js'
 import { emit, emitErr } from './emit.js'
@@ -24,6 +24,7 @@ import { type AnswerRoute, recordStat } from './stats.js'
 import { formatCommandError } from './command_error.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { redactReadText } from './fence_cap.js'
+import { stripAnsiEscapes } from './render/ansi.js'
 
 export interface AnswerOptions {
   question: string
@@ -271,8 +272,14 @@ function picksFor(subject: string, defs: SymbolEntry[]): DefinitionPick[] {
 
 /** The one definition a bare name keeps once its definitions in test files are set aside, or null when none or several remain. A name defined once in source and again in a test (a helper, a fixture, a stub of the same name) is not ambiguous to the person asking: the test copy exists to exercise the real one. */
 function soleNonTestDef(picks: DefinitionPick[]): DefinitionPick | null {
-  const kept = picks.filter((p) => !isTestFile(p.file))
+  const kept = picks.filter((p) => !isTestOnlyPath(p.file))
   return kept.length === 1 ? (kept[0] ?? null) : null
+}
+
+// test_ names count only in Python: src/tool_filters/test_runners.ts is product code.
+/** Lone-definition test file: tests?/ dirs, .test./.spec./_test. paths, or test_*.py basenames. */
+function isTestOnlyPath(p: string): boolean {
+  return /(^|[/\\])tests?[/\\]/i.test(p) || /\.(test|spec)\.|_test\.|(^|[/\\])test_[^/\\]*\.py$/i.test(p)
 }
 
 /** A word bash and PowerShell both pass on as written: no whitespace, no shell syntax, no `,` (PowerShell's array operator, which turns `a,b` into two arguments) and no leading `@` (PowerShell splatting). */
@@ -319,7 +326,7 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
     if (defs.length > 1 && sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, 'brief')
     // Brief one lone definition only outside test files (docs/cli.md); a test-only copy refuses below.
     const lone = defs.length === 1 ? defs[0] : undefined
-    target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined && !isTestFile(lone.filePath) ? { name: lone.name, file: lone.filePath } : null
+    target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined && !isTestOnlyPath(lone.filePath) ? { name: lone.name, file: lone.filePath } : null
     if (target === null) {
       const file = resolveSubject(subject, 'file-only')
       if (file?.kind === 'file') return refuseFileNeedsSymbol(subject, 'explain', toDisplayPath(rootDir, file.path))
@@ -348,8 +355,8 @@ function subjectModeFor(intent: AnswerIntent): SubjectMode {
 /** Why {@link runAnswer} refused, as booked in the detail of its `answer:refused` ledger row. */
 type RefusalReason = 'empty' | 'judgement' | 'no-intent' | 'unresolved' | 'ambiguous' | 'symbol-only' | 'file-needs-symbol' | 'size-unavailable'
 
-/** The routes this router books. limit: `AnswerRoute` in stats.ts is owned by another writer and does not list `tokens`, `section` or `search` yet, so By Command does not count their `answer:*` rows under `answer` until it does; revisit-when: those three are added to ANSWER_ROUTES, then this union collapses into AnswerRoute. */
-type BookedRoute = AnswerRoute | 'tokens' | 'section' | 'search'
+/** Routes booked. limit: ANSWER_ROUTES (stats.ts) lacks tokens, section; revisit-when: both are added. */
+type BookedRoute = AnswerRoute | 'tokens' | 'section'
 
 /** Books one `answer:<route>` row: `route` is the command the `via:` line names, or `refused`; `outcome` is the delegate's result or the refusal reason. Zero bytes and zero tokens, since the delegate books its own saving under its own kind; this row is what says the call came through the router and how it ended. The question text is never stored. */
 function recordAnswer(route: BookedRoute, outcome: string): void {
@@ -502,7 +509,8 @@ async function answerBySearch(req: UnresolvedIdentifier): Promise<number> {
   // A search hit is a near match, not an answer: refuse, then print the hits on stderr below it.
   const refused = refuseUnresolved(req.question, req.subject, req.what, ' (the search hits below are not an answer)')
   emitErr(`via: token-goat search ${viaArg(displaySafeText(req.subject))} -p -c ${ANSWER_SEARCH_CHANNELS.join(',')} --limit ${ANSWER_SEARCH_LIMIT}`)
-  emitErr(redactReadText([`${note}${header}`, ...hits].join('\n')))
+  // Hit previews are file text: strip terminal escapes before redacting the joined output.
+  emitErr(redactReadText(stripAnsiEscapes([`${note}${header}`, ...hits].join('\n'))))
   return refused
 }
 

@@ -127,6 +127,30 @@ describe('explain briefs one definition outside test files', () => {
     expect(runAnswer({ question: 'what does routeOnly9r do' })).toBe(0)
     expect(firstLine()).toBe('via: token-goat brief route_def9r.ts::routeOnly9r --limit 20')
   })
+
+  it('briefs a lone definition in a test_-prefixed product file', () => {
+    indexed('src/tool_filters/test_runners9r.ts', 'export function vitestFilter9r(): number {\n  return 4\n}\n')
+    expect(runAnswer({ question: 'what does vitestFilter9r do' })).toBe(0)
+    expect(firstLine()).toBe('via: token-goat brief src/tool_filters/test_runners9r.ts::vitestFilter9r --limit 20')
+  })
+
+  it('refuses a lone definition in a tests/ directory whose basename is not test-named', () => {
+    indexed('tests/helper_only9r.ts', 'export function dirOnly9r(): number {\n  return 5\n}\n')
+    expect(runAnswer({ question: 'what does dirOnly9r do' })).toBe(1)
+    expectRefusal(/dirOnly9r.*is not an indexed symbol outside test files/, /token-goat semantic "what does dirOnly9r do"/, /token-goat search "dirOnly9r" -p/)
+  })
+
+  it('refuses a lone definition in a root-level test_*.py file', () => {
+    indexed('test_x9r.py', 'def pyOnly9r():\n    return 6\n')
+    expect(runAnswer({ question: 'what does pyOnly9r do' })).toBe(1)
+    expectRefusal(/pyOnly9r.*is not an indexed symbol outside test files/, /token-goat semantic "what does pyOnly9r do"/, /token-goat search "pyOnly9r" -p/)
+  })
+
+  it('briefs a file::symbol spec even when the symbol is test-only', () => {
+    indexed('tests/solo_spec9r.test.ts', 'export function specTest9r(): number {\n  return 7\n}\n')
+    expect(runAnswer({ question: 'what does tests/solo_spec9r.test.ts::specTest9r do' })).toBe(0)
+    expect(firstLine()).toBe('via: token-goat brief tests/solo_spec9r.test.ts::specTest9r --limit 20')
+  })
 })
 
 describe('heading questions route to section', () => {
@@ -162,6 +186,14 @@ describe('an unresolved identifier runs an inline search', () => {
     expect(stderr).toContain('routeTarget9r')
     expect(stderr).not.toMatch(/\d+ms/)
     expect(answerRows().slice(before)).toEqual(['answer:refused unresolved'])
+  })
+
+  it('strips terminal escapes from a hit preview before it reaches stderr', async () => {
+    // HAND-DERIVED: a CSI erase-display sequence inside a repo line, which a terminal would act on if it reached stderr raw.
+    indexed('route_esc9r.md', '# Route Esc 9r\n\nrouting Esc9r \u001b[2J keeps the escape in the preview\n')
+    expect(await runAnswerAsync({ question: 'Callers of Esc9r' })).toBe(1)
+    expect(stderr).toContain('keeps the escape in the preview')
+    expect(stderr).not.toContain('\u001b')
   })
 
   it('refuses with stdout empty when the search finds nothing', async () => {
