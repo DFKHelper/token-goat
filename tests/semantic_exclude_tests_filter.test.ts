@@ -1,7 +1,7 @@
 // Regression coverage for `semantic --exclude-tests`: `semantic` gained `--grep` but had no way to EXCLUDE a path, unlike refs/callers/dead/call-chain/impact, which all carry this flag. The gap is not cosmetic -- `--grep` can only ever *select*, and the one regex that would express "not a test" (a negative lookahead) silently degrades to a literal substring match whenever compileGrepMatcher's regex-compile fallback fires, so there was no reliable way to ask for it.
 //
 // Mirrors the sibling flags' convention: checked against the STORED path via isTestFile, applied BEFORE the `--limit` slice in BOTH result branches (embeddings and the FTS fallback), composing with `--grep` (a hit must satisfy both), and a dedicated filtered-to-empty notice that exits 0 rather than reporting the exit-1 "no matches" a genuinely empty search reports.
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -71,6 +71,18 @@ describe('runSemantic --exclude-tests (embeddings branch)', () => {
     expect(code).toBe(0)
     expect(text).toContain('src/a.ts')
     expect(text).not.toContain('b.ts')
+  })
+
+  it('keeps a src hit when the project root sits under a tests/ ancestor', async () => {
+    // HAND-DERIVED: the project sits under a tests/ directory; only its project-relative hit path reads as src/.
+    const nested = join(root, 'tests', 'proj')
+    mkdirSync(nested, { recursive: true })
+    searchSemanticMock.mockResolvedValue([hit(join(nested, 'src', 'a.ts'), 1, 5, 0.1)])
+
+    const { text, code } = await runSemantic('q', { projectRoot: nested, excludeTests: true })
+
+    expect(code).toBe(0)
+    expect(text).toContain('src/a.ts')
   })
 
   it('recognises a .test./.spec. suffix outside a tests/ directory', async () => {

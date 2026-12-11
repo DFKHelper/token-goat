@@ -158,6 +158,15 @@ describe('the stats surfaces and lock-holders.log', () => {
     expect(logOpens.count).toBeGreaterThan(0)
   })
 
+  it('the probe counter sees a stat of the planted log, so the zero in the summarize case is a real zero', () => {
+    plantLog()
+    logOpens.probes = 0
+
+    fs.statSync(path.join(dataDirForHome(home), LOCK_HOLDER_LOG_NAME))
+
+    expect(logOpens.probes).toBeGreaterThan(0)
+  })
+
   it.each([
     { label: 'bare', extra: {} },
     { label: '--short', extra: { short: true } },

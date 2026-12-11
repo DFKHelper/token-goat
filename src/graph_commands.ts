@@ -110,8 +110,8 @@ export function runCallers(opts: CallersOptions): number {
   const sqlTruncated = !unbounded && probed.length > requestedLimit
   const resolved = sqlTruncated ? probed.slice(0, requestedLimit) : probed
 
-  const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(e.file)).length : 0
-  let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(e.file)) : resolved
+  const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
+  let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(toDisplayPath(rootDir, e.file))) : resolved
 
   const preGrepCount = filtered.length
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
@@ -266,7 +266,7 @@ export function runCallChain(opts: CallChainOptions): number {
     if (fileHint === undefined || n !== name) {
       const names = new Set<string>()
       for (const caller of queryCallGraphCallers({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir })) {
-        if (opts.excludeTests === true && isTestFile(caller.file)) {
+        if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, caller.file))) {
           suppressedCount += 1
           continue
         }
@@ -280,7 +280,7 @@ export function runCallChain(opts: CallChainOptions): number {
     const scoped = scopeRefsToDefinition(refs, n, fileHint, getSyms, def)
     const names = new Set<string>()
     for (const ref of scoped) {
-      if (opts.excludeTests === true && isTestFile(ref.filePath)) {
+      if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, ref.filePath))) {
         suppressedCount += 1
         continue
       }
@@ -435,7 +435,7 @@ export function runImpact(opts: ImpactOptions): number {
 
   function expandNode(depth: number, scoped: RefEntry[]): void {
     for (const ref of scoped) {
-      if (opts.excludeTests === true && isTestFile(ref.filePath)) {
+      if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, ref.filePath))) {
         suppressedCount += 1
         continue
       }

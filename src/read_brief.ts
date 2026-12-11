@@ -94,7 +94,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
   const excludeTests = opts.excludeTests === true
   // The unbounded scan also covers --grep and --exclude-tests, which both filter client-side below -- otherwise a high-fanout symbol's grep match could hide inside the callers that fell past resolveCallers' 500-row default page before the filter ever ran. resolveCallers' last argument makes it scan unbounded instead of stopping at its 500 default, but it does NOT filter -- like runCallers, the test-file drop happens here, on the call SITE (c.file), so a production symbol exercised mostly by tests still yields a full page of real callers rather than whatever survived a pre-filter cap. rootDir is threaded in for the same reason runCallers threads it: it is already resolved, and resolveCallers would otherwise shell out to git a second time for the identical value. Only a method can share its name with a sibling in the same file, which is what the checker tier tells apart.
   const allCallers = resolveCallers(match.name, undefined, match.filePath, rootDir, true, ...(match.kind === 'method' ? [match] : []))
-  const testFiltered = excludeTests ? allCallers.filter((c) => !isTestFile(c.file)) : allCallers
+  const testFiltered = excludeTests ? allCallers.filter((c) => !isTestFile(toDisplayPath(rootDir, c.file))) : allCallers
   const hiddenByExcludeTests = excludeTests ? allCallers.length - testFiltered.length : 0
   // --grep narrows by the caller's enclosing symbol NAME, same field/convention as runCallers'/call-chain's own --grep -- runs after the exclude-tests drop so both filters compose (grep sees the already test-filtered set, matching runCallers' ordering).
   const preGrepCount = testFiltered.length

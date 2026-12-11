@@ -1522,6 +1522,33 @@ describe('runCallers --exclude-tests', () => {
     }
   })
 
+  it('--exclude-tests keeps a production caller when the project root sits under a tests/ ancestor', () => {
+    // HAND-DERIVED: a project under a tests/ directory; only its project-relative path reads as src/.
+    const base = mkdtempSync(join(tmpdir(), 'tg-callers-nested-'))
+    const nested = join(base, 'tests', 'proj')
+    try {
+      mkdirSync(join(nested, 'src'), { recursive: true })
+      const defFile = join(nested, 'src', 'nested-def.ts')
+      const prodFile = join(nested, 'src', 'nested-prod-caller.ts')
+      writeFileSync(defFile, 'export function nestedCallersFn7q2() { return 1 }\n')
+      writeFileSync(prodFile, 'function prodCallerNq2() { nestedCallersFn7q2() }\n')
+      indexFileSync(normalizePath(defFile))
+      indexFileSync(normalizePath(prodFile))
+
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(nested)
+      try {
+        const out = captureStdout(() => {
+          expect(runCallers({ symbol: 'nestedCallersFn7q2', excludeTests: true })).toBe(0)
+        })
+        expect(out).toContain('prodCallerNq2')
+      } finally {
+        cwdSpy.mockRestore()
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('--json shape is unchanged, just fewer items, and matches the exact 1-of-3 filtered count', () => {
     const root = mkdtempSync(join(tmpdir(), 'tg-callers-exclude-json-'))
     try {
@@ -3011,6 +3038,33 @@ describe('runCallChain --exclude-tests', () => {
       }
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('--exclude-tests keeps a production caller in the chain when the project root sits under a tests/ ancestor', () => {
+    // HAND-DERIVED: project under tests/; absolute caller paths, so only the relative path reads src/.
+    const base = mkdtempSync(join(tmpdir(), 'tg-chain-nested-'))
+    const nested = join(base, 'tests', 'proj')
+    try {
+      mkdirSync(join(nested, 'src'), { recursive: true })
+      const defFile = join(nested, 'src', 'chain-nested-def.ts')
+      const callerFile = join(nested, 'src', 'chain-nested-caller.ts')
+      writeFileSync(defFile, 'export function chainNestedTargetFn6r1() { return 1 }\n')
+      writeFileSync(callerFile, 'function chainNestedProdCaller6r1() { chainNestedTargetFn6r1() }\n')
+      indexFileSync(normalizePath(defFile))
+      indexFileSync(normalizePath(callerFile))
+
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(nested)
+      try {
+        const out = captureStdout(() => {
+          expect(runCallChain({ symbol: `${defFile}::chainNestedTargetFn6r1`, excludeTests: true })).toBe(0)
+        })
+        expect(out).toContain('chainNestedTargetFn6r1 -> chainNestedProdCaller6r1')
+      } finally {
+        cwdSpy.mockRestore()
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
     }
   })
 

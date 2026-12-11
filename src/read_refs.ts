@@ -173,7 +173,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const typedFilterDropped = results.length < scanned.length
   let suppressed = 0
   if (opts.excludeTests === true) {
-    const f = applyExcludeTestsFilter(results)
+    const f = applyExcludeTestsFilter(results, queryOpts.rootDir ?? opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() }))
     suppressed = f.suppressed
     results = f.refs
   }
@@ -454,8 +454,8 @@ interface FileRefCount {
 }
 
 /** `--exclude-tests`: drops references whose call site is a test file, per {@link isTestFile}. Callers must query unbounded so this runs BEFORE any `--limit`/`--top` slicing, or the flag silently under-returns by letting suppressed test refs occupy slots ahead of the cutoff -- and no finite headroom is sufficient, since the rows are ordered alphabetically rather than by relevance. */
-function applyExcludeTestsFilter(refs: RefEntry[]): { refs: RefEntry[]; suppressed: number } {
-  const filtered = refs.filter((r) => !isTestFile(r.filePath))
+function applyExcludeTestsFilter(refs: RefEntry[], root: string | undefined): { refs: RefEntry[]; suppressed: number } {
+  const filtered = refs.filter((r) => !isTestFile(toDisplayPath(root, r.filePath)))
   return { refs: filtered, suppressed: refs.length - filtered.length }
 }
 

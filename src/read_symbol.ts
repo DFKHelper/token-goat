@@ -150,9 +150,10 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   // One pass over the scope that keeps only the rows this call can print, alongside the exact counts the notices below quote. Both shapes run through it so the filter, the counts and the heal retry stay in one place: a client-filtered call walks every row, a plain lookup takes the single SQL-limited page it always did.
   interface SymbolSweep { kept: SymbolEntry[]; keptCount: number; scanned: number; hiddenByExcludeTests: number; files: Set<string>; mineCount: number; mineKept: number }
   // An unconfined lookup lists the current project's rows ahead of every other project's: the machine-wide index is ordered by file path, so a project whose path sorts earlier buried the local definition under pages of someone else's.
+  const symbolDisplayRoot = getDisplayRoot(opts.projectRoot)
   const preferRoot = opts.file === undefined && queryOpts.rootDir === undefined ? resolveProjectRoot({ project: process.cwd() }) : undefined
   const rowKept = (s: { filePath: string; name: string }): boolean =>
-    (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(s.filePath)) && !(excludeVendored && isIgnoredIndexPath(s.filePath))
+    (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(toDisplayPath(symbolDisplayRoot, s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, symbolDisplayRoot))
   const runSweep = (): SymbolSweep => {
     const found: SymbolSweep = { kept: [], keptCount: 0, scanned: 0, hiddenByExcludeTests: 0, files: new Set(), mineCount: 0, mineKept: 0 }
     const admit = (s: { filePath: string; name: string }): boolean => {
@@ -164,7 +165,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
         return true
       }
       // Counted after --grep so the two filters never report the same row twice; only used to explain an empty result below.
-      if (excludeTests && nameKept && isTestFile(s.filePath)) found.hiddenByExcludeTests++
+      if (excludeTests && nameKept && isTestFile(toDisplayPath(symbolDisplayRoot, s.filePath))) found.hiddenByExcludeTests++
       return false
     }
     if (anyClientFilter) {
@@ -215,8 +216,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   // Applied inside each group, so the leading project's rows stay ahead of everyone else's whatever their kind.
   const orderGroup = (rows: SymbolEntry[]): SymbolEntry[] => (opts.name === undefined ? rows : stableSortImportBindsLast(rows))
   const ordered = [...orderGroup(unordered.slice(0, sweep.mineCount)), ...orderGroup(unordered.slice(sweep.mineCount))]
-  // An exact-name lookup asks where a thing is defined, and `file_path, line_start` answers it by alphabet: `const { ambigProbeFn } = await import('../src/thing.js')` in scripts/ sorts ahead of the real function in src/ purely because "scripts" precedes "src", so the first block a caller reads is an import statement rather than the body it went looking for. Sink the rows that only re-bind an imported name, keeping the query's own order within each group so the existing tie-breaks and paging behaviour are untouched. Nothing is dropped -- every candidate still prints, so a misjudged row costs one position and never an answer, which is the reason this reorders rather than filters. `--grep` listings are deliberately excluded: those are a browse of many different names, where file order is the useful one.
-  // Rows carry the stored body and docstring in JSON and in the blocks, so denied files' rows go here.
+  // An exact-name lookup asks where a thing is defined, and `file_path, line_start` answers it by alphabet: `const { ambigProbeFn } = await import('../src/thing.js')` in scripts/ sorts ahead of the real function in src/ purely because "scripts" precedes "src", so the first block a caller reads is an import statement rather than the body it went looking for. Sink the rows that only re-bind an imported name, keeping the query's own order within each group so the existing tie-breaks and paging behaviour are untouched. Nothing is dropped -- every candidate still prints, so a misjudged row costs one position and never an answer, which is the reason this reorders rather than filters. `--grep` listings are deliberately excluded: those are a browse of many different names, where file order is the useful one. Rows carry the stored body and docstring in JSON and in the blocks, so denied files' rows go here.
   const results = dropDeniedRows(sinkGoneRows(ordered, (s) => s.filePath), (s) => s.filePath)
   // A named file is judged once by staleWarning below (or the JSON branch); a bare lookup spans many files, so it books the states its own rows carry.
   if (opts.file === undefined) {
@@ -304,7 +304,6 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   const fullSourceBytes = largestFileSize(results.map((s) => s.filePath))
 
   // Shared by both the --json payload and the human blocks below, so a caller-supplied projectRoot (or none) resolves the same way for either output mode.
-  const symbolDisplayRoot = getDisplayRoot(opts.projectRoot)
 
   // Only queried when --stats is actually requested, and only after every early-return above -- a zero-result or filtered-to-empty call must not pay for an extra DB round trip. Same call shape as read's single-symbol lookup and prepareSymbolListing's skeleton/outline lookup.
   const refCounts =

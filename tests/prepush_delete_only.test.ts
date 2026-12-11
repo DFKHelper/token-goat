@@ -60,9 +60,13 @@ function gateEnv(): NodeJS.ProcessEnv {
 }
 
 // Runs the gate as lefthook does: through run-with-bash-5.sh, which picks Bash 5.1 or later.
-function runGate(dir: string, stdin: string): { status: number | null; output: string } {
+function runGate(dir: string, stdin: string): { status: number | null; output: string; diag: string } {
+  const started = Date.now()
   const r = spawnSync(BASH as string, ['.lefthook-scripts/run-with-bash-5.sh', '.lefthook-scripts/run-all-checks.sh', 'origin'], { cwd: dir, env: gateEnv(), input: stdin, encoding: 'utf8', timeout: 120_000 })
-  return { status: r.status, output: `${r.stdout}${r.stderr}` }
+  // Passed as each assertion's message, so a timeout or spawn failure names its cause rather than a bare status.
+  const errCode = r.error !== undefined && 'code' in r.error ? String(r.error.code) : 'undefined'
+  const diag = `error.code=${errCode} signal=${String(r.signal)} status=${String(r.status)} elapsed_ms=${Date.now() - started}`
+  return { status: r.status, output: `${r.stdout}${r.stderr}`, diag }
 }
 
 function legsStarted(dir: string): string[] {
@@ -74,29 +78,29 @@ describe.skipIf(BASH === null)('the pre-push gate on a push that only deletes re
   it('skips every check and names the deleted ref on one line', () => {
     const { dir, head } = sandbox()
     const result = runGate(dir, `(delete) ${ZERO} refs/heads/adoptfix ${head}\n`)
-    expect(result.status).toBe(0)
-    expect(result.output).toContain('pre-push: skipped every check, the push only deletes refs/heads/adoptfix and publishes no commits')
+    expect(result.status, result.diag).toBe(0)
+    expect(result.output, result.diag).toContain('pre-push: skipped every check, the push only deletes refs/heads/adoptfix and publishes no commits')
     expect(legsStarted(dir)).toEqual([])
   })
 
   it('names every deleted ref when one push deletes several', () => {
     const { dir, base, head } = sandbox()
     const result = runGate(dir, `(delete) ${ZERO} refs/heads/adoptfix ${head}\n(delete) ${ZERO} refs/heads/macfix2 ${base}\n`)
-    expect(result.output).toContain('the push only deletes refs/heads/adoptfix, refs/heads/macfix2 and publishes no commits')
+    expect(result.output, result.diag).toContain('the push only deletes refs/heads/adoptfix, refs/heads/macfix2 and publishes no commits')
     expect(legsStarted(dir)).toEqual([])
   })
 
   it('still starts the legs when a push also updates a ref', () => {
     const { dir, base, head } = sandbox()
     const result = runGate(dir, `refs/heads/main ${head} refs/heads/main ${base}\n(delete) ${ZERO} refs/heads/adoptfix ${base}\n`)
-    expect(result.output).not.toContain('skipped every check')
+    expect(result.output, result.diag).not.toContain('skipped every check')
     expect(legsStarted(dir)).toContain('run-test.sh')
   })
 
   it('still starts the legs for an empty stdin, as a run by hand', () => {
     const { dir } = sandbox()
     const result = runGate(dir, '')
-    expect(result.output).not.toContain('skipped every check')
+    expect(result.output, result.diag).not.toContain('skipped every check')
     expect(legsStarted(dir)).toContain('run-test.sh')
   })
 })

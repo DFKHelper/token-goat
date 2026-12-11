@@ -13,12 +13,12 @@ import { runSymbol } from '../src/read_symbol.js'
 let root: string
 let cwdSpy: ReturnType<typeof vi.spyOn>
 
-/** Insert one symbol at `file` (relative to the temp project root) under `name`. */
-function addSymbol(file: string, name: string, kind = 'function'): void {
+/** Insert one symbol at `file` (relative to `base`, the temp project root by default) under `name`. */
+function addSymbol(file: string, name: string, kind = 'function', base = root): void {
   const db = getDb(globalDbPath())
   db.prepare(
     'INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(`${normalizePath(root)}/${file}`, name, kind, 1, 1, `function ${name}() {}`, '')
+  ).run(`${normalizePath(base)}/${file}`, name, kind, 1, 1, `function ${name}() {}`, '')
 }
 
 beforeEach(() => {
@@ -32,6 +32,18 @@ afterEach(() => {
 })
 
 describe('symbol --exclude-tests', () => {
+  it('keeps a src definition when the project root sits under a tests/ ancestor', () => {
+    // HAND-DERIVED: the project sits under a tests/ directory; only its project-relative path reads as src/.
+    const nested = path.join(root, 'tests', 'proj')
+    fs.mkdirSync(nested, { recursive: true })
+    addSymbol('src/util.ts', 'helper', 'function', nested)
+
+    const { text, code } = runSymbol({ name: 'helper', projectRoot: nested, excludeTests: true })
+
+    expect(code).toBe(0)
+    expect(text).toContain('src/util.ts')
+  })
+
   it('hides a test-file definition while keeping the src one', () => {
     addSymbol('src/util.ts', 'helper')
     addSymbol('tests/util.test.ts', 'helper')

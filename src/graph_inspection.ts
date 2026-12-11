@@ -134,7 +134,7 @@ export function runDead(opts: DeadOptions): number {
       const ownScope = enclosingNamedScope(getSyms(sym.filePath), sym.lineStart)
       if (ownScope !== null && hasAncestorDispatchRef(sym.name, ownScope.name, sym.filePath, rootDir)) continue
     }
-    if (opts.excludeTests === true && isTestFile(sym.filePath)) {
+    if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, sym.filePath))) {
       suppressed += 1
       continue
     }
@@ -383,7 +383,7 @@ export function runTypes(opts: TypesOptions): number {
     const rows = querySymbols({ kind: k, ...fpOpt, limit: TYPES_SCAN_LIMIT, rootDir })
     const syms = rows.filter((r) => isAllowed(r.filePath))
     for (const sym of syms) {
-      if (excludeTests && isTestFile(sym.filePath)) {
+      if (excludeTests && isTestFile(toDisplayPath(rootDir, sym.filePath))) {
         suppressed += 1
         continue
       }
@@ -395,7 +395,7 @@ export function runTypes(opts: TypesOptions): number {
   const classes = classRows.filter((r) => isAllowed(r.filePath))
   for (const cls of classes) {
     if (!looksLikeTypeClass(cls.body)) continue
-    if (excludeTests && isTestFile(cls.filePath)) {
+    if (excludeTests && isTestFile(toDisplayPath(rootDir, cls.filePath))) {
       suppressed += 1
       continue
     }

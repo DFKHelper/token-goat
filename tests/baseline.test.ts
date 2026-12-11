@@ -136,6 +136,16 @@ describe('walkProject', () => {
     expect(result.files.some((f) => f.endsWith('add.ts') && !f.includes('test'))).toBe(true)
   })
 
+  it('keeps a src file when the project root sits under a tests/ ancestor', () => {
+    // HAND-DERIVED: the project sits under a tests/ directory; only its project-relative path reads as src/.
+    const nested = path.join(TMP, 'tests', 'proj')
+    write(path.join('tests', 'proj', 'src', 'add.ts'), 'export const add = (a: number, b: number) => a + b\n')
+
+    const result = walkProject(nested, { excludeTests: true })
+
+    expect(result.files.some((f) => f.endsWith('add.ts'))).toBe(true)
+  })
+
   it('tallies a VB6 class module .cls as Visual Basic and an Apex .cls as Apex', () => {
     // HAND-DERIVED: an invented class module carrying the header the VB6 IDE writes above every .cls; the Apex class is HAND-DERIVED too.
     write('vb6/CAssetInfo.cls', 'VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  \'True\r\nEND\r\nAttribute VB_Name = "CAssetInfo"\r\n')

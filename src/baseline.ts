@@ -126,7 +126,7 @@ export function walkProject(
           const lang: Language = detectLanguageOfFile(full)
           if (
             (lang !== 'unknown' || (includeEmbeddableDocuments && isEmbeddableDocument(full))) &&
-            (!excludeTests || !isTestFile(full))
+            (!excludeTests || !isTestFile(toDisplayPath(rootDir, full)))
           ) {
             files.push(full)
             languages[lang] = (languages[lang] ?? 0) + 1
@@ -360,8 +360,7 @@ function readExportedNames(filePath: string): Set<string> | null {
     // Unreadable (deleted, locked, permissions): the exclusion cannot prove privacy, so it keeps the file's candidates.
     return null
   }
-  // Doubt is read from code only: prose in a comment such as "as default" must not keep a file whole.
-  // An unterminated block comment cannot be told from code, so the raw text is read instead (keep on doubt).
+  // Doubt is read from code only: prose in a comment such as "as default" must not keep a file whole. An unterminated block comment cannot be told from code, so the raw text is read instead (keep on doubt).
   const stripped = blankJsCommentsForDoubt(text)
   if (EXPORT_SURFACE_DOUBT_RE.test(stripped.unterminated ? text : stripped.blanked)) return null
   return new Set(extractExportNames(text, path.extname(filePath)))

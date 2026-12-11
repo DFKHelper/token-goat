@@ -156,7 +156,7 @@ function docSnapshotDenyText(normalized: string, basename: string, snap: Exclude
 /** Forward-slashed path of `target` relative to `root`, or null when `target` is not actually inside `root`. A bare `!rel.startsWith('..')` check (the previous form of this guard, at both cross-session-manifest call sites below) is not sufficient on Windows: when `root` and `target` are on different drive letters, `path.relative` returns `target`'s own absolute path unchanged rather than a `..`-prefixed relative path (this is documented Node behavior, not a bug in path.relative), so a file on an unrelated drive silently passed the guard and got written into (or matched against) the project's cross-session read-dedup manifest as if it were a real in-project relative path -- leaking an out-of-project absolute path into a manifest meant to hold only project-relative paths. Mirrors pack.ts's `isPathWithinRoot` guard, which already includes the `!path.isAbsolute(rel)` check this lacked. */
 export function relPathWithinRoot(root: string, target: string): string | null {
   const rel = path.relative(root, target).replace(/\\/g, '/')
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return null
+  if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null
   return rel
 }
 
@@ -1615,8 +1615,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     }
   }
 
-  // Lightweight pre-tool-call nudge for XML/DTSX/AMPKG/XAML, Markdown, PowerShell, and
-  // indexed non-image files read across >80%. Large CSV, PDF, and Office files use the universal handler.
+  // Lightweight pre-tool-call nudge for XML/DTSX/AMPKG/XAML, Markdown, PowerShell, and indexed non-image files read across >80%. Large CSV, PDF, and Office files use the universal handler.
   const isXmlNudge = /\.(xml|dtsx|ampkg|xaml)$/i.test(basename)
   const isDocNudge = /\.(md|mdx|markdown)$/i.test(basename)
   const isScriptNudge = /\.(ps1|psm1)$/i.test(basename)

@@ -185,11 +185,11 @@ export function runTestFor(opts: TestForOptions): number {
   // A reference is recorded by name alone, so it only points at this file when nothing else in the project defines that name. zip_bounds.ts declares interface members called `name`, `start` and `push`, and a constructor; every test file in the repository uses one of those, so all 605 of them were listed where five import the module. A name some other non-test file also defines is therefore evidence only in a test file that imports this one.
   for (const name of new Set(symbols.map((s) => s.name))) {
     const definedElsewhere = querySymbols({ name, rootDir, limit: ALL_SYMBOLS_IN_FILE_LIMIT }).some(
-      (d) => foldPath(d.filePath) !== targetKey && !isTestFile(d.filePath),
+      (d) => foldPath(d.filePath) !== targetKey && !isTestFile(toDisplayPath(rootDir, d.filePath)),
     )
     const refs = queryRefs({ name, limit: UNBOUNDED_REF_LIMIT, rootDir })
     for (const ref of refs) {
-      if (!isTestFile(ref.filePath)) continue
+      if (!isTestFile(toDisplayPath(rootDir, ref.filePath))) continue
       if (definedElsewhere) {
         let imports = importVerdicts.get(ref.filePath)
         if (imports === undefined) {
@@ -257,7 +257,7 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
     if (!opts.includePrivate && sym.name.startsWith('_')) continue
     if (ENTRY_NAMES.has(sym.name) || isSyntaxInvokedName(sym.name)) continue
     const refs = queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir })
-    const hasTestRef = refs.some((r) => isTestFile(r.filePath))
+    const hasTestRef = refs.some((r) => isTestFile(toDisplayPath(rootDir, r.filePath)))
     if (!hasTestRef) gaps.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
   }
 

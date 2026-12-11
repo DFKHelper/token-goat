@@ -3564,6 +3564,18 @@ describe('read_commands', () => {
       expect(stdout).not.toContain('more elided')
     })
 
+    it('--exclude-tests keeps a production caller when the project root sits under a tests/ ancestor', () => {
+      // HAND-DERIVED: project under tests/; absolute caller path, so only the relative path reads src/.
+      const nested = path.join(tempDir, 'tests', 'proj')
+      fs.mkdirSync(path.join(nested, 'src'), { recursive: true })
+      const prodAbs = { caller: 'prodCaller', kind: 'function', file: path.join(nested, 'src', 'g.ts'), line: 3 }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mockQuerySymbols.mockReturnValue([briefSym as any])
+      mockResolveCallers.mockReturnValue([prodAbs])
+      const { stdout } = capture(() => { runBrief({ spec: 'f.ts::myFunc', excludeTests: true, projectRoot: nested }) })
+      expect(stdout).toContain('prodCaller')
+    })
+
     it('--exclude-tests scans unbounded rather than filtering a pre-capped page', () => {
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

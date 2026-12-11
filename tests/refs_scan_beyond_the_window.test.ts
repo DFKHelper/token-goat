@@ -86,4 +86,23 @@ describe('refs filters see every matching row, not a capped prefix', () => {
     expect(payload.items).toHaveLength(2)
     expect(payload.totalCount).toBe(TARGET_REFS)
   })
+
+  it('--exclude-tests keeps a src reference when the project root sits under a tests/ ancestor', () => {
+    // HAND-DERIVED: a project under a tests/ directory; only its project-relative path reads as src/.
+    const nested = path.join(root, 'tests', 'proj')
+    fs.mkdirSync(nested, { recursive: true })
+    const name = 'quokkaNestedRoot'
+    const db = getDb(globalDbPath())
+    db.prepare('INSERT INTO refs (file_path, name, line, col, context) VALUES (?, ?, ?, ?, ?)')
+      .run(`${normalizePath(nested)}/src/a.ts`, name, 1, 0, '')
+    cwdSpy.mockReturnValue(nested)
+    try {
+      const { stdout } = capture(() => { runRefs({ spec: name, excludeTests: true }) })
+
+      expect(stdout).toContain('src/a.ts')
+    } finally {
+      cwdSpy.mockReturnValue(root)
+      db.prepare('DELETE FROM refs WHERE name = ?').run(name)
+    }
+  })
 })

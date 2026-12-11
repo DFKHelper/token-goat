@@ -388,14 +388,14 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   const preFilterCount = fusedHits.length
   const keepHit = (h: { filePath: string }): boolean => {
-    if (opts.excludeTests === true && isTestFile(h.filePath)) return false
+    if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, h.filePath))) return false
     return matchesGrep === undefined || matchesGrep(toDisplayPath(rootDir, h.filePath))
   }
   const anyFilter = matchesGrep !== undefined || opts.excludeTests === true
   const filteredHits = anyFilter ? fusedHits.filter(keepHit) : fusedHits
   // Counted on the grep-surviving set, so the number reported by the --exclude-tests notice is "tests hidden among the hits you actually asked for", not tests hidden repo-wide.
   const suppressedTotal = opts.excludeTests === true
-    ? fusedHits.filter((h) => (matchesGrep === undefined || matchesGrep(toDisplayPath(rootDir, h.filePath))) && isTestFile(h.filePath)).length
+    ? fusedHits.filter((h) => (matchesGrep === undefined || matchesGrep(toDisplayPath(rootDir, h.filePath))) && isTestFile(toDisplayPath(rootDir, h.filePath))).length
     : 0
   // Measured before the slice. `guardJsonRows` below counts whatever array it is handed, so running it on the already-sliced list made `totalCount` report the number of survivors and `truncated` describe only the overflow guard: `--limit 2` on a 6-match query answered `totalCount: 2, truncated: false`, which is a wrong number rather than a missing one.
   const eligibleCount = filteredHits.length

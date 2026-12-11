@@ -13,12 +13,12 @@ import { runTypes } from '../src/graph_commands.js'
 let root: string
 let cwdSpy: ReturnType<typeof vi.spyOn>
 
-/** Insert one type-kind symbol at `file` (relative to the temp project root) under `name`. */
-function addType(file: string, name: string, kind = 'interface'): void {
+/** Insert one type-kind symbol at `file` (relative to `base`, the temp project root by default) under `name`. */
+function addType(file: string, name: string, kind = 'interface', base = root): void {
   const db = getDb(globalDbPath())
   db.prepare(
     'INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(`${normalizePath(root)}/${file}`, name, kind, 1, 1, `interface ${name} {}`, '')
+  ).run(`${normalizePath(base)}/${file}`, name, kind, 1, 1, `interface ${name} {}`, '')
 }
 
 /** Run `fn` with `process.stdout.write` captured, returning whatever it wrote. */
@@ -58,6 +58,18 @@ afterEach(() => {
 })
 
 describe('types --exclude-tests', () => {
+  it('keeps a src type when the project root sits under a tests/ ancestor', () => {
+    // HAND-DERIVED: the project sits under a tests/ directory; only its project-relative path reads as src/.
+    const nested = path.join(root, 'tests', 'proj')
+    fs.mkdirSync(nested, { recursive: true })
+    cwdSpy.mockReturnValue(nested)
+    addType('src/foo.ts', 'Foo', 'interface', nested)
+    let code = -1
+    const out = captureStdout(() => { code = runTypes({ excludeTests: true }) })
+    expect(code).toBe(0)
+    expect(out).toContain('src/foo.ts')
+  })
+
   it('hides a test-file type declaration while keeping the src one', () => {
     addType('src/foo.ts', 'Foo')
     addType('tests/foo.test.ts', 'Foo')
