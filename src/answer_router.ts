@@ -14,6 +14,11 @@ import { runDeps } from './graph_inspection.js'
 import { runExports, runImports } from './read_inspect.js'
 import { runSymbol } from './read_symbol.js'
 import { runBrief } from './read_brief.js'
+import { runSection } from './read_section.js'
+import { estimateBudget } from './pack.js'
+import { extractErrorMessage } from './util.js'
+import { formatTerminalHit, searchWithNearRetry } from './search/search_cli.js'
+import type { SearchChannel } from './search/types.js'
 import { emit, emitErr } from './emit.js'
 import { type AnswerRoute, recordStat } from './stats.js'
 import { formatCommandError } from './command_error.js'
@@ -24,9 +29,9 @@ export interface AnswerOptions {
   question: string
 }
 
-/** Emitted for every refusal so the caller always gets a reason and a next step, never a bare failure. */
-export function refusal(why: string, suggestion: string): string {
-  return `cannot answer deterministically: ${why}; try: ${suggestion}`
+/** Emitted for every refusal so the caller always gets a reason and a next step, never a bare failure. The prefix `cannot answer deterministically:` is parsed by scripts/eval-retrieval.ts (a refusal is stderr carrying it with an empty stdout), so a second command rides after it as `; or: <alternative>` and the prefix never moves. */
+export function refusal(why: string, suggestion: string, alternative?: string): string {
+  return `cannot answer deterministically: ${why}; try: ${suggestion}${alternative === undefined ? '' : `; or: ${alternative}`}`
 }
 
 export type AnswerIntent = 'where' | 'callers' | 'tests' | 'exports' | 'imports' | 'importers' | 'impact' | 'explain'
@@ -255,12 +260,34 @@ function refuseAmbiguousDefs(subject: string, picks: DefinitionPick[], rootDir: 
   const runnable = specs.find((spec) => redactReadText(spec) === spec)
   const shown = specs.slice(0, 5).map((spec) => redactReadText(spec))
   const more = specs.length - shown.length
-  return refuse('ambiguous', `${echoedValue(subject)} has ${specs.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, runnable !== undefined ? `token-goat ${command} ${quotedArg(runnable)}` : `token-goat outline ${viaArg(toDisplayPath(rootDir, picks[0]?.file ?? ''))}`)
+  const outline = `token-goat outline ${viaArg(toDisplayPath(rootDir, picks[0]?.file ?? ''))}`
+  return refuse('ambiguous', `${echoedValue(subject)} has ${specs.length} definitions in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, runnable !== undefined ? `token-goat ${command} ${quotedArg(runnable)}` : outline, runnable !== undefined ? outline : `token-goat search ${quotedArg(subject)} -p`)
 }
 
 /** The bare name's definitions as pickable specs. */
 function picksFor(subject: string, defs: SymbolEntry[]): DefinitionPick[] {
   return ambiguityPicks(subject, defs).map((p) => ({ file: p.candidate.filePath, qualifier: p.qualifier }))
+}
+
+/** The one definition a bare name keeps once its definitions in test files are set aside, or null when none or several remain. A name defined once in source and again in a test (a helper, a fixture, a stub of the same name) is not ambiguous to the person asking: the test copy exists to exercise the real one. */
+function soleNonTestDef(picks: DefinitionPick[]): DefinitionPick | null {
+  const kept = picks.filter((p) => !isTestOnlyPath(p.file))
+  return kept.length === 1 ? (kept[0] ?? null) : null
+}
+
+// Only Go and Python suffixes count as _test, so go_test.ts is product code; test_ counts only in Python.
+/** Test-only path: tests?/ dir, .test./.spec. basename, _test.go/_test.py basename, or test_*.py basename. */
+function isTestOnlyPath(p: string): boolean {
+  return /(^|[/\\])tests?[/\\]/i.test(p) || /(^|[/\\])[^/\\]*[.](test|spec)[.][^/\\]*$/i.test(p) || /(^|[/\\])[^/\\]*_test[.](go|py)$/i.test(p) || /(^|[/\\])test_[^/\\]*[.]py$/i.test(p)
+}
+
+/** The note naming a symbol whose every definition sits in a test file; null when one does not. */
+function testOnlyDefsNote(name: string, rootDir: string): string | null {
+  const defs = collectSymbolDefs(name, rootDir)
+  if (defs.length === 0 || !defs.every((d) => isTestOnlyPath(d.filePath))) return null
+  const paths = [...new Set(defs.map((d) => displaySafeText(toDisplayPath(rootDir, d.filePath))))]
+  const more = paths.length - 5
+  return `defined only in test files: ${paths.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}`
 }
 
 /** A word bash and PowerShell both pass on as written: no whitespace, no shell syntax, no `,` (PowerShell's array operator, which turns `a,b` into two arguments) and no leading `@` (PowerShell splatting). */
@@ -273,11 +300,17 @@ function viaArg(value: string): string {
 
 /** Routes a callers or impact question to the one definition the subject names: a `file::symbol` subject or a name with exactly one definition in this project. Several definitions refuse, and the delegate always receives the resolved `file::symbol` spec, since a bare name makes the graph command pick whichever definition it likes while the `via:` line claims the one resolved here. */
 function answerGraph(intent: 'callers' | 'impact', subject: string, resolved: { name: string; file: string; qualifier?: string }, rootDir: string): number {
+  let target = resolved
   if (!subject.includes('::')) {
     const defs = collectSymbolDefs(resolved.name, rootDir)
-    if (defs.length > 1) return refuseAmbiguousDefs(subject, picksFor(subject, defs), rootDir, intent)
+    if (defs.length > 1) {
+      const picks = picksFor(subject, defs)
+      const sole = soleNonTestDef(picks)
+      if (sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, intent)
+      target = { name: resolved.name, file: sole.file, qualifier: sole.qualifier }
+    }
   }
-  const spec = `${toDisplayPath(rootDir, resolved.file)}::${resolved.qualifier ?? resolved.name}`
+  const spec = `${toDisplayPath(rootDir, target.file)}::${target.qualifier ?? target.name}`
   const shown = displaySafeText(spec)
   if (intent === 'callers') {
     emit(`via: token-goat callers ${viaArg(shown)} --limit ${ANSWER_DELEGATE_LIMIT}`)
@@ -287,8 +320,8 @@ function answerGraph(intent: 'callers' | 'impact', subject: string, resolved: { 
   return routed('impact', runImpact({ symbol: spec, top: ANSWER_DELEGATE_LIMIT }))
 }
 
-/** Routes an explain question to `brief` only when the subject has exactly one definition in this project (or is spelled `file::symbol`); several definitions, a file, or nothing at all refuses with the next step. */
-function answerExplain(question: string, subject: string, rootDir: string): number {
+/** Briefs one definition, noting it when only test files define it; ambiguous names refuse. */
+function answerExplain(question: string, subject: string, rootDir: string): number | UnresolvedIdentifier {
   let target: { name: string; file: string; qualifier?: string } | null = null
   if (subject.includes('::')) {
     const r = resolveSubject(subject)
@@ -296,17 +329,25 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
     if (r?.kind === 'ambiguous-defs') return refuseAmbiguousDefs(subject, r.picks, rootDir, 'brief')
   } else if (!/\s/.test(subject)) {
     const defs = collectSymbolDefs(subject, rootDir)
-    if (defs.length > 1) return refuseAmbiguousDefs(subject, picksFor(subject, defs), rootDir, 'brief')
-    target = defs[0] !== undefined ? { name: defs[0].name, file: defs[0].filePath } : null
+    const picks = defs.length > 1 ? picksFor(subject, defs) : []
+    const sole = soleNonTestDef(picks)
+    if (defs.length > 1 && sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, 'brief')
+    const lone = defs.length === 1 ? defs[0] : undefined
+    target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined ? { name: lone.name, file: lone.filePath } : null
     if (target === null) {
       const file = resolveSubject(subject, 'file-only')
-      if (file?.kind === 'file') return refuse('file-needs-symbol', `${echoedValue(subject)} is a file, and explain needs a symbol`, `token-goat outline ${viaArg(toDisplayPath(rootDir, file.path))}`)
-      if (file?.kind === 'ambiguous') return refuse('ambiguous', `${echoedValue(subject)} names ${file.candidates.length} files in this project`, `token-goat outline ${viaArg(toDisplayPath(rootDir, file.candidates[0] ?? ''))}`)
+      if (file?.kind === 'file') return refuseFileNeedsSymbol(subject, 'explain', toDisplayPath(rootDir, file.path))
+      if (file?.kind === 'ambiguous') {
+        const first = toDisplayPath(rootDir, file.candidates[0] ?? '')
+        return refuse('ambiguous', `${echoedValue(subject)} names ${file.candidates.length} files in this project`, `token-goat outline ${viaArg(first)}`, `token-goat search ${quotedArg(subject)} -p`)
+      }
     }
   }
-  if (target === null) return refuse('unresolved', `${echoedValue(subject)} is not an indexed symbol`, `token-goat semantic ${quotedArg(question)}`)
+  if (target === null) return unresolvedIdentifier(question, subject, 'an indexed symbol')
   const spec = `${toDisplayPath(rootDir, target.file)}::${target.qualifier ?? target.name}`
   emit(`via: token-goat brief ${viaArg(displaySafeText(spec))} --limit ${ANSWER_DELEGATE_LIMIT}`)
+  const testNote = testOnlyDefsNote(target.name, rootDir)
+  if (testNote !== null) emit(testNote)
   return routed('brief', runBrief({ spec, limit: ANSWER_DELEGATE_LIMIT, projectRoot: rootDir }))
 }
 
@@ -320,23 +361,126 @@ function subjectModeFor(intent: AnswerIntent): SubjectMode {
 }
 
 /** Why {@link runAnswer} refused, as booked in the detail of its `answer:refused` ledger row. */
-type RefusalReason = 'empty' | 'judgement' | 'no-intent' | 'unresolved' | 'ambiguous' | 'symbol-only' | 'file-needs-symbol'
+type RefusalReason = 'empty' | 'judgement' | 'no-intent' | 'unresolved' | 'ambiguous' | 'symbol-only' | 'file-needs-symbol' | 'size-unavailable'
+
+/** Routes booked. limit: ANSWER_ROUTES (stats.ts) lacks tokens, section; revisit-when: both are added. */
+type BookedRoute = AnswerRoute | 'tokens' | 'section'
 
 /** Books one `answer:<route>` row: `route` is the command the `via:` line names, or `refused`; `outcome` is the delegate's result or the refusal reason. Zero bytes and zero tokens, since the delegate books its own saving under its own kind; this row is what says the call came through the router and how it ended. The question text is never stored. */
-function recordAnswer(route: AnswerRoute, outcome: string): void {
+function recordAnswer(route: BookedRoute, outcome: string): void {
   recordStat(`answer:${route}`, 0, 0, undefined, outcome)
 }
 
-function refuse(reason: RefusalReason, why: string, suggestion: string): number {
+/** Every refusal names two next commands, `try: <suggestion>; or: <alternative>`, so the caller can pick one without a further turn of asking which. */
+function refuse(reason: RefusalReason, why: string, suggestion: string, alternative: string): number {
   recordAnswer('refused', reason)
-  emitErr(formatCommandError(refusal(why, suggestion)))
+  emitErr(formatCommandError(refusal(why, suggestion, alternative)))
   return 1
 }
 
 /** Books the route taken and passes the delegate's exit code through. A nonzero code is kept as `exit N` rather than folded into `answered`, since the delegate ran but found nothing or failed. */
-function routed(route: Exclude<AnswerRoute, 'refused'>, code: number): number {
+function routed(route: Exclude<BookedRoute, 'refused'>, code: number): number {
   recordAnswer(route, code === 0 ? 'answered' : `exit ${code}`)
   return code
+}
+
+/** A subject that is no indexed symbol or file but is shaped like an identifier, so `search` is worth running on it before giving up. The async entry point runs that search; the sync one refuses. */
+interface UnresolvedIdentifier {
+  subject: string
+  question: string
+  what: string
+}
+
+/** What the inline search for an unresolved identifier covers: the three channels that match names and text without loading the embedding model, which keeps the answer quick and the same on every run. `semantic` stays the first suggestion in the refusal, for the concept questions this search cannot help with. */
+const ANSWER_SEARCH_CHANNELS: ReadonlyArray<SearchChannel> = ['symbol', 'heading', 'text']
+
+/** Hits the inline search returns, the same bound spirit as {@link ANSWER_DELEGATE_LIMIT}; the `via:` line names it so the window reproduces. */
+const ANSWER_SEARCH_LIMIT = 10
+
+/** One identifier or file name: a letter, `_` or `$` first, then word characters, `$`, `.` or `-`. A path, a `::` spec or a phrase is not searched. */
+const SEARCHABLE_SUBJECT = /^[A-Za-z_$][\w$.-]*$/
+
+function refuseUnresolved(question: string, subject: string, what: string, note = ''): number {
+  return refuse('unresolved', `${echoedValue(subject)} is not ${what}${note}`, `token-goat semantic ${quotedArg(question)}`, `token-goat search ${quotedArg(subject)} -p`)
+}
+
+/** An unresolved subject: identifier-shaped ones go to the inline search (async entry point) and the rest refuse now. */
+function unresolvedIdentifier(question: string, subject: string, what: string): number | UnresolvedIdentifier {
+  return SEARCHABLE_SUBJECT.test(subject) ? { subject, question, what } : refuseUnresolved(question, subject, what)
+}
+
+function refuseFileNeedsSymbol(subject: string, intent: string, display: string): number {
+  return refuse('file-needs-symbol', `${echoedValue(subject)} is a file, and ${intent} needs a symbol`, `token-goat outline ${viaArg(display)}`, `token-goat exports ${viaArg(display)}`)
+}
+
+/** Size questions, anchored at both ends like the intent rules. `long` and `many symbols` are left out on purpose: "how long" asks about time as often as about length, and a count of symbols is `outline`, not `tokens`. */
+const SIZE_RULES: readonly RegExp[] = [
+  /^how (?:big|large) is (.+)$/i,
+  /^how many (?:lines|tokens) (?:are )?(?:there )?in (.+)$/i,
+  /^how many (?:lines|tokens) does (.+) (?:have|contain)$/i,
+  /^(?:the )?(?:file )?size of (.+)$/i,
+  /^(?:the )?(?:line|token) count (?:of|for) (.+)$/i,
+]
+
+/** The subject of a size question, or null when the question is not one. Matched before the judgement guard, which refuses every question that opens with `how`. */
+export function classifySize(rawQuestion: string): string | null {
+  const question = normalizeQuestion(rawQuestion)
+  for (const re of SIZE_RULES) {
+    const subject = re.exec(question)?.[1]
+    if (subject !== undefined && normalizeSubject(subject).length > 0) return normalizeSubject(subject)
+  }
+  return null
+}
+
+/** Routes a size question about a file to `tokens`, whose table is the answer; a symbol has no size of its own in the index, so that refuses naming the defining file's `tokens` and `outline`, which gives each symbol's line span. */
+function answerSize(question: string, subject: string, rootDir: string): number | UnresolvedIdentifier {
+  const resolved = resolveSubject(subject, 'file-first')
+  if (resolved === null) return unresolvedIdentifier(question, subject, 'an indexed symbol or file')
+  if (resolved.kind === 'ambiguous') {
+    const shown = resolved.candidates.slice(0, 5).map((c) => toDisplayPath(rootDir, c))
+    const first = shown[0] ?? ''
+    return refuse('ambiguous', `${echoedValue(subject)} names ${resolved.candidates.length} files in this project (${shown.join(', ')}${resolved.candidates.length > shown.length ? `, +${resolved.candidates.length - shown.length} more` : ''})`, `token-goat tokens ${viaArg(first)}`, `token-goat outline ${viaArg(first)}`)
+  }
+  if (resolved.kind !== 'file') {
+    const defining = toDisplayPath(rootDir, resolved.kind === 'ambiguous-defs' ? (resolved.picks[0]?.file ?? '') : resolved.file)
+    return refuse('symbol-only', `${echoedValue(subject)} is a symbol; size is reported per file`, `token-goat tokens ${viaArg(defining)}`, `token-goat outline ${viaArg(defining)}`)
+  }
+  const display = toDisplayPath(rootDir, resolved.path)
+  const entry = estimateBudget(rootDir, [resolved.path]).entries[0]
+  if (entry === undefined) return refuse('size-unavailable', `${echoedValue(display)} could not be measured (unreadable, binary or over the size limit)`, `token-goat outline ${viaArg(display)}`, `token-goat skeleton ${viaArg(display)}`)
+  const name = displaySafeText(entry.rel_path)
+  const colW = Math.max(name.length, 4)
+  emit(`via: token-goat tokens ${viaArg(displaySafeText(display))}`)
+  emit([`${'File'.padEnd(colW)}  ${'~Tokens'.padStart(8)}  ${'Lines'.padStart(6)}`, `${'-'.repeat(colW)}  ${'-'.repeat(8)}  ${'-'.repeat(6)}`, `${name.padEnd(colW)}  ${String(entry.tokens).padStart(8)}  ${String(entry.lines).padStart(6)}`].join('\n'))
+  return routed('tokens', 0)
+}
+
+/** The file and heading a section question names, or null: `the Security Boundaries section of CLAUDE.arch.md`, `what does the X heading in README.md say`, `section X of F`. Both halves are split on literal words with `indexOf`, never a pattern with two open-ended groups. */
+export function parseSectionQuestion(rawQuestion: string): { file: string; heading: string } | null {
+  const question = normalizeQuestion(rawQuestion).replace(/^what does /i, '').replace(/^the /i, '').replace(/ (?:say|cover|contain)$/i, '')
+  const lower = question.toLowerCase()
+  const keywordFirst = /^(?:section|heading) (.+)$/i.exec(question)?.[1]
+  if (keywordFirst !== undefined) {
+    const at = Math.max(keywordFirst.toLowerCase().lastIndexOf(' of '), keywordFirst.toLowerCase().lastIndexOf(' in '))
+    return at > 0 ? { heading: normalizeSubject(keywordFirst.slice(0, at)), file: normalizeSubject(keywordFirst.slice(at + 4)) } : null
+  }
+  for (const joiner of [' section of ', ' section in ', ' heading of ', ' heading in ']) {
+    const at = lower.indexOf(joiner)
+    if (at > 0) return { heading: normalizeSubject(question.slice(0, at)), file: normalizeSubject(question.slice(at + joiner.length)) }
+  }
+  return null
+}
+
+/** Routes a heading question to `section` when the file half names one indexed file; anything else returns null and the question carries on to the normal refusals. The delegate reports a heading it cannot find, so the `via:` line is printed before it runs. */
+function answerSection(file: string, heading: string, rootDir: string): number | null {
+  if (file.length === 0 || heading.length === 0) return null
+  const resolved = resolveSubject(file, 'file-only')
+  if (resolved?.kind !== 'file') return null
+  const spec = `${toDisplayPath(rootDir, resolved.path)}::${heading}`
+  emit(`via: token-goat section ${viaArg(displaySafeText(spec))}`)
+  const r = runSection({ spec, projectRoot: rootDir })
+  if (r.text.length > 0) emit(r.text)
+  return routed('section', r.code)
 }
 
 function answerImporters(file: string, display: string): number {
@@ -344,15 +488,59 @@ function answerImporters(file: string, display: string): number {
   return routed('deps', runDeps({ file, importers: true }))
 }
 
+/** Answers a question from the index alone and refuses, with two next commands, when it cannot. An unresolved identifier refuses here; {@link runAnswerAsync} searches for it first. */
 export function runAnswer(opts: AnswerOptions): number {
-  const question = opts.question.trim()
-  if (question.length === 0) return refuse('empty', 'the question is empty', 'token-goat answer "who calls <symbol>"')
+  const outcome = routeQuestion(opts.question)
+  return typeof outcome === 'number' ? outcome : refuseUnresolved(outcome.question, outcome.subject, outcome.what)
+}
+
+/** The CLI entry point: {@link runAnswer}, except that an unresolved identifier runs `search` inline and returns its top hits, so the caller does not spend a turn on the command the refusal would have named. No hits (or a failed search) refuses exactly as {@link runAnswer} does, with stdout empty. */
+export async function runAnswerAsync(opts: AnswerOptions): Promise<number> {
+  const outcome = routeQuestion(opts.question)
+  return typeof outcome === 'number' ? outcome : answerBySearch(outcome)
+}
+
+async function answerBySearch(req: UnresolvedIdentifier): Promise<number> {
+  let found: Awaited<ReturnType<typeof searchWithNearRetry>>
+  try {
+    found = await searchWithNearRetry({ query: req.subject, limit: ANSWER_SEARCH_LIMIT, projectRoot: resolveProjectRoot({ project: process.cwd() }), channels: ANSWER_SEARCH_CHANNELS })
+  } catch (e) {
+    return refuseUnresolved(req.question, req.subject, req.what, ` (the inline search failed: ${displaySafeText(extractErrorMessage(e))})`)
+  }
+  const { summary, answeredFrom } = found
+  if (summary.totalHits === 0) return refuseUnresolved(req.question, req.subject, req.what)
+  // A near name that answered the miss is named, so the reader sees the substitution; the header carries no elapsed time, which keeps a warm and a cold run byte for byte the same.
+  const note = answeredFrom === null ? '' : `(note: no match for ${echoedValue(answeredFrom)}; showing results for near name ${echoedValue(summary.query)})\n`
+  const counts = Object.entries(summary.channelCounts).map(([channel, n]) => `${channel}:${n}`).join(', ')
+  const header = `${summary.totalHits} result${summary.totalHits === 1 ? '' : 's'} for ${echoedValue(summary.query)} [${counts}]`
+  const hits = summary.results.slice(0, ANSWER_SEARCH_LIMIT).map((hit, idx) => formatTerminalHit(hit, idx + 1))
+  // A search hit is a near match, not an answer: refuse, then print the hits on stderr below it.
+  const refused = refuseUnresolved(req.question, req.subject, req.what, ' (the search hits below are not an answer)')
+  emitErr(`via: token-goat search ${viaArg(displaySafeText(req.subject))} -p -c ${ANSWER_SEARCH_CHANNELS.join(',')} --limit ${ANSWER_SEARCH_LIMIT}`)
+  emitErr(redactReadText([`${note}${header}`, ...hits].join('\n')))
+  return refused
+}
+
+/** The routing core shared by both entry points: a number is the finished exit code, an {@link UnresolvedIdentifier} is a subject only the async entry point can try to find. */
+function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
+  const question = rawQuestion.trim()
+  if (question.length === 0) return refuse('empty', 'the question is empty', 'token-goat map --compact', 'token-goat answer --help')
+
+  const rootDir = resolveProjectRoot({ project: process.cwd() })
+
+  // Size and heading questions are matched before the judgement guard, which refuses everything that opens with `how` or `explain`; neither can be judgement, since each names a file and asks for a count or a named section.
+  const sizeSubject = classifySize(question)
+  if (sizeSubject !== null) return answerSize(question, sizeSubject, rootDir)
+  const section = parseSectionQuestion(question)
+  const sectionAnswer = section === null ? null : answerSection(section.file, section.heading, rootDir)
+  if (sectionAnswer !== null) return sectionAnswer
 
   if (isJudgementQuestion(question)) {
     return refuse(
       'judgement',
       'that asks for judgement, intent, or runtime behaviour, which the index cannot answer -- it would need the code read and reasoned over',
       `token-goat semantic ${quotedArg(question)}`,
+      `token-goat search ${quotedArg(question)}`,
     )
   }
 
@@ -360,17 +548,16 @@ export function runAnswer(opts: AnswerOptions): number {
   if (cls === null) {
     return refuse(
       'no-intent',
-      'no intent matched -- this router only answers where/who-calls/what-tests-cover/what-exports/what-imports/what-imports-it/what-breaks/what-does-X-do questions about a named symbol or file',
+      'no intent matched -- this router only answers where/who-calls/what-tests-cover/what-exports/what-imports/what-imports-it/what-breaks/what-does-X-do/how-big/which-section questions about a named symbol or file',
       `token-goat semantic ${quotedArg(question)}`,
+      `token-goat search ${quotedArg(question)}`,
     )
   }
 
-  if (cls.intent === 'explain') return answerExplain(question, cls.subject, resolveProjectRoot({ project: process.cwd() }))
+  if (cls.intent === 'explain') return answerExplain(question, cls.subject, rootDir)
 
   const resolved = resolveSubject(cls.subject, subjectModeFor(cls.intent))
-  if (resolved === null) return refuse('unresolved', `${echoedValue(cls.subject)} is not an indexed symbol or file`, `token-goat semantic ${quotedArg(question)}`)
-
-  const rootDir = resolveProjectRoot({ project: process.cwd() })
+  if (resolved === null) return unresolvedIdentifier(question, cls.subject, 'an indexed symbol or file')
 
   if (resolved.kind === 'ambiguous-defs') return refuseAmbiguousDefs(cls.subject, resolved.picks, rootDir, cls.intent === 'callers' || cls.intent === 'impact' ? cls.intent : 'brief')
 
@@ -379,15 +566,16 @@ export function runAnswer(opts: AnswerOptions): number {
     const more = resolved.candidates.length - shown.length
     const first = shown[0] ?? ''
     // A symbol intent that got here fell through to the file reading, so re-asking it with one of these paths would refuse again for being a file: point at `outline` instead.
-    const next = FILE_INTENTS.has(cls.intent)
+    const fileIntent = FILE_INTENTS.has(cls.intent)
+    const next = fileIntent
       ? `token-goat answer ${quotedArg(`${FILE_INTENT_PHRASE[cls.intent] ?? ''} ${first}`)}`
       : `token-goat outline ${viaArg(first)}`
-    return refuse('ambiguous', `${echoedValue(cls.subject)} names ${resolved.candidates.length} files in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, next)
+    return refuse('ambiguous', `${echoedValue(cls.subject)} names ${resolved.candidates.length} files in this project (${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`, next, fileIntent ? `token-goat outline ${viaArg(first)}` : `token-goat search ${quotedArg(cls.subject)} -p`)
   }
 
   if (resolved.kind === 'symbol-only') {
     const defining = toDisplayPath(rootDir, resolved.file)
-    return refuse('symbol-only', `${echoedValue(cls.subject)} is a symbol; ${cls.intent === 'importers' ? 'importers are' : 'exports/imports are'} file-level`, cls.intent === 'importers' ? `token-goat deps ${viaArg(defining)} --importers` : `token-goat ${cls.intent} ${viaArg(defining)}`)
+    return refuse('symbol-only', `${echoedValue(cls.subject)} is a symbol; ${cls.intent === 'importers' ? 'importers are' : 'exports/imports are'} file-level`, cls.intent === 'importers' ? `token-goat deps ${viaArg(defining)} --importers` : `token-goat ${cls.intent} ${viaArg(defining)}`, `token-goat outline ${viaArg(defining)}`)
   }
 
   if (FILE_INTENTS.has(cls.intent)) {
@@ -410,7 +598,7 @@ export function runAnswer(opts: AnswerOptions): number {
     const display = toDisplayPath(rootDir, resolved.path)
     // "What depends on src/x.ts" asks about a file, and a file's direct dependents are the files that import it: answering that beats refusing and pointing at an outline, which does not answer the question at all.
     if (cls.intent === 'impact') return answerImporters(resolved.path, display)
-    return refuse('file-needs-symbol', `${echoedValue(cls.subject)} is a file, and ${cls.intent === 'where' ? 'where' : cls.intent} needs a symbol`, `token-goat outline ${viaArg(display)}`)
+    return refuseFileNeedsSymbol(cls.subject, cls.intent, display)
   }
 
   if (cls.intent === 'callers' || cls.intent === 'impact') return answerGraph(cls.intent, cls.subject, resolved, rootDir)

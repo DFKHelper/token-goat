@@ -24,20 +24,20 @@ interface WeakPageRerun {
 }
 
 /** Formats one fused result as its location line, naming the channels that agreed on it, and a one-line preview. The fusion score stays in `--json`: it orders the list but tells a reader nothing the order does not. */
-function formatTerminalHit(hit: FusedSearchResult, rank: number): string {
+export function formatTerminalHit(hit: FusedSearchResult, rank: number): string {
   const wide = hit.lineStart !== hit.lineEnd;
   const showMatch = hit.matchLine !== undefined && wide;
   const lineRange = showMatch ? `:${hit.matchLine}` : wide ? `:${hit.lineStart}-${hit.lineEnd}` : `:${hit.lineStart}`;
   const loc = `${displaySafeText(hit.filePath)}${lineRange}`;
   const spanInfo = showMatch ? `${hit.lineStart}-${hit.lineEnd}` : '';
-  const symInfo = hit.name ? ` (${displaySafeText(hit.name)}${hit.kind ? ` · ${hit.kind}` : ''}${spanInfo ? ` ${spanInfo}` : ''})` : spanInfo ? ` (${spanInfo})` : '';
+  const symInfo = hit.name ? ` (${displaySafeText(hit.name)}${hit.kind ? ` · ${displaySafeText(hit.kind)}` : ''}${spanInfo ? ` ${spanInfo}` : ''})` : spanInfo ? ` (${spanInfo})` : '';
 
   const lines = [`${rank}. ${loc}${symInfo} ${hit.channels.join('+')}${hit.deleted === true ? `  ${DELETED_TAG}` : ''}`];
 
   // A one-line hit shows its text match too: the fused preview is the longest of its channels' previews, and a semantic chunk's opening outlengths a line windowed on the match.
   const shownPreview = hit.matchPreview && (showMatch || hit.matchLine === hit.lineStart) ? hit.matchPreview : hit.preview;
   if (shownPreview) {
-    const cleanPreview = redactReadText(shownPreview).replace(/\r?\n/g, ' ').slice(0, 120).trim();
+    const cleanPreview = displaySafeText(redactReadText(shownPreview).replace(/\r?\n/g, ' ').slice(0, 120)).trim();
     if (cleanPreview) lines.push(`   ${cleanPreview}`);
   }
 

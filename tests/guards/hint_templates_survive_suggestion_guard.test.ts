@@ -377,6 +377,8 @@ const SAFE_BARE: ReadonlyArray<{ key: string; reason: string }> = [
   ...['bash_runner.ts::recallId', 'tool_filters/helpers.ts::id'].map((key) => ({ key, reason: 'a bash-output id storeBashOutput minted from a hash, hex digits only' })),
   ...['tool_filters/helpers.ts::cut.from', 'tool_filters/helpers.ts::cut.to'].map((key) => ({ key, reason: 'a line number elidedLineRange computes from array lengths' })),
   { key: 'answer_router.ts::ANSWER_DELEGATE_LIMIT', reason: 'a numeric constant' },
+  { key: 'answer_router.ts::ANSWER_SEARCH_LIMIT', reason: 'a numeric constant' },
+  { key: "answer_router.ts::ANSWER_SEARCH_CHANNELS.join(',')", reason: 'the fixed ANSWER_SEARCH_CHANNELS array of channel names (symbol, heading, text), comma-joined, never user text' },
   { key: 'cli_install.ts::displaySafeText(err instanceof Error ? err.message : String(err))', reason: 'an error message in an out() sentence, not a runnable command: displaySafeText-sanitised prose after a colon that no shell parses' },
   { key: 'read_git.ts::suggestedRef', reason: '`HEAD~n` for a number n, or the fixed empty-tree hash' },
   { key: 'hooks_bash.ts::monitoringHint', reason: 'a flag string from the fixed MONITORING_COMMAND_PATTERNS table (src/hints/lang_patterns.ts)' },

@@ -65,4 +65,23 @@ describe('search text preview', () => {
     const text = formatSearchText({ query: 'zebraquokka', durationMs: 1, totalHits: 1, activeChannels: ['symbol', 'semantic', 'text'], channelCounts: { symbol: 1, heading: 0, text: 1, semantic: 1 }, results: [hit] })
     expect(text.split('\n').slice(1)).toEqual(['1. long.ts:2 (table · variable) symbol+semantic+text', '   ..., alpha28, alpha29, zebraQuokka, omega];'])
   })
+
+  it('escapes a carriage return, BEL, ESC and a bidi override in a preview before it prints', () => {
+    // HAND-DERIVED: one matched line holding CR, BEL, ESC and U+202E; the escape forms are the ones displaySafeText writes (src/paths.ts).
+    const hit: FusedSearchResult = {
+      filePath: 'raw.ts',
+      name: 'raw',
+      kind: 'fn\u001b[0m',
+      lineStart: 1,
+      lineEnd: 1,
+      preview: 'cr\rbel\u0007esc\u001b[0m rlo\u202eend',
+      channels: ['text'],
+      score: 0.05,
+      channelHits: [],
+    }
+    const text = formatSearchText({ query: 'rlo', durationMs: 1, totalHits: 1, activeChannels: ['text'], channelCounts: { symbol: 0, heading: 0, text: 1, semantic: 0 }, results: [hit] })
+    expect(text.split('\n')[2]).toBe('   cr\\rbel\\x07esc\\x1b[0m rlo\\u202eend')
+    expect(text.split('\n')[1]).toContain('fn\\x1b[0m)')
+    for (const raw of ['\r', '\u0007', '\u001b', '\u202e']) expect(text).not.toContain(raw)
+  })
 })
