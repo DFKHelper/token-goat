@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import { run } from './helpers/matrix_cases.js'
 
-// PROVENANCE: HAND-DERIVED: the blocking preload is written here, not copied from output. Atomics.wait with no timeout never returns.
+// PROVENANCE: HAND-DERIVED: the blocking preload is written here; Atomics.wait with no timeout never returns.
 describe('run() says when a step was killed at its cap', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-run-cap-'))
   afterAll(() => {
