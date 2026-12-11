@@ -524,7 +524,7 @@ async function answerBySearch(req: UnresolvedIdentifier): Promise<number> {
 /** The routing core shared by both entry points: a number is the finished exit code, an {@link UnresolvedIdentifier} is a subject only the async entry point can try to find. */
 function routeQuestion(rawQuestion: string): number | UnresolvedIdentifier {
   const question = rawQuestion.trim()
-  if (question.length === 0) return refuse('empty', 'the question is empty', 'token-goat answer "who calls parseConfig"', 'token-goat map --compact')
+  if (question.length === 0) return refuse('empty', 'the question is empty', 'token-goat map --compact', 'token-goat answer --help')
 
   const rootDir = resolveProjectRoot({ project: process.cwd() })
 

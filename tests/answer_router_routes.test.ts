@@ -265,7 +265,7 @@ describe('every refusal shape names two commands', () => {
   })
 
   it.each([
-    ['empty', '  ', /the question is empty/, /token-goat answer "who calls parseConfig"/, /token-goat map --compact/],
+    ['empty', '  ', /the question is empty/, /token-goat map --compact/, /token-goat answer --help/],
     ['judgement', 'Why does routeTarget9r return one', /judgement/, /token-goat semantic "Why does routeTarget9r return one"/, /token-goat search "Why does routeTarget9r return one"/],
     ['no-intent', 'Which job failed 9r', /no intent matched/, /token-goat semantic "Which job failed 9r"/, /token-goat search "Which job failed 9r"/],
     ['file-needs-symbol', 'where is route_def9r.ts defined', /is a file, and where needs a symbol/, /token-goat outline route_def9r\.ts/, /token-goat exports route_def9r\.ts/],
