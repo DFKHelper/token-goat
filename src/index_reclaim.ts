@@ -3,7 +3,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { displaySafeText, displaySafeJson } from './paths.js'
-import { getDb } from './db.js'
+import { getDb, writeMarkDirFor } from './db.js'
+import { withDbWriteMark } from './db_write_marks.js'
 import { globalDbPath } from './constants.js'
 import { isWorkerRunning } from './worker_lifecycle.js'
 import { countNoun } from './util.js'
@@ -134,8 +135,14 @@ export function reclaimIndex(dbPath: string, opts: { rebuild?: boolean; embeddin
 /** Run VACUUM, returning whether it succeeded rather than throwing on lock contention. Deliberately a single attempt. SQLite's own `busy_timeout` (set on the shared connection) already retries internally for its full window, so an extra retry loop here would not add patience -- it would multiply an already-long wait by the attempt count while the user stares at a hung command. What is actually missing is the honest outcome: VACUUM runs *after* the `--rebuild` deletes have committed, so throwing would abandon a successful, irreversible recovery behind a stack trace over its freely-repeatable final step. Only lock contention is absorbed; any other SQLite error is a real fault and rethrows. With `noWait` the VACUUM runs at busy_timeout 0 and is deferred at once on contention, for a caller that asks again on a later cycle. */
 function vacuumOrDefer(db: ReturnType<typeof getDb>, opts: { noWait: boolean }): boolean {
   try {
-    if (opts.noWait) withoutBusyWait(db, () => db.exec('VACUUM'))
-    else db.exec('VACUUM')
+    const vacuum = (): void => {
+      if (opts.noWait) withoutBusyWait(db, () => db.exec('VACUUM'))
+      else db.exec('VACUUM')
+    }
+    // VACUUM is an autocommit statement, so no transaction marks the exclusive lock it holds for as long as it rewrites the file; a database other than global.db is never marked.
+    const markDir = writeMarkDirFor(db.name)
+    if (markDir === null) vacuum()
+    else withDbWriteMark(markDir, 'reclaim', vacuum)
     return true
   } catch (err) {
     const code = (err as { code?: string }).code ?? ''

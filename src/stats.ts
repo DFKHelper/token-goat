@@ -4,7 +4,9 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
-import { getDb, isReadOnlyDb, WAL_SIZE_LIMIT_PRAGMA } from './db.js'
+import { getDb, isReadOnlyDb, WAL_SIZE_LIMIT_PRAGMA, writeMarkDirFor } from './db.js'
+import { isLockContention, readLockHolderSummary, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
+import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
 import { VERSION } from './version.js'
 import type { ContentClass } from './token_estimate.js'
@@ -61,6 +63,8 @@ export interface StatsSummary {
   db_missing: boolean
   /** The out-of-band record of `recordStat` writes that never reached `global.db` (see {@link recordStatWriteFailure}), or null when the log is absent. A gap in the numbers above is explained by this, and nothing else says so. */
   write_failures: StatsWriteFailures | null
+  /** Who held global.db's write lock when a stats write failed on it, from lock-holders.log (see db_write_marks.ts), or null when no failure in the window was logged there. A holder counted under "unmarked" is a hook or a writer that does not mark. */
+  lock_holders: LockHolderSummary | null
 }
 
 /** What stats-write-failed.log holds: how many failures were logged (throttled, so a floor, not a total), when the latest was logged and its reason. `count` is null when the log exists but could not be read. */
@@ -753,16 +757,22 @@ export function maybeRunStatsMaintenance(db: SqliteDatabase): void {
       | undefined
     const last = row?.last_rollup_ts ?? 0
     if (now - last < STATS_ROLLUP_INTERVAL_MS) return
-    db.prepare(
-      `INSERT INTO stats_maintenance (id, last_rollup_ts) VALUES (1, ?)
+    const passes = (): void => {
+      db.prepare(
+        `INSERT INTO stats_maintenance (id, last_rollup_ts) VALUES (1, ?)
        ON CONFLICT(id) DO UPDATE SET last_rollup_ts = excluded.last_rollup_ts`,
-    ).run(now)
-    pruneHookStats(db)
-    rollupAndPruneStats(db)
-    pruneHintEmissions(db)
-    pruneSemanticQueries(db)
-    pruneTestIsolationLeakRows(db)
-    dropRetiredPythonTables(db)
+      ).run(now)
+      pruneHookStats(db)
+      rollupAndPruneStats(db)
+      pruneHintEmissions(db)
+      pruneSemanticQueries(db)
+      pruneTestIsolationLeakRows(db)
+      dropRetiredPythonTables(db)
+    }
+    // The whole pass is one marked write: most of it is autocommit batches (pruneHookStats deletes 5000 rows at a time) that no transaction would mark. A database other than the machine-wide global.db is never marked.
+    const markDir = writeMarkDirFor(db.name)
+    if (markDir === null) passes()
+    else withDbWriteMark(markDir, 'maintenance', passes)
   } catch {
     // Fail-soft: see doc comment above.
   }
@@ -1004,6 +1014,8 @@ export function recordStat(
   } catch (e) {
     // Best-effort — never block the hook path. The write is still lost, but recordStatWriteFailure gives it somewhere to land that does not share fate with the database that just refused it.
     recordStatWriteFailure(kind, e)
+    // Not throttled like the line above, so the per-holder counts are real; runs only when a lock refused the write, never on the success path.
+    if (isLockContention(e)) recordLockHolders(dataDir(), kind)
   }
 }
 
@@ -1328,6 +1340,7 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     totals_unknown_reason: totalsUnknownReason,
     db_missing: dbMissing,
     write_failures: readStatsWriteFailures(homeDir),
+    lock_holders: readLockHolderSummary(homeDir, windowDays),
   }
 }
 

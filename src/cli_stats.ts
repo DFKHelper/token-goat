@@ -5,6 +5,8 @@ import * as path from 'node:path'
 import { summarize, type StatsSummary } from './stats.js'
 import { renderStats, renderShortStats } from './stats_report.js'
 import { renderHookLatencyStats } from './hook_latency.js'
+import { scanWriteMarks } from './db_write_marks.js'
+import { queryProcessStartTime } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { getSessionFiles } from './session.js'
 import { listSiblingSessionStates, readSessionStateFile } from './session_store.js'
@@ -171,6 +173,7 @@ export function statsJsonPayload(summary: StatsSummary): Record<string, unknown>
     totals_unknown_reason: summary.totals_unknown_reason,
     db_missing: summary.db_missing,
     write_failures: summary.write_failures,
+    lock_holders: summary.lock_holders,
     by_kind: summary.by_kind,
     by_day: summary.by_day,
     by_project: summary.by_project,
@@ -189,6 +192,8 @@ export function runStats(opts: StatsOptions = {}): void {
     renderMethodology(opts.json === true)
     return
   }
+  // Scan before any holder is read, the --hooks view included: a reused pid's marker goes first.
+  const lock_holder_marks = scanWriteMarks(opts.homeDir, queryProcessStartTime)
   if (opts.hooks === true) {
     renderHookLatencyStats(undefined, opts.homeDir)
     return
@@ -197,7 +202,7 @@ export function runStats(opts: StatsOptions = {}): void {
 
   if (opts.json === true) {
     const summary = summarize(window, undefined, opts.homeDir)
-    process.stdout.write(displaySafeJson(statsJsonPayload(summary), 0) + '\n')
+    process.stdout.write(displaySafeJson({ ...statsJsonPayload(summary), lock_holder_marks }, 0) + '\n')
     return
   }
 

@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
 import { writeRaw, renderTopSessionFiles, renderTopSessionFilesFromDisk, runStats } from '../src/cli_stats.js'
+import { dataDirForHome } from '../src/constants.js'
 
 const { summarizeMock } = vi.hoisted(() => {
   const summary = {
@@ -18,6 +19,7 @@ const { summarizeMock } = vi.hoisted(() => {
     totals_unknown_reason: null,
     db_missing: false,
     write_failures: null,
+    lock_holders: null,
   }
   return {
     summarizeMock: vi.fn((windowDays?: number) => ({
@@ -272,6 +274,85 @@ describe('cli_stats', () => {
 
       const parsed = JSON.parse(output) as { total_events: number }
       expect(typeof parsed.total_events).toBe('number')
+    })
+
+    it('json stats names a write-marks path that is a regular file as the unreadable reason, never a throw', () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-stats-marks-'))
+      let output = ''
+      const orig = process.stdout.write.bind(process.stdout)
+      try {
+        fs.mkdirSync(dataDirForHome(home), { recursive: true })
+        fs.writeFileSync(path.join(dataDirForHome(home), 'write-marks'), 'not a directory')
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ;(process.stdout as any).write = (s: string) => { output += s; return true }
+        runStats({ json: true, homeDir: home })
+      } finally {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ;(process.stdout as any).write = orig
+        fs.rmSync(home, { recursive: true, force: true })
+      }
+
+      const parsed = JSON.parse(output) as {
+        lock_holder_marks: { unreadable_reason: string | null; remove_failures: number; reused_stale: number }
+      }
+      expect(parsed.lock_holder_marks.unreadable_reason, 'the unlistable directory is named in the output').toContain('could not be listed')
+      expect(parsed.lock_holder_marks.remove_failures).toBe(0)
+      expect(parsed.lock_holder_marks.reused_stale).toBe(0)
+    })
+
+    it('json stats drops a reused-pid marker before the summary reads holders', () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-stats-reused-'))
+      const markFile = path.join(dataDirForHome(home), 'write-marks', `${process.pid}.json`)
+      let output = ''
+      let markerAtRead: boolean | undefined
+      const base = summarizeMock.getMockImplementation()
+      if (base === undefined) throw new Error('summarizeMock lost its default implementation')
+      const orig = process.stdout.write.bind(process.stdout)
+      try {
+        fs.mkdirSync(path.dirname(markFile), { recursive: true })
+        // Placed at epoch 0: this live pid started after it, so the marker is a reused pid's.
+        fs.writeFileSync(markFile, JSON.stringify({ pid: process.pid, kind: 'maintenance', started: 0 }))
+        summarizeMock.mockImplementationOnce((...args) => {
+          markerAtRead = fs.existsSync(markFile)
+          return base(...args)
+        })
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ;(process.stdout as any).write = (s: string) => { output += s; return true }
+        runStats({ json: true, homeDir: home })
+      } finally {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ;(process.stdout as any).write = orig
+        fs.rmSync(home, { recursive: true, force: true })
+      }
+
+      expect(markerAtRead, 'the scan removed the reused-pid marker before the holder read').toBe(false)
+      const parsed = JSON.parse(output) as {
+        lock_holder_marks: { unreadable_reason: string | null; remove_failures: number; reused_stale: number }
+      }
+      expect(parsed.lock_holder_marks.reused_stale, 'the reused pid is counted as stale').toBe(1)
+      expect(parsed.lock_holder_marks.unreadable_reason).toBeNull()
+    })
+
+    it('stats --hooks drops a reused-pid marker before the hook latency view runs', () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-stats-hooks-reused-'))
+      const markFile = path.join(dataDirForHome(home), 'write-marks', `${process.pid}.json`)
+      let markerAtView: boolean | undefined
+      const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+        // The view writes this line as it reads holders: the sweep must have removed the marker first.
+        if (String(chunk).startsWith('MOCK_HOOK_LATENCY_STATS')) markerAtView = fs.existsSync(markFile)
+        return true
+      })
+      try {
+        fs.mkdirSync(path.dirname(markFile), { recursive: true })
+        // Placed at epoch 0: this live pid started after it, so the marker is a reused pid's.
+        fs.writeFileSync(markFile, JSON.stringify({ pid: process.pid, kind: 'maintenance', started: 0 }))
+        runStats({ hooks: true, homeDir: home })
+      } finally {
+        write.mockRestore()
+        fs.rmSync(home, { recursive: true, force: true })
+      }
+
+      expect(markerAtView, 'the sweep removed the reused-pid marker before the hook latency view read holders').toBe(false)
     })
 
     it('emits human-readable output by default', () => {

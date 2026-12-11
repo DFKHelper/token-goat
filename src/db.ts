@@ -9,6 +9,7 @@ import type { SqliteDatabase } from './sqlite_driver.js'
 
 import { dataDir, globalDbPath, MAX_FULL_SCAN_BYTES, SYMBOL_BODY_CHAR_CAP } from './constants.js'
 import { isDotenvPath } from './dotenv_redact.js'
+import { withDbWriteMark } from './db_write_marks.js'
 import { mtimeProvesUnchanged } from './fingerprint.js'
 import { safeJoin } from './paths.js'
 import { projectScopeClause } from './sql_path.js'
@@ -757,6 +758,13 @@ function connectionKey(dbPath: string): { resolved: string; key: string } {
   return { resolved, key: foldPath(resolved) }
 }
 
+/** The data directory a write marker for the database at `dbPath` goes in, or null: only the machine-wide global.db, at the path getGlobalDb and withTelemetryWriteDb build from dataDir(), is marked, so a scratch, project or in-memory database never gets a marker directory beside it. */
+export function writeMarkDirFor(dbPath: string): string | null {
+  if (dbPath === '' || dbPath === ':memory:') return null
+  const { resolved, key } = connectionKey(dbPath)
+  return key === connectionKey(path.join(dataDir(), 'global.db')).key ? path.dirname(resolved) : null
+}
+
 /** How long the pre-read probe waits on a writer, in milliseconds, before answering nothing. */
 const PROBE_BUSY_TIMEOUT_MS = 250
 
@@ -868,9 +876,11 @@ export function getDb(dbPath: string, opts: { create?: boolean } = {}): SqliteDa
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || !fs.existsSync(dir)) throw e
   }
 
+  // A process that is not a hook marks the write lock a declared-write transaction on global.db is about to take, so a stats write that a lock refuses can name its holders; a hook never marks, and `_hookWaits` is read per transaction because the resident hook server flips it per request. See db_write_marks.ts.
+  const markDir = writeMarkDirFor(resolved)
   let conn: SqliteDatabase | undefined
   try {
-    conn = new Database(resolved)
+    conn = new Database(resolved, markDir === null ? {} : { aroundOutermostTransaction: (declaresWrite, run) => (declaresWrite && !_hookWaits ? withDbWriteMark(markDir, null, run) : run()) })
     initConnection(conn, fallback !== undefined ? isWriteAccessError : undefined)
   } catch (e) {
     // A setup step (WAL pragma, schema exec, ...) failed after the handle was already opened. Close it before propagating so the failure does not leak a file descriptor.

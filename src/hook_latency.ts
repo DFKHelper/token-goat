@@ -2,6 +2,7 @@
 
 import type { SqliteDatabase } from './sqlite_driver.js'
 import { readGlobalDb, statsHasAttributionColumns, statsHasDurationColumn, statsHasHarnessColumn, HOOK_STATS_RETENTION_DAYS } from './stats.js'
+import { lockHoldersLine, readLockHolderSummary } from './db_write_marks.js'
 import { countNoun } from './util.js'
 import { displaySafeText } from './paths.js'
 
@@ -86,16 +87,19 @@ export function renderHookLatencyStats(testDb?: SqliteDatabase, homeDir?: string
   const rows = hookLatencyBreakdown(testDb, homeDir)
   if (rows.length === 0) {
     console.log(`No hook latency recorded in the last ${countNoun(HOOK_STATS_RETENTION_DAYS, 'day')} (or this database predates the duration_ms column).`)
-    return
+  } else {
+    const nowTs = Math.floor(Date.now() / 1000)
+    console.log(`Hook latency, last ${countNoun(HOOK_STATS_RETENTION_DAYS, 'day')} (worst p95 first):`)
+    for (const r of rows) {
+      const age = formatAgeSeconds(Math.max(0, nowTs - r.newest_ts))
+      console.log(
+        `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} ${displaySafeText(r.tool || '-').padEnd(16)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}`,
+      )
+    }
   }
-  const nowTs = Math.floor(Date.now() / 1000)
-  console.log(`Hook latency, last ${countNoun(HOOK_STATS_RETENTION_DAYS, 'day')} (worst p95 first):`)
-  for (const r of rows) {
-    const age = formatAgeSeconds(Math.max(0, nowTs - r.newest_ts))
-    console.log(
-      `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} ${displaySafeText(r.tool || '-').padEnd(16)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}`,
-    )
-  }
+  // Who held global.db's write lock when a stats write failed, over this table's own window; absent when lock-holders.log holds no failure in it.
+  const holders = readLockHolderSummary(homeDir, HOOK_STATS_RETENTION_DAYS)
+  if (holders !== null) console.log(lockHoldersLine(holders, HOOK_STATS_RETENTION_DAYS))
 }
 
 /** How one harness's hook calls over the last {@link HOOK_STATS_RETENTION_DAYS} days were answered: `native` served by tg-hook through the hook server, `fallback` run by tg-hook's wrapped Node command after it could not be served (keyed by the reason tg-hook passed down in TOKEN_GOAT_NATIVE_FALLBACK), `node` run by a Node-form entry with no native client in front. */

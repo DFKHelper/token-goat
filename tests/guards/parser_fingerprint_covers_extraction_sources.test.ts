@@ -56,6 +56,7 @@ const NOT_EXTRACTION: Record<string, string> = {
   'src/csv_query.ts': 'CSV table querying used by xlsx_extract.ts and the read_structured_data CLI surface, part of the document/embedding pipeline gated by files.embed_sha, not files.parser_sha',
   'src/filter_notice.ts': 'words the filtered-to-empty notices of listing commands, reached only through the csv_query.ts table renderer; it never sees file content an extractor parses',
   'src/db.ts': 'database connection/schema infrastructure; excluded per this fingerprint\'s own design (see extractionSources() doc comment)',
+  'src/db_write_marks.ts': 'writes a pid marker file around global.db write transactions and appends a lock-holder line when a stats write is refused, reached via db.ts and stats.ts; it never sees file content an extractor parses',
   'src/doc_embed_extract.ts': 'dispatches pdf/docx/pptx/xlsx text extraction for indexFileEmbeddings only, gated by files.embed_sha',
   'src/document_refusal.ts': 'base error type for document-extraction timeouts/refusals in the embed_sha-gated pipeline',
   'src/docx_extract.ts': 'docx text extraction feeding indexFileEmbeddings only, gated by files.embed_sha',

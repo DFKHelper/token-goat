@@ -21,6 +21,7 @@ import { normalizePath } from './paths.js'
 import { countNoun, foldPath, isUnderBlockedRoot, extractErrorMessage } from './util.js'
 import { configProjectRootFor, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
+import { setProcessWriteKind } from './db_write_marks.js'
 import { pathEqClause } from './sql_path.js'
 import { removeFileFromIndex, pruneDeletedFiles, sweepKnownRoots } from './index_prune.js'
 import { indexVerdict } from './read_deny.js'
@@ -1129,6 +1130,8 @@ export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void 
     }
   }
   if (options?.claimSlot === true && !claimCurrentWorker(dir)) return
+  // The write markers this process leaves around its global.db transactions (db_write_marks.ts) name the worker, as a CLI process's name them `cli`.
+  setProcessWriteKind('worker')
   // Before any drain: this process exists to do work nobody is waiting on, and it is spawned detached with stdio ignored, so it is invisible while it runs. Asking to be scheduled behind the user's own work is free when the machine is idle.
   applyIndexingPriority()
   const safeInterval = resolvePollIntervalMs()

@@ -324,6 +324,11 @@
     "accessors": 0,
     "reason": "count only: quick_check and bounded smoke probes check the own index database, never content"
   },
+  "db_write_marks.ts": {
+    "reads": 3,
+    "accessors": 0,
+    "reason": "own state: the write-mark files and the lock-holders log in the token-goat data directory, never project files"
+  },
   "dep_docs.ts": {
     "reads": 2,
     "accessors": 0,
