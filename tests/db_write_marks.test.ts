@@ -13,9 +13,11 @@ import {
   LOCK_HOLDER_LOG_MAX_BYTES,
   LOCK_HOLDER_LOG_NAME,
   lockHoldersLine,
+  markRemoveFailureCount,
   readLockHolderSummary,
   recordLockHolders,
   setProcessWriteKind,
+  sweepUnreadableMarks,
   UNMARKED_HOLDER,
   UNREADABLE_HOLDER,
   WRITE_MARK_MAX_AGE_MS,
@@ -163,6 +165,40 @@ describe('withDbWriteMark', () => {
   })
 })
 
+describe('liveWriteMarks: unreadable markers', () => {
+  it('leaves an unreadable marker on disk at any age, since the hook path only skips it', () => {
+    fs.mkdirSync(markDir(), { recursive: true })
+    fs.writeFileSync(path.join(markDir(), '4242.json'), '{not json')
+    const now = Date.now()
+
+    expect(liveWriteMarks(dir, now + WRITE_MARK_MAX_AGE_MS + 1000), 'an unreadable marker names no holder').toEqual([])
+    expect(markNames(), 'the hook path never removes a file, so the age sweep stays off it').toEqual(['4242.json'])
+  })
+})
+
+describe('sweepUnreadableMarks: unreadable markers and failed removals', () => {
+  it('sweeps an unreadable marker only once its file is past the age bound, judged by the injected clock', () => {
+    fs.mkdirSync(markDir(), { recursive: true })
+    fs.writeFileSync(path.join(markDir(), '4242.json'), '{not json')
+    const now = Date.now()
+
+    sweepUnreadableMarks(dir, now)
+    expect(markNames(), 'a body that cannot be read is not yet old enough to be swept').toEqual(['4242.json'])
+
+    sweepUnreadableMarks(dir, now + WRITE_MARK_MAX_AGE_MS + 1000)
+    expect(markNames(), 'past the bound the unreadable file is swept').toEqual([])
+  })
+
+  it('counts a marker file it cannot remove, without throwing into the reader', () => {
+    fs.mkdirSync(path.join(markDir(), '4343.json'), { recursive: true })
+    const before = markRemoveFailureCount()
+    const later = Date.now() + WRITE_MARK_MAX_AGE_MS + 1000
+
+    expect(() => sweepUnreadableMarks(dir, later), 'a failed removal must not throw').not.toThrow()
+    expect(markRemoveFailureCount() - before, 'one failed removal, counted once').toBe(1)
+  })
+})
+
 describe('liveWriteMarks', () => {
   it('keeps a marker whose pid is alive and whose start is inside the age bound, this process and a foreign live pid alike', () => {
     const now = Date.now()
@@ -295,6 +331,14 @@ describe('readLockHolderSummary and lockHoldersLine', () => {
     const now = 100 * DAY_MS
     fs.writeFileSync(logFile(), row(now - 8 * DAY_MS, 'read_replacement', ['maintenance']))
     expect(readLockHolderSummary(tmpRoot, 7, now), 'the only failure is older than the window').toBeNull()
+  })
+
+  it('sweeps an aged unreadable marker when the reader runs, so the hook path never has to', () => {
+    fs.mkdirSync(markDir(), { recursive: true })
+    fs.writeFileSync(path.join(markDir(), '4444.json'), '{not json')
+
+    readLockHolderSummary(tmpRoot, 7, Date.now() + WRITE_MARK_MAX_AGE_MS + 1000)
+    expect(markNames(), 'the reader removes the file once it is past the bound').toEqual([])
   })
 
   it('counts each failure once per holder it names, and an empty holder list as unmarked', () => {

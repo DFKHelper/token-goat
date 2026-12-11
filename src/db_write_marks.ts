@@ -42,12 +42,14 @@ export interface WriteMark {
 let activeDepth = 0
 let markingPausedUntil = 0
 let processKind = 'cli'
+let markRemoveFailures = 0
 
 // Tests call clearModuleCaches() between cases; no long-lived process does (batch_serve, a test harness, is the one runtime caller), so the worker keeps its kind and a pause set by a broken marker directory.
 registerReset(() => {
   activeDepth = 0
   markingPausedUntil = 0
   processKind = 'cli'
+  markRemoveFailures = 0
 })
 
 /** A label that is safe to keep in a marker or a log line: a kind a process names or a marker another process wrote is cut to word characters and bounded. */
@@ -85,9 +87,15 @@ function placeMark(dir: string, kind: string): string | null {
 function removeMark(file: string): void {
   try {
     fs.unlinkSync(file)
-  } catch {
-    // Already gone (a reader swept it, or the directory was removed): the marker is gone either way.
+  } catch (e) {
+    // ENOENT: swept or gone with its directory. Any other failure is counted; the marker stays to retry.
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') markRemoveFailures++
   }
+}
+
+/** How many marker files this process failed to remove for a reason other than already gone. */
+export function markRemoveFailureCount(): number {
+  return markRemoveFailures
 }
 
 /** Run `run` with this process's write-intent marker under `dir` (the data directory), written before `run` starts and removed when it returns or throws. `kind` null names the marker after the process (see {@link setProcessWriteKind}). Synchronous bodies only: a promise `run` returns is not awaited, so the marker would come off while its work still ran. A call made inside another joins the outer marker, so the outermost kind is the one recorded and only the outermost touches the disk. A marker that cannot be written or removed is skipped and `run` goes ahead unmarked. */
@@ -134,6 +142,15 @@ function pidIsLive(pid: number): boolean {
   }
 }
 
+/** Modification time of `file` in epoch ms, or null when it cannot be stat'd: no age to judge. */
+function modifiedAtMs(file: string): number | null {
+  try {
+    return fs.statSync(file).mtimeMs
+  } catch {
+    return null
+  }
+}
+
 /** The markers under `dir` whose owner may still be inside a write: those whose pid exists and whose start is within {@link WRITE_MARK_MAX_AGE_MS} of `now`. A marker whose pid is gone is also removed from disk. Null when the marker directory exists and cannot be read, which is not the same as no marker. */
 export function liveWriteMarks(dir: string, now: number = Date.now()): WriteMark[] | null {
   const markDir = path.join(dir, MARK_DIR_NAME)
@@ -148,6 +165,7 @@ export function liveWriteMarks(dir: string, now: number = Date.now()): WriteMark
     if (!MARK_FILE.test(name)) continue
     const file = path.join(markDir, name)
     const mark = readMark(file)
+    // Unreadable: no owner to name. sweepUnreadableMarks removes it once its file is past the age bound.
     if (mark === null) continue
     if (!pidIsLive(mark.pid)) {
       removeMark(file)
@@ -157,6 +175,25 @@ export function liveWriteMarks(dir: string, now: number = Date.now()): WriteMark
     live.push(mark)
   }
   return live
+}
+
+/** Removes unreadable markers past the age bound, by mtime; readLockHolderSummary runs it, not the hook. */
+export function sweepUnreadableMarks(dir: string, now: number): void {
+  let names: string[]
+  try {
+    names = fs.readdirSync(path.join(dir, MARK_DIR_NAME))
+  } catch (e) {
+    // A missing marker directory has nothing to sweep; any other read failure propagates to the reader.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw e
+  }
+  for (const name of names) {
+    if (!MARK_FILE.test(name)) continue
+    const file = path.join(dir, MARK_DIR_NAME, name)
+    if (readMark(file) !== null) continue
+    const modified = modifiedAtMs(file)
+    if (modified !== null && now - modified > WRITE_MARK_MAX_AGE_MS) removeMark(file)
+  }
 }
 
 /** Did SQLite refuse because another connection holds the lock? The same prefix test index_reclaim.ts applies, so SQLITE_BUSY_SNAPSHOT and SQLITE_LOCKED_SHAREDCACHE count. */
@@ -219,7 +256,9 @@ export interface LockHolderSummary {
 
 /** Read lock-holders.log back for the last `windowDays` days (0 = all of it). Null when the log is absent or holds no failure in the window, so a report prints nothing then; a log that exists and cannot be read is reported as such, never as absent. */
 export function readLockHolderSummary(homeDir: string | undefined, windowDays: number, now: number = Date.now()): LockHolderSummary | null {
-  const file = path.join(homeDir ? dataDirForHome(homeDir) : dataDir(), LOCK_HOLDER_LOG_NAME)
+  const dir = homeDir ? dataDirForHome(homeDir) : dataDir()
+  sweepUnreadableMarks(dir, now)
+  const file = path.join(dir, LOCK_HOLDER_LOG_NAME)
   let raw: string
   try {
     raw = fs.readFileSync(file, 'utf8')

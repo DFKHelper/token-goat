@@ -44,9 +44,12 @@ import {
   withDbWriteMark,
 } from '../src/db_write_marks.js'
 import { reclaimIndex } from '../src/index_reclaim.js'
+import { relayInProcess } from '../src/relay.js'
 import { clearModuleCaches, clearPerRequestCaches } from '../src/reset.js'
 import Database from '../src/sqlite_driver.js'
 import { getGlobalDb, maybeRunStatsMaintenance, recordStat } from '../src/stats.js'
+
+import { HARNESS_HOOK_PAYLOADS } from './fixtures/harness_hook_payloads.js'
 
 let savedHarness: string | undefined
 
@@ -352,5 +355,58 @@ describe('the hook success path', () => {
     expect(markCalls(), 'the hook marked nothing even though its write failed').toBe(0)
     expect(vi.mocked(recordLockHolders)).toHaveBeenCalledTimes(1)
     expect(holderRows()[0]).toMatchObject({ kind: 'read_replacement', holders: [] })
+  })
+})
+
+describe.each([
+  // copilot_cli.ts's COPILOT_TO_TG_EVENT maps postToolUse to post_tool_use. The shim canonicalizes the payload in code that is not exported, so these rows pass the translated name with the raw host payload.
+  { host: 'copilot_cli', name: 'view result', tgEvent: 'post_tool_use' },
+  { host: 'codex', name: 'Bash result', tgEvent: 'post_tool_use' },
+])('the hook path on $host', ({ host, name, tgEvent }) => {
+  /** The real fixture for this host, with its placeholders filled by this run's synthetic project dir and session id. */
+  function hookInput(): { event: string; payload: unknown } {
+    const found = HARNESS_HOOK_PAYLOADS.find((c) => c.harness === host && c.name === name)
+    if (found?.payload === undefined) throw new Error(`no ${host} fixture named ${name}`)
+    const proj = _testDataDir.split(path.sep).join('/')
+    const filled = JSON.stringify(found.payload).split('{{PROJ}}').join(proj).split('{{SID}}').join('wiring-session-0001')
+    return { event: tgEvent, payload: JSON.parse(filled) as unknown }
+  }
+
+  it('places no marker and writes no holder log when the hook stat write lands', async () => {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = host
+    expect(getHarnessName(), 'the override names this host in this row').toBe(host)
+    limitDbWaitsForHook()
+    getGlobalDb()
+    const input = hookInput()
+
+    await relayInProcess(input.event, input.payload)
+
+    const landed = (getDb(globalDbFile()).prepare("SELECT COUNT(*) AS n FROM stats WHERE kind LIKE 'hook:%'").get() as { n: number }).n
+    expect(landed, 'the hook stat row must land, or the rest of this row proves nothing').toBeGreaterThanOrEqual(1)
+    expect(markCalls(), 'no marker call on a hook success').toBe(0)
+    expect(fs.existsSync(markDir()), 'the marker directory was never created').toBe(false)
+    expect(fs.existsSync(path.join(_testDataDir, LOCK_HOLDER_LOG_NAME)), 'the holder log was never created').toBe(false)
+  })
+
+  it('records a holder row with no holders when a lock refuses the hook stat write', async () => {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = host
+    expect(getHarnessName(), 'the override names this host in this row').toBe(host)
+    limitDbWaitsForHook()
+    getGlobalDb()
+    const input = hookInput()
+    const blocker = new Database(globalDbFile())
+    blocker.pragma('busy_timeout = 0')
+    blocker.exec('BEGIN EXCLUSIVE')
+    try {
+      await relayInProcess(input.event, input.payload)
+    } finally {
+      blocker.exec('ROLLBACK')
+      blocker.close()
+    }
+
+    expect(markCalls(), 'the hook marked nothing even though its write was refused').toBe(0)
+    expect(holderRows(), 'the refused hook write is named in the holder log').toContainEqual(
+      expect.objectContaining({ kind: expect.stringMatching(/^hook:/), holders: [] }),
+    )
   })
 })
