@@ -134,6 +134,9 @@ export async function loadNearMiss(): Promise<void> {
 /** Maximum file size (10 MB) to inspect on an edit failure to avoid memory stalls. */
 const MAX_EDIT_DIAGNOSE_BYTES = 10 * 1024 * 1024
 
+// limit: size searched for an edit's place when the file is stale or unread. revisit-when: hook p95 over budget at 1 MB.
+export const MAX_READ_LOCATE_BYTES = 1024 * 1024
+
 /** Every `old_string` an edit tool call carried: the single key under any host's spelling (Claude Code `old_string`, Copilot CLI `old_str`, a bare `target`, Antigravity `TargetContent`), then each `edits[]` entry of a MultiEdit. Empty strings are dropped, since they match everywhere. */
 function editOldStrings(event: HookEvent): string[] {
   const input = event.toolInput
@@ -155,6 +158,59 @@ function editOldStrings(event: HookEvent): string[] {
   return out
 }
 
+/** Which half of the harness's read-before-write guard a failure is, by the classifier's own reasons (not matched again here), or null for any other failure. */
+function readRequirement(toolName: string, errorText: string): EditNearMiss.ReadRequirement | null {
+  const { reason } = classifyToolError(toolName, errorText)
+  return reason === 'file_not_read_yet' ? 'never-read' : reason === 'file_modified_since_read' ? 'changed-since-read' : null
+}
+
+/** Up to three 1-based lines of the file that contain `oldString`'s first line, when that line has at least ten characters: an `old_string` that starts right and drifts later is compared with the disk from there. */
+function similarLineNumbers(fileContent: string, oldString: string): number[] {
+  const firstLine = oldString.split(/\r?\n/)[0]?.trim() ?? ''
+  const found: number[] = []
+  if (firstLine.length < 10) return found
+  const fileLines = sourceLines(fileContent)
+  for (let i = 0; i < fileLines.length; i++) {
+    const lineText = fileLines[i]
+    if (lineText !== undefined && lineText.includes(firstLine)) {
+      found.push(i + 1)
+      if (found.length >= 3) break
+    }
+  }
+  return found
+}
+
+/** Lines in `text`: a trailing line break ends the last line rather than opening an empty one. */
+function countLines(text: string): number {
+  return sourceLines(text).length - (text.endsWith('\n') ? 1 : 0)
+}
+
+/** The place a stale or unread edit's read names: where the edit lands in `fileContent`, clamped to the file; null when it says nowhere. */
+function locateReadPlace(fileContent: string, oldStrings: readonly string[]): { at: EditNearMiss.LineRange; exact: boolean; lineCount: number } | null {
+  const place = locateEdit(fileContent, oldStrings)
+  if (place === null) return null
+  const lineCount = Math.max(1, countLines(fileContent))
+  return { at: { startLine: place.at.startLine, endLine: Math.min(place.at.endLine, lineCount) }, exact: place.exact, lineCount }
+}
+
+/** Where an edit lands in the file now, so the read it needs can be narrow: `old_string`'s own place, else its closest near miss, else its first line's. Null when the file says nowhere. */
+function locateEdit(fileContent: string, oldStrings: readonly string[]): { at: EditNearMiss.LineRange; exact: boolean } | null {
+  const lineIndex = buildLineIndex(fileContent)
+  for (const candidate of oldStrings) {
+    const idx = fileContent.indexOf(candidate)
+    if (idx !== -1) return { at: { startLine: offsetToLine(lineIndex, idx), endLine: offsetToLine(lineIndex, idx + candidate.length - 1) }, exact: true }
+  }
+  for (const candidate of oldStrings) {
+    const hit = nearMissLib?.findNearMiss(fileContent, candidate)?.hits[0]
+    if (hit !== undefined) return { at: { startLine: hit.startLine, endLine: hit.endLine }, exact: false }
+  }
+  for (const candidate of oldStrings) {
+    const startLine = similarLineNumbers(fileContent, candidate)[0]
+    if (startLine !== undefined) return { at: { startLine, endLine: startLine + countLines(candidate) - 1 }, exact: false }
+  }
+  return null
+}
+
 /** Inspect an Edit tool failure and generate actionable, surgical guidance. When an agent fails an edit because `old_string` matches multiple locations or zero locations, the raw harness error ("Multiple matches found") provides no line numbers or context, causing blind retry loops. This helper inspects the file on disk to report the exact match counts and line numbers so the agent can disambiguate immediately. */
 export function diagnoseEditFailure(event: HookEvent, errorText: string): string | null {
   const toolName = getToolName(event)
@@ -167,7 +223,8 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
   const isNotFound =
     /no match|not found|could not find|zero matches|string to replace.*not found/i.test(errorText)
 
-  if (!isMultiple && !isNotFound) {
+  const readState = isMultiple || isNotFound ? null : readRequirement(toolName, errorText)
+  if (!isMultiple && !isNotFound && readState === null) {
     return null
   }
 
@@ -188,28 +245,53 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
     const stat = statSync(absPath)
     if (stat.size > MAX_EDIT_DIAGNOSE_BYTES) return null
 
-    const fileContent = readFileSync(absPath, 'utf8')
+    const relDisplay = displaySafeText(relative(process.cwd(), absPath).replace(/\\/g, '/') || absPath)
+    const readWhole = (): string => readFileSync(absPath, 'utf8')
+    if (readState !== null) {
+      // Nothing to say when the near-miss module is unloaded: the harness's message already asks for a read.
+      if (nearMissLib === undefined) return null
+      const filePathKey = event.toolInput['file_path']
+      const rawPath = typeof filePathKey === 'string' ? filePathKey : filePath
+      // Over the cap nothing is read or searched: the read names no lines, since locating them scans the file.
+      const tooLarge = stat.size > MAX_READ_LOCATE_BYTES
+      const place = tooLarge ? null : locateReadPlace(readWhole(), oldStrings)
+      if (!tooLarge && place === null) return null
+      return nearMissLib.describeReadFirst({
+        state: readState,
+        display: relDisplay,
+        path: displaySafeText(rawPath),
+        via: typeof filePathKey === 'string' ? 'host-read' : 'token-goat-read',
+        place,
+      })
+    }
+
+    const fileContent = readWhole()
     // A MultiEdit names several old strings and the error text may not say which one failed, so take the first one the file cannot explain: absent for a not-found, repeated for a multiple-match.
     const oldString = oldStrings.length === 1 ? oldStrings[0] : oldStrings.find((candidate) => (isNotFound ? !fileContent.includes(candidate) : fileContent.indexOf(candidate) !== fileContent.lastIndexOf(candidate)))
     if (oldString === undefined) return null
-    const relDisplay = displaySafeText(relative(process.cwd(), absPath).replace(/\\/g, '/') || absPath)
 
     if (isMultiple) {
       const matchLines: number[] = []
+      const firstMatches: EditNearMiss.LineRange[] = []
       // One index over the file, reused by every match. Placing a match by slicing from character 0 and counting newlines costs the whole file per match, which is quadratic in the number of matches: a one-character `old_string` occurring 100,000 times in a 2 MB file took 1.7 s, and the cap above admits 10 MB. This runs inside a hook, so that time is paid by the harness before it can report a failed edit.
       const lineIndex = buildLineIndex(fileContent)
       let pos = 0
       while (pos < fileContent.length) {
         const idx = fileContent.indexOf(oldString, pos)
         if (idx === -1) break
-        matchLines.push(offsetToLine(lineIndex, idx))
-        pos = idx + Math.max(1, oldString.length)
+        const startLine = offsetToLine(lineIndex, idx)
+        matchLines.push(startLine)
+        const matchEnd = idx + Math.max(1, oldString.length)
+        if (firstMatches.length < (nearMissLib?.MAX_SPANS ?? 0)) firstMatches.push({ startLine, endLine: offsetToLine(lineIndex, matchEnd - 1) })
+        pos = matchEnd
       }
 
       if (matchLines.length > 1) {
         const lineList = matchLines.slice(0, 5).join(', ')
         const overflow = matchLines.length > 5 ? ` (+${matchLines.length - 5} more)` : ''
-        return `[token-goat] Edit failed: string matched ${matchLines.length} times in ${relDisplay} on lines ${lineList}${overflow}. Include 2-3 lines of surrounding context to make old_str unique.`
+        const head = `[token-goat] Edit failed: string matched ${matchLines.length} times in ${relDisplay} on lines ${lineList}${overflow}. Include 2-3 lines of surrounding context to make old_str unique.`
+        const spans = nearMissLib?.describeDuplicateSpans(fileContent, relDisplay, firstMatches) ?? null
+        return spans === null ? head : `${head}\n${spans}`
       }
     }
 
@@ -224,20 +306,11 @@ export function diagnoseEditFailure(event: HookEvent, errorText: string): string
       const nearAdvice = nearMiss === null ? null : nearMissLib?.describeNearMiss(fileContent, relDisplay, nearMiss) ?? null
       if (nearAdvice !== null) return nearAdvice
 
-      const firstLine = oldString.split(/\r?\n/)[0]?.trim() ?? ''
-      if (firstLine.length >= 10) {
-        const fileLines = sourceLines(fileContent)
-        const similarLines: number[] = []
-        for (let i = 0; i < fileLines.length; i++) {
-          const lineText = fileLines[i]
-          if (lineText !== undefined && lineText.includes(firstLine)) {
-            similarLines.push(i + 1)
-            if (similarLines.length >= 3) break
-          }
-        }
-        if (similarLines.length > 0) {
-          return `[token-goat] Edit failed: string not found in ${relDisplay}. A similar line was found on line ${similarLines.join(', ')} — view that range to copy exact text.`
-        }
+      const similarLines = similarLineNumbers(fileContent, oldString)
+      if (similarLines.length > 0) {
+        const spans = nearMissLib?.describeSimilarSpans(fileContent, relDisplay, similarLines, countLines(oldString)) ?? null
+        const found = `[token-goat] Edit failed: string not found in ${relDisplay}. A similar line was found on line ${similarLines.join(', ')}`
+        return spans === null ? `${found} — view that range to copy exact text.` : `${found}.\n${spans}`
       }
 
       return `[token-goat] Edit failed: string not found in ${relDisplay}. View the target lines to copy the exact current content and indentation.`
