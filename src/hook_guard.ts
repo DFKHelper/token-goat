@@ -16,7 +16,7 @@ export class HookCommandRewriteError extends Error {
 }
 
 /** Version token every guarded command starts with: a no-op, so a later build recognises both forms. */
-export const GUARD_VERSION = 4
+export const GUARD_VERSION = 5
 /** Last word of an argv-form hook command: the Node shim ignores it; guardVersionOf reads it. */
 export const ARGV_GUARD_MARKER = ['tg-guard-v', String(GUARD_VERSION)].join('')
 const SH_PREFIX = /^:\s+tg-guard-v(\d+)\s*;/
@@ -121,10 +121,9 @@ const caseShLead = (rule: AnswerRule): string =>
 const SH_HOLD_OK = '[ -f "$1" ] && [ -f "$2" ]'
 const SH_MKTEMP_TMP = '"$(mktemp /tmp/tg-guard.XXXXXX 2>/dev/null)"'
 const SH_TMP_IN_TMP = `set -- ${SH_MKTEMP_TMP} ${SH_MKTEMP_TMP}`
-// No $NAME word (Grok CLI rewrites it): $- picks the branch, keeping a host's noclobber; $2 is set for set -u.
+// No $NAME word (Grok CLI rewrites it). The subshell sets its own umask and noclobber; $2 is set for set -u.
 const SH_STDERR =
-  `set -- "$(mktemp 2>/dev/null)" ""; [ -f "$1" ] && case $- in *C*) true 2>/dev/null >"$1.o";; ` +
-  `*) set -C && true 2>/dev/null >"$1.o" && set +C || { set +C; false; } ;; esac && set -- "$1" "$1.o"; ` +
+  `set -- "$(mktemp 2>/dev/null)" ""; [ -f "$1" ] && (umask 077; set -C; true 2>/dev/null >"$1.o") && set -- "$1" "$1.o"; ` +
   `${SH_HOLD_OK} || { ${SH_RM_ERR}; ${SH_TMP_IN_TMP}; }; ` +
   `${SH_HOLD_OK} || { ${SH_RM_ERR}; set -- "" ""; }; exec 3>&2 4>&1; [ -z "$1" ] || exec 2>>"$1" >>"$2"`
 

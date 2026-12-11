@@ -54,7 +54,7 @@ function runGuard(dir: string, hookBody: string, host: Host = {}): GuardRun {
   const sibling = host.mktemp === 'hold-and-sibling' ? ': > "$f.o"\n' : ''
   fs.writeFileSync(
     path.join(dir, 'mktemp'),
-    `#!/bin/sh\necho x >> "${shPath(calls)}"\n${fails}f="${shPath(dir)}/hold.$$"\n: > "$f"\n${sibling}echo "$f"\n`,
+    `#!/bin/sh\necho x >> "${shPath(calls)}"\n${fails}f="${shPath(dir)}/hold.$$"\n: > "$f"\nchmod 600 "$f"\n${sibling}echo "$f"\n`,
     { mode: 0o755 },
   )
   fs.writeFileSync(path.join(dir, 'hook.sh'), hookBody)
@@ -144,6 +144,23 @@ describe('the guard prelude spends one mktemp per job, not two', () => {
       stderr: '',
       mktempCalls: 1,
     })
+  })
+
+  // win32 is skipped (NTFS has no POSIX modes); stdout must be an object, so the listing goes to a file.
+  it.runIf(process.platform !== 'win32')('both hold files are 0600 whatever the host umask', () => {
+    const dir = scratch()
+    const listing = path.join(dir, 'modes.txt')
+    const prev = process.umask(0o022)
+    try {
+      // Only the ten mode characters: macOS ls appends '@' to a file that carries extended attributes.
+      const list = `ls -l "${shPath(dir)}"/hold.* | awk '{print substr($1,1,10)}' > "${shPath(listing)}"\n`
+      const o = runGuard(dir, `${list}printf '%s' '{"ok":1}'\n`)
+      expect(o.stdout, 'the healthy hook answers, so the listing is not what reached stdout').toBe('{"ok":1}')
+      const modes = fs.readFileSync(listing, 'utf8').trim().split('\n')
+      expect(modes, 'the stderr hold and the stdout hold, each listed by mode').toEqual(['-rw-------', '-rw-------'])
+    } finally {
+      process.umask(prev)
+    }
   })
 
   runIf('a forwarded async marker under a host set -C is sent once, then the answer follows it', () => {

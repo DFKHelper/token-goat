@@ -698,6 +698,43 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     }
   })
 
+  // No signal before an entry's start time is recorded (ent_ours), not even in its registering tick.
+  it.skipIf(!bashAvailable)('taskkills no leg in the tick that registers it, before its start time is recorded', () => {
+    const got = runLib([
+      'K_N=1; K_PID[0]=424242; K_TOP[0]=424242; K_JOB[0]=""; K_START[0]=""; K_BORN[0]=$TICKS; K_GONE[0]=""',
+      'sync_pids() { :; }',
+      'proc_id() { SS=424242; ST=S; }',
+      'proc_is_same() { [[ "$1" == 424242 && "$2" == 424242 ]]; }',
+      'winpid_of() { W=777; }',
+      'WIN=1',
+      'rm -f "$DRIVER_DIR/tk.txt"',
+      'taskkill() { echo "$TICKS" >>"$DRIVER_DIR/tk.txt"; }',
+      'kill() { :; }',
+      'do_kill " 424242 "',
+      'echo "tk=$(head -n 1 "$DRIVER_DIR/tk.txt" 2>/dev/null)"',
+    ])
+    expect(got.tk, `the taskkill of a leg in the tick that registered it (empty: none sent): ${JSON.stringify(got)}`).toBe('1')
+  })
+
+  // Descendant registered in tick 1, its leg dead by tick 1: signaled only once anchored at tick 2.
+  it.skipIf(!bashAvailable)('signals no descendant before its start time is recorded, once its leg is gone', () => {
+    const got = runLib([
+      'K_N=2; K_PID[0]=424242; K_TOP[0]=424242; K_JOB[0]=""; K_START[0]=""; K_BORN[0]=-1; K_GONE[0]=""',
+      'K_PID[1]=425000; K_TOP[1]=424242; K_JOB[1]=""; K_START[1]=""; K_BORN[1]=1; K_GONE[1]=""',
+      'sync_pids() { :; }',
+      'proc_id() { SS=$1; ST=S; }',
+      'proc_is_same() { [[ "$1" == 425000 ]] || (( TICKS < 1 )); }',
+      'exec_continues() { return 1; }',
+      'winpid_of() { W=777; }',
+      'WIN=1',
+      'taskkill() { :; }',
+      'SIG=""; kill() { [[ "$1" == -KILL && "$2" == 425000 ]] && SIG+="K$2@$TICKS "; return 0; }',
+      'do_kill " 424242 "',
+      'echo "first=${SIG%% *}"',
+    ])
+    expect(got.first, `a descendant signaled before its start time was recorded (empty: none sent): ${JSON.stringify(got)}`).toBe('K425000@2')
+  })
+
   // An exec keeps pid and parent: a pid reused under another parent is refused, recorded, never signaled.
   it.skipIf(!bashAvailable)('refuses to re-anchor a pid reused under another parent, and never signals it', () => {
     const got = runLib([

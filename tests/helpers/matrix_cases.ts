@@ -48,13 +48,20 @@ export function run(
   args: string[],
   opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {},
 ): RunResult {
+  const cap = opts.timeout ?? 60000
+  const started = Date.now()
   const res = spawnSync(process.execPath, [BUNDLE, ...args], {
     cwd: opts.cwd ?? repo,
     env: opts.env ?? tgEnv(dataBase),
     encoding: 'utf8',
-    timeout: opts.timeout ?? 60000,
+    timeout: cap,
     ...(opts.input !== undefined ? { input: opts.input } : {}),
   })
+  // A step killed at its cap says so; otherwise the caller sees only `expected null to be 0`.
+  if (res.error !== undefined && 'code' in res.error && res.error.code === 'ETIMEDOUT') {
+    const elapsed = Date.now() - started
+    throw new Error(`step killed at cap after ${elapsed} ms (cap ${cap} ms): argv ${JSON.stringify(args)}`)
+  }
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' }
 }
 
