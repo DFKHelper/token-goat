@@ -16,7 +16,7 @@ export class HookCommandRewriteError extends Error {
 }
 
 /** Version token every guarded command starts with: a no-op, so a later build recognises both forms. */
-export const GUARD_VERSION = 4
+export const GUARD_VERSION = 5
 /** Last word of an argv-form hook command: the Node shim ignores it; guardVersionOf reads it. */
 export const ARGV_GUARD_MARKER = ['tg-guard-v', String(GUARD_VERSION)].join('')
 const SH_PREFIX = /^:\s+tg-guard-v(\d+)\s*;/
