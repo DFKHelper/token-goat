@@ -30,14 +30,14 @@ export function formatTerminalHit(hit: FusedSearchResult, rank: number): string 
   const lineRange = showMatch ? `:${hit.matchLine}` : wide ? `:${hit.lineStart}-${hit.lineEnd}` : `:${hit.lineStart}`;
   const loc = `${displaySafeText(hit.filePath)}${lineRange}`;
   const spanInfo = showMatch ? `${hit.lineStart}-${hit.lineEnd}` : '';
-  const symInfo = hit.name ? ` (${displaySafeText(hit.name)}${hit.kind ? ` · ${hit.kind}` : ''}${spanInfo ? ` ${spanInfo}` : ''})` : spanInfo ? ` (${spanInfo})` : '';
+  const symInfo = hit.name ? ` (${displaySafeText(hit.name)}${hit.kind ? ` · ${displaySafeText(hit.kind)}` : ''}${spanInfo ? ` ${spanInfo}` : ''})` : spanInfo ? ` (${spanInfo})` : '';
 
   const lines = [`${rank}. ${loc}${symInfo} ${hit.channels.join('+')}${hit.deleted === true ? `  ${DELETED_TAG}` : ''}`];
 
   // A one-line hit shows its text match too: the fused preview is the longest of its channels' previews, and a semantic chunk's opening outlengths a line windowed on the match.
   const shownPreview = hit.matchPreview && (showMatch || hit.matchLine === hit.lineStart) ? hit.matchPreview : hit.preview;
   if (shownPreview) {
-    const cleanPreview = redactReadText(shownPreview).replace(/\r?\n/g, ' ').slice(0, 120).trim();
+    const cleanPreview = displaySafeText(redactReadText(shownPreview).replace(/\r?\n/g, ' ').slice(0, 120)).trim();
     if (cleanPreview) lines.push(`   ${cleanPreview}`);
   }
 

@@ -117,39 +117,59 @@ describe('size questions route to tokens', () => {
   })
 })
 
-describe('explain briefs one definition outside test files', () => {
-  it('refuses a lone test-only definition and still briefs a lone source one', () => {
+describe('explain briefs one definition and notes when only test files define it', () => {
+  it('briefs a lone test-only definition and notes it after the via line', () => {
     indexed('tests/solo_only9r.test.ts', 'export function soloTest9r(): number {\n  return 3\n}\n')
-    expect(runAnswer({ question: 'what does soloTest9r do' })).toBe(1)
-    expectRefusal(/soloTest9r.*is not an indexed symbol outside test files/, /token-goat semantic "what does soloTest9r do"/, /token-goat search "soloTest9r" -p/)
+    expect(runAnswer({ question: 'what does soloTest9r do' })).toBe(0)
+    expect(firstLine()).toBe('via: token-goat brief tests/solo_only9r.test.ts::soloTest9r --limit 20')
+    expect(stdout.split('\n')[1]).toBe('defined only in test files: tests/solo_only9r.test.ts')
     stdout = ''
     stderr = ''
     expect(runAnswer({ question: 'what does routeOnly9r do' })).toBe(0)
     expect(firstLine()).toBe('via: token-goat brief route_def9r.ts::routeOnly9r --limit 20')
+    expect(stdout).not.toContain('defined only in test files')
+  })
+
+  it.each([
+    ['src/foo.test.ts', 'fooTest9r', 'export function fooTest9r(): number {\n  return 9\n}\n'],
+    ['pkg/x_test.go', 'xGoTest9r', 'package pkg\n\nfunc xGoTest9r() int {\n\treturn 9\n}\n'],
+  ])('notes a lone definition in %s', (rel, name, body) => {
+    indexed(rel, body)
+    expect(runAnswer({ question: `what does ${name} do` })).toBe(0)
+    expect(stdout.split('\n')[1]).toBe(`defined only in test files: ${rel}`)
+  })
+
+  it('does not note a definition in go_test.ts, which is product code', () => {
+    indexed('src/tool_filters/go_test.ts', 'export function goTestFilter(): number {\n  return 8\n}\n')
+    expect(runAnswer({ question: 'what does goTestFilter do' })).toBe(0)
+    expect(firstLine()).toBe('via: token-goat brief src/tool_filters/go_test.ts::goTestFilter --limit 20')
+    expect(stdout).not.toContain('defined only in test files')
   })
 
   it('briefs a lone definition in a test_-prefixed product file', () => {
     indexed('src/tool_filters/test_runners9r.ts', 'export function vitestFilter9r(): number {\n  return 4\n}\n')
     expect(runAnswer({ question: 'what does vitestFilter9r do' })).toBe(0)
     expect(firstLine()).toBe('via: token-goat brief src/tool_filters/test_runners9r.ts::vitestFilter9r --limit 20')
+    expect(stdout).not.toContain('defined only in test files')
   })
 
-  it('refuses a lone definition in a tests/ directory whose basename is not test-named', () => {
+  it('briefs a lone definition in a tests/ directory whose basename is not test-named, and notes it', () => {
     indexed('tests/helper_only9r.ts', 'export function dirOnly9r(): number {\n  return 5\n}\n')
-    expect(runAnswer({ question: 'what does dirOnly9r do' })).toBe(1)
-    expectRefusal(/dirOnly9r.*is not an indexed symbol outside test files/, /token-goat semantic "what does dirOnly9r do"/, /token-goat search "dirOnly9r" -p/)
+    expect(runAnswer({ question: 'what does dirOnly9r do' })).toBe(0)
+    expect(stdout.split('\n')[1]).toBe('defined only in test files: tests/helper_only9r.ts')
   })
 
-  it('refuses a lone definition in a root-level test_*.py file', () => {
+  it('briefs a lone definition in a root-level test_*.py file, and notes it', () => {
     indexed('test_x9r.py', 'def pyOnly9r():\n    return 6\n')
-    expect(runAnswer({ question: 'what does pyOnly9r do' })).toBe(1)
-    expectRefusal(/pyOnly9r.*is not an indexed symbol outside test files/, /token-goat semantic "what does pyOnly9r do"/, /token-goat search "pyOnly9r" -p/)
+    expect(runAnswer({ question: 'what does pyOnly9r do' })).toBe(0)
+    expect(stdout.split('\n')[1]).toBe('defined only in test files: test_x9r.py')
   })
 
-  it('briefs a file::symbol spec even when the symbol is test-only', () => {
+  it('briefs a file::symbol spec even when the symbol is test-only, and notes it', () => {
     indexed('tests/solo_spec9r.test.ts', 'export function specTest9r(): number {\n  return 7\n}\n')
     expect(runAnswer({ question: 'what does tests/solo_spec9r.test.ts::specTest9r do' })).toBe(0)
     expect(firstLine()).toBe('via: token-goat brief tests/solo_spec9r.test.ts::specTest9r --limit 20')
+    expect(stdout.split('\n')[1]).toBe('defined only in test files: tests/solo_spec9r.test.ts')
   })
 })
 
@@ -188,12 +208,21 @@ describe('an unresolved identifier runs an inline search', () => {
     expect(answerRows().slice(before)).toEqual(['answer:refused unresolved'])
   })
 
-  it('strips terminal escapes from a hit preview before it reaches stderr', async () => {
+  it('escapes terminal escapes in a hit preview before it reaches stderr', async () => {
     // HAND-DERIVED: a CSI erase-display sequence inside a repo line, which a terminal would act on if it reached stderr raw.
     indexed('route_esc9r.md', '# Route Esc 9r\n\nrouting Esc9r \u001b[2J keeps the escape in the preview\n')
     expect(await runAnswerAsync({ question: 'Callers of Esc9r' })).toBe(1)
-    expect(stderr).toContain('keeps the escape in the preview')
+    expect(stderr).toContain('routing Esc9r \\x1b[2J keeps the escape in the preview')
     expect(stderr).not.toContain('\u001b')
+  })
+
+  it('keeps a hit that follows a preview with an unterminated OSC on stderr', async () => {
+    // HAND-DERIVED: an OSC title sequence with no terminator in one repo file; a second file holds a plain hit on the same query.
+    indexed('route_osc_a9r.md', '# Route Osc A 9r\n\nosc \u001b]0;title zzOsc9r\n')
+    indexed('route_osc_z9r.md', '# Route Osc Z 9r\n\nsecond zzOsc9r plain line\n')
+    expect(await runAnswerAsync({ question: 'Callers of zzOsc9r' })).toBe(1)
+    expect(stderr).toContain('second zzOsc9r plain line')
+    expect(stderr).toContain('osc \\x1b]0;title zzOsc9r')
   })
 
   it('refuses with stdout empty when the search finds nothing', async () => {

@@ -24,7 +24,6 @@ import { type AnswerRoute, recordStat } from './stats.js'
 import { formatCommandError } from './command_error.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { redactReadText } from './fence_cap.js'
-import { stripAnsiEscapes } from './render/ansi.js'
 
 export interface AnswerOptions {
   question: string
@@ -276,10 +275,19 @@ function soleNonTestDef(picks: DefinitionPick[]): DefinitionPick | null {
   return kept.length === 1 ? (kept[0] ?? null) : null
 }
 
-// test_ names count only in Python: src/tool_filters/test_runners.ts is product code.
-/** Lone-definition test file: tests?/ dirs, .test./.spec./_test. paths, or test_*.py basenames. */
+// Only Go and Python suffixes count as _test, so go_test.ts is product code; test_ counts only in Python.
+/** Test-only path: tests?/ dir, .test./.spec. basename, _test.go/_test.py basename, or test_*.py basename. */
 function isTestOnlyPath(p: string): boolean {
-  return /(^|[/\\])tests?[/\\]/i.test(p) || /\.(test|spec)\.|_test\.|(^|[/\\])test_[^/\\]*\.py$/i.test(p)
+  return /(^|[/\\])tests?[/\\]/i.test(p) || /(^|[/\\])[^/\\]*[.](test|spec)[.][^/\\]*$/i.test(p) || /(^|[/\\])[^/\\]*_test[.](go|py)$/i.test(p) || /(^|[/\\])test_[^/\\]*[.]py$/i.test(p)
+}
+
+/** The note naming a symbol whose every definition sits in a test file; null when one does not. */
+function testOnlyDefsNote(name: string, rootDir: string): string | null {
+  const defs = collectSymbolDefs(name, rootDir)
+  if (defs.length === 0 || !defs.every((d) => isTestOnlyPath(d.filePath))) return null
+  const paths = [...new Set(defs.map((d) => displaySafeText(toDisplayPath(rootDir, d.filePath))))]
+  const more = paths.length - 5
+  return `defined only in test files: ${paths.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}`
 }
 
 /** A word bash and PowerShell both pass on as written: no whitespace, no shell syntax, no `,` (PowerShell's array operator, which turns `a,b` into two arguments) and no leading `@` (PowerShell splatting). */
@@ -312,7 +320,7 @@ function answerGraph(intent: 'callers' | 'impact', subject: string, resolved: { 
   return routed('impact', runImpact({ symbol: spec, top: ANSWER_DELEGATE_LIMIT }))
 }
 
-/** Briefs one definition outside test files (or a `file::symbol` spec); anything else refuses. */
+/** Briefs one definition, noting it when only test files define it; ambiguous names refuse. */
 function answerExplain(question: string, subject: string, rootDir: string): number | UnresolvedIdentifier {
   let target: { name: string; file: string; qualifier?: string } | null = null
   if (subject.includes('::')) {
@@ -324,9 +332,8 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
     const picks = defs.length > 1 ? picksFor(subject, defs) : []
     const sole = soleNonTestDef(picks)
     if (defs.length > 1 && sole === null) return refuseAmbiguousDefs(subject, picks, rootDir, 'brief')
-    // Brief one lone definition only outside test files (docs/cli.md); a test-only copy refuses below.
     const lone = defs.length === 1 ? defs[0] : undefined
-    target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined && !isTestOnlyPath(lone.filePath) ? { name: lone.name, file: lone.filePath } : null
+    target = sole !== null ? { name: subject, file: sole.file, qualifier: sole.qualifier } : lone !== undefined ? { name: lone.name, file: lone.filePath } : null
     if (target === null) {
       const file = resolveSubject(subject, 'file-only')
       if (file?.kind === 'file') return refuseFileNeedsSymbol(subject, 'explain', toDisplayPath(rootDir, file.path))
@@ -334,12 +341,13 @@ function answerExplain(question: string, subject: string, rootDir: string): numb
         const first = toDisplayPath(rootDir, file.candidates[0] ?? '')
         return refuse('ambiguous', `${echoedValue(subject)} names ${file.candidates.length} files in this project`, `token-goat outline ${viaArg(first)}`, `token-goat search ${quotedArg(subject)} -p`)
       }
-      if (lone !== undefined) return refuseUnresolved(question, subject, 'an indexed symbol outside test files')
     }
   }
   if (target === null) return unresolvedIdentifier(question, subject, 'an indexed symbol')
   const spec = `${toDisplayPath(rootDir, target.file)}::${target.qualifier ?? target.name}`
   emit(`via: token-goat brief ${viaArg(displaySafeText(spec))} --limit ${ANSWER_DELEGATE_LIMIT}`)
+  const testNote = testOnlyDefsNote(target.name, rootDir)
+  if (testNote !== null) emit(testNote)
   return routed('brief', runBrief({ spec, limit: ANSWER_DELEGATE_LIMIT, projectRoot: rootDir }))
 }
 
@@ -509,8 +517,7 @@ async function answerBySearch(req: UnresolvedIdentifier): Promise<number> {
   // A search hit is a near match, not an answer: refuse, then print the hits on stderr below it.
   const refused = refuseUnresolved(req.question, req.subject, req.what, ' (the search hits below are not an answer)')
   emitErr(`via: token-goat search ${viaArg(displaySafeText(req.subject))} -p -c ${ANSWER_SEARCH_CHANNELS.join(',')} --limit ${ANSWER_SEARCH_LIMIT}`)
-  // Hit previews are file text: strip terminal escapes before redacting the joined output.
-  emitErr(redactReadText(stripAnsiEscapes([`${note}${header}`, ...hits].join('\n'))))
+  emitErr(redactReadText([`${note}${header}`, ...hits].join('\n')))
   return refused
 }
 
