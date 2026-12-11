@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { summarize, type StatsSummary } from './stats.js'
 import { renderStats, renderShortStats } from './stats_report.js'
 import { renderHookLatencyStats } from './hook_latency.js'
-import { scanWriteMarks } from './db_write_marks.js'
+import { readLockHolderSummary, scanWriteMarks } from './db_write_marks.js'
 import { queryProcessStartTime } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { getSessionFiles } from './session.js'
@@ -199,14 +199,16 @@ export function runStats(opts: StatsOptions = {}): void {
     return
   }
   const window = opts.windowDays ?? 30
+  // summarize() opens no lock-holder log: the holders are read here, once, for every surface.
+  const lockHolders = readLockHolderSummary(opts.homeDir, window)
 
   if (opts.json === true) {
-    const summary = summarize(window, undefined, opts.homeDir)
+    const summary = { ...summarize(window, undefined, opts.homeDir), lock_holders: lockHolders }
     process.stdout.write(displaySafeJson({ ...statsJsonPayload(summary), lock_holder_marks }, 0) + '\n')
     return
   }
 
-  const renderOpts: Parameters<typeof renderStats>[0] = { windowDays: window }
+  const renderOpts: Parameters<typeof renderStats>[0] = { windowDays: window, lockHolders }
   if (opts.homeDir !== undefined) {
     renderOpts.homeDir = opts.homeDir
   }

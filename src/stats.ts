@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
 import { getDb, isReadOnlyDb, WAL_SIZE_LIMIT_PRAGMA, writeMarkDirFor } from './db.js'
-import { isLockContention, readLockHolderSummary, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
+import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
 import { VERSION } from './version.js'
@@ -1340,7 +1340,8 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     totals_unknown_reason: totalsUnknownReason,
     db_missing: dbMissing,
     write_failures: readStatsWriteFailures(homeDir),
-    lock_holders: readLockHolderSummary(homeDir, windowDays),
+    // Left null: runStats reads lock-holders.log once and hands the holders to each surface.
+    lock_holders: null,
   }
 }
 

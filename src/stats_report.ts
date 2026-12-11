@@ -4,7 +4,7 @@ import { renderStats as richRenderStats } from './render/stats_renderer.js'
 import { fmtBytes } from './render/ansi.js'
 import { displaySafeText } from './paths.js'
 import type { StatsData } from './render/types.js'
-import { lockHoldersLine } from './db_write_marks.js'
+import { lockHoldersLine, type LockHolderSummary } from './db_write_marks.js'
 import { PRICING_VERSION_UNRECORDED, SOURCE_HINT, hasMixedPricingEras, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
 import { countNoun } from './util.js'
 import { VERSION } from './version.js'
@@ -236,10 +236,17 @@ function _buildStatsData(summary: StatsSummary, windowDays: number): StatsData {
   }
 }
 
+type StatsRenderOpts = { windowDays?: number; homeDir?: string; lockHolders?: LockHolderSummary | null }
+
+// runStats reads the holders once and passes them in; summarize() no longer reads lock-holders.log.
+function summarizeWithHolders(windowDays: number, opts: StatsRenderOpts | undefined): StatsSummary {
+  return { ...summarize(windowDays, undefined, opts?.homeDir), lock_holders: opts?.lockHolders ?? null }
+}
+
 /** Bare ``token-goat stats`` default: totals + hints only, no by-source/ by-command/by-day breakdown. On a TTY this uses the same rich header + KPI section as ``--full`` (just without the detail sections); on a pipe it stays flat plain text. */
-export function renderShortStats(opts?: { windowDays?: number; homeDir?: string; force?: boolean }): void {
+export function renderShortStats(opts?: StatsRenderOpts & { force?: boolean }): void {
   const windowDays = opts?.windowDays ?? 30
-  const summary = summarize(windowDays, undefined, opts?.homeDir)
+  const summary = summarizeWithHolders(windowDays, opts)
 
   if (summary.total_events === 0 && summary.hook_calls === 0 && !_totalsUnknown(summary)) {
     console.log(noStatsMessage(windowDays, opts?.homeDir))
@@ -259,9 +266,9 @@ export function renderShortStats(opts?: { windowDays?: number; homeDir?: string;
   _printWriteFailures(summary)
 }
 
-export function renderStats(opts?: { windowDays?: number; homeDir?: string }): void {
+export function renderStats(opts?: StatsRenderOpts): void {
   const windowDays = opts?.windowDays ?? 30
-  const summary = summarize(windowDays, undefined, opts?.homeDir)
+  const summary = summarizeWithHolders(windowDays, opts)
 
   if (summary.total_events === 0 && summary.hook_calls === 0 && !_totalsUnknown(summary)) {
     console.log(noStatsMessage(windowDays, opts?.homeDir))
