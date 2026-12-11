@@ -91,6 +91,16 @@ describe('a name defined once outside tests is picked, not refused as ambiguous'
     expect(runAnswer({ question: 'Callers of routeDupe9r' })).toBe(1)
     expectRefusal(/routeDupe9r.*2 definitions/, /token-goat callers \S+/, /token-goat outline dupe_a9r\.ts/)
   })
+
+  // HAND-DERIVED: the same name in two test files and no source copy, so no definition is the one to brief.
+  it('refuses a name defined in two test files, and lists both paths', () => {
+    indexed('tests/a.test.ts', 'export function makeFixture(): number {\n  return 1\n}\n')
+    indexed('tests/b.test.ts', 'export function makeFixture(): number {\n  return 2\n}\n')
+    expect(runAnswer({ question: 'what does makeFixture do' })).toBe(1)
+    expectRefusal(/makeFixture.*2 definitions/, /token-goat brief "tests\/(a|b)\.test\.ts::makeFixture"/, /token-goat outline tests\/(a|b)\.test\.ts/)
+    expect(stderr).toContain('tests/a.test.ts::makeFixture')
+    expect(stderr).toContain('tests/b.test.ts::makeFixture')
+  })
 })
 
 describe('size questions route to tokens', () => {
@@ -130,9 +140,12 @@ describe('explain briefs one definition and notes when only test files define it
     expect(stdout).not.toContain('defined only in test files')
   })
 
+  // HAND-DERIVED: one-line definitions; the file's path shape (test folder, basename) is the only input under test.
   it.each([
     ['src/foo.test.ts', 'fooTest9r', 'export function fooTest9r(): number {\n  return 9\n}\n'],
+    ['src/foo.spec.ts', 'fooSpec9r', 'export function fooSpec9r(): number {\n  return 9\n}\n'],
     ['pkg/x_test.go', 'xGoTest9r', 'package pkg\n\nfunc xGoTest9r() int {\n\treturn 9\n}\n'],
+    ['pkg/x_test.py', 'xPyTest9r', 'def xPyTest9r():\n    return 9\n'],
   ])('notes a lone definition in %s', (rel, name, body) => {
     indexed(rel, body)
     expect(runAnswer({ question: `what does ${name} do` })).toBe(0)
