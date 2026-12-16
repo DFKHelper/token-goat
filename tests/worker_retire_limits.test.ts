@@ -11,7 +11,7 @@ import { closeDb, getDb } from '../src/db.js'
 import { appendDirtyQueuePaths, dirtyQueuePathFor, pendingDirtyPathKeys, readPendingDirtyPathsStrict, type DirtyQueueReadIo } from '../src/dirty_queue.js'
 import { normalizePath } from '../src/paths.js'
 import { resolveMaxLifetimeMs, resolveMaxRssBytes, runWorkerLoop, type WorkerRetirePolicy } from '../src/worker.js'
-import { workerErrorLogPath, workerPidPath } from '../src/worker_lifecycle.js'
+import { readPidFile, reclaimWorkerPidFile, workerErrorLogPath, workerPidPath } from '../src/worker_lifecycle.js'
 
 // The model download is held, so no embed starts and an idle point is reachable.
 const embedHold = vi.hoisted(() => ({ held: true }))
@@ -406,7 +406,7 @@ describe('a ceiling retire re-checks the queue after it removes its pid file', (
     expect(pendingDirtyPathKeys(dir).size, 'the edit is left for the claimant to drain').toBe(1)
   })
 
-  it('retires with the edit queued and no pid file when the re-claim write fails', async () => {
+  it('retires with the edit queued and leaves an empty pid file that reads as not running', async () => {
     const dir = scratch()
     fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
     const changed = path.join(dir, 'changed.ts')
@@ -431,8 +431,21 @@ describe('a ceiling retire re-checks the queue after it removes its pid file', (
     const loop = runWorkerLoop(dir, 5, () => false, retire)
 
     expect(await outcomeAfterCycles(loop, 6), 'a failed re-claim retires the worker').toBe('retired')
-    expect(fs.existsSync(workerPidPath(dir)), 'no empty pid file is left for the next producer').toBe(false)
+    expect(fs.existsSync(workerPidPath(dir)), 'the failed write leaves its pid file for the next producer').toBe(true)
+    expect(fs.readFileSync(workerPidPath(dir), 'utf8'), 'and that file is empty').toBe('')
+    expect(readPidFile(dir), 'the reader ensureWorkerAlive uses reads it as not running').toBeNull()
     expect(pendingDirtyPathKeys(dir).size, 'the edit stays queued for the next producer').toBe(1)
+  })
+
+  it('a failed open leaves another claimant pid file byte-identical', () => {
+    const dir = scratch()
+    // Another claimant's exclusive create has landed and it has not written its pid yet.
+    fs.writeFileSync(workerPidPath(dir), '')
+    const before = fs.readFileSync(workerPidPath(dir))
+
+    expect(() => reclaimWorkerPidFile(dir, process.pid, () => { throw fsError('EPERM') }), 'the failed open rethrows').toThrow('EPERM')
+    expect(fs.existsSync(workerPidPath(dir)), 'the other claimant file is not removed').toBe(true)
+    expect(fs.readFileSync(workerPidPath(dir)).equals(before), 'and it stays byte-identical').toBe(true)
   })
 })
 
