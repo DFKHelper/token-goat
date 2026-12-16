@@ -39,7 +39,7 @@ import { failedAtOf } from './model_download_gate.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, type DirtyQueueReadIo } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
@@ -1018,13 +1018,21 @@ export async function runWorkerLoop(
   }
   // Past a ceiling. Asked only at an idle point, so a drain in progress is never cut short.
   const overCeiling = (): boolean => clockMs() - lifetimeStartMs > maxLifetimeMs || rssBytes() > maxRssBytes
+  // Last unreadable-queue message logged: an unchanged failure repeats on every idle poll, so it is logged once.
+  let queueReadFailure: string | null = null
   // An edit queued after this cycle's drain is not in `processed`; retiring over it would strand it.
   const queuedEditPending = (): boolean => {
     try {
-      return readPendingDirtyPathsStrict(dir, retire?.dirtyQueueIo).length > 0
+      const pending = readPendingDirtyPathsStrict(dir, retire?.dirtyQueueIo).length > 0
+      queueReadFailure = null
+      return pending
     } catch (err) {
       // Fail closed: a queue that cannot be read may hold an edit, so the worker stays up.
-      appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not read the dirty queue: ${extractErrorMessage(err)}\n`)
+      const message = extractErrorMessage(err)
+      if (message !== queueReadFailure) {
+        queueReadFailure = message
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not read the dirty queue: ${message}\n`)
+      }
       return true
     }
   }
@@ -1157,7 +1165,14 @@ export async function runWorkerLoop(
       } catch (err) {
         appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not clear the health-check marker: ${extractErrorMessage(err)}\n`)
       }
-      break
+      // An append that landed after the check is seen here: re-claim the pid file once and drain it.
+      let reclaimed = false
+      try {
+        reclaimed = queuedEditPending() && reclaimWorkerPidFile(dir, process.pid)
+      } catch (err) {
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not re-claim the pid file: ${extractErrorMessage(err)}\n`)
+      }
+      if (!reclaimed) break
     }
     // Nothing to drain, nothing to embed, for the whole idle period: leave. The exit handler removes the pid file, and the next enqueue's ensureWorkerAlive starts a fresh daemon, so an abandoned data dir stops costing a process while a live one loses nothing but its housekeeping.
     if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) break // queued files drain first

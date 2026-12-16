@@ -286,6 +286,91 @@ describe('the daemon keeps a ceiling retire for a queue it cannot read', () => {
     expect(await outcomeAfterCycles(loop, 3), 'an unreadable queue does not keep the worker past its idle period').toBe('retired')
     expect(fs.existsSync(workerPidPath(dir)), 'the ceiling did not retire it, so this was the idle exit and the pid file stays').toBe(true)
   })
+
+  it('logs an unreadable queue once for this state, however many idle polls pass over the ceiling', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(dir)), { recursive: true })
+    fs.writeFileSync(dirtyQueuePathFor(dir), '')
+    const io: DirtyQueueReadIo = {
+      ...realDirtyQueueIo,
+      readText: (file) => {
+        if (file === dirtyQueuePathFor(dir)) throw fsError('EPERM')
+        return fs.readFileSync(file, 'utf8')
+      },
+    }
+    expect(await ceilingOutcome(dir, io), 'past the lifetime ceiling an unreadable dirty.txt keeps the loop running').toBe('running')
+    const refusals = errorLog(dir).split('\n').filter((line) => line.includes('retire could not read the dirty queue'))
+    expect(refusals, 'the refused retire is logged once for this state, not once per idle poll').toHaveLength(1)
+    expect(refusals[0], 'and the logged line is not rewritten with a repeat count on each poll').not.toMatch(/repeated/)
+  })
+})
+
+describe('a ceiling retire re-checks the queue after it removes its pid file', () => {
+  it('re-claims the pid file for an edit that lands in the window, then drains it before retiring', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const changed = path.join(dir, 'changed.ts')
+    fs.writeFileSync(changed, 'export function changed(): number {\n  return 1\n}\n')
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(dir)), { recursive: true })
+    fs.writeFileSync(dirtyQueuePathFor(dir), '')
+    // The producer's append lands after the check has read the queue empty and before the pid file is removed.
+    let checkReads = 0
+    const io: DirtyQueueReadIo = {
+      ...realDirtyQueueIo,
+      readText: (file) => {
+        // The drain may have claimed the queue file away already, so a missing file reads as empty before the append.
+        const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+        if (file === dirtyQueuePathFor(dir) && checkReads++ === 0) appendDirtyQueuePaths(dir, [changed])
+        return text
+      },
+    }
+    // The first clock read takes the lifetime start at 0; every later read is past the ceiling.
+    let reads = 0
+    const clockMs = (): number => (reads++ === 0 ? 0 : 5_000)
+    const retire = { ...policy({ clockMs, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }), dirtyQueueIo: io }
+    const loop = runWorkerLoop(dir, 5, () => false, retire)
+
+    expect(await outcomeAfterCycles(loop, 6), 'past its lifetime ceiling the worker retires once the window edit is drained').toBe('retired')
+    expect(pendingDirtyPathKeys(dir).size, 'the edit that landed in the window is drained, not stranded').toBe(0)
+    const db = getDb(path.join(dir, 'global.db'))
+    const indexed = (db.prepare('SELECT COUNT(*) AS n FROM symbols WHERE name = ?').get('changed') as { n: number }).n
+    expect(indexed, 'the edited file is indexed before the loop returns').toBe(1)
+    expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on the final retirement').toBe(false)
+  })
+
+  it('exits without touching the pid file when another claimant takes the slot before the re-claim', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const changed = path.join(dir, 'changed.ts')
+    fs.writeFileSync(changed, 'export function changed(): number {\n  return 1\n}\n')
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(dir)), { recursive: true })
+    fs.writeFileSync(dirtyQueuePathFor(dir), '')
+    const otherPid = 987654
+    // Queue read 1 is the check, before the append; queue read 2 is the re-check, after another claimant wrote its pid.
+    let queueReads = 0
+    const io: DirtyQueueReadIo = {
+      ...realDirtyQueueIo,
+      readText: (file) => {
+        const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+        if (file === dirtyQueuePathFor(dir)) {
+          queueReads++
+          if (queueReads === 1) appendDirtyQueuePaths(dir, [changed])
+          if (queueReads === 2) fs.writeFileSync(workerPidPath(dir), `${otherPid}\n`)
+        }
+        return text
+      },
+    }
+    let reads = 0
+    const clockMs = (): number => (reads++ === 0 ? 0 : 5_000)
+    const retire = { ...policy({ clockMs, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }), dirtyQueueIo: io }
+    const loop = runWorkerLoop(dir, 5, () => false, retire)
+
+    expect(await outcomeAfterCycles(loop, 6), 'the worker exits once it finds another claimant holding the slot').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'the other claimant pid file is left in place').toBe(true)
+    expect(fs.readFileSync(workerPidPath(dir), 'utf8').trim(), 'and it still names that claimant').toBe(String(otherPid))
+    expect(pendingDirtyPathKeys(dir).size, 'the edit is left for the claimant to drain').toBe(1)
+  })
 })
 
 describe('readPendingDirtyPathsStrict', () => {

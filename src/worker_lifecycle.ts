@@ -547,6 +547,16 @@ export function claimWorkerPidFile(dir: string, pid: number): boolean {
   return withFileLock(`${pidPath}.reclaim`, () => reclaimStalePidFile(dir, pid), { waitMs: 0 }) ?? false
 }
 
+/** Re-claim the pid file this daemon removed on a ceiling retire; false when another claimant holds it. */
+export function reclaimWorkerPidFile(dir: string, pid: number): boolean {
+  if (createPidFileExclusive(workerPidPath(dir), pid) === 'created') {
+    removeDisplacedNote(dir)
+    return true
+  }
+  // Not created: another claimant holds the file, or our own removal failed and it still names this pid.
+  return readPidFile(dir) === pid
+}
+
 /** An outer startup owner launches the daemon itself, without a bootstrap. */
 export function claimCurrentWorker(dir: string): boolean {
   if (process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] === '1') return false
