@@ -32,6 +32,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **An idle worker now exits even when sweeps keep re-offering unchanged files.** A sweep that queued files counted as work, so a file offered again every window kept the worker running for good. Queued files now get one drain cycle; a drain that finds them unchanged does not count as work.
 - **A repeated sweep no longer adds a path the queue already holds.** Each sweep re-offered every drifted file still waiting in the queue, so the queue file grew by a line per file each window, and every drain re-read the duplicates. A path already in the live queue or in a `.draining` file is now skipped and counted as already pending.
 - **A passed ceiling lets the next edit start a fresh worker at once.** A worker that retired past its lifetime or memory ceiling left its health-check marker fresh, so an edit within five minutes of it queued its work and waited out the window before a worker started. Retiring past a ceiling now clears the marker, and the next edit starts a fresh worker. A second edit before that worker claims its pid file still starts no second one.
+- **A `TG_WORKER_*` limit with trailing text or padding now keeps its default.** `TG_WORKER_IDLE_EXIT_MS`, `TG_WORKER_MAX_LIFETIME_MS` and `TG_WORKER_MAX_RSS_BYTES` were read with `parseInt`, so `2G` became 2, `1h` became 1, `1e9` became 1 and ` 5 ` became 5. Only plain digits are read now; any other value falls back to the default.
 
 ### Changed
 

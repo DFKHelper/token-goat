@@ -890,7 +890,8 @@ const DEFAULT_MAX_RSS_BYTES = 1024 * 1024 * 1024
 
 /** A positive integer from the environment variable `name`, else `fallback`; anything else is ignored. */
 function positiveIntEnv(name: string, fallback: number): number {
-  const parsed = parseInt(process.env[name] ?? '', 10)
+  const raw = process.env[name] ?? ''
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : NaN
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
 }
 

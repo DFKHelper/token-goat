@@ -200,7 +200,7 @@ describe('the ceilings resolve from their environment variables', () => {
     })
   })
 
-  it.each(['', 'soon', '0', '-5'])('ignores the environment value %j and keeps the defaults', (bad) => {
+  it.each(['', 'soon', '0', '-5', '1e9', '2G', '1h', ' 5 '])('ignores the environment value %j and keeps the defaults', (bad) => {
     withEnv({ TG_WORKER_MAX_LIFETIME_MS: bad, TG_WORKER_MAX_RSS_BYTES: bad }, () => {
       expect(resolveMaxLifetimeMs(), 'lifetime falls back to 24 hours').toBe(24 * 60 * 60 * 1000)
       expect(resolveMaxRssBytes(), 'rss falls back to 1 GiB').toBe(1024 * 1024 * 1024)
