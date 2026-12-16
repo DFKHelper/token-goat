@@ -113,4 +113,24 @@ describe('a project whose root sits under a tests/ ancestor', () => {
       rmSync(base, { recursive: true, force: true })
     }
   })
+
+  it('a --filter of ^src/ selects the root-relative source file, not its tests/ importer', () => {
+    const base = mkdtempSync(join(tmpdir(), 'tg-tests-ancestor-'))
+    const root = join(base, 'tests', 'proj')
+    const src = join(root, 'src')
+    try {
+      mkdirSync(src, { recursive: true })
+      mkdirSync(join(root, 'tests'), { recursive: true })
+      writeFileSync(join(root, 'package.json'), '{ "name": "proj" }\n')
+      const def = join(src, 'def.ts')
+      writeFileSync(def, 'export const filterTargetValue = 1\n')
+      writeFileSync(join(root, 'tests', 'foo.test.ts'), "import { filterTargetValue } from '../src/def.js'\nexport const t = filterTargetValue\n")
+      gitInit(root)
+      // The seed is reached at hop 0; the importer is one hop out and does not start with src/.
+      const affected = computeAffected({ files: [def], cwd: src, filter: '^src/' })
+      expect(affected.testFiles, '--filter ^src/ did not select exactly the root-relative source file').toEqual(['src/def.ts'])
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
 })
