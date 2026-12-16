@@ -293,10 +293,16 @@ export interface ResidentRow {
   bundle: string
 }
 
+/** An unattributed process; `either` when a hidden command line may be a worker or a hook server. */
+interface UnjudgedResident {
+  pid: number
+  kind: ResidentKind | 'either'
+}
+
 export interface ResidentListing {
   workers: ResidentRow[]
   hookServers: ResidentRow[]
-  unjudged: number[]
+  unjudged: UnjudgedResident[]
 }
 
 export interface ResidentRowInput {
@@ -318,18 +324,18 @@ export function listInstallResidents(table: readonly ProcessInfo[], install: Ins
   const listing: ResidentListing = { workers: [], hookServers: [], unjudged: [] }
   for (const p of table) {
     if (hidesItsCommandLine(p)) {
-      listing.unjudged.push(p.processId)
+      listing.unjudged.push({ pid: p.processId, kind: 'either' })
       continue
     }
     const resident = residentLauncherOf(p.commandLine)
     if (resident === null) continue
     if (!hasInstallIdToken(p.commandLine)) {
-      listing.unjudged.push(p.processId)
+      listing.unjudged.push({ pid: p.processId, kind: resident.kind })
       continue
     }
     if (install.status !== 'ok' || !ownsInstallId(p.commandLine, install.id)) continue
     if (p.startTime === undefined || p.startTime === '') {
-      listing.unjudged.push(p.processId)
+      listing.unjudged.push({ pid: p.processId, kind: resident.kind })
       continue
     }
     const startMs = Date.parse(p.startTime)
@@ -348,8 +354,8 @@ export function checkResidentRows(input: ResidentRowInput): DoctorResult[] {
   if ('reason' in table) return unknownRows(`the process list could not be read (${displaySafeText(table.reason)})`)
   if (table.length === 0) return unknownRows('the process list came back empty')
   const listing = listInstallResidents(table, install, input.nowMs)
-  const judged = unjudgedNote(listing.unjudged)
-  return [workerRow(listing.workers, input, judged), hookServerRow(listing.hookServers, input, judged)]
+  const unjudged = summarizeUnjudged(listing.unjudged)
+  return [workerRow(listing.workers, input, unjudged), hookServerRow(listing.hookServers, input, unjudged)]
 }
 
 /** The resident rows for a doctor run, judged against the limits in effect now and this host's probes. */
@@ -383,13 +389,33 @@ function unjudgedNote(pids: readonly number[]): string {
   return `; ${count} not judged (pid ${pids.join(', ')}): command line hidden or no --install-id, so not counted as this install's`
 }
 
-function workerRow(workers: readonly ResidentRow[], input: ResidentRowInput, judged: string): DoctorResult {
-  if (workers.length === 0) return { name: WORKER, status: 'ok', message: `no worker of this install is running${judged}` }
+/** What the unjudged processes of one run say: their note, and which resident kinds they might still be. */
+interface UnjudgedSummary {
+  note: string
+  mayBeWorker: boolean
+  mayBeHook: boolean
+}
+
+function summarizeUnjudged(found: readonly UnjudgedResident[]): UnjudgedSummary {
+  return {
+    note: unjudgedNote(found.map((u) => u.pid)),
+    mayBeWorker: found.some((u) => u.kind !== 'hook-server'),
+    mayBeHook: found.some((u) => u.kind !== 'worker'),
+  }
+}
+
+function workerRow(workers: readonly ResidentRow[], input: ResidentRowInput, unjudged: UnjudgedSummary): DoctorResult {
+  if (workers.length === 0) {
+    const message = unjudged.mayBeWorker
+      ? `unknown: cannot confirm that no worker of this install is running${unjudged.note}`
+      : `no worker of this install is running${unjudged.note}`
+    return { name: WORKER, status: unjudged.mayBeWorker ? 'warn' : 'ok', message }
+  }
   const reports = workers.map((w) => judgeWorker(w, input))
   return {
     name: WORKER,
     status: reports.some((r) => r.over) ? 'warn' : 'ok',
-    message: `${reports.map((r) => r.text).join('; ')}${judged}`,
+    message: `${reports.map((r) => r.text).join('; ')}${unjudged.note}`,
   }
 }
 
@@ -406,13 +432,18 @@ function judgeWorker(worker: ResidentRow, input: ResidentRowInput): { over: bool
   return { over: false, text: `${head}: ${verdict}` }
 }
 
-function hookServerRow(servers: readonly ResidentRow[], input: ResidentRowInput, judged: string): DoctorResult {
-  if (servers.length === 0) return { name: HOOK, status: 'ok', message: `none running${judged}` }
+function hookServerRow(servers: readonly ResidentRow[], input: ResidentRowInput, unjudged: UnjudgedSummary): DoctorResult {
+  if (servers.length === 0) {
+    const message = unjudged.mayBeHook
+      ? `unknown: cannot confirm that no hook server of this install is running${unjudged.note}`
+      : `none running${unjudged.note}`
+    return { name: HOOK, status: unjudged.mayBeHook ? 'warn' : 'ok', message }
+  }
   const gone = servers.filter((s) => !input.bundleExists(s.bundle))
   const described = servers.map((s) => {
     const age = s.ageMs === null ? 'age unknown' : `age ${formatAge(s.ageMs)}`
     const stale = gone.includes(s) ? ' (bundle file gone: stale)' : ''
     return `pid ${s.pid}, ${age}, bundle ${displaySafeText(s.bundle)}${stale}`
   })
-  return { name: HOOK, status: gone.length > 0 ? 'warn' : 'ok', message: `${described.join('; ')}${judged}` }
+  return { name: HOOK, status: gone.length > 0 ? 'warn' : 'ok', message: `${described.join('; ')}${unjudged.note}` }
 }

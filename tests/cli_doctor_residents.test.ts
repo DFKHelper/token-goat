@@ -69,13 +69,38 @@ describe('doctor resident rows', () => {
   it('names an id-less worker as not judged and never counts it as ours', () => {
     const idless = `${NODE} "${WORKER_LAUNCHER}" --worker-daemon --claim-worker`
     const r = workerRow([row(8, idless, 25 * HOUR)])
-    expect(r.status).toBe('ok')
-    expect(r.message).toContain('1 process not judged (pid 8)')
+    expect(r.status).toBe('warn')
+    expect(r.message).toMatch(/^unknown: cannot confirm that no worker of this install is running; 1 process not judged \(pid 8\)/)
   })
 
   it('names a process whose command line is hidden as not judged', () => {
     const r = workerRow([row(9, '')])
     expect(r.message).toContain('1 process not judged (pid 9)')
+  })
+
+  it('warns that no worker is confirmed when a hidden node process could be one', () => {
+    const r = workerRow([row(9, '')])
+    expect(r.status).toBe('warn')
+    expect(r.message).toMatch(/^unknown: cannot confirm that no worker of this install is running; 1 process not judged \(pid 9\)/)
+  })
+
+  it('warns on the hook row too for a hidden node process, since it could be a hook server', () => {
+    const r = hookRow([row(9, '')])
+    expect(r.status).toBe('warn')
+    expect(r.message).toMatch(/^unknown: cannot confirm that no hook server of this install is running; 1 process not judged \(pid 9\)/)
+  })
+
+  it('leaves the hook row ok for an id-less worker, which cannot be a hook server', () => {
+    const idless = `${NODE} "${WORKER_LAUNCHER}" --worker-daemon --claim-worker`
+    const r = hookRow([row(8, idless, 25 * HOUR)])
+    expect(r.status).toBe('ok')
+    expect(r.message).toContain('none running; 1 process not judged (pid 8)')
+  })
+
+  it('reads a system process with an empty command line as no resident, not as unjudged', () => {
+    const system: ProcessInfo = { processId: 4, parentProcessId: 0, name: 'System', commandLine: '' }
+    expect(workerRow([system])).toEqual({ name: 'Worker limits', status: 'ok', message: 'no worker of this install is running' })
+    expect(hookRow([system])).toEqual({ name: 'Hook server residents', status: 'ok', message: 'none running' })
   })
 
   it('reads an unreadable process list as unknown, never as none', () => {
