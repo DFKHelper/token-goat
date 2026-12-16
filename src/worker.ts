@@ -672,6 +672,7 @@ export function drainOnce(
   for (const key of unclearedDrainingSnapshots.keys()) {
     if (!liveDrainingSet.has(key) && key.startsWith(`${queuePath}.draining`)) unclearedDrainingSnapshots.delete(key)
   }
+  const recoveredDraining: { drainingFile: string; content: string; fresh: boolean }[] = []
   for (const drainingFile of liveDrainingFiles) {
     let drainingContent: string | null = null
     // A read failure here is not proof the file is corrupt: on Windows an antivirus scan or another process holding the file open fails the read while a rename still succeeds, and quarantining on the first failure loses every path the file named, permanently -- listDrainingFiles excludes `.corrupt-` names from recovery and cleanupWorkerStateFiles deletes them after 30 days. Retry on the same schedule stage (b) uses for its claim rename before concluding the file is genuinely unreadable.
@@ -695,9 +696,21 @@ export function drainOnce(
       continue
     }
     // Only process this content if it was not already folded into a batch on a prior cycle (see unclearedDrainingSnapshots below). Without this guard, a draining file that outlives both cleanup attempts (e.g. a persistent Windows sharing violation) would be re-read and its paths reprocessed on every cycle.
-    if (unclearedDrainingSnapshots.get(drainingFile) !== drainingSnapshotStamp(drainingFile, drainingContent)) {
-      processed += processDirtyBatch(parseDirtyQueueLines(drainingContent), indexFn, removeFn, dir, requeueFn, handBackFn)
+    recoveredDraining.push({
+      drainingFile,
+      content: drainingContent,
+      fresh: unclearedDrainingSnapshots.get(drainingFile) !== drainingSnapshotStamp(drainingFile, drainingContent),
+    })
+  }
+  // Every fresh file's paths go through one deduplicated batch: a path two files both name (a duplicate left by an earlier requeue) is processed and charged a retry once per cycle, not once per file.
+  const freshPaths = new Set<string>()
+  for (const recovered of recoveredDraining) {
+    if (recovered.fresh) {
+      for (const p of parseDirtyQueueLines(recovered.content)) freshPaths.add(p)
     }
+  }
+  if (freshPaths.size > 0) processed += processDirtyBatch([...freshPaths], indexFn, removeFn, dir, requeueFn, handBackFn)
+  for (const { drainingFile, content: drainingContent } of recoveredDraining) {
     // Only clear the recovered file now that its batch has been durably processed (or recognized above as already processed) -- never before -- so a crash partway through processDirtyBatch leaves the file in place for the next startup to recover, instead of deleting it up front and losing every path it named.
     try {
       fs.rmSync(drainingFile, { force: true })
