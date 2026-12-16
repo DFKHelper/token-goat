@@ -71,7 +71,7 @@ export function pendingDirtyPathKeys(dir: string): Set<string> {
     // An unreadable file counts as nothing pending, so the sweep appends as it did before this check.
     let raw: string
     try {
-      raw = fs.readFileSync(file, 'utf8')
+      raw = readDirtyQueueText(file)
     } catch {
       continue
     }
@@ -83,17 +83,67 @@ export function pendingDirtyPathKeys(dir: string): Set<string> {
 /** Every live draining-recovery file for `queuePath`: the primary `.draining` name and its `.alt-*` fallbacks. */
 export function listDrainingFiles(queuePath: string): string[] {
   const dir = path.dirname(queuePath)
-  const base = `${path.basename(queuePath)}.draining`
   let entries: string[]
   try {
     entries = fs.readdirSync(dir)
   } catch {
     return []
   }
+  return liveDrainingNames(entries, path.basename(queuePath)).map((name) => path.join(dir, name))
+}
+
+/** The live draining-recovery names among `entries` for a queue file named `queueBase`, sorted. */
+function liveDrainingNames(entries: string[], queueBase: string): string[] {
+  const base = `${queueBase}.draining`
   return entries
     .filter((name) => name === base || (name.startsWith(`${base}.alt-`) && !name.includes('.corrupt-')))
     .sort()
-    .map((name) => path.join(dir, name))
+}
+
+/** The two reads the strict queue reader makes; a test passes one that fails. */
+export interface DirtyQueueReadIo {
+  readText: (file: string) => string
+  readDir: (dir: string) => string[]
+}
+
+/** The one text read of a queue file, shared by the sweep and the strict reader's default. */
+function readDirtyQueueText(file: string): string {
+  return fs.readFileSync(file, 'utf8')
+}
+
+const nodeDirtyQueueIo: DirtyQueueReadIo = {
+  readText: (file) => readDirtyQueueText(file),
+  readDir: (dir) => fs.readdirSync(dir),
+}
+
+function isEnoent(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+}
+
+/** Strict read of dir's pending dirty paths: a missing file is empty, any other read error throws. */
+export function readPendingDirtyPathsStrict(dir: string, io: DirtyQueueReadIo = nodeDirtyQueueIo): string[] {
+  const queuePath = dirtyQueuePathFor(dir)
+  const queueDir = path.dirname(queuePath)
+  let names: string[]
+  try {
+    names = io.readDir(queueDir)
+  } catch (err) {
+    if (isEnoent(err)) return []
+    throw err
+  }
+  const files = [queuePath, ...liveDrainingNames(names, path.basename(queuePath)).map((name) => path.join(queueDir, name))]
+  const paths: string[] = []
+  for (const file of files) {
+    let raw: string
+    try {
+      raw = io.readText(file)
+    } catch (err) {
+      if (isEnoent(err)) continue
+      throw err
+    }
+    paths.push(...parseDirtyQueueLines(raw))
+  }
+  return paths
 }
 
 /** Guard against a torn last line left by a previous crashed write: if the queue file already exists and does not end in a newline, the next append has to start with one so the partial line never merges with the appended path into a single garbage entry. Answers that question from the file's size and its final byte alone. Reading the whole file to look at one byte made every append cost the length of the queue, so enqueueing N paths read 1 + 2 + ... + N lines -- quadratic on a queue that routinely reaches four figures at session start. */

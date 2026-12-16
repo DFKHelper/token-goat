@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A worker past its ceiling stays up while its queue file cannot be read.** It used to read an unreadable queue as empty and retire, which could strand an edit still waiting in the queue. It now stays up until the queue reads as empty, and its 30-minute idle exit still ends it.
 - **A worker past its lifetime or memory ceiling indexes a queued edit before it exits.** Before, it could exit with the edit still in the queue, so the file stayed unindexed until the next edit.
 - **`doctor` no longer reads a resident it cannot confirm as none.** A process whose command line is hidden, or a worker or hook server with no `--install-id`, was left out of this install's rows, and the row still read ok, for example "no worker of this install is running", or ok beside a judged resident. Such a process may be this install's, so the row now warns and names it, whether or not a judged resident of this install is listed beside it.
 - **An idle worker waits for a file it could not read on its first try.** A file that could not be read or indexed on its first try went back on the queue. An idle worker could exit before it tried that file again, so the file stayed unindexed until its next edit or another queued file woke a worker. A file waiting for a retry now keeps the worker running, including past its lifetime and memory limits.

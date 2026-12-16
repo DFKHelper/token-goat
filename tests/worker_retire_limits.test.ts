@@ -8,10 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as Preflight from '../src/embed_preflight.js'
 import type * as Reconcile from '../src/reconcile_requests.js'
 import { closeDb, getDb } from '../src/db.js'
-import { appendDirtyQueuePaths, pendingDirtyPathKeys } from '../src/dirty_queue.js'
+import { appendDirtyQueuePaths, dirtyQueuePathFor, pendingDirtyPathKeys, readPendingDirtyPathsStrict, type DirtyQueueReadIo } from '../src/dirty_queue.js'
 import { normalizePath } from '../src/paths.js'
 import { resolveMaxLifetimeMs, resolveMaxRssBytes, runWorkerLoop, type WorkerRetirePolicy } from '../src/worker.js'
-import { workerPidPath } from '../src/worker_lifecycle.js'
+import { workerErrorLogPath, workerPidPath } from '../src/worker_lifecycle.js'
 
 // The model download is held, so no embed starts and an idle point is reachable.
 const embedHold = vi.hoisted(() => ({ held: true }))
@@ -208,6 +208,99 @@ describe('the daemon retires at an idle point once a ceiling is passed', () => {
     // Read when the loop starts, before its first await: the variable only has to be set for the call.
     const loop = withEnv({ TG_WORKER_MAX_RSS_BYTES: '1' }, () => runWorkerLoop(dir, 5, () => false, { pidFileGraceMs: 3_600_000, idleExitMs: 3_600_000 }))
     expect(await outcomeAfterCycles(loop, 5), 'a 1-byte memory ceiling from the environment retires the loop').toBe('retired')
+  })
+})
+
+// Reads the queue as the real loop does, so a test swaps out only the read it wants to fail.
+const realDirtyQueueIo: DirtyQueueReadIo = { readText:(file) => fs.readFileSync(file, 'utf8'), readDir: (d) => fs.readdirSync(d) }
+
+/** A file-system error carrying the code the platform reports, so a test can make one read fail. */
+function fsError(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`${code}: injected`), { code })
+}
+
+describe('the daemon keeps a ceiling retire for a queue it cannot read', () => {
+  /** Runs the loop past its lifetime ceiling with the queue read through `io`, then stops it. */
+  async function ceilingOutcome(dir: string, io: DirtyQueueReadIo): Promise<'retired' | 'running'> {
+    const clock = { now: 0 }
+    const stop = { now: false }
+    const retire = { ...policy({ clockMs: () => clock.now, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }), dirtyQueueIo: io }
+    const loop = runWorkerLoop(dir, 5, () => stop.now, retire)
+    // Under the ceiling first: the lifetime start is taken at 0, then the clock moves past it.
+    expect(await outcomeAfterCycles(loop, 2), 'under the lifetime ceiling the loop keeps running').toBe('running')
+    clock.now = 5_000
+    const outcome = await outcomeAfterCycles(loop, 3)
+    stop.now = true
+    await loop
+    return outcome
+  }
+
+  /** The worker error log's text, empty when nothing has been logged yet. */
+  function errorLog(dir: string): string {
+    return fs.existsSync(workerErrorLogPath(dir)) ? fs.readFileSync(workerErrorLogPath(dir), 'utf8') : ''
+  }
+
+  it('keeps the loop up past its lifetime ceiling while dirty.txt cannot be read, and logs why', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(dir)), { recursive: true })
+    fs.writeFileSync(dirtyQueuePathFor(dir), '')
+    const io: DirtyQueueReadIo = {
+      ...realDirtyQueueIo,
+      readText:(file) => {
+        if (file === dirtyQueuePathFor(dir)) throw fsError('EPERM')
+        return fs.readFileSync(file, 'utf8')
+      },
+    }
+    expect(await ceilingOutcome(dir, io), 'past the lifetime ceiling an unreadable dirty.txt keeps the loop running').toBe('running')
+    expect(errorLog(dir), 'the refused retire names the unreadable queue in the worker error log').toContain('retire could not read the dirty queue')
+    expect(fs.existsSync(workerPidPath(dir)), 'nothing retired, so the pid file stays').toBe(true)
+  })
+
+  it('keeps the loop up past its lifetime ceiling while the queue directory cannot be listed', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const io: DirtyQueueReadIo = { ...realDirtyQueueIo, readDir: () => { throw fsError('EPERM') } }
+    expect(await ceilingOutcome(dir, io), 'past the lifetime ceiling an unlistable queue directory keeps the loop running').toBe('running')
+    expect(errorLog(dir), 'the refused retire names the unreadable queue in the worker error log').toContain('retire could not read the dirty queue')
+    expect(fs.existsSync(workerPidPath(dir)), 'nothing retired, so the pid file stays').toBe(true)
+  })
+
+  it('retires past its lifetime ceiling when the queue and its directory are absent', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const io: DirtyQueueReadIo = { readText:() => { throw fsError('ENOENT') }, readDir: () => { throw fsError('ENOENT') } }
+    expect(await ceilingOutcome(dir, io), 'an absent queue reads as empty, so the ceiling retire proceeds').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on retirement').toBe(false)
+  })
+
+  it('still exits at its idle point when dirty.txt can never be read', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    // The first clock read takes the lifetime start at 0; every later read is past the ceiling.
+    let reads = 0
+    const clockMs = (): number => (reads++ === 0 ? 0 : 5_000)
+    const io: DirtyQueueReadIo = { ...realDirtyQueueIo, readText:() => { throw fsError('EPERM') } }
+    const retire = { ...policy({ clockMs, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }), idleExitMs: 0, dirtyQueueIo: io }
+    const loop = runWorkerLoop(dir, 5, () => false, retire)
+    expect(await outcomeAfterCycles(loop, 3), 'an unreadable queue does not keep the worker past its idle period').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'the ceiling did not retire it, so this was the idle exit and the pid file stays').toBe(true)
+  })
+})
+
+describe('readPendingDirtyPathsStrict', () => {
+  it('throws for a draining file it cannot read instead of reading the queue as empty', () => {
+    const dir = scratch()
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(dir)), { recursive: true })
+    fs.writeFileSync(`${dirtyQueuePathFor(dir)}.draining`, '')
+    const io: DirtyQueueReadIo = {
+      ...realDirtyQueueIo,
+      readText:(file) => {
+        if (file.endsWith('.draining')) throw fsError('EBUSY')
+        return fs.readFileSync(file, 'utf8')
+      },
+    }
+    expect(() => readPendingDirtyPathsStrict(dir, io), 'a locked draining file is an unknown queue, not an empty one').toThrow('EBUSY')
   })
 })
 

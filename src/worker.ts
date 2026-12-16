@@ -36,7 +36,7 @@ import { findProject, isUnderSystemTemp } from './project.js'
 import { registerReset } from './reset.js'
 import { modelDownloadHeld } from './embed_preflight.js'
 import { failedAtOf } from './model_download_gate.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, pendingDirtyPathKeys } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, type DirtyQueueReadIo } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
@@ -926,6 +926,8 @@ export interface WorkerRetirePolicy {
   maxRssBytes?: number
   clockMs?: () => number
   rssBytes?: () => number
+  // Queue reads for the ceiling retire check; a test injects one that fails.
+  dirtyQueueIo?: DirtyQueueReadIo
 }
 
 export async function runWorkerLoop(
@@ -1019,7 +1021,7 @@ export async function runWorkerLoop(
   // An edit queued after this cycle's drain is not in `processed`; retiring over it would strand it.
   const queuedEditPending = (): boolean => {
     try {
-      return pendingDirtyPathKeys(dir).size > 0
+      return readPendingDirtyPathsStrict(dir, retire?.dirtyQueueIo).length > 0
     } catch (err) {
       // Fail closed: a queue that cannot be read may hold an edit, so the worker stays up.
       appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not read the dirty queue: ${extractErrorMessage(err)}\n`)
