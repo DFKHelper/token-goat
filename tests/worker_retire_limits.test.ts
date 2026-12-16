@@ -339,6 +339,40 @@ describe('a ceiling retire re-checks the queue after it removes its pid file', (
     expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on the final retirement').toBe(false)
   })
 
+  it('drains an edit re-claimed in the retire window before an idle exit that is already due', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const changed = path.join(dir, 'changed.ts')
+    fs.writeFileSync(changed, 'export function changed(): number {\n  return 1\n}\n')
+    fs.mkdirSync(path.dirname(dirtyQueuePathFor(dir)), { recursive: true })
+    fs.writeFileSync(dirtyQueuePathFor(dir), '')
+    // The append lands after the check reads the queue empty and before the pid file is re-checked.
+    let checkReads = 0
+    const io: DirtyQueueReadIo = {
+      ...realDirtyQueueIo,
+      readText: (file) => {
+        const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+        if (file === dirtyQueuePathFor(dir) && checkReads++ === 0) appendDirtyQueuePaths(dir, [changed])
+        return text
+      },
+    }
+    let reads = 0
+    const clockMs = (): number => (reads++ === 0 ? 0 : 5_000)
+    // An idle threshold of 0 is already due in the iteration that re-claims the pid file.
+    const retire = {
+      ...policy({ clockMs, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }),
+      idleExitMs: 0,
+      dirtyQueueIo: io,
+    }
+    const loop = runWorkerLoop(dir, 5, () => false, retire)
+
+    expect(await outcomeAfterCycles(loop, 6), 'the loop exits only after the re-claimed edit is drained').not.toBe('running')
+    expect(pendingDirtyPathKeys(dir).size, 'the edit re-claimed in the window is drained, not stranded by the idle exit').toBe(0)
+    const db = getDb(path.join(dir, 'global.db'))
+    const indexed = (db.prepare('SELECT COUNT(*) AS n FROM symbols WHERE name = ?').get('changed') as { n: number }).n
+    expect(indexed, 'the re-claimed edit is indexed before the loop returns').toBe(1)
+  })
+
   it('exits without touching the pid file when another claimant takes the slot before the re-claim', async () => {
     const dir = scratch()
     fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)

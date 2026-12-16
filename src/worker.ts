@@ -1173,6 +1173,8 @@ export async function runWorkerLoop(
         appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not re-claim the pid file: ${extractErrorMessage(err)}\n`)
       }
       if (!reclaimed) break
+      // The re-claimed edit drains at the top of the loop before the idle check below may exit it.
+      continue
     }
     // Nothing to drain, nothing to embed, for the whole idle period: leave. The exit handler removes the pid file, and the next enqueue's ensureWorkerAlive starts a fresh daemon, so an abandoned data dir stops costing a process while a live one loses nothing but its housekeeping.
     if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) break // queued files drain first
