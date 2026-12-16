@@ -501,6 +501,11 @@ describe('Cross-session read dedup', () => {
       expect(relPathWithinRoot(path.join(os.tmpdir(), 'root'), path.join(os.tmpdir(), 'sibling', 'x.txt'))).toBeNull()
     })
 
+    it('rejects the exact parent of root', () => {
+      const root = path.join(os.tmpdir(), 'root')
+      expect(relPathWithinRoot(root, path.dirname(root))).toBeNull()
+    })
+
     it('accepts a genuine descendant of root', () => {
       const root = path.join(os.tmpdir(), 'root')
       expect(relPathWithinRoot(root, path.join(root, 'sub', 'x.txt'))).toBe('sub/x.txt')

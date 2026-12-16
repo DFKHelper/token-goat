@@ -174,3 +174,32 @@ describe('symbol --exclude-tests', () => {
     expect(payload.truncated).toBe(false)
   })
 })
+
+describe('symbol --exclude-vendored', () => {
+  it('keeps a project own symbols when its root sits under a dist/app directory', () => {
+    // HAND-DERIVED: the cwd is a project, and the project under its dist/ directory keeps src/ above the skip segment only under its own root.
+    fs.writeFileSync(path.join(root, 'package.json'), '{ "name": "outer" }\n')
+    const proj = path.join(root, 'dist', 'app')
+    fs.mkdirSync(path.join(proj, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(proj, 'package.json'), '{ "name": "app" }\n')
+    addSymbol('src/util.ts', 'helper', 'function', proj)
+
+    const { text, code } = runSymbol({ name: 'helper', excludeVendored: true })
+
+    expect(code).toBe(0)
+    expect(text).toContain('src/util.ts')
+  })
+
+  it('still hides a package installed under node_modules that carries its own package.json', () => {
+    // HAND-DERIVED: a dependency package is a project in its own right; its nearest marker sits under node_modules/.
+    fs.writeFileSync(path.join(root, 'package.json'), '{ "name": "outer" }\n')
+    const dep = path.join(root, 'node_modules', 'pdfjs-dist')
+    fs.mkdirSync(path.join(dep, 'lib'), { recursive: true })
+    fs.writeFileSync(path.join(dep, 'package.json'), '{ "name": "pdfjs-dist" }\n')
+    addSymbol('lib/pdf.js', 'helper', 'function', dep)
+
+    const { text } = runSymbol({ name: 'helper', excludeVendored: true })
+
+    expect(text).not.toContain('lib/pdf.js')
+  })
+})

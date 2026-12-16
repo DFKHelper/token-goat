@@ -3,6 +3,7 @@
 import { dirname } from 'node:path'
 import { extractSignature } from './read_signature.js'
 import { isIgnoredIndexPath } from './baseline.js'
+import { isNodeModulesPath } from './path_containment.js'
 import { querySymbols, queryRefCounts, countSymbols, distinctSymbolKinds, DEFAULT_QUERY_LIMIT } from './index_reader.js'
 import { CORE_SYMBOL_KINDS } from './graph_traversal.js'
 import { formatSymbolLocation } from './indexed_source.js'
@@ -152,16 +153,22 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   interface SymbolSweep { kept: SymbolEntry[]; keptCount: number; scanned: number; hiddenByExcludeTests: number; files: Set<string>; mineCount: number; mineKept: number }
   // An unconfined lookup lists the current project's rows ahead of every other project's: the machine-wide index is ordered by file path, so a project whose path sorts earlier buried the local definition under pages of someone else's.
   const symbolDisplayRoot = getDisplayRoot(opts.projectRoot)
-  // A row is a test by its own project root: under a tests/ ancestor the cwd's root hides src/.
+  // A row is a test or vendored by its own project root: under a tests/ or dist/ ancestor the cwd's root hides src/.
   const rowRootByDir = new Map<string, string | undefined>()
-  const rowDisplayPath = (filePath: string): string => {
+  const rowRoot = (filePath: string): string | undefined => {
     const dir = dirname(filePath)
     if (!rowRootByDir.has(dir)) rowRootByDir.set(dir, findProject(dir)?.root ?? symbolDisplayRoot)
-    return toDisplayPath(rowRootByDir.get(dir), filePath)
+    return rowRootByDir.get(dir)
+  }
+  const rowDisplayPath = (filePath: string): string => toDisplayPath(rowRoot(filePath), filePath)
+  // A dependency package carries its own package.json, so its nearest root sits under node_modules/: the display root keeps judging it.
+  const vendoredRoot = (filePath: string): string | undefined => {
+    const root = rowRoot(filePath)
+    return root === undefined || isNodeModulesPath(root) ? symbolDisplayRoot : root
   }
   const preferRoot = opts.file === undefined && queryOpts.rootDir === undefined ? resolveProjectRoot({ project: process.cwd() }) : undefined
   const rowKept = (s: { filePath: string; name: string }): boolean =>
-    (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(rowDisplayPath(s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, symbolDisplayRoot))
+    (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(rowDisplayPath(s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, vendoredRoot(s.filePath)))
   const runSweep = (): SymbolSweep => {
     const found: SymbolSweep = { kept: [], keptCount: 0, scanned: 0, hiddenByExcludeTests: 0, files: new Set(), mineCount: 0, mineKept: 0 }
     const admit = (s: { filePath: string; name: string }): boolean => {
