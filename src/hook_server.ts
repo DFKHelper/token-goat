@@ -63,17 +63,20 @@ type RunCli = (argv: string[]) => Promise<void>
 /** A request that does work, one at a time; status and stop are answered as they arrive. */
 type WorkRequest = Extract<ServerRequest, { kind: 'hook' | 'cli' }>
 
-function bundleStamp(): string {
-  return bundleEntryFiles()
-    .map((f) => {
-      try {
-        const st = fs.statSync(f)
-        return `${st.size}:${st.mtimeMs}`
-      } catch {
-        return '-'
-      }
-    })
-    .join('|')
+// A missing file is a verdict on the build; any other read error is none, so the server neither retires nor starts.
+function bundleStamp(): string | undefined {
+  const parts: string[] = []
+  for (const f of bundleEntryFiles()) {
+    try {
+      const st = fs.statSync(f)
+      parts.push(`${st.size}:${st.mtimeMs}`)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined
+      parts.push('-')
+    }
+  }
+  return parts.join('|')
 }
 
 /** {@link hookServerEnabled} as of the inputs it reads: the environment variable and config.toml, keyed on the file's path and modification time (configStamp, which the client's own autostart check keys on too). Every contact asks, and parsing config.toml each time cost about 1.5ms of a call the server answers. */
@@ -86,7 +89,8 @@ function stillEnabled(): boolean {
 
 /** Why this server should stop taking requests, or `undefined` while it should keep serving. `judgeEnabled` is false while a request is in flight: that request runs under its caller's environment (swapEnv), and a TOKEN_GOAT_HOOK_SERVER there is the caller's, not this server's, so the switch is read again at the next contact between requests. */
 function retirementReason(loadedStamp: string, judgeEnabled: boolean): string | undefined {
-  if (bundleStamp() !== loadedStamp) return 'bundle replaced'
+  const stamp = bundleStamp()
+  if (stamp !== undefined && stamp !== loadedStamp) return 'bundle replaced'
   if (judgeEnabled && !stillEnabled()) return 'disabled'
   return undefined
 }
@@ -225,7 +229,11 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   primeManagedPolicyAhead()
   const key = ensureServerKey()
   const keyPath = serverKeyPath()
-  const loadedStamp = bundleStamp()
+  const stampAtLoad = bundleStamp()
+  // A build that cannot be named is not served: this returns before the server listens.
+  if (stampAtLoad === undefined) return
+  // Typed as a string, so the hoisted request handlers below need no narrowing.
+  const loadedStamp: string = stampAtLoad
   // Read here, before any request swaps in its caller's environment: the idle period is the server's own, not a caller's.
   const idleExitMs = resolveIdleExitMs(slot)
   const endpoint = endpointFor(slot)

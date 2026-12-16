@@ -21,6 +21,20 @@ vi.mock('../src/rewrite_permission.js', async (importOriginal) => {
   return { ...actual, primeManagedPolicyAhead: () => undefined }
 })
 
+// While `fsFault.statFailsFor` names a path, a stat of it is refused (EPERM): the file may exist, the OS just will not say.
+const fsFault = vi.hoisted(() => ({ statFailsFor: undefined as string | undefined }))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof fs>()
+  const statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+    if (fsFault.statFailsFor !== undefined && String(p) === fsFault.statFailsFor) {
+      throw Object.assign(new Error(`EPERM: operation not permitted, stat '${fsFault.statFailsFor}'`), { code: 'EPERM' })
+    }
+    return (real.statSync as (...args: unknown[]) => unknown)(p, ...rest)
+  }) as typeof real.statSync
+  return { ...real, statSync, default: { ...real, statSync } }
+})
+
 import { endpointFor, serverKeyPath } from '../src/hook_ipc.js'
 import { runHookServer } from '../src/hook_server.js'
 
@@ -58,6 +72,7 @@ beforeEach(() => {
   bundleFile = path.join(dir, 'token-goat.core.mjs')
   fs.writeFileSync(bundleFile, 'export {}\n')
   seam.bundle = [bundleFile]
+  fsFault.statFailsFor = undefined
 })
 
 afterEach(async () => {
@@ -102,5 +117,27 @@ describe('the resident hook server against the build it loaded', () => {
     vi.advanceTimersToNextTimer()
     await settle()
     expect(exit, 'the tick retires the server once its bundle is replaced').toHaveBeenCalledWith(0)
+  })
+
+  it('keeps serving through a tick whose stat of the bundle is refused, and again once it reads', async () => {
+    const exit = stubExit()
+    await runHookServer(0, async () => undefined)
+    expect(await listening(0), 'the server is listening before the unreadable tick').toBe(true)
+    fsFault.statFailsFor = bundleFile
+    vi.advanceTimersToNextTimer()
+    await settle()
+    expect(exit, 'a refused stat is no verdict on the build, so the tick leaves the server serving').not.toHaveBeenCalled()
+    expect(await listening(0), 'the server still listens after the refused stat').toBe(true)
+    fsFault.statFailsFor = undefined
+    vi.advanceTimersToNextTimer()
+    await settle()
+    expect(exit, 'a later tick that reads the unchanged bundle still leaves the server serving').not.toHaveBeenCalled()
+  })
+
+  it('does not start serving when the bundle cannot be read at startup', async () => {
+    stubExit()
+    fsFault.statFailsFor = bundleFile
+    await runHookServer(1, async () => undefined)
+    expect(await listening(1), 'a server that cannot tell which build it loaded does not listen').toBe(false)
   })
 })
