@@ -518,20 +518,42 @@ function discardSpawnedWorker(child: ChildProcess, pid: number): void {
 /** The outcome of an exclusive create of the pid file: this writer made it ('created'), or one already stood ('exists'). */
 type PidFileCreate = 'created' | 'exists'
 
-function createPidFileExclusive(pidPath: string, pid: number): PidFileCreate {
+/** Writes the pid text into a file the claim created; tests inject one that fails after the create. */
+export type PidFileWriter = (pidPath: string, text: string) => void
+
+function createPidFileExclusive(
+  dir: string,
+  pid: number,
+  writePid: PidFileWriter = (pidPath, text) => fs.writeFileSync(pidPath, text, { flag: 'wx' }),
+): PidFileCreate {
   try {
-    fs.writeFileSync(pidPath, `${pid}\n`, { flag: 'wx' })
+    writePid(workerPidPath(dir), `${pid}\n`)
     return 'created'
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
-    return 'exists'
+  } catch (writeError) {
+    if ((writeError as NodeJS.ErrnoException).code === 'EEXIST') return 'exists'
+    // A failed write after the exclusive create can leave an empty file; remove it so none is left.
+    removeUnwrittenPidFile(dir, pid)
+    throw writeError
   }
+}
+
+/** Removes a pid file this failed write left behind: only when it is empty or names `pid`. */
+function removeUnwrittenPidFile(dir: string, pid: number): void {
+  const pidPath = workerPidPath(dir)
+  let size: number
+  try {
+    size = fs.statSync(pidPath).size
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw e
+  }
+  if (size === 0 || readPidFile(dir) === pid) fs.rmSync(pidPath, { force: true })
 }
 
 /** Atomically claim the worker pid file for `pid`, closing the TOCTOU race where two near-simultaneous `worker start` invocations could otherwise both pass an {@link isWorkerRunning} pre-check and then unconditionally overwrite each other's pid file -- orphaning whichever daemon lost, with no pid file left pointing at it for a later {@link stopWorker} to find. Uses exclusive-create (`wx`) so only one writer can ever create the file fresh; a losing writer sees `EEXIST` instead of silently clobbering the winner's entry, and then checks whether the pid already recorded there is a live process: - alive: refuse -- a real daemon already holds the slot. Returns false. - dead/stale/unreadable: safe to reclaim -- under a `worker.pid.reclaim` lock, remove the stale file and retry the exclusive create once; a claimer that finds the lock held refuses. Exported for tests; the boolean return lets {@link startDetachedWorker} decide whether to kill the child process it just spawned when it loses the race. */
 export function claimWorkerPidFile(dir: string, pid: number): boolean {
   const pidPath = workerPidPath(dir)
-  const created = createPidFileExclusive(pidPath, pid)
+  const created = createPidFileExclusive(dir, pid)
   switch (created) {
     case 'created':
       // No pid file existed, so a note left by an earlier claim names a daemon this claim did not displace.
@@ -548,8 +570,8 @@ export function claimWorkerPidFile(dir: string, pid: number): boolean {
 }
 
 /** Re-claim the pid file this daemon removed on a ceiling retire; false when another claimant holds it. */
-export function reclaimWorkerPidFile(dir: string, pid: number): boolean {
-  if (createPidFileExclusive(workerPidPath(dir), pid) === 'created') {
+export function reclaimWorkerPidFile(dir: string, pid: number, writePid?: PidFileWriter): boolean {
+  if (createPidFileExclusive(dir, pid, writePid) === 'created') {
     removeDisplacedNote(dir)
     return true
   }
@@ -685,7 +707,7 @@ function reclaimStalePidFile(dir: string, pid: number): boolean {
   }
   let recreated: PidFileCreate
   try {
-    recreated = createPidFileExclusive(pidPath, pid)
+    recreated = createPidFileExclusive(dir, pid)
   } catch (e2) {
     removeDisplacedNote(dir)
     throw e2

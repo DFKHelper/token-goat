@@ -405,6 +405,35 @@ describe('a ceiling retire re-checks the queue after it removes its pid file', (
     expect(fs.readFileSync(workerPidPath(dir), 'utf8').trim(), 'and it still names that claimant').toBe(String(otherPid))
     expect(pendingDirtyPathKeys(dir).size, 'the edit is left for the claimant to drain').toBe(1)
   })
+
+  it('retires with the edit queued and no pid file when the re-claim write fails', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const changed = path.join(dir, 'changed.ts')
+    // The append lands after the check reads the queue empty, so the ceiling retire re-claims the slot.
+    let checkReads = 0
+    const io: DirtyQueueReadIo = {
+      ...realDirtyQueueIo,
+      readText: (file) => {
+        const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+        if (file === dirtyQueuePathFor(dir) && checkReads++ === 0) appendDirtyQueuePaths(dir, [changed])
+        return text
+      },
+    }
+    let reads = 0
+    const clockMs = (): number => (reads++ === 0 ? 0 : 5_000)
+    // The re-claim's write fails after its exclusive create has made the file.
+    const retire = {
+      ...policy({ clockMs, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }),
+      dirtyQueueIo: io,
+      pidFileWriter: (pidPath: string) => { fs.writeFileSync(pidPath, '', { flag: 'wx' }); throw fsError('ENOSPC') },
+    }
+    const loop = runWorkerLoop(dir, 5, () => false, retire)
+
+    expect(await outcomeAfterCycles(loop, 6), 'a failed re-claim retires the worker').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'no empty pid file is left for the next producer').toBe(false)
+    expect(pendingDirtyPathKeys(dir).size, 'the edit stays queued for the next producer').toBe(1)
+  })
 })
 
 describe('readPendingDirtyPathsStrict', () => {

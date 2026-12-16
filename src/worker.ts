@@ -39,7 +39,7 @@ import { failedAtOf } from './model_download_gate.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, type DirtyQueueReadIo } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, type PidFileWriter } from './worker_lifecycle.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
@@ -928,6 +928,8 @@ export interface WorkerRetirePolicy {
   rssBytes?: () => number
   // Queue reads for the ceiling retire check; a test injects one that fails.
   dirtyQueueIo?: DirtyQueueReadIo
+  // Writes the pid file the retire re-claim creates; a test injects one that fails after the create.
+  pidFileWriter?: PidFileWriter
 }
 
 export async function runWorkerLoop(
@@ -1168,7 +1170,7 @@ export async function runWorkerLoop(
       // An append that landed after the check is seen here: re-claim the pid file once and drain it.
       let reclaimed = false
       try {
-        reclaimed = queuedEditPending() && reclaimWorkerPidFile(dir, process.pid)
+        reclaimed = queuedEditPending() && reclaimWorkerPidFile(dir, process.pid, retire?.pidFileWriter)
       } catch (err) {
         appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not re-claim the pid file: ${extractErrorMessage(err)}\n`)
       }
