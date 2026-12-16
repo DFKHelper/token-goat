@@ -414,7 +414,7 @@ function workerRow(workers: readonly ResidentRow[], input: ResidentRowInput, unj
   const reports = workers.map((w) => judgeWorker(w, input))
   return {
     name: WORKER,
-    status: reports.some((r) => r.over) ? 'warn' : 'ok',
+    status: reports.some((r) => r.over) || unjudged.mayBeWorker ? 'warn' : 'ok',
     message: `${reports.map((r) => r.text).join('; ')}${unjudged.note}`,
   }
 }
@@ -445,5 +445,5 @@ function hookServerRow(servers: readonly ResidentRow[], input: ResidentRowInput,
     const stale = gone.includes(s) ? ' (bundle file gone: stale)' : ''
     return `pid ${s.pid}, ${age}, bundle ${displaySafeText(s.bundle)}${stale}`
   })
-  return { name: HOOK, status: gone.length > 0 ? 'warn' : 'ok', message: `${described.join('; ')}${unjudged.note}` }
+  return { name: HOOK, status: gone.length > 0 || unjudged.mayBeHook ? 'warn' : 'ok', message: `${described.join('; ')}${unjudged.note}` }
 }

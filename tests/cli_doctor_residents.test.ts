@@ -97,6 +97,22 @@ describe('doctor resident rows', () => {
     expect(r.message).toContain('none running; 1 process not judged (pid 8)')
   })
 
+  it('warns on the worker row when a judged worker is within limits but an id-less worker is unjudged', () => {
+    const idless = `${NODE} "${WORKER_LAUNCHER}" --worker-daemon --claim-worker`
+    const r = workerRow([row(7, WORKER_CMD, HOUR), row(8, idless, HOUR)])
+    expect(r.status).toBe('warn')
+    expect(r.message).toContain('pid 7, age 1h')
+    expect(r.message).toContain('1 process not judged (pid 8)')
+  })
+
+  it('warns on the hook row when a judged hook server is fine but an id-less hook server is unjudged', () => {
+    const idlessHook = HOOK_CMD.replace(` --install-id ${INSTALL}`, '')
+    const r = hookRow([row(21, HOOK_CMD, HOUR), row(22, idlessHook, HOUR)])
+    expect(r.status).toBe('warn')
+    expect(r.message).toContain('pid 21, age 1h')
+    expect(r.message).toContain('1 process not judged (pid 22)')
+  })
+
   it('reads a system process with an empty command line as no resident, not as unjudged', () => {
     const system: ProcessInfo = { processId: 4, parentProcessId: 0, name: 'System', commandLine: '' }
     expect(workerRow([system])).toEqual({ name: 'Worker limits', status: 'ok', message: 'no worker of this install is running' })
