@@ -4,14 +4,21 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as EvidenceCache from '../src/evidence_cache.js'
 import { findVerifiedFileEvidence } from '../src/evidence_cache.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { expectHookType } from './helpers/hook-output.js'
+
+// Passes every call through; the one row that needs the lookup to throw arms a single failing call.
+vi.mock('../src/evidence_cache.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof EvidenceCache>()
+  return { ...actual, findVerifiedFileEvidence: vi.fn(actual.findVerifiedFileEvidence) }
+})
 
 const tmpDirs: string[] = []
 
@@ -128,5 +135,21 @@ describe('the cross-session evidence advisory text', () => {
       expect(result.context).not.toMatch(/\bagain\b/i)
       expect(result.context, 'the advisory must hand over a fenced command that runs as printed').toMatch(/`token-goat (outline|read|section|skeleton|symbol|grep) "[^`]*small\.ts[^`]*`/)
     }
+  })
+})
+
+describe('the cross-session evidence advisory fails soft', () => {
+  it('leaves the normal read path when its evidence lookup throws', () => {
+    const { repo, file } = cachedByAnotherSession('small.ts', 'export function foo(): number {\n  return 1\n}\n')
+    let lookupReached = false
+    vi.mocked(findVerifiedFileEvidence).mockImplementationOnce(() => {
+      lookupReached = true
+      throw new Error('evidence cache entry is unreadable')
+    })
+
+    const result = preReadHandler(readEvent('pre_tool_use', 'session-b', file, repo))
+
+    expect(lookupReached, 'the advisory never made its lookup, so this row proves nothing about the catch').toBe(true)
+    expectHookType(result, 'pass')
   })
 })
