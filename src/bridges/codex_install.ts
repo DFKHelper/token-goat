@@ -40,7 +40,7 @@ const CODEX_EVENT_ARG: Record<CodexHookEvent, string> = {
   PostToolUse: 'post_tool_use',
 }
 
-/** Codex events that are turn-scoped, not tool-specific: PreCompact, UserPromptSubmit, Stop, SubagentStop. */
+/** PreCompact, UserPromptSubmit, Stop, SubagentStop: developers.openai.com/codex/hooks (checked 2026-07-18) */
 const CODEX_GLOBAL_HOOK_EVENTS = ['PreCompact', 'UserPromptSubmit', 'Stop', 'SubagentStop'] as const
 type CodexGlobalHookEvent = (typeof CODEX_GLOBAL_HOOK_EVENTS)[number]
 

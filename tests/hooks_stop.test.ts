@@ -48,7 +48,7 @@ const stopEvent = (sessionId: string, raw: Record<string, unknown> = {}, agentId
   makeHookEvent({ eventName: 'stop', toolName: undefined, sessionId, agentId, raw: { hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'Done.', ...raw } })
 // FORMAT-DERIVED: https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference
 const copilotStopEvent = (sessionId: string) =>
-  makeHookEvent({ eventName: 'stop', toolName: undefined, sessionId, raw: { sessionId, timestamp: Date.now(), transcriptPath: 'transcript.jsonl', stopReason: 'end_turn', stop_hook_active: false } })
+  makeHookEvent({ eventName: 'stop', toolName: undefined, sessionId, raw: { sessionId, timestamp: Date.now(), cwd: 'C:/proj', transcriptPath: 'transcript.jsonl', stopReason: 'end_turn', stop_hook_active: false } })
 
 describe('isVerificationCommand', () => {
   // HAND-DERIVED: commands a developer types to test, lint, typecheck or build, and ones that prove nothing about an edit.
