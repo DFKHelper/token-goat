@@ -47,7 +47,7 @@ export interface RunResult {
 const CAP_TAIL_CHARS = 2000
 
 // The last CAP_TAIL_CHARS of a child's output, or '(empty)': a step killed at its cap shows where it stuck.
-function outputTail(text: string | null): string {
+export function outputTail(text: string | null): string {
   return text ? text.slice(-CAP_TAIL_CHARS) : '(empty)'
 }
 

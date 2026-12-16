@@ -4,7 +4,7 @@ import * as path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
-import { run } from './helpers/matrix_cases.js'
+import { outputTail, run } from './helpers/matrix_cases.js'
 
 // PROVENANCE: HAND-DERIVED: the blocking preload is written here; Atomics.wait with no timeout never returns.
 describe('run() says when a step was killed at its cap', () => {
@@ -40,7 +40,7 @@ describe('run() says when a step was killed at its cap', () => {
   })
 
   it('puts the output the killed child printed into the cap message, and leaves no child running', () => {
-    // Blocks after printing a line per stream and the pid; the 3000 ms cap (not sub-second) lets node start.
+    // Prints a line per stream and the pid, then blocks; the 20000 ms cap is only a kill backstop.
     const env = envWithPreload(
       'print-then-block.cjs',
       [
@@ -54,7 +54,7 @@ describe('run() says when a step was killed at its cap', () => {
     )
     let message = ''
     try {
-      run(['--version'], { env, timeout: 3000 })
+      run(['--version'], { env, timeout: 20000 })
     } catch (err) {
       message = err instanceof Error ? err.message : String(err)
     }
@@ -63,10 +63,30 @@ describe('run() says when a step was killed at its cap', () => {
     const pid = Number(/cap-probe pid (\d+)/.exec(message)?.[1])
     expect(pid).toBeGreaterThan(1)
     // run() returns only after its child has exited, so a pid that still answers a signal-0 probe is an orphan.
-    expect(isAlive(pid)).toBe(false)
+    expect(isAlive(pid), `pid ${pid} survived`).toBe(false)
   })
 
   it('returns the status of a step that finishes inside its cap', () => {
     expect(run(['--version'], { env: { ...process.env }, timeout: 60000 }).status).toBe(0)
+  })
+})
+
+// PROVENANCE: HAND-DERIVED: the expected tails are counted from the input strings, not read off outputTail.
+describe('outputTail keeps the end of what a killed step printed', () => {
+  it('labels an empty string as (empty)', () => {
+    expect(outputTail('')).toBe('(empty)')
+  })
+
+  it('labels a null stream as (empty)', () => {
+    expect(outputTail(null)).toBe('(empty)')
+  })
+
+  it('keeps only the last 2000 characters of a longer stream', () => {
+    // 5 + 2500 + 5 characters: the last 2000 are 1995 x plus -TAIL.
+    expect(outputTail(`HEAD-${'x'.repeat(2500)}-TAIL`)).toBe(`${'x'.repeat(1995)}-TAIL`)
+  })
+
+  it('keeps a short stream whole', () => {
+    expect(outputTail('cap-probe stderr line')).toBe('cap-probe stderr line')
   })
 })

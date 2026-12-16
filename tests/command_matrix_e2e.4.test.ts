@@ -24,7 +24,7 @@ async function runAsync(args: string[], input: string, env: NodeJS.ProcessEnv): 
     const status = await new Promise<number | null>((resolve, reject) => {
       child.once('error', reject)
       child.once('close', (code) => resolve(code))
-      // Same 60000 ms bound as the base run() (tests/helpers/matrix_cases.ts:55); a hung child is killed here.
+      // Same 60000 ms bound as the base run() in tests/helpers/matrix_cases.ts; a hung child is killed here.
       timer = setTimeout(() => {
         child.kill()
         reject(new Error(`built bundle child still running after 60000 ms: ${args.join(' ')}`))
