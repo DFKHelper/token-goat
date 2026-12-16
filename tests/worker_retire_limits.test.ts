@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as Preflight from '../src/embed_preflight.js'
 import type * as Reconcile from '../src/reconcile_requests.js'
 import { closeDb, getDb } from '../src/db.js'
-import { appendDirtyQueuePaths } from '../src/dirty_queue.js'
+import { appendDirtyQueuePaths, pendingDirtyPathKeys } from '../src/dirty_queue.js'
 import { normalizePath } from '../src/paths.js'
 import { resolveMaxLifetimeMs, resolveMaxRssBytes, runWorkerLoop, type WorkerRetirePolicy } from '../src/worker.js'
 import { workerPidPath } from '../src/worker_lifecycle.js'
@@ -114,6 +114,25 @@ describe('the daemon retires at an idle point once a ceiling is passed', () => {
 
     rss.bytes = 2_000
     expect(await outcomeAfterCycles(loop, 3), 'over the RSS ceiling the loop retires at its next idle point').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on retirement').toBe(false)
+  })
+
+  it('retires past a ceiling only once an edit queued after the drain is indexed', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const changed = path.join(dir, 'changed.ts')
+    fs.writeFileSync(changed, 'export const changed = 1\n')
+    // The loop reads the clock for its lifetime start, then at its first quiet check, where the edit lands.
+    let reads = 0
+    const clockMs = (): number => {
+      reads++
+      if (reads === 2) appendDirtyQueuePaths(dir, [changed])
+      return reads === 1 ? 0 : 5_000
+    }
+    const loop = runWorkerLoop(dir, 5, () => false, policy({ clockMs, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }))
+
+    expect(await outcomeAfterCycles(loop, 6), 'past its lifetime ceiling the loop retires after the queued edit is drained').toBe('retired')
+    expect(pendingDirtyPathKeys(dir).size, 'no edit is left in the dirty queue at retirement').toBe(0)
     expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on retirement').toBe(false)
   })
 

@@ -36,7 +36,7 @@ import { findProject, isUnderSystemTemp } from './project.js'
 import { registerReset } from './reset.js'
 import { modelDownloadHeld } from './embed_preflight.js'
 import { failedAtOf } from './model_download_gate.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, pendingDirtyPathKeys } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
@@ -1016,6 +1016,16 @@ export async function runWorkerLoop(
   }
   // Past a ceiling. Asked only at an idle point, so a drain in progress is never cut short.
   const overCeiling = (): boolean => clockMs() - lifetimeStartMs > maxLifetimeMs || rssBytes() > maxRssBytes
+  // An edit queued after this cycle's drain is not in `processed`; retiring over it would strand it.
+  const queuedEditPending = (): boolean => {
+    try {
+      return pendingDirtyPathKeys(dir).size > 0
+    } catch (err) {
+      // Fail closed: a queue that cannot be read may hold an edit, so the worker stays up.
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not read the dirty queue: ${extractErrorMessage(err)}\n`)
+      return true
+    }
+  }
   retireCheckForDrain = retiringNow
   while (!shouldStop()) {
     // Self-terminate once this daemon's own data dir no longer exists: a caller that spawned a detached daemon against an ephemeral/scratch data dir (e.g. `token-goat index --walk` in a temp directory during dogfooding or a test run) and then deletes that directory without an explicit `worker stop` leaves the daemon with nothing left to poll -- `dirty.txt`/the pid file/global.db are all gone, so every subsequent drainOnce/cleanup call below is pure wasted work against a directory that will never come back. Without this check the daemon runs forever (confirmed in practice: 524 stray `--worker-daemon` processes accumulated over two weeks of dogfooding/test scratch-dir cleanup with no corresponding `worker stop`).
@@ -1133,7 +1143,7 @@ export async function runWorkerLoop(
     // Past a ceiling at an idle point. The next enqueue's ensureWorkerAlive starts a fresh daemon.
     const quiet = processed === 0 && inFlightEmbeddings.size === 0 && !sweepQueued && !retryPendingAfterDrain
     // limit: a never-quiet worker skips this ceiling revisit-when: a worker runs past its lifetime limit
-    if (quiet && overCeiling()) {
+    if (quiet && overCeiling() && !queuedEditPending()) {
       try {
         removeOwnWorkerPidFile(dir)
       } catch (err) {

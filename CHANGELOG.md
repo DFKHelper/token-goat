@@ -20,6 +20,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A worker past its lifetime or memory ceiling indexes a queued edit before it exits.** Before, it could exit with the edit still in the queue, so the file stayed unindexed until the next edit.
 - **`doctor` no longer reads a resident it cannot confirm as none.** A process whose command line is hidden, or a worker or hook server with no `--install-id`, was left out of this install's rows, and the row still read ok, for example "no worker of this install is running". Such a process may be this install's, so the row now reads unknown (warn) and names it.
 - **An idle worker waits for a file it could not read on its first try.** A file that could not be read or indexed on its first try went back on the queue. An idle worker could exit before it tried that file again, so the file stayed unindexed until its next edit or another queued file woke a worker. A file waiting for a retry now keeps the worker running, including past its lifetime and memory limits.
 - **A failing worker drain cycle is logged.** A drain cycle that threw, for example when the index database could not be opened, was skipped without a line in `worker-errors.log`, so the worker kept retrying with nothing to show why. Each such failure now writes one line naming the error, folded into a repeat count like the other worker errors.
