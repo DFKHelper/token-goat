@@ -12,7 +12,7 @@ import { BUNDLE, runBundle as sharedRunBundle, tgIsolatedEnv, type RunResult } f
 import { isWorkerDaemonCommandLine, killAllIfCommandLine } from './helpers/kill_if_command_line.js'
 import { indexableDir } from './helpers/temp-config.js'
 import { installIdArgs } from '../src/resident_process.js'
-import { stopWorker, WORKER_STARTUP_GRACE_MS, workerPidPath } from '../src/worker_lifecycle.js'
+import { stopWorker, workerPidPath } from '../src/worker_lifecycle.js'
 import { TEST_WORKER_IDLE_EXIT_MS } from './setup/resident-backstop.js'
 
 /** Dirty paths queued behind a running daemon: enough that one drain cycle takes longer than the startup grace. */
@@ -127,7 +127,7 @@ describe('the built daemon retires on its own', () => {
   )
 
   it(
-    'exits within the startup grace plus 5 s of its pid file going missing, even while a long drain is running',
+    'exits once its pid file goes missing, even while a long drain is running',
     async (ctx) => {
       const dataBase = mkIsolated('tg-retire-e2e-middrain-')
       const repo = mkIsolated('tg-retire-e2e-middrain-repo-')
@@ -136,7 +136,7 @@ describe('the built daemon retires on its own', () => {
       const pid = startWorker(env, repo)
       await waitFor('the daemon to write its drain heartbeat', ctx.signal, () => heartbeatNames(dataBase, pid), exitedNote(pid))
 
-      // Enough dirty paths that one drain cycle outlasts the grace: the daemon checks its pid file between cycles, so a pid file removed mid-cycle used to be noticed only when the cycle ended.
+      // Enough dirty paths that the pid file usually goes missing mid-drain; either outcome is checked.
       const queued: string[] = []
       for (let base = 0; base < MID_DRAIN_FILES; base += MID_DRAIN_WRITE_BATCH) {
         const writes: Promise<void>[] = []
@@ -152,12 +152,9 @@ describe('the built daemon retires on its own', () => {
       await waitFor('the daemon to claim the queue into a drain', ctx.signal, () => fs.existsSync(path.join(dir, 'queue', 'dirty.txt.draining')), exitedNote(pid))
 
       fs.rmSync(workerPidPath(dir))
-      const removedAt = Date.now()
       await waitFor('the daemon to retire after its pid file went missing', ctx.signal, () => !alive(pid))
-      const retiredAfterMs = Date.now() - removedAt
       observedGone(pid)
-      expect(retiredAfterMs, `the daemon outlived its pid file by ${retiredAfterMs} ms`).toBeLessThanOrEqual(WORKER_STARTUP_GRACE_MS + 5000)
-      // Whether the drain is still running when the grace ends depends on how fast the host indexes (about 580 files/s measured on a loaded Windows box, so a host twice as fast finishes first), so the row accounts for every queued path instead of assuming the drain was cut short.
+      // Mid-drain retirement timing is guarded by the count-based unit row in tests/worker_retire.test.ts.
       const queueDir = path.join(dir, 'queue')
       const liveQueue = path.join(queueDir, 'dirty.txt')
       const leftovers = fs.readdirSync(queueDir).filter((name) => name === 'dirty.txt' || name.startsWith('dirty.txt.draining'))
@@ -174,7 +171,7 @@ describe('the built daemon retires on its own', () => {
       if (fs.existsSync(liveQueue)) {
         expect(fs.readFileSync(liveQueue, 'utf8').trim(), 'the retiring drain must hand back its unreached paths').not.toBe('')
       } else {
-        expect(indexed.size, 'with no live queue left, the drain must have indexed every queued path before the grace ended').toBeGreaterThanOrEqual(MID_DRAIN_FILES)
+        expect(indexed.size, 'with no live queue left, every queued path must have been indexed before the daemon exited').toBeGreaterThanOrEqual(MID_DRAIN_FILES)
       }
     },
     60000,

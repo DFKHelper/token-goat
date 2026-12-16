@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type * as Preflight from '../src/embed_preflight.js'
+import type * as Lifecycle from '../src/worker_lifecycle.js'
 import type * as Reconcile from '../src/reconcile_requests.js'
 
 // While held, a drained file dispatches no embed call (the worker returns before embedFileSerialized), so the only thing that can keep the loop out of its idle exit is the drained batch itself.
@@ -31,8 +32,24 @@ vi.mock('../src/reconcile_requests.js', async (importOriginal) => {
   }
 })
 
-import { appendDirtyQueuePaths } from '../src/dirty_queue.js'
-import { closeDb } from '../src/db.js'
+// The drain writes one non-forced heartbeat per path, after that path's retire check and before its index, so counting them locates the path.
+const heartbeats = vi.hoisted(() => ({ perPath: 0, onPath: null as null | ((n: number) => void) }))
+vi.mock('../src/worker_lifecycle.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof Lifecycle>()
+  return {
+    ...actual,
+    writeDrainHeartbeat: (dir: string, force?: boolean) => {
+      if (!force) {
+        heartbeats.perPath++
+        heartbeats.onPath?.(heartbeats.perPath)
+      }
+      return actual.writeDrainHeartbeat(dir, force)
+    },
+  }
+})
+
+import { appendDirtyQueuePaths, dirtyQueuePathFor } from '../src/dirty_queue.js'
+import { closeDb, getDb } from '../src/db.js'
 import { resolveIdleExitMs, runWorkerLoop } from '../src/worker.js'
 import { stopWorker, workerPidPath } from '../src/worker_lifecycle.js'
 import { claimsToBeWorker } from './helpers/worker_identity.js'
@@ -234,6 +251,53 @@ describe('the daemon loop retires on its own', () => {
     }
     expect(outcome, 'a daemon that kept draining work left as if it were idle').toBe('cycled')
     await loop
+  })
+
+  it('hands the paths it has not reached back to the live queue once retirement is due mid-drain', async () => {
+    const dir = scratch('tg-retire-midrain-')
+    const repo = scratch('tg-retire-midrain-repo-')
+    const queued: string[] = []
+    for (let i = 0; i < 5; i++) {
+      const file = path.join(repo, `midrain_${i}.ts`)
+      fs.writeFileSync(file, `export const midrain${i} = ${i}\n`)
+      queued.push(file)
+    }
+    expect(appendDirtyQueuePaths(dir, queued)).toBe(true)
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    embedHold.held = true
+
+    // The retire probe runs at most once per 100 ms of Date.now, so moving the clock 150 ms forward at the trigger makes the next path's probe run.
+    const realNow = Date.now.bind(Date)
+    let clockOffsetMs = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffsetMs)
+    const indexedNames = (): string[] =>
+      (getDb(path.join(dir, 'global.db')).prepare('SELECT path FROM files').all() as Array<{ path: string }>).map((row) => path.basename(row.path))
+    let triggers = 0
+    let indexedAtTrigger = -1
+    heartbeats.perPath = 0
+    // The second path's heartbeat lands after path 0 is indexed and before path 1 is, so the pid file goes missing between the two.
+    heartbeats.onPath = (n) => {
+      if (n !== 2) return
+      triggers++
+      indexedAtTrigger = indexedNames().length
+      fs.rmSync(workerPidPath(dir))
+      clockOffsetMs += 150
+    }
+    try {
+      await runWorkerLoop(dir, 5, () => false, { pidFileGraceMs: 0, idleExitMs: 60_000 })
+    } finally {
+      clock.mockRestore()
+      heartbeats.onPath = null
+    }
+
+    const liveQueue = dirtyQueuePathFor(dir)
+    const handedBack = fs.existsSync(liveQueue) ? fs.readFileSync(liveQueue, 'utf8').split('\n').filter((line) => line !== '') : []
+    const indexed = indexedNames()
+    expect(triggers, 'the pid file went missing once, at the second path').toBe(1)
+    expect(indexed.length - indexedAtTrigger, 'paths indexed after the retirement became due').toBe(1)
+    expect(indexed.slice().sort(), 'paths indexed in the whole drain').toEqual(queued.slice(0, 2).map((file) => path.basename(file)).sort())
+    expect(handedBack.length, 'entries handed back to the live queue').toBe(3)
+    expect(handedBack, 'the live queue holds the unreached tail, in queue order').toEqual(queued.slice(2))
   })
 })
 
