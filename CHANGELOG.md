@@ -21,6 +21,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **Stats cleanup no longer slows a hook call.** Pruning old stats rows used to run on the hook's stat write. It now runs in the background worker, so a hook call does not wait for a delete pass.
 - **`worker-errors.log` is capped at 5 MB.** Every process that writes the log applies the same cap. When a new line would pass it, the file is reset to one marker line. A line that repeats the one before it, from the same process, is folded into a count, such as `(repeated 3 times)`.
 - **`affected --filter` paths are matched relative to the project root.** A `--filter` pattern used to be tested against the absolute path, so `--filter '^tests/'` matched nothing. Now the pattern is tested against the same root-relative path that `affected` prints, so `--filter '^tests/'` selects the test files. An absolute-path filter now matches nothing. `affected --help` and `docs/cli.md` say so.
+- **A hook path with backslash traversal is refused on POSIX.** `relPathWithinRoot` tested only for a leading `../`, and on POSIX a backslash is an ordinary character, so `..cache\..\..\x` passed as inside the project. Every `..` segment is now refused.
+- **A pre-read hook no longer reads evidence through a link that leaves the project.** A link inside the project that points outside it passed the lexical check, so the outside file's bytes were read for the advisory. The link is now resolved first, and such a file is skipped.
+- **`symbol --exclude-tests` judges each row against the project that owns it.** A row was judged by its path under the current directory's project, so a project nested under a `tests/` folder of that project had its source symbols hidden. Each row is now judged against its own project root.
 
 ### Changed
 

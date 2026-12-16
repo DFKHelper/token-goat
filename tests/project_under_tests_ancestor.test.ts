@@ -105,6 +105,7 @@ describe('a project whose root sits under a tests/ ancestor', () => {
       const def = join(src, 'def.ts')
       writeFileSync(def, 'export const filterTargetValue = 1\n')
       writeFileSync(join(root, 'tests', 'foo.test.ts'), "import { filterTargetValue } from '../src/def.js'\nexport const t = filterTargetValue\n")
+      writeFileSync(join(src, 'bar.test.ts'), "import { filterTargetValue } from './def.js'\nexport const u = filterTargetValue\n")
       gitInit(root)
       // The output prints root-relative paths, so --filter is matched against that same spelling, not the absolute path.
       const affected = computeAffected({ files: [def], cwd: src, filter: '^tests/' })

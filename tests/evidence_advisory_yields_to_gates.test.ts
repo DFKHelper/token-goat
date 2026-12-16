@@ -86,6 +86,37 @@ describe('the cross-session evidence advisory yields to the pre-read gates', () 
 })
 
 describe('the cross-session evidence advisory text', () => {
+  it('withholds the advisory for evidence read through a link out of the project, and keeps it in-root', () => {
+    const repo = makeRepo()
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-evidence-outside-'))
+    tmpDirs.push(outside)
+    const old = new Date(Date.now() - 3_600_000)
+    const target = path.join(outside, 'a.ts')
+    fs.writeFileSync(target, 'export const outside = 1\n')
+    fs.utimesSync(target, old, old)
+    const link = path.join(repo, '..link')
+    fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+    const advised = (result: ReturnType<typeof preReadHandler>): boolean =>
+      result.hookType === 'context' && result.context.includes('Verified cross-session evidence exists for this unchanged file')
+    try {
+      const linked = path.join(link, 'a.ts')
+      postReadHandler(readEvent('post_tool_use', 'session-a', linked, repo))
+      const throughLink = preReadHandler(readEvent('pre_tool_use', 'session-b', linked, repo))
+      expect(advised(throughLink), 'a link that leaves the project must not raise the advisory').toBe(false)
+
+      const inside = path.join(repo, 'inside.ts')
+      fs.writeFileSync(inside, 'export const inside = 1\n')
+      fs.utimesSync(inside, old, old)
+      postReadHandler(readEvent('post_tool_use', 'session-a', inside, repo))
+      const inRoot = preReadHandler(readEvent('pre_tool_use', 'session-b', inside, repo))
+      expect(advised(inRoot), 'the control: an in-project file still raises the advisory').toBe(true)
+    } finally {
+      // Removed before the afterEach recursive rm, which would otherwise follow the link into the outside directory.
+      if (process.platform === 'win32') fs.rmdirSync(link)
+      else fs.unlinkSync(link)
+    }
+  })
+
   it('names a command to run and does not say "again" to a session that never read the file', () => {
     const { repo, file } = cachedByAnotherSession('small.ts', 'export function foo(): number {\n  return 1\n}\n')
 

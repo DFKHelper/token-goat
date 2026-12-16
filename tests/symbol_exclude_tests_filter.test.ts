@@ -32,6 +32,19 @@ afterEach(() => {
 })
 
 describe('symbol --exclude-tests', () => {
+  it('judges a row as a test by its own project root, not the cwd', () => {
+    // HAND-DERIVED: the project lies under tests/; only its own root, not the cwd's, shows src/.
+    const proj = path.join(root, 'fixtures', 'tests', 'pkg')
+    fs.mkdirSync(path.join(proj, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(proj, 'package.json'), '{ "name": "pkg" }\n')
+    addSymbol('src/util.ts', 'helper', 'function', proj)
+
+    const { text, code } = runSymbol({ name: 'helper', excludeTests: true })
+
+    expect(code).toBe(0)
+    expect(text).toContain('src/util.ts')
+  })
+
   it('keeps a src definition when the project root sits under a tests/ ancestor', () => {
     // HAND-DERIVED: the project sits under a tests/ directory; only its project-relative path reads as src/.
     const nested = path.join(root, 'tests', 'proj')

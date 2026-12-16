@@ -14,7 +14,7 @@ import { readHintCrossesRule } from './rewrite_permission.js'
 import { leadWithCommand, docNavigation, fencedCommand, fileSubject, nameSubject, quotedArg, quotedArgs, configGetCommand, sentenceStart } from './hint_suggestion_guard.js'
 import { escapeHintName, firstLinesCommand, headingTreeParts, hintTarget, hintTargetFromNames, queryPathArg, sectionOrRangeCommand, sliceCommand, sliceForPath, structureCommandsRun, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
 import { addSectionReadReceipt } from './served_extent.js'
-import { isNodeModulesPath } from './path_containment.js'
+import { isInsideRoot, isNodeModulesPath } from './path_containment.js'
 import { fingerprintContent } from './fingerprint.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHARS } from './paths.js'
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
@@ -155,8 +155,12 @@ function docSnapshotDenyText(normalized: string, basename: string, snap: Exclude
 
 /** Forward-slashed path of `target` relative to `root`, or null when `target` is not actually inside `root`. A bare `!rel.startsWith('..')` check (the previous form of this guard, at both cross-session-manifest call sites below) is not sufficient on Windows: when `root` and `target` are on different drive letters, `path.relative` returns `target`'s own absolute path unchanged rather than a `..`-prefixed relative path (this is documented Node behavior, not a bug in path.relative), so a file on an unrelated drive silently passed the guard and got written into (or matched against) the project's cross-session read-dedup manifest as if it were a real in-project relative path -- leaking an out-of-project absolute path into a manifest meant to hold only project-relative paths. Mirrors pack.ts's `isPathWithinRoot` guard, which already includes the `!path.isAbsolute(rel)` check this lacked. */
 export function relPathWithinRoot(root: string, target: string): string | null {
-  const rel = path.relative(root, target).replace(/\\/g, '/')
-  if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null
+  const native = path.relative(root, target)
+  if (path.isAbsolute(native)) return null
+  // On POSIX the swap can make a backslash name rooted or a '..' path, so both are checked after it.
+  const rel = native.replace(/\\/g, '/')
+  // limit: a POSIX name reading as '..' or rooted is refused; revisit-when: a real project file is refused
+  if (path.isAbsolute(rel) || rel.split('/').includes('..')) return null
   return rel
 }
 
@@ -786,6 +790,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         const project = findProject(cwd) ?? makeProjectAt(cwd)
         // Outside-project files cannot have project-scoped evidence; for in-project files the lazy reader also avoids opening bytes when no cached evidence exists for this exact path.
         if (relPathWithinRoot(project.root, normalized) === null) return null
+        // A link inside the project can point out of it, so resolve links before any bytes are opened.
+        if (!isInsideRoot(normalized, project.root)) return null
         const evidence = findVerifiedFileEvidence(project.root, normalized, () => readEvidenceFileText(normalized))
         if (evidence === null) return null
         const slice = hintTarget(normalized, sliceForPath(normalized))

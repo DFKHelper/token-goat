@@ -516,6 +516,24 @@ describe('Cross-session read dedup', () => {
     it.skipIf(process.platform !== 'win32')('rejects a cross-drive path on Windows instead of treating it as in-root', () => {
       expect(relPathWithinRoot('D:\\some\\project', 'C:\\Users\\someone\\secret.env')).toBeNull()
     })
+
+    // HAND-DERIVED: on POSIX a backslash is a name byte; swap separators before the '..' segment check.
+    it('rejects a backslash traversal that climbs out of root', () => {
+      const root = path.join(os.tmpdir(), 'root')
+      expect(relPathWithinRoot(root, `${root}/..cache\\..\\..\\outside`)).toBeNull()
+    })
+
+    // POSIX only: on win32 the leading '\' is a separator, so the target is inside root as 'etc/passwd'.
+    it.skipIf(process.platform === 'win32')('refuses a POSIX backslash-led name instead of returning it rooted', () => {
+      const root = path.join(os.tmpdir(), 'root')
+      expect(relPathWithinRoot(root, `${root}/\\etc\\passwd`)).toBeNull()
+    })
+
+    // HAND-DERIVED: '..cache' is one name, not a '..' segment, so the segment check must accept it.
+    it('accepts a file whose directory name starts with two dots', () => {
+      const root = path.join(os.tmpdir(), 'root')
+      expect(relPathWithinRoot(root, path.join(root, '..cache', 'a.ts'))).toBe('..cache/a.ts')
+    })
   })
 
   describe('cross-session case-fold (case-insensitive FS)', () => {

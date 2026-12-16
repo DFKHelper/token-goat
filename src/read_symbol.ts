@@ -1,5 +1,6 @@
 /** The `symbol` command: every indexed definition of a name, or of each name `--grep` matches, printed with its body, cut only past the inline cap. A bare name searches every indexed project unless `--project` scopes it or `indexing.cross_project_symbols = false` confines it to the project it is run from. Each hit is tagged when its file is gone from disk or could not be reindexed, and a name with no match gets the nearest indexed names instead. */
 
+import { dirname } from 'node:path'
 import { extractSignature } from './read_signature.js'
 import { isIgnoredIndexPath } from './baseline.js'
 import { querySymbols, queryRefCounts, countSymbols, distinctSymbolKinds, DEFAULT_QUERY_LIMIT } from './index_reader.js'
@@ -11,7 +12,7 @@ import { resolveSpecPath } from './spec_path.js'
 import { globalDbPath, INLINE_SYMBOL_MAX_BYTES } from './constants.js'
 import { compileGrepMatcher, excludeTestsHiddenNote, countNoun, isTestFile } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
-import { getDisplayRoot, resolveProjectRoot } from './project.js'
+import { findProject, getDisplayRoot, resolveProjectRoot } from './project.js'
 import type { SymbolEntry } from './parser_types.js'
 import { FirstRows, forEachSymbol, projectStructuredFiles, symbolsById, type SymbolHead } from './symbol_scan.js'
 import { isIndexEmptyForProject, emptyIndexMessage } from './index_health.js'
@@ -151,9 +152,16 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   interface SymbolSweep { kept: SymbolEntry[]; keptCount: number; scanned: number; hiddenByExcludeTests: number; files: Set<string>; mineCount: number; mineKept: number }
   // An unconfined lookup lists the current project's rows ahead of every other project's: the machine-wide index is ordered by file path, so a project whose path sorts earlier buried the local definition under pages of someone else's.
   const symbolDisplayRoot = getDisplayRoot(opts.projectRoot)
+  // A row is a test by its own project root: under a tests/ ancestor the cwd's root hides src/.
+  const rowRootByDir = new Map<string, string | undefined>()
+  const rowDisplayPath = (filePath: string): string => {
+    const dir = dirname(filePath)
+    if (!rowRootByDir.has(dir)) rowRootByDir.set(dir, findProject(dir)?.root ?? symbolDisplayRoot)
+    return toDisplayPath(rowRootByDir.get(dir), filePath)
+  }
   const preferRoot = opts.file === undefined && queryOpts.rootDir === undefined ? resolveProjectRoot({ project: process.cwd() }) : undefined
   const rowKept = (s: { filePath: string; name: string }): boolean =>
-    (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(toDisplayPath(symbolDisplayRoot, s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, symbolDisplayRoot))
+    (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(rowDisplayPath(s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, symbolDisplayRoot))
   const runSweep = (): SymbolSweep => {
     const found: SymbolSweep = { kept: [], keptCount: 0, scanned: 0, hiddenByExcludeTests: 0, files: new Set(), mineCount: 0, mineKept: 0 }
     const admit = (s: { filePath: string; name: string }): boolean => {
@@ -165,7 +173,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
         return true
       }
       // Counted after --grep so the two filters never report the same row twice; only used to explain an empty result below.
-      if (excludeTests && nameKept && isTestFile(toDisplayPath(symbolDisplayRoot, s.filePath))) found.hiddenByExcludeTests++
+      if (excludeTests && nameKept && isTestFile(rowDisplayPath(s.filePath))) found.hiddenByExcludeTests++
       return false
     }
     if (anyClientFilter) {

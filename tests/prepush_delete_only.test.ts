@@ -86,6 +86,7 @@ describe.skipIf(BASH === null)('the pre-push gate on a push that only deletes re
   it('names every deleted ref when one push deletes several', () => {
     const { dir, base, head } = sandbox()
     const result = runGate(dir, `(delete) ${ZERO} refs/heads/adoptfix ${head}\n(delete) ${ZERO} refs/heads/macfix2 ${base}\n`)
+    expect(result.status, result.diag).toBe(0)
     expect(result.output, result.diag).toContain('the push only deletes refs/heads/adoptfix, refs/heads/macfix2 and publishes no commits')
     expect(legsStarted(dir)).toEqual([])
   })
