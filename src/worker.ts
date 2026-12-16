@@ -87,6 +87,8 @@ function assertNever(value: never): never {
 
 /** The retirement check of the daemon loop running in this process, installed by {@link runWorkerLoop} for as long as the loop runs. Null outside a daemon loop, where nothing retires. Process state rather than a parameter: one daemon runs one loop, and a drain reaches the check through the call chain it already has. */
 let retireCheckForDrain: (() => boolean) | null = null
+// Set when drainOnce requeues a path for a transient retry; only a later poll drains it.
+let retryPendingAfterDrain = false
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
 function drainShouldHandBack(): boolean {
@@ -628,6 +630,7 @@ export function drainOnce(
   const indexFn = index ?? makeIndexer(dbPath)
   const removeFn = remove ?? makeRemover(dbPath)
   let processed = 0
+  retryPendingAfterDrain = false
 
   // A transient read failure in stage (a) (recovering an abandoned .draining file) must not be requeued straight onto the live dirty.txt: stage (b) below claims that same live queue microseconds later, in this SAME drainOnce call, and would immediately reprocess the path while the lock/condition that caused the original failure has almost certainly not cleared yet -- double-bumping its retry count once per cycle instead of once, roughly halving the effective MAX_TRANSIENT_RETRIES budget. Collect this cycle's requeues here and only write them to the live queue once BOTH stages have finished claiming/processing their batches, so a requeued path is guaranteed to wait for the NEXT drainOnce cycle. bumpAndCheckRetry (which increments the retry counter and enforces MAX_TRANSIENT_RETRIES) still runs immediately, at the point of failure -- only the disk append is deferred.
   const deferredRequeues: string[] = []
@@ -643,6 +646,7 @@ export function drainOnce(
   }
   const requeueFn = (requeueDir: string, absPath: string, stamp?: PreHashStamp): void => {
     if (!bumpAndCheckRetry(requeueDir, absPath, stamp)) return
+    retryPendingAfterDrain = true
     deferAppend(absPath)
   }
   // Unreached paths of a retiring drain: deferred the same way, but never charged a retry, since nothing failed.
@@ -1127,9 +1131,11 @@ export async function runWorkerLoop(
       }
     }
     if (shouldStop()) break
-    if (inFlightEmbeddings.size > 0) lastBusyMs = Date.now()
+    // A requeued retry is pending work too: nothing drains it until the loop polls again.
+    if (inFlightEmbeddings.size > 0 || retryPendingAfterDrain) lastBusyMs = Date.now()
     // Past a ceiling at an idle point. The next enqueue's ensureWorkerAlive starts a fresh daemon.
-    if (processed === 0 && inFlightEmbeddings.size === 0 && !sweepQueued && overCeiling()) {
+    const quiet = processed === 0 && inFlightEmbeddings.size === 0 && !sweepQueued && !retryPendingAfterDrain
+    if (quiet && overCeiling()) {
       try {
         removeOwnWorkerPidFile(dir)
       } catch (err) {

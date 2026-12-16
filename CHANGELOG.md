@@ -19,6 +19,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **An idle worker waits for a file it could not read on its first try.** A file that could not be read or indexed on its first try went back on the queue. An idle worker could exit before it tried that file again, so the file stayed unindexed until its next edit or another queued file woke a worker. A file waiting for a retry now keeps the worker running, including past its lifetime and memory limits.
 - **A failing worker drain cycle is logged.** A drain cycle that threw, for example when the index database could not be opened, was skipped without a line in `worker-errors.log`, so the worker kept retrying with nothing to show why. Each such failure now writes one line naming the error, folded into a repeat count like the other worker errors.
 - **Stats cleanup no longer slows a hook call.** Pruning old stats rows used to run on the hook's stat write. It now runs in the background worker, so a hook call does not wait for a delete pass.
 - **`worker-errors.log` is capped at 5 MB.** Every process that writes the log applies the same cap. When a new line would pass it, the file is reset to one marker line. A line that repeats the one before it, from the same process, is folded into a count, such as `(repeated 3 times)`.
