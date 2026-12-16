@@ -226,6 +226,12 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
+/** Removes the pid file only while it names this process, so a retiring daemon spares a successor's claim. */
+export function removeOwnWorkerPidFile(dir: string): void {
+  if (readPidFile(dir) !== process.pid) return
+  fs.rmSync(workerPidPath(dir), { force: true })
+}
+
 /** Read the pid recorded in the worker pid file, or null when absent/malformed. */
 export function readPidFile(dir: string): number | null {
   try {

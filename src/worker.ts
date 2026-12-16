@@ -39,7 +39,7 @@ import { failedAtOf } from './model_download_gate.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, readPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
@@ -877,11 +877,30 @@ function embeddingsReady(dir: string): boolean {
 
 /** How long a daemon runs with an empty queue and nothing left to embed before it exits on its own; ensureWorkerAlive starts a new one on the next enqueue, so an unused data dir costs nothing but its hourly housekeeping. */
 const DEFAULT_IDLE_EXIT_MS = 30 * 60 * 1000
+/** A daemon older than this retires at its next idle point: 24 hours. */
+const DEFAULT_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000
+/** A daemon holding more resident memory than this retires at its next idle point: 1 GiB. */
+const DEFAULT_MAX_RSS_BYTES = 1024 * 1024 * 1024
+
+/** A positive integer from the environment variable `name`, else `fallback`; anything else is ignored. */
+function positiveIntEnv(name: string, fallback: number): number {
+  const parsed = parseInt(process.env[name] ?? '', 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
 
 /** The idle period after which a daemon exits: a positive-integer `TG_WORKER_IDLE_EXIT_MS`, else 30 minutes. Anything else in the variable (empty, non-numeric, zero, negative) is ignored, as `TG_WORKER_POLL_MS` is. */
 export function resolveIdleExitMs(): number {
-  const parsed = parseInt(process.env['TG_WORKER_IDLE_EXIT_MS'] ?? '', 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_IDLE_EXIT_MS
+  return positiveIntEnv('TG_WORKER_IDLE_EXIT_MS', DEFAULT_IDLE_EXIT_MS)
+}
+
+/** Age past which a daemon retires when idle: `TG_WORKER_MAX_LIFETIME_MS` (positive integer), else 24 hours. */
+export function resolveMaxLifetimeMs(): number {
+  return positiveIntEnv('TG_WORKER_MAX_LIFETIME_MS', DEFAULT_MAX_LIFETIME_MS)
+}
+
+/** Resident memory past which a daemon retires when idle: `TG_WORKER_MAX_RSS_BYTES`, else 1 GiB. */
+export function resolveMaxRssBytes(): number {
+  return positiveIntEnv('TG_WORKER_MAX_RSS_BYTES', DEFAULT_MAX_RSS_BYTES)
 }
 
 /** True only when the pid file is definitely not there (ENOENT), as opposed to empty, mid-replacement or unreadable, which {@link readPidFile} also reports as null. A daemon retires on the first, never on the others. */
@@ -894,15 +913,19 @@ export function pidFileIsAbsent(dir: string): boolean {
   }
 }
 
-/** When a daemon retires on its own, beyond a stop request: `pidFileGraceMs` is how long its pid file may be missing, or may not yet name it, before it leaves (default {@link WORKER_STARTUP_GRACE_MS}); `idleExitMs` is how long it may run with an empty queue and nothing to embed (default {@link resolveIdleExitMs}). */
 /** The error-log line for a known-roots sweep that skipped roots whose dead-row ratio looked like a mount outage; the noun agrees with the count. */
 export function flaggedRootsLogLine(flaggedRoots: readonly string[], isoTime: string): string {
   return `${isoTime} sweepKnownRoots flagged ${countNoun(flaggedRoots.length, 'root')} for anomalously large dead-row ratio (skipped, not pruned): ${flaggedRoots.join(', ')}\n`
 }
 
+/** Retire conditions beyond a stop request: pid-file grace, idle exit, and the lifetime and RSS ceilings. */
 export interface WorkerRetirePolicy {
   pidFileGraceMs?: number
   idleExitMs?: number
+  maxLifetimeMs?: number
+  maxRssBytes?: number
+  clockMs?: () => number
+  rssBytes?: () => number
 }
 
 export async function runWorkerLoop(
@@ -913,6 +936,11 @@ export async function runWorkerLoop(
 ): Promise<void> {
   const pidFileGraceMs = retire?.pidFileGraceMs ?? WORKER_STARTUP_GRACE_MS
   const idleExitMs = retire?.idleExitMs ?? resolveIdleExitMs()
+  const maxLifetimeMs = retire?.maxLifetimeMs ?? resolveMaxLifetimeMs()
+  const maxRssBytes = retire?.maxRssBytes ?? resolveMaxRssBytes()
+  // Read by the two ceilings: the wall clock and this process's RSS, unless a test injects them.
+  const clockMs = retire?.clockMs ?? Date.now
+  const rssBytes = retire?.rssBytes ?? (() => process.memoryUsage().rss)
   // The drain indexes files, and the regex language adapters it needs are behind a dynamic import (see loadRegexExtractors): load them before the first cycle, since drainOnce and the index callback under it are synchronous.
   await loadRegexExtractors()
   // Local to this loop invocation (not module-level) so each call starts its own fresh throttle window instead of sharing state across unrelated runWorkerLoop calls (e.g. across tests in the same process).
@@ -932,6 +960,8 @@ export async function runWorkerLoop(
   let slotOwnership: SlotOwnership = 'never-owned'
   // When this loop started, for the grace a daemon gets to see its own pid before a pid file naming someone else retires it.
   const startedMs = Date.now()
+  // When this loop started, for the lifetime ceiling (read through clockMs, so a test can move it).
+  const lifetimeStartMs = clockMs()
   // Since when the pid file has been definitely absent (ENOENT), or 'present' while it is there.
   let pidFilePresence: PidFilePresence = { state: 'present' }
   // The last time a cycle had anything to do: a drained batch, an embed in flight, or a backlog walk still going. Idle exit counts from here.
@@ -984,6 +1014,8 @@ export async function runWorkerLoop(
         return assertNever(retireProbe)
     }
   }
+  // Past a ceiling. Asked only at an idle point, so a drain in progress is never cut short.
+  const overCeiling = (): boolean => clockMs() - lifetimeStartMs > maxLifetimeMs || rssBytes() > maxRssBytes
   retireCheckForDrain = retiringNow
   while (!shouldStop()) {
     // Self-terminate once this daemon's own data dir no longer exists: a caller that spawned a detached daemon against an ephemeral/scratch data dir (e.g. `token-goat index --walk` in a temp directory during dogfooding or a test run) and then deletes that directory without an explicit `worker stop` leaves the daemon with nothing left to poll -- `dirty.txt`/the pid file/global.db are all gone, so every subsequent drainOnce/cleanup call below is pure wasted work against a directory that will never come back. Without this check the daemon runs forever (confirmed in practice: 524 stray `--worker-daemon` processes accumulated over two weeks of dogfooding/test scratch-dir cleanup with no corresponding `worker stop`).
@@ -1096,6 +1128,15 @@ export async function runWorkerLoop(
     }
     if (shouldStop()) break
     if (inFlightEmbeddings.size > 0) lastBusyMs = Date.now()
+    // Past a ceiling at an idle point. The next enqueue's ensureWorkerAlive starts a fresh daemon.
+    if (processed === 0 && inFlightEmbeddings.size === 0 && !sweepQueued && overCeiling()) {
+      try {
+        removeOwnWorkerPidFile(dir)
+      } catch (err) {
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not remove the pid file: ${extractErrorMessage(err)}\n`)
+      }
+      break
+    }
     // Nothing to drain, nothing to embed, for the whole idle period: leave. The exit handler removes the pid file, and the next enqueue's ensureWorkerAlive starts a fresh daemon, so an abandoned data dir stops costing a process while a live one loses nothing but its housekeeping.
     if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) break // queued files drain first
     await waker.sleep(pollIntervalMs)
@@ -1142,12 +1183,10 @@ export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void 
     void sigtermDrainDeadline().finally(() => process.exit(0))
   })
   process.on('exit', () => {
-    if (readPidFile(dir) === process.pid) {
-      try {
-        fs.rmSync(workerPidPath(dir), { force: true })
-      } catch {
-        // best-effort cleanup
-      }
+    try {
+      removeOwnWorkerPidFile(dir)
+    } catch {
+      // best-effort cleanup
     }
   })
   writeDrainHeartbeat(dir, true)

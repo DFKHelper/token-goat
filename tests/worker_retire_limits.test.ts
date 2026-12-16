@@ -1,0 +1,181 @@
+/** Retire at an idle point past a ceiling, removing only this daemon's own pid file. Real loop and drain. */
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type * as Preflight from '../src/embed_preflight.js'
+import type * as Reconcile from '../src/reconcile_requests.js'
+import { closeDb, getDb } from '../src/db.js'
+import { appendDirtyQueuePaths } from '../src/dirty_queue.js'
+import { normalizePath } from '../src/paths.js'
+import { resolveMaxLifetimeMs, resolveMaxRssBytes, runWorkerLoop, type WorkerRetirePolicy } from '../src/worker.js'
+import { workerPidPath } from '../src/worker_lifecycle.js'
+
+// The model download is held, so no embed starts and an idle point is reachable.
+const embedHold = vi.hoisted(() => ({ held: true }))
+vi.mock('../src/embed_preflight.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof Preflight>()
+  return { ...actual, modelDownloadHeld: (now?: number) => embedHold.held || actual.modelDownloadHeld(now) }
+})
+
+// The loop awaits this once per cycle, after its drain: counting calls waits for whole cycles, not time.
+const cycles = vi.hoisted(() => ({ count: 0, waiters: [] as Array<{ at: number; resolve: () => void }> }))
+vi.mock('../src/reconcile_requests.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof Reconcile>()
+  return {
+    ...actual,
+    drainReconcileRequestsAsync: (...args: Parameters<typeof actual.drainReconcileRequestsAsync>) => {
+      cycles.count++
+      for (const w of cycles.waiters) if (cycles.count >= w.at) w.resolve()
+      cycles.waiters = cycles.waiters.filter((w) => cycles.count < w.at)
+      return actual.drainReconcileRequestsAsync(...args)
+    },
+  }
+})
+
+const dirs: string[] = []
+
+/** A fresh data dir that is also a project root, so a queued file indexes through the real drain. */
+function scratch(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-retire-limits-'))
+  dirs.push(dir)
+  fs.mkdirSync(path.join(dir, '.git'))
+  return dir
+}
+
+/** Resolves once `n` drain cycles have run in total. */
+function cyclesReach(n: number): Promise<void> {
+  if (cycles.count >= n) return Promise.resolve()
+  return new Promise((resolve) => cycles.waiters.push({ at: n, resolve }))
+}
+
+/** 'retired' once the loop has returned; 'running' when `after` more cycles ran with it still going. */
+async function outcomeAfterCycles(loop: Promise<void>, after: number): Promise<'retired' | 'running'> {
+  const target = cycles.count + after
+  return Promise.race([loop.then(() => 'retired' as const), cyclesReach(target).then(() => 'running' as const)])
+}
+
+/** A loop policy whose grace and idle periods cannot fire, so only the ceilings under test retire it. */
+function policy(over: Pick<WorkerRetirePolicy, 'clockMs' | 'rssBytes' | 'maxLifetimeMs' | 'maxRssBytes'>): WorkerRetirePolicy {
+  return { pidFileGraceMs: 3_600_000, idleExitMs: 3_600_000, ...over }
+}
+
+/** Runs `fn` with the named variables set (undefined unsets one), then restores them. */
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+  for (const [k, v] of Object.entries(vars)) {
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+  try {
+    return fn()
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+}
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) {
+    closeDb(path.join(d, 'global.db'))
+    try {
+      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    } catch {
+      // best-effort
+    }
+  }
+})
+
+describe('the daemon retires at an idle point once a ceiling is passed', () => {
+  it('stays up while under its lifetime, retires once past it, and removes its own pid file', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const clock = { now: 0 }
+    const loop = runWorkerLoop(dir, 5, () => false, policy({ clockMs: () => clock.now, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }))
+
+    expect(await outcomeAfterCycles(loop, 3), 'under the lifetime ceiling the loop keeps running').toBe('running')
+
+    clock.now = 5_000
+    expect(await outcomeAfterCycles(loop, 3), 'past the lifetime ceiling the loop retires at its next idle point').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on retirement').toBe(false)
+  })
+
+  it('stays up while under its memory ceiling and retires once resident memory goes over it', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const rss = { bytes: 500 }
+    const loop = runWorkerLoop(dir, 5, () => false, policy({ clockMs: () => 0, rssBytes: () => rss.bytes, maxLifetimeMs: 1_000_000, maxRssBytes: 1_000 }))
+
+    expect(await outcomeAfterCycles(loop, 3), 'under the RSS ceiling the loop keeps running').toBe('running')
+
+    rss.bytes = 2_000
+    expect(await outcomeAfterCycles(loop, 3), 'over the RSS ceiling the loop retires at its next idle point').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on retirement').toBe(false)
+  })
+
+  it('finishes a queued drain before a passed ceiling retires it', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    const files = ['alpha', 'beta'].map((name) => {
+      const file = path.join(dir, `${name}.ts`)
+      fs.writeFileSync(file, `export function ${name}(): number {\n  return 1\n}\n`)
+      return normalizePath(file)
+    })
+    expect(appendDirtyQueuePaths(dir, files)).toBe(true)
+    // Over the memory ceiling from cycle one; retirement waits for an idle point, so the batch drains first.
+    const loop = runWorkerLoop(dir, 5, () => false, policy({ clockMs: () => 0, rssBytes: () => 2_000, maxLifetimeMs: 1_000_000, maxRssBytes: 1_000 }))
+
+    expect(await outcomeAfterCycles(loop, 5), 'the loop retires after it has drained the queue').toBe('retired')
+    const db = getDb(path.join(dir, 'global.db'))
+    for (const name of ['alpha', 'beta']) {
+      const indexed = (db.prepare('SELECT COUNT(*) AS n FROM symbols WHERE name = ?').get(name) as { n: number }).n
+      expect(indexed, `the queued file that defines ${name} is indexed before the loop returns`).toBe(1)
+    }
+  })
+
+  it('leaves a pid file that names another process in place', async () => {
+    const dir = scratch()
+    const otherPid = 987654
+    fs.writeFileSync(workerPidPath(dir), `${otherPid}\n`)
+    const loop = runWorkerLoop(dir, 5, () => false, policy({ clockMs: () => 0, rssBytes: () => 2_000, maxLifetimeMs: 1_000_000, maxRssBytes: 1_000 }))
+
+    expect(await outcomeAfterCycles(loop, 5), 'the loop retires past its memory ceiling').toBe('retired')
+    expect(fs.existsSync(workerPidPath(dir)), 'a pid file naming another process is left in place').toBe(true)
+    expect(fs.readFileSync(workerPidPath(dir), 'utf8').trim(), 'and it still names that process').toBe(String(otherPid))
+  })
+
+  it('takes the memory ceiling from the environment when the policy leaves it unset', async () => {
+    const dir = scratch()
+    fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)
+    // Read when the loop starts, before its first await: the variable only has to be set for the call.
+    const loop = withEnv({ TG_WORKER_MAX_RSS_BYTES: '1' }, () => runWorkerLoop(dir, 5, () => false, { pidFileGraceMs: 3_600_000, idleExitMs: 3_600_000 }))
+    expect(await outcomeAfterCycles(loop, 5), 'a 1-byte memory ceiling from the environment retires the loop').toBe('retired')
+  })
+})
+
+describe('the ceilings resolve from their environment variables', () => {
+  it('defaults to 24 hours of lifetime and 1 GiB of resident memory', () => {
+    withEnv({ TG_WORKER_MAX_LIFETIME_MS: undefined, TG_WORKER_MAX_RSS_BYTES: undefined }, () => {
+      expect(resolveMaxLifetimeMs()).toBe(24 * 60 * 60 * 1000)
+      expect(resolveMaxRssBytes()).toBe(1024 * 1024 * 1024)
+    })
+  })
+
+  it.each(['', 'soon', '0', '-5'])('ignores the environment value %j and keeps the defaults', (bad) => {
+    withEnv({ TG_WORKER_MAX_LIFETIME_MS: bad, TG_WORKER_MAX_RSS_BYTES: bad }, () => {
+      expect(resolveMaxLifetimeMs(), 'lifetime falls back to 24 hours').toBe(24 * 60 * 60 * 1000)
+      expect(resolveMaxRssBytes(), 'rss falls back to 1 GiB').toBe(1024 * 1024 * 1024)
+    })
+  })
+
+  it('takes a positive integer from each variable', () => {
+    withEnv({ TG_WORKER_MAX_LIFETIME_MS: '90000', TG_WORKER_MAX_RSS_BYTES: '4096' }, () => {
+      expect(resolveMaxLifetimeMs()).toBe(90_000)
+      expect(resolveMaxRssBytes()).toBe(4096)
+    })
+  })
+})
