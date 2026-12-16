@@ -117,6 +117,41 @@ describe('the daemon retires at an idle point once a ceiling is passed', () => {
     expect(fs.existsSync(workerPidPath(dir)), 'its own pid file is removed on retirement').toBe(false)
   })
 
+  it('a passed ceiling lets the next edit start a fresh worker inside the throttle window', async () => {
+    const dir = scratch()
+    const saved = { spawn: process.env['TOKEN_GOAT_NO_WORKER_SPAWN'], defer: process.env['TG_SESSION_START_DEFER_WORKER'] }
+    // The spawn decision runs; a deferred spawn writes a wake request, counted here instead of forking.
+    delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
+    process.env['TG_SESSION_START_DEFER_WORKER'] = '1'
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const wakes = (): number => stderr.mock.calls.filter(([chunk]) => String(chunk).includes('TG_WORKER_WAKE_V1')).length
+    // One edit hook as its own process runs it: a fresh module, so the once-per-process wake latch resets.
+    const editHookStarts = async (): Promise<number> => {
+      vi.resetModules()
+      const lifecycle = await import('../src/worker_lifecycle.js')
+      const before = wakes()
+      lifecycle.ensureWorkerAlive(dir)
+      return wakes() - before
+    }
+    try {
+      expect(await editHookStarts(), 'the first edit finds no worker and starts one').toBe(1)
+      const clock = { now: 0 }
+      const loop = runWorkerLoop(dir, 5, () => false, policy({ clockMs: () => clock.now, rssBytes: () => 0, maxLifetimeMs: 1_000, maxRssBytes: 1_000_000 }))
+      expect(await outcomeAfterCycles(loop, 3), 'under the lifetime ceiling the worker keeps running').toBe('running')
+      clock.now = 5_000
+      expect(await outcomeAfterCycles(loop, 3), 'past the lifetime ceiling the worker retires at its idle point').toBe('retired')
+      appendDirtyQueuePaths(dir, [path.join(dir, 'changed.ts')])
+      expect(await editHookStarts(), 'an edit that queues work after the retirement starts a fresh worker at once').toBe(1)
+      expect(await editHookStarts(), 'a second edit before that worker claims its pid file does not start another').toBe(0)
+    } finally {
+      stderr.mockRestore()
+      if (saved.spawn === undefined) delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
+      else process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = saved.spawn
+      if (saved.defer === undefined) delete process.env['TG_SESSION_START_DEFER_WORKER']
+      else process.env['TG_SESSION_START_DEFER_WORKER'] = saved.defer
+    }
+  })
+
   it('finishes a queued drain before a passed ceiling retires it', async () => {
     const dir = scratch()
     fs.writeFileSync(workerPidPath(dir), `${process.pid}\n`)

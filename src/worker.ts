@@ -39,7 +39,7 @@ import { failedAtOf } from './model_download_gate.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
@@ -1144,6 +1144,12 @@ export async function runWorkerLoop(
         removeOwnWorkerPidFile(dir)
       } catch (err) {
         appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not remove the pid file: ${extractErrorMessage(err)}\n`)
+      }
+      // Drop the liveness throttle too, so the next edit starts a fresh daemon without waiting out its window.
+      try {
+        clearWorkerHealthCheckMarker(dir)
+      } catch (err) {
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not clear the health-check marker: ${extractErrorMessage(err)}\n`)
       }
       break
     }

@@ -264,6 +264,11 @@ function workerHealthCheckMarkerPath(dir: string): string {
   return path.join(dir, 'worker-healthcheck.marker')
 }
 
+/** Forget the liveness throttle, so the next ensureWorkerAlive judges the pid file at once. */
+export function clearWorkerHealthCheckMarker(dir: string): void {
+  fs.rmSync(workerHealthCheckMarkerPath(dir), { force: true })
+}
+
 /** Minimum time between {@link ensureWorkerAlive} liveness checks, so a burst of edit-hook calls (e.g. a multi-file refactor) doesn't re-check the pid file and attempt a respawn on every single one -- one check per interval is enough to notice and heal a dead daemon promptly. */
 const WORKER_HEALTHCHECK_MIN_INTERVAL_MS = 5 * 60 * 1000
 

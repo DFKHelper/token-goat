@@ -31,6 +31,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **`symbol --exclude-tests` judges each row against the project that owns it.** A row was judged by its path under the current directory's project, so a project nested under a `tests/` folder of that project had its source symbols hidden. Each row is now judged against its own project root.
 - **An idle worker now exits even when sweeps keep re-offering unchanged files.** A sweep that queued files counted as work, so a file offered again every window kept the worker running for good. Queued files now get one drain cycle; a drain that finds them unchanged does not count as work.
 - **A repeated sweep no longer adds a path the queue already holds.** Each sweep re-offered every drifted file still waiting in the queue, so the queue file grew by a line per file each window, and every drain re-read the duplicates. A path already in the live queue or in a `.draining` file is now skipped and counted as already pending.
+- **A passed ceiling lets the next edit start a fresh worker at once.** A worker that retired past its lifetime or memory ceiling left its health-check marker fresh, so an edit within five minutes of it queued its work and waited out the window before a worker started. Retiring past a ceiling now clears the marker, and the next edit starts a fresh worker. A second edit before that worker claims its pid file still starts no second one.
 
 ### Changed
 
