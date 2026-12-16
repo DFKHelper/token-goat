@@ -1,10 +1,15 @@
-/** Ends this install's token-goat residents that no pid file or hook server names, matched by install id. */
+/** This install's token-goat residents: ends the strays; builds the doctor rows for the live ones. */
 
-import { readAllProcesses } from './cli_doctor_process.js'
+import * as fs from 'node:fs'
+import { readAllProcesses, type ProcessInfo, type ProcessListFailure } from './cli_doctor_process.js'
 import { decideOutcome, type Identity, type KillFacts, type KillOutcome } from './kill_verdict.js'
+import { formatBytes } from './purge.js'
 import { displaySafeText } from './paths.js'
-import { type CommandLineQuery, hasInstallIdToken, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, queryProcessStartTime, terminateProcessTree, zombiePids, type ResidentKind } from './resident_process.js'
+import type { DoctorResult } from './doctor_result.js'
+import { formatAge } from './skill_cache.js'
+import { type CommandLineQuery, hasInstallIdToken, type InstallIdRead, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, queryProcessRssBytes, queryProcessStartTime, readInstallId, residentLauncherOf, terminateProcessTree, zombiePids, type ResidentKind } from './resident_process.js'
 import { daemonEntryScript, pidAlive } from './worker_lifecycle.js'
+import { resolveMaxLifetimeMs, resolveMaxRssBytes } from './worker.js'
 
 /** What `upgrade` (and `doctor --fix`, through performUpgrade) ends: both resident kinds, since both hold the replaced files open. */
 export const UPGRADE_RESIDENT_KINDS: readonly ResidentKind[] = ['worker', 'hook-server']
@@ -78,7 +83,7 @@ async function stillAlive(pids: readonly number[], graceMs: number): Promise<num
 }
 
 /** A node process whose list row carries no command line: Windows reports that for a process the caller may not inspect (cli_doctor_process.ts::readWindowsProcesses maps a missing CommandLine to ''), and a daemon of this install is a node process. Other rows with no command line (System, Registry) are no candidates. */
-function hidesItsCommandLine(p: { name: string; commandLine: string }): boolean {
+export function hidesItsCommandLine(p: { name: string; commandLine: string }): boolean {
   return p.commandLine.trim() === '' && /^node(?:\.exe)?$/i.test(p.name)
 }
 
@@ -277,4 +282,137 @@ export function describeRetirement(report: RetireReport): string | null {
   if (legacy.length > 0) parts.push(`Left running: pid ${legacy.join(', ')} ${legacy.length === 1 ? 'was' : 'were'} started before install ids, so ${legacy.length === 1 ? 'it' : 'they'} cannot be told from another install's and ${legacy.length === 1 ? 'was' : 'were'} not ended; stop ${legacy.length === 1 ? 'it' : 'them'} yourself before upgrading ${legacy.map(handStopCommand).join(' and ')}.`)
   if (hidden.length > 0) parts.push(`Could not tell whether pid ${hidden.join(', ')} ${hidden.length === 1 ? 'is a' : 'are'} token-goat background process${hidden.length === 1 ? '' : 'es'}: the system hides its command line (an elevated process) or reading it failed, so ${hidden.length === 1 ? 'it was' : 'they were'} not ended; end ${hidden.length === 1 ? 'it' : 'them'} yourself before upgrading if ${hidden.length === 1 ? 'it is' : 'they are'} one.`)
   return parts.length === 0 ? null : parts.join(' ')
+}
+
+/** The process table: a read list, the reason the read failed, or 'skipped' when --fast does not read it. */
+export type ResidentTable = readonly ProcessInfo[] | ProcessListFailure | 'skipped'
+
+export interface ResidentRow {
+  pid: number
+  ageMs: number | null
+  bundle: string
+}
+
+export interface ResidentListing {
+  workers: ResidentRow[]
+  hookServers: ResidentRow[]
+  unjudged: number[]
+}
+
+export interface ResidentRowInput {
+  table: ResidentTable
+  install: InstallIdRead
+  nowMs: number
+  maxLifetimeMs: number
+  maxRssBytes: number
+  rssOf: (pid: number) => number | null
+  bundleExists: (bundle: string) => boolean
+}
+
+const WORKER = 'Worker limits'
+const HOOK = 'Hook server residents'
+const SKIPPED = 'not checked in --fast mode; run doctor without --fast to read the process table'
+
+/** Splits a process table into this install's residents; an unproven owner is unjudged, never ours. */
+export function listInstallResidents(table: readonly ProcessInfo[], install: InstallIdRead, nowMs: number): ResidentListing {
+  const listing: ResidentListing = { workers: [], hookServers: [], unjudged: [] }
+  for (const p of table) {
+    if (hidesItsCommandLine(p)) {
+      listing.unjudged.push(p.processId)
+      continue
+    }
+    const resident = residentLauncherOf(p.commandLine)
+    if (resident === null) continue
+    if (!hasInstallIdToken(p.commandLine)) {
+      listing.unjudged.push(p.processId)
+      continue
+    }
+    if (install.status !== 'ok' || !ownsInstallId(p.commandLine, install.id)) continue
+    if (p.startTime === undefined || p.startTime === '') {
+      listing.unjudged.push(p.processId)
+      continue
+    }
+    const startMs = Date.parse(p.startTime)
+    const row: ResidentRow = { pid: p.processId, ageMs: Number.isNaN(startMs) ? null : Math.max(0, nowMs - startMs), bundle: resident.launcher }
+    if (resident.kind === 'worker') listing.workers.push(row)
+    else listing.hookServers.push(row)
+  }
+  return listing
+}
+
+/** The two resident rows of one doctor run; an unreadable or empty list reads unknown, never none. */
+export function checkResidentRows(input: ResidentRowInput): DoctorResult[] {
+  const { table, install } = input
+  if (table === 'skipped') return [skippedRow(WORKER), skippedRow(HOOK)]
+  if (install.status === 'unknown') return unknownRows(`the install id cannot be read (${displaySafeText(install.reason)})`)
+  if ('reason' in table) return unknownRows(`the process list could not be read (${displaySafeText(table.reason)})`)
+  if (table.length === 0) return unknownRows('the process list came back empty')
+  const listing = listInstallResidents(table, install, input.nowMs)
+  const judged = unjudgedNote(listing.unjudged)
+  return [workerRow(listing.workers, input, judged), hookServerRow(listing.hookServers, input, judged)]
+}
+
+/** The resident rows for a doctor run, judged against the limits in effect now and this host's probes. */
+export function residentDoctorRows(table: ResidentTable, dataDir: string): DoctorResult[] {
+  return checkResidentRows({
+    table,
+    install: readInstallId(dataDir),
+    nowMs: Date.now(),
+    maxLifetimeMs: resolveMaxLifetimeMs(),
+    maxRssBytes: resolveMaxRssBytes(),
+    rssOf: queryProcessRssBytes,
+    bundleExists: (bundle) => fs.existsSync(bundle),
+  })
+}
+
+function skippedRow(name: string): DoctorResult {
+  return { name, status: 'ok', message: SKIPPED }
+}
+
+function unknownRows(reason: string): DoctorResult[] {
+  const message = `unknown: ${reason}, so this install's residents were not judged`
+  return [
+    { name: WORKER, status: 'warn', message },
+    { name: HOOK, status: 'warn', message },
+  ]
+}
+
+function unjudgedNote(pids: readonly number[]): string {
+  if (pids.length === 0) return ''
+  const count = pids.length === 1 ? '1 process' : `${pids.length} processes`
+  return `; ${count} not judged (pid ${pids.join(', ')}): command line hidden or no --install-id, so not counted as this install's`
+}
+
+function workerRow(workers: readonly ResidentRow[], input: ResidentRowInput, judged: string): DoctorResult {
+  if (workers.length === 0) return { name: WORKER, status: 'ok', message: `no worker of this install is running${judged}` }
+  const reports = workers.map((w) => judgeWorker(w, input))
+  return {
+    name: WORKER,
+    status: reports.some((r) => r.over) ? 'warn' : 'ok',
+    message: `${reports.map((r) => r.text).join('; ')}${judged}`,
+  }
+}
+
+function judgeWorker(worker: ResidentRow, input: ResidentRowInput): { over: boolean; text: string } {
+  const rss = input.rssOf(worker.pid)
+  const age = worker.ageMs === null ? 'age unknown' : `age ${formatAge(worker.ageMs)}`
+  const memory = rss === null ? 'memory unknown' : `memory ${formatBytes(rss)}`
+  const head = `pid ${worker.pid}, ${age}, ${memory}`
+  const breaches: string[] = []
+  if (worker.ageMs !== null && worker.ageMs > input.maxLifetimeMs) breaches.push(`past TG_WORKER_MAX_LIFETIME_MS (${formatAge(input.maxLifetimeMs)})`)
+  if (rss !== null && rss > input.maxRssBytes) breaches.push(`past TG_WORKER_MAX_RSS_BYTES (${formatBytes(input.maxRssBytes)})`)
+  if (breaches.length > 0) return { over: true, text: `${head}: ${breaches.join(' and ')}; it retires once it is idle` }
+  const verdict = worker.ageMs === null || rss === null ? 'no breach in the values read; a value was unknown' : 'within both limits'
+  return { over: false, text: `${head}: ${verdict}` }
+}
+
+function hookServerRow(servers: readonly ResidentRow[], input: ResidentRowInput, judged: string): DoctorResult {
+  if (servers.length === 0) return { name: HOOK, status: 'ok', message: `none running${judged}` }
+  const gone = servers.filter((s) => !input.bundleExists(s.bundle))
+  const described = servers.map((s) => {
+    const age = s.ageMs === null ? 'age unknown' : `age ${formatAge(s.ageMs)}`
+    const stale = gone.includes(s) ? ' (bundle file gone: stale)' : ''
+    return `pid ${s.pid}, ${age}, bundle ${displaySafeText(s.bundle)}${stale}`
+  })
+  return { name: HOOK, status: gone.length > 0 ? 'warn' : 'ok', message: `${described.join('; ')}${judged}` }
 }

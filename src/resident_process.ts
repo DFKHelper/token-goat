@@ -21,6 +21,19 @@ export function residentKindOf(cmd: string): ResidentKind | null {
   return null
 }
 
+/** The launcher path and kind of a resident command line, or null for any other line. */
+export function residentLauncherOf(cmd: string): { launcher: string; kind: ResidentKind } | null {
+  const rest = afterNodeExecutable(cmd)
+  if (rest === null) return null
+  const kind = /\s(--worker-daemon|hook-server\s+run)(?=\s|$)/.exec(rest)
+  if (kind === null) return null
+  const head = rest.slice(0, kind.index).trim()
+  const quoted = /^(["'])(.*)\1$/.exec(head)
+  const launcher = quoted === null ? head : (quoted[2] ?? '')
+  if (launcher === '') return null
+  return { launcher, kind: kind[1] === '--worker-daemon' ? 'worker' : 'hook-server' }
+}
+
 /** Determines whether a process command line belongs to one of token-goat's resident background processes (such as the detached indexer worker daemon or the detached hook server). */
 export function isTokenGoatResidentProcess(cmd: string): boolean {
   return residentKindOf(cmd) !== null
@@ -316,15 +329,35 @@ export function queryProcessStartTime(pid: number): string | null {
     const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p -and $null -ne $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`
     const powershell = windowsPowerShellPath()
     if (powershell === null) return null
-    return startTimeOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
+    return queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
   }
   const ps = psBinary()
   if (ps === null) return null
-  return startTimeOutput(spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
+  return queryOutput(spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
 }
 
-/** The trimmed stdout of a start-time query, or null when it failed or printed nothing. */
-function startTimeOutput(res: SpawnSyncReturns<string>): string | null {
+/** Resident set size of `pid` in bytes, or null when gone or unreadable (POSIX ps reports KiB). */
+export function queryProcessRssBytes(pid: number): number | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  if (process.platform === 'win32') {
+    const script = `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + ${pid}); if ($null -ne $p) { [string]$p.WorkingSetSize }`
+    const powershell = windowsPowerShellPath()
+    if (powershell === null) return null
+    return wholeNumber(queryOutput(spawnSync(powershell, powerShellTextQueryArgs(script), { encoding: 'utf8', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })))
+  }
+  const ps = psBinary()
+  if (ps === null) return null
+  const kib = wholeNumber(queryOutput(spawnSync(ps, ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' })))
+  return kib === null ? null : kib * 1024
+}
+
+/** A query's printed number, or null when it printed anything but a plain run of digits. */
+function wholeNumber(out: string | null): number | null {
+  return out !== null && /^\d+$/.test(out) ? Number(out) : null
+}
+
+/** The trimmed stdout of a process query, or null when it failed or printed nothing. */
+function queryOutput(res: SpawnSyncReturns<string>): string | null {
   if (res.error !== undefined || res.status !== 0) return null
   const out = res.stdout.trim()
   return out === '' ? null : out

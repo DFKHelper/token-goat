@@ -55,7 +55,8 @@ import { checkDbExists, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingC
 import type { IntegrityCheckResult } from './db_integrity.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
 import type { DoctorResult } from './doctor_result.js'
-import { type ProcessInfo, checkMcpProcessHealth, readWindowsProcesses, checkWorkerRunning } from './cli_doctor_process.js'
+import { type ProcessInfo, checkMcpProcessHealth, readAllProcesses, readWindowsProcesses, checkWorkerRunning } from './cli_doctor_process.js'
+import { residentDoctorRows } from './stray_residents.js'
 import { checkGlobalMcpConfig, checkVscodeUserScopeHooks, checkVscodeClaudeHooks, checkClaudeHookEvents, checkClaudeHooksGone, checkVisualStudio, checkZed, checkCursor, checkStrayClaudeMdBlocks, checkVscodeProjectMcp, checkHermesIntegration } from './cli_doctor_platforms.js'
 import { checkInstructionGates, checkHarnessCacheEfficiency } from './cli_doctor_guidance.js'
 import { checkHarnessSessionStorage, checkAntivirusExclusionPosture, startWindowsDefenderExclusionQuery } from './cli_doctor_harness_perf.js'
@@ -957,6 +958,9 @@ function collectDoctorRows(
   results.push(checkStrayClaudeMdBlocks())
   results.push(checkInstructionGates(rootDir))
   results.push(checkWorker(actualDataDir))
+  // One process-table read serves the resident rows and the Windows MCP row; --fast reads none and says so.
+  const liveProcesses = opts?.fast === true ? undefined : (processes ?? readAllProcesses())
+  for (const result of residentDoctorRows(liveProcesses ?? 'skipped', actualDataDir)) results.push(result)
 
   // File checks
   const cfg = loadConfig(rootDir)
@@ -1031,7 +1035,7 @@ function collectDoctorRows(
   // The Defender row goes at this index once its query answers (see runDoctorChecks).
   const antivirusAt = results.length
   results.push(checkGlobalMcpConfig())
-  if (process.platform === 'win32') results.push(checkMcpProcessHealth(processes ?? readWindowsProcesses()))
+  if (process.platform === 'win32') results.push(checkMcpProcessHealth(processes ?? liveProcesses ?? readWindowsProcesses()))
 
   return { results, antivirusAt }
 }
