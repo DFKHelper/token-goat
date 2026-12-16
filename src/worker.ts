@@ -89,6 +89,7 @@ function assertNever(value: never): never {
 let retireCheckForDrain: (() => boolean) | null = null
 // Set when drainOnce requeues a path for a transient retry; only a later poll drains it.
 let retryPendingAfterDrain = false
+// limit: module state assumes one loop per process revisit-when: a second loop starts in one process
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
 function drainShouldHandBack(): boolean {
@@ -764,6 +765,7 @@ export function drainOnce(
     }
     // If the claim-rename never succeeded after 5 retries, the live queue is left untouched and will be retried on the next poll cycle.
   }
+  // limit: an idle exit after 5 failed claims leaves queued paths revisit-when: a path sits unindexed
 
   // Now that both stages above have finished claiming/processing their batches for this cycle, it is safe to actually append this cycle's transient-failure requeues to the live queue -- see deferredRequeues' doc comment above for why this must not happen sooner. It runs before the prune sweep so a slow sweep does not hold them in memory, and the sidecar goes only once they are in the live queue.
   if (deferredRequeues.length > 0 && appendToDirtyQueue(dir, ...deferredRequeues)) {
@@ -1034,6 +1036,7 @@ export async function runWorkerLoop(
     } catch (err) {
       // A bad batch must not kill the daemon; log it, then skip and retry next cycle.
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
+      // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
     }
     if (retiringNow()) break
     // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
@@ -1135,6 +1138,7 @@ export async function runWorkerLoop(
     if (inFlightEmbeddings.size > 0 || retryPendingAfterDrain) lastBusyMs = Date.now()
     // Past a ceiling at an idle point. The next enqueue's ensureWorkerAlive starts a fresh daemon.
     const quiet = processed === 0 && inFlightEmbeddings.size === 0 && !sweepQueued && !retryPendingAfterDrain
+    // limit: a never-quiet worker skips this ceiling revisit-when: a worker runs past its lifetime limit
     if (quiet && overCeiling()) {
       try {
         removeOwnWorkerPidFile(dir)
@@ -1145,6 +1149,7 @@ export async function runWorkerLoop(
     }
     // Nothing to drain, nothing to embed, for the whole idle period: leave. The exit handler removes the pid file, and the next enqueue's ensureWorkerAlive starts a fresh daemon, so an abandoned data dir stops costing a process while a live one loses nothing but its housekeeping.
     if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) break // queued files drain first
+    // limit: an append after this idle exit waits for the next enqueue revisit-when: a path sits unindexed
     await waker.sleep(pollIntervalMs)
   }
   retireCheckForDrain = null
