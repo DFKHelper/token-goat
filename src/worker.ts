@@ -1009,6 +1009,7 @@ export async function runWorkerLoop(
     if (pidFileSaysRetire()) break
     // The two cases the takeover check above cannot see, both of which strand a daemon that nothing can then find or stop. A pid file that is gone for longer than the grace: `stopWorker` and a `rm -rf` of the data dir both remove it, and on Windows the second cannot remove the rest (this daemon holds global.db and a watch on queue/ open), so the directory-gone exit never fires; a single missing read is still ignored, since a successor claiming the slot removes and recreates the file. And a pid file naming another process after a whole grace in which it never named us: the daemon it was handed to lost the slot before it ever owned it.
     let processed = 0
+    let sweepQueued = false
     try {
       processed = drainOnce(dir)
     } catch (err) {
@@ -1016,11 +1017,12 @@ export async function runWorkerLoop(
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
     }
     if (retiringNow()) break
-    // Projects a hook asked to have swept because it could not list the files a branch switch changed (see reconcile_requests.ts). After the dirty queue so the sweep's own enqueues wait for the next cycle, as the deferred requeues in drainOnce do. Awaited here rather than run inside drainOnce, which is synchronous: the sweep's git must not block the event loop. Counts as work only when a sweep queued files or put its project back, so a catch-up is not cut short but a hook asking for sweeps that find nothing cannot hold an idle daemon open.
+    // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
     try {
-      const sweepOutcome = { busy: 0 }
+      const sweepOutcome = { busy: 0, queued: 0 }
       await drainReconcileRequestsAsync(dir, sweepOutcome)
       processed += sweepOutcome.busy
+      sweepQueued = sweepOutcome.queued > 0
     } catch {
       // The sweep never throws; a request it left claimed is swept again next cycle.
     }
@@ -1112,7 +1114,7 @@ export async function runWorkerLoop(
     if (shouldStop()) break
     if (inFlightEmbeddings.size > 0) lastBusyMs = Date.now()
     // Nothing to drain, nothing to embed, for the whole idle period: leave. The exit handler removes the pid file, and the next enqueue's ensureWorkerAlive starts a fresh daemon, so an abandoned data dir stops costing a process while a live one loses nothing but its housekeeping.
-    if (Date.now() - lastBusyMs >= idleExitMs) break
+    if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) break // queued files drain first
     await waker.sleep(pollIntervalMs)
   }
   retireCheckForDrain = null

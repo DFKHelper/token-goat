@@ -26,6 +26,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **A pre-read hook no longer reads evidence through a link that leaves the project.** A link inside the project that points outside it passed the lexical check, so the outside file's bytes were read for the advisory. The link is now resolved first, and such a file is skipped.
 - **`symbol --exclude-vendored` judges each row against the project that owns it.** A project whose root sits under a `dist/` or `build/` directory of the current directory's project kept its own symbols hidden. A dependency package under `node_modules/` is still judged by the current directory's project.
 - **`symbol --exclude-tests` judges each row against the project that owns it.** A row was judged by its path under the current directory's project, so a project nested under a `tests/` folder of that project had its source symbols hidden. Each row is now judged against its own project root.
+- **An idle worker now exits even when sweeps keep re-offering unchanged files.** A sweep that queued files counted as work, so a file offered again every window kept the worker running for good. Queued files now get one drain cycle; a drain that finds them unchanged does not count as work.
 
 ### Changed
 

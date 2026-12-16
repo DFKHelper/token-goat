@@ -104,7 +104,7 @@ function setTimeoutCount<V>(entries: Map<string, V>, key: string, value: V): voi
 }
 
 /** Sweep every project named in the reconcile-request file under `dir` against the index in `dir`'s global.db, enqueueing the files that drifted for the next drain cycle. Only a project indexed on purpose is swept (see indexed_roots.ts), the rule session start applies; a request whose directory git cannot place in a repository any more, or whose project was not indexed on purpose, is dropped with a line in the worker error log. A sweep that ran out of its budget puts its project back so the next cycle resumes at the saved cursor. Git runs without blocking the event loop, so a repository whose git hangs delays this sweep without freezing the event loop: signal handlers and timers keep running. Returns how many projects were swept. Never throws. */
-export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number }): Promise<number> {
+export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number; queued: number }): Promise<number> {
   drainCycle += 1
   let claimed: string | null
   try {
@@ -130,6 +130,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   const seenRoots = new Set<string>()
   let swept = 0
   let busy = 0
+  let queued = 0
   // Forced after each step that made progress, so the heartbeat's age is bounded by one git call's own timeout and not by the sweep's length: stopWorker and reclaimStalePidFile judge a daemon by that age, and a sweep over many slow repositories outran the 60 s window and left a live daemon looking dead. Forced because the throttled write is gated on the wall clock, which a step does not reliably outlast.
   const progressed = (): void => writeDrainHeartbeat(dir, true)
   for (const projectDir of requested) {
@@ -191,6 +192,7 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       const result = reconcileProjectWith({ cwd: root, dbPath, queueDir: dir }, listing)
       progressed()
       swept++
+      queued += result.enqueued
       const listingKey = requestKey(dir, root)
       const prior = listingStreaks.get(listingKey)
       const timeouts = result.gitTimedOut ? (prior?.timeouts ?? 0) + 1 : 0
@@ -200,7 +202,6 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       if (dropped) {
         // The window still bounds how often a hung repository is listed again.
         markSwept(dir, root)
-        if (result.enqueued > 0) busy++
         if (prior?.dropLogged !== true) logOutcome(dir, projectDir, `dropped after ${timeouts} consecutive git failures to answer listing the files of ${root}`)
         continue
       }
@@ -210,12 +211,11 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       else cutsWithoutProgress.delete(listingKey)
       if (cuts >= NO_PROGRESS_CUT_DROP_AFTER) {
         cutsWithoutProgress.delete(listingKey)
-        if (result.enqueued > 0) busy++
         logOutcome(dir, projectDir, `dropped after ${NO_PROGRESS_CUT_DROP_AFTER} consecutive budget cuts that saved no progress, sweeping ${root}`)
         continue
       }
       // A listing git did not finish found no new files, so the request is not spent: it is retried later.
-      if (result.enqueued > 0 || result.budgetExhausted || result.gitTimedOut) busy++
+      if (result.budgetExhausted || result.gitTimedOut) busy++
       // A budget-cut sweep continues next cycle; a git timeout retries only once the window has passed.
       if (result.budgetExhausted || result.gitTimedOut) requeue.push(root)
       if (!result.budgetExhausted) markSwept(dir, root)
@@ -247,7 +247,10 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     }
     logOutcome(dir, root, `requeue failed, its line is not back in the queue file: ${reason}`)
   }
-  // Only a sweep that queued files or went back for another cycle is work; one that found nothing must not hold an idle daemon open.
-  if (outcome) outcome.busy = busy
+  // Only a sweep that went back for another cycle is work; queued files are counted apart in outcome.queued.
+  if (outcome) {
+    outcome.busy = busy
+    outcome.queued = queued
+  }
   return swept
 }
