@@ -27,6 +27,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **`symbol --exclude-vendored` judges each row against the project that owns it.** A project whose root sits under a `dist/` or `build/` directory of the current directory's project kept its own symbols hidden. A dependency package under `node_modules/` is still judged by the current directory's project.
 - **`symbol --exclude-tests` judges each row against the project that owns it.** A row was judged by its path under the current directory's project, so a project nested under a `tests/` folder of that project had its source symbols hidden. Each row is now judged against its own project root.
 - **An idle worker now exits even when sweeps keep re-offering unchanged files.** A sweep that queued files counted as work, so a file offered again every window kept the worker running for good. Queued files now get one drain cycle; a drain that finds them unchanged does not count as work.
+- **A repeated sweep no longer adds a path the queue already holds.** Each sweep re-offered every drifted file still waiting in the queue, so the queue file grew by a line per file each window, and every drain re-read the duplicates. A path already in the live queue or in a `.draining` file is now skipped and counted as already pending.
 
 ### Changed
 

@@ -36,7 +36,7 @@ import { findProject, isUnderSystemTemp } from './project.js'
 import { registerReset } from './reset.js'
 import { modelDownloadHeld } from './embed_preflight.js'
 import { failedAtOf } from './model_download_gate.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, parseDirtyQueueLines } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { appendWorkerErrorLog, claimCurrentWorker, readPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
@@ -166,23 +166,6 @@ const DRAINING_READ_ATTEMPTS = 5
 
 /** Delay between the stage (a) read retries above, in milliseconds. */
 const DRAINING_READ_RETRY_DELAY_MS = 50
-
-/** List every live draining-recovery file for `queuePath`: the primary `dirty.txt.draining` name, plus any `.alt-<ts>` fallback claimed by stage (b) when the primary name was still occupied by a file a previous cycle could not clean up (see drainOnce's stage (b) comment). Excludes `.corrupt-*` quarantine files, which are deliberately abandoned and must never be reprocessed. Without recovering every fallback file (not just the first), a single stuck primary `.draining` file could starve the rest of the queue from ever draining. */
-function listDrainingFiles(queuePath: string): string[] {
-  const dir = path.dirname(queuePath)
-  const base = `${path.basename(queuePath)}.draining`
-  let entries: string[]
-  try {
-    entries = fs.readdirSync(dir)
-  } catch {
-    return []
-  }
-  return entries
-    .filter((name) => name === base || (name.startsWith(`${base}.alt-`) && !name.includes('.corrupt-')))
-    .sort()
-    .map((name) => path.join(dir, name))
-}
-
 
 /** Read and increment `index_retries.retry_count` for `absPath` in the index DB at `dbPath`, creating the row if the path has no streak yet. Returns the count AFTER incrementing. The counter lives in its own table rather than in `files` because a path that has never been indexed has no `files` row: minting one here to hold the counter made a `files` row stop meaning "this file is in the index", and `indexMatchesDisk`, `healStaleIndex` and `staleWarning` all read such a row as a legacy pre-fingerprinting entry and accept it as-is. See the `index_retries` comment in db.ts. Persisted in the index DB rather than an in-memory Map so the count survives across the hook-process/daemon-process boundary -- see {@link clearRetryCount}'s doc comment for the cross-process bug this closes. Matched by the same folded-path convention as every other file_path/path comparison in this codebase (see {@link foldPath}, {@link pathEqClause}), so a case-variant reference to the same file on a case-insensitive filesystem shares one counter. Wrapped in a transaction so the read-then-write is atomic against a concurrent writer (the daemon and a CLI hook process both have DB access). */
 function bumpRetryCount(dbPath: string, absPath: string): number {

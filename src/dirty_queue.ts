@@ -39,8 +39,7 @@ export function parseDirtyQueueLines(raw: string): string[] {
     const trimmed = decodeDirtyQueueLine(line.trim())
     if (trimmed === '') continue
     // On case-insensitive filesystems (Windows/macOS), deduplicate by case-folded form so "C:\Projects\file.ts" and "c:\projects\file.ts" are recognized as the same entry. normalizePath only lowercases the drive letter, so we fold the entire normalized path for dedup.
-    const normalized = normalizePath(trimmed)
-    const dedupeKey = foldPath(normalized)
+    const dedupeKey = dirtyQueueKey(trimmed)
     if (seen.has(dedupeKey)) continue
     seen.add(dedupeKey)
     out.push(trimmed)
@@ -57,6 +56,44 @@ export function getDirtyPathsFor(dir: string): string[] {
     return []
   }
   return parseDirtyQueueLines(raw)
+}
+
+/** The key the queue dedupes on: the normalized path, case-folded. */
+export function dirtyQueueKey(absPath: string): string {
+  return foldPath(normalizePath(absPath))
+}
+
+/** Every path already waiting for `dir`'s drain: the live queue plus each `.draining` file not yet cleared. */
+export function pendingDirtyPathKeys(dir: string): Set<string> {
+  const queuePath = dirtyQueuePathFor(dir)
+  const keys = new Set<string>()
+  for (const file of [queuePath, ...listDrainingFiles(queuePath)]) {
+    // An unreadable file counts as nothing pending, so the sweep appends as it did before this check.
+    let raw: string
+    try {
+      raw = fs.readFileSync(file, 'utf8')
+    } catch {
+      continue
+    }
+    for (const p of parseDirtyQueueLines(raw)) keys.add(dirtyQueueKey(p))
+  }
+  return keys
+}
+
+/** Every live draining-recovery file for `queuePath`: the primary `.draining` name and its `.alt-*` fallbacks. */
+export function listDrainingFiles(queuePath: string): string[] {
+  const dir = path.dirname(queuePath)
+  const base = `${path.basename(queuePath)}.draining`
+  let entries: string[]
+  try {
+    entries = fs.readdirSync(dir)
+  } catch {
+    return []
+  }
+  return entries
+    .filter((name) => name === base || (name.startsWith(`${base}.alt-`) && !name.includes('.corrupt-')))
+    .sort()
+    .map((name) => path.join(dir, name))
 }
 
 /** Guard against a torn last line left by a previous crashed write: if the queue file already exists and does not end in a newline, the next append has to start with one so the partial line never merges with the appended path into a single garbage entry. Answers that question from the file's size and its final byte alone. Reading the whole file to look at one byte made every append cost the length of the queue, so enqueueing N paths read 1 + 2 + ... + N lines -- quadratic on a queue that routinely reaches four figures at session start. */
