@@ -39,7 +39,7 @@ import { failedAtOf } from './model_download_gate.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat } from './worker_lifecycle.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
@@ -887,13 +887,6 @@ const DEFAULT_IDLE_EXIT_MS = 30 * 60 * 1000
 const DEFAULT_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000
 /** A daemon holding more resident memory than this retires at its next idle point: 1 GiB. */
 const DEFAULT_MAX_RSS_BYTES = 1024 * 1024 * 1024
-
-/** A positive integer from the environment variable `name`, else `fallback`; anything else is ignored. */
-function positiveIntEnv(name: string, fallback: number): number {
-  const raw = process.env[name] ?? ''
-  const parsed = /^\d+$/.test(raw) ? Number(raw) : NaN
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
-}
 
 /** The idle period after which a daemon exits: a positive-integer `TG_WORKER_IDLE_EXIT_MS`, else 30 minutes. Anything else in the variable (empty, non-numeric, zero, negative) is ignored, as `TG_WORKER_POLL_MS` is. */
 export function resolveIdleExitMs(): number {

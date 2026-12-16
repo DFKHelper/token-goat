@@ -2196,7 +2196,7 @@ describe('resolvePollIntervalMs', () => {
     expect(resolvePollIntervalMs()).toBe(2000)
   })
 
-  it.each(['', '   ', 'soon', '0', '-1', 'NaN'])(
+  it.each(['', '   ', 'soon', '0', '-1', 'NaN', '1e3', '2G', ' 5 '])(
     'ignores %j rather than polling at a nonsense interval',
     (raw) => {
       process.env['TG_WORKER_POLL_MS'] = raw

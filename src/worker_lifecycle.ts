@@ -24,11 +24,17 @@ export interface WorkerOptions {
 
 const DEFAULT_POLL_INTERVAL_MS = 2000
 
+/** A positive integer from the environment variable `name`, else `fallback`; anything else is ignored. */
+export function positiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name] ?? ''
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : NaN
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
+
 /** Resolve the poll interval a worker should use: an explicit caller-supplied value first, then a positive-integer `TG_WORKER_POLL_MS`, then the default. Anything else in the env var (empty, non-numeric, zero, negative) is ignored rather than trusted. Shared by {@link startDetachedWorker} and worker.ts::runDetachedWorkerDaemon so the two ends agree on what a valid interval is: the parent can never forward a value the child would reject and silently swap for the default. The parent used to skip the env entirely and hardcode the default into the child's environment, which made `TG_WORKER_POLL_MS` a no-op on the normal `worker start` path even though the daemon itself reads it. */
 export function resolvePollIntervalMs(explicit?: number): number {
   if (explicit !== undefined) return explicit
-  const parsed = parseInt(process.env['TG_WORKER_POLL_MS'] ?? '', 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_POLL_INTERVAL_MS
+  return positiveIntEnv('TG_WORKER_POLL_MS', DEFAULT_POLL_INTERVAL_MS)
 }
 
 /** How old the drain-heartbeat marker (see drainHeartbeatPathFor) may get before hasFreshWorkerHeartbeat stops counting the pid it names as a running worker: 30x the 2 s default poll interval, a generous margin against a slow cycle on a large repo. */
