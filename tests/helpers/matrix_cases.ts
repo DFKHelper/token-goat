@@ -44,6 +44,13 @@ export interface RunResult {
   stderr: string
 }
 
+const CAP_TAIL_CHARS = 2000
+
+// The last CAP_TAIL_CHARS of a child's output, or '(empty)': a step killed at its cap shows where it stuck.
+function outputTail(text: string | null): string {
+  return text ? text.slice(-CAP_TAIL_CHARS) : '(empty)'
+}
+
 export function run(
   args: string[],
   opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {},
@@ -57,10 +64,14 @@ export function run(
     timeout: cap,
     ...(opts.input !== undefined ? { input: opts.input } : {}),
   })
-  // A step killed at its cap says so; otherwise the caller sees only `expected null to be 0`.
+  // A step killed at its cap says so and keeps its output, not only `expected null to be 0`.
   if (res.error !== undefined && 'code' in res.error && res.error.code === 'ETIMEDOUT') {
     const elapsed = Date.now() - started
-    throw new Error(`step killed at cap after ${elapsed} ms (cap ${cap} ms): argv ${JSON.stringify(args)}`)
+    throw new Error(
+      `step killed at cap after ${elapsed} ms (cap ${cap} ms): argv ${JSON.stringify(args)}` +
+        `\nstdout (last ${CAP_TAIL_CHARS} chars): ${outputTail(res.stdout)}` +
+        `\nstderr (last ${CAP_TAIL_CHARS} chars): ${outputTail(res.stderr)}`,
+    )
   }
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' }
 }
