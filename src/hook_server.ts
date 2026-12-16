@@ -283,6 +283,12 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
     stop()
     return true
   }
+  // Leaves the marker the next call reads. A replaced build clears this slot's start throttle at once.
+  const markRetirement = (reason: string): void => {
+    if (reason === 'disabled') touchMarker('disabled', configStamp())
+    // An upgrade soon after start would otherwise leave every call cold until the throttle lapsed.
+    if (reason === 'bundle replaced') removeMarker(`spawn-${slot}`)
+  }
   const requestDeadlineMs = opts.requestDeadlineMs ?? REQUEST_DEADLINE_MS
   // Rejects with RequestDeadlineError once the deadline passes. The hung work is never cancelled and `busy` stays set: env and cwd are process state it may still touch, so the caller answers fail-open and exits.
   const withDeadline = async (work: Promise<void>): Promise<void> => {
@@ -327,9 +333,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         }
         const reason = retiring ? 'retiring' : retirementReason(loadedStamp, !busy)
         if (reason !== undefined) {
-          if (reason === 'disabled') touchMarker('disabled', configStamp())
-          // A newer build is on disk and this server started fine, so nothing argues for making the next call wait out the start throttle before the new build is running: an upgrade within half a minute of this server starting would otherwise leave every call cold until it lapsed.
-          if (reason === 'bundle replaced') removeMarker(`spawn-${slot}`)
+          markRetirement(reason)
           writeFrame(socket, { t: 'stale' })
           socket.end(() => {
             if (!retiring) stop()
@@ -458,6 +462,12 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   setInterval(() => {
     if (!busy && retireForMemory()) return
     if (!fs.existsSync(keyPath) || !ownsEndpoint()) stop()
+    if (retiring) return
+    // The tick checks the build only; the disabled switch is read at contact, not mid-request.
+    const reason = retirementReason(loadedStamp, false)
+    if (reason === undefined) return
+    markRetirement(reason)
+    stop()
   }, KEY_CHECK_MS).unref()
   if (process.platform !== 'win32') {
     try {
