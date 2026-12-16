@@ -4,6 +4,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+## [2.9.39] - 2026-12-16
+
 ### Added
 
 - **Long-running workers retire on their own.** The background worker that indexes your files stops at its next idle moment once it has run for 24 hours or holds more than 1 GiB of memory. Set `TG_WORKER_MAX_LIFETIME_MS` or `TG_WORKER_MAX_RSS_BYTES` to change a limit. The next queued edit starts a fresh one.
