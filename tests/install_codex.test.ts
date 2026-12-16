@@ -244,10 +244,10 @@ describe('installCodex', () => {
   })
 
   // Regression coverage for the parity-matrix gap found via feature-queue #307's static capability audit: codex_install.ts wired PreToolUse/PostToolUse only, even though Codex's real hooks API (developers.openai.com/codex/hooks) also supports PreCompact/UserPromptSubmit/SubagentStop -- the same three events Claude Code (install.ts's HOOK_EVENT_MAP) and Grok (grok_install.ts) already wire to token-goat's real registered handlers.
-  it('writes matcher-less PreCompact/UserPromptSubmit/SubagentStop hook entries on a fresh install', () => {
+  it('writes matcher-less PreCompact/UserPromptSubmit/Stop/SubagentStop hook entries on fresh install', () => {
     installCodex()
     const config = readConfig()
-    for (const event of ['PreCompact', 'UserPromptSubmit', 'SubagentStop']) {
+    for (const event of ['PreCompact', 'UserPromptSubmit', 'Stop', 'SubagentStop']) {
       const groups = config.hooks?.[event] ?? []
       // Fresh install: stripStaleGroupHooks finds nothing to strip, so installCodex pushes exactly one matcher-less group per global event.
       expect(groups.length).toBe(1)
@@ -262,6 +262,7 @@ describe('installCodex', () => {
     expect(commandsFor(config, 'PreCompact').some((c) => c.includes(" 'pre_compact'"))).toBe(true)
     expect(commandsFor(config, 'UserPromptSubmit').some((c) => c.includes(" 'user_prompt_submit'"))).toBe(true)
     expect(commandsFor(config, 'SubagentStop').some((c) => c.includes(" 'subagent_stop'"))).toBe(true)
+    expect(commandsFor(config, 'Stop').some((c) => c.includes(" 'stop'"))).toBe(true)
   })
 
   it('is idempotent (second call reports alreadyInstalled and does not duplicate entries)', () => {
@@ -276,7 +277,7 @@ describe('installCodex', () => {
       expect(matchers.filter((m) => m === 'web_search')).toHaveLength(1)
       expect(matchers.filter((m) => m === 'view_image|Bash|exec|shell|bash')).toHaveLength(1)
     }
-    for (const event of ['PreCompact', 'UserPromptSubmit', 'SubagentStop']) {
+    for (const event of ['PreCompact', 'UserPromptSubmit', 'Stop', 'SubagentStop']) {
       expect(commandsFor(config, event)).toHaveLength(1)
     }
 

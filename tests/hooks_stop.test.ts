@@ -46,6 +46,9 @@ function initRepo(dir: string): void {
 
 const stopEvent = (sessionId: string, raw: Record<string, unknown> = {}, agentId?: string) =>
   makeHookEvent({ eventName: 'stop', toolName: undefined, sessionId, agentId, raw: { hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'Done.', ...raw } })
+// FORMAT-DERIVED: https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference
+const copilotStopEvent = (sessionId: string) =>
+  makeHookEvent({ eventName: 'stop', toolName: undefined, sessionId, raw: { sessionId, timestamp: Date.now(), transcriptPath: 'transcript.jsonl', stopReason: 'end_turn', stop_hook_active: false } })
 
 describe('isVerificationCommand', () => {
   // HAND-DERIVED: commands a developer types to test, lint, typecheck or build, and ones that prove nothing about an edit.
@@ -586,14 +589,15 @@ describe('stopHandler', () => {
 
   it('does nothing on Copilot CLI, whose agentStop drops a non-blocking message', () => {
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
-    expect(stopHandler(stopEvent(unverifiedSession())).hookType).toBe('pass')
+    expect(stopHandler(copilotStopEvent(unverifiedSession())).hookType).toBe('pass')
   })
 
   // FORMAT-DERIVED: extension.js (<user>/AppData/Local/Programs/Microsoft VS Code/07f806f999/resources/app/extensions/copilot/dist/extension.js, VS Code 1.140.0 with Copilot Chat 0.68.0, sha256 a918eb6ed04a7fb10ab673f2243b4dbd9ac8368c8ba82a60194d74ca45c1191f) executeStopHook reads only hookSpecificOutput.decision === 'block' and reason; src/bridges/vscode_hooks.ts answers a stop context with {}.
   it.each(['copilot_cli', 'vscode'])('does nothing on %s and does not mark the advisory as given', (harness) => {
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', harness)
     const sid = unverifiedSession()
-    expect(stopHandler(stopEvent(sid)).hookType).toBe('pass')
+    const event = harness === 'copilot_cli' ? copilotStopEvent(sid) : stopEvent(sid)
+    expect(stopHandler(event).hookType).toBe('pass')
     const advised = sessionSidecarPath(sid, '.stop-advised')
     expect(advised !== null && fs.existsSync(advised)).toBe(false)
   })
