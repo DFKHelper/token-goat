@@ -159,7 +159,8 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
     if ns.is_empty() || !v2 || !protocol::mac_matches(&protocol::challenge_mac_v2(key, &nc, ns, &call.harness, &noop, &noops), their_mac) {
         return Outcome::NoSlotWill;
     }
-    let lost = Outcome::Lost { noop: noops.iter().find(|(event, _)| *event == call.event).map_or(noop.clone(), |(_, out)| out.clone()) };
+    let reply = noops.iter().find(|(event, _)| *event == call.event).map_or(noop.clone(), |(_, out)| out.clone());
+    let lost = Outcome::Lost { noop: lost_reply(call, body, reply) };
     let request = protocol::encode_message(&json!({ "t": "req", "mac": protocol::request_mac_v2(key, &nc, ns, &call.harness, body), "body": body }));
     // The server hangs up on a frame this long before reading any of it.
     if !protocol::frame_fits(&request) {
@@ -204,6 +205,13 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
             _ => return lost,
         }
     }
+}
+
+/// What a lost request answers: the busy answer `deadline_answer` names for its stdin, else the no-op.
+fn lost_reply(call: &Call, body: &str, noop: String) -> String {
+    let request: Option<Value> = serde_json::from_str(body).ok();
+    let payload = request.as_ref().and_then(|value| value.get("input")).and_then(Value::as_str).map(str::as_bytes);
+    if crate::deadline::deadline_answer(&call.harness, &call.event, payload) == crate::deadline::Deadline::Busy { crate::deadline::BUSY_ANSWER.to_owned() } else { noop }
 }
 
 /// `relayViaServer` for `call` with `input`, the whole of stdin. Prints what the server answers; `Fallback` means nothing was printed and nothing dispatched.
@@ -472,5 +480,23 @@ mod tests {
             lane_poll(&mut retry, &slots, Duration::ZERO, |_, _| Outcome::Absent);
         }
         assert_eq!(computed.get(), 3, "a later poll computed endpoints again: {} in all, not 3", computed.get());
+    }
+
+    /// HAND-DERIVED: a lost write or shell call gets the busy answer; every other lost call keeps the no-op.
+    #[test]
+    fn a_lost_guarded_call_gets_the_busy_answer_and_others_keep_the_noop() {
+        let call = |harness: &str, event: &str| Call { harness: harness.into(), event: event.into(), entry: String::new(), script_dir: None, response_timeout: Duration::from_secs(1), deadline: None };
+        let lost = |harness: &str, payload: &str| {
+            let body = serde_json::json!({ "kind": "hook", "input": payload }).to_string();
+            lost_reply(&call(harness, "PreToolUse"), &body, "NOOP".into())
+        };
+        let write = r#"{"tool_name":"Write","tool_input":{"file_path":"a.txt"}}"#;
+        let shell = r#"{"tool_name":"Bash","tool_input":{"command":"find / -name x"}}"#;
+        let read = r#"{"tool_name":"Read","tool_input":{"file_path":"a.txt"}}"#;
+        let copilot = r#"{"toolName":"Write","toolArgs":{"path":"a.txt"}}"#;
+        assert_eq!(lost("claudecode", write), crate::deadline::BUSY_ANSWER, "a lost claudecode Write");
+        assert_eq!(lost("claudecode", shell), crate::deadline::BUSY_ANSWER, "a lost claudecode Bash find");
+        assert_eq!(lost("claudecode", read), "NOOP", "a lost claudecode Read is unguarded");
+        assert_eq!(lost("copilotcli", copilot), "NOOP", "copilot CLI is never busy");
     }
 }
