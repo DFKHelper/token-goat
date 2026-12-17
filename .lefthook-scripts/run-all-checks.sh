@@ -258,8 +258,8 @@ HARD_FIRED=""
 
 # Lint, typecheck, secret scan and Windows suite finish first; WSL starts only when all four passed.
 wait_legs typecheck ts-checks secrets tests
-# A lint, typecheck or secret scan the hard stop ended was never verified, so the push fails.
-if [[ -n "${STOPPED[typecheck]:-}" || -n "${STOPPED[ts-checks]:-}" || -n "${STOPPED[secrets]:-}" ]]; then FAIL=1; fi
+# A lint, typecheck, secret scan or Windows suite the hard stop ended was never verified, so the push fails.
+if [[ -n "${STOPPED[typecheck]:-}" || -n "${STOPPED[ts-checks]:-}" || -n "${STOPPED[secrets]:-}" || -n "${STOPPED[tests]:-}" ]]; then FAIL=1; fi
 # A passing check's log is dropped, so what it reused is printed here.
 if cap_tail_left; then cap_bounded grep -h '^pre-push: reused' "$LOG_DIR/typecheck.log" "$LOG_DIR/ts-checks.log"; fi
 [[ -z "${FAILED[tests]:-}" ]]     || { report_failure tests; FAIL=1; }
@@ -278,6 +278,8 @@ if [[ "$WSL_RUN" -eq 1 ]]; then
   elif [[ -z "$WSL_PID" ]]; then
     echo "pre-push: WSL leg skipped because the Windows leg failed (lint, typecheck or the Windows suite)"
   fi
+  # A WSL leg that never started was never verified, so the push fails.
+  [[ -n "$WSL_PID" ]] || FAIL=1
   if [[ -n "$WSL_PID" ]]; then
     wait_legs wsl-test
     [[ -z "${FAILED[wsl-test]:-}" ]] || { report_failure wsl-test; FAIL=1; }

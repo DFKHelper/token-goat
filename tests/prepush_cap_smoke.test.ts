@@ -668,8 +668,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect((q.stdout ?? '').trim(), 'processes naming the row directory outlived the ended hook').toBe('')
   }, true)
 
-  // The scan stub writes its done marker last; the firing stub waits for the three markers, so the stop comes after each leg ends.
-  hookRow('a stopped test leg is ended at the stop, and the push still passes', () => {
+  // The scan stub writes its done marker last; the firing stub waits for the three markers, so the stop comes after each leg ends. A stopped Windows suite was never verified, so the push fails, as a stopped lint, typecheck or secret scan does.
+  hookRow('a stopped test leg is ended at the stop, and the push fails', () => {
     writeFileSync(path.join(dir, '.lefthook-scripts', 'secrets-push.sh'), '#!/usr/bin/env bash\n: >"$STUB_DIR/secrets.done"\n')
     const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TESTS_S: '60', STUB_AWAIT_DONE: 'typecheck ts-checks secrets' })
     expect(r.timedOut, r.out).toBe(false)
@@ -677,7 +677,19 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
     expect(r.out).toContain('stopped the win leg after')
     expect(r.out).toMatch(/win=aborted/)
-    expect(r.status, r.out).toBe(0)
+    expect(r.status, r.out).toBe(1)
+  })
+
+  // The tests stub sets the hard-stop flag beside hard-stop.pid and exits 0, so the gate reads the stop as passed with no watchdog TERM: tests is not stopped and WSL is never started.
+  hookRow('a WSL leg the hard stop kept from starting fails the push', () => {
+    writeFileSync(
+      path.join(dir, '.lefthook-scripts', 'run-test.sh'),
+      ['#!/usr/bin/env bash', 'log_dir="$(dirname "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"', ': >"$log_dir/hard-stop.flag"', ''].join('\n'),
+    )
+    const r = runHook({ TG_PREPUSH_WSL: '1' })
+    expect(r.timedOut, r.out).toBe(false)
+    expect(r.out).toContain('the wsl-test leg did not start')
+    expect(r.status, r.out).toBe(1)
   })
 
   // A scan still running at the stop is never verified, so the push fails, and the line names the scan.
