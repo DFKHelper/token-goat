@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-/** `post-merge` / `post-rewrite` hook: automatically synchronize token-goat after git pull/merge/rebase. Automatically: 1. Checks if package-lock.json changed; if so, runs `npm install`. 2. Rebuilds the bundle (`npm run build`). 3. Stops resident hook-servers so fresh code is loaded on the next hook invocation. 4. Restarts the worker daemon. 5. Refreshes shims and instructions for Claude Code, and for Copilot CLI and Codex CLI only where token-goat already installed its shim there. 6. Triggers index update for any files needing re-parsing. In a linked worktree (`git worktree add`) it stops after step 2: steps 3-6 act on the user's real home, so running them from a scratch checkout would point every installed hook at that checkout's build and start a worker from it. It stops there too in a checkout that is not the active install (the global `token-goat` package, from `npm root -g`, resolves elsewhere, e.g. a registry install): the residents it started would run this checkout's build while the hooks run the other. When npm cannot say, or no global package exists, it syncs as before. The run says which of the two it took and why, and TG_POST_MERGE_SYNC=1 forces the full sync without asking npm (it does not lift the linked-worktree stop). */
+/** `post-merge` / `post-rewrite` hook: automatically synchronize token-goat after git pull/merge/rebase. Automatically: 1. Checks if package-lock.json changed; if so, runs `npm install`. 2. Rebuilds the bundle (`npm run build`) and restores a missing same-version native hook client from the global npm package when available. 3. Stops resident hook-servers so fresh code is loaded on the next hook invocation. 4. Restarts the worker daemon. 5. Refreshes shims and instructions for Claude Code, and for Copilot CLI and Codex CLI only where token-goat already installed its shim there. 6. Triggers index update for any files needing re-parsing. In a linked worktree (`git worktree add`) it stops after step 2: steps 3-6 act on the user's real home, so running them from a scratch checkout would point every installed hook at that checkout's build and start a worker from it. It also builds without syncing when configured hooks all point at another install. A checkout already named by configured hooks remains active even when a separate global package supplied its native client. When npm cannot say, or no global package exists, it syncs as before. The run says which path it took and why, and TG_POST_MERGE_SYNC=1 forces the full sync without asking npm (it does not lift the linked-worktree stop). */
 
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -26,6 +27,8 @@ const STEP_TIMEOUT_MS =
     ? Math.min(Math.max(1, Math.floor(rawTimeout)), 2_147_483_647)
     : 180_000
 const MAX_CAPTURED_BYTES = 64 * 1024
+const MAX_NATIVE_HOOK_BYTES = 16 * 1024 * 1024
+const NATIVE_TARGETS = new Set(['win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64'])
 const liveStepStops = new Set()
 const OWNER_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const PROCESS_LIST_SCRIPT =
@@ -792,19 +795,157 @@ function globalInstallDir() {
 }
 
 /** Whether this checkout is the install the hooks run: `{ other, reason }`, with `other` the global install directory when it is somewhere else (build only) and null when the full sync should run, `reason` saying why. TG_POST_MERGE_SYNC=1 forces the full sync without asking npm. Both sides go through realpath, and compare case-folded on Windows, where one directory has several spellings. */
-function installDecision() {
-  if (process.env.TG_POST_MERGE_SYNC === '1') return { other: null, reason: 'TG_POST_MERGE_SYNC=1 forces it' }
-  const found = globalInstallDir()
+export function chooseInstallDecision({ force = false, found, checkoutRoot = projectRoot, hookStates = [], windows = isWin }) {
+  if (force) return { other: null, reason: 'TG_POST_MERGE_SYNC=1 forces it' }
+  if (hookStates.includes('here') && !hookStates.includes('elsewhere')) {
+    return { other: null, reason: 'configured token-goat hooks run this checkout' }
+  }
   if (found.dir === null) return { other: null, reason: `${found.reason}, so nothing says another install is active` }
-  const fold = (p) => (isWin ? p.toLowerCase() : p)
+  const fold = (value) => windows ? value.toLowerCase() : value
   let here
   try {
-    here = fs.realpathSync.native(projectRoot)
+    here = fs.realpathSync.native(checkoutRoot)
   } catch {
     return { other: null, reason: 'this checkout\'s own path does not resolve, so nothing says another install is active' }
   }
   if (fold(path.resolve(found.dir)) === fold(path.resolve(here))) return { other: null, reason: 'the global token-goat is this checkout' }
   return { other: found.dir, reason: `the global token-goat is ${found.dir}` }
+}
+
+function installDecision(found) {
+  return chooseInstallDecision({
+    force: process.env.TG_POST_MERGE_SYNC === '1',
+    found,
+    hookStates: Object.values(hostConfigFiles()).map(hookEntryState),
+  })
+}
+
+function readPackageIdentity(root) {
+  const file = path.join(root, 'package.json')
+  const stat = fs.lstatSync(file)
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1024 * 1024) throw new Error(`package manifest is not a bounded regular file: ${file}`)
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (parsed?.name !== 'token-goat' || typeof parsed.version !== 'string' || parsed.version.length === 0) {
+    throw new Error(`package manifest is not token-goat with a version: ${file}`)
+  }
+  return { name: parsed.name, version: parsed.version }
+}
+
+function ensureNativeDirectory(root, directory) {
+  const relative = path.relative(root, directory)
+  if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`native directory escapes checkout: ${directory}`)
+  let current = root
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part)
+    try {
+      const stat = fs.lstatSync(current)
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`native path is not a real directory: ${current}`)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+      fs.mkdirSync(current)
+    }
+  }
+}
+
+function inside(root, candidate) {
+  const relative = path.relative(root, candidate)
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
+function selftestNativeHook(file) {
+  const result = spawnSync(file, ['--selftest'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  return result.error === undefined && result.status === 0
+    ? { ok: true }
+    : {
+        ok: false,
+        reason: result.error
+          ? `${result.error.code ?? 'spawn error'}: ${result.error.message}`
+          : `exit code ${String(result.status)}${result.signal ? ` (${result.signal})` : ''}`,
+      }
+}
+
+export function makeBundleExecutable(file, platform = process.platform) {
+  if (platform === 'win32') return
+  const stat = fs.lstatSync(file)
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`bundle is not a regular file: ${file}`)
+  fs.chmodSync(file, stat.mode | 0o111)
+}
+
+/** Restore a missing release binary from the same global package version. Returns an explicit outcome; post-merge treats every unavailable/error outcome as a warning because the Node hook remains the supported fallback. */
+export function hydrateNativeHookClient({
+  checkoutRoot = projectRoot,
+  globalRoot,
+  platform = process.platform,
+  arch = process.arch,
+  selftest = selftestNativeHook,
+} = {}) {
+  const target = `${platform}-${arch}`
+  if (!NATIVE_TARGETS.has(target)) return { status: 'skipped', reason: `native hooks are unsupported on ${target}` }
+  if (globalRoot === undefined || globalRoot === null || globalRoot === '') return { status: 'skipped', reason: 'no global token-goat package was found' }
+
+  const exe = platform === 'win32' ? 'tg-hook.exe' : 'tg-hook'
+  const destination = path.join(checkoutRoot, 'dist', 'native', target, exe)
+  try {
+    const existing = fs.lstatSync(destination)
+    if (existing.isFile() && !existing.isSymbolicLink()) {
+      if (platform !== 'win32') fs.chmodSync(destination, existing.mode | 0o111)
+      const result = selftest(destination)
+      return result?.ok
+        ? { status: 'present', destination }
+        : { status: 'failed', reason: `native client self-test failed: ${result?.reason ?? 'unknown failure'}` }
+    }
+    return { status: 'failed', reason: `destination is not a regular file: ${destination}` }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return { status: 'failed', reason: `${error.code ?? 'error'}: ${error.message}` }
+  }
+
+  let staging
+  try {
+    const checkout = readPackageIdentity(checkoutRoot)
+    const global = readPackageIdentity(globalRoot)
+    if (checkout.version !== global.version) {
+      return { status: 'skipped', reason: `global version ${global.version} differs from checkout version ${checkout.version}` }
+    }
+
+    const source = path.join(globalRoot, 'dist', 'native', target, exe)
+    const sourceStat = fs.lstatSync(source)
+    if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) throw new Error(`global native client is not a regular file: ${source}`)
+    if (sourceStat.size > MAX_NATIVE_HOOK_BYTES) throw new Error(`global native client exceeds ${MAX_NATIVE_HOOK_BYTES} bytes: ${source}`)
+    const realGlobal = fs.realpathSync.native(globalRoot)
+    const realSource = fs.realpathSync.native(source)
+    if (!inside(realGlobal, realSource)) throw new Error(`global native client escapes its package root: ${source}`)
+
+    const directory = path.dirname(destination)
+    ensureNativeDirectory(checkoutRoot, directory)
+    staging = path.join(directory, `.${exe}.${process.pid}.${randomUUID()}.new`)
+    fs.writeFileSync(staging, fs.readFileSync(source), { flag: 'wx', mode: 0o755 })
+    fs.chmodSync(staging, 0o755)
+    const result = selftest(staging)
+    if (!result?.ok) throw new Error(`native client self-test failed: ${result?.reason ?? 'unknown failure'}`)
+    try {
+      fs.linkSync(staging, destination)
+    } catch (error) {
+      if (error?.code === 'EEXIST') return { status: 'present', destination }
+      throw error
+    }
+    return { status: 'hydrated', destination, version: checkout.version }
+  } catch (error) {
+    return { status: 'failed', reason: `${error?.code ?? 'error'}: ${error.message}` }
+  } finally {
+    if (staging !== undefined) {
+      try {
+        fs.rmSync(staging, { force: true })
+      } catch (error) {
+        process.stderr.write(`[token-goat post-merge] Could not remove native staging file ${staging}: ${error.message}\n`)
+      }
+    }
+  }
 }
 
 /** Where `node_modules` really lives when it is a symlink or junction resolving outside this checkout (a linked worktree sharing the main checkout's install), else null. lstat sees the link itself and realpath follows it; Node reports a Windows junction as a symbolic link to lstat, which `tests/post_merge_lock_and_links.test.ts` pins. */
@@ -857,6 +998,24 @@ async function main() {
     console.error('[token-goat post-merge] Build failed; aborting daemon and shim reload.')
     process.exit(1)
   }
+  try {
+    makeBundleExecutable(bundlePath)
+  } catch (error) {
+    console.error(`[token-goat post-merge] Built bundle is not executable (${error.message}).`)
+    process.exit(1)
+  }
+
+  const global = globalInstallDir()
+  const native = hydrateNativeHookClient({ globalRoot: global.dir })
+  if (native.status === 'hydrated') {
+    console.log(`[token-goat post-merge] Restored native hook client ${native.version} at ${native.destination}.`)
+  } else if (native.status === 'failed') {
+    console.warn(`[token-goat post-merge] Could not restore the native hook client (${native.reason}); continuing with the Node hook fallback.`)
+  } else if (native.status === 'present') {
+    console.log('[token-goat post-merge] Native hook client is already present.')
+  } else {
+    console.log(`[token-goat post-merge] Native hook client hydration skipped: ${native.reason}.`)
+  }
 
   if (isLinkedWorktree(projectRoot)) {
     console.log(
@@ -865,7 +1024,7 @@ async function main() {
     return
   }
 
-  const decision = installDecision()
+  const decision = installDecision(global)
   if (decision.other !== null) {
     console.log(
       `[token-goat post-merge] Build only, not the active install: ${decision.reason}, so left the hooks, shims, worker, index and doctor alone. To make this checkout the active install, run \`npm install -g .\` here, then \`token-goat install\`; \`npm run sync\` keeps it current after that. To run the full sync anyway, set TG_POST_MERGE_SYNC=1.`,

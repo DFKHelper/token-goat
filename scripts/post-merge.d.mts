@@ -11,6 +11,38 @@ type ProcessIdentity = {
 
 export const PROCESS_TERMINATE_SCRIPT: string
 
+type InstallDecision = {
+  other: string | null
+  reason: string
+}
+
+type HookEntryState = 'here' | 'elsewhere' | 'absent'
+
+export function chooseInstallDecision(options: {
+  force?: boolean
+  found: { dir: string | null; reason: string }
+  checkoutRoot?: string
+  hookStates?: readonly HookEntryState[]
+  windows?: boolean
+}): InstallDecision
+
+type NativeSelftestResult = { ok: true } | { ok: false; reason?: string }
+
+type NativeHydrationResult =
+  | { status: 'skipped'; reason: string }
+  | { status: 'present' | 'hydrated'; destination: string; version?: string; reason?: string }
+  | { status: 'failed'; reason: string }
+
+export function hydrateNativeHookClient(options?: {
+  checkoutRoot?: string
+  globalRoot?: string | null
+  platform?: NodeJS.Platform
+  arch?: string
+  selftest?: (file: string) => NativeSelftestResult
+}): NativeHydrationResult
+
+export function makeBundleExecutable(file: string, platform?: NodeJS.Platform): void
+
 export function selectSurvivors(
   rows: readonly ProcessRow[],
   rootPid: number,
