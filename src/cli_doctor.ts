@@ -44,7 +44,7 @@ import { ORT_WEB_VERSION, RUNTIME_UNAVAILABLE_ADVICE, activeRuntime, nativeRunti
 import { treeSitterCoreAvailable, treeSitterCoreLoadError, isTreeSitterAvailable, missingTreeSitterGrammarPackages } from './parser.js'
 import { nonTreeSitterLanguageCount, TREE_SITTER_LANGUAGES } from './parser_types.js'
 import { checkSymbolBodySize } from './symbol_body_probe.js'
-import { getDb } from './db.js'
+import { readStatsLedger } from './stats_store.js'
 import { HOOK_PROBE_ENV, firstReceiptShownAt, patternCoverage, readUnmappedTools } from './stats.js'
 import { readUnmappedInputKeys } from './input_key_drift.js'
 import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLatencyRow } from './hook_latency.js'
@@ -669,9 +669,10 @@ export function checkCompactionChannel(dbPath: string): DoctorResult {
     return { name, status: 'ok', message: 'no database yet' }
   }
   try {
-    const db = getDb(dbPath)
-    // The stats table is created lazily by the first recordStat call (src/stats.ts), so on a fresh install global.db exists with an index schema and no stats at all. Querying it blind would throw "no such table" and be reported as a warning, which would put a scary line in front of every new user for the entirely normal condition of having compacted nothing yet.
-    const present = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats'").get()
+    const db = readStatsLedger({ dataDir: path.dirname(dbPath), sourceFile: dbPath })
+    try {
+    // The stats table is created lazily by the first recordStat call (src/stats.ts), so on a fresh install global.db exists with an index schema and no stats at all. A missing source table stays missing.
+    const present = db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'stats'").get()
     if (present === undefined) {
       return { name, status: 'ok', message: 'no compaction has been measured yet' }
     }
@@ -682,7 +683,7 @@ export function checkCompactionChannel(dbPath: string): DoctorResult {
     let preFixConclusive = 0
     for (;;) {
       const batch = db
-        .prepare("SELECT detail, tg_version FROM stats WHERE kind = 'compact_summary' ORDER BY rowid DESC LIMIT ? OFFSET ?")
+        .prepare("SELECT detail, tg_version FROM stats WHERE kind = 'compact_summary' ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?")
         .all(COMPACTION_STATS_BATCH_SIZE, offset) as Array<{ detail: string | null; tg_version: string | null }>
       if (batch.length === 0) break
       offset += batch.length
@@ -720,6 +721,9 @@ export function checkCompactionChannel(dbPath: string): DoctorResult {
     const kept = conclusive.reduce((n, c) => n + c.survived, 0)
     const sent = conclusive.reduce((n, c) => n + c.sampled, 0)
     return { name, status: 'ok', message: `${kept}/${sent} sampled paths survived the last ${countNoun(conclusive.length, 'compaction')}` }
+    } finally {
+      try { db.close() } catch { /* best-effort */ }
+    }
   } catch (e) {
     return { name, status: 'warn', message: `could not read compaction stats: ${extractErrorMessage(e)}` }
   }
@@ -737,14 +741,18 @@ export function checkDeferredSessionStarts(dbPath: string): DoctorResult {
     return { name, status: 'ok', message: 'no database yet' }
   }
   try {
-    const db = getDb(dbPath)
-    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('stats', 'stats_daily_rollup')").all() as Array<{ name: string }>
+    const db = readStatsLedger({ dataDir: path.dirname(dbPath), sourceFile: dbPath })
+    try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name IN ('stats', 'stats_daily_rollup')").all() as Array<{ name: string }>
     const has = (table: string): boolean => tables.some((t) => t.name === table)
     let deferred = 0
     if (has('stats')) deferred += (db.prepare("SELECT count(*) AS n FROM stats WHERE kind = 'session_start_deferred'").get() as { n: number }).n
     if (has('stats_daily_rollup')) deferred += (db.prepare("SELECT coalesce(sum(events), 0) AS n FROM stats_daily_rollup WHERE kind = 'session_start_deferred'").get() as { n: number }).n
     if (deferred === 0) return { name, status: 'ok', message: 'none -- every session start finished inside its budget' }
     return { name, status: 'ok', message: `${countNoun(deferred, 'session start')} missed the shim deadline and ${deferred === 1 ? 'was' : 'were'} delivered on the first tool call` }
+    } finally {
+      try { db.close() } catch { /* best-effort */ }
+    }
   } catch (e) {
     return { name, status: 'warn', message: `could not read stats: ${extractErrorMessage(e)}` }
   }
@@ -757,9 +765,10 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     return { name, status: 'ok', message: 'no database yet' }
   }
   try {
-    const db = getDb(dbPath)
+    const db = readStatsLedger({ dataDir: path.dirname(dbPath), sourceFile: dbPath })
+    try {
     // Same lazy-table guard as checkCompactionChannel above: a fresh install has an index schema and no `stats` table at all until the first recordStat() call creates it.
-    const present = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats'").get()
+    const present = db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'stats'").get()
     if (present === undefined) {
       return { name, status: 'ok', message: 'no hooks measured yet' }
     }
@@ -791,6 +800,9 @@ export function checkHookLatency(dbPath: string): DoctorResult {
     }
     const shown = worst ?? rows[0]!
     return { name, status: 'ok', message: `worst p95 ${shown.p95_ms}ms (${label(shown)}) across ${countNoun(shown.count, 'call')}` }
+    } finally {
+      try { db.close() } catch { /* best-effort */ }
+    }
   } catch (e) {
     return { name, status: 'warn', message: `could not read hook latency stats: ${extractErrorMessage(e)}` }
   }
@@ -881,7 +893,7 @@ export function checkSavingsReceipt(dbPath: string): DoctorResult {
   const name = 'Savings receipt'
   if (!fs.existsSync(dbPath)) return { name, status: 'ok', message: 'not shown yet' }
   try {
-    const shownAt = firstReceiptShownAt(getDb(dbPath))
+    const shownAt = firstReceiptShownAt(undefined, undefined, path.dirname(dbPath))
     return { name, status: 'ok', message: shownAt === null ? 'not shown yet' : `shown ${new Date(shownAt).toISOString().slice(0, 10)}` }
   } catch (e) {
     return { name, status: 'warn', message: `could not read the stats database: ${extractErrorMessage(e)}` }

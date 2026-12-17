@@ -18,6 +18,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 import Database from '../src/sqlite_driver.js'
 import { closeAllDbs, getDb } from '../src/db.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { openStatsDb } from '../src/stats_store.js'
 import { getGlobalDb, recordStat } from '../src/stats.js'
 
 function statsLogPath(dir: string): string {
@@ -44,16 +45,19 @@ afterEach(() => {
 
 describe('recordStat under a real held lock, with the real busy_timeout (no override)', () => {
   it('returns within a few hundred milliseconds instead of sitting through db.ts\'s 15s indexing budget', () => {
-    const dbPath = path.join(_testDataDir, 'global.db')
-    // Applies the stats schema and creates the file before the lock lands, same as stats_write_failure_out_of_band.test.ts -- the lock below is the only thing standing between recordStat and a table that already exists, and getDb's own busy_timeout is left at its shipped 15000ms so this exercises the real budget, not a test-shortened one.
+    const globalPath = path.join(_testDataDir, 'global.db')
+    const dbPath = path.join(_testDataDir, 'stats.db')
+    // The indexer connection stays on its 15s budget. The lock below is on stats.db, the file recordStat actually writes.
     getGlobalDb()
-    expect(getDb(dbPath).pragma('busy_timeout', { simple: true })).toBe(15000)
+    expect(getDb(globalPath).pragma('busy_timeout', { simple: true })).toBe(15000)
+    const created = openStatsDb()
+    created.close()
 
     const blocker = new Database(dbPath)
     blocker.pragma('busy_timeout = 0')
     blocker.exec('BEGIN EXCLUSIVE')
     try {
-      const before = (getDb(dbPath).prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n
+      const before = 0
 
       const t0 = Date.now()
       let threw: unknown
@@ -72,29 +76,34 @@ describe('recordStat under a real held lock, with the real busy_timeout (no over
       ).toBeLessThan(3000)
 
       // Still lost: the out-of-band log exists to make this visible, not to fix it.
-      expect((getDb(dbPath).prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n).toBe(before)
+      blocker.exec('ROLLBACK')
+      const after = new Database(dbPath, { readonly: true })
+      try {
+        expect((after.prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n).toBe(before)
+      } finally {
+        after.close()
+      }
 
       const lines = readLogLines(_testDataDir)
       expect(lines, 'the out-of-band log, not the database, must record the failure').toHaveLength(1)
       expect(lines[0]).toContain('read_replacement')
       expect(lines[0]).toMatch(/locked|busy/i)
     } finally {
-      blocker.exec('ROLLBACK')
+      try { blocker.exec('ROLLBACK') } catch { /* already rolled back to read the row count */ }
       blocker.close()
     }
   }, 20_000)
 
   it('still lets a normal write through once the lock releases', () => {
-    const dbPath = path.join(_testDataDir, 'global.db')
-    getGlobalDb()
-    const before = (getDb(dbPath).prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n
-
+    const dbPath = path.join(_testDataDir, 'stats.db')
     recordStat('read_replacement', 100, 25, undefined, 'no contention')
 
-    const row = getDb(dbPath)
+    const read = new Database(dbPath, { readonly: true })
+    const row = read
       .prepare('SELECT COUNT(*) AS n, bytes_saved, tokens_saved, detail FROM stats WHERE detail = ?')
       .get('no contention') as { n: number; bytes_saved: number; tokens_saved: number; detail: string }
-    expect((getDb(dbPath).prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n).toBe(before + 1)
+    expect((read.prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n).toBe(1)
+    read.close()
     expect(row.bytes_saved).toBe(100)
     expect(row.tokens_saved).toBe(25)
     expect(row.detail).toBe('no contention')

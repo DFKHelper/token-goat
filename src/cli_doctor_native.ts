@@ -9,7 +9,7 @@ import { hermesConfigPath, wiredHermesHookWords } from './bridges/hermes_install
 import { wiredKimiHookWords } from './bridges/kimi_install.js'
 import { SHIM_FILE_WORD } from './cli_doctor_hooks.js'
 import { nativeHooksEnabled } from './config.js'
-import { getDb } from './db.js'
+import { readStatsLedger } from './stats_store.js'
 import type { DoctorResult } from './doctor_result.js'
 import { nativeHookCounts, type NativeHookCounts } from './hook_latency.js'
 import { HOOK_BROKEN_FILE, hookPointerPath, readHookBroken, readHookPointer } from './hook_pointer.js'
@@ -326,7 +326,12 @@ export function checkHookBroken(home: string): DoctorResult[] {
 function readNativeHookCounts(dbPath: string): Map<string, NativeHookCounts> {
   if (!fs.existsSync(dbPath)) return new Map<string, NativeHookCounts>()
   try {
-    return nativeHookCounts(getDb(dbPath))
+    const db = readStatsLedger({ dataDir: path.dirname(dbPath), sourceFile: dbPath })
+    try {
+      return nativeHookCounts(db)
+    } finally {
+      try { db.close() } catch { /* best-effort */ }
+    }
   } catch {
     return new Map<string, NativeHookCounts>()
   }
@@ -346,12 +351,17 @@ export type HookCallReading = { readonly calls: ReadonlyMap<string, number>; rea
 
 /** The window's hook calls from the stats file at dbPath, or the reason they are unknown. */
 export function readHookCallsInWindow(dbPath: string, nowTs: number = Math.floor(Date.now() / 1000)): HookCallReading {
-  if (!fs.existsSync(dbPath)) return { unknown: 'the stats file is missing' }
+  const dir = path.dirname(dbPath)
+  if (!fs.existsSync(dbPath) && !fs.existsSync(path.join(dir, 'stats.db'))) return { unknown: 'the stats file is missing' }
   try {
-    const db = getDb(dbPath)
-    const calls = hookCallsInWindow(db, nowTs)
-    if (calls === undefined) return { unknown: 'the stats table has no harness column' }
-    return { calls, windowObserved: holdsRowOlderThanWindow(db, nowTs) }
+    const db = readStatsLedger({ dataDir: dir, sourceFile: dbPath })
+    try {
+      const calls = hookCallsInWindow(db, nowTs)
+      if (calls === undefined) return { unknown: 'the stats table has no harness column' }
+      return { calls, windowObserved: holdsRowOlderThanWindow(db, nowTs) }
+    } finally {
+      try { db.close() } catch { /* best-effort */ }
+    }
   } catch (error) {
     return { unknown: `the stats file could not be read: ${displaySafeText(extractErrorMessage(error))}` }
   }
@@ -362,7 +372,7 @@ function holdsRowOlderThanWindow(db: SqliteDatabase, nowTs: number): boolean {
   const cutoffTs = nowTs - HOOK_STATS_RETENTION_DAYS * 86400
   const raw = db.prepare('SELECT MIN(ts) AS oldest FROM stats').get() as { oldest: number | null }
   if (raw.oldest !== null && raw.oldest <= cutoffTs) return true
-  const rollupTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`).get()
+  const rollupTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'stats_daily_rollup'`).get()
   if (rollupTable === undefined) return false
   const rolled = db.prepare('SELECT MIN(day) AS oldest FROM stats_daily_rollup').get() as { oldest: string | null }
   return rolled.oldest !== null && rolled.oldest <= toLocalDateKey(new Date(cutoffTs * 1000))

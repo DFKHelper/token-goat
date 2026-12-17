@@ -51,12 +51,12 @@ afterEach(() => {
 })
 
 describe('recordStat', () => {
-  it('commits its row without a flush to disk once global.db is in WAL mode, and the row lands', () => {
+  it('commits its row without a flush to disk once stats.db is in WAL mode, and the row lands', () => {
     getGlobalDb()
     pragmas.length = 0
     recordStat('hook:pre_tool_use', 0, 0)
     expect(pragmas).toContain('synchronous = NORMAL')
-    const db = new Database(path.join(dataDirForHome(home), 'global.db'), { readonly: true })
+    const db = new Database(path.join(dataDirForHome(home), 'stats.db'), { readonly: true })
     try {
       expect((db.prepare("SELECT COUNT(*) AS c FROM stats WHERE kind = 'hook:pre_tool_use'").get() as { c: number }).c).toBe(1)
     } finally {

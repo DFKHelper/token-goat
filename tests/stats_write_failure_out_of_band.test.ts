@@ -16,10 +16,11 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 })
 
 import Database from '../src/sqlite_driver.js'
-import { closeAllDbs, getDb } from '../src/db.js'
+import { closeAllDbs } from '../src/db.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { RESIDENT_TAIL_MAX_BYTES } from '../src/resident_context.js'
-import { getGlobalDb, readStatsWriteFailures, recordStat, statsWriteFailuresLine } from '../src/stats.js'
+import { openStatsDb } from '../src/stats_store.js'
+import { readStatsWriteFailures, recordStat, statsWriteFailuresLine } from '../src/stats.js'
 
 const STATS_WRITE_FAILURE_LOG_MIN_INTERVAL_MS = 60 * 1000
 
@@ -51,16 +52,17 @@ afterEach(() => {
 
 describe('recordStat when the write to global.db itself fails', () => {
   it('returns normally and appends the kind and error to an out-of-band log, not the failing database', () => {
-    const dbPath = path.join(_testDataDir, 'global.db')
-    // Applies the stats schema and creates the file before the lock lands, so the lock below is the only thing standing between recordStat and a table that already exists.
-    getGlobalDb()
+    const dbPath = path.join(_testDataDir, 'stats.db')
+    // Creates stats.db before the lock lands. recordStat writes that file, not global.db.
+    const created = openStatsDb()
+    created.close()
     // No busy_timeout override needed here: recordStat now writes through its own short-budget connection rather than this cached one (see stats.ts's STATS_WRITE_BUSY_TIMEOUT_MS), so this observes the real shipped behavior directly. tests/stats_write_fails_fast_under_contention.test.ts additionally asserts the elapsed time this test does not.
 
     const blocker = new Database(dbPath)
     blocker.pragma('busy_timeout = 0')
     blocker.exec('BEGIN EXCLUSIVE')
     try {
-      const before = (getDb(dbPath).prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n
+      const before = 0
 
       let threw: unknown
       try {
@@ -71,7 +73,13 @@ describe('recordStat when the write to global.db itself fails', () => {
       expect(threw, 'recordStat must never let the write failure reach its caller').toBeUndefined()
 
       // Still lost: this is the defect the out-of-band log exists to make visible, not to fix.
-      expect((getDb(dbPath).prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n).toBe(before)
+      blocker.exec('ROLLBACK')
+      const after = new Database(dbPath, { readonly: true })
+      try {
+        expect((after.prepare('SELECT COUNT(*) AS n FROM stats').get() as { n: number }).n).toBe(before)
+      } finally {
+        after.close()
+      }
 
       const lines = readLogLines(_testDataDir)
       expect(lines, 'the out-of-band log, not the database, must record the failure').toHaveLength(1)
@@ -81,14 +89,15 @@ describe('recordStat when the write to global.db itself fails', () => {
       expect(lines[0], 'the record must carry the SQLite error code').toContain('code=SQLITE_BUSY')
       expect(lines[0], 'the lock holder is not knowable from SQLite, so the record must say so').toContain('holder=unknown')
     } finally {
-      blocker.exec('ROLLBACK')
+      try { blocker.exec('ROLLBACK') } catch { /* already rolled back to read the row count */ }
       blocker.close()
     }
   })
 
   it('throttles a second failure inside the window and accepts one outside it', () => {
-    const dbPath = path.join(_testDataDir, 'global.db')
-    getGlobalDb()
+    const dbPath = path.join(_testDataDir, 'stats.db')
+    const created = openStatsDb()
+    created.close()
 
     const blocker = new Database(dbPath)
     blocker.pragma('busy_timeout = 0')
@@ -133,8 +142,9 @@ describe('the write-failure log stays within the window readStatsWriteFailures r
   }
 
   function failOnce(kind: string): void {
-    const dbPath = path.join(_testDataDir, 'global.db')
-    getGlobalDb()
+    const dbPath = path.join(_testDataDir, 'stats.db')
+    const created = openStatsDb()
+    created.close()
     const blocker = new Database(dbPath)
     blocker.pragma('busy_timeout = 0')
     blocker.exec('BEGIN EXCLUSIVE')

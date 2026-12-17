@@ -24,9 +24,24 @@ function filesIn(directory: string, extension: string, recursive = false): strin
   return found.sort()
 }
 
-function pinnedFiles(directory: string, extension: string, floor: number, ceiling: number, recursive = false): string[] {
+function pinnedFiles(
+  directory: string,
+  extension: string,
+  floor: number,
+  ceiling: number,
+  recursive = false,
+  mustInclude: readonly string[] = [],
+): string[] {
   const files = filesIn(directory, extension, recursive)
-  return [...pinnedPopulation({ what: `${path.relative(ROOT, directory)} ${extension} files`, items: files, floor, ceiling })]
+  return [
+    ...pinnedPopulation({
+      what: `${path.relative(ROOT, directory)} ${extension} files`,
+      items: files,
+      floor,
+      ceiling,
+      mustInclude,
+    }),
+  ]
 }
 
 function staticStrings(file: string): string[] {
@@ -162,8 +177,8 @@ describe('cross-OS and polyglot static checks', () => {
   })
 
   it('does not use substring matching for home-tilde checks', () => {
-    // 600 -> 601: src/db_write_marks.ts (the lock-holder write marks) was added (measured: 601 files).
-    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 580, 601, true)
+    // Source count: 600 -> 601 for db_write_marks.ts; 601 -> 602 for stats_store.ts (measured: 602).
+    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 580, 603, true, [path.join('src', 'stats_store.ts')])
     const offenders = sources.flatMap((file) => tildeMatcherCalls(file))
     expect(offenders, 'use equality or a path-boundary prefix for a leading tilde').toEqual([])
   })

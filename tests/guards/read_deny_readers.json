@@ -829,6 +829,11 @@
     "accessors": 0,
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },
+  "stats_store.ts": {
+    "reads": 3,
+    "accessors": 0,
+    "reason": "no source path: reads stats tables and an in-memory merge database; no indexed source text"
+  },
   "text_commands.ts": {
     "reads": 4,
     "accessors": 0,

@@ -18,7 +18,8 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 import { dataDir } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { getGlobalDb, HOOK_STATS_RETENTION_DAYS, recordStat } from '../src/stats.js'
+import { openStatsDb } from '../src/stats_store.js'
+import { HOOK_STATS_RETENTION_DAYS, recordStat } from '../src/stats.js'
 import { runWorkerLoop } from '../src/worker.js'
 
 // Mirrors HOOK_STATS_PRUNE_BATCH_ROWS and HOOK_STATS_PRUNE_MAX_BATCHES in src/stats.ts, which are not exported.
@@ -34,7 +35,7 @@ const oldTs = (): number => nowS() - 30 * DAY_S
 const cutoffTs = (): number => nowS() - HOOK_STATS_RETENTION_DAYS * DAY_S
 
 function seedRows(kind: string, rows: number, ts: number): void {
-  const db = getGlobalDb()
+  const db = openStatsDb()
   const insert = db.prepare('INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, detail) VALUES (?, ?, 0, 0, NULL)')
   db.exec('BEGIN')
   try {
@@ -43,12 +44,19 @@ function seedRows(kind: string, rows: number, ts: number): void {
   } catch (err) {
     db.exec('ROLLBACK')
     throw err
+  } finally {
+    db.close()
   }
 }
 
 function countWhere(where: string): number {
-  const row = getGlobalDb().prepare(`SELECT COUNT(*) AS c FROM stats WHERE ${where}`).get() as { c: number }
-  return row.c
+  const db = openStatsDb()
+  try {
+    const row = db.prepare(`SELECT COUNT(*) AS c FROM stats WHERE ${where}`).get() as { c: number }
+    return row.c
+  } finally {
+    db.close()
+  }
 }
 
 /** One pass of the real worker loop: no injected callback, one iteration, then idle exit. */
@@ -96,7 +104,12 @@ describe('stats retention runs from the worker loop, not from a stat write', () 
     await runOnePass()
     expect(countWhere("kind LIKE 'hook:%'"), 'the throttle must hold a second pass inside the window').toBe(1000)
 
-    getGlobalDb().prepare('UPDATE stats_maintenance SET last_rollup_ts = ? WHERE id = 1').run(Date.now() - ROLLUP_INTERVAL_MS - 60_000)
+    const stats = openStatsDb()
+    try {
+      stats.prepare('UPDATE stats_maintenance SET last_rollup_ts = ? WHERE id = 1').run(Date.now() - ROLLUP_INTERVAL_MS - 60_000)
+    } finally {
+      stats.close()
+    }
     await runOnePass()
     expect(countWhere("kind LIKE 'hook:%'"), 'a pass after the throttle window must delete the remainder').toBe(0)
   })

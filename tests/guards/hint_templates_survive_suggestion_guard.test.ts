@@ -599,6 +599,7 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
     'process_util.ts::return `"${value.replace(/[\\\\$`"]/g, \'\\\\$&\')}"`',
     'process_util.ts::return `\'${value.replace(/\'/g, "\'\\\\\'\'")}\'`',
     'process_util.ts::return `\'${value.replace(/\'/g, "\'\'")}\'`',
+    "stats_store.ts::return `'${value.replace(/'/g, \"''\")}'`",
   ].map((key) => ({ key, reason: R.quoter })),
   // hook_guard.ts quoteWord is the guarded-command quoter: one sh quote and one PowerShell quote per line.
   {

@@ -1,10 +1,21 @@
 /** Read/render side of Batch S's hook wall-clock timing: `token-goat stats --hooks` and `doctor`'s Hook latency check both go through hookLatencyBreakdown(). Kept out of stats.ts on purpose. relay.ts's relayInProcess imports recordStat from stats.ts on every hook invocation, which the hook entry bundle's regression-ceiling guard (tests/guards/dist_chunks_deduped.test.ts) therefore loads eagerly for every hook call. This module is CLI/doctor-only -- nothing on the hook path calls it -- so a separate chunk keeps it out of that eager set instead of riding along with stats.ts just because it happens to read the same table. */
 
 import type { SqliteDatabase } from './sqlite_driver.js'
-import { readGlobalDb, statsHasAttributionColumns, statsHasDurationColumn, statsHasHarnessColumn, HOOK_STATS_RETENTION_DAYS } from './stats.js'
+import { readStatsLedger } from './stats_store.js'
+import { statsHasAttributionColumns, statsHasDurationColumn, statsHasHarnessColumn, HOOK_STATS_RETENTION_DAYS } from './stats.js'
 import { lockHoldersLine, readLockHolderSummary } from './db_write_marks.js'
 import { countNoun } from './util.js'
 import { displaySafeText } from './paths.js'
+
+function openStatsRead(testDb: SqliteDatabase | undefined, homeDir?: string): { db: SqliteDatabase; owned: boolean } {
+  if (testDb !== undefined) return { db: testDb, owned: false }
+  return { db: readStatsLedger({ homeDir }), owned: true }
+}
+
+function closeStatsRead(db: SqliteDatabase, owned: boolean): void {
+  if (!owned) return
+  try { db.close() } catch { /* best-effort */ }
+}
 
 /** Nearest-rank percentile of an ascending-sorted array. 0 for an empty array. */
 function percentile(sorted: readonly number[], p: number): number {
@@ -37,7 +48,8 @@ export interface HookLatencyRow {
 /** Per-(event, harness, tool) latency: count, median, p95, max, recency, worst p95 first. Never throws. */
 export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string): HookLatencyRow[] {
   try {
-    const db = testDb ?? readGlobalDb(homeDir)
+    const { db, owned } = openStatsRead(testDb, homeDir)
+    try {
     if (!statsHasDurationColumn(db)) return []
     const harnessExpr = statsHasHarnessColumn(db) ? "COALESCE(harness, '')" : "''"
     const toolExpr = statsHasAttributionColumns(db) ? "COALESCE(tool, '')" : "''"
@@ -77,6 +89,9 @@ export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string):
         }
       })
       .sort((a, b) => b.p95_ms - a.p95_ms)
+    } finally {
+      closeStatsRead(db, owned)
+    }
   } catch {
     return []
   }
@@ -113,7 +128,8 @@ export interface NativeHookCounts {
 export function nativeHookCounts(testDb?: SqliteDatabase, homeDir?: string, nowTs: number = Math.floor(Date.now() / 1000)): Map<string, NativeHookCounts> {
   const out = new Map<string, NativeHookCounts>()
   try {
-    const db = testDb ?? readGlobalDb(homeDir)
+    const { db, owned } = openStatsRead(testDb, homeDir)
+    try {
     if (!statsHasHarnessColumn(db)) return out
     const rows = db
       .prepare(`SELECT COALESCE(harness, '') AS harness, detail, COUNT(*) AS n FROM stats WHERE kind LIKE 'hook:%' AND ts >= ? GROUP BY 1, 2`)
@@ -130,6 +146,9 @@ export function nativeHookCounts(testDb?: SqliteDatabase, homeDir?: string, nowT
         c.fallback[reason] = (c.fallback[reason] ?? 0) + row.n
       } else c.node += row.n
     }
+    } finally {
+      closeStatsRead(db, owned)
+    }
   } catch {
     out.clear()
   }
@@ -142,11 +161,15 @@ export const CLAUDE_HOOKS_UNINSTALLED_KIND = 'claude_hooks_uninstalled'
 /** How many token-goat hooks Claude Code ran inside the hook-stats retention window and when the last one ran, plus the time of the newest recorded `token-goat uninstall` of those hooks. Null when the database cannot say: no harness column, or any read error. */
 export function claudeHookActivity(testDb?: SqliteDatabase, homeDir?: string, nowTs: number = Math.floor(Date.now() / 1000)): { count: number; lastTs: number | null; uninstalledTs: number | null } | null {
   try {
-    const db = testDb ?? readGlobalDb(homeDir)
+    const { db, owned } = openStatsRead(testDb, homeDir)
+    try {
     if (!statsHasHarnessColumn(db)) return null
     const hooks = db.prepare(`SELECT COUNT(*) AS n, MAX(ts) AS last FROM stats WHERE kind LIKE 'hook:%' AND harness = 'claudecode' AND ts >= ?`).get(nowTs - HOOK_STATS_RETENTION_DAYS * 86400) as { n: number; last: number | null }
     const uninstall = db.prepare('SELECT MAX(ts) AS last FROM stats WHERE kind = ?').get(CLAUDE_HOOKS_UNINSTALLED_KIND) as { last: number | null }
     return { count: hooks.n, lastTs: hooks.last, uninstalledTs: uninstall.last }
+    } finally {
+      closeStatsRead(db, owned)
+    }
   } catch {
     return null
   }

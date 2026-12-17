@@ -5,6 +5,8 @@ import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
 import { getDb, isReadOnlyDb, WAL_SIZE_LIMIT_PRAGMA, writeMarkDirFor } from './db.js'
+import { readStatsLedger, statsDbPath, STATS_WRITE_BUSY_TIMEOUT_MS, withStatsWriteDb } from './stats_store.js'
+export { openStatsDb, readStatsLedger, statsDbPath, withStatsWriteDb } from './stats_store.js'
 import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
@@ -623,8 +625,12 @@ export function getGlobalDb(homeDir?: string): SqliteDatabase {
   const db = getDb(dbPath)
   // A read-only fallback connection (db.ts's allowReadOnlyIndex) cannot take DDL; its tables are the ones the last writable open left.
   if (!_globalSchemaApplied.has(dbPath) && !isReadOnlyDb(dbPath)) {
-    db.exec(GLOBAL_SCHEMA_SQL)
-    migrateGlobalSchema(db)
+    // Stats tables are created on stats.db. Leave any already-present global.db copies for mixed-version writers.
+    const telemetryAt = GLOBAL_SCHEMA_SQL.indexOf('CREATE TABLE IF NOT EXISTS unmapped_tools')
+    if (telemetryAt < 0) throw new Error('global telemetry schema marker missing')
+    db.exec(GLOBAL_SCHEMA_SQL.slice(telemetryAt))
+    const legacyStats = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats'").get()
+    if (legacyStats !== undefined) migrateGlobalSchema(db)
     _globalSchemaApplied.add(dbPath)
   }
   return db
@@ -749,27 +755,52 @@ export function pruneHookStats(db: SqliteDatabase, retentionDays: number = HOOK_
 }
 
 /** Run {@link rollupAndPruneStats}, {@link pruneHintEmissions} and {@link pruneHookStats} if it hasn't run in the last {@link STATS_ROLLUP_INTERVAL_MS}, recorded via the single-row `stats_maintenance` throttle shared by all three. Called from the worker loop, never from a stat write, so a hook call does not pay for a delete pass. Fail-soft: any error here (including on a pre-migration database missing the throttle table) is swallowed, and the throttle row is already written, so the next attempt waits a full interval. */
-export function maybeRunStatsMaintenance(db: SqliteDatabase): void {
+function pruneUnmappedLedgers(db: SqliteDatabase): void {
   try {
-    const now = Date.now()
-    const row = db.prepare(`SELECT last_rollup_ts FROM stats_maintenance WHERE id = 1`).get() as
-      | { last_rollup_ts?: number }
-      | undefined
-    const last = row?.last_rollup_ts ?? 0
-    if (now - last < STATS_ROLLUP_INTERVAL_MS) return
-    const passes = (): void => {
-      db.prepare(
+    const unmappedCutoff = Math.floor(Date.now() / 1000) - UNMAPPED_TOOL_RETENTION_DAYS * 86400
+    db.prepare(`DELETE FROM unmapped_tools WHERE last_seen < ?`).run(unmappedCutoff)
+  } catch {
+    // Table may not exist yet on a pre-migration database.
+  }
+  try {
+    const keysCutoff = Math.floor(Date.now() / 1000) - UNMAPPED_TOOL_RETENTION_DAYS * 86400
+    db.prepare(`DELETE FROM unmapped_input_keys WHERE last_seen < ?`).run(keysCutoff)
+  } catch {
+    // Created lazily on first drift.
+  }
+}
+
+export function maybeRunStatsMaintenance(db: SqliteDatabase): void {
+  let ranStats = false
+  try {
+    withStatsWriteDb((statsDb) => {
+      const now = Date.now()
+      const row = statsDb.prepare(`SELECT last_rollup_ts FROM stats_maintenance WHERE id = 1`).get() as
+        | { last_rollup_ts?: number }
+        | undefined
+      const last = row?.last_rollup_ts ?? 0
+      if (now - last < STATS_ROLLUP_INTERVAL_MS) return
+      statsDb.prepare(
         `INSERT INTO stats_maintenance (id, last_rollup_ts) VALUES (1, ?)
        ON CONFLICT(id) DO UPDATE SET last_rollup_ts = excluded.last_rollup_ts`,
       ).run(now)
-      pruneHookStats(db)
-      rollupAndPruneStats(db)
+      pruneHookStats(statsDb)
+      rollupAndPruneStats(statsDb)
+      ranStats = true
+    })
+  } catch {
+    // Fail-soft: see doc comment above.
+  }
+  if (!ranStats) return
+  try {
+    const passes = (): void => {
       pruneHintEmissions(db)
       pruneSemanticQueries(db)
       pruneTestIsolationLeakRows(db)
       dropRetiredPythonTables(db)
+      pruneUnmappedLedgers(db)
     }
-    // The whole pass is one marked write: most of it is autocommit batches (pruneHookStats deletes 5000 rows at a time) that no transaction would mark. A database other than the machine-wide global.db is never marked.
+    // Stats rollup already committed on stats.db. This mark covers only the global.db prunes.
     const markDir = writeMarkDirFor(db.name)
     if (markDir === null) passes()
     else withDbWriteMark(markDir, 'maintenance', passes)
@@ -784,22 +815,23 @@ export function noStatsMessage(windowDays: number, homeDir?: string): string {
   const failures = readStatsWriteFailures(homeDir)
   const withFailures = (message: string): string => (failures === null ? message : `${message}\n${statsWriteFailuresLine(failures)}`)
   // A data directory with no global.db is not the same answer as an empty ledger: nothing could have been read, so the report says so and names the file.
-  if (!globalDbExists(homeDir)) return withFailures(displaySafeText(`No stats database at ${globalDbPathFor(homeDir)} (unknown: ${GLOBAL_DB_MISSING_REASON}).`))
+  if (!globalDbExists(homeDir) && !fs.existsSync(statsDbPath(homeDir))) {
+    return withFailures(displaySafeText(`No stats database at ${statsDbPath(homeDir)} (unknown: ${GLOBAL_DB_MISSING_REASON}).`))
+  }
   if (windowDays <= 0) return withFailures('No stats recorded yet.')
-  const db = readGlobalDb(homeDir)
-  let total = (db.prepare('SELECT COUNT(*) as c FROM stats').get() as { c: number }).c
-  // Events rollupAndPruneStats already aggregated-and-deleted still happened -- omitting them here would silently shrink this count every time the rollup runs, which is exactly the kind of drift a self-measurement surface must not show.
+  const db = readStatsLedger({ homeDir })
+  let total: number
   try {
-    const rollupTable = db
-      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
-      .get()
-    if (rollupTable !== undefined) {
-      const rolledUp = (db.prepare('SELECT COALESCE(SUM(events), 0) as c FROM stats_daily_rollup').get() as { c: number }).c
-      total += rolledUp
-    }
+    const statsPresent = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats'").get()
+    total = statsPresent === undefined ? 0 : (db.prepare('SELECT COUNT(*) as c FROM stats').get() as { c: number }).c
+    // Rolled-up days are not in `stats`. The view unions stats.db with leftover global.db rows.
+    const rollupPresent = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'").get()
+    const rolledUp = rollupPresent === undefined ? 0 : (db.prepare('SELECT COALESCE(SUM(events), 0) as c FROM stats_daily_rollup').get() as { c: number }).c
+    total += rolledUp
   } catch (err) {
-    // A rollup table that exists and cannot be read hides how many events were recorded, so neither "none" nor a raw-only count is true.
-    return withFailures(`Stats are unknown: stats_daily_rollup could not be read (${extractErrorMessage(err)}), so days already rolled up are not counted.`)
+    return withFailures(`Stats are unknown: the stats ledger could not be read (${extractErrorMessage(err)}).`)
+  } finally {
+    db.close()
   }
   if (total === 0) return withFailures('No stats recorded yet.')
   return withFailures(`No stats in the last ${countNoun(windowDays, 'day')} (${total} recorded outside this window; use --window-days 0 for all time).`)
@@ -916,7 +948,6 @@ function recordStatWriteFailure(kind: string, err: unknown, dir: string = dataDi
 export { recordStatWriteFailure }
 
 // getDb()'s connection to global.db is shared with the indexer and worker and gets db.ts's connectionWaitBudgets busy_timeout on purpose (initConnection): 15000ms in the worker and the CLI, the hook's 250ms in a hook process; telemetry writes (recordStat, recordSemanticQuery) have the opposite contract -- a lost row costs a measurement, never a result, so withTelemetryWriteDb gives each write its own short-budget connection, opened and closed per call, instead of ever waiting out indexing's contention. 200ms is sized against the hook path's own ~65-92ms synchronous cost, not against 15000ms.
-const STATS_WRITE_BUSY_TIMEOUT_MS = 200
 
 /** Runs one telemetry write against global.db on its own short-budget connection, opened and closed per call, so a held lock costs the caller STATS_WRITE_BUSY_TIMEOUT_MS rather than the shared connection's 15000ms. Throws whatever the write throws; a served read-only database skips the write. */
 export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void {
@@ -1010,7 +1041,7 @@ export function recordStat(
   }
   try {
     if (_testDb) write(_testDb)
-    else withTelemetryWriteDb(write)
+    else withStatsWriteDb(write)
   } catch (e) {
     // Best-effort — never block the hook path. The write is still lost, but recordStatWriteFailure gives it somewhere to land that does not share fate with the database that just refused it.
     recordStatWriteFailure(kind, e)
@@ -1103,7 +1134,7 @@ function allTimeTokensSaved(db: SqliteDatabase): number {
   const raw = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats ${notCount}`).get(...kinds) as { t: number }).t
   // A read-only global.db from before the rollup table has no such table: its days count as zero.
   const rollupTable = db
-    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'stats_daily_rollup'`)
     .get()
   if (rollupTable === undefined) return raw
   const rolled = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats_daily_rollup ${notCount}`).get(...kinds) as { t: number }).t
@@ -1113,23 +1144,43 @@ function allTimeTokensSaved(db: SqliteDatabase): number {
 /** Claim the one-time savings receipt: returns the all-time tokens saved the first time it is called after anything was saved, and null every other time, including every call once the flag is set. The flag goes in with INSERT OR IGNORE and counts as claimed only when that insert changed a row, so two sessions starting together cannot both show it. Null on any failure: a receipt is a courtesy and never worth an error. */
 export function claimFirstSavingsReceipt(testDb?: SqliteDatabase, homeDir?: string, now: number = Date.now()): number | null {
   try {
-    const db = testDb ?? getGlobalDb(homeDir)
-    if (db.prepare('SELECT 1 FROM stats_flags WHERE name = ?').get(FIRST_RECEIPT_FLAG) !== undefined) return null
-    const total = allTimeTokensSaved(db)
+    if (testDb) {
+      if (testDb.prepare('SELECT 1 FROM stats_flags WHERE name = ?').get(FIRST_RECEIPT_FLAG) !== undefined) return null
+      const total = allTimeTokensSaved(testDb)
+      if (total <= 0) return null
+      const claimed = testDb.prepare('INSERT OR IGNORE INTO stats_flags (name, set_ts) VALUES (?, ?)').run(FIRST_RECEIPT_FLAG, Math.floor(now / 1000))
+      return claimed.changes === 1 ? total : null
+    }
+    const read = readStatsLedger({ homeDir })
+    let total: number
+    try {
+      if (read.prepare('SELECT 1 FROM stats_flags WHERE name = ?').get(FIRST_RECEIPT_FLAG) !== undefined) return null
+      total = allTimeTokensSaved(read)
+    } finally {
+      read.close()
+    }
     if (total <= 0) return null
-    const claimed = db.prepare('INSERT OR IGNORE INTO stats_flags (name, set_ts) VALUES (?, ?)').run(FIRST_RECEIPT_FLAG, Math.floor(now / 1000))
-    return claimed.changes === 1 ? total : null
+    let changes = 0
+    withStatsWriteDb((db) => {
+      changes = Number(db.prepare('INSERT OR IGNORE INTO stats_flags (name, set_ts) VALUES (?, ?)').run(FIRST_RECEIPT_FLAG, Math.floor(now / 1000)).changes)
+    }, homeDir)
+    return changes === 1 ? total : null
   } catch {
     return null
   }
 }
 
 /** When the savings receipt was shown, in epoch milliseconds, or null when it has not been (or the flag cannot be read). */
-export function firstReceiptShownAt(testDb?: SqliteDatabase, homeDir?: string): number | null {
+export function firstReceiptShownAt(testDb?: SqliteDatabase, homeDir?: string, dataDirOverride?: string): number | null {
+  const owned = testDb === undefined
   try {
-    const db = testDb ?? readGlobalDb(homeDir)
-    const row = db.prepare('SELECT set_ts FROM stats_flags WHERE name = ?').get(FIRST_RECEIPT_FLAG) as { set_ts: number } | undefined
-    return row === undefined ? null : row.set_ts * 1000
+    const db = testDb ?? readStatsLedger({ homeDir, dataDir: dataDirOverride })
+    try {
+      const row = db.prepare('SELECT set_ts FROM stats_flags WHERE name = ?').get(FIRST_RECEIPT_FLAG) as { set_ts: number } | undefined
+      return row === undefined ? null : row.set_ts * 1000
+    } finally {
+      if (owned) db.close()
+    }
   } catch {
     return null
   }
@@ -1148,9 +1199,11 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
   let totalBytes = 0
   let totalTokens = 0
 
-  const dbMissing = testDb === undefined && !globalDbExists(homeDir)
+  const dbMissing = testDb === undefined && !globalDbExists(homeDir) && !fs.existsSync(statsDbPath(homeDir))
   let totalsUnknownReason: string | null = dbMissing ? GLOBAL_DB_MISSING_REASON : null
-  const db = testDb ?? readGlobalDb(homeDir)
+  const owned = testDb === undefined
+  const db = testDb ?? readStatsLedger({ homeDir })
+  try {
   registerStatsLocalDay(db)
   // Selected only when the column is actually there: an injected `testDb` may carry a table this module never migrated, and naming a missing column would throw out of summarize() entirely rather than degrading to "harness not recorded".
   const hasHarness = statsHasHarnessColumn(db)
@@ -1169,8 +1222,9 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     ORDER BY MAX(ts) DESC
   `
 
-  const stmt = db.prepare(query)
-  const rows = (sinceTs !== null ? stmt.all(sinceTs) : stmt.all()) as Array<{
+  const statsPresent = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats'").get()
+  const stmt = statsPresent === undefined ? null : db.prepare(query)
+  const rows = (stmt === null ? [] : sinceTs !== null ? stmt.all(sinceTs) : stmt.all()) as Array<{
     day: string
     kind: string
     harness: string | null
@@ -1236,7 +1290,7 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
   // Fold in stats_daily_rollup for any day this window reaches that rollupAndPruneStats already aggregated-and-deleted out of the raw `stats` table above. The two sources are disjoint by construction (rollup only ever holds rows that were literally deleted from `stats` at the moment they were summed), so adding both into the same buckets can never double-count -- including the one day that can straddle the retention cutoff, where some of that day's rows are still raw (already counted above) and the rest were already rolled up (counted here).
   try {
     const rollupTable = db
-      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
+      .prepare(`SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'stats_daily_rollup'`)
       .get()
     if (rollupTable !== undefined) {
       const sinceDayKey = sinceTs !== null ? toLocalDateKey(new Date(sinceTs * 1000)) : null
@@ -1342,6 +1396,11 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     write_failures: readStatsWriteFailures(homeDir),
     // Left null: runStats reads lock-holders.log once and hands the holders to each surface.
     lock_holders: null,
+  }
+  } finally {
+    if (owned) {
+      try { db.close() } catch { /* best-effort: the report already has its numbers */ }
+    }
   }
 }
 
