@@ -207,11 +207,11 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
     }
 }
 
-/// What a lost request answers: the busy answer `deadline_answer` names for its stdin, else the no-op.
+/// What a lost request answers: the busy answer `lost_answer` names for its stdin, else the no-op.
 fn lost_reply(call: &Call, body: &str, noop: String) -> String {
     let request: Option<Value> = serde_json::from_str(body).ok();
     let payload = request.as_ref().and_then(|value| value.get("input")).and_then(Value::as_str).map(str::as_bytes);
-    if crate::deadline::deadline_answer(&call.harness, &call.event, payload) == crate::deadline::Deadline::Busy { crate::deadline::BUSY_ANSWER.to_owned() } else { noop }
+    if crate::deadline::lost_answer(&call.harness, &call.event, payload) == crate::deadline::Deadline::Busy { crate::deadline::BUSY_ANSWER.to_owned() } else { noop }
 }
 
 /// `relayViaServer` for `call` with `input`, the whole of stdin. Prints what the server answers; `Fallback` means nothing was printed and nothing dispatched.
@@ -493,10 +493,31 @@ mod tests {
         let write = r#"{"tool_name":"Write","tool_input":{"file_path":"a.txt"}}"#;
         let shell = r#"{"tool_name":"Bash","tool_input":{"command":"find / -name x"}}"#;
         let read = r#"{"tool_name":"Read","tool_input":{"file_path":"a.txt"}}"#;
-        let copilot = r#"{"toolName":"Write","toolArgs":{"path":"a.txt"}}"#;
+        let copilot = r#"{"toolName":"create","toolArgs":{"path":"a.txt"}}"#;
+        let copilot_shell = r#"{"toolName":"powershell","toolArgs":{"command":"find / -name x"}}"#;
+        let copilot_read = r#"{"toolName":"view","toolArgs":{"path":"a.txt"}}"#;
         assert_eq!(lost("claudecode", write), crate::deadline::BUSY_ANSWER, "a lost claudecode Write");
         assert_eq!(lost("claudecode", shell), crate::deadline::BUSY_ANSWER, "a lost claudecode Bash find");
         assert_eq!(lost("claudecode", read), "NOOP", "a lost claudecode Read is unguarded");
-        assert_eq!(lost("copilotcli", copilot), "NOOP", "copilot CLI is never busy");
+        assert_eq!(lost("copilot_cli", copilot), crate::deadline::BUSY_ANSWER, "a lost copilot_cli create");
+        assert_eq!(lost("copilot_cli", copilot_shell), crate::deadline::BUSY_ANSWER, "a lost copilot_cli powershell find");
+        assert_eq!(lost("copilot_cli", copilot_read), "NOOP", "a lost copilot_cli view is unguarded");
+    }
+
+    /// HAND-DERIVED: an unreadable lost body is busy on Claude Code and Copilot CLI for a deny event only.
+    #[test]
+    fn a_lost_body_that_cannot_be_read_is_busy_on_a_host_that_can_refuse() {
+        let call = |harness: &str, event: &str| Call { harness: harness.into(), event: event.into(), entry: String::new(), script_dir: None, response_timeout: Duration::from_secs(1), deadline: None };
+        let wrap = |input: serde_json::Value| serde_json::json!({ "kind": "hook", "input": input }).to_string();
+        let no_input = r#"{"kind":"hook"}"#;
+        let not_text = wrap(serde_json::json!({"toolName": "create"}));
+        let not_json = wrap(serde_json::json!("not json"));
+        assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), no_input, "NOOP".into()), crate::deadline::BUSY_ANSWER, "claudecode with no input");
+        assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), &not_text, "NOOP".into()), crate::deadline::BUSY_ANSWER, "claudecode with an object as input");
+        assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), &not_json, "NOOP".into()), crate::deadline::BUSY_ANSWER, "claudecode with input that is not JSON");
+        assert_eq!(lost_reply(&call("copilot_cli", "preToolUse"), no_input, "NOOP".into()), crate::deadline::BUSY_ANSWER, "copilot_cli with no input");
+        assert_eq!(lost_reply(&call("copilot_cli", "preToolUse"), &not_json, "NOOP".into()), crate::deadline::BUSY_ANSWER, "copilot_cli with input that is not JSON");
+        assert_eq!(lost_reply(&call("codex", "PreToolUse"), &not_json, "NOOP".into()), "NOOP", "codex has no verified busy form");
+        assert_eq!(lost_reply(&call("claudecode", "PostToolUse"), &not_json, "NOOP".into()), "NOOP", "only a deny event is refused");
     }
 }

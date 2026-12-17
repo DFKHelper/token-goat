@@ -1,4 +1,4 @@
-//! The answer for a call that no route could serve before its deadline, because every lane stayed busy. [`deadline_answer`] is the one place that decides it: a read is allowed with the notice, a shell command the node walk guard could refuse is answered busy, and so is a write; every other call keeps the safe answer. Only Claude Code has a deny form confirmed from source, so every other host keeps the safe answer.
+//! [`deadline_answer`]: busy for Claude Code and Copilot CLI writes and guarded shells, else the safe answer.
 
 use crate::lanes::{Class, class_of};
 
@@ -114,9 +114,27 @@ pub fn prefilter_hits(command: &str) -> bool {
 
 /// The answer for a call that no route served before its deadline: `event` and `harness` name the call, and `payload` is the hook's stdin as read.
 pub fn deadline_answer(harness: &str, event: &str, payload: Option<&[u8]>) -> Deadline {
-    if harness != "claudecode" || class_of(event) != Class::Deny {
+    if class_of(event) != Class::Deny {
         return Deadline::Allow;
     }
+    match harness {
+        "claudecode" => claude_answer(payload),
+        "copilot_cli" => copilot_answer(payload),
+        _ => Deadline::Allow,
+    }
+}
+
+/// A lost body that cannot be read is busy on Claude Code and Copilot CLI; else `deadline_answer` decides.
+pub fn lost_answer(harness: &str, event: &str, payload: Option<&[u8]>) -> Deadline {
+    let readable = payload.is_some_and(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).is_ok());
+    if !readable && matches!(harness, "claudecode" | "copilot_cli") && class_of(event) == Class::Deny {
+        return Deadline::Busy;
+    }
+    deadline_answer(harness, event, payload)
+}
+
+/// Claude Code's `tool_name`: a write is busy, and a shell command the walk guard would refuse is busy.
+fn claude_answer(payload: Option<&[u8]>) -> Deadline {
     let Some(value) = payload.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok()) else { return Deadline::Allow };
     let Some(name) = value.get("tool_name").and_then(|v| v.as_str()) else { return Deadline::Allow };
     match tool_of(name) {
@@ -127,6 +145,33 @@ pub fn deadline_answer(harness: &str, event: &str, payload: Option<&[u8]>) -> De
             _ => Deadline::Allow,
         },
     }
+}
+
+/// Copilot CLI `create` and `edit` are writes, `bash` and `powershell` shells (src/copilot_tool_names.ts).
+fn copilot_answer(payload: Option<&[u8]>) -> Deadline {
+    let Some(value) = payload.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok()) else { return Deadline::Allow };
+    let name = value.get("toolName").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+    match name.as_str() {
+        "create" | "edit" => Deadline::Busy,
+        "bash" | "powershell" => match copilot_command(value.get("toolArgs")) {
+            Some(command) if prefilter_hits(&command) => Deadline::Busy,
+            _ => Deadline::Allow,
+        },
+        _ => Deadline::Allow,
+    }
+}
+
+/// The shell command in Copilot's `toolArgs`, read from an object or from a JSON string that holds one.
+fn copilot_command(args: Option<&serde_json::Value>) -> Option<String> {
+    let parsed: serde_json::Value;
+    let args = match args? {
+        serde_json::Value::String(text) => {
+            parsed = serde_json::from_str(text).ok()?;
+            &parsed
+        }
+        object => object,
+    };
+    args.get("command")?.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -192,10 +237,28 @@ mod tests {
 
     /// HAND-DERIVED: a call with no verified deny form, or a tool the guard never sees, keeps the safe answer.
     #[test]
-    fn only_claude_code_pre_tool_use_can_be_answered_busy() {
+    fn only_claude_code_and_copilot_cli_pre_tool_use_can_be_answered_busy() {
         let payload = serde_json::json!({"tool_name": "Write"}).to_string();
         assert_eq!(deadline_answer("codex", "PreToolUse", Some(payload.as_bytes())), Deadline::Allow, "codex has no verified busy form");
         assert_eq!(deadline_answer("claudecode", "PostToolUse", Some(payload.as_bytes())), Deadline::Allow, "only PreToolUse refuses");
         assert_eq!(deadline_answer("claudecode", "PreToolUse", Some(b"not json")), Deadline::Allow, "an unparseable payload allows");
+    }
+
+    /// HAND-DERIVED: src/copilot_tool_names.ts maps create and edit to writes, bash and powershell to shells.
+    #[test]
+    fn copilot_cli_guarded_tools_get_busy_and_the_rest_stay_allowed() {
+        let rows: [(&str, &str, Deadline); 8] = [
+            ("preToolUse", r#"{"toolName":"create","toolArgs":{"path":"a.txt"}}"#, Deadline::Busy),
+            ("preToolUse", r#"{"toolName":"edit","toolArgs":{"path":"a.txt"}}"#, Deadline::Busy),
+            ("preToolUse", r#"{"toolName":"bash","toolArgs":{"command":"find / -name x"}}"#, Deadline::Busy),
+            ("preToolUse", r#"{"toolName":"powershell","toolArgs":{"command":"find / -name x"}}"#, Deadline::Busy),
+            ("preToolUse", r#"{"toolName":"bash","toolArgs":"{\"command\":\"find / -name x\"}"}"#, Deadline::Busy),
+            ("preToolUse", r#"{"toolName":"bash","toolArgs":{"command":"git status"}}"#, Deadline::Allow),
+            ("preToolUse", r#"{"toolName":"view","toolArgs":{"path":"a.txt"}}"#, Deadline::Allow),
+            ("postToolUse", r#"{"toolName":"create","toolArgs":{"path":"a.txt"}}"#, Deadline::Allow),
+        ];
+        for (event, payload, want) in rows {
+            assert_eq!(deadline_answer("copilot_cli", event, Some(payload.as_bytes())), want, "copilot_cli {event} {payload} must get {want:?}");
+        }
     }
 }
