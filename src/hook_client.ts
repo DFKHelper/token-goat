@@ -51,7 +51,7 @@ const DISABLED_MARKER_TTL_MS = 10 * 60_000
 export type Outcome = { kind: 'served'; reply: ServerReply } | { kind: 'absent' } | { kind: 'busy' } | { kind: 'stale' } | { kind: 'refused' } | { kind: 'oversize' } | { kind: 'lost' }
 
 /** What lets several attempts wait on different slots at once while at most one of them dispatches: `claim` is asked on a verified challenge, with the canceller the attempt registered, and answers whether this attempt may send its request; `onCancel` registers what to run once another attempt has claimed. */
-type Race = { claim: (self: () => void) => boolean; onCancel: (cancel: () => void) => void }
+type Race = { claim: (self: () => void) => boolean; release: () => void; onCancel: (cancel: () => void) => void }
 
 /** Response budget for a dispatched request, with a pre-limit default for Copilot CLI hooks. */
 export function responseTimeoutFor(request: ServerRequest): number {
@@ -95,8 +95,15 @@ function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs:
     readFrames(
       socket,
       (msg) => {
-        if (msg['t'] === 'busy') return finish({ kind: 'busy' })
-        if (msg['t'] === 'stale') return finish({ kind: 'stale' })
+        // A claimed slot that declines has not run the request, so the claim goes back to the call.
+        if (msg['t'] === 'busy') {
+          if (dispatched) race?.release()
+          return finish({ kind: 'busy' })
+        }
+        if (msg['t'] === 'stale') {
+          if (dispatched) race?.release()
+          return finish({ kind: 'stale' })
+        }
         if (msg['t'] === 'challenge' && !dispatched) {
           ns = typeof msg['ns'] === 'string' ? msg['ns'] : ''
           // The server proves it holds the key before anything about the request leaves this process.
@@ -189,6 +196,9 @@ export async function callServer(request: ServerRequest, opts: { autostart?: boo
         clearTimeout(hedge)
         for (const cancel of cancels) if (cancel !== self) cancel()
         return true
+      },
+      release: () => {
+        claimed = false
       },
       onCancel: (cancel) => cancels.push(cancel),
     }
