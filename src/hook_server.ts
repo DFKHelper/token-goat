@@ -79,6 +79,9 @@ function bundleStamp(): string | undefined {
   return parts.join('|')
 }
 
+// Taken at module load, so it names the build running now: a replacement after this retires the server.
+const stampAtLoad = bundleStamp()
+
 /** {@link hookServerEnabled} as of the inputs it reads: the environment variable and config.toml, keyed on the file's path and modification time (configStamp, which the client's own autostart check keys on too). Every contact asks, and parsing config.toml each time cost about 1.5ms of a call the server answers. */
 let enabledMemo: { key: string; enabled: boolean } | undefined
 function stillEnabled(): boolean {
@@ -229,7 +232,6 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   primeManagedPolicyAhead()
   const key = ensureServerKey()
   const keyPath = serverKeyPath()
-  const stampAtLoad = bundleStamp()
   // A build that cannot be named is not served: this returns before the server listens.
   if (stampAtLoad === undefined) return
   // Typed as a string, so the hoisted request handlers below need no narrowing.

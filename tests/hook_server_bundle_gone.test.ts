@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import type * as HookIpcModule from '../src/hook_ipc.js'
+import type * as HookServerModule from '../src/hook_server.js'
 import type * as RewritePermissionModule from '../src/rewrite_permission.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -36,11 +37,11 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 import { endpointFor, serverKeyPath } from '../src/hook_ipc.js'
-import { runHookServer } from '../src/hook_server.js'
 
 let dir: string
 let bundleFile: string
 let cwd: string
+let runHookServer: typeof HookServerModule.runHookServer
 
 const stubExit = () => vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
 // One turn of the event loop: promise callbacks, including an exit, run before the next macrotask.
@@ -56,8 +57,22 @@ const listening = (slot: number): Promise<boolean> =>
     socket.once('error', () => resolve(false))
   })
 
-beforeEach(() => {
+// Loads the server module afresh, so its build stamp is taken now, against the bundle `seam.bundle` names.
+const loadServerModule = async (): Promise<void> => {
+  vi.resetModules()
+  runHookServer = (await import('../src/hook_server.js')).runHookServer
+}
+
+beforeEach(async () => {
   vi.stubEnv('TOKEN_GOAT_HOOK_SERVER', '1')
+  cwd = process.cwd()
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-bundle-gone-'))
+  bundleFile = path.join(dir, 'token-goat.core.mjs')
+  fs.writeFileSync(bundleFile, 'export {}\n')
+  seam.bundle = [bundleFile]
+  fsFault.statFailsFor = undefined
+  // Each row loads the module after its bundle is in place, so the stamp it takes at load is the row's own build.
+  await loadServerModule()
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
   // Keeps the resident-memory retirement out of these rows, whatever the test process holds.
   vi.spyOn(process, 'memoryUsage').mockReturnValue({
@@ -67,12 +82,6 @@ beforeEach(() => {
     external: 0,
     arrayBuffers: 0,
   })
-  cwd = process.cwd()
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-bundle-gone-'))
-  bundleFile = path.join(dir, 'token-goat.core.mjs')
-  fs.writeFileSync(bundleFile, 'export {}\n')
-  seam.bundle = [bundleFile]
-  fsFault.statFailsFor = undefined
 })
 
 afterEach(async () => {
@@ -119,6 +128,16 @@ describe('the resident hook server against the build it loaded', () => {
     expect(exit, 'the tick retires the server once its bundle is replaced').toHaveBeenCalledWith(0)
   })
 
+  it('retires on the next tick once the bundle is replaced after the module loaded, before the server starts', async () => {
+    fs.writeFileSync(bundleFile, 'export const replaced = true\n')
+    const exit = stubExit()
+    await runHookServer(0, async () => undefined)
+    expect(await listening(0), 'the server is listening before the tick').toBe(true)
+    vi.advanceTimersToNextTimer()
+    await settle()
+    expect(exit, 'the build it loaded is no longer on disk, so the tick retires the server').toHaveBeenCalledWith(0)
+  })
+
   it('keeps serving through a tick whose stat of the bundle is refused, and again once it reads', async () => {
     const exit = stubExit()
     await runHookServer(0, async () => undefined)
@@ -137,6 +156,7 @@ describe('the resident hook server against the build it loaded', () => {
   it('does not start serving when the bundle cannot be read at startup', async () => {
     stubExit()
     fsFault.statFailsFor = bundleFile
+    await loadServerModule()
     await runHookServer(1, async () => undefined)
     expect(await listening(1), 'a server that cannot tell which build it loaded does not listen').toBe(false)
   })
