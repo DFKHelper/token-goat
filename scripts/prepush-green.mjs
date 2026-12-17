@@ -158,14 +158,15 @@ export function recordGreen(store, tree, parts, names, now = Date.now()) {
 const quoteWin = (a) => (/^[\w./:=@+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
 
 /** @param {string} root @param {string} name @param {string} leg @param {string[]} cmd @param {Record<string, string | undefined>} env @returns {number} the exit code: 0 for a reused green result without running, else the command's own code; a green run on an unmoved tree is recorded */
-export function runChecked(root, name, leg, cmd, env = process.env) {
+export function runChecked(root, name, leg, cmd, env = process.env, publish) {
   const store = storePath(root, env)
   const before = store && !recordOff(env) ? treeId(root) : null
   // The guard suite reads the built bundle, which the tree id does not see, so its record is keyed by the bundle hash the test legs use.
   const base = before ? keyParts(root, leg, env) : null
   const keyed = (keyBase) => (keyBase && name === GUARDS_CHECK ? { ...keyBase, dist: distHash(root) } : keyBase)
   const parts = keyed(base)
-  if (before && parts && store && !reuseOff(env) && isGreen(store, before, parts, name)) {
+  if (before && parts && store && !reuseOff(env) && isGreen(store, before, parts, name) &&
+    snapshotTree(root, publish, before) === before) {
     process.stdout.write(`pre-push: reused green ${name} (same tree ${before.slice(0, 12)}, ${leg}, ${process.platform}, node ${process.version})\n`)
     return 0
   }
@@ -195,6 +196,20 @@ export function splitGreen(files, entries, tree, parts, staticParts) {
 
 const readList = (file) => readFileSync(file, 'utf8').split('\n').filter((l) => l !== '')
 
+// Tree a hook publishes: the staged index, a pushed commit's tree, or (no publish named) the tree itself.
+function snapshotTree(root, publish, wt) {
+  if (publish === undefined) return wt
+  if (publish === 'index') return git(root, ['write-tree'])
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(publish)) return null
+  return git(root, ['rev-parse', '--verify', '-q', `${publish}^{tree}`])
+}
+
+// The value after --publish; without it, the PREPUSH_PUBLISH that run-all-checks.sh exports.
+function publishArg(args) {
+  const at = args.indexOf('--publish')
+  return at < 0 ? process.env.PREPUSH_PUBLISH : (args[at + 1] ?? '')
+}
+
 function main(argv, root, env) {
   const [cmd, ...rest] = argv
   if (cmd === 'id') {
@@ -209,10 +224,10 @@ function main(argv, root, env) {
     const legAt = rest.indexOf('--leg')
     const leg = legAt > -1 && legAt < sep ? rest[legAt + 1] : STATIC_LEG
     if (!name || sep < 1 || sep === rest.length - 1) {
-      process.stderr.write('usage: node scripts/prepush-green.mjs run NAME [--leg LEG] -- CMD ARGS...\n')
+      process.stderr.write('usage: node scripts/prepush-green.mjs run NAME [--leg LEG] [--publish index|COMMIT] -- CMD ARGS...\n')
       return 2
     }
-    return runChecked(root, name, leg, rest.slice(sep + 1), env)
+    return runChecked(root, name, leg, rest.slice(sep + 1), env, publishArg(rest.slice(0, sep)))
   }
   if (cmd === 'filter' || cmd === 'record-files') {
     const [leg, focus, treeFile] = rest
@@ -224,7 +239,7 @@ function main(argv, root, env) {
       const tree = treeId(root)
       if (!tree) return 0
       writeFileSync(treeFile, `${tree}\n`)
-      if (reuseOff(env)) return 0
+      if (reuseOff(env) || snapshotTree(root, publishArg(rest), tree) !== tree) return 0
       const files = readList(focus)
       const { keep, reused } = splitGreen(files, readEntries(store), tree, keyParts(root, leg, env), keyParts(root, STATIC_LEG, env))
       if (reused.length > 0) {
@@ -242,7 +257,7 @@ function main(argv, root, env) {
     }
     return 0
   }
-  process.stderr.write('usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] -- CMD... | filter LEG FOCUS TREE_FILE | record-files LEG FOCUS TREE_FILE\n')
+  process.stderr.write('usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] [--publish index|COMMIT] -- CMD... | filter LEG FOCUS TREE_FILE [--publish index|COMMIT] | record-files LEG FOCUS TREE_FILE\n')
   return 2
 }
 

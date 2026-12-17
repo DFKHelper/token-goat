@@ -20,6 +20,18 @@ if [[ ! -t 0 ]]; then
   while (( SECONDS < 5 )) && IFS= read -r -t 5 push_line; do PUSH_STDIN+="$push_line"$'\n'; done || true
 fi
 
+# The outgoing commit when the push names one ref, else none (scripts/prepush-green.mjs publish).
+PREPUSH_PUBLISH=none
+push_ref_count=0
+push_lsha=""
+while IFS=' ' read -r _lref lsha _rref _rsha; do
+  [[ -n "$lsha" ]] || continue
+  push_ref_count=$((push_ref_count + 1))
+  push_lsha="$lsha"
+done <<<"$PUSH_STDIN"
+if (( push_ref_count == 1 )) && [[ "$push_lsha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then PREPUSH_PUBLISH="$push_lsha"; fi
+export PREPUSH_PUBLISH
+
 # Sets DELETED_REFS to the remote refs that PUSH_STDIN deletes; returns 0 only when there is at least one ref line and every one is a deletion, whose local sha is all zeros (40 or 64 of them).
 push_is_delete_only() {
   local lref lsha rref rsha seen=""

@@ -210,6 +210,108 @@ describe('runChecked', () => {
   })
 })
 
+describe('the snapshot a hook publishes', () => {
+  beforeEach(() => {
+    counterCmd()
+    git('add', 'count.mjs')
+    git('commit', '-q', '-m', 'counter')
+  })
+
+  it('reuses the record when the staged tree is the working tree', () => {
+    write('src/a.ts', 'export const a = 2\n')
+    git('add', 'src/a.ts')
+    const cmd = counterCmd()
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    expect(runs()).toBe(1)
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    expect(runs()).toBe(1)
+  })
+
+  it('runs again when an unstaged edit moves the tree off the staged snapshot', () => {
+    const cmd = counterCmd()
+    write('src/a.ts', 'export const a = 2\n')
+    git('add', 'src/a.ts')
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    expect(runs()).toBe(1)
+    write('src/a.ts', 'export const a = 3\n')
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    expect(runs()).toBe(2)
+  })
+
+  it('does not reuse a record for a staged tree the checks never ran on', () => {
+    const cmd = counterCmd()
+    write('src/a.ts', 'export const a = 1\n')
+    git('add', 'src/a.ts')
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    expect(runs()).toBe(1)
+    write('src/a.ts', 'export const a = 2\n')
+    git('add', 'src/a.ts')
+    write('src/a.ts', 'export const a = 1\n')
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    expect(runs()).toBe(2)
+  })
+
+  it('does not reuse the record for HEAD when the outgoing commit has another tree', () => {
+    const cmd = counterCmd()
+    const head = git('rev-parse', 'HEAD')
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), head)
+    expect(runs()).toBe(1)
+    write('src/b.ts', 'export const b = 1\n')
+    git('add', 'src/b.ts')
+    const outgoing = git('commit-tree', git('write-tree'), '-p', head, '-m', 'outgoing')
+    git('reset', '-q')
+    rmSync(path.join(root, 'src', 'b.ts'))
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), outgoing)
+    expect(runs()).toBe(2)
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), head)
+    expect(runs()).toBe(2)
+  })
+})
+
+describe('the hook call sites', () => {
+  beforeEach(() => {
+    counterCmd()
+    git('add', 'count.mjs')
+    git('commit', '-q', '-m', 'counter')
+  })
+
+  // A text pin: the pre-commit lines do not run here, so this checks only their flags.
+  it('names the staged index on every pre-commit check', () => {
+    const lefthook = readFileSync(path.join(REPO, 'lefthook.yml'), 'utf8')
+    for (const leg of ['lint', 'typecheck', 'typecheck:tests']) expect(lefthook).toContain(`prepush-green.mjs run ${leg} --publish index -- npm run ${leg}`)
+    expect(readFileSync(path.join(REPO, '.lefthook-scripts', 'run-guards.sh'), 'utf8')).toContain('prepush-green.mjs run guards --publish index --')
+  })
+
+  it('reuses a commit-time record only when the staged index holds the tree that ran', () => {
+    const cmd = counterCmd()
+    write('src/a.ts', 'export const a = 1\n')
+    git('add', 'src/a.ts')
+    write('src/a.ts', 'export const a = 2\n')
+    const commit = () => execFileSync(process.execPath, [TOOL, 'run', 'lint', '--publish', 'index', '--', ...cmd], { cwd: root, env: envWith(), encoding: 'utf8' })
+    commit()
+    expect(runs()).toBe(1)
+    commit()
+    expect(runs()).toBe(2)
+    git('add', 'src/a.ts')
+    commit()
+    expect(runs()).toBe(2)
+  })
+
+  it('reuses a push-time record only when the outgoing commit holds the tree that ran', () => {
+    const cmd = counterCmd()
+    const head = git('rev-parse', 'HEAD')
+    write('src/a.ts', 'export const a = 2\n')
+    const push = (sha: string) => execFileSync(process.execPath, [TOOL, 'run', 'lint', '--', ...cmd], { cwd: root, env: envWith({ PREPUSH_PUBLISH: sha }), encoding: 'utf8' })
+    push(head)
+    expect(runs()).toBe(1)
+    push(head)
+    expect(runs()).toBe(2)
+    git('commit', '-q', '-am', 'pushed')
+    push(git('rev-parse', 'HEAD'))
+    expect(runs()).toBe(2)
+  })
+})
+
 describe('the record file', () => {
   it('keeps at most the cap, newest entries', () => {
     const parts = keyParts(root, STATIC_LEG, {})
