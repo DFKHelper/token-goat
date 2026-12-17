@@ -56,6 +56,18 @@ describe('stray retirement by install id', () => {
     expect(report.retired).toEqual([STRAY])
   })
 
+  it('matches the same install id across bundle paths but leaves an id-less other bundle alone', async () => {
+    const crossBundle = `node C:/other/worktree/token-goat.js --worker-daemon --install-id ${ID}`
+    const idlessOtherBundle = 'node C:/other/worktree/cli.js --worker-daemon'
+    const report = await retire([
+      row(STRAY, crossBundle, 'T1'),
+      row(FOREIGN, idlessOtherBundle, 'T2'),
+    ])
+    expect(spies.terminate.mock.calls.map(([pid]) => pid)).toEqual([STRAY])
+    expect(report.retired).toEqual([STRAY])
+    expect(report.unconfirmed).not.toContain(FOREIGN)
+  })
+
   it('does not signal a pid whose start time changed between the table read and the signal (pid reuse)', async () => {
     const report = await retire([row(STRAY, line(ID), 'T1')], { readStart: () => 'T2' })
     expect(spies.terminate).not.toHaveBeenCalled()

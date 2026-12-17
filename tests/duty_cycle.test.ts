@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { DutyCycleThrottle, resolveBacklogMaxCores, DEFAULT_BACKLOG_MAX_CORES, type CpuClock } from '../src/duty_cycle.js'
+import {
+  CpuSaturationGuard,
+  DutyCycleThrottle,
+  isSqliteLockError,
+  LockStormBreaker,
+  resolveBacklogMaxCores,
+  DEFAULT_BACKLOG_MAX_CORES,
+  type CpuClock,
+} from '../src/duty_cycle.js'
 
 // Provenance: HAND-DERIVED. The expected averages are computed from the token-bucket arithmetic (earn maxCores per wall second, spend CPU seconds), not from the implementation.
 function fakeClock(): CpuClock & { advance(wallMs: number, cpuMs: number): void } {
@@ -62,5 +70,82 @@ describe('resolveBacklogMaxCores', () => {
     expect(resolveBacklogMaxCores({ TG_WORKER_BACKLOG_MAX_CORES: 'x' })).toBe(DEFAULT_BACKLOG_MAX_CORES)
     expect(resolveBacklogMaxCores({ TG_WORKER_BACKLOG_MAX_CORES: '0' })).toBe(DEFAULT_BACKLOG_MAX_CORES)
     expect(resolveBacklogMaxCores({})).toBe(DEFAULT_BACKLOG_MAX_CORES)
+  })
+})
+
+describe('CpuSaturationGuard', () => {
+  it('yields on sustained saturation, retires after the continuous limit, and resets', () => {
+    const clock = fakeClock()
+    const guard = new CpuSaturationGuard(clock, {
+      TG_WORKER_CPU_SATURATION_WINDOW_MS: '1000',
+      TG_WORKER_CPU_RETIRE_AFTER_MS: '2000',
+    })
+
+    clock.advance(1000, 900)
+    expect(guard.sample()).toEqual({ action: 'yield', sleepMs: 4500, coreEquivalents: 0.9 })
+    clock.advance(1000, 900)
+    expect(guard.sample().action).toBe('yield')
+    clock.advance(1000, 0)
+    expect(guard.sample().action).toBe('ok')
+    clock.advance(1000, 900)
+    expect(guard.sample().action).toBe('yield')
+    clock.advance(2000, 1800)
+    expect(guard.sample().action).toBe('retire')
+    expect(guard.shouldRetire).toBe(true)
+
+    guard.reset()
+    expect(guard.shouldRetire).toBe(false)
+  })
+
+  it('rejects fractional environment overrides', () => {
+    const clock = fakeClock()
+    const guard = new CpuSaturationGuard(clock, {
+      TG_WORKER_CPU_SATURATION_THRESHOLD_PERCENT: '100.5',
+      TG_WORKER_CPU_SATURATION_WINDOW_MS: '1000',
+      TG_WORKER_CPU_MAX_SLEEP_MS: '1.5',
+    })
+
+    clock.advance(1000, 900)
+    expect(guard.sample()).toEqual({ action: 'yield', sleepMs: 4500, coreEquivalents: 0.9 })
+  })
+})
+
+describe('SQLite lock storm circuit breaker', () => {
+  it('recognizes SQLite lock codes and messages only', () => {
+    expect(isSqliteLockError({ code: 'SQLITE_BUSY' })).toBe(true)
+    expect(isSqliteLockError({ message: 'SQLITE_LOCKED: database table is locked' })).toBe(true)
+    expect(isSqliteLockError(new Error('DATABASE IS LOCKED'))).toBe(true)
+    expect(isSqliteLockError({ code: 'SQLITE_CANTOPEN', message: 'file missing' })).toBe(false)
+    expect(isSqliteLockError(null)).toBe(false)
+  })
+
+  it('backs off exponentially, retires after repeated aborted cycles, and resets on progress', () => {
+    const breaker = new LockStormBreaker({
+      consecutiveLockFailureThreshold: 2,
+      maxAbortedCycles: 2,
+    })
+
+    expect(breaker.recordLockFailure({ code: 'SQLITE_BUSY' })).toBeUndefined()
+    expect(breaker.recordLockFailure({ code: 'SQLITE_LOCKED' })).toEqual({
+      action: 'abort-batch',
+      backoffMs: 1000,
+    })
+    expect(breaker.recordAbortedCycle()).toBeUndefined()
+    expect(breaker.recordLockFailure()).toBeUndefined()
+    expect(breaker.recordLockFailure()).toEqual({ action: 'abort-batch', backoffMs: 2000 })
+    expect(breaker.recordAbortedCycle()).toEqual({ action: 'retire', backoffMs: 2000 })
+
+    breaker.recordProgress()
+    expect(breaker.recordLockFailure()).toBeUndefined()
+  })
+
+  it('caps exponential backoff at 30 seconds', () => {
+    const breaker = new LockStormBreaker({ consecutiveLockFailureThreshold: 1, maxAbortedCycles: 10 })
+    const expectedBackoffs = [1000, 2000, 4000, 8000, 16_000, 30_000]
+
+    for (const [index, backoffMs] of expectedBackoffs.entries()) {
+      expect(breaker.recordLockFailure()).toEqual({ action: 'abort-batch', backoffMs })
+      if (index < expectedBackoffs.length - 1) breaker.recordAbortedCycle()
+    }
   })
 })

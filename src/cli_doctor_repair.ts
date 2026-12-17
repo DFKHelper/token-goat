@@ -68,7 +68,8 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const { serverStatusSweep } = await import('./hook_client.js')
   const { serverKeyPath } = await import('./hook_ipc.js')
   const { readAllProcesses } = await import('./cli_doctor_process.js')
-  const { isResidentOfInstall, queryProcessCommandLine } = await import('./resident_process.js')
+  const { isResidentCommand, isResidentOfInstall, ownsInstallId, queryProcessCommandLine } = await import('./resident_process.js')
+  const id = sweepInstallId(dir)
   const live = new Map<number, string>()
   const workerPid = readPidFile(dir)
   // Kept unless the query proves the pid gone or another process: failed or empty evidence is unknown.
@@ -76,7 +77,10 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
     const query = queryProcessCommandLine(workerPid)
     if (query.status === 'failed' || (query.status === 'found' && query.commandLine.trim() === '')) {
       live.set(workerPid, 'worker named by the pid file (command line unreadable, kept)')
-    } else if (query.status === 'found' && isResidentOfInstall(query.commandLine, daemonEntryScript(), ['worker'])) {
+    } else if (query.status === 'found' && (
+      isResidentOfInstall(query.commandLine, daemonEntryScript(), ['worker']) ||
+      (id.installId !== null && isResidentCommand(query.commandLine, ['worker']) && ownsInstallId(query.commandLine, id.installId))
+    )) {
       live.set(workerPid, 'worker named by the pid file')
     }
   }
@@ -88,7 +92,6 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   for (const server of sweep.statuses) live.set(server.pid, 'hook server')
   // No key at the start: a hook server exits alone. Unsettled: a slot may hide one. Either way none is ended then.
   const kinds = sweep.conclusive && keyAtStart ? UPGRADE_RESIDENT_KINDS : UPGRADE_RESIDENT_KINDS.filter((kind) => kind !== 'hook-server')
-  const id = sweepInstallId(dir)
   const report = await retireStrayResidents({ kinds, skip: [...live.keys()], installId: id.installId, pidFileWorker: () => readPidFile(dir), candidates })
   const notTried = report.notTried ?? []
   const repairs = report.retired.map((pid) => `Ended stray token-goat background process pid ${pid}; no pid file or live hook server names it.`)

@@ -1,6 +1,7 @@
 /** Scheduling priority for the processes that index. Indexing is never the user's foreground task. It is either a detached daemon draining a dirty queue with `stdio: 'ignore'`, or a bulk walk the user started and then went back to their editor. Until this existed, both ran at normal priority and competed with the desktop on equal terms, which on a machine with a large index is felt as the whole box stalling for as long as the walk lasts. Lowering the priority class costs nothing when the machine is idle: the scheduler only demotes a process when something else actually wants the CPU. That makes it the cheapest of the two levers here -- the other being `worker.embed_threads`, which caps how wide one inference can fan out. They are independent and compose: the cap bounds the ceiling, the priority decides who yields. */
 import * as fs from 'node:fs'
 import * as os from 'node:os'
+import { execFileSync } from 'node:child_process'
 
 import { loadConfig } from './config.js'
 
@@ -27,14 +28,27 @@ export function applyIndexingPriority(): boolean {
 
 /** The same request for another process, by pid: the launcher of a detached daemon calls it right after the spawn, so the daemon is not running at normal priority through the seconds its own boot takes before {@link applyIndexingPriority} can run (on a slow or busy machine that is the stretch a user feels). Same rules: configured name, never above normal, best-effort and silent (a child that already exited, or a host that refuses, just leaves the daemon to lower itself). */
 export function applyIndexingPriorityTo(pid: number): boolean {
+  let priority: number
   try {
-    const priority = resolveWorkerPriority(loadConfig().worker.priority)
-    if (!alreadyAtOrBelow(pid, priority)) os.setPriority(pid, priority)
-    lowerOtherThreads(pid, priority)
-    return true
+    priority = resolveWorkerPriority(loadConfig().worker.priority)
   } catch {
     return false
   }
+  let applied = true
+  try {
+    if (!alreadyAtOrBelow(pid, priority)) os.setPriority(pid, priority)
+    lowerOtherThreads(pid, priority)
+  } catch {
+    applied = false
+  }
+  if (process.platform === 'linux' && priority > os.constants.priority.PRIORITY_NORMAL) {
+    try {
+      execFileSync('ionice', ['-c', '3', '-p', String(pid)], { timeout: 250, stdio: 'ignore' })
+    } catch {
+      // Optional on hosts without ionice or permission to change I/O scheduling.
+    }
+  }
+  return applied
 }
 
 /** Whether the target already runs at or below the wanted class (numerically >= it, on Node's inverted scale), so asking for the wanted class would RAISE it. Raising is refused with EPERM for an unprivileged POSIX process and silently accepted on Windows; either way a background indexer must only ever be demoted, so the caller leaves such a target alone and counts the goal as met. A lookup that throws is an unknown, not a yes: the caller attempts the set and reports whatever happens. */

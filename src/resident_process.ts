@@ -11,6 +11,57 @@ import { windowsSystem32Exe } from './windows_system32.js'
 
 export type ResidentKind = 'worker' | 'hook-server'
 
+export const RESIDENT_MAX_OLD_SPACE_MB = 1536
+
+export function withResidentHeapCap(env: NodeJS.ProcessEnv, maxOldSpaceMb = RESIDENT_MAX_OLD_SPACE_MB): NodeJS.ProcessEnv {
+  const nodeOptionsKeys = Object.keys(env).filter((key) => key.toLowerCase() === 'node_options')
+  const previousValues = nodeOptionsKeys.map((key) => env[key]).filter((value): value is string => value !== undefined)
+  const previous = previousValues.length === 0 ? undefined : previousValues.join(' ')
+  let foundHeapSize = false
+  const normalizedOptions = (previous ?? '').replace(
+    /(^|\s)--max-old-space-size(?:=(\S*)|\s+(\S+))?(?=\s|$)/gi,
+    (_match, separator: string, equalsValue: string | undefined, spacedValue: string | undefined) => {
+      foundHeapSize = true
+      const rawValue = equalsValue ?? spacedValue
+      const requestedMb = rawValue === undefined ? Number.NaN : Number(rawValue.replace(/^['"]|['"]$/g, ''))
+      const boundedMb = Number.isSafeInteger(requestedMb) && requestedMb > 0
+        ? Math.min(requestedMb, maxOldSpaceMb)
+        : maxOldSpaceMb
+      return `${separator}--max-old-space-size=${boundedMb}`
+    },
+  ).trim()
+  const nextOptions = foundHeapSize
+    ? normalizedOptions
+    : [normalizedOptions, `--max-old-space-size=${maxOldSpaceMb}`].filter(Boolean).join(' ')
+  const capped = { ...env }
+  for (const key of nodeOptionsKeys) delete capped[key]
+  capped['NODE_OPTIONS'] = nextOptions
+  if (nextOptions !== (previous ?? '')) {
+    capped['TG_SYNTHETIC_HEAP_CAP'] = '1'
+    if (previous !== undefined) capped['TG_ORIG_NODE_OPTIONS'] = previous
+    else delete capped['TG_ORIG_NODE_OPTIONS']
+  }
+  return capped
+}
+
+export function restoreCallerNodeOptions(env: NodeJS.ProcessEnv = process.env): void {
+  if (env['TG_SYNTHETIC_HEAP_CAP'] !== '1') return
+
+  const nodeOptionsKeys = Object.keys(env).filter((key) => key.toLowerCase() === 'node_options')
+  const original = env['TG_ORIG_NODE_OPTIONS']
+  if (original === undefined) {
+    for (const key of nodeOptionsKeys) delete env[key]
+  } else {
+    const key = nodeOptionsKeys[0] ?? 'NODE_OPTIONS'
+    for (const duplicate of nodeOptionsKeys) {
+      if (duplicate !== key) delete env[duplicate]
+    }
+    env[key] = original
+  }
+  delete env['TG_SYNTHETIC_HEAP_CAP']
+  delete env['TG_ORIG_NODE_OPTIONS']
+}
+
 /** How long a one-process query or a taskkill may run. */
 export const PROCESS_QUERY_TIMEOUT_MS = 15_000
 
@@ -77,16 +128,78 @@ export function isResidentOfInstall(cmd: string, entryScript: string, kinds: rea
   const args = foldForMatch(rest.trimStart())
   const script = foldForMatch(entryScript)
   const quote = args[0] === '"' || args[0] === "'" ? args[0] : ''
-  if (!args.startsWith(script, quote.length)) return false
-  let tail = args.slice(quote.length + script.length)
-  if (quote !== '') {
-    if (tail[0] !== quote) return false
-    tail = tail.slice(1)
+  if (args.startsWith(script, quote.length)) {
+    let tail = args.slice(quote.length + script.length)
+    if (quote !== '') {
+      if (tail[0] !== quote) return false
+      tail = tail.slice(1)
+    }
+    if (!/^\s/.test(tail)) return false
+    const kind = /^\s+(?:(--worker-daemon)|(hook-server\s+run))(?=\s|$)/.exec(tail)
+    if (kind === null) return false
+    return kinds.includes(kind[1] === undefined ? 'hook-server' : 'worker')
+  }
+
+  const text = rest.trimStart()
+  let candidateScript: string
+  let tail: string
+  const candidateQuote = text[0] === '"' || text[0] === "'" ? text[0] : ''
+  if (candidateQuote !== '') {
+    const closingQuote = text.indexOf(candidateQuote, 1)
+    if (closingQuote < 0) return false
+    candidateScript = text.slice(1, closingQuote)
+    tail = text.slice(closingQuote + 1)
+  } else {
+    const separator = text.search(/\s/)
+    if (separator < 0) {
+      candidateScript = text
+      tail = ''
+    } else {
+      candidateScript = text.slice(0, separator)
+      tail = text.slice(separator)
+    }
   }
   if (!/^\s/.test(tail)) return false
-  const kind = /^\s+(?:(--worker-daemon)|(hook-server\s+run))(?=\s|$)/.exec(tail)
-  if (kind === null) return false
-  return kinds.includes(kind[1] === undefined ? 'hook-server' : 'worker')
+  const kindTail = foldForMatch(tail.trimStart())
+  const worker = /^--worker-daemon(?=\s|$)/.test(kindTail)
+  const hookServer = /^hook-server\s+run(?=\s|$)/.test(kindTail)
+  const kind: ResidentKind | null = worker ? 'worker' : hookServer ? 'hook-server' : null
+  if (kind === null || !kinds.includes(kind)) return false
+  try {
+    const realpath = fs.realpathSync.native ?? fs.realpathSync
+    return foldForMatch(realpath(candidateScript)) === foldForMatch(realpath(entryScript))
+  } catch {
+    return false
+  }
+}
+
+/** True when `cmd` launches a token-goat resident from any bundle using its immediate resident token. */
+export function isResidentCommand(cmd: string, kinds: readonly ResidentKind[]): boolean {
+  const rest = afterNodeExecutable(cmd)
+  if (rest === null) return false
+  const text = rest.trimStart()
+  let script: string
+  let tail: string
+  const quote = text[0] === '"' || text[0] === "'" ? text[0] : ''
+  if (quote !== '') {
+    const closingQuote = text.indexOf(quote, 1)
+    if (closingQuote < 0) return false
+    script = text.slice(1, closingQuote)
+    tail = text.slice(closingQuote + 1)
+  } else {
+    const separator = text.search(/\s/)
+    if (separator < 0) return false
+    script = text.slice(0, separator)
+    tail = text.slice(separator)
+  }
+  if (!/^\s/.test(tail)) return false
+  const basename = foldForMatch(script.split(/[\\/]/).pop() ?? '')
+  if (!['token-goat.mjs', 'token-goat.js', 'cli.js'].includes(basename)) return false
+  const kindTail = foldForMatch(tail.trimStart())
+  const worker = /^--worker-daemon(?=\s|$)/.test(kindTail)
+  const hookServer = /^hook-server\s+run(?=\s|$)/.test(kindTail)
+  const kind: ResidentKind | null = worker ? 'worker' : hookServer ? 'hook-server' : null
+  return kind !== null && kinds.includes(kind)
 }
 
 /** Whether two data-dir spellings name one directory: resolved; case-folded on Windows, as foldForMatch. */

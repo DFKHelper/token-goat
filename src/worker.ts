@@ -8,7 +8,7 @@ import { dataDir, globalDbPath } from './constants.js'
 import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
 import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
-import { DutyCycleThrottle, resolveBacklogMaxCores } from './duty_cycle.js'
+import { CpuSaturationGuard, DutyCycleThrottle, LockStormBreaker, isSqliteLockError, resolveBacklogMaxCores, type CpuClock, type CpuSaturationSample, type LockStormAdvice, type LockStormBreakerOptions } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
 
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
@@ -36,11 +36,12 @@ import { findProject, isUnderSystemTemp } from './project.js'
 import { registerReset } from './reset.js'
 import { modelDownloadHeld } from './embed_preflight.js'
 import { failedAtOf } from './model_download_gate.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, type DirtyQueueReadIo } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor, type DirtyQueueReadIo } from './dirty_queue.js'
 import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, type PidFileWriter } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerCooldown, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeWorkerCooldown, type PidFileWriter } from './worker_lifecycle.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
+import { restoreCallerNodeOptions } from './resident_process.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -63,6 +64,7 @@ const PRUNE_EVERY_N_DRAINS = 30
 
 /** How often a drain in progress re-reads the pid file to see whether its daemon must retire. A drain runs synchronously and can take far longer than the startup grace, so the retirement check has to happen inside it, not only between cycles; this bounds the reads to a few per second however many paths the batch holds. */
 const RETIRE_PROBE_INTERVAL_MS = 100
+const RETIRE_PROBE_PATH_INTERVAL = 25
 
 /** Whose pid the pid file names, seen from a running daemon: this process ('own'), another process ('other'), or no readable pid ('unnamed': absent, empty mid-replacement, or malformed). */
 type PidSlot = 'own' | 'other' | 'unnamed'
@@ -87,13 +89,25 @@ function assertNever(value: never): never {
 
 /** The retirement check of the daemon loop running in this process, installed by {@link runWorkerLoop} for as long as the loop runs. Null outside a daemon loop, where nothing retires. Process state rather than a parameter: one daemon runs one loop, and a drain reaches the check through the call chain it already has. */
 let retireCheckForDrain: (() => boolean) | null = null
+let memoryRetirementLatched = false
+let memoryRetireCheckForDrain: ((force?: boolean) => boolean) | null = null
+let handBackPersistenceFailed = false
+let activeLockStorm: {
+  breaker: LockStormBreaker
+  abortBatch?: LockStormAdvice | undefined
+  retire?: LockStormAdvice | undefined
+} | null = null
 // Set when drainOnce requeues a path for a transient retry; only a later poll drains it.
 let retryPendingAfterDrain = false
 // limit: module state assumes one loop per process revisit-when: a second loop starts in one process
 
 /** True once the daemon running this drain has started retiring: a drain then hands its unreached paths back to the live queue (no retry is charged, since nothing failed) and claims nothing new. */
-function drainShouldHandBack(): boolean {
-  return retireCheckForDrain?.() ?? false
+function drainShouldHandBack(forceMemoryProbe = false): boolean {
+  memoryRetireCheckForDrain?.(forceMemoryProbe)
+  return memoryRetirementLatched
+    || activeLockStorm?.abortBatch !== undefined
+    || activeLockStorm?.retire !== undefined
+    || (retireCheckForDrain?.() ?? false)
 }
 
 /** The CPU budget every embed this daemon runs is charged against, shared with the idle backlog walk so the daemon as a whole stays near its cap. Installed by {@link runWorkerLoop}; created on first use elsewhere, so the budget starts full rather than owing the CPU spent before the first embed. */
@@ -236,6 +250,13 @@ export function cleanupWorkerStateFiles(dir: string): void {
 
 /** Sentinel returned by {@link makeIndexer}'s default callback when `indexFileSync` (or the sha-gate lookup preceding it) throws. Distinct from the sha-gate's own `false` no-op-skip return so {@link processDirtyBatch} never conflates "nothing needed reindexing" with "indexing was attempted and failed" -- both must be excluded from the indexed count, but only the latter is a real problem worth logging. */
 const INDEX_FAILED = Symbol('indexFailed')
+const INDEX_LOCK_FAILURE = Symbol('indexLockFailure')
+
+type IndexLockFailure = { kind: typeof INDEX_LOCK_FAILURE; error: unknown }
+
+function isIndexLockFailure(result: unknown): result is IndexLockFailure {
+  return typeof result === 'object' && result !== null && 'kind' in result && result.kind === INDEX_LOCK_FAILURE
+}
 
 /** Chains concurrent {@link indexFileEmbeddings} calls for the same file so they resolve in submission order rather than completion order. makeIndexer's default callback fires embedding off without awaiting it (see its doc comment -- the drain loop must return instantly), so two drains of a rapidly re-edited file can spawn two concurrent `indexFileEmbeddings` promises for the same path. Without serialization, if the OLDER call (started first, with now-stale content) happens to finish AFTER the newer one, its stale chunks/vectors silently overwrite the fresher ones -- a last-writer-wins bug that nothing self-corrects until the next edit touches the file again. Keyed by the case-folded path (matching {@link foldPath}'s convention used everywhere else in this file for path identity) so same-file concurrency is serialized while different files still embed in parallel. Cleared once a chain settles and nothing newer has been chained onto it, so this map does not grow unbounded over a long-lived daemon's lifetime. */
 const inFlightEmbeddings = new Map<string, Promise<unknown>>()
@@ -356,6 +377,15 @@ function logIndexFailure(dir: string, absPath: string, err: unknown): void {
   appendWorkerErrorLog(dir, `${new Date().toISOString()} indexing failed for ${absPath}: ${message}\n`)
 }
 
+function recordIndexingProgress(dir: string): void {
+  activeLockStorm?.breaker.recordProgress()
+  try {
+    clearWorkerCooldown(dir)
+  } catch (err) {
+    appendWorkerErrorLog(dir, `${new Date().toISOString()} worker cooldown could not be cleared: ${extractErrorMessage(err)}\n`)
+  }
+}
+
 // A dirty path that exists (fs.existsSync true) but whose fingerprintFileWithBytes call returns null is a transient read failure -- a lock held by an AV scanner/editor/OneDrive sync, a permission error, or a race with an external writer -- not a permanent parse/index error. Before this fix, processDirtyBatch silently `continue`d past it: the path was dropped from this batch and, once drainOnce unconditionally clears the .draining marker right after processDirtyBatch returns, it was gone for good with no log entry and no way to retry it short of the file being touched again. Log it distinctly from an indexing failure and requeue it so the next drain cycle gets another chance once the lock clears.
 function logTransientReadFailure(dir: string, absPath: string): void {
   appendWorkerErrorLog(
@@ -420,7 +450,7 @@ export function embedPolicyResolver(): (absPath: string) => { configRoot: string
   }
 }
 
-/** Build the index callback the drain loop uses by default: parse each changed file and write its symbol/ref rows into the index DB at `dbPath`. A parse or read failure on one file is swallowed so a single bad file never aborts the batch or crashes the drain loop -- but the failure is logged to {@link workerErrorLogPath} and signalled via the {@link INDEX_FAILED} sentinel so `processDirtyBatch` never counts it as a successful index. The file's `files.sha` row is left exactly as it was before this attempt, so if the file is ever touched again the sha-gate below will not match its (still un-indexed) content and a reindex will be retried automatically. */
+/** Build the index callback the drain loop uses by default: parse each changed file and write its symbol/ref rows into the index DB at `dbPath`. A parse or read failure on one file is swallowed so a single bad file never aborts the batch or crashes the drain loop; non-lock failures are logged and signalled via {@link INDEX_FAILED}, while SQLite lock failures return a structured status for {@link LockStormBreaker}. The file's `files.sha` row is left exactly as it was before this attempt, so if the file is ever touched again the sha-gate below will not match its (still un-indexed) content and a reindex will be retried automatically. */
 export function makeIndexer(dbPath: string): (absPath: string, sha: string, stamp?: PreHashStamp, preReadBytes?: Buffer) => unknown {
   const dir = path.dirname(dbPath)
   // Per indexer, which drainOnce builds once per drain.
@@ -502,6 +532,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       return embedFileSerialized(absPath, dbPath, sha, configRoot)
     } catch (err) {
       // One bad file must not abort the rest of the batch -- but a swallowed failure must not be silently indistinguishable from a successful index either. See the doc comment above.
+      if (isSqliteLockError(err)) return { kind: INDEX_LOCK_FAILURE, error: err }
       logIndexFailure(dir, absPath, err)
       return INDEX_FAILED
     }
@@ -516,19 +547,25 @@ function makeRemover(dbPath: string): (absPath: string) => void {
 }
 
 /** Prune `p`'s rows through `remove` and clear its retry streak; on failure log it and requeue it within the same retry budget, since a failed prune leaves stale symbols just like a failed reindex. Returns whether the prune succeeded. */
-function pruneDirtyPath(p: string, remove: (absPath: string) => void, dir: string, requeue: (dir: string, absPath: string, stamp?: PreHashStamp) => void): boolean {
+function pruneDirtyPath(
+  p: string,
+  remove: (absPath: string) => void,
+  dir: string,
+  requeue: (dir: string, absPath: string, stamp?: PreHashStamp) => void,
+): boolean | IndexLockFailure {
   try {
     remove(p)
     clearRetryCount(path.join(dir, 'global.db'), p)
     return true
   } catch (err) {
+    if (isSqliteLockError(err)) return { kind: INDEX_LOCK_FAILURE, error: err }
     appendWorkerErrorLog(dir, `${new Date().toISOString()} removeFileFromIndex failed for ${p}: ${extractErrorMessage(err)}\n`)
     requeue(dir, p)
     return false
   }
 }
 
-/** Process one batch of dirty paths. For each path: skip if the file no longer exists or cannot be fingerprinted, otherwise re-index it. The default `index` callback parses the file and writes its rows into the global index DB; tests inject their own callback to observe the plumbing in isolation. Returns the number of paths actually (re)indexed -- a path whose callback returns `false` (the default indexer's sha-gate skip for byte-identical content) or `INDEX_FAILED` (the default indexer's sentinel for a swallowed, logged indexing failure -- see makeIndexer) is visited but not counted. Exported for unit tests so the drain logic can be exercised without a thread. Once the daemon starts retiring (see {@link drainShouldHandBack}), the paths not yet reached go back to the live queue, and this batch ends. */
+/** Process one batch of dirty paths. For each path: skip if the file no longer exists or cannot be fingerprinted, otherwise re-index it. The default `index` callback parses the file and writes its rows into the global index DB; tests inject their own callback to observe the plumbing in isolation. Returns the number of paths actually (re)indexed -- a path whose callback returns `false` (the default indexer's sha-gate skip for byte-identical content) or a failure status is visited but not counted. Exported for unit tests so the drain logic can be exercised without a thread. Once the daemon starts retiring (see {@link drainShouldHandBack}), the paths not yet reached go back to the live queue, and this batch ends. */
 export function processDirtyBatch(
   paths: string[],
   index: (
@@ -540,22 +577,57 @@ export function processDirtyBatch(
   remove: (absPath: string) => void = makeRemover(globalDbPath()),
   dir: string = dataDir(),
   requeue: (dir: string, absPath: string, stamp?: PreHashStamp) => void = requeueDirtyPath,
-  handBack: (dir: string, absPath: string) => void = (handBackDir, absPath) => {
-    appendToDirtyQueue(handBackDir, absPath)
+  handBack: (dir: string, absPath: string) => boolean | void = (handBackDir, absPath) => {
+    return appendToDirtyQueue(handBackDir, absPath)
   },
+  cpuGuard?: CpuSaturationGuard,
+  onCpuSample?: (sample: CpuSaturationSample) => void,
 ): number {
   const blockedRoots = loadConfig().worker.blocked_roots
   const ixCfg = loadConfig().indexing
   // Memoizes findProject(dirname) for this batch only -- findProject re-runs a full ancestor-marker probe (9 markers x existsSync/lstat per level) plus isRepoContainer's readdirSync on every call, and a batch routinely contains many dirty paths under the same directory (or same project tree) that would otherwise repeat that walk once per path for a result (lastKnownProjectRoots) that is only consulted once per PRUNE_EVERY_N_DRAINS drains. Scoped to this function call (not module-level) since a project root learned from one batch's traffic can legitimately go stale by the next batch (e.g. after a project is deleted).
   const projectRootCache = new Map<string, string | null>()
   let indexed = 0
+  const persistHandback = (unreached: string[]): void => {
+    if (unreached.length === 0 || appendToDirtyQueue(dir, ...unreached)) return
+    let persisted = true
+    for (const q of unreached) {
+      try {
+        if (handBack(dir, q) === false) persisted = false
+      } catch {
+        persisted = false
+      }
+    }
+    if (!persisted) handBackPersistenceFailed = true
+  }
+  const handleLockFailure = (absPath: string, index: number, error: unknown, stamp?: PreHashStamp): boolean => {
+    const advice = activeLockStorm?.breaker.recordLockFailure(error)
+    if (advice?.action === 'abort-batch') activeLockStorm!.abortBatch = advice
+    if (advice?.action === 'retire') activeLockStorm!.retire = advice
+    if (advice !== undefined) {
+      persistHandback(paths.slice(index).filter((q) => q.length > 0))
+      return true
+    }
+    requeue(dir, absPath, stamp)
+    return false
+  }
   for (let i = 0; i < paths.length; i++) {
     const p = paths[i]
     if (!p) continue
-    if (drainShouldHandBack()) {
+    const forceProbe = i > 0 && i % RETIRE_PROBE_PATH_INTERVAL === 0
+    const shouldHandBack = drainShouldHandBack(forceProbe)
+    if (forceProbe) {
+      const sample = cpuGuard?.sample()
+      if (sample?.action === 'yield' || sample?.action === 'retire') {
+        onCpuSample?.(sample)
+        persistHandback(paths.slice(i).filter((q) => q.length > 0))
+        break
+      }
+    }
+    if (shouldHandBack) {
       // No retry is charged, since nothing failed. Persisted before the caller clears the claimed file that named them, so a crash in between duplicates a path (its sha gate absorbs that) and never drops one.
       const unreached = paths.slice(i).filter((q) => q.length > 0)
-      if (!appendToDirtyQueue(dir, ...unreached)) for (const q of unreached) handBack(dir, q)
+      persistHandback(unreached)
       break
     }
     writeDrainHeartbeat(dir)
@@ -563,13 +635,21 @@ export function processDirtyBatch(
     if (isUnderBlockedRoot(p, blockedRoots)) continue
     // A dirty path whose file is gone is a deletion to reconcile, not a no-op: prune its stale rows instead of skipping, otherwise `symbol Foo` resolves a deleted file forever. indexedFileIsGone, not fs.existsSync: a directory now standing at the path counts as gone (fingerprintFileWithBytes can never read it, so it was logged as a transient failure and abandoned after its retries, leaving the old file's symbols served), while existsSync answers false for a locked or permission-denied file exactly as it does for a missing one, so a file held open by an AV scanner or sitting behind a deny ACE would have had its symbols, references, sections and embedding chunks deleted while it was still on disk -- silently, and with no way back until something edited it again. That is the same class of transient failure the fingerprint branch immediately below already logs and requeues, so an unreadable file now falls through to it instead of being pruned.
     if (indexedFileIsGone(p)) {
-      pruneDirtyPath(p, remove, dir, requeue)
+      const pruned = pruneDirtyPath(p, remove, dir, requeue)
+      if (isIndexLockFailure(pruned) && handleLockFailure(p, i, pruned.error)) break
+      if (pruned === true) recordIndexingProgress(dir)
       continue
     }
     // Decided from the path and a stat before fingerprintFileWithBytes reads the whole file, as cmdIndex does: a log past large_file_skip_kb was otherwise loaded whole on every drain only to be skipped, and one over 2 GiB failed that read and was requeued as transient until its retries ran out, its stale rows never purged. Counted as indexed for the same reason as makeIndexer's identical branch, which still covers its direct callers.
     if (ixCfg !== undefined && isParseSkipEligible(p, ixCfg)) {
       recordKnownRootThrottled(p, dir, path.join(dir, 'global.db'))
-      if (pruneDirtyPath(p, remove, dir, requeue)) indexed += 1
+      const pruned = pruneDirtyPath(p, remove, dir, requeue)
+      if (isIndexLockFailure(pruned)) {
+        if (handleLockFailure(p, i, pruned.error)) break
+      } else if (pruned) {
+        indexed += 1
+        recordIndexingProgress(dir)
+      }
       continue
     }
     // Stat and clock before the hash, so the mtime recorded for a file whose sha matches its row is the one the hashed bytes carried and its index time is no later than the hash; makeIndexer's restamp relies on that order. A failed stat leaves it undefined and the restamp is skipped.
@@ -598,6 +678,10 @@ export function processDirtyBatch(
     }
     // `false` means the sha-gate skipped a no-op reindex; INDEX_FAILED means the default indexer's catch swallowed a genuine failure (logged separately -- see makeIndexer). Any other return value (including void/undefined from callers that don't bother returning anything) counts as indexed.
     const result = index(p, fingerprint.sha, stamp, fingerprint.bytes)
+    if (isIndexLockFailure(result)) {
+      if (handleLockFailure(p, i, result.error, stamp)) break
+      continue
+    }
     if (result === INDEX_FAILED) {
       // Requeue for the same reason the fingerprint branch above does, and it is the same class of failure: makeIndexer's catch covers a SQLITE_BUSY on the index write and a lock inside indexFileSync that the earlier fingerprint read happened to miss, both of which clear on their own. drainOnce has already claimed this batch by renaming the queue file aside and will delete it, so a path not requeued here is gone for good -- its rows then stay stale until something edits the file again, silently, which is worse than being visibly behind. The bounded budget in bumpAndCheckRetry is what keeps a genuinely unindexable file from being retried forever.
       requeue(dir, p, stamp)
@@ -605,6 +689,7 @@ export function processDirtyBatch(
     }
     // Clear the transient-retry streak only now, once the path is actually current, so a later failure starts from a full budget instead of resuming a much earlier streak (see requeueDirtyPath / bumpRetryCount). Deliberately after the index rather than after the read that preceded it: a successful read followed by a failed index has made no progress, and clearing there would hand a permanently failing file a fresh budget on every single cycle, so the requeue above would hammer it forever instead of giving up. `false` (the sha-gate found the content already indexed) is progress and belongs on this side of the branch; only INDEX_FAILED is not.
     clearRetryCount(path.join(dir, 'global.db'), p)
+    recordIndexingProgress(dir)
     if (result !== false) indexed += 1
   }
   return indexed
@@ -624,6 +709,8 @@ export function drainOnce(
   dir: string,
   index?: (absPath: string, sha: string) => unknown,
   remove?: (absPath: string) => void,
+  cpuGuard?: CpuSaturationGuard,
+  onCpuSample?: (sample: CpuSaturationSample) => void,
 ): number {
   const queuePath = dirtyQueuePathFor(dir)
   const draining = `${queuePath}.draining`
@@ -631,7 +718,13 @@ export function drainOnce(
   const indexFn = index ?? makeIndexer(dbPath)
   const removeFn = remove ?? makeRemover(dbPath)
   let processed = 0
+  let batchCpuSample: CpuSaturationSample | undefined
+  const reportCpuSample = (sample: CpuSaturationSample): void => {
+    batchCpuSample = sample
+    onCpuSample?.(sample)
+  }
   retryPendingAfterDrain = false
+  handBackPersistenceFailed = false
 
   // A transient read failure in stage (a) (recovering an abandoned .draining file) must not be requeued straight onto the live dirty.txt: stage (b) below claims that same live queue microseconds later, in this SAME drainOnce call, and would immediately reprocess the path while the lock/condition that caused the original failure has almost certainly not cleared yet -- double-bumping its retry count once per cycle instead of once, roughly halving the effective MAX_TRANSIENT_RETRIES budget. Collect this cycle's requeues here and only write them to the live queue once BOTH stages have finished claiming/processing their batches, so a requeued path is guaranteed to wait for the NEXT drainOnce cycle. bumpAndCheckRetry (which increments the retry counter and enforces MAX_TRANSIENT_RETRIES) still runs immediately, at the point of failure -- only the disk append is deferred.
   const deferredRequeues: string[] = []
@@ -642,7 +735,7 @@ export function drainOnce(
     try {
       appendDirtyQueueFile(requeueSidecar, [absPath])
     } catch {
-      // The in-memory copy still reaches the live queue at the end of this cycle; only a kill before then loses it.
+      handBackPersistenceFailed = true
     }
   }
   const requeueFn = (requeueDir: string, absPath: string, stamp?: PreHashStamp): void => {
@@ -650,8 +743,8 @@ export function drainOnce(
     retryPendingAfterDrain = true
     deferAppend(absPath)
   }
-  // Unreached paths of a retiring drain: deferred the same way, but never charged a retry, since nothing failed.
-  const handBackFn = (_handBackDir: string, absPath: string): void => deferAppend(absPath)
+  // Unreached paths of a retiring drain go straight to the live queue, never through the transient retry budget.
+  const handBackFn = (handBackDir: string, absPath: string): boolean => appendToDirtyQueue(handBackDir, absPath)
 
   // (a) Crash recovery: absorb any `.draining` (and `.draining.alt-*` fallback) files abandoned by a previous crashed or stuck drain. Multiple files can accumulate when a Windows sharing violation keeps the primary `.draining` name locked across cycles (see stage (b)'s fallback-claim comment) -- recover every one of them, not just the first, so a single stuck file can never starve the rest of the queue from ever draining.
   const liveDrainingFiles = listDrainingFiles(queuePath)
@@ -697,9 +790,10 @@ export function drainOnce(
       for (const p of parseDirtyQueueLines(recovered.content)) freshPaths.add(p)
     }
   }
-  if (freshPaths.size > 0) processed += processDirtyBatch([...freshPaths], indexFn, removeFn, dir, requeueFn, handBackFn)
+  if (freshPaths.size > 0) processed += processDirtyBatch([...freshPaths], indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
   for (const { drainingFile, content: drainingContent } of recoveredDraining) {
     // Only clear the recovered file now that its batch has been durably processed (or recognized above as already processed) -- never before -- so a crash partway through processDirtyBatch leaves the file in place for the next startup to recover, instead of deleting it up front and losing every path it named.
+    if (handBackPersistenceFailed) continue
     try {
       fs.rmSync(drainingFile, { force: true })
       unclearedDrainingSnapshots.delete(drainingFile)
@@ -715,7 +809,7 @@ export function drainOnce(
   }
 
   // (b) Atomically claim the live queue. A concurrent appendDirtyPath either landed before the rename (its line travels in .draining) or recreates a fresh dirty.txt after it (next cycle) — it can never be deleted unindexed. On Windows a concurrent open-for-append can make rename fail with EPERM/ EBUSY/EEXIST; retry a few times, then defer (return 0 = retry next poll). A leaving daemon claims nothing new: whatever is queued stays in the live queue for the next daemon.
-  if (!drainShouldHandBack() && fs.existsSync(queuePath)) {
+  if (batchCpuSample === undefined && !drainShouldHandBack() && !handBackPersistenceFailed && fs.existsSync(queuePath)) {
     // If the primary `.draining` name is still occupied by a file the loop above could not clean up (both rmSync and rename-to-corrupt failed -- typically a Windows sharing violation from something else holding it open), claiming into that same name would collide forever and starve the live queue indefinitely. Claim into a distinct `.alt-<ts>` name instead; listDrainingFiles recovers it on a future cycle.
     const claimTarget = fs.existsSync(draining) ? `${draining}.alt-${Date.now()}` : draining
     let claimed = false
@@ -739,26 +833,29 @@ export function drainOnce(
       }
       if (readOk) {
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
-        processed += processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn)
+        processed += processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
         try {
           const recheck = fs.readFileSync(claimTarget, 'utf8')
           if (recheck !== claimedContent) {
             const extra = recheck.startsWith(claimedContent) ? recheck.slice(claimedContent.length) : recheck
-            for (const p of parseDirtyQueueLines(extra)) appendToDirtyQueue(dir, p)
+            const extraPaths = parseDirtyQueueLines(extra)
+            if (extraPaths.length > 0 && !appendToDirtyQueue(dir, ...extraPaths)) handBackPersistenceFailed = true
           }
         } catch {
-          // best-effort recheck -- if the claimed file vanished or became unreadable between the read above and now, there is nothing more we can safely recover here.
+          handBackPersistenceFailed = true
         }
         // Only clear the claimed file now that its batch has been durably processed -- never before -- so a crash partway through processDirtyBatch leaves it in place for stage (a) to recover on the next startup instead of losing the paths it named.
-        try {
-          fs.rmSync(claimTarget, { force: true })
-        } catch {
+        if (!handBackPersistenceFailed) {
           try {
-            fs.renameSync(claimTarget, `${claimTarget}.corrupt-${Date.now()}`)
+            fs.rmSync(claimTarget, { force: true })
           } catch {
-            // Both cleanup attempts failed: record it the same way stage (a) does, so a leftover file here is recognized as already-processed (and not silently reprocessed) by stage (a)'s crash recovery on the next cycle.
-            unclearedDrainingSnapshots.set(claimTarget, drainingSnapshotStamp(claimTarget, claimedContent))
+            try {
+              fs.renameSync(claimTarget, `${claimTarget}.corrupt-${Date.now()}`)
+            } catch {
+              // Both cleanup attempts failed: record it the same way stage (a) does, so a leftover file here is recognized as already-processed (and not silently reprocessed) by stage (a)'s crash recovery on the next cycle.
+              unclearedDrainingSnapshots.set(claimTarget, drainingSnapshotStamp(claimTarget, claimedContent))
+            }
           }
         }
       }
@@ -860,7 +957,12 @@ function requeueStaleEmbeddings(dir: string, cursor: string): string | null {
   // One per cycle, so a project with every file stamped `disabled:` costs one config read per cycle rather than one per row.
   const embedPolicy = embedPolicyResolver()
   let resumeAfter: string | null = null
+  let handedBack = false
   for (const row of rows) {
+    if (drainShouldHandBack()) {
+      handedBack = true
+      break
+    }
     resumeAfter = row.path
     if (isUnderSystemTemp(row.path) || isEmbedFresh(row.embed_sha ?? undefined, row.sha, true, true, symbolOnlyKb, maxChunks)) continue
     // A project whose `.token-goat.toml` turns embeddings off owes none, for the reason this sweep does not run while they are off everywhere: queuing its files would only stamp them `disabled:`, which answers `semantic` as the stamp it replaces does. Reading the setting from the daemon's working directory instead re-embedded every file `token-goat index` had just stamped disabled in that project.
@@ -872,6 +974,7 @@ function requeueStaleEmbeddings(dir: string, cursor: string): string | null {
   }
   // A batch that never reached the queue is read again next cycle rather than stepped past.
   if (!appendToDirtyQueue(dir, ...owed)) return cursor
+  if (handedBack) return resumeAfter ?? cursor
   return owed.length === EMBED_BACKLOG_BATCH || rows.length === EMBED_BACKLOG_SCAN ? resumeAfter : null
 }
 
@@ -903,6 +1006,17 @@ export function resolveMaxRssBytes(): number {
   return positiveIntEnv('TG_WORKER_MAX_RSS_BYTES', DEFAULT_MAX_RSS_BYTES)
 }
 
+/** Cycle-end handoff threshold; TG_WORKER_MAX_RSS_BYTES remains the idle-only doctor ceiling. */
+export const WORKER_RSS_RETIRE_BYTES = DEFAULT_MAX_RSS_BYTES
+
+export function resolveWorkerRssRetireBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const value = env['TG_WORKER_RSS_RETIRE_BYTES']
+  if (value === '0' || value?.toLowerCase() === 'off') return 0
+  if (value === undefined || !/^[1-9]\d*$/.test(value)) return WORKER_RSS_RETIRE_BYTES
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) ? parsed : WORKER_RSS_RETIRE_BYTES
+}
+
 /** True only when the pid file is definitely not there (ENOENT), as opposed to empty, mid-replacement or unreadable, which {@link readPidFile} also reports as null. A daemon retires on the first, never on the others. */
 export function pidFileIsAbsent(dir: string): boolean {
   try {
@@ -922,14 +1036,103 @@ export function flaggedRootsLogLine(flaggedRoots: readonly string[], isoTime: st
 export interface WorkerRetirePolicy {
   pidFileGraceMs?: number
   idleExitMs?: number
+  rssRetireBytes?: number
+  memoryRssBytes?: () => number
+  onMemoryRetire?: (info: { hasRemainingWork: boolean }) => void | Promise<void>
   maxLifetimeMs?: number
   maxRssBytes?: number
   clockMs?: () => number
   rssBytes?: () => number
+  cpuClock?: CpuClock
+  // Lets tests reach persistent-lock retirement without waiting through the production backoff horizon.
+  lockStormBreakerOptions?: LockStormBreakerOptions
   // Queue reads for the ceiling retire check; a test injects one that fails.
   dirtyQueueIo?: DirtyQueueReadIo
   // Writes the pid file the retire re-claim creates; a test injects one that fails after the create.
   pidFileWriter?: PidFileWriter
+}
+
+const RSS_HANDOFF_COOLDOWN_MS = 30_000
+const RSS_HANDOFF_WINDOW_MS = 600_000
+const RSS_HANDOFF_WINDOW_CAP = 3
+const RSS_SUCCESSOR_FAILURE_COOLDOWN_MS = 5_000
+
+interface WorkerRssHandoffState {
+  lastHandoffMs: number
+  handoffTimestampsMs: number[]
+}
+
+function isWorkerRssHandoffState(value: unknown): value is WorkerRssHandoffState {
+  if (typeof value !== 'object' || value === null) return false
+  const state = value as Record<string, unknown>
+  return Number.isFinite(state['lastHandoffMs'])
+    && Array.isArray(state['handoffTimestampsMs'])
+    && state['handoffTimestampsMs'].every((stamp) => typeof stamp === 'number' && Number.isFinite(stamp))
+}
+
+export function maybeSpawnRssSuccessor(
+  dir: string,
+  nowMs = Date.now(),
+  spawnFn: (dataDir: string) => unknown = (dataDir) => startDetachedWorker({ dataDir }),
+): boolean {
+  const handoffPath = path.join(dir, 'worker-rss-handoff.json')
+  let state: WorkerRssHandoffState = { lastHandoffMs: 0, handoffTimestampsMs: [] }
+  try {
+    const parsed = readWorkerRssHandoffState(dir)
+    if (!isWorkerRssHandoffState(parsed)) return false
+    state = parsed
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+  }
+
+  const next = nextWorkerRssHandoffState(state, nowMs)
+  if (next === null) {
+    writeWorkerCooldown(dir, 'repeated-rss-handoff', RSS_HANDOFF_COOLDOWN_MS, nowMs)
+    return false
+  }
+
+  if (readPidFile(dir) === process.pid) {
+    try {
+      fs.rmSync(workerPidPath(dir), { force: true })
+    } catch {
+      return false
+    }
+  }
+
+  try {
+    fs.writeFileSync(handoffPath, `${JSON.stringify(next)}\n`, 'utf8')
+  } catch {
+    return false
+  }
+  try {
+    spawnFn(dir)
+  } catch (error) {
+    try {
+      writeRssSuccessorFailureCooldown(dir, nowMs)
+    } catch {
+      // Preserve the spawn error; the daemon logs both failures at its boundary.
+    }
+    throw error
+  }
+  return true
+}
+
+function writeRssSuccessorFailureCooldown(dir: string, nowMs = Date.now()): void {
+  try {
+    if (readWorkerCooldown(dir) !== null) return
+  } catch {
+    // Replace malformed state with a bounded recovery window if possible.
+  }
+  writeWorkerCooldown(dir, 'rss-successor-spawn-failed', RSS_SUCCESSOR_FAILURE_COOLDOWN_MS, nowMs)
+}
+
+export function nextWorkerRssHandoffState(
+  state: WorkerRssHandoffState,
+  nowMs: number,
+): WorkerRssHandoffState | null {
+  const recent = state.handoffTimestampsMs.filter((stamp) => nowMs - stamp < RSS_HANDOFF_WINDOW_MS)
+  if ((recent.length > 0 && nowMs - state.lastHandoffMs < RSS_HANDOFF_COOLDOWN_MS) || recent.length >= RSS_HANDOFF_WINDOW_CAP) return null
+  return { lastHandoffMs: nowMs, handoffTimestampsMs: [...recent, nowMs] }
 }
 
 export async function runWorkerLoop(
@@ -942,6 +1145,8 @@ export async function runWorkerLoop(
   const idleExitMs = retire?.idleExitMs ?? resolveIdleExitMs()
   const maxLifetimeMs = retire?.maxLifetimeMs ?? resolveMaxLifetimeMs()
   const maxRssBytes = retire?.maxRssBytes ?? resolveMaxRssBytes()
+  const rssRetireBytes = retire?.rssRetireBytes ?? resolveWorkerRssRetireBytes()
+  const memoryRssBytes = retire?.memoryRssBytes ?? (() => process.memoryUsage().rss)
   // Read by the two ceilings: the wall clock and this process's RSS, unless a test injects them.
   const clockMs = retire?.clockMs ?? Date.now
   const rssBytes = retire?.rssBytes ?? (() => process.memoryUsage().rss)
@@ -954,6 +1159,16 @@ export async function runWorkerLoop(
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
   let embedBacklogCursor: string | null = ''
+  let memoryRetirement: { hasRemainingWork: boolean } | undefined
+  memoryRetirementLatched = false
+  handBackPersistenceFailed = false
+  const lockStormBreaker = new LockStormBreaker(retire?.lockStormBreakerOptions)
+  activeLockStorm = { breaker: lockStormBreaker }
+  const cpuSaturationGuard = new CpuSaturationGuard(retire?.cpuClock)
+  let cpuSampledDuringDrain: CpuSaturationSample | undefined
+  let lastMemoryRetireProbeMs = 0
+  let lastLockSummaryMs = 0
+  let retirementLogged = false
   // Caps the idle backlog walk's average CPU: inference runs on this thread and its native threads, and an uncapped walk held several cores for hours. See duty_cycle.ts.
   const backlogThrottle = installDaemonCpuThrottle(new DutyCycleThrottle(resolveBacklogMaxCores()))
   // The daemon runs its sessions on at most one thread however many the foreground CLI is configured to use; see DAEMON_EMBED_THREADS.
@@ -966,12 +1181,45 @@ export async function runWorkerLoop(
   const startedMs = Date.now()
   // When this loop started, for the lifetime ceiling (read through clockMs, so a test can move it).
   const lifetimeStartMs = clockMs()
+  lastMemoryRetireProbeMs = lifetimeStartMs
   // Since when the pid file has been definitely absent (ENOENT), or 'present' while it is there.
   let pidFilePresence: PidFilePresence = { state: 'present' }
   // The last time a cycle had anything to do: a drained batch, an embed in flight, or a backlog walk still going. Idle exit counts from here.
   let lastBusyMs = Date.now()
   // Ends each cycle's sleep early when a hook or command appends to the queue, so an edit is indexed within milliseconds rather than up to a poll interval later; the interval stays the fallback wherever the watch cannot run. See createQueueWaker. Every step of a cycle catches its own errors, so the loop leaves only through its exits below, each of which reaches the close.
   const waker = createQueueWaker(dir)
+  const hasRemainingWorkerWork = (): boolean => {
+    const queuePath = dirtyQueuePathFor(dir)
+    const reconcilePath = reconcileRequestPathFor(dir)
+    const hasNonEmptyFile = (file: string): boolean => {
+      try {
+        return fs.statSync(file).size > 0
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+      }
+    }
+    return embedBacklogCursor !== null
+      || hasNonEmptyFile(queuePath)
+      || listDrainingFiles(queuePath).some(hasNonEmptyFile)
+      || hasNonEmptyFile(reconcilePath)
+      || hasNonEmptyFile(`${reconcilePath}.draining`)
+  }
+  const retireWithCooldown = (reason: 'lock-storm' | 'cpu-saturation', backoffMs: number): void => {
+    if (!retirementLogged) {
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} worker retiring after ${reason}; cooldown ${backoffMs}ms\n`)
+      retirementLogged = true
+    }
+    try {
+      writeWorkerCooldown(dir, reason, Math.max(1, backoffMs), Date.now())
+    } catch (err) {
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} ${reason} cooldown could not be written: ${extractErrorMessage(err)}\n`)
+    }
+    try {
+      removeOwnWorkerPidFile(dir)
+    } catch (err) {
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} ${reason} retire could not remove the pid file: ${extractErrorMessage(err)}\n`)
+    }
+  }
   // The retirement decision from the pid file, shared by the top of each cycle and by the work inside a cycle (see retiringNow). It takes the first-ownership step and the absence/grace bookkeeping, so it must be asked on every real check, not only once per cycle.
   const pidFileSaysRetire = (): boolean => {
     const pidOwner = readPidFile(dir)
@@ -1018,6 +1266,14 @@ export async function runWorkerLoop(
         return assertNever(retireProbe)
     }
   }
+  memoryRetireCheckForDrain = (force = false): boolean => {
+    if (memoryRetirementLatched) return true
+    const nowMs = clockMs()
+    if (!force && nowMs - lastMemoryRetireProbeMs < RETIRE_PROBE_INTERVAL_MS) return false
+    lastMemoryRetireProbeMs = nowMs
+    if (rssRetireBytes > 0 && memoryRssBytes() >= rssRetireBytes) memoryRetirementLatched = true
+    return memoryRetirementLatched
+  }
   // Past a ceiling. Asked only at an idle point, so a drain in progress is never cut short.
   const overCeiling = (): boolean => clockMs() - lifetimeStartMs > maxLifetimeMs || rssBytes() > maxRssBytes
   // Last unreadable-queue message logged: an unchanged failure repeats on every idle poll, so it is logged once.
@@ -1047,14 +1303,54 @@ export async function runWorkerLoop(
     // The two cases the takeover check above cannot see, both of which strand a daemon that nothing can then find or stop. A pid file that is gone for longer than the grace: `stopWorker` and a `rm -rf` of the data dir both remove it, and on Windows the second cannot remove the rest (this daemon holds global.db and a watch on queue/ open), so the directory-gone exit never fires; a single missing read is still ignored, since a successor claiming the slot removes and recreates the file. And a pid file naming another process after a whole grace in which it never named us: the daemon it was handed to lost the slot before it ever owned it.
     let processed = 0
     let sweepQueued = false
+    if (activeLockStorm !== null) {
+      activeLockStorm.abortBatch = undefined
+      activeLockStorm.retire = undefined
+    }
     try {
-      processed = drainOnce(dir)
+      cpuSampledDuringDrain = undefined
+      processed = drainOnce(dir, undefined, undefined, cpuSaturationGuard, (sample) => {
+        cpuSampledDuringDrain = sample
+      })
     } catch (err) {
       // A bad batch must not kill the daemon; log it, then skip and retry next cycle.
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
     }
+    if (activeLockStorm?.retire !== undefined) {
+      retireWithCooldown('lock-storm', activeLockStorm.retire.backoffMs)
+      break
+    }
+    if (activeLockStorm?.abortBatch !== undefined) {
+      const advice = activeLockStorm.abortBatch
+      const retirement = lockStormBreaker.recordAbortedCycle()
+      activeLockStorm.abortBatch = undefined
+      if (retirement?.action === 'retire') {
+        activeLockStorm.retire = retirement
+        retireWithCooldown('lock-storm', retirement.backoffMs)
+        break
+      }
+      const nowMs = Date.now()
+      if (lastLockSummaryMs === 0 || nowMs - lastLockSummaryMs >= 30_000) {
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} SQLite lock storm; returned the remaining dirty batch and backing off ${advice.backoffMs}ms\n`)
+        lastLockSummaryMs = nowMs
+      }
+      await waker.sleep(advice.backoffMs)
+      continue
+    }
     if (retiringNow()) break
+    if (memoryRetirementLatched) {
+      memoryRetirement = { hasRemainingWork: hasRemainingWorkerWork() }
+      break
+    }
+    if (cpuSampledDuringDrain?.action === 'retire') {
+      retireWithCooldown('cpu-saturation', Math.max(1, pollIntervalMs))
+      break
+    }
+    if (cpuSampledDuringDrain?.action === 'yield') {
+      await waker.sleep(cpuSampledDuringDrain.sleepMs)
+      continue
+    }
     // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
     try {
       const sweepOutcome = { busy: 0, queued: 0 }
@@ -1150,6 +1446,11 @@ export async function runWorkerLoop(
       }
     }
     if (shouldStop()) break
+    memoryRetireCheckForDrain?.(true)
+    if (memoryRetirementLatched) {
+      memoryRetirement = { hasRemainingWork: hasRemainingWorkerWork() }
+      break
+    }
     // A requeued retry is pending work too: nothing drains it until the loop polls again.
     if (inFlightEmbeddings.size > 0 || retryPendingAfterDrain) lastBusyMs = Date.now()
     // Past a ceiling at an idle point. The next enqueue's ensureWorkerAlive starts a fresh daemon.
@@ -1181,10 +1482,19 @@ export async function runWorkerLoop(
     // Nothing to drain, nothing to embed, for the whole idle period: leave. The exit handler removes the pid file, and the next enqueue's ensureWorkerAlive starts a fresh daemon, so an abandoned data dir stops costing a process while a live one loses nothing but its housekeeping.
     if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) break // queued files drain first
     // limit: an append after this idle exit waits for the next enqueue revisit-when: a path sits unindexed
-    await waker.sleep(pollIntervalMs)
+    const cpuSample = cpuSaturationGuard.sample()
+    if (cpuSample.action === 'retire') {
+      retireWithCooldown('cpu-saturation', Math.max(1, pollIntervalMs))
+      break
+    }
+    await waker.sleep(cpuSample.action === 'yield' ? cpuSample.sleepMs : pollIntervalMs)
   }
   retireCheckForDrain = null
+  memoryRetireCheckForDrain = null
+  activeLockStorm = null
   waker.close()
+  if (memoryRetirement !== undefined) await retire?.onMemoryRetire?.(memoryRetirement)
+  memoryRetirementLatched = false
 }
 
 /** Run the detached daemon's drain loop in the current (main-thread) process. Reads its poll interval and data dir from the `TG_WORKER_POLL_MS` / `TG_WORKER_DATA_DIR` env vars set by worker_lifecycle.ts::startDetachedWorker on the child it spawns, registers a SIGTERM handler for a clean exit, and starts {@link runWorkerLoop} without awaiting it -- the loop's own setTimeout chain keeps the event loop (and therefore the process) alive indefinitely. This must be called explicitly by the CLI entrypoint (`cli.ts`'s `run()`) when `--worker-daemon` is present in argv, BEFORE commander ever sees argv: `--worker-daemon` is not a registered commander option or command anywhere in `buildProgram`, so letting commander parse first makes it reject the flag as unknown and the freshly-spawned daemon child exits immediately. This is the sole trigger point for the daemon loop in the shipped CLI -- nothing else should call it, since {@link runWorkerLoop} would then be running twice against the same dirty queue. Registers a `process.on('exit', ...)` handler that clears this daemon's own pid file so any exit path other than a clean worker_lifecycle.ts::stopWorker call (the SIGTERM handler above, an uncaught exception, or the process simply crashing) doesn't leave a stale pid file behind forever. The handler only removes the file when it still names this exact process -- never unconditionally -- so a daemon that lost the worker_lifecycle.ts::claimWorkerPidFile startup race (and was killed as a duplicate) or was already stopped and superseded by a newer daemon can never clobber the *current* owner's pid file on its own delayed exit. */
@@ -1200,6 +1510,7 @@ export function sigtermDrainDeadline(timeoutMs: number = SIGTERM_DRAIN_TIMEOUT_M
 }
 
 export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void {
+  restoreCallerNodeOptions()
   // Resolved against the directory this process was started in, before leaving it, so a relative TG_WORKER_DATA_DIR keeps meaning what its author meant.
   const dir = options?.claimSlot === true ? dataDir() : path.resolve(process.env['TG_WORKER_DATA_DIR'] ?? dataDir())
   // First act: leave the inherited working directory, which startDetachedWorker already avoids but an older client or a hand-run `--worker-daemon` does not. On Windows a working directory is an open handle, and this process lives for hours, so staying put would keep the caller's directory undeletable for all of them. The daemon finds no project through its working directory: every queued path is absolute. The one reader it reaches is loadConfig()'s per-project `.token-goat.toml` lookup, and from an inherited directory that lookup applied whichever project happened to start the daemon to every project it indexed. The temp directory first, as startDetachedWorker chooses it and for its reason; the data directory when TEMP names a directory that is gone.
@@ -1233,8 +1544,25 @@ export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void 
   })
   writeDrainHeartbeat(dir, true)
   // The loop returning is the daemon retiring (data dir gone, pid file lost, idle). Leave the way a SIGTERM does -- after in-flight embeds settle, bounded -- rather than trusting the event loop to empty: on Windows an open handle left by the sweeps would keep a retired daemon alive, invisible.
-  void runWorkerLoop(dir, safeInterval).finally(() => {
+  let memoryRetirement: { hasRemainingWork: boolean } | undefined
+  void runWorkerLoop(dir, safeInterval, undefined, {
+    onMemoryRetire: (info) => { memoryRetirement = info },
+  }).finally(() => {
     abandonQueuedEmbeds()
-    void sigtermDrainDeadline().finally(() => process.exit(0))
+    void sigtermDrainDeadline().finally(() => {
+      if (memoryRetirement?.hasRemainingWork) {
+        try {
+          if (!maybeSpawnRssSuccessor(dir)) writeRssSuccessorFailureCooldown(dir)
+        } catch (error) {
+          try {
+            writeRssSuccessorFailureCooldown(dir)
+          } catch (cooldownError) {
+            appendWorkerErrorLog(dir, `${new Date().toISOString()} RSS successor cooldown failed: ${extractErrorMessage(cooldownError)}`)
+          }
+          appendWorkerErrorLog(dir, `${new Date().toISOString()} RSS successor spawn failed: ${extractErrorMessage(error)}`)
+        }
+      }
+      process.exit(0)
+    })
   })
 }

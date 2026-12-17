@@ -7,7 +7,7 @@ import { formatBytes } from './purge.js'
 import { displaySafeText } from './paths.js'
 import type { DoctorResult } from './doctor_result.js'
 import { formatAge } from './skill_cache.js'
-import { type CommandLineQuery, hasInstallIdToken, type InstallIdRead, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, queryProcessRssBytes, queryProcessStartTime, readInstallId, residentLauncherOf, terminateProcessTree, zombiePids, type ResidentKind } from './resident_process.js'
+import { type CommandLineQuery, hasInstallIdToken, type InstallIdRead, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, queryProcessRssBytes, queryProcessStartTime, readInstallId, residentLauncherOf, terminateProcessTree, zombiePids, type ResidentKind } from './resident_process.js'
 import { daemonEntryScript, pidAlive } from './worker_lifecycle.js'
 import { resolveMaxLifetimeMs, resolveMaxRssBytes } from './worker.js'
 
@@ -106,12 +106,14 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
   const skip = new Set([process.pid, ...(opts.skip ?? [])])
   // Every resident on THIS launcher is listed and the id decides which are ours, never the data directory.
   const others = table.filter((p) => !skip.has(p.processId) && (opts.candidates === undefined || opts.candidates.includes(p.processId)))
-  const residents = others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds))
+  const residents = others.filter((p) =>
+    isResidentOfInstall(p.commandLine, entry, opts.kinds) ||
+    (opts.installId !== null && isResidentCommand(p.commandLine, opts.kinds) && ownsInstallId(p.commandLine, opts.installId)))
   const owned = residents.filter((p) => opts.installId !== null && ownsInstallId(p.commandLine, opts.installId))
   const ours = owned.filter((p) => p.startTime !== undefined && p.startTime !== '')
   const starts = new Map<number, string>()
   for (const p of ours) starts.set(p.processId, p.startTime ?? '')
-  const legacy = residents.filter((p) => !hasInstallIdToken(p.commandLine))
+  const legacy = others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds) && !hasInstallIdToken(p.commandLine))
   const unjudgeable = [...owned.filter((p) => !ours.includes(p)), ...legacy]
   const claimed = legacy.filter((p) => p.commandLine.split(/\s+/).includes('--claim-worker'))
   return { pids: ours.map((p) => p.processId), starts, hidden: [...others.filter(hidesItsCommandLine), ...unjudgeable].map((p) => p.processId), legacy: legacy.map((p) => p.processId), claimed: claimed.map((p) => p.processId) }
@@ -121,6 +123,7 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
 function identityOfLine(latest: CommandLineQuery, opts: RetireOptions, entry: string): Identity {
   if (latest.status === 'gone') return 'exited'
   if (latest.status === 'failed' || latest.commandLine.trim() === '') return 'unknown'
+  if (opts.installId !== null && isResidentCommand(latest.commandLine, opts.kinds) && ownsInstallId(latest.commandLine, opts.installId)) return 'ours'
   if (!isResidentOfInstall(latest.commandLine, entry, opts.kinds)) return 'reused'
   if (opts.installId !== null && ownsInstallId(latest.commandLine, opts.installId)) return 'ours'
   return hasInstallIdToken(latest.commandLine) ? 'reused' : 'unknown'

@@ -4,6 +4,12 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cross-bundle worker daemons sharing an install ID retire cleanly.** `judgeDaemonIdentity`, `retireDisplacedWorker`, `stray_residents`, and `doctor --fix` now match `--worker-daemon` processes carrying the same `--install-id` across different bundle paths (such as a local repo `dist/` checkout alongside a global npm install), preventing orphaned duplicate daemons from staying alive.
+- **Worker daemons enforce mid-drain RSS, CPU saturation, and SQLite lock-storm limits.** RSS ceilings are now checked mid-batch and mid-walk (durably handing back unreached paths to `dirty.txt` without burning retries and capping persisted handoff/cooldown reads at 64 KiB), sustained CPU saturation yields and retires cleanly, and repeated `SQLITE_BUSY` / `database is locked` failures abort early with exponential backoff and a persisted `worker-cooldown.json` gate.
+- **Linux background indexing yields I/O as well as CPU.** `applyIndexingPriorityTo` now sets best-effort `ionice -c 3` (idle I/O class) on Linux so heavy indexing does not starve SSH or interactive shells.
+
 ## [2.9.39] - 2026-12-16
 
 ### Added

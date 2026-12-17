@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 
 import { parsePsProcessList } from '../src/cli_doctor_process.js'
 import { normalizePath } from '../src/paths.js'
-import { classifyPosixPsRun, commandLineOf, isResidentOfInstall, isTokenGoatResidentProcess, queryProcessCommandLine, residentKindOf, statIsZombie, terminateProcessTree, zombiesInPsRows } from '../src/resident_process.js'
+import { classifyPosixPsRun, commandLineOf, isResidentCommand, isResidentOfInstall, isTokenGoatResidentProcess, queryProcessCommandLine, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 
 const ENTRY = process.platform === 'win32' ? 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\token-goat\\dist\\token-goat.mjs' : '/usr/lib/node_modules/token-goat/dist/token-goat.mjs'
@@ -69,6 +69,14 @@ describe('isResidentOfInstall', () => {
     expect(isResidentOfInstall(`${NODE} "${ENTRY}" --worker-daemon`, ENTRY, ['worker'])).toBe(true)
     expect(isResidentOfInstall(`${NODE} ${ENTRY} hook-server run --slot 2`, ENTRY, ['hook-server'])).toBe(true)
     expect(isResidentOfInstall(`node ${ENTRY} --worker-daemon`, ENTRY, ['worker'])).toBe(true)
+    for (const script of ['/global/token-goat.mjs', '/worktree/token-goat.js', '/copy/cli.js']) {
+      expect(isResidentCommand(`${NODE} "${script}" --worker-daemon`, ['worker'])).toBe(true)
+    }
+    expect(isResidentCommand(`${NODE} /other/token-goat.mjs hook-server run --slot 2`, ['hook-server'])).toBe(true)
+    expect(isResidentCommand(`${NODE} /other/arbitrary.js --worker-daemon`, ['worker'])).toBe(false)
+    expect(isResidentCommand(`${NODE} /other/token-goat.mjs --help --worker-daemon`, ['worker'])).toBe(false)
+    expect(isResidentCommand(`grep -- --worker-daemon /other/token-goat.mjs`, ['worker'])).toBe(false)
+    expect(isResidentCommand(`sh -c "${NODE} /other/token-goat.mjs --worker-daemon"`, ['worker'])).toBe(false)
   })
 
   it('honours the kinds asked for', () => {
@@ -78,6 +86,106 @@ describe('isResidentOfInstall', () => {
 
   it.skipIf(process.platform !== 'win32')('reads a Windows command line whatever its slashes and case', () => {
     expect(isResidentOfInstall(normalizePath(WORKER).toLowerCase(), ENTRY, ['worker'])).toBe(true)
+  })
+})
+
+describe('resident heap cap', () => {
+  it('adds a startup cap without changing argv[1] or the caller environment', () => {
+    const original: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_OPTIONS: '--trace-warnings',
+    }
+    const capped = withResidentHeapCap(original)
+
+    expect(capped['NODE_OPTIONS']).toBe('--trace-warnings --max-old-space-size=1536')
+    expect(capped['TG_SYNTHETIC_HEAP_CAP']).toBe('1')
+    expect(capped['TG_ORIG_NODE_OPTIONS']).toBe('--trace-warnings')
+    expect(original['NODE_OPTIONS']).toBe('--trace-warnings')
+    expect(isResidentOfInstall(WORKER, ENTRY, ['worker'])).toBe(true)
+  })
+
+  it.each([
+    ['--max-old-space-size=4096 --trace-warnings', '--max-old-space-size=1536 --trace-warnings'],
+    ['--trace-warnings --max-old-space-size 4096', '--trace-warnings --max-old-space-size=1536'],
+    ['--max-old-space-size=1024 --trace-warnings', '--max-old-space-size=1024 --trace-warnings'],
+  ])('bounds inherited V8 heap settings and preserves other options (%s)', (nodeOptions, expected) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: nodeOptions }
+    const capped = withResidentHeapCap(env)
+
+    expect(capped['NODE_OPTIONS']).toBe(expected)
+    expect(env['NODE_OPTIONS']).toBe(nodeOptions)
+  })
+
+  it('canonicalizes mixed-case Node_Options and enforces the cap in a real Node child', () => {
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'node_options') delete env[key]
+    }
+    env['Node_Options'] = '--max-old-space-size=4096 --trace-warnings'
+    const capped = withResidentHeapCap({ Node_Options: '--trace-warnings' })
+    const childEnv = withResidentHeapCap(env)
+
+    expect(capped['NODE_OPTIONS']).toBe('--trace-warnings --max-old-space-size=1536')
+    expect(capped['Node_Options']).toBeUndefined()
+    expect(childEnv['NODE_OPTIONS']).toBe('--max-old-space-size=1536 --trace-warnings')
+    expect(childEnv['Node_Options']).toBeUndefined()
+
+    const child = spawnSync(process.execPath, ['-e', `
+      const { getHeapStatistics } = require('node:v8')
+      process.stdout.write(JSON.stringify({
+        options: process.env.NODE_OPTIONS,
+        heapLimit: getHeapStatistics().heap_size_limit,
+      }))
+    `], { env: childEnv, encoding: 'utf8', timeout: 10_000 })
+    expect(child.error).toBeUndefined()
+    expect(child.status).toBe(0)
+    const result = JSON.parse(child.stdout) as { options: string; heapLimit: number }
+    expect(result.options).toBe('--max-old-space-size=1536 --trace-warnings')
+    expect(result.heapLimit).toBeLessThan(2_500_000_000)
+  })
+
+  it('restores caller NODE_OPTIONS and clears synthetic markers', () => {
+    const callerOptions = `${process.env.NODE_OPTIONS ?? ''} --trace-warnings`.trim()
+    const env = withResidentHeapCap({ ...process.env, NODE_OPTIONS: callerOptions })
+    restoreCallerNodeOptions(env)
+
+    expect(env['NODE_OPTIONS']).toBe(callerOptions)
+    expect(env['TG_SYNTHETIC_HEAP_CAP']).toBeUndefined()
+    expect(env['TG_ORIG_NODE_OPTIONS']).toBeUndefined()
+  })
+
+  it('deletes the synthetic NODE_OPTIONS when the caller had none', () => {
+    const env = withResidentHeapCap({})
+    restoreCallerNodeOptions(env)
+
+    expect(env['NODE_OPTIONS']).toBeUndefined()
+    expect(env['TG_SYNTHETIC_HEAP_CAP']).toBeUndefined()
+  })
+})
+
+describe('isResidentOfInstall realpath fallback', () => {
+  it('matches an install reached through a symlink or junction and rejects another existing file', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-resident-link-'))
+    try {
+      const canonicalDir = path.join(scratch, 'canonical')
+      fs.mkdirSync(canonicalDir)
+      const canonicalEntry = path.join(canonicalDir, 'token-goat.mjs')
+      fs.writeFileSync(canonicalEntry, '')
+      const linkedDir = path.join(scratch, 'linked')
+      fs.symlinkSync(canonicalDir, linkedDir, process.platform === 'win32' ? 'junction' : 'dir')
+      const linkedEntry = path.join(linkedDir, 'token-goat.mjs')
+      const scriptArguments = [`"${linkedEntry}"`, `'${linkedEntry}'`]
+      if (!/\s/.test(linkedEntry)) scriptArguments.push(linkedEntry)
+      for (const scriptArgument of scriptArguments) {
+        expect(isResidentOfInstall(`${NODE} ${scriptArgument} --worker-daemon`, canonicalEntry, ['worker'])).toBe(true)
+      }
+
+      const differentEntry = path.join(scratch, 'different.mjs')
+      fs.writeFileSync(differentEntry, '')
+      expect(isResidentOfInstall(`${NODE} "${linkedEntry}" --worker-daemon`, differentEntry, ['worker'])).toBe(false)
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true })
+    }
   })
 })
 

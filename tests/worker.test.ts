@@ -3,11 +3,12 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { drainOnce, makeIndexer, pendingEmbeddings, processDirtyBatch, clearRetryCount, runWorkerLoop, hasRecentForegroundActivity } from '../src/worker.js'
+import { drainOnce, makeIndexer, maybeSpawnRssSuccessor, nextWorkerRssHandoffState, pendingEmbeddings, processDirtyBatch, clearRetryCount, resolveWorkerRssRetireBytes, runWorkerLoop, WORKER_RSS_RETIRE_BYTES, hasRecentForegroundActivity } from '../src/worker.js'
 import { getDirtyPathsFor } from '../src/dirty_queue.js'
-import { claimWorkerPidFile, currentDaemonStamp, daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, isWorkerRunning, resolvePollIntervalMs, stopWorker, stopWorkerDetailed, workerLeftRunningNote, workerPidPath, workerStampPath } from '../src/worker_lifecycle.js'
+import { claimWorkerPidFile, clearWorkerCooldown, currentDaemonStamp, daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, isWorkerRunning, readWorkerCooldown, resolvePollIntervalMs, stopWorker, stopWorkerDetailed, workerCooldownPath, workerLeftRunningNote, workerPidPath, workerStampPath, writeWorkerCooldown } from '../src/worker_lifecycle.js'
 import * as parserModule from '../src/parser.js'
 import * as projectModule from '../src/project.js'
 import { recordKnownRoot } from '../src/known_roots.js'
@@ -120,8 +121,12 @@ function countFilesRows(dbPath: string, absPath: string): number {
   return row.n
 }
 
+let savedTokenGoatHome: string | undefined
+
 beforeEach(() => {
   DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-worker-'))
+  savedTokenGoatHome = process.env['TOKEN_GOAT_HOME']
+  process.env['TOKEN_GOAT_HOME'] = path.join(DIR, 'home')
   // A worker token-goat started carries this directory's install id, so the id exists before any stop reads it.
   ensureInstallId(DIR)
   unreadablePaths.clear()
@@ -137,7 +142,12 @@ afterEach(() => {
   tree.terminate = null
   // The retry-count DB helpers (bumpRetryCount/clearRetryCount in worker.ts) open a connection to `${DIR}/global.db` as a side effect of any transient-read-failure requeue or successful read, even for tests that inject a fake in-memory index callback and never otherwise touch the DB. Close it before removing DIR, or the still-open WAL handle makes rmSync fail with EPERM on Windows -- same pattern as the explicit closeDb(projectDb) calls elsewhere in this file, just applied unconditionally here since any test may now trigger it indirectly.
   closeDb(path.join(DIR, 'global.db'))
-  fs.rmSync(DIR, { recursive: true, force: true })
+  try {
+    fs.rmSync(DIR, { recursive: true, force: true })
+  } finally {
+    if (savedTokenGoatHome === undefined) delete process.env['TOKEN_GOAT_HOME']
+    else process.env['TOKEN_GOAT_HOME'] = savedTokenGoatHome
+  }
 })
 
 describe('isWorkerRunning', () => {
@@ -2232,4 +2242,151 @@ describe('runWorkerLoop cache sweep (regression)', () => {
     // A live session's blob is rewritten on every hook, so a fresh mtime means the conversation is still going: the sweep must never take it.
     expect(fs.existsSync(freshPath)).toBe(true)
   })
+})
+
+describe('worker RSS retirement', () => {
+  it('resolves the default, custom, disabled and invalid RSS thresholds', () => {
+    expect(resolveWorkerRssRetireBytes({})).toBe(WORKER_RSS_RETIRE_BYTES)
+    expect(resolveWorkerRssRetireBytes({ TG_WORKER_RSS_RETIRE_BYTES: '536870912' })).toBe(536870912)
+    expect(resolveWorkerRssRetireBytes({ TG_WORKER_RSS_RETIRE_BYTES: '0' })).toBe(0)
+    expect(resolveWorkerRssRetireBytes({ TG_WORKER_RSS_RETIRE_BYTES: 'off' })).toBe(0)
+    expect(resolveWorkerRssRetireBytes({ TG_WORKER_RSS_RETIRE_BYTES: '1.5' })).toBe(WORKER_RSS_RETIRE_BYTES)
+  })
+
+  it('retires after the current dirty batch and reports remaining backlog work', async () => {
+    const source = path.join(DIR, 'rss-retire.ts')
+    fs.writeFileSync(source, 'export const rssRetirementCompleted = true\n')
+    writeQueue(DIR, [source])
+    const retirements: Array<{ hasRemainingWork: boolean }> = []
+
+    await runWorkerLoop(DIR, 5, () => false, {
+      rssRetireBytes: 1,
+      memoryRssBytes: () => 1,
+      onMemoryRetire: (info) => {
+        expect(countFilesRows(path.join(DIR, 'global.db'), source)).toBe(1)
+        expect(fs.existsSync(queueFile(DIR))).toBe(false)
+        retirements.push(info)
+      },
+    })
+
+    expect(retirements).toEqual([{ hasRemainingWork: true }])
+  })
+
+  it('applies the cooldown and rolling limit through the successor path', () => {
+    const initial = { lastHandoffMs: 0, handoffTimestampsMs: [] }
+    const first = nextWorkerRssHandoffState(initial, 100_000)
+    expect(first).toEqual({ lastHandoffMs: 100_000, handoffTimestampsMs: [100_000] })
+    expect(nextWorkerRssHandoffState(first!, 129_999)).toBeNull()
+
+    const second = nextWorkerRssHandoffState(first!, 130_000)
+    const third = nextWorkerRssHandoffState(second!, 160_000)
+    expect(nextWorkerRssHandoffState(third!, 190_000)).toBeNull()
+    expect(nextWorkerRssHandoffState(third!, 700_001)).toEqual({
+      lastHandoffMs: 700_001,
+      handoffTimestampsMs: [130_000, 160_000, 700_001],
+    })
+  })
+
+  it('releases its PID lease, persists handoff state, and spawns one successor', () => {
+    fs.writeFileSync(workerPidPath(DIR), `${process.pid}\n`)
+    const spawnSuccessor = vi.fn((dataDir: string) => {
+      expect(dataDir).toBe(DIR)
+      expect(fs.existsSync(workerPidPath(DIR))).toBe(false)
+      expect(JSON.parse(fs.readFileSync(path.join(DIR, 'worker-rss-handoff.json'), 'utf8'))).toEqual({
+        lastHandoffMs: 100_000,
+        handoffTimestampsMs: [100_000],
+      })
+    })
+
+    expect(maybeSpawnRssSuccessor(DIR, 100_000, spawnSuccessor)).toBe(true)
+    expect(spawnSuccessor).toHaveBeenCalledTimes(1)
+  })
+
+  it('enforces the cooldown and three-handoff rolling window', () => {
+    const spawnSuccessor = vi.fn()
+
+    expect(maybeSpawnRssSuccessor(DIR, 0, spawnSuccessor)).toBe(true)
+    expect(maybeSpawnRssSuccessor(DIR, 29_999, spawnSuccessor)).toBe(false)
+    expect(maybeSpawnRssSuccessor(DIR, 30_000, spawnSuccessor)).toBe(true)
+    expect(maybeSpawnRssSuccessor(DIR, 60_000, spawnSuccessor)).toBe(true)
+    expect(maybeSpawnRssSuccessor(DIR, 90_000, spawnSuccessor)).toBe(false)
+    expect(maybeSpawnRssSuccessor(DIR, 600_001, spawnSuccessor)).toBe(true)
+    expect(spawnSuccessor).toHaveBeenCalledTimes(4)
+    expect(readWorkerCooldown(DIR, 90_000)).toEqual({ reason: 'repeated-rss-handoff', untilMs: 120_000 })
+  })
+
+  it('persists worker cooldowns and suppresses hook auto-heal until cleared', () => {
+    const previousDeferredStart = process.env['TG_SESSION_START_DEFER_WORKER']
+    process.env['TG_SESSION_START_DEFER_WORKER'] = '1'
+    try {
+      writeWorkerCooldown(DIR, 'test-backoff', 30_000, 10_000)
+      expect(readWorkerCooldown(DIR, 20_000)).toEqual({ reason: 'test-backoff', untilMs: 40_000 })
+      expect(readWorkerCooldown(DIR, 40_000)).toBeNull()
+
+      writeWorkerCooldown(DIR, 'test-backoff', 30_000)
+      ensureWorkerAlive(DIR)
+      expect(fs.existsSync(path.join(DIR, 'worker-healthcheck.marker'))).toBe(false)
+
+      clearWorkerCooldown(DIR)
+      ensureWorkerAlive(DIR)
+      expect(fs.existsSync(workerCooldownPath(DIR))).toBe(false)
+      expect(fs.existsSync(path.join(DIR, 'worker-healthcheck.marker'))).toBe(true)
+    } finally {
+      clearWorkerCooldown(DIR)
+      if (previousDeferredStart === undefined) delete process.env['TG_SESSION_START_DEFER_WORKER']
+      else process.env['TG_SESSION_START_DEFER_WORKER'] = previousDeferredStart
+    }
+  })
+})
+
+describe('worker RSS retirement in the shipped bundle', () => {
+  it('indexes queued source through the default daemon path before retiring', async () => {
+    const root = path.join(process.cwd(), `.tg-worker-rss-bundle-${process.pid}-${Date.now()}`)
+    const repo = path.join(root, 'repo')
+    const home = path.join(root, 'home')
+    const dataDir = path.join(root, 'worker-data')
+    const source = path.join(repo, 'rss-retire-bundle.ts')
+    const bundle = path.resolve(process.cwd(), 'dist', 'token-goat.mjs')
+    let child: ReturnType<typeof spawn> | undefined
+
+    try {
+      fs.mkdirSync(repo, { recursive: true })
+      fs.mkdirSync(home, { recursive: true })
+      fs.mkdirSync(path.join(dataDir, 'queue'), { recursive: true })
+      fs.writeFileSync(source, 'export function rssRetireBundleSmokeSymbol(): number { return 42 }\n')
+      fs.writeFileSync(path.join(dataDir, 'queue', 'dirty.txt'), `${source}\n`)
+
+      child = spawn(process.execPath, [bundle, '--worker-daemon'], {
+        cwd: repo,
+        env: {
+          ...process.env,
+          TOKEN_GOAT_HOME: home,
+          TG_WORKER_DATA_DIR: dataDir,
+          TG_WORKER_RSS_RETIRE_BYTES: '1',
+          TG_WORKER_IDLE_EXIT_MS: '60000',
+        },
+        stdio: 'ignore',
+      })
+
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+        child!.once('exit', (code, signal) => resolve({ code, signal }))
+      })
+      expect(exit).toEqual({ code: 0, signal: null })
+
+      const db = new Database(path.join(dataDir, 'global.db'), { readonly: true })
+      try {
+        const row = db.prepare('SELECT COUNT(*) AS count FROM symbols WHERE name = ?').get('rssRetireBundleSmokeSymbol') as { count: number }
+        expect(row.count).toBe(1)
+      } finally {
+        db.close()
+      }
+    } finally {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => child!.once('exit', () => resolve()))
+        child.kill('SIGKILL')
+        await exited
+      }
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    }
+  }, 15_000)
 })

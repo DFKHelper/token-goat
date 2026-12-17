@@ -11,7 +11,7 @@ import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
-import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withoutOwnerToken } from './resident_process.js'
+import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutOwnerToken } from './resident_process.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
 
 /** Options shared by the in-thread and detached worker entry points. */
@@ -41,6 +41,7 @@ export function resolvePollIntervalMs(explicit?: number): number {
 const WORKER_HEARTBEAT_STALE_MS = 60_000
 
 const WORKER_HEARTBEAT_REFRESH_MS = 5_000
+export const MAX_WORKER_STATE_BYTES = 64 * 1024
 
 /** How long after its pid file is written a daemon that has not yet written a heartbeat still counts as a live worker: the window in which it is spawned, lowered in priority and not yet through its first cycle. Also the time a running daemon allows its own pid file to be missing, or to name another process, before it retires (see worker.ts::runWorkerLoop). */
 export const WORKER_STARTUP_GRACE_MS = 10_000
@@ -127,6 +128,50 @@ export function workerPidPath(dir: string = dataDir()): string {
 /** Absolute path to the sibling file recording which on-disk bundle the running daemon was spawned from -- a separate file rather than a second line in worker.pid so an older token-goat reading the pid file with a strict `/^\d+$/` check keeps working unchanged. */
 export function workerStampPath(dir: string = dataDir()): string {
   return path.join(dir, 'worker.stamp')
+}
+
+export interface WorkerCooldown {
+  readonly reason: string
+  readonly untilMs: number
+}
+
+/** Absolute path to the persistent worker auto-heal cooldown for `dir`. */
+export function workerCooldownPath(dir: string): string {
+  return path.join(dir, 'worker-cooldown.json')
+}
+
+/** Read an active cooldown; malformed or unreadable state throws so callers can fail closed. */
+export function readWorkerCooldown(dir: string, nowMs = Date.now()): WorkerCooldown | null {
+  if (!Number.isFinite(nowMs)) throw new RangeError('nowMs must be finite')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readBoundedWorkerStateText(workerCooldownPath(dir))) as unknown
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('worker cooldown must be an object')
+  const record = parsed as { reason?: unknown; untilMs?: unknown }
+  if (typeof record.reason !== 'string' || record.reason.trim() === '' || !Number.isSafeInteger(record.untilMs)) {
+    throw new Error('worker cooldown fields are invalid')
+  }
+  const cooldown = { reason: record.reason, untilMs: record.untilMs as number }
+  return cooldown.untilMs > nowMs ? cooldown : null
+}
+
+/** Persist a reasoned worker auto-heal cooldown atomically. */
+export function writeWorkerCooldown(dir: string, reason: string, backoffMs: number, nowMs = Date.now()): void {
+  if (reason.trim() === '') throw new TypeError('reason must not be empty')
+  if (!Number.isSafeInteger(backoffMs) || backoffMs <= 0 || !Number.isSafeInteger(nowMs) || !Number.isSafeInteger(nowMs + backoffMs)) {
+    throw new RangeError('cooldown timestamps must be safe positive integers')
+  }
+  ensureDirSync(dir)
+  atomicWriteText(workerCooldownPath(dir), `${JSON.stringify({ reason, untilMs: nowMs + backoffMs })}\n`)
+}
+
+/** Remove the persistent worker auto-heal cooldown for `dir`. */
+export function clearWorkerCooldown(dir: string): void {
+  fs.rmSync(workerCooldownPath(dir), { force: true })
 }
 
 /** Absolute path to the worker's incremental-index error log for `dir`. Appended to (never truncated) whenever worker.ts::makeIndexer's default callback swallows a per-file indexing failure. This is the only place such a failure is ever discoverable: the detached worker process spawned by {@link startDetachedWorker} runs with `stdio: 'ignore'`, so anything the worker process writes to stdout/stderr is silently discarded. */
@@ -238,15 +283,48 @@ export function removeOwnWorkerPidFile(dir: string): void {
   fs.rmSync(workerPidPath(dir), { force: true })
 }
 
+function readWorkerFileText(filePath: string): string {
+  return fs.readFileSync(filePath, 'utf8')
+}
+
+function readBoundedWorkerStateText(filePath: string): string {
+  const stat = fs.statSync(filePath)
+  if (stat.size > MAX_WORKER_STATE_BYTES) throw new RangeError(`worker state file exceeds ${MAX_WORKER_STATE_BYTES} bytes`)
+  const fd = fs.openSync(filePath, 'r')
+  try {
+    if (fs.fstatSync(fd).size > MAX_WORKER_STATE_BYTES) {
+      throw new RangeError(`worker state file exceeds ${MAX_WORKER_STATE_BYTES} bytes`)
+    }
+    const buffer = Buffer.allocUnsafe(MAX_WORKER_STATE_BYTES + 1)
+    let bytesRead = 0
+    while (bytesRead < buffer.length) {
+      const count = fs.readSync(fd, buffer, bytesRead, buffer.length - bytesRead, bytesRead)
+      if (count === 0) break
+      bytesRead += count
+    }
+    if (bytesRead > MAX_WORKER_STATE_BYTES) {
+      throw new RangeError(`worker state file exceeds ${MAX_WORKER_STATE_BYTES} bytes`)
+    }
+    return buffer.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 /** Read the pid recorded in the worker pid file, or null when absent/malformed. */
 export function readPidFile(dir: string): number | null {
   try {
-    const raw = fs.readFileSync(workerPidPath(dir), 'utf8').trim()
+    const raw = readWorkerFileText(workerPidPath(dir)).trim()
     if (!/^\d+$/.test(raw)) return null
     return parseInt(raw, 10)
   } catch {
     return null
   }
+}
+
+/** Read the serialized handoff state for a retiring RSS-limited worker. */
+export function readWorkerRssHandoffState(dir: string): unknown {
+  return JSON.parse(readBoundedWorkerStateText(path.join(dir, 'worker-rss-handoff.json')))
 }
 
 /** Is a detached worker currently running for this project? True only when the pid file names a live process that has recently written a PID-bound heartbeat. This rejects a stale PID whose number was reused by an unrelated process. */
@@ -284,6 +362,11 @@ let startupWakeRequested = false
 export function ensureWorkerAlive(dir: string = dataDir()): void {
   // Test-isolation escape hatch: this is the one auto-heal path that fires as an incidental side effect of exercising unrelated code (any test that drives postEditHandler), not a deliberate "test worker spawning" call -- without this, every such test spawned a REAL detached daemon child process, relying only on that daemon's own data-dir-deleted self-check to eventually notice and exit rather than never spawning it in the first place. tests/setup/isolate-home.ts pins TOKEN_GOAT_NO_WORKER_SPAWN='1' for exactly this reason; a test that deliberately wants real spawning through this function (worker.test.ts's own ensureWorkerAlive suite) opts back out by setting the var itself, the same override pattern used for the harness/embeddings pins. Never gates startDetachedWorker itself -- the explicit `worker start` CLI command and dedicated daemon e2e tests call that directly and must still spawn for real.
   if (process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] === '1') return
+  try {
+    if (readWorkerCooldown(dir) !== null) return
+  } catch {
+    return
+  }
   const markerPath = workerHealthCheckMarkerPath(dir)
   try {
     const stat = fs.statSync(markerPath)
@@ -342,12 +425,13 @@ export interface StopWorkerOptions {
   readonly entryScript?: string
 }
 
-/** A pid file is a claim, not proof: after a crash the number can belong to an unrelated process, so the pid is ended only when its command line is this install's `--worker-daemon` (the check retireDisplacedWorker makes). A failed query is its own answer and is never read as "gone"; a process that exists but shows an empty command line (Windows hides it from a normal shell when the process is elevated) proves nothing about who it is, so it is never read as another program either. */
+/** A pid claim is not proof; failed queries and hidden command lines remain unknown. */
 function judgeDaemonIdentity(pid: number, opts: StopWorkerOptions, installId: string | null): DaemonIdentity {
   const answer = (opts.queryCommandLine ?? queryProcessCommandLine)(pid)
   if (answer.status !== 'found') return answer.status === 'gone' ? 'exited' : 'unknown'
   if (answer.commandLine.trim() === '') return 'unknown'
   const line = answer.commandLine
+  if (installId !== null && isResidentCommand(line, ['worker']) && ownsInstallId(line, installId)) return 'ours'
   if (!isResidentOfInstall(line, opts.entryScript ?? daemonEntryScript(), ['worker'])) return 'reused'
   if (installId !== null && ownsInstallId(line, installId)) return 'ours'
   return hasInstallIdToken(line) ? 'reused' : 'unknown'
@@ -625,7 +709,7 @@ function noteUnconfirmedHolder(dir: string, holder: number, why: 'hidden' | 'fai
   appendWorkerErrorLog(dir, `${new Date().toISOString()} displaced worker pid ${holder}: ${reason}, so it was not ended and may still be a worker of this install; end it yourself if it is one\n`)
 }
 
-/** Runs in a daemon that has just found its own pid in the pid file, never on a hook path: ends the daemon whose slot the claim took over, which a 2.9.30 daemon never leaves on its own. The note holds pids that may have been reused, so one is read only while it is younger than the startup grace and names this data dir, and the process is signalled only when it holds no lease and its command line is this install's `--worker-daemon`; any other process is left alone. A legitimate daemon whose heartbeat merely went stale (sleep, long synchronous work) is ended here too, where it would otherwise have exited at its next poll: accepted, since the claim already gave its slot away. */
+/** Ends the displaced worker only when a fresh command line proves it belongs to this install. */
 export function retireDisplacedWorker(dir: string, opts: DisplacedRetireOptions = {}): void {
   const holders = readDisplacedPids(dir)
   try {
@@ -634,6 +718,11 @@ export function retireDisplacedWorker(dir: string, opts: DisplacedRetireOptions 
     return
   }
   const entry = daemonEntryScript()
+  const installRead = readInstallId(dir)
+  const installId = installRead.status === 'ok' ? installRead.id : null
+  const isThisInstallWorker = (cmd: string): boolean =>
+    isResidentOfInstall(cmd, entry, ['worker']) ||
+    (installId !== null && isResidentCommand(cmd, ['worker']) && ownsInstallId(cmd, installId))
   const query = opts.queryCommandLine ?? (opts.readCommandLine !== undefined ? lineReaderAsQuery(opts.readCommandLine) : queryProcessCommandLine)
   // The holder's command line, or null when there is nothing to judge: gone, or no evidence (hidden or a failed query), which is logged and is never taken for a stranger.
   const lineOf = (holder: number): string | null => {
@@ -651,10 +740,10 @@ export function retireDisplacedWorker(dir: string, opts: DisplacedRetireOptions 
     if (Date.now() >= deadline) break
     if (holder === process.pid || !pidAlive(holder) || hasFreshWorkerHeartbeat(dir, holder)) continue
     const cmd = lineOf(holder)
-    if (cmd === null || !isResidentOfInstall(cmd, entry, ['worker'])) continue
+    if (cmd === null || !isThisInstallWorker(cmd)) continue
     // The query above can take seconds on a cold machine, and the OS may have reused the pid since: signal only what a second read, taken right before, still shows as this install's daemon.
     const latest = lineOf(holder)
-    if (latest !== null && isResidentOfInstall(latest, entry, ['worker'])) terminateProcessTree(holder, false)
+    if (latest !== null && isThisInstallWorker(latest)) terminateProcessTree(holder, false)
   }
 }
 
@@ -781,11 +870,11 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-      env: {
+      env: withResidentHeapCap({
         ...withoutOwnerToken(withEnvProxyEnabled(process.env)),
         TG_WORKER_POLL_MS: String(pollIntervalMs),
         TG_WORKER_DATA_DIR: dir,
-      },
+      }),
     },
   )
   // A spawn that cannot start returns a child with no pid and emits the cause as an 'error' event after this function returns, outside every caller's try/catch. Unheard, that event is an uncaught exception that crashes the hook whose ensureWorkerAlive asked. The throw below already reports the failure, which ensureWorkerAlive logs, and no pid file is claimed, so its next check retries.
