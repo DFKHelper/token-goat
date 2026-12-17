@@ -9,6 +9,23 @@ import { responseTimeoutFor } from '../src/hook_client.js'
 import { PROTOCOL_VERSION, mac, nonce, readFrames, writeFrame } from '../src/hook_ipc.js'
 import type { ServerRequest } from '../src/hook_ipc.js'
 
+// Lets a case observe a slot's own socket error: the only event that says the slot is absent.
+const seam = vi.hoisted(() => ({
+  onConnect: undefined as ((socket: net.Socket, endpoint: string) => void) | undefined,
+}))
+
+vi.mock('node:net', async (importOriginal) => {
+  const actual = await importOriginal<typeof net>()
+  return {
+    ...actual,
+    connect: (...args: Parameters<typeof actual.connect>): net.Socket => {
+      const socket = actual.connect(...args)
+      seam.onConnect?.(socket, String(args[0]))
+      return socket
+    },
+  }
+})
+
 function hookRequest(harness: string): ServerRequest {
   return {
     kind: 'hook',
@@ -68,6 +85,94 @@ describe('hook client settles a claimed attempt the server declines', () => {
     expect(requests).toBe(1)
   }, 10_000)
 })
+
+describe('hook client does not hold a call on a silent slot once a sibling is absent', () => {
+  it('settles undefined on the absent report, before the silent slot 0 handshake timer', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hook-silent-absent-'))
+    try {
+      const { callServer, ipc, dataDir } = await isolatedClient(home)
+      ipc.ensureServerKey(dataDir())
+      const absentEndpoint = ipc.endpointFor(1)
+      const events: string[] = []
+      const absent = new Promise<void>((resolve) => {
+        seam.onConnect = (socket, endpoint) => {
+          if (endpoint !== absentEndpoint) return
+          socket.once('error', () => {
+            events.push('slot 1 absent')
+            resolve()
+          })
+        }
+      })
+      const silent = await silentSlot(ipc.endpointFor(0))
+      try {
+        let outcome: unknown = 'pending'
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+        void callServer(hookRequest('codex'), { autostart: false }).then((value) => {
+          events.push('call settled')
+          outcome = value
+        })
+        // The hedge is the next timer: it asks slot 1 beside the silent slot 0, whose handshake timer never fires here.
+        vi.advanceTimersToNextTimer()
+        await absent
+        await loopTurn()
+        expect(events).toEqual(['slot 1 absent', 'call settled'])
+        expect(outcome).toBeUndefined()
+      } finally {
+        seam.onConnect = undefined
+        await silent.close()
+        vi.useRealTimers()
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
+  it('still asks a live slot 1 while slot 0 stays silent', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hook-silent-live-'))
+    try {
+      const { callServer, ipc, dataDir } = await isolatedClient(home)
+      const key = ipc.ensureServerKey(dataDir())
+      let requests = 0
+      const silent = await silentSlot(ipc.endpointFor(0))
+      const live = await serveSlot(ipc.endpointFor(1), key, (socket) => {
+        requests += 1
+        socket.destroy()
+      })
+      try {
+        const outcome = await callServer(hookRequest('codex'), { autostart: false })
+        expect(outcome).toBe('lost')
+        expect(requests).toBe(1)
+      } finally {
+        await live.close()
+        await silent.close()
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+    }
+  }, 10_000)
+})
+
+// A slot that accepts the connection and never sends a challenge, so no attempt on it is ever claimed.
+function silentSlot(endpoint: string): Promise<{ close: () => Promise<void> }> {
+  const sockets = new Set<net.Socket>()
+  const server = net.createServer((socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    socket.on('error', () => undefined)
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(endpoint, () => {
+      resolve({
+        close: () =>
+          new Promise<void>((done) => {
+            for (const socket of sockets) socket.destroy()
+            server.close(() => done())
+          }),
+      })
+    })
+  })
+}
 
 // A fresh module graph per case: the client and the fake slot then share one data directory and pipe name.
 async function isolatedClient(home: string) {

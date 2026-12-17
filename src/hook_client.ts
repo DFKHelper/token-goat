@@ -176,8 +176,6 @@ export async function callServer(request: ServerRequest, opts: { autostart?: boo
   return new Promise((resolve) => {
     let claimed = false
     let settled = false
-    // Nothing further is asked once a slot is found absent: that call falls back, as it always has, once the slots already asked have answered.
-    let exhausted = false
     let next = 0
     let pending = 0
     let hedge: NodeJS.Timeout | undefined
@@ -204,7 +202,7 @@ export async function callServer(request: ServerRequest, opts: { autostart?: boo
     }
     const askNext = (): void => {
       clearTimeout(hedge)
-      if (settled || claimed || exhausted || next >= SERVER_SLOTS || Date.now() >= deadline) {
+      if (settled || claimed || next >= SERVER_SLOTS || Date.now() >= deadline) {
         if (pending === 0 && !claimed) settle(undefined)
         return
       }
@@ -221,7 +219,8 @@ export async function callServer(request: ServerRequest, opts: { autostart?: boo
         if (outcome.kind === 'stale' || outcome.kind === 'oversize') return settle(undefined)
         if (outcome.kind === 'absent') {
           if (autostart) startServer(slot)
-          exhausted = true
+          // No slot holds the request, so the call falls back now, not after a silent slot 0 times out.
+          return settle(undefined)
         }
         askNext()
       })
