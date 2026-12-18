@@ -14,6 +14,7 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-prepare-'))
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true })
   fs.copyFileSync(SCRIPT_SRC, path.join(root, 'scripts', 'install-git-hooks.mjs'))
+  gitIn(root, ['init', '-q'])
 })
 
 afterEach(() => {
@@ -119,5 +120,18 @@ describe('prepare / install-git-hooks.mjs', () => {
     } finally {
       fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 })
     }
+  })
+
+  it('skips lefthook install and exits 0 when git cannot tell whether this is a worktree', () => {
+    // Not a git repo: git rev-parse exits 128, so the script cannot tell a worktree from a main checkout.
+    fs.rmSync(path.join(root, '.git'), { recursive: true, force: true })
+    const marker = path.join(root, 'invoked.txt')
+    writeFakeLefthook(root, marker)
+
+    const { status, stderr } = runPrepare()
+
+    expect(status).toBe(0)
+    expect(stderr).toMatch(/skipped lefthook install: could not tell whether this is a linked worktree \(git rev-parse exited 128: .+\); run npm run prepare to retry/)
+    expect(fs.existsSync(marker)).toBe(false)
   })
 })
