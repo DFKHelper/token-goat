@@ -500,8 +500,15 @@ describe('post-merge Windows process termination', () => {
   )
 })
 
-/** Gives `root` the shipped script plus a package.json whose build writes the recording stub bundle. */
+/** A completed pull: ORIG_HEAD at the pre-merge commit, so the changed-file diff is known (here empty), not a failed probe. */
 function stageCheckout(root: string): void {
+  stageScript(root)
+  const res = spawnSync('git', ['update-ref', 'ORIG_HEAD', 'HEAD'], { cwd: root, encoding: 'utf8' })
+  expect(res.status, res.stderr).toBe(0)
+}
+
+/** Gives `root` the shipped script plus a package.json whose build writes the recording stub bundle, with no completed pull. */
+function stageScript(root: string): void {
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true })
   fs.copyFileSync(SCRIPT, path.join(root, 'scripts', 'post-merge.mjs'))
   fs.copyFileSync(path.join(path.dirname(SCRIPT), 'atomic-write.mjs'), path.join(root, 'scripts', 'atomic-write.mjs'))
@@ -775,6 +782,40 @@ describe('post-merge sync in a linked worktree', () => {
   })
 })
 
+describe('post-merge changed files and worktree probe that fail', () => {
+  it('runs the dependency step and says why when the changed-file diff fails', () => {
+    const root = gitRepoWithCommit()
+    stageScript(root)
+    fs.writeFileSync(path.join(root, 'package-lock.json'), '{}\n')
+    const log = path.join(root, 'post-merge.log')
+    const res = runPostMerge(root, log, isolatedHosts(), fastNpmEnvironment(root))
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toContain('Could not list the files this pull changed (')
+    expect(res.stdout).toContain('Updating dependencies (package-lock.json changed)')
+  })
+
+  it('builds only and says the probe failed when the worktree probe fails', () => {
+    const root = tempDir()
+    stageScript(root)
+    fs.writeFileSync(path.join(root, 'package-lock.json'), '{}\n')
+    const log = path.join(root, 'post-merge.log')
+    const res = runPostMerge(root, log, isolatedHosts(), fastNpmEnvironment(root))
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toContain('probe failed')
+    expect(fs.existsSync(log)).toBe(false)
+  })
+
+  it('treats a successful empty diff as a known empty list and skips the dependency step', () => {
+    const root = gitRepoWithCommit()
+    stageCheckout(root)
+    const log = path.join(root, 'post-merge.log')
+    const res = runPostMerge(root, log, isolatedHosts(), fastNpmEnvironment(root))
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).not.toContain('Could not list the files this pull changed')
+    expect(res.stdout).not.toContain('Updating dependencies')
+  })
+})
+
 describe('post-merge refresh of the Codex and Copilot hosts', () => {
   const BASE = ['hook-server stop', 'worker stop', 'worker start', 'install --dev']
   const TAIL = ['doctor --repair --dev', 'project prune', 'index']
@@ -907,11 +948,12 @@ describe('post-merge sync in a checkout that is not the active install', () => {
   // CAPTURE: the global root is what `npm root -g` prints under a throwaway NPM_CONFIG_PREFIX. FORMAT-DERIVED: a registry install is a real directory named token-goat in that root and `npm install -g .` leaves a link to the checkout there, so the two are built here the way npm's documented global folder layout describes them (https://docs.npmjs.com/cli/v10/configuring-npm/folders). The stub npm in the fallback test is HAND-DERIVED from the one thing the script keys on, a non-zero exit from `npm root -g`; it says nothing about npm's wire format.
   const FULL_SYNC = ['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index']
 
-  function stageMain(): { main: string; hosts: ReturnType<typeof isolatedHosts>; log: string; globalDir: string } {
+  function stageMain(activeInstall = true): { main: string; hosts: ReturnType<typeof isolatedHosts>; log: string; globalDir: string } {
     const main = gitRepoWithCommit()
     stageCheckout(main)
     const hosts = isolatedHosts()
-    seedClaudeEntry(hosts, path.join(main, 'dist', 'token-goat.mjs'))
+    // A checkout that is not the active install has a user hook naming the global install, so its hook state is 'elsewhere'.
+    seedClaudeEntry(hosts, activeInstall ? path.join(main, 'dist', 'token-goat.mjs') : path.join(globalRoot(hosts), 'token-goat', 'dist', 'token-goat.mjs'))
     return { main, hosts, log: path.join(tempDir(), 'run.log'), globalDir: path.join(globalRoot(hosts), 'token-goat') }
   }
 
@@ -954,7 +996,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
   }
 
   it('builds and touches nothing else when the global token-goat is a registry copy elsewhere', () => {
-    const { main, hosts, log, globalDir } = stageMain()
+    const { main, hosts, log, globalDir } = stageMain(false)
     installRegistryCopy(globalDir)
     const res = runPostMerge(main, log, hosts)
     expect(res.status, res.stderr).toBe(0)
@@ -970,7 +1012,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
   })
 
   it('syncs as before, and says so, when the global token-goat links to this checkout, even through a second link', () => {
-    const { main, hosts, log, globalDir } = stageMain()
+    const { main, hosts, log, globalDir } = stageMain(false)
     const alias = path.join(tempDir(), 'alias')
     fs.symlinkSync(main, alias, 'junction')
     fs.mkdirSync(path.dirname(globalDir), { recursive: true })
@@ -979,25 +1021,25 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).not.toContain('not the active install')
     expect(res.stdout).toContain('Full sync: the global token-goat is this checkout')
-    expect(loggedArgs(log)).toEqual(FULL_SYNC)
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   })
 
   it('syncs as before, and says so, when no global token-goat exists to compare with', () => {
-    const { main, hosts, log } = stageMain()
+    const { main, hosts, log } = stageMain(false)
     const res = runPostMerge(main, log, hosts)
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('Full sync: no global token-goat package under')
-    expect(loggedArgs(log)).toEqual(FULL_SYNC)
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   })
 
   it('does a full sync, naming the failure, when `npm root -g` fails', () => {
-    const { main, hosts, log, globalDir } = stageMain()
+    const { main, hosts, log, globalDir } = stageMain(false)
     installRegistryCopy(globalDir)
     const res = runPostMerge(main, log, hosts, failingNpmPath())
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('Full sync: `npm root -g` failed (exit 1)')
     expect(res.stdout).not.toContain('not the active install')
-    expect(loggedArgs(log)).toEqual(FULL_SYNC)
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   })
 
   it('TG_POST_MERGE_SYNC=1 forces the full sync past a registry copy, and says why', () => {
@@ -1010,7 +1052,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
   })
 
   it('a TG_POST_MERGE_SYNC value other than 1 does not force the sync', () => {
-    const { main, hosts, log, globalDir } = stageMain()
+    const { main, hosts, log, globalDir } = stageMain(false)
     installRegistryCopy(globalDir)
     const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_SYNC: '0' })
     expect(res.status, res.stderr).toBe(0)

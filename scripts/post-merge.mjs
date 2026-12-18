@@ -753,28 +753,42 @@ function copilotUserHooksDir() {
 
 function gitChangedFiles() {
   const executable = gitExecutable(projectRoot)
-  if (executable === null) return []
+  if (executable === null) return unknownChangedFiles('git was not found on PATH')
   const diff = spawnSync(executable, ['diff-tree', '-r', '--name-only', '--no-commit-id', 'ORIG_HEAD', 'HEAD'], {
     cwd: projectRoot,
     encoding: 'utf8',
   })
-  if (diff.status === 0 && diff.stdout) {
-    return diff.stdout.split(/\r?\n/).filter(Boolean)
-  }
-  return []
+  if (diff.status === 0) return diff.stdout.split(/\r?\n/).filter(Boolean)
+  return unknownChangedFiles(probeFailure(diff))
+}
+
+/** Says why the changed-file list is unknown; the caller reads null as "the lock may have changed". */
+function unknownChangedFiles(why) {
+  console.log(
+    `[token-goat post-merge] Could not list the files this pull changed (${why}), so the dependency step runs as if package-lock.json changed.`,
+  )
+  return null
+}
+
+/** The first stderr line of a failed probe, or its spawn error, bounded to 200 characters. */
+function probeFailure(res) {
+  const firstLine = String(res.stderr ?? '').trim().split(/\r?\n/)[0]
+  return (res.error?.message || firstLine || `exit ${res.status}`).slice(0, 200)
 }
 
 /** True when `cwd` is a linked worktree rather than the main checkout: a linked worktree's git dir is `.git/worktrees/<name>`, apart from the common dir every checkout of the repository shares. */
 function isLinkedWorktree(cwd) {
   const executable = gitExecutable(cwd)
-  if (executable === null) return false
+  // null: git cannot answer, so this is not provably the main checkout.
+  if (executable === null) return null
   const res = spawnSync(executable, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], {
     cwd,
     encoding: 'utf8',
   })
-  if (res.status !== 0 || !res.stdout) return false
+  if (res.status !== 0 || !res.stdout) return null
   const [gitDir, commonDir] = res.stdout.split(/\r?\n/).filter(Boolean)
-  return Boolean(gitDir && commonDir) && path.resolve(gitDir) !== path.resolve(commonDir)
+  if (!gitDir || !commonDir) return null
+  return path.resolve(gitDir) !== path.resolve(commonDir)
 }
 
 /** What npm says about the global token-goat: `{ dir }` with the directory a global `npm install` really lives in, else `{ dir: null, reason }` naming why there is none. `npm install -g .` links the checkout into npm's global root (`npm root -g`), a registry install puts a real copy there, so the realpath says which one the user runs. No dir means npm cannot say or no global token-goat exists: the evidence is missing, not against this checkout. Unbounded in time like `installedLauncher` in src/cli_upgrade.ts: `npm root -g` reads no network and a deadline would only turn a slow machine into a wrong answer. */
@@ -979,7 +993,7 @@ async function main() {
   console.log('[token-goat post-merge] Synchronizing token-goat after git pull/merge...')
 
   // 1. Dependency update if lockfile changed
-  if (changed.includes('package-lock.json')) {
+  if (changed === null || changed.includes('package-lock.json')) {
     const shared = externalNodeModules()
     if (shared !== null) {
       console.log(`[token-goat post-merge] Skipping npm install: node_modules is a link to ${shared}, outside this checkout, and an install here would change it for every checkout sharing it.`)
@@ -1017,7 +1031,14 @@ async function main() {
     console.log(`[token-goat post-merge] Native hook client hydration skipped: ${native.reason}.`)
   }
 
-  if (isLinkedWorktree(projectRoot)) {
+  const linked = isLinkedWorktree(projectRoot)
+  if (linked === null) {
+    console.log(
+      '[token-goat post-merge] The git worktree probe failed, so this is not provably the main checkout: built the bundle only and left the install alone. Run `npm run sync` to sync on purpose.',
+    )
+    return
+  }
+  if (linked) {
     console.log(
       '[token-goat post-merge] Linked worktree: built the bundle only. The installed hooks, shims, worker and index belong to the main checkout, so run `npm run sync` there to move them to a new build.' + (process.env.TG_POST_MERGE_SYNC === '1' ? ' TG_POST_MERGE_SYNC=1 does not lift this stop.' : ''),
     )
