@@ -791,11 +791,15 @@ function isLinkedWorktree(cwd) {
   return path.resolve(gitDir) !== path.resolve(commonDir)
 }
 
-/** What npm says about the global token-goat: `{ dir }` with the directory a global `npm install` really lives in, else `{ dir: null, reason }` naming why there is none. `npm install -g .` links the checkout into npm's global root (`npm root -g`), a registry install puts a real copy there, so the realpath says which one the user runs. No dir means npm cannot say or no global token-goat exists: the evidence is missing, not against this checkout. Unbounded in time like `installedLauncher` in src/cli_upgrade.ts: `npm root -g` reads no network and a deadline would only turn a slow machine into a wrong answer. */
+/** Global token-goat dir from `npm root -g`: no dir is missing evidence, not a verdict; bounded in time. */
 function globalInstallDir() {
+  const NPM_ROOT_TIMEOUT_MS = 20_000
   const launch = npmLaunch(['root', '-g'])
   if (launch === null) return { dir: null, reason: '`npm root -g` could not run because npm-cli.js was not found' }
-  const res = spawnSync(launch.cmd, launch.args, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  const res = spawnSync(launch.cmd, launch.args, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: NPM_ROOT_TIMEOUT_MS, killSignal: 'SIGKILL' })
+  if (res.error && res.error.code === 'ETIMEDOUT') {
+    return { dir: null, reason: `\`npm root -g\` did not answer within ${NPM_ROOT_TIMEOUT_MS / 1000} s` }
+  }
   if (res.status !== 0 || typeof res.stdout !== 'string') {
     return { dir: null, reason: `\`npm root -g\` failed (${res.error ? res.error.message : `exit ${res.status}`})` }
   }

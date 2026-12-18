@@ -969,6 +969,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     const stub = [
       "import { spawnSync } from 'node:child_process'",
       'const args = process.argv.slice(2)',
+      "if (args[0] === 'root' && process.env.TG_STUB_NPM_HANG === '1') { setTimeout(() => process.exit(1), 45_000); await new Promise(() => {}) }",
       "if (args[0] === 'root') {",
       "  process.stderr.write('stub npm: root refused\\n')",
       '  process.exit(1)',
@@ -1041,6 +1042,15 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(res.stdout).not.toContain('not the active install')
     expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   })
+
+  it('reports `npm root -g` as unknown when it does not answer, then does a full sync', () => {
+    const { main, hosts, log, globalDir } = stageMain(false)
+    installRegistryCopy(globalDir)
+    const res = runPostMerge(main, log, hosts, { ...failingNpmPath(), TG_STUB_NPM_HANG: '1' })
+    expect(res.status).toBe(0)
+    expect(res.stdout).toContain('Full sync: `npm root -g` did not answer within 20 s')
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+  }, 60_000)
 
   it('TG_POST_MERGE_SYNC=1 forces the full sync past a registry copy, and says why', () => {
     const { main, hosts, log, globalDir } = stageMain()
