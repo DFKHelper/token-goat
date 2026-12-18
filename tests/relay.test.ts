@@ -10,10 +10,11 @@ import { HARNESS_DETECTION_ENV_KEYS } from './helpers/harness-env.js'
 import { MAX_DOCUMENT_WORK_MILLIS } from '../src/document_refusal.js'
 import { registerHook } from '../src/hook_registry.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { buildEvent, relay, relayInProcess, RELAY_QUEUE_WAIT_MS } from '../src/relay.js'
+import { buildEvent, droppedLateSaveCount, relay, relayInProcess, RELAY_QUEUE_WAIT_MS } from '../src/relay.js'
 import { readStdinJson } from '../src/stdin_json.js'
 import type { HookOutput } from '../src/types.js'
-import { getSessionId, getTranscriptPath } from '../src/session.js'
+import { getSessionId, getTranscriptPath, recordFileRead } from '../src/session.js'
+import { readSessionStateFile } from '../src/session_store.js'
 import type * as StatsModule from '../src/stats.js'
 
 const mockStatProbe: { onHookStat?: () => void } = vi.hoisted(() => ({}))
@@ -261,6 +262,52 @@ describe('relay', () => {
     await relay('pre_tool_use')
     const parsed: unknown = JSON.parse(io.written())
     expect(typeof parsed).toBe('object')
+  })
+})
+
+// Each request keeps its own session state, and an expired request's late save writes nothing.
+describe('relayInProcess per-request session state', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('does not save an expired request that resumes after a later request ran', async () => {
+    let markA: (() => void) | undefined
+    const aStarted = new Promise<void>((resolve) => {
+      markA = resolve
+    })
+    let releaseA: (() => void) | undefined
+    registerHook('pre_tool_use', async (event) => {
+      recordFileRead(String(event.toolInput['file']))
+      if (event.toolInput['hang'] !== true) return { hookType: 'pass' }
+      markA?.()
+      await new Promise<void>((resolve) => {
+        releaseA = resolve
+      })
+      return { hookType: 'pass' }
+    }, { toolName: 'TgLateSaveProbe' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const droppedBefore = droppedLateSaveCount()
+    const first = relayInProcess('pre_tool_use', { session_id: 'late-resume-a', tool_name: 'TgLateSaveProbe', tool_input: { file: 'probe-a-file.txt', hang: true } })
+    await aStarted
+    await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS)
+    await relayInProcess('pre_tool_use', { session_id: 'late-resume-b', tool_name: 'TgLateSaveProbe', tool_input: { file: 'probe-b-file.txt' } })
+    releaseA?.()
+    await first
+    expect(readSessionStateFile('late-resume-a')).toBeNull()
+    expect(JSON.stringify(readSessionStateFile('late-resume-b'))).toContain('probe-b-file.txt')
+    expect(droppedLateSaveCount() - droppedBefore).toBe(1)
+  })
+
+  it('saves the state of a single request that did not expire', async () => {
+    registerHook('pre_tool_use', async (event) => {
+      recordFileRead(String(event.toolInput['file']))
+      return { hookType: 'pass' }
+    }, { toolName: 'TgSingleSaveProbe' })
+    const droppedBefore = droppedLateSaveCount()
+    await relayInProcess('pre_tool_use', { session_id: 'late-single', tool_name: 'TgSingleSaveProbe', tool_input: { file: 'probe-single-file.txt' } })
+    expect(JSON.stringify(readSessionStateFile('late-single'))).toContain('probe-single-file.txt')
+    expect(droppedLateSaveCount() - droppedBefore).toBe(0)
   })
 })
 

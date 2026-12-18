@@ -21,6 +21,7 @@ import { ownGet } from './own_lookup.js'
 import { readStdinJson } from './stdin_json.js'
 import { shouldSuppressDuplicateVscodeHook } from './vscode_duplicate.js'
 import { NATIVE_FALLBACK_ENV, writeHookStdout } from './hook_watchdog.js'
+import { registerReset } from './reset.js'
 
 // Side-effect imports: each registers its handlers with the hook registry; hooks_recovery goes first so its advisory handlers run before any that ends the dispatch loop.
 import './hooks_recovery.js'
@@ -136,6 +137,19 @@ function safeSuggestions(output: HookOutput): HookOutput {
 /** How long after a {@link relayInProcess} call started a call queued behind it waits for it to settle before it runs anyway. A handler that never settles would otherwise stall every later hook call in the host process for good, where the bridges' spawn fallback kills its child after 3000 ms. Set far above what a hook call has been seen to take: of 66,625 `hook:*` rows in this machine's ledger (2026-09-20 to 2026-09-24, Claude Code, Codex and Copilot CLI; each row a whole process lifetime, node startup included) p50 was 98 ms, p99 494 ms, p99.9 2,052 ms and the maximum 31,185 ms, and a document extraction a handler starts may run for MAX_DOCUMENT_WORK_MILLIS on its own, so the wait is that plus 5,000 ms. */
 export const RELAY_QUEUE_WAIT_MS = MAX_DOCUMENT_WORK_MILLIS + 5_000
 
+let droppedLateSaves = 0
+
+/** Saves skipped because the call had expired by the time it resumed; see relayOne. */
+export function droppedLateSaveCount(): number {
+  return droppedLateSaves
+}
+
+function resetDroppedLateSaves(): void {
+  droppedLateSaves = 0
+}
+
+registerReset(resetDroppedLateSaves)
+
 /** One {@link relayInProcess} call's place in the queue. `expired` is set {@link RELAY_QUEUE_WAIT_MS} after it started; `paid` once a later call has started without waiting for it; `root` is the paid call whose hang let this one start while calls before it were still running, if any. */
 interface QueuedCall {
   settled: boolean
@@ -203,7 +217,7 @@ export function relayInProcess(eventName: string, rawPayload: unknown, harnessWa
       for (const waiter of [...waiters]) waiter()
     }, RELAY_QUEUE_WAIT_MS)
     timer.unref()
-    return relayOne(eventName, rawPayload, harnessWaitMs, receivedAt, opts.elapsedMs ?? (() => performance.now()), opts.afterReply, detail, probe).finally(() => {
+    return relayOne(eventName, rawPayload, harnessWaitMs, receivedAt, opts.elapsedMs ?? (() => performance.now()), self, opts.afterReply, detail, probe).finally(() => {
       clearTimeout(timer)
       self.settled = true
       inFlight.splice(inFlight.indexOf(self), 1)
@@ -222,7 +236,7 @@ function hookToolName(rawPayload: unknown): string | undefined {
 }
 
 /** One {@link relayInProcess} call, run once {@link awaitTurn} lets it start. */
-async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: number | undefined, receivedAt: number, elapsedMs: () => number, afterReply?: (work: () => void) => void, detail?: string, probe = false): Promise<string> {
+async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: number | undefined, receivedAt: number, elapsedMs: () => number, turn: Pick<QueuedCall, 'expired'>, afterReply?: (work: () => void) => void, detail?: string, probe = false): Promise<string> {
   if (!isHookEventName(eventName)) {
     return '{}'
   }
@@ -281,10 +295,15 @@ async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: n
       commitPendingContext(stateKey, delivered)
       requeueUndeliveredOwedSessionStart(event, delivered)
     }
-    try {
-      saveSessionState(stateKey)
-    } catch {
-      // fail-soft: a save failure must not block the tool call
+    // Expired: a later call took this turn, so this state is not its own. Skip the save and count it.
+    if (turn.expired) {
+      droppedLateSaves++
+    } else {
+      try {
+        saveSessionState(stateKey)
+      } catch {
+        // fail-soft: a save failure must not block the tool call
+      }
     }
     return serializeOutput(output, event.eventName, harness, event)
   } catch {
