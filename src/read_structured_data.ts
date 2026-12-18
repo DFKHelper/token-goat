@@ -293,7 +293,11 @@ function runQueryCommand(
         }
         return 0
       }
-      const valueText = opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
+      let valueText = opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
+      if ((opts.path === '$' || opts.path === '.') && Buffer.byteLength(valueText, 'utf8') > 16 * 1024) {
+        const outline = outlineJson(value)
+        valueText = opts.json === true ? displaySafeJson(outline, 0) : formatJsonOutline(outline)
+      }
       emit(valueText)
       recordReadStat(kind, fullSourceBytes, valueText, detail)
       return 0

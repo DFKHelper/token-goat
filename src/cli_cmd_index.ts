@@ -5,7 +5,7 @@ type GuardedAction = Parameters<GuardFn>[0]
 
 interface IndexCommandHandlers {
   cmdIndex: GuardedAction
-  cmdMap: GuardedAction
+  cmdMap: (opts: { compact?: boolean; json?: boolean; cwd?: string }) => void
   cmdBridgesStatus: GuardedAction
   cmdCommands: GuardedAction
   cmdMcpServe: GuardedAction
@@ -33,11 +33,15 @@ export function registerIndexCommands(
     .action(guard(handlers.cmdIndex))
 
   program
-    .command('map')
+    .command('map [dir]')
     .description('project overview')
     .option('-c, --compact', 'compact, low-token summary')
     .option('--json', 'emit the project map as JSON instead of text')
-    .action(guard(handlers.cmdMap))
+    .action(
+      guard((dir: string | undefined, opts: { compact?: boolean; json?: boolean }) =>
+        handlers.cmdMap({ ...opts, ...(dir !== undefined ? { cwd: dir } : {}) }),
+      ),
+    )
 
   program
     .command('bridges-status')

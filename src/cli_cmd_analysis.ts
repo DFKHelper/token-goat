@@ -127,8 +127,11 @@ export function registerAnalysisCommands(program: Command, guard: GuardFn): void
     .option('--max-lines <n>', 'max matching lines to print')
     .option('--no-recursive', 'do not descend into subdirectories')
     .option('-C, --context <n>', 'lines of context to show before and after each match')
+    .option('-n, --line-number', 'include line numbers (enabled by default; accepted for grep/rg compatibility)')
+    .option('-A, --after-context <n>', 'lines of context to show after each match')
+    .option('-B, --before-context <n>', 'lines of context to show before each match')
     .option('--symbol', 'annotate each hit with its enclosing symbol (name and kind)')
-    .action((pattern: string, paths: string[] | undefined, opts: { json?: boolean; maxLines?: string; recursive?: boolean; context?: string; symbol?: boolean }) =>
+    .action((pattern: string, paths: string[] | undefined, opts: { json?: boolean; maxLines?: string; recursive?: boolean; context?: string; afterContext?: string; beforeContext?: string; symbol?: boolean }) =>
       runExit(() =>
         runGrep({
           pattern,
@@ -137,6 +140,8 @@ export function registerAnalysisCommands(program: Command, guard: GuardFn): void
           ...(opts.maxLines !== undefined ? { maxLines: requirePositiveInt('--max-lines', opts.maxLines) } : {}),
           ...(opts.recursive === false ? { recursive: false } : {}),
           ...(opts.context !== undefined ? { context: requireNonNegativeInt('--context', opts.context) } : {}),
+          ...(opts.afterContext !== undefined ? { afterContext: requireNonNegativeInt('--after-context', opts.afterContext) } : {}),
+          ...(opts.beforeContext !== undefined ? { beforeContext: requireNonNegativeInt('--before-context', opts.beforeContext) } : {}),
           ...(opts.symbol === true ? { symbol: true } : {}),
         }),
       ),

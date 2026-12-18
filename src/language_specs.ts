@@ -92,7 +92,7 @@ export const LANGUAGE_SPECS = [
   { id: 'terraform', extraction: 'regex', extensions: ['.tf', '.tfvars', '.hcl'], ...DATA, symbolBearing: true, fence: 'hcl' },
   // `.env` and `.env.<suffix>` are matched by parser_types.ts's DOTENV_VARIANT_RE before this table.
   { id: 'env_file', extraction: 'regex', extensions: ['.env'], basenames: ['.envrc'], label: 'env file', ...DATA },
-  { id: 'powershell', extraction: 'regex', extensions: ['.ps1', '.psm1'], label: 'PowerShell', ...CODE, fence: 'powershell' },
+  { id: 'powershell', extraction: 'regex', extensions: ['.ps1', '.psm1', '.psd1'], label: 'PowerShell', ...CODE, fence: 'powershell' },
   // VB.NET, VB6/VBA standard modules, VBScript and VB6 forms. A VB6 class module shares `.cls` with Apex (and LaTeX) and is told apart by content in refineLanguageByContent.
   { id: 'vb', extraction: 'regex', extensions: ['.vb', '.bas', '.vbs', '.frm'], label: 'Visual Basic', ...CODE, fence: 'vb', fenceByExtension: { '.vb': 'vbnet', '.vbs': 'vbscript' } },
   {

@@ -51,6 +51,11 @@ describe('a quoted value with spaces is redacted whole', () => {
     expectUntouched('password "correct horse battery"')
   })
 
+  it('leaves source property and method expressions intact', () => {
+    expectUntouched('privateKeyPem: ctx.ensureKeys().privateKeyPem')
+    expectUntouched('private_key: this.privateKey')
+  })
+
   it('takes linear time on many keywords whose quote is never closed', () => {
     const line = 'password: "x'.repeat(4000)
     const started = performance.now()

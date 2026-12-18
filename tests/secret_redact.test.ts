@@ -868,3 +868,17 @@ describe('mergeNearbyHits hides a key cut in half in every hit it returns', () =
     expect(merged?.endLine).toBe(6)
   })
 })
+
+describe('source call exclusion on long secret key names', () => {
+  it('leaves non-literal method/property expressions unredacted while still redacting literal secrets', () => {
+    const code = 'privateKeyPem: ctx.ensureKeys().privateKeyPem,'
+    const out = redactSecrets(code)
+    expect(out.count).toBe(0)
+    expect(out.text).toBe(code)
+
+    const literal = 'privateKeyPem: "super-secret-pem-literal"'
+    const redacted = redactSecrets(literal)
+    expect(redacted.count).toBe(1)
+    expect(redacted.text).toBe('privateKeyPem: "[REDACTED:generic_secret_assignment]"')
+  })
+})

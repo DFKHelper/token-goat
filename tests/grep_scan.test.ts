@@ -41,6 +41,23 @@ describe('scanGrepText', () => {
     ])
   })
 
+  it('supports independent before and after context limits', () => {
+    const result = scanGrepText('one\ntwo\nhit\nfour\nfive', /hit/u, 1, 0, 2, 1)
+
+    expect(result.hits).toEqual([
+      {
+        line: 3,
+        text: 'hit',
+        context: [
+          { line: 1, text: 'one' },
+          { line: 2, text: 'two' },
+          { line: 3, text: 'hit' },
+          { line: 4, text: 'four' },
+        ],
+      },
+    ])
+  })
+
   it('resets stateful regular expressions between lines', () => {
     const result = scanGrepText('hit\nhit\nhit', /hit/gu, 3, 0)
 

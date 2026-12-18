@@ -23,9 +23,17 @@ interface PendingContext {
  * The hit list is capped at the rows the caller can print; totalCount still
  * counts the complete search so truncation remains truthful.
  */
-export function scanGrepText(text: string, matcher: RegExp | string, maxHits: number, contextLines: number): GrepScanResult {
+export function scanGrepText(
+  text: string,
+  matcher: RegExp | string,
+  maxHits: number,
+  contextLines: number,
+  beforeContext = contextLines,
+  afterContext = contextLines,
+): GrepScanResult {
   const hitLimit = Math.max(0, Math.trunc(maxHits))
-  const contextLimit = Math.max(0, Math.trunc(contextLines))
+  const beforeLimit = Math.max(0, Math.trunc(beforeContext))
+  const afterLimit = Math.max(0, Math.trunc(afterContext))
   const hits: GrepScanHit[] = []
   const preceding: GrepScanLine[] = []
   const pending: PendingContext[] = []
@@ -55,17 +63,17 @@ export function scanGrepText(text: string, matcher: RegExp | string, maxHits: nu
       totalCount++
       if (hits.length < hitLimit) {
         const hit: GrepScanHit = { line: current.line, text: current.text }
-        if (contextLimit > 0) {
+        if (beforeLimit > 0 || afterLimit > 0) {
           hit.context = [...preceding, current]
-          pending.push({ hit, remaining: contextLimit })
+          if (afterLimit > 0) pending.push({ hit, remaining: afterLimit })
         }
         hits.push(hit)
       }
     }
 
-    if (contextLimit > 0 && hits.length < hitLimit) {
+    if (beforeLimit > 0 && hits.length < hitLimit) {
       preceding.push(current)
-      if (preceding.length > contextLimit) preceding.shift()
+      if (preceding.length > beforeLimit) preceding.shift()
     }
 
     if (newline === -1) break

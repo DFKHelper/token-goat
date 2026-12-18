@@ -542,5 +542,6 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
 
 /** Convenience wrapper: parse + eval a path spec in one call. */
 export function queryJson(data: unknown, spec: string): JsonQueryResult {
+  if (spec === '$' || spec === '.') return { fanned: false, items: [data], truncated: false }
   return evalJsonPath(data, parseJsonPath(spec))
 }

@@ -480,7 +480,7 @@ export function registerFormatCommands(program: Command, guard: GuardFn): void {
   program
     .command('json-query <file> <path>')
     .description(
-      "extract one value or a projected/filtered subset from a JSON document by dot-path instead of a raw Read\n\n" +
+        "extract one value or a projected/filtered subset from a JSON document by dot-path instead of a raw Read; use . or $ for the root (large root values are summarized as an outline)\n\n" +
         "file: path to a JSON document or - to read from stdin\n\n" +
         "path grammar: dot-separated keys with optional bracket segments -- [n] index (negative counts from the end), [a:b] [:b] [a:] slice, [*] wildcard " +
         '(projects every element/value), ["key"] for a key holding a dot or space, and filters that keep array elements. ' +

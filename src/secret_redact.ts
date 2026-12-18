@@ -19,8 +19,12 @@ const SOURCE_CALL =
   String.raw`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\(\d{0,3}\)` +
   String.raw`(?:\.[A-Za-z_$][\w$]*(?:\(\d{0,3}\))?)*[;,]?(?!\S)`
 
-/** A bare `token` value is hidden unless it is that call shape (`lexer.next()`) or the type `Token`. */
-const BARE_TOKEN_NOT_SOURCE = String.raw`(?!${SOURCE_CALL})(?!token(?![A-Za-z0-9_]))`
+/** A source call or property-access expression is not a literal secret value. */
+const SOURCE_EXPRESSION =
+  String.raw`(?:${SOURCE_CALL}|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\d{0,3}\))?)+[;,]?(?!\S))`
+
+/** A bare `token` value is hidden unless it is a source expression or the type `Token`. */
+const BARE_TOKEN_NOT_SOURCE = String.raw`(?!${SOURCE_EXPRESSION})(?!token(?![A-Za-z0-9_]))`
 
 /** Separator between a key name and its value: optional quotes around `:` or `=` and a bounded gap. */
 const SECRET_SEPARATOR = String.raw`["']?[ \t]{0,8}[:=][ \t]{0,8}`
@@ -29,8 +33,8 @@ const SECRET_SEPARATOR = String.raw`["']?[ \t]{0,8}[:=][ \t]{0,8}`
 const quotedValue = (quote: string): string =>
   String.raw`(?<=${SECRET_KEY_NAME}${SECRET_SEPARATOR}${quote})(?!\[REDACTED:)(?:\\[^\n]|[^${quote}\\\n]){4,}`
 
-/** A value after a long key name: an optional quote, then the unquoted value. */
-const LONG_NAME_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}["']?)${UNQUOTED_VALUE}`
+/** A value after a long key name: an optional quote, then the unquoted value (excluding source expressions). */
+const LONG_NAME_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}["']?)(?!${SOURCE_EXPRESSION})${UNQUOTED_VALUE}`
 
 /** A value after the bare `token` keyword, excluding source-shaped values. */
 const BARE_TOKEN_VALUE = String.raw`(?<=token${SECRET_SEPARATOR})${BARE_TOKEN_NOT_SOURCE}${UNQUOTED_VALUE}`
