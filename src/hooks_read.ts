@@ -16,6 +16,7 @@ import { escapeHintName, firstLinesCommand, headingTreeParts, hintTarget, hintTa
 import { addSectionReadReceipt } from './served_extent.js'
 import { isInsideRoot, isNodeModulesPath } from './path_containment.js'
 import { fingerprintContent } from './fingerprint.js'
+import { readWindowFromDiskStreaming } from './hooks_read_window_stream.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHARS } from './paths.js'
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
@@ -182,14 +183,52 @@ export function isSessionArtifactFile(filePath: string): boolean {
   return false
 }
 
-/** Bytes in `limit` lines of `filePath` starting at 1-based line `offset`, or Infinity when the file cannot be read. Measured rather than estimated from the line count because a tool result can be one minified line of a megabyte. */
+/** Measured bytes of `limit` lines of `filePath` from 1-based line `offset`; Infinity if unreadable. */
 function lineWindowBytes(filePath: string, offset: number, limit: number): number {
+  if (limit <= 0) return 0
   try {
-    const lines = fs.readFileSync(filePath, 'utf-8').split('\n').slice(offset - 1, offset - 1 + limit)
-    return lines.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf-8') + 1, 0)
+    const text = readWindowFromDiskStreaming(filePath, offset, limit)
+    return text === '' ? 0 : Buffer.byteLength(text, 'utf-8') + 1
   } catch {
     return Infinity
   }
+}
+
+// A stat-keyed entry computed within one coarse timestamp tick (about 2 s) of its file's mtime is never stored.
+const HINT_MEMO_RACY_MS = 2000
+const HINT_MEMO_MAX_ENTRIES = 256
+const surgicalHintMemo = new Map<string, string>()
+const surgicalLineCountMemo = new Map<string, number>()
+
+// Memoizes compute per file identity (path, mtime, size, extra); a cache hit makes no lookup.
+function memoByFileIdentity<T>(
+  memo: Map<string, T>,
+  filePath: string,
+  extra: string,
+  compute: () => T,
+  now: () => number = Date.now,
+): T {
+  const observedAt = now()
+  let mtimeMs: number
+  let key: string
+  try {
+    const st = fs.statSync(hostPathOfIndexKey(filePath))
+    mtimeMs = st.mtimeMs
+    key = JSON.stringify([filePath, st.mtimeMs, st.size, extra])
+  } catch {
+    return compute()
+  }
+  const cached = memo.get(key)
+  if (cached !== undefined) return cached
+  const value = compute()
+  if (observedAt - mtimeMs > HINT_MEMO_RACY_MS) {
+    if (memo.size >= HINT_MEMO_MAX_ENTRIES) {
+      const oldest = memo.keys().next()
+      if (!oldest.done) memo.delete(oldest.value)
+    }
+    memo.set(key, value)
+  }
+  return value
 }
 
 /** Recall hint for a session artifact file. Names a `bash-output --file` command that actually works: the artifact is on disk but not in the bash-output cache, so a bare `bash-output --tail N` (no id/path) or `bash-output <id>` (id is not a cache key) both error. `--file <path>` reads the file and applies the slice. */
@@ -296,6 +335,14 @@ function indexedHintNames(opts: Parameters<typeof querySymbols>[0]): string[] {
 
 /** Generate extension-aware surgical-read hint for a file, gated on hints.min_file_lines_for_hint — files below the threshold return '' since a surgical-read suggestion isn't worth the noise for a file that's already small enough to read whole. */
 function surgicalHint(filePath: string, basename: string, lineCount: number, fileContent?: string): string {
+  if (fileContent !== undefined) return surgicalHintUncached(filePath, basename, lineCount, fileContent)
+  const compute = (): string => surgicalHintUncached(filePath, basename, lineCount)
+  const threshold = loadConfig().hints.min_file_lines_for_hint
+  const extra = JSON.stringify([basename, lineCount, threshold])
+  return memoByFileIdentity(surgicalHintMemo, filePath, extra, compute)
+}
+
+function surgicalHintUncached(filePath: string, basename: string, lineCount: number, fileContent?: string): string {
   if (lineCount < loadConfig().hints.min_file_lines_for_hint) return ''
 
   const isDocFile = /\.(md|mdx|rst|txt)$/i.test(basename)
@@ -461,6 +508,12 @@ export function realSymbolReadHint(filePath: string, shown: string, range?: { st
 }
 
 function lineCountForSurgicalHint(filePath: string, fileStatSize?: number, readText?: () => string): number {
+  if (readText !== undefined) return lineCountUncached(filePath, fileStatSize, readText)
+  const compute = (): number => lineCountUncached(filePath, fileStatSize)
+  return memoByFileIdentity(surgicalLineCountMemo, filePath, String(fileStatSize ?? ''), compute)
+}
+
+function lineCountUncached(filePath: string, fileStatSize?: number, readText?: () => string): number {
   try {
     const onDisk = hostPathOfIndexKey(filePath)
     if (fileStatSize !== undefined && fileStatSize > SLICE_ESTIMATE_SCAN_CAP_BYTES) {
@@ -1108,8 +1161,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     ))
   }
 
-  // Session artifact re-read dedup: tasks/<id>.output and tool-results/<id>.txt On first read of tasks/*.output, emit a proactive hint toward --tail/--grep. On re-reads (either type), inject a diff or "unchanged" denial using the same snapshot logic as doc files.
-  if (isSessionArtifactFile(normalized)) {
+  // Session artifact re-read dedup: tasks/<id>.output and tool-results/<id>.txt On first read of tasks/*.output, emit a proactive hint toward --tail/--grep. On re-reads (either type), inject a diff or "unchanged" denial using the same snapshot logic as doc files. Read-only denials skip Grep: a Grep searches the file and has no window to price.
+  if (event.toolName !== 'Grep' && isSessionArtifactFile(normalized)) {
     if (wasFileFullyReadThisSession(normalized)) {
       // A task output grows while its task runs: a file shown to have changed is never refused as "already read", so it falls through to the read-through path below.
       const artifactKnownChanged = knownChangedSinceRead(event, normalized)

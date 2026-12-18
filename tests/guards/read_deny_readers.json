@@ -475,7 +475,7 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "hooks_read.ts": {
-    "reads": 7,
+    "reads": 6,
     "accessors": 4,
     "reason": "guarded at hooks_read.ts:preReadHandler: asks hookReadDenied before preReadHandlerInner"
   },

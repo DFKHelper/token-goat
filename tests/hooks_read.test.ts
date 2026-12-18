@@ -1,6 +1,7 @@
 import { tempConfigPath } from './helpers/temp-config.js'
 import { createHash } from 'node:crypto'
-import * as fs from 'node:fs'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
@@ -4810,5 +4811,108 @@ describe('an "unchanged since last read" deny states the sha and lines it compar
 
   it('an empty file states its measured sha256 and "0 lines"', () => {
     expect(witnessedFact('')).toBe(' (sha256 ' + sha7('') + ', 0 lines)')
+  })
+
+  function makeArtifactFile(content: string): string {
+    const dir = path.join(os.tmpdir(), 'tool-results')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'tg293-' + Math.random().toString(36).slice(2) + '.txt')
+    fs.writeFileSync(file, content)
+    tmpFiles.push(file)
+    return file
+  }
+
+  it('the artifact size gate denies a Read of a large artifact but not a Grep of it', () => {
+    const artifact = makeArtifactFile('line\n'.repeat(16 * 1024))
+    expect(JSON.stringify(preReadHandler(readEvent(artifact)))).toContain('is large')
+    expect(JSON.stringify(preReadHandler(grepPathEvent(artifact)))).not.toContain('is large')
+  })
+
+  it('a line-window read of a large artifact reads the window, not the whole file', () => {
+    const artifact = makeArtifactFile('line of text\n'.repeat(50 * 1000))
+    const artifactName = path.basename(artifact)
+    const wholeFileReads = vi.spyOn(fs, 'readFileSync')
+    const windowReads = vi.spyOn(fs, 'readSync')
+    // hooks_read.ts reads node:fs through its ESM namespace; sync it so the spies see those calls.
+    syncBuiltinESMExports()
+    try {
+      preReadHandler(readEventWithRange(artifact, 1, 10))
+      const readsOfArtifact = wholeFileReads.mock.calls.filter((call) => String(call[0]).includes(artifactName))
+      expect(readsOfArtifact).toEqual([])
+      expect(windowReads.mock.calls.length).toBeGreaterThan(0)
+      const bytesRead = windowReads.mock.results.reduce(
+        (sum, result) => sum + (typeof result.value === 'number' ? result.value : 0),
+        0,
+      )
+      expect(bytesRead).toBeLessThanOrEqual(64 * 1024)
+    } finally {
+      wholeFileReads.mockRestore()
+      windowReads.mockRestore()
+      syncBuiltinESMExports()
+    }
+  })
+
+  it('surgicalHint memo hits on an unchanged file and misses after a change or a threshold change', async () => {
+    const hooks = await import('../src/hooks_read.js')
+    const configModule = await import('../src/config.js')
+    const file = path.join(os.tmpdir(), 'tg293-memo-' + Math.random().toString(36).slice(2) + '.txt')
+    fs.writeFileSync(file, 'x\n'.repeat(2000))
+    tmpFiles.push(file)
+    // Backdate the mtime past the racy window so the memo stores the value (the racy guard skips a fresh mtime).
+    const settle = (): void => {
+      const settled = new Date(Date.now() - 60000)
+      fs.utimesSync(file, settled, settled)
+    }
+    settle()
+    const realConfig = configModule.loadConfig()
+    const lookups = vi.spyOn(configModule, 'loadConfig')
+    try {
+      hooks.rereadDenyText(file, 1)
+      expect(lookups.mock.calls.length).toBeGreaterThan(0)
+      lookups.mockClear()
+      hooks.rereadDenyText(file, 1)
+      // A hit reads config once, to build its key; a miss would also run the compute, which reads it again.
+      expect(lookups.mock.calls.length).toBe(1)
+      lookups.mockClear()
+      fs.appendFileSync(file, 'y\n')
+      settle()
+      hooks.rereadDenyText(file, 1)
+      expect(lookups.mock.calls.length).toBeGreaterThan(1)
+      lookups.mockClear()
+      lookups.mockImplementation(() => ({ ...realConfig, hints: { ...realConfig.hints, min_file_lines_for_hint: 1 } }))
+      hooks.rereadDenyText(file, 1)
+      expect(lookups.mock.calls.length).toBeGreaterThan(0)
+    } finally {
+      lookups.mockRestore()
+    }
+  })
+
+  it('a Copilot CLI grep of a large artifact reaches the handler with its path and is not denied for size', async () => {
+    const { runAdapter } = await import('../src/hook_adapters.js')
+    const artifact = makeArtifactFile('line\n'.repeat(16 * 1024))
+    let relayed: unknown
+    const io = {
+      early: (): number => 0,
+      relay: async (_event: string, payload: unknown): Promise<string> => {
+        relayed = payload
+        return '{}'
+      },
+    }
+    // The real Copilot CLI shape: toolArgs arrives as a JSON string, not an object.
+    const raw = { toolName: 'grep', toolArgs: JSON.stringify({ pattern: 'line', path: artifact }), sessionId: 'test' }
+    const priorHarness = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+    const priorHooksDir = process.env['TOKEN_GOAT_COPILOT_HOOKS_DIR']
+    try {
+      await runAdapter('copilot_cli', { event: 'preToolUse', input: JSON.stringify(raw) }, io)
+      expect(relayed).toMatchObject({ tool_name: 'Grep', tool_input: { pattern: 'line', path: artifact } })
+      const event = buildEvent('pre_tool_use', relayed as Parameters<typeof buildEvent>[1])
+      expect(event.toolName).toBe('Grep')
+      expect(JSON.stringify(preReadHandler(event))).not.toContain('is large')
+    } finally {
+      if (priorHarness === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+      else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = priorHarness
+      if (priorHooksDir === undefined) delete process.env['TOKEN_GOAT_COPILOT_HOOKS_DIR']
+      else process.env['TOKEN_GOAT_COPILOT_HOOKS_DIR'] = priorHooksDir
+    }
   })
 })
