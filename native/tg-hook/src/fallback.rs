@@ -268,7 +268,7 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
     let event = opts.event.as_deref().unwrap_or("");
     if lane_busy || lane_unusable.is_some() {
         // Every answer writes the route failures from before the lane wait, plus its own note.
-        let busy = deadline::deadline_answer(harness, event, bytes.as_deref()) == deadline::Deadline::Busy;
+        let busy = deadline::lost_answer(harness, event, bytes.as_deref()) == deadline::Deadline::Busy;
         let answer = if busy { Answer::Busy } else { Answer::Safe };
         match lane_unusable {
             Some(why) => {
@@ -687,6 +687,48 @@ mod tests {
         assert_eq!(records, [("safe answer first", "grace")], "an unusable lane folder must give a read-only call the safe answer, its note waited for only the grace");
         assert!(noted.is_empty(), "an unusable lane folder must write no event, not a node route failure; it wrote {noted:?}");
         assert_eq!(lane, 1, "an unusable lane folder must count one note in the laneDir object");
+    }
+
+    /// HAND-DERIVED: a lane-busy call with an unreadable body is busy on Copilot CLI.
+    #[test]
+    fn a_lane_busy_unreadable_body_is_busy_on_copilot_cli() {
+        let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
+        let (records, ended, noted, (busy, _)) = drive_call("lane-busy-unreadable-copilot", "copilot_cli", b"not json", routes);
+        assert!(matches!(ended, Ended::SafeAnswered));
+        assert_eq!(records, [("busy answer first", "deadline")], "a lane-busy call with an unreadable body on copilot_cli must be answered busy; it recorded {records:?}");
+        assert_eq!(noted, ["node-argv"], "a lane-busy call with an unreadable body must write the route failure gathered before its lane wait; it wrote {noted:?}");
+        assert_eq!(busy, 1, "a lane-busy call with an unreadable body must count its one busy answer in the busy object");
+    }
+
+    /// HAND-DERIVED: a lane-busy call with an unreadable body is busy on Claude Code.
+    #[test]
+    fn a_lane_busy_unreadable_body_is_busy_on_claudecode() {
+        let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
+        let (records, ended, noted, (busy, _)) = drive_call("lane-busy-unreadable-claude", "claudecode", b"not json", routes);
+        assert!(matches!(ended, Ended::SafeAnswered));
+        assert_eq!(records, [("busy answer first", "deadline")], "a lane-busy call with an unreadable body on claudecode must be answered busy; it recorded {records:?}");
+        assert_eq!(noted, ["node-argv"], "a lane-busy call with an unreadable body must write the route failure gathered before its lane wait; it wrote {noted:?}");
+        assert_eq!(busy, 1, "a lane-busy call with an unreadable body must count its one busy answer in the busy object");
+    }
+
+    /// HAND-DERIVED: a lane-busy call with an unreadable body stays safe on codex.
+    #[test]
+    fn a_lane_busy_unreadable_body_stays_safe_on_codex() {
+        let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
+        let (records, ended, _, (busy, _)) = drive_call("lane-busy-unreadable-codex", "codex", b"not json", routes);
+        assert!(matches!(ended, Ended::SafeAnswered));
+        assert_eq!(records, [("safe answer first", "deadline")], "a lane-busy call with an unreadable body on codex must keep the safe answer; it recorded {records:?}");
+        assert_eq!(busy, 0, "a lane-busy call with an unreadable body on codex must count no busy answer");
+    }
+
+    /// HAND-DERIVED: a lane-busy read with a readable body keeps its safe answer.
+    #[test]
+    fn a_lane_busy_readable_body_keeps_its_verdict_on_copilot_cli() {
+        let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
+        let (records, ended, _, (busy, _)) = drive_call("lane-busy-readable-copilot", "copilot_cli", br#"{"toolName":"view","toolArgs":{}}"#, routes);
+        assert!(matches!(ended, Ended::SafeAnswered));
+        assert_eq!(records, [("safe answer first", "deadline")], "a lane-busy read on copilot_cli with a readable body must keep the safe answer; it recorded {records:?}");
+        assert_eq!(busy, 0, "a lane-busy read on copilot_cli with a readable body must count no busy answer");
     }
 
     #[test]
