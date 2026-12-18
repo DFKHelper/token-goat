@@ -1170,6 +1170,8 @@ export interface GrepOptions {
   json?: boolean
   recursive?: boolean
   context?: number
+  afterContext?: number
+  beforeContext?: number
   symbol?: boolean
   /** When true, `path` entries are treated as literal pre-expanded file/directory paths and glob characters (*, ?, {) are not expanded again. Set by MCP grep when glob expansion has already been performed before confinement gating. */
   pathsAreLiteral?: boolean
@@ -1218,6 +1220,8 @@ export function runGrep(opts: GrepOptions): number {
   }
   const maxLines = opts.maxLines ?? GREP_MAX_LINES
   const contextLines = opts.context ?? 0
+  const beforeContextLines = opts.beforeContext ?? contextLines
+  const afterContextLines = opts.afterContext ?? contextLines
 
   // An unclosed group or bracket is usually an attempted literal (e.g. `addText(`), so syntax errors fall back to a safe substring scan. Other refusals remain refusals: an unbounded backtracking pattern cannot be interrupted once `test` has started, and the MCP server that reaches here is single-threaded. See regex_guard.ts.
   const guarded = compileGuardedRegex(opts.pattern)
@@ -1239,7 +1243,7 @@ export function runGrep(opts: GrepOptions): number {
       if (text === null) return
       // A lone CR ends a line for the index and the readers, so it is made a line feed before the scan and before the redacted view is cut, keeping both line numberings the index's.
       const scanText = /\r(?!\n)/.test(text) ? text.replace(/\r(?!\n)/g, '\n') : text
-      const scanned = scanGrepText(scanText, matcher, maxLines - hits.length, contextLines)
+      const scanned = scanGrepText(scanText, matcher, maxLines - hits.length, contextLines, beforeContextLines, afterContextLines)
       totalHits += scanned.totalCount
       // Matched on the text as stored and printed from the text redacted whole (line breaks kept, so the indexes agree), so a pattern can still find a line holding a secret while the line it prints, and the context around it, show none.
       const shown = scanned.hits.length === 0 ? [] : redactReadText(scanText).split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l))

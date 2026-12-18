@@ -1,3 +1,5 @@
+import * as path from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import { runCliExitCode } from './helpers/run-cli.js'
@@ -18,7 +20,7 @@ async function runMap(args: string[]): Promise<{ code: number | string | undefin
 
 describe('map optional directory argument', () => {
   it('resolves the positional directory like --cwd', async () => {
-    const subdir = `${process.cwd()}\\src`
+    const subdir = path.join(process.cwd(), 'src')
     const positional = await runMap(['map', '--compact', subdir])
     const globalCwd = await runMap(['--cwd', subdir, 'map', '--compact'])
 
