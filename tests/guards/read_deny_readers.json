@@ -895,9 +895,9 @@
     "reason": "guarded at worker.ts:makeIndexer: indexVerdict runs before indexFileSync; rest is queue files"
   },
   "worker_lifecycle.ts": {
-    "reads": 4,
+    "reads": 6,
     "accessors": 0,
-    "reason": "own state: worker pid, heartbeat, displaced and stamp files in the data directory"
+    "reason": "own state: worker pid, heartbeat, displaced, rss-handoff and cooldown files in the data directory"
   },
   "write_guard_hooks.ts": {
     "reads": 4,
