@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
-import { getDb, isReadOnlyDb, WAL_SIZE_LIMIT_PRAGMA, writeMarkDirFor } from './db.js'
+import { getDb, isReadOnlyDb, registerCloseAllHook, WAL_SIZE_LIMIT_PRAGMA, writeMarkDirFor } from './db.js'
 import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
@@ -915,28 +915,62 @@ function recordStatWriteFailure(kind: string, err: unknown, dir: string = dataDi
 }
 export { recordStatWriteFailure }
 
-// getDb()'s connection to global.db is shared with the indexer and worker and gets db.ts's connectionWaitBudgets busy_timeout on purpose (initConnection): 15000ms in the worker and the CLI, the hook's 250ms in a hook process; telemetry writes (recordStat, recordSemanticQuery) have the opposite contract -- a lost row costs a measurement, never a result, so withTelemetryWriteDb gives each write its own short-budget connection, opened and closed per call, instead of ever waiting out indexing's contention. 200ms is sized against the hook path's own ~65-92ms synchronous cost, not against 15000ms.
+// Telemetry writes wait 200ms on a lock, not 15000ms: a lost row costs a measurement, never a hook's wait.
 const STATS_WRITE_BUSY_TIMEOUT_MS = 200
 
-/** Runs one telemetry write against global.db on its own short-budget connection, opened and closed per call, so a held lock costs the caller STATS_WRITE_BUSY_TIMEOUT_MS rather than the shared connection's 15000ms. Throws whatever the write throws; a served read-only database skips the write. */
+/** The reused global.db connection, keyed by path: the column probes cache per connection object. */
+let telemetryConnection: { dbPath: string; db: SqliteDatabase } | undefined
+
+/** Drops the reused telemetry connection; a close failure is ignored, the handle is dropped either way. */
+function closeTelemetryConnection(): void {
+  const held = telemetryConnection
+  telemetryConnection = undefined
+  if (held === undefined) return
+  try {
+    held.db.close()
+  } catch {
+    // Best-effort: nothing else to do with a close failure on our own connection.
+  }
+}
+// Not perRequest: the hook server keeps the connection across requests; a reset still closes it.
+registerReset(closeTelemetryConnection)
+// closeAllDbs closes it too: an open handle blocks removing the data dir on Windows.
+registerCloseAllHook(closeTelemetryConnection)
+
+/** Runs one telemetry write on the reused short-budget global.db connection; throws what the write throws. */
 export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void {
-  // getGlobalDb() ensures schema/migrations exist via the shared connection first -- a rare, idempotent bootstrap step left on whatever budget connectionWaitBudgets gives the process (short in a hook, patient elsewhere) rather than given a second timeout regime.
+  // getGlobalDb() bootstraps the schema on the shared connection's own wait budget, not a second one.
   getGlobalDb()
   const dbPath = path.join(dataDir(), 'global.db')
-  // Served read-only (db.ts's allowReadOnlyIndex): the row has nowhere to go, and the run has already said stats are not recorded.
+  // Served read-only (allowReadOnlyIndex): the row has nowhere to go and stats are already off.
   if (isReadOnlyDb(dbPath)) return
-  const db = new Database(dbPath, { timeout: STATS_WRITE_BUSY_TIMEOUT_MS })
+  // Reused on STATS_WRITE_BUSY_TIMEOUT_MS, not getDb()'s wait: a held lock costs one short budget.
+  if (telemetryConnection === undefined || telemetryConnection.dbPath !== dbPath) {
+    // The connection to another path is closed before its handle is replaced.
+    const previous = telemetryConnection
+    telemetryConnection = undefined
+    try {
+      previous?.db.close()
+    } catch {
+      // Best-effort: the old handle is dropped either way.
+    }
+    telemetryConnection = { dbPath, db: new Database(dbPath, { timeout: STATS_WRITE_BUSY_TIMEOUT_MS }) }
+  }
+  const db = telemetryConnection.db
   try {
     db.pragma(WAL_SIZE_LIMIT_PRAGMA)
-    // A telemetry row under WAL: NORMAL drops the flush to disk on every commit, measured at 1.4ms of each hook's 1.45ms insert, and can lose only the latest rows to a power cut, never corrupt the file. Outside WAL it could, so the default stays there.
+    // NORMAL under WAL can lose the latest commits on power loss, never corrupt; other modes can.
     if (String(db.pragma('journal_mode', { simple: true })).toLowerCase() === 'wal') db.pragma('synchronous = NORMAL')
     write(db)
-  } finally {
+  } catch (e) {
+    // A failed write drops the reused connection, so the next write opens a fresh one.
+    telemetryConnection = undefined
     try {
       db.close()
     } catch {
-      // Best-effort: nothing else to do with a close failure on our own connection.
+      // Best-effort: the failed handle is dropped either way.
     }
+    throw e
   }
 }
 
@@ -955,6 +989,13 @@ export function statsHasAttributionColumns(db: SqliteDatabase): boolean {
   _attributionColumnsByDb.set(db as unknown as object, present)
   return present
 }
+
+// One refused burst samples holders once per kind a second: each sample rescans the write marks.
+const LOCK_HOLDER_SAMPLE_MIN_INTERVAL_MS = 1000
+// limit: per-process map. revisit-when: a report needs every refused write's holders.
+const lastLockHolderSampleAt = new Map<string, number>()
+// Not perRequest: a reset starts a fresh sample window.
+registerReset(() => lastLockHolderSampleAt.clear())
 
 /** Record a stat event in the global database. Silently no-ops on any error so hook paths are never blocked. Pass `_testDb` in tests to inject a pre-initialized database. */
 export function recordStat(
@@ -1014,8 +1055,15 @@ export function recordStat(
   } catch (e) {
     // Best-effort — never block the hook path. The write is still lost, but recordStatWriteFailure gives it somewhere to land that does not share fate with the database that just refused it.
     recordStatWriteFailure(kind, e)
-    // Not throttled like the line above, so the per-holder counts are real; runs only when a lock refused the write, never on the success path.
-    if (isLockContention(e)) recordLockHolders(dataDir(), kind)
+    // Lock-refused writes sample holders, at most one per kind per second: the counts are sampled.
+    if (isLockContention(e)) {
+      const last = lastLockHolderSampleAt.get(kind)
+      const now = Date.now()
+      if (last === undefined || now - last < 0 || now - last >= LOCK_HOLDER_SAMPLE_MIN_INTERVAL_MS) {
+        lastLockHolderSampleAt.set(kind, now)
+        recordLockHolders(dataDir(), kind)
+      }
+    }
   }
 }
 

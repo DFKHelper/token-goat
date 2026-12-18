@@ -279,7 +279,7 @@ function appendCapped(file: string, entry: string, now: number): void {
   atomicWriteText(file, marker + kept.map((l) => `${l}\n`).join('') + entry)
 }
 
-/** Append one line to lock-holders.log under `dir` naming the stat kind whose write a lock refused and the kinds of every live marker at that moment (a list of none means unmarked). Never throws and is never time-throttled: each failure is a line, so the counts a report reads are real. */
+/** Append one line to lock-holders.log under `dir` naming the stat kind whose write a lock refused and the kinds of every live marker at that moment (a list of none means unmarked). Never throws. recordStat samples its calls at most once per kind per second, so the counts a report reads are a sample for those callers. */
 export function recordLockHolders(dir: string, failingKind: string, now: number = Date.now()): void {
   try {
     const marks = liveWriteMarks(dir, now)

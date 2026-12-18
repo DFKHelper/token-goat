@@ -932,9 +932,23 @@ export function closeAllDbs(): void {
   closeAllDbsCollect()
 }
 
+const closeAllHooks = new Set<() => void>()
+
+/** Adds a close that closeAllDbsCollect also runs, for a connection a module holds outside this cache. */
+export function registerCloseAllHook(fn: () => void): void {
+  closeAllHooks.add(fn)
+}
+
 /** As {@link closeAllDbs}, which discards close errors, but returns them: every handle is still attempted and the cache cleared, so a caller that must not lose a failure (a test fixture's teardown) can report it after the rest of its own cleanup ran. */
 export function closeAllDbsCollect(): unknown[] {
   const errors: unknown[] = []
+  for (const hook of closeAllHooks) {
+    try {
+      hook()
+    } catch (err) {
+      errors.push(err)
+    }
+  }
   try {
     _emptyIndex?.close()
   } catch (err) {

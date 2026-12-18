@@ -1,10 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as path from 'node:path'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
-import Database from '../src/sqlite_driver.js'
+import { randomUUID } from 'node:crypto'
+import Database, { type SqliteDatabase } from '../src/sqlite_driver.js'
 import { closeAllDbs, getDb } from '../src/db.js'
-import { dataDirForHome, globalDbPath } from '../src/constants.js'
+import { LOCK_HOLDER_LOG_NAME } from '../src/db_write_marks.js'
+import { dataDir, dataDirForHome, globalDbPath } from '../src/constants.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { readUnmappedInputKeys, recordUnmappedPathKeys } from '../src/input_key_drift.js'
 import {
@@ -30,6 +32,7 @@ import {
   rollupAndPruneStats,
   pruneTestIsolationLeakRows,
   maybeRunStatsMaintenance,
+  withTelemetryWriteDb,
 } from '../src/stats.js'
 import { renderStats as _renderStats, renderShortStats as _renderShortStats, _useRichStats } from '../src/stats_report.js'
 
@@ -1159,5 +1162,59 @@ describe('_useRichStats', () => {
     Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true })
     process.env['NO_COLOR'] = '1'
     expect(_useRichStats()).toBe(false)
+  })
+})
+
+describe('telemetry writes reuse one connection, and lock-holder samples are throttled', () => {
+  it('recordStat hands 200 writes the same telemetry connection', () => {
+    const spy = vi.spyOn(Database.prototype, 'prepare')
+    try {
+      for (let i = 0; i < 200; i++) recordStat('reuse-probe')
+      const writers = spy.mock.calls.flatMap((args, i) => (/INSERT INTO stats \(/.test(String(args[0])) ? [spy.mock.contexts[i]] : []))
+      expect(writers.length).toBeGreaterThan(0)
+      expect(new Set(writers).size).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('a write that throws drops the reused connection and still rethrows', () => {
+    const seen: SqliteDatabase[] = []
+    withTelemetryWriteDb((db) => { seen.push(db) })
+    expect(() => withTelemetryWriteDb((db) => { seen.push(db); throw new Error('boom') })).toThrow('boom')
+    withTelemetryWriteDb((db) => { seen.push(db) })
+    expect(seen).toHaveLength(3)
+    expect(seen[2]).not.toBe(seen[1])
+  })
+
+  it('lock-holder samples are taken at most one per kind per second', () => {
+    const t0 = Date.now()
+    const tag = `lock-sample-${randomUUID().slice(0, 8)}`
+    const kind = `hook:${tag}`
+    // A connection whose every statement is refused as locked, so recordStat takes its contention branch.
+    const refusing = {
+      prepare: () => {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
+      },
+    } as unknown as SqliteDatabase
+    const logPath = path.join(dataDir(), LOCK_HOLDER_LOG_NAME)
+    const samples = (sampleTag: string): number =>
+      fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').split('\n').filter((line) => line.includes(sampleTag)).length : 0
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(t0)
+      for (let i = 0; i < 10; i++) recordStat(kind, 0, 0, refusing)
+      expect(samples(tag)).toBe(1)
+      vi.setSystemTime(t0 + 999)
+      recordStat(kind, 0, 0, refusing)
+      expect(samples(tag)).toBe(1)
+      vi.setSystemTime(t0 + 1000)
+      recordStat(kind, 0, 0, refusing)
+      expect(samples(tag)).toBe(2)
+      recordStat(`${kind}-b`, 0, 0, refusing)
+      expect(samples(tag)).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
