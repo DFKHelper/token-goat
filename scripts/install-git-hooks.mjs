@@ -1,5 +1,5 @@
 /** `prepare` hook: wire up lefthook's git hooks for a development checkout. Runs `lefthook install` when lefthook is actually present, and skips quietly when it isn't. The skip matters because npm runs `prepare` for more than the dev-checkout case it was added for. `npm install -g .` runs it in a context without this project's node_modules/.bin on PATH, so a bare `lefthook install` dies with "'lefthook' is not recognized" and fails the global install that CLAUDE.md prescribes as the dogfood step for every CLI/hook change. Installing token-goat as a dependency has the same shape: no devDependencies, and no git repo to hook. Skipping is deliberately conditioned on lefthook being *absent*, not on the command failing. A developer whose `lefthook install` genuinely breaks still gets a hard error, because these hooks were decorative once already -- configured in lefthook.yml but never installed, so every guard in it silently did nothing -- and swallowing failures here is how that recurs. */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -64,14 +64,58 @@ if (probe.linked) {
 
 // npm's Windows shim is a .cmd batch file, which Node refuses to spawn without a shell. Quote the path in that case, since `shell: true` re-parses the command string and the path can contain spaces (a checkout under "C:\Program Files", a user profile with a space in the name).
 const needsShell = /\.(cmd|bat)$/i.test(bin)
-const lefthookTimeoutMs = deadlineMs('TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS', 60_000)
-const result = spawnSync(needsShell ? `"${bin}"` : bin, ['install'], {
-  stdio: 'inherit',
-  shell: needsShell,
-  timeout: lefthookTimeoutMs,
-  killSignal: 'SIGKILL',
-})
-if (result.error && result.error.code === 'ETIMEDOUT') {
-  console.error(`install-git-hooks: \`lefthook install\` did not finish within ${lefthookTimeoutMs} ms`)
+// Signals that end a running lefthook tree before this script exits, so a detached child cannot outlive it.
+const ENDING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
+
+// End the tree rooted at `child`: taskkill /T while the Windows shell is still alive, else the POSIX process group.
+function endTree(child) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', timeout: 10_000, killSignal: 'SIGKILL' })
+    return
+  }
+  if (Number.isInteger(child.pid) && child.pid > 1) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch (err) {
+      if (err.code !== 'ESRCH') throw err
+    }
+  }
 }
-process.exit(result.status ?? 1)
+
+// Run `lefthook install`, ending its whole tree if it outlives `timeoutMs`. Resolves with { timedOut }, { error } or { status, signal }.
+function runLefthook(command, shell, timeoutMs) {
+  return new Promise((resolve) => {
+    // owner: this script; dies when lefthook exits, at the deadline, or on a signal in ENDING_SIGNALS
+    const child = spawn(command, ['install'], { stdio: 'inherit', shell, detached: process.platform !== 'win32' })
+    for (const signal of ENDING_SIGNALS) {
+      process.on(signal, () => {
+        endTree(child)
+        process.exit(1)
+      })
+    }
+    const timer = setTimeout(() => {
+      endTree(child)
+      resolve({ timedOut: true })
+    }, timeoutMs)
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      resolve({ error })
+    })
+    child.on('exit', (status, signal) => {
+      clearTimeout(timer)
+      resolve({ status, signal })
+    })
+  })
+}
+
+const lefthookTimeoutMs = deadlineMs('TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS', 60_000)
+const outcome = await runLefthook(needsShell ? `"${bin}"` : bin, needsShell, lefthookTimeoutMs)
+if (outcome.timedOut) {
+  console.error(`install-git-hooks: \`lefthook install\` did not finish within ${lefthookTimeoutMs} ms`)
+  process.exit(1)
+}
+if (outcome.error) {
+  console.error(`install-git-hooks: \`lefthook install\` did not start: ${outcome.error.message}`)
+  process.exit(1)
+}
+process.exit(outcome.status ?? 1)

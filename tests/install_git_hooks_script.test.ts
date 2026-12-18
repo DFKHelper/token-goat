@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
+import { killIfCommandLine } from './helpers/kill_if_command_line.js'
+import { waitGone } from './helpers/process_alive.js'
 
 const SCRIPT_SRC = path.resolve(__dirname, '..', 'scripts', 'install-git-hooks.mjs')
 
@@ -134,4 +136,42 @@ describe('prepare / install-git-hooks.mjs', () => {
     expect(stderr).toMatch(/skipped lefthook install: could not tell whether this is a linked worktree \(git rev-parse exited 128: .+\); run npm run prepare to retry/)
     expect(fs.existsSync(marker)).toBe(false)
   })
+
+  it('ends the whole lefthook process tree and exits 1 when lefthook outlives its deadline', async () => {
+    const pidFile = path.join(root, 'stub-pid.txt')
+    writeHungLefthook(root, pidFile)
+    let stubPid = 0
+    try {
+      // A file, not a pipe: the hung stub inherits stdio and would keep a pipe open past spawnSync.
+      const errFd = fs.openSync(path.join(root, 'lefthook.err'), 'w')
+      const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'install-git-hooks.mjs')], {
+        cwd: root,
+        env: { ...CLEAN_ENV, TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS: '300' },
+        stdio: ['ignore', 'ignore', errFd],
+        timeout: 30_000,
+        killSignal: 'SIGKILL',
+      })
+      fs.closeSync(errFd)
+      expect(r.status).toBe(1)
+      expect(fs.readFileSync(path.join(root, 'lefthook.err'), 'utf8')).toContain('did not finish within 300 ms')
+      stubPid = Number(fs.readFileSync(pidFile, 'utf8'))
+      expect(await waitGone(stubPid)).toBe(true)
+    } finally {
+      if (stubPid > 1) killIfCommandLine(stubPid, (commandLine) => commandLine.includes(pidFile))
+    }
+  })
 })
+
+/** Write a lefthook shim that starts a child, records the child's pid in `pidFile`, and never exits. */
+function writeHungLefthook(projectDir: string, pidFile: string): void {
+  const binDir = path.join(projectDir, 'node_modules', '.bin')
+  fs.mkdirSync(binDir, { recursive: true })
+  if (process.platform === 'win32') {
+    const code = "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(function () {}, 1000)"
+    fs.writeFileSync(path.join(binDir, 'lefthook.cmd'), `@"${process.execPath}" -e "${code}" "${pidFile}"\r\n`)
+  } else {
+    const shim = path.join(binDir, 'lefthook')
+    fs.writeFileSync(shim, `#!/bin/sh\nsleep 600 &\necho $! > "${pidFile}"\nwait\n`)
+    fs.chmodSync(shim, 0o755)
+  }
+}
