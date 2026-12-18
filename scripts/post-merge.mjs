@@ -791,9 +791,15 @@ function isLinkedWorktree(cwd) {
   return path.resolve(gitDir) !== path.resolve(commonDir)
 }
 
+/** Deadline for `npm root -g`: `TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS` when a positive integer, else 20 s. */
+export function npmRootTimeoutMs(env = process.env) {
+  const ms = Number(env.TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS)
+  return Number.isInteger(ms) && ms > 0 ? ms : 20_000
+}
+
 /** Global token-goat dir from `npm root -g`: no dir is missing evidence, not a verdict; bounded in time. */
 function globalInstallDir() {
-  const NPM_ROOT_TIMEOUT_MS = 20_000
+  const NPM_ROOT_TIMEOUT_MS = npmRootTimeoutMs()
   const launch = npmLaunch(['root', '-g'])
   if (launch === null) return { dir: null, reason: '`npm root -g` could not run because npm-cli.js was not found' }
   const res = spawnSync(launch.cmd, launch.args, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: NPM_ROOT_TIMEOUT_MS, killSignal: 'SIGKILL' })

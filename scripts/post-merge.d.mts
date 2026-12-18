@@ -43,6 +43,8 @@ export function hydrateNativeHookClient(options?: {
 
 export function makeBundleExecutable(file: string, platform?: NodeJS.Platform): void
 
+export function npmRootTimeoutMs(env?: NodeJS.ProcessEnv): number
+
 export function selectSurvivors(
   rows: readonly ProcessRow[],
   rootPid: number,

@@ -9,6 +9,7 @@ import {
   PROCESS_TERMINATE_SCRIPT,
   drainWindowsOwnedTree,
   killVerifiedSurvivors,
+  npmRootTimeoutMs,
   selectSurvivors,
   shouldKillSurvivor,
 } from '../scripts/post-merge.mjs'
@@ -1046,11 +1047,21 @@ describe('post-merge sync in a checkout that is not the active install', () => {
   it('reports `npm root -g` as unknown when it does not answer, then does a full sync', () => {
     const { main, hosts, log, globalDir } = stageMain(false)
     installRegistryCopy(globalDir)
-    const res = runPostMerge(main, log, hosts, { ...failingNpmPath(), TG_STUB_NPM_HANG: '1' })
+    const res = runPostMerge(main, log, hosts, { ...failingNpmPath(), TG_STUB_NPM_HANG: '1', TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '300' })
     expect(res.status).toBe(0)
-    expect(res.stdout).toContain('Full sync: `npm root -g` did not answer within 20 s')
+    expect(res.stdout).toContain('Full sync: `npm root -g` did not answer within 0.3 s')
     expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   }, 60_000)
+
+  it('reads the npm root deadline from its env override only when it is a positive integer, else 20 s', () => {
+    expect(npmRootTimeoutMs({})).toBe(20_000)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '' })).toBe(20_000)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: 'abc' })).toBe(20_000)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '0' })).toBe(20_000)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '-300' })).toBe(20_000)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '1.5' })).toBe(20_000)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '300' })).toBe(300)
+  })
 
   it('skips the sync after an amend, leaving the log untouched', () => {
     const { main, hosts, log, globalDir } = stageMain(false)
