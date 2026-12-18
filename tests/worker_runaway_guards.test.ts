@@ -4,7 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import type * as ChildProcess from 'node:child_process'
 
-import Database from 'better-sqlite3'
+import Database, { type SqliteDatabase } from '../src/sqlite_driver.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as Preflight from '../src/embed_preflight.js'
@@ -39,7 +39,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 })
 
 const dirs: string[] = []
-const lockHandles: Database.Database[] = []
+const lockHandles: SqliteDatabase[] = []
 let savedEmbeddingEnv: string | undefined
 
 function scratch(): string {

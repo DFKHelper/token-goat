@@ -43,7 +43,7 @@ export function applyIndexingPriorityTo(pid: number): boolean {
   }
   if (process.platform === 'linux' && priority > os.constants.priority.PRIORITY_NORMAL) {
     try {
-      execFileSync('ionice', ['-c', '3', '-p', String(pid)], { timeout: 250, stdio: 'ignore' })
+      execFileSync('ionice', ['-c', '3', '-p', String(pid)], { timeout: 250, killSignal: 'SIGKILL', stdio: 'ignore' })
     } catch {
       // Optional on hosts without ionice or permission to change I/O scheduling.
     }

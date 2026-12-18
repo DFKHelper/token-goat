@@ -53,6 +53,16 @@ const EXEMPT: readonly Exemption[] = [
     valueContains: 'nodeOptions',
     reason: 'hintFor takes the complete NODE_OPTIONS from its caller, and the first row must run the bundle WITHOUT the permission filter to show the flake the second row closes; the second row passes the filter explicitly.',
   },
+  {
+    file: 'tests/resident_process.test.ts',
+    valueContains: "'--trace-warnings'",
+    reason: 'Pure unit test of withResidentHeapCap; never spawns a child process.',
+  },
+  {
+    file: 'tests/resident_process.test.ts',
+    valueContains: 'nodeOptions',
+    reason: 'Pure parameterized unit test of withResidentHeapCap; never spawns a child process.',
+  },
 ]
 
 function constString(expr: ts.Expression | undefined, decls: ReadonlyMap<string, readonly ts.Expression[]>): string | undefined {
