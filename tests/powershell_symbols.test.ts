@@ -2,11 +2,12 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type * as Constants from '../src/constants.js'
 
 const dbState = vi.hoisted(() => ({ path: '' }))
 
 vi.mock('../src/constants.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/constants.js')>()
+  const actual = await importOriginal<typeof Constants>()
   return { ...actual, globalDbPath: () => dbState.path }
 })
 
