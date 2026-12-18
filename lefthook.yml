@@ -20,10 +20,11 @@ pre-commit:
       priority: 2
       run: node scripts/prepush-green.mjs run typecheck:tests --publish index -- npm run typecheck:tests
       glob: "**/*.ts"
-    # The three checks below are the ones CI ran that nothing local did, which is the only way a green push could still turn the build red. They carry no glob on purpose, unlike the checks above: the extension compiles against its own package.json and tsconfig, and a secret can land in a .env, a .json or a fixture as easily as in a .ts file, so a TypeScript glob would let exactly the commits that break them through. Together they cost about seven seconds against the tier's existing minute.
+    # The three checks below are the ones CI ran that nothing local did, which is the only way a green push could still turn the build red. The two vscode checks glob their inputs, not only .ts: vscode-extension/** (the extension's sources, tests, configs and package.json), the root package.json (its npm scripts are what run), the root package-lock.json (a lock input the scripts do not read), and this file (the run: lines live here). secrets stays unglobbed: a secret can land in a .env, a .json or a fixture as easily as in a .ts file. Together they cost about seven seconds against the tier's existing minute.
     ts-typecheck-vscode:
       priority: 2
       run: npm run typecheck:vscode-extension && npm run typecheck:vscode-extension:tests
+      glob: "{vscode-extension/**,package.json,package-lock.json,lefthook.yml}"
     # Glob'd to the lockfile because that is the only thing that changes which tarballs get verified, and the check costs a round trip to the registry for every resolved package. A commit that does not move the lockfile cannot change the answer, so it does not pay for it.
     dependency-signatures:
       priority: 3
@@ -32,6 +33,7 @@ pre-commit:
     vscode-extension-tests:
       priority: 3
       run: npm run test:vscode-extension
+      glob: "{vscode-extension/**,package.json,package-lock.json,lefthook.yml}"
     secrets:
       priority: 3
       # Wrapped for the same reason as the guards below, plus one of its own: the wrapper hard-fails when gitleaks is absent rather than passing, so the gate cannot quietly stop existing. See the script's header.
