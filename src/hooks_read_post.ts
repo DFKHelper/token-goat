@@ -110,7 +110,7 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
       const cwd = getCwd(event) ?? process.cwd()
       const project = findProject(cwd) ?? makeProjectAt(cwd)
       const source = readEvidenceFileText(normalized)
-      if (source !== null) recordEvidence({ projectRoot: project.root, source: normalized, representation: 'file', text: source })
+      if (source !== null) recordEvidence({ projectRoot: project.root, source: normalized, representation: 'file', text: source, sessionKey: sessionStateKey(event) })
     } catch {
       // Evidence is best-effort; it must never affect the completed Read.
     }

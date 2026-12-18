@@ -83,18 +83,24 @@ function setCorruptCacheAside(): boolean {
 }
 
 /** Read-modify-write of the cache under a cross-process lock, written through a temp file and rename so a concurrent reader never sees a torn file. Every hook is its own process, so an unlocked rewrite loses a concurrent record. Writes nothing when the file could not be read (it would drop what it holds) or the lock was not won in time: evidence caching is an optimization and must never block the caller. A file that does not parse is kept aside, then replaced. */
-function updateCache(change: (entries: EvidenceEntry[]) => EvidenceEntry[]): void {
+function updateCache(
+  change: (entries: EvidenceEntry[]) => EvidenceEntry[],
+  opts: { waitMs?: number; onContended?: () => void } = {},
+): boolean {
   try {
     ensureDirSync(dataDir())
     // limit: a record is dropped when the lock stays held past the wait revisit-when: evidence misses show up under parallel sessions
-    withFileLock(`${cachePath()}.lock`, () => {
+    const wrote = withFileLock(`${cachePath()}.lock`, () => {
       const current = readCache()
-      if (current.state === 'unreadable') return
-      if (current.state === 'corrupt' && !setCorruptCacheAside()) return
+      if (current.state === 'unreadable') return false
+      if (current.state === 'corrupt' && !setCorruptCacheAside()) return false
       atomicWriteText(cachePath(), JSON.stringify(change(current.entries).slice(0, MAX_ENTRIES)))
-    })
+      return true
+    }, opts)
+    return wrote === true
   } catch {
     // Evidence caching is an optimization and must never block the caller.
+    return false
   }
 }
 
@@ -107,13 +113,59 @@ export function readEvidenceFileText(filePath: string): string | null {
   return Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES ? null : text
 }
 
+// How long a hook waits on another process's cache write before it skips the record.
+const EVIDENCE_LOCK_WAIT_MS = 100
+// A file modified this recently may change again within one timestamp tick, so its stat is not trusted.
+const RACY_WINDOW_MS = 2000
+// limit: 512 remembered file states revisit-when: a resident hook process reads over 512 files in one session
+const RECORDED_FILE_STATES_MAX = 512
+// Keys of file states already written for a session; a repeat of one returns before hashing.
+const recordedFileStates = new Set<string>()
+let evidenceLockSkips = 0
+
+/** Records this process skipped because another process held the cache lock past its wait. */
+export function evidenceLockSkipCount(): number {
+  return evidenceLockSkips
+}
+
+/** The stat a file state is keyed on; null when it cannot be read, which records again. */
+function fileState(
+  source: string,
+  sessionKey: string,
+  now = Date.now(),
+): { key: string; racy: boolean } | null {
+  try {
+    const stat = fs.statSync(hostPathOfIndexKey(source))
+    return {
+      key: JSON.stringify([cachePath(), sessionKey, source, stat.mtimeMs, stat.size]),
+      racy: now - stat.mtimeMs < RACY_WINDOW_MS,
+    }
+  } catch {
+    // Unknown freshness records again.
+    return null
+  }
+}
+
+function rememberFileState(key: string): void {
+  if (recordedFileStates.size >= RECORDED_FILE_STATES_MAX) {
+    const oldest = recordedFileStates.values().next().value
+    if (oldest !== undefined) recordedFileStates.delete(oldest)
+  }
+  recordedFileStates.add(key)
+}
+
 export function recordEvidence(input: {
   projectRoot: string
   source: string
   representation: EvidenceRepresentation
   text: string
+  sessionKey?: string
 }): EvidenceEntry | null {
   if (Buffer.byteLength(input.text, 'utf8') > MAX_TEXT_BYTES) return null
+  const state = input.representation === 'file' && input.sessionKey !== undefined
+    ? fileState(input.source, input.sessionKey)
+    : null
+  if (state !== null && recordedFileStates.has(state.key)) return null
   const contentHash = hash(input.text)
   // redactSecrets is keyword-driven, so on a dotenv file it catches `API_KEY=...` and misses `DEBUG=true` or any value whose key name does not look like a secret -- a partial redaction, which reads as handled and is not. Apply the file-type rule first: in a dotenv file every value is secret regardless of its key. See dotenv_redact.ts.
   const text = redactSecrets(redactIfDotenv(input.source, input.text)).text
@@ -129,14 +181,18 @@ export function recordEvidence(input: {
     text,
     createdAt: Date.now(),
   }
-  updateCache((entries) => [
+  const wrote = updateCache((entries) => [
     entry,
     ...entries.filter((candidate) =>
       candidate.projectRoot !== projectRoot ||
       candidate.source !== source ||
       candidate.representation !== input.representation,
     ),
-  ])
+  ], {
+    waitMs: EVIDENCE_LOCK_WAIT_MS,
+    onContended: () => { evidenceLockSkips += 1 },
+  })
+  if (wrote && state !== null && !state.racy) rememberFileState(state.key)
   return entry
 }
 

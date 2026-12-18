@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as UtilTypes from '../src/util.js'
 
 let testDataDir = ''
 
@@ -12,8 +13,15 @@ vi.mock('../src/constants.js', async (importOriginal) => {
   return { ...original, dataDir: () => testDataDir }
 })
 
+vi.mock('../src/util.js', async (importOriginal) => {
+  const original = await importOriginal<typeof UtilTypes>()
+  return { ...original, atomicWriteText: vi.fn(original.atomicWriteText), withFileLock: vi.fn(original.withFileLock) }
+})
+
+import { atomicWriteText, withFileLock } from '../src/util.js'
 import {
   buildDeltaCapsule,
+  evidenceLockSkipCount,
   findVerifiedFileEvidence,
   recordEvidence,
   searchEvidence,
@@ -182,5 +190,118 @@ describe('workspace evidence cache survives a damaged file', () => {
     const project = path.join(testDataDir, 'project')
     record(project, 'one.md', 'first entry text')
     expect(fs.readdirSync(testDataDir).sort()).toEqual(['workspace-evidence.json'])
+  })
+})
+
+describe('recordEvidence skips a file state its session already recorded', () => {
+  const session = 'session-memo'
+  const longAgo = (): Date => new Date(Date.now() - 3_600_000)
+  const sample = (name: string, body: string, mtime: Date): string => {
+    const file = path.join(testDataDir, name)
+    fs.writeFileSync(file, body)
+    fs.utimesSync(file, mtime, mtime)
+    return file
+  }
+  const record = (file: string, text: string, sessionKey = session) =>
+    recordEvidence({ projectRoot: testDataDir, source: file, representation: 'file', text, sessionKey })
+  const writes = (): number => vi.mocked(atomicWriteText).mock.calls.length
+
+  beforeEach(() => {
+    vi.mocked(atomicWriteText).mockClear()
+    vi.mocked(withFileLock).mockClear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('does no lock and no write for a repeat of the same session, path, mtime and size', () => {
+    const file = sample('a.txt', 'alpha', longAgo())
+    record(file, 'alpha')
+    expect(writes()).toBe(1)
+    vi.mocked(atomicWriteText).mockClear()
+    vi.mocked(withFileLock).mockClear()
+
+    record(file, 'alpha')
+
+    expect(vi.mocked(withFileLock)).not.toHaveBeenCalled()
+    expect(writes()).toBe(0)
+  })
+
+  it('records again when only the mtime changed', () => {
+    const file = sample('b.txt', 'bravo', longAgo())
+    record(file, 'bravo')
+    const later = new Date(Date.now() - 7_200_000)
+    fs.utimesSync(file, later, later)
+    vi.mocked(atomicWriteText).mockClear()
+
+    record(file, 'bravo')
+
+    expect(writes()).toBe(1)
+  })
+
+  it('records again when the size changed', () => {
+    const file = sample('c.txt', 'charlie', longAgo())
+    record(file, 'charlie')
+    fs.writeFileSync(file, 'charlie, longer now')
+    vi.mocked(atomicWriteText).mockClear()
+
+    record(file, 'charlie, longer now')
+
+    expect(writes()).toBe(1)
+  })
+
+  it('records again while the file mtime is inside the racy window', () => {
+    const now = Date.now()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
+    const file = sample('d.txt', 'delta', new Date(now - 500))
+
+    record(file, 'delta')
+    record(file, 'delta')
+
+    expect(writes()).toBe(2)
+  })
+
+  it('records once per session for the same unchanged file', () => {
+    const file = sample('e.txt', 'echo', longAgo())
+
+    record(file, 'echo', 'session-x')
+    record(file, 'echo', 'session-x')
+    record(file, 'echo', 'session-y')
+    record(file, 'echo', 'session-y')
+
+    expect(writes()).toBe(2)
+  })
+
+  it('records on every call when no session key is given', () => {
+    const file = sample('f.txt', 'foxtrot', longAgo())
+    const input = { projectRoot: testDataDir, source: file, representation: 'file' as const, text: 'foxtrot' }
+
+    recordEvidence(input)
+    recordEvidence(input)
+
+    expect(writes()).toBe(2)
+  })
+
+  it('gives up after a short wait and counts a skip when another holder keeps the cache lock', () => {
+    const file = sample('g.txt', 'golf', longAgo())
+    const holder = `${process.pid}:held-by-test`
+    const lock = `${path.join(testDataDir, 'workspace-evidence.json')}.lock`
+    fs.writeFileSync(lock, holder)
+    const skipsBefore = evidenceLockSkipCount()
+    try {
+      record(file, 'golf')
+
+      expect(writes()).toBe(0)
+      expect(fs.readFileSync(lock, 'utf8')).toBe(holder)
+      const calls = vi.mocked(withFileLock).mock.calls
+      const waitMs = calls[calls.length - 1]?.[2]?.waitMs
+      expect(waitMs).toBeGreaterThan(0)
+      expect(waitMs).toBeLessThanOrEqual(1_000)
+      expect(evidenceLockSkipCount()).toBe(skipsBefore + 1)
+    } finally {
+      fs.rmSync(lock, { force: true })
+    }
   })
 })
