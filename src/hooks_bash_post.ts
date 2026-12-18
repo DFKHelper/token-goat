@@ -14,7 +14,7 @@ import { decodeSource } from './encoding.js'
 import { fingerprintFileWithBytes, shortFingerprint } from './fingerprint.js'
 import type { SectionReadReceipt } from './served_extent.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
-import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta } from './bash_output_cache.js'
+import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
 import { deliveredOutputBytes, clipToDeliveryCap } from './delivery_cap.js'
@@ -701,6 +701,7 @@ async function maybeEmitLargeUncompressedHint(
 
 /** post_tool_use handler for the Bash tool. Caches the output of monitoring and build commands so that `preBashHandler` can emit a recall hint the next time the same command is run, avoiding a redundant re-execution and the token cost of re-reading the output. */
 export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
+  return withRequestGitState(async () => {
   try {
     // A script the pre hook wrote for a call that never reached a shell stays until a sweep removes it, and this runs after every Bash call.
     if (process.platform === 'win32') sweepStaleRepairScripts()
@@ -993,6 +994,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
+  })
 }
 
 // Claude Code's PowerShell tool reports the same `command` input as Bash (https://code.claude.com/docs/en/hooks.md, PowerShell section), so a Set-Content or redirect there reaches the same reindex queue.

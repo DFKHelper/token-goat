@@ -1,6 +1,7 @@
 /** Bash-output cache with cross-process disk persistence. Ports the bash-output dedup concept from `session.py` / `bash_cache.py` (mark_bash_run / lookup_bash_entry): a command's full stdout is kept so a later identical command can be served from cache, and so surgical re-reads (`token-goat bash-output <id>`) can extract a slice without re-running it. A per-process `id -> entry` map fronts a content-addressed disk store (`~/.token-goat/bash_outputs/<id>.json`). The hooks run as a fresh process per tool call, so the disk layer is what lets a value cached by the post_tool_use hook be recalled by a later pre_tool_use process and by the session-less CLI. The in-memory map is cleared between tests via {@link registerReset}; the disk store is pruned by age/count on each write. */
 
 import { readdirSync, readFileSync, statSync } from 'fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { resolve } from 'path'
 import { normalizePath } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
@@ -139,7 +140,7 @@ function statusPathStats(root: string, porcelainZ: string): string {
 }
 
 /** Fingerprint HEAD plus uncommitted working-tree state: HEAD sha, `git status --porcelain` with every untracked file listed by name, and the mtime and size of each listed path (see {@link statusPathStats}). HEAD sha alone only changes on a commit, so a plain edit to a tracked file -- never staged -- would otherwise leave the fingerprint unchanged and a cached git-diff/-status (or test/lint) result would keep being served as fresh after the tree it was computed against had already changed. Deliberately does NOT fold in `.git/index`'s mtime: `git status` can itself refresh the index's on-disk stat cache as a side effect (with no porcelain-visible change), so reading the index mtime around a `status` call is racy and would self-invalidate on the very next check even though nothing real changed. `git status --porcelain`'s output is the stable, logical signal and already a superset of what the index mtime covered. */
-function gitStateFingerprintSync(cwd: string): string | null {
+function readGitStateFingerprintSync(cwd: string): string | null {
   try {
     const headResult = runGit(['rev-parse', '--show-toplevel', 'HEAD'], { cwd, timeoutMs: GIT_STATE_TIMEOUT_MS })
     if (headResult.unfinished) return GIT_STATE_UNKNOWN
@@ -155,6 +156,21 @@ function gitStateFingerprintSync(cwd: string): string | null {
   } catch {
     return null
   }
+}
+
+// One git-state read per directory for each Bash post request; outside a request every call reads.
+const requestGitState = new AsyncLocalStorage<Map<string, string | null>>()
+
+/** Runs one Bash post request so its git-state reads share one answer per directory. */
+export function withRequestGitState<T>(request: () => T): T {
+  return requestGitState.run(new Map(), request)
+}
+
+function gitStateFingerprintSync(cwd: string): string | null {
+  const memo = requestGitState.getStore()
+  if (memo === undefined) return readGitStateFingerprintSync(cwd)
+  if (!memo.has(cwd)) memo.set(cwd, readGitStateFingerprintSync(cwd))
+  return memo.get(cwd) ?? null
 }
 
 /** Directories at/under this many entries are fingerprinted by their entry-name listing (exact, immune to the same-mtime-tick race a fast successive write/rm inside the dir can trigger); larger directories fall back to mtime to avoid a full readdir on every staleness check. */
