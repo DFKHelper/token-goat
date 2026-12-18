@@ -14,6 +14,20 @@ import { buildEvent, relay, relayInProcess, RELAY_QUEUE_WAIT_MS } from '../src/r
 import { readStdinJson } from '../src/stdin_json.js'
 import type { HookOutput } from '../src/types.js'
 import { getSessionId, getTranscriptPath } from '../src/session.js'
+import type * as StatsModule from '../src/stats.js'
+
+const mockStatProbe: { onHookStat?: () => void } = vi.hoisted(() => ({}))
+
+vi.mock('../src/stats.js', async (importOriginal) => {
+  const original = await importOriginal<typeof StatsModule>()
+  return {
+    ...original,
+    recordStat: vi.fn((...args: Parameters<typeof original.recordStat>) => {
+      if (args[0] === 'hook:notification') mockStatProbe.onHookStat?.()
+      return original.recordStat(...args)
+    }),
+  }
+})
 
 /** Replace process.stdin with a fake emitter and capture process.stdout writes. `emit(payload)` pushes the payload (or raw string) then signals `end`, on the next microtask so the relay's listeners are attached first. */
 function withFakeIo(): {
@@ -816,5 +830,40 @@ describe('relay seeds CLAUDE_CODE_SESSION_ID from the wire session id on non-Cla
 
     expect(process.env['TRACEPARENT']).toBe('00-abcdef0123456789abcdef0123456789-0123456789abcdef-01')
     expect(process.env['TRACESTATE']).toBe('vendor1=val1')
+  })
+})
+
+describe('relay writes the answer before recording the hook stat', () => {
+  beforeEach(() => {
+    clearModuleCaches()
+    registerHook('notification', () => ({ hookType: 'pass' }))
+  })
+
+  it('writes the answer to stdout before the hook stat row', async () => {
+    let writtenAtStat: string | undefined
+    mockStatProbe.onHookStat = (): void => {
+      writtenAtStat = io.written()
+    }
+    io.emit(JSON.stringify({ session_id: 'sess-order' }))
+    try {
+      await relay('notification')
+    } finally {
+      mockStatProbe.onHookStat = undefined
+    }
+    expect(writtenAtStat).toBeDefined()
+    expect(writtenAtStat).toBe(io.written())
+  })
+
+  it('a stat failure after the answer writes one answer and does not throw', async () => {
+    mockStatProbe.onHookStat = (): void => {
+      throw new Error('stat failure')
+    }
+    io.emit(JSON.stringify({ session_id: 'sess-stat-throws' }))
+    try {
+      await expect(relay('notification')).resolves.toBeUndefined()
+    } finally {
+      mockStatProbe.onHookStat = undefined
+    }
+    expect(() => JSON.parse(io.written())).not.toThrow()
   })
 })

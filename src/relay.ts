@@ -325,7 +325,18 @@ export async function relay(eventName: string): Promise<void> {
     } catch {
       rawPayload = {}
     }
-    answer(await relayInProcess(eventName, rawPayload))
+    const afterAnswer: Array<() => void> = []
+    try {
+      answer(await relayInProcess(eventName, rawPayload, undefined, { afterReply: (work) => { afterAnswer.push(work) } }))
+    } finally {
+      for (const work of afterAnswer) {
+        try {
+          work()
+        } catch {
+          // fail-soft: a stat failure must not reach the outer catch, which would answer twice
+        }
+      }
+    }
   } catch {
     // Pass-through on every remaining failure path — a hook must never block Claude Code.
     answer('{}')
