@@ -275,4 +275,72 @@ describe('stats duration_ms column and hook latency (Batch S)', () => {
     expect(summary.hook_calls).toBe(1)
     db.close()
   })
+
+  it('reports queue wait per group and when the slowest run happened', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-queue-wait-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(GLOBAL_SCHEMA_SQL)
+    const now = Math.floor(Date.now() / 1000)
+    const ins = db.prepare(
+      `INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, harness, tool, duration_ms, queue_ms) VALUES (?, 'hook:pre_tool_use', 0, 0, 'claudecode', 'Edit', ?, ?)`,
+    )
+    // Twenty calls with queue waits 1..20 ms, and one 5000 ms call from an hour ago that predates queue_ms.
+    for (let i = 1; i <= 20; i++) ins.run(now - i, 10, i)
+    ins.run(now - 3600, 5000, null)
+    // A group whose rows carry no queue_ms and no tool.
+    db.prepare(
+      `INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, harness, duration_ms) VALUES (?, 'hook:pre_tool_use', 0, 0, 'copilot_cli', 40)`,
+    ).run(now)
+
+    const rows = hookLatencyBreakdown(db)
+    const edit = rows.find((r) => r.tool === 'Edit')!
+    expect(edit.count).toBe(21)
+    expect(edit.max_ms).toBe(5000)
+    expect(edit.queue_p95_ms).toBe(19)
+    expect(edit.queue_max_ms).toBe(20)
+    expect(edit.slowest_ts).toBe(now - 3600)
+    const untooled = rows.find((r) => r.tool === '')!
+    expect(untooled.queue_p95_ms).toBeNull()
+    expect(untooled.queue_max_ms).toBeNull()
+    expect(untooled.slowest_ts).toBe(now)
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      renderHookLatencyStats(db)
+      const out = log.mock.calls.map((args) => args.join(' ')).join('\n')
+      expect(out).toContain('queue p95 19 ms max 20 ms')
+      expect(out).toContain('queue -')
+      expect(out).toContain('slowest 1h ago')
+    } finally {
+      log.mockRestore()
+      db.close()
+    }
+  })
+
+  it('renders a database that predates the attribution columns, with no queue figures', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-queue-legacy-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(PRE_DURATION_SCHEMA_SQL)
+    db.exec('ALTER TABLE stats ADD COLUMN duration_ms INTEGER')
+    const now = Math.floor(Date.now() / 1000)
+    db.prepare(
+      `INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, duration_ms) VALUES (?, 'hook:pre_tool_use', 0, 0, 900)`,
+    ).run(now)
+
+    const rows = hookLatencyBreakdown(db)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.tool).toBe('')
+    expect(rows[0]!.queue_p95_ms).toBeNull()
+    expect(rows[0]!.queue_max_ms).toBeNull()
+    expect(rows[0]!.slowest_ts).toBe(now)
+    db.close()
+  })
+
+  it('returns no latency rows for an empty table, so no queue figures are invented', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-queue-empty-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(GLOBAL_SCHEMA_SQL)
+    expect(hookLatencyBreakdown(db)).toEqual([])
+    db.close()
+  })
 })

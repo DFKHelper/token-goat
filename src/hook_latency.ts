@@ -31,7 +31,13 @@ export interface HookLatencyRow {
   median_ms: number
   p95_ms: number
   max_ms: number
+  /** p95 of queue_ms over the group's rows that recorded one; null when none did. */
+  queue_p95_ms: number | null
+  /** Largest queue_ms over the group's rows that recorded one; null when none did. */
+  queue_max_ms: number | null
   newest_ts: number
+  /** ts of the group's slowest row (largest duration_ms); on a tie the newer row wins. */
+  slowest_ts: number
 }
 
 /** Per-(event, harness, tool) latency: count, median, p95, max, recency, worst p95 first. Never throws. */
@@ -40,31 +46,58 @@ export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string):
     const db = testDb ?? readGlobalDb(homeDir)
     if (!statsHasDurationColumn(db)) return []
     const harnessExpr = statsHasHarnessColumn(db) ? "COALESCE(harness, '')" : "''"
-    const toolExpr = statsHasAttributionColumns(db) ? "COALESCE(tool, '')" : "''"
+    const attribution = statsHasAttributionColumns(db)
+    const toolExpr = attribution ? "COALESCE(tool, '')" : "''"
+    const queueExpr = attribution ? 'queue_ms' : 'NULL'
     const rows = db
       .prepare(
-        `SELECT kind, ${harnessExpr} AS harness, ${toolExpr} AS tool, duration_ms, ts FROM stats
+        `SELECT kind, ${harnessExpr} AS harness, ${toolExpr} AS tool, ${queueExpr} AS queue_ms, duration_ms, ts FROM stats
          WHERE kind LIKE 'hook:%' AND duration_ms IS NOT NULL ORDER BY ts DESC`,
       )
-      .all() as Array<{ kind: string; harness: string; tool: string; duration_ms: number; ts: number }>
+      .all() as Array<{ kind: string; harness: string; tool: string; queue_ms: number | null; duration_ms: number; ts: number }>
     const grouped = new Map<
       string,
-      { event: string; harness: string; tool: string; durations: number[]; newest_ts: number }
+      {
+        event: string
+        harness: string
+        tool: string
+        durations: number[]
+        queues: number[]
+        newest_ts: number
+        slowest_ms: number
+        slowest_ts: number
+      }
     >()
     for (const row of rows) {
       const event = row.kind.slice('hook:'.length)
       const key = `${event}::${row.harness}::${row.tool}`
       let g = grouped.get(key)
       if (g === undefined) {
-        g = { event, harness: row.harness, tool: row.tool, durations: [], newest_ts: row.ts }
+        g = {
+          event,
+          harness: row.harness,
+          tool: row.tool,
+          durations: [],
+          queues: [],
+          newest_ts: row.ts,
+          slowest_ms: row.duration_ms,
+          slowest_ts: row.ts,
+        }
         grouped.set(key, g)
       }
       g.durations.push(row.duration_ms)
+      if (row.queue_ms !== null) g.queues.push(row.queue_ms)
       if (row.ts > g.newest_ts) g.newest_ts = row.ts
+      // Rows arrive newest first, so a tie on duration keeps the newer row's ts.
+      if (row.duration_ms > g.slowest_ms) {
+        g.slowest_ms = row.duration_ms
+        g.slowest_ts = row.ts
+      }
     }
     return [...grouped.values()]
       .map((g) => {
         const sorted = [...g.durations].sort((a, b) => a - b)
+        const queued = [...g.queues].sort((a, b) => a - b)
         return {
           event: g.event,
           harness: g.harness,
@@ -73,7 +106,10 @@ export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string):
           median_ms: percentile(sorted, 50),
           p95_ms: percentile(sorted, 95),
           max_ms: sorted[sorted.length - 1]!,
+          queue_p95_ms: queued.length === 0 ? null : percentile(queued, 95),
+          queue_max_ms: queued.length === 0 ? null : queued[queued.length - 1]!,
           newest_ts: g.newest_ts,
+          slowest_ts: g.slowest_ts,
         }
       })
       .sort((a, b) => b.p95_ms - a.p95_ms)
@@ -92,8 +128,10 @@ export function renderHookLatencyStats(testDb?: SqliteDatabase, homeDir?: string
     console.log(`Hook latency, last ${countNoun(HOOK_STATS_RETENTION_DAYS, 'day')} (worst p95 first):`)
     for (const r of rows) {
       const age = formatAgeSeconds(Math.max(0, nowTs - r.newest_ts))
+      const queue = r.queue_p95_ms === null || r.queue_max_ms === null ? 'queue -' : `queue p95 ${r.queue_p95_ms} ms max ${r.queue_max_ms} ms`
+      const slowest = formatAgeSeconds(Math.max(0, nowTs - r.slowest_ts))
       console.log(
-        `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} ${displaySafeText(r.tool || '-').padEnd(16)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}`,
+        `  ${r.event.padEnd(22)} ${(r.harness || 'unrecorded').padEnd(12)} ${displaySafeText(r.tool || '-').padEnd(16)} n=${String(r.count).padEnd(5)} median ${String(r.median_ms).padStart(5)}ms  p95 ${String(r.p95_ms).padStart(5)}ms  max ${String(r.max_ms).padStart(6)}ms  last seen ${age}  ${queue}  slowest ${slowest}`,
       )
     }
   }
