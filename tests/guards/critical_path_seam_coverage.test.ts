@@ -22,28 +22,41 @@ const DECISIONS: Record<string, Decision> = {
     exempt: {
       reason: 'the only production caller is drainOnce, which passes its own index/remove/dir/requeue explicitly; these defaults are reached by direct-call tests only, and drainOnce\'s defaults (covered below) are what ships',
       file: 'src/worker.ts',
-      marker: 'processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn)',
+      marker: 'processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
   'src/worker.ts::processDirtyBatch::remove': {
     exempt: {
       reason: 'same as processDirtyBatch::index -- drainOnce supplies it on every production call',
       file: 'src/worker.ts',
-      marker: 'processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn)',
+      marker: 'processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
   'src/worker.ts::processDirtyBatch::requeue': {
     exempt: {
       reason: 'same as processDirtyBatch::index -- drainOnce supplies its own requeueFn so the deferred-requeue ordering holds',
       file: 'src/worker.ts',
-      marker: 'processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn)',
+      marker: 'processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
   'src/worker.ts::processDirtyBatch::handBack': {
     exempt: {
       reason: 'same as processDirtyBatch::index -- drainOnce supplies it on every production call',
       file: 'src/worker.ts',
-      marker: 'handBackFn)',
+      marker: 'cpuGuard, reportCpuSample)',
+    },
+  },
+  'src/worker.ts::processDirtyBatch::onCpuSample': {
+    exempt: {
+      reason: 'same as processDirtyBatch::index -- drainOnce supplies it on every production call',
+      file: 'src/worker.ts',
+      marker: 'cpuGuard, reportCpuSample)',
+    },
+  },
+  'src/worker.ts::drainOnce::onCpuSample': {
+    coveredBy: {
+      test: 'tests/worker.test.ts',
+      marker: 'default path indexes drained files into global.db (no injected callback)',
     },
   },
   'src/worker.ts::drainOnce::index': {
@@ -59,7 +72,14 @@ const DECISIONS: Record<string, Decision> = {
     exempt: {
       reason: 'the default is the daemon\'s own never-stop predicate, so a test that took it would not return; the production caller runDetachedWorkerDaemon is the one that omits it, and the loop body it drives (drainOnce) is covered at its own defaults',
       file: 'src/worker.ts',
-      marker: 'void runWorkerLoop(dir, safeInterval)',
+      marker: 'void runWorkerLoop(dir, safeInterval, undefined, {',
+    },
+  },
+  'src/worker.ts::maybeSpawnRssSuccessor::spawnFn': {
+    exempt: {
+      reason: 'the policy is tested with a fake callback; the production daemon call omits the override and invokes the real successor handoff',
+      file: 'src/worker.ts',
+      marker: 'maybeSpawnRssSuccessor(dir)',
     },
   },
   'src/parser.ts::indexFileEmbeddings::onError': {

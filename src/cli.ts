@@ -529,8 +529,8 @@ export async function cmdIndex(
   }
 }
 
-function cmdMap(opts: { compact?: boolean; json?: boolean }): void {
-  const map = buildProjectMap(process.cwd(), { compact: opts.compact === true, emitsJson: opts.json === true })
+function cmdMap(opts: { compact?: boolean; json?: boolean; cwd?: string }): void {
+  const map = buildProjectMap(opts.cwd ?? process.cwd(), { compact: opts.compact === true, emitsJson: opts.json === true })
   const text = formatProjectMap(map, map.compact)
   if (opts.json === true) {
     out(displaySafeJson(map, 0))
