@@ -295,7 +295,9 @@ describe('relayInProcess per-request session state', () => {
     releaseA?.()
     await first
     expect(readSessionStateFile('late-resume-a')).toBeNull()
-    expect(JSON.stringify(readSessionStateFile('late-resume-b'))).toContain('probe-b-file.txt')
+    const savedB = JSON.stringify(readSessionStateFile('late-resume-b'))
+    expect(savedB).toContain('probe-b-file.txt')
+    expect(savedB).not.toContain('probe-a-file.txt')
     expect(droppedLateSaveCount() - droppedBefore).toBe(1)
   })
 
@@ -682,6 +684,10 @@ describe('relay Gemini deny wire format (regression: Gemini CLI has no output-re
   })
 
   it('actually blocks a real shipping-path deny (hooks_mcp.ts\'s repeated read-only MCP call dedup handler, not a synthetic probe) under Gemini harness detection', async () => {
+    // Earlier rows clear the shared hook registry, so re-import hooks_mcp into a fresh graph.
+    vi.resetModules()
+    await import('../src/hooks_mcp.js')
+    const { relay } = await import('../src/relay.js')
     const toolName = 'mcp__github__get_file_contents'
     const toolInput = { owner: 'octo', repo: 'demo', path: 'README.md' }
     const sessionId = 'gemini-mcp-dedup-test'
