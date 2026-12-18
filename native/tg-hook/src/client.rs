@@ -220,9 +220,12 @@ fn lost_reply(call: &Call, body: &str, noop: String) -> String {
     if lost_is_busy(call, body) { crate::deadline::busy_answer(&call.harness).to_owned() } else { noop }
 }
 
-/// The busy notice a lost busy answer records: the lane path's BUSY_ROUTE note, with the same text.
+/// The text `record_busy_notice` records; the lane path's own note lives in fallback.rs.
+const LOST_BUSY_NOTICE: &str = "the hook could not finish its check in time, so the call was refused; run it again";
+
+/// The busy notice a lost busy answer records under BUSY_ROUTE.
 fn record_busy_notice() {
-    crate::notice::record_current(crate::notice::BUSY_ROUTE, "", "no lane freed before the deadline; the host was told to run the call again");
+    crate::notice::record_current(crate::notice::BUSY_ROUTE, "", LOST_BUSY_NOTICE);
 }
 
 /// `relayViaServer` for `call` with `input`, the whole of stdin. Prints what the server answers; `Fallback` means nothing was printed and nothing dispatched.
@@ -543,5 +546,25 @@ mod tests {
         assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), no_input, "NOOP".into()), r#"{"decision":"block","reason":"token-goat is busy; run this again"}"#, "claudecode bytes are unchanged");
         assert_eq!(lost_reply(&call("codex", "PreToolUse"), &not_json, "NOOP".into()), "NOOP", "codex has no verified busy form");
         assert_eq!(lost_reply(&call("claudecode", "PostToolUse"), &not_json, "NOOP".into()), "NOOP", "only a deny event is refused");
+    }
+
+    /// HAND-DERIVED: a lost busy claudecode call records the Lost notice.
+    #[test]
+    fn a_lost_busy_claudecode_call_records_the_lost_notice() {
+        let call = Call { harness: "claudecode".into(), event: "PreToolUse".into(), entry: String::new(), script_dir: None, response_timeout: Duration::from_secs(1), deadline: None };
+        let payload = r#"{"tool_name":"Write","tool_input":{"file_path":"a.txt"}}"#;
+        let body = serde_json::json!({ "kind": "hook", "input": payload }).to_string();
+        assert!(lost_is_busy(&call, &body), "a lost claudecode Write takes the busy path");
+        assert_eq!(LOST_BUSY_NOTICE, "the hook could not finish its check in time, so the call was refused; run it again", "claudecode");
+    }
+
+    /// HAND-DERIVED: a lost busy copilot_cli call records the Lost notice.
+    #[test]
+    fn a_lost_busy_copilot_cli_call_records_the_lost_notice() {
+        let call = Call { harness: "copilot_cli".into(), event: "PreToolUse".into(), entry: String::new(), script_dir: None, response_timeout: Duration::from_secs(1), deadline: None };
+        let payload = r#"{"toolName":"create","toolArgs":{"path":"a.txt"}}"#;
+        let body = serde_json::json!({ "kind": "hook", "input": payload }).to_string();
+        assert!(lost_is_busy(&call, &body), "a lost copilot_cli create takes the busy path");
+        assert_eq!(LOST_BUSY_NOTICE, "the hook could not finish its check in time, so the call was refused; run it again", "copilot_cli");
     }
 }
