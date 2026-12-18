@@ -1,4 +1,4 @@
-//! [`deadline_answer`]: busy for Claude Code and Copilot CLI writes and guarded shells, else the safe answer.
+//! [`deadline_answer`]: busy for Claude Code and Copilot CLI writes, and for shells the guard cannot clear.
 
 use crate::lanes::{Class, class_of};
 
@@ -141,7 +141,7 @@ pub fn lost_answer(harness: &str, event: &str, payload: Option<&[u8]>) -> Deadli
     deadline_answer(harness, event, payload)
 }
 
-/// Claude Code's `tool_name`: a write is busy, and a shell command the walk guard would refuse is busy.
+/// Claude Code's `tool_name`: a write is busy, and a shell is busy unless its command passes the walk guard.
 fn claude_answer(payload: Option<&[u8]>) -> Deadline {
     let Some(value) = payload.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok()) else { return Deadline::Allow };
     let Some(name) = value.get("tool_name").and_then(|v| v.as_str()) else { return Deadline::Allow };
@@ -149,8 +149,8 @@ fn claude_answer(payload: Option<&[u8]>) -> Deadline {
         Tool::Write => Deadline::Busy,
         Tool::ReadOnly | Tool::Other => Deadline::Allow,
         Tool::Shell => match value.get("tool_input").and_then(|input| input.get("command")).and_then(|c| c.as_str()) {
-            Some(command) if prefilter_hits(command) => Deadline::Busy,
-            _ => Deadline::Allow,
+            Some(command) if !prefilter_hits(command) => Deadline::Allow,
+            _ => Deadline::Busy,
         },
     }
 }
@@ -162,8 +162,8 @@ fn copilot_answer(payload: Option<&[u8]>) -> Deadline {
     match name.as_str() {
         "create" | "edit" => Deadline::Busy,
         "bash" | "powershell" => match copilot_command(value.get("toolArgs")) {
-            Some(command) if prefilter_hits(&command) => Deadline::Busy,
-            _ => Deadline::Allow,
+            Some(command) if !prefilter_hits(&command) => Deadline::Allow,
+            _ => Deadline::Busy,
         },
         _ => Deadline::Allow,
     }
@@ -267,6 +267,31 @@ mod tests {
         ];
         for (event, payload, want) in rows {
             assert_eq!(deadline_answer("copilot_cli", event, Some(payload.as_bytes())), want, "copilot_cli {event} {payload} must get {want:?}");
+        }
+    }
+
+    /// HAND-DERIVED: a Bash call whose command cannot be read may still be a shell, so it is busy on Claude Code.
+    #[test]
+    fn a_claude_shell_call_whose_command_cannot_be_read_is_busy() {
+        let rows = [r#"{"tool_name":"Bash"}"#, r#"{"tool_name":"Bash","tool_input":{}}"#, r#"{"tool_name":"Bash","tool_input":{"command":5}}"#];
+        for payload in rows {
+            assert_eq!(deadline_answer("claudecode", "PreToolUse", Some(payload.as_bytes())), Deadline::Busy, "unreadable Bash call {payload} must be busy");
+        }
+    }
+
+    /// HAND-DERIVED: a Copilot shell call whose toolArgs yields no string command is busy, as Claude's is.
+    #[test]
+    fn a_copilot_shell_call_whose_command_cannot_be_read_is_busy() {
+        let rows = [
+            r#"{"toolName":"bash"}"#,
+            r#"{"toolName":"powershell"}"#,
+            r#"{"toolName":"bash","toolArgs":"not json"}"#,
+            r#"{"toolName":"bash","toolArgs":"{\"cmd\":\"ls\"}"}"#,
+            r#"{"toolName":"bash","toolArgs":{"command":5}}"#,
+            r#"{"toolName":"powershell","toolArgs":"{\"command\":5}"}"#,
+        ];
+        for payload in rows {
+            assert_eq!(deadline_answer("copilot_cli", "preToolUse", Some(payload.as_bytes())), Deadline::Busy, "unreadable Copilot shell call {payload} must be busy");
         }
     }
 }
