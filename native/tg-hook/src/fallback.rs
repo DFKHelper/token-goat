@@ -537,10 +537,14 @@ mod tests {
 
     /// Like `drive`, for a call `harness` sends with `payload` as its stdin; also returns the route of each note written.
     fn drive_call(name: &str, harness: &str, payload: &[u8], routes: Vec<Result<Outcome, capture::Failure>>) -> CallOutcome {
+        drive_input(name, harness, Input::Read { bytes: payload.to_vec(), more: false }, routes)
+    }
+
+    /// Like `drive_call`, for a call whose stdin is `input`, including one that was never read.
+    fn drive_input(name: &str, harness: &str, input: Input, routes: Vec<Result<Outcome, capture::Failure>>) -> CallOutcome {
         let (root, dir) = pointer_dir(name, true);
         let host = Scripted { dir: dir.clone(), routes: std::cell::RefCell::new(routes.into()), records: Default::default() };
         let opts = Opts::for_call(harness, "PreToolUse", Instant::now(), None);
-        let input = Input::Read { bytes: payload.to_vec(), more: false };
         let ended = run_with(&[OsString::from("tg-missing-bin")], input, "test", &opts, &host);
         let noted = noted_routes(&dir);
         let counts = busy_and_lane_counts(&dir);
@@ -694,6 +698,7 @@ mod tests {
     fn a_lane_busy_unreadable_body_is_busy_on_copilot_cli() {
         let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
         let (records, ended, noted, (busy, _)) = drive_call("lane-busy-unreadable-copilot", "copilot_cli", b"not json", routes);
+        assert_eq!(deadline::busy_answer("copilot_cli"), deadline::COPILOT_BUSY_ANSWER, "a lane-busy call on copilot_cli must write the Copilot CLI deny form");
         assert!(matches!(ended, Ended::SafeAnswered));
         assert_eq!(records, [("busy answer first", "deadline")], "a lane-busy call with an unreadable body on copilot_cli must be answered busy; it recorded {records:?}");
         assert_eq!(noted, ["node-argv"], "a lane-busy call with an unreadable body must write the route failure gathered before its lane wait; it wrote {noted:?}");
@@ -705,10 +710,31 @@ mod tests {
     fn a_lane_busy_unreadable_body_is_busy_on_claudecode() {
         let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
         let (records, ended, noted, (busy, _)) = drive_call("lane-busy-unreadable-claude", "claudecode", b"not json", routes);
+        assert_eq!(deadline::busy_answer("claudecode"), deadline::BUSY_ANSWER, "a lane-busy call on claudecode must write Claude Code's decision block");
         assert!(matches!(ended, Ended::SafeAnswered));
         assert_eq!(records, [("busy answer first", "deadline")], "a lane-busy call with an unreadable body on claudecode must be answered busy; it recorded {records:?}");
         assert_eq!(noted, ["node-argv"], "a lane-busy call with an unreadable body must write the route failure gathered before its lane wait; it wrote {noted:?}");
         assert_eq!(busy, 1, "a lane-busy call with an unreadable body must count its one busy answer in the busy object");
+    }
+
+    /// HAND-DERIVED: a lane-busy PreToolUse whose stdin was never read is busy on Copilot CLI.
+    #[test]
+    fn a_lane_busy_unread_stdin_is_busy_on_copilot_cli() {
+        let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
+        let (records, ended, _, (busy, _)) = drive_input("lane-busy-unread-copilot", "copilot_cli", Input::Untouched, routes);
+        assert!(matches!(ended, Ended::SafeAnswered));
+        assert_eq!(records, [("busy answer first", "deadline")], "a lane-busy PreToolUse on copilot_cli with unread stdin must be answered busy; it recorded {records:?}");
+        assert_eq!(busy, 1, "a lane-busy PreToolUse on copilot_cli with unread stdin must count its one busy answer in the busy object");
+    }
+
+    /// HAND-DERIVED: a lane-busy PreToolUse whose stdin was never read is busy on Claude Code.
+    #[test]
+    fn a_lane_busy_unread_stdin_is_busy_on_claudecode() {
+        let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
+        let (records, ended, _, (busy, _)) = drive_input("lane-busy-unread-claude", "claudecode", Input::Untouched, routes);
+        assert!(matches!(ended, Ended::SafeAnswered));
+        assert_eq!(records, [("busy answer first", "deadline")], "a lane-busy PreToolUse on claudecode with unread stdin must be answered busy; it recorded {records:?}");
+        assert_eq!(busy, 1, "a lane-busy PreToolUse on claudecode with unread stdin must count its one busy answer in the busy object");
     }
 
     /// HAND-DERIVED: a lane-busy call with an unreadable body stays safe on codex.
