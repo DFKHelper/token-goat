@@ -5,6 +5,14 @@ use crate::lanes::{Class, class_of};
 /// The answer a busy call gets: Claude Code's `decision: block`, the form `serializeOutput` in src/hook_registry.ts writes for a `deny` (FORMAT-DERIVED from that source, read this run).
 pub const BUSY_ANSWER: &str = r#"{"decision":"block","reason":"token-goat is busy; run this again"}"#;
 
+/// The busy answer in Copilot CLI's deny form: `translate` in src/bridges/copilot_cli.ts writes these two keys (FORMAT-DERIVED from that source, read this run).
+pub const COPILOT_BUSY_ANSWER: &str = r#"{"permissionDecision":"deny","permissionDecisionReason":"token-goat is busy; run this again"}"#;
+
+/// The busy bytes for `harness`: Copilot CLI's deny form for `copilot_cli`, Claude Code's `decision: block` for every other harness.
+pub fn busy_answer(harness: &str) -> &'static str {
+    if harness == "copilot_cli" { COPILOT_BUSY_ANSWER } else { BUSY_ANSWER }
+}
+
 /// The characters that make a shell command unsafe to allow without the guard: src/hooks_bash.ts `PREFILTER_CHARS`.
 pub const PREFILTER_CHARS: &str = "$`'\"\\";
 

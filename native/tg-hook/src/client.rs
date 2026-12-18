@@ -46,9 +46,10 @@ enum Outcome {
         stdout: String,
         exit: i32,
     },
-    /// Dispatched, then no verified answer: `noop` is what the harness prints for a request never answered.
+    /// Dispatched, then no verified answer: `busy` answers through answer_busy; else `noop` is printed.
     Lost {
         noop: String,
+        busy: bool,
     },
     Absent,
     Busy,
@@ -160,7 +161,7 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
         return Outcome::NoSlotWill;
     }
     let reply = noops.iter().find(|(event, _)| *event == call.event).map_or(noop.clone(), |(_, out)| out.clone());
-    let lost = Outcome::Lost { noop: lost_reply(call, body, reply) };
+    let lost = Outcome::Lost { noop: lost_reply(call, body, reply), busy: lost_is_busy(call, body) };
     let request = protocol::encode_message(&json!({ "t": "req", "mac": protocol::request_mac_v2(key, &nc, ns, &call.harness, body), "body": body }));
     // The server hangs up on a frame this long before reading any of it.
     if !protocol::frame_fits(&request) {
@@ -207,11 +208,21 @@ fn attempt(endpoint: &str, key: &[u8], call: &Call, body: &str, connect_by: Opti
     }
 }
 
-/// What a lost request answers: the busy answer `lost_answer` names for its stdin, else the no-op.
-fn lost_reply(call: &Call, body: &str, noop: String) -> String {
+/// Whether `lost_answer` names the busy answer for a lost request's stdin.
+fn lost_is_busy(call: &Call, body: &str) -> bool {
     let request: Option<Value> = serde_json::from_str(body).ok();
     let payload = request.as_ref().and_then(|value| value.get("input")).and_then(Value::as_str).map(str::as_bytes);
-    if crate::deadline::lost_answer(&call.harness, &call.event, payload) == crate::deadline::Deadline::Busy { crate::deadline::BUSY_ANSWER.to_owned() } else { noop }
+    crate::deadline::lost_answer(&call.harness, &call.event, payload) == crate::deadline::Deadline::Busy
+}
+
+/// What a lost request answers: the busy answer for its harness `lost_is_busy` names, else the no-op.
+fn lost_reply(call: &Call, body: &str, noop: String) -> String {
+    if lost_is_busy(call, body) { crate::deadline::busy_answer(&call.harness).to_owned() } else { noop }
+}
+
+/// The busy notice a lost busy answer records: the lane path's BUSY_ROUTE note, with the same text.
+fn record_busy_notice() {
+    crate::notice::record_current(crate::notice::BUSY_ROUTE, "", "no lane freed before the deadline; the host was told to run the call again");
 }
 
 /// `relayViaServer` for `call` with `input`, the whole of stdin. Prints what the server answers; `Fallback` means nothing was printed and nothing dispatched.
@@ -307,8 +318,12 @@ fn first_pass_over(slots: &Slots, deadline: Instant, mut step: impl FnMut(&str) 
                 return Ending::Served(exit);
             }
             // What relayViaServer answers for a request a server took and never answered, in this harness's form.
-            Outcome::Lost { noop } => {
-                emit(&noop);
+            Outcome::Lost { noop, busy } => {
+                if busy {
+                    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, Some(deadline), crate::out::RecordWait::Grace);
+                } else {
+                    emit(&noop);
+                }
                 return Ending::Served(0);
             }
             // No server on this slot: the Node command starts one in the background, so the next call is served.
@@ -350,8 +365,12 @@ fn lane_poll(retry: &mut Retry, slots: &Slots, pause: Duration, mut step: impl F
                 answer = Some(exit);
                 break;
             }
-            Outcome::Lost { noop } => {
-                emit(&noop);
+            Outcome::Lost { noop, busy } => {
+                if busy {
+                    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, Some(Instant::now() + pause), crate::out::RecordWait::Grace);
+                } else {
+                    emit(&noop);
+                }
                 answer = Some(0);
                 break;
             }
@@ -499,8 +518,10 @@ mod tests {
         assert_eq!(lost("claudecode", write), crate::deadline::BUSY_ANSWER, "a lost claudecode Write");
         assert_eq!(lost("claudecode", shell), crate::deadline::BUSY_ANSWER, "a lost claudecode Bash find");
         assert_eq!(lost("claudecode", read), "NOOP", "a lost claudecode Read is unguarded");
-        assert_eq!(lost("copilot_cli", copilot), crate::deadline::BUSY_ANSWER, "a lost copilot_cli create");
-        assert_eq!(lost("copilot_cli", copilot_shell), crate::deadline::BUSY_ANSWER, "a lost copilot_cli powershell find");
+        // FORMAT-DERIVED from src/bridges/copilot_cli.ts::translate: the deny form Copilot CLI reads for a preToolUse.
+        let copilot_busy = r#"{"permissionDecision":"deny","permissionDecisionReason":"token-goat is busy; run this again"}"#;
+        assert_eq!(lost("copilot_cli", copilot), copilot_busy, "a lost copilot_cli create");
+        assert_eq!(lost("copilot_cli", copilot_shell), copilot_busy, "a lost copilot_cli powershell find");
         assert_eq!(lost("copilot_cli", copilot_read), "NOOP", "a lost copilot_cli view is unguarded");
     }
 
@@ -515,8 +536,11 @@ mod tests {
         assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), no_input, "NOOP".into()), crate::deadline::BUSY_ANSWER, "claudecode with no input");
         assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), &not_text, "NOOP".into()), crate::deadline::BUSY_ANSWER, "claudecode with an object as input");
         assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), &not_json, "NOOP".into()), crate::deadline::BUSY_ANSWER, "claudecode with input that is not JSON");
-        assert_eq!(lost_reply(&call("copilot_cli", "preToolUse"), no_input, "NOOP".into()), crate::deadline::BUSY_ANSWER, "copilot_cli with no input");
-        assert_eq!(lost_reply(&call("copilot_cli", "preToolUse"), &not_json, "NOOP".into()), crate::deadline::BUSY_ANSWER, "copilot_cli with input that is not JSON");
+        // FORMAT-DERIVED from src/bridges/copilot_cli.ts::translate: the deny form Copilot CLI reads for a preToolUse.
+        let copilot_busy = r#"{"permissionDecision":"deny","permissionDecisionReason":"token-goat is busy; run this again"}"#;
+        assert_eq!(lost_reply(&call("copilot_cli", "preToolUse"), no_input, "NOOP".into()), copilot_busy, "copilot_cli with no input");
+        assert_eq!(lost_reply(&call("copilot_cli", "preToolUse"), &not_json, "NOOP".into()), copilot_busy, "copilot_cli with input that is not JSON");
+        assert_eq!(lost_reply(&call("claudecode", "PreToolUse"), no_input, "NOOP".into()), r#"{"decision":"block","reason":"token-goat is busy; run this again"}"#, "claudecode bytes are unchanged");
         assert_eq!(lost_reply(&call("codex", "PreToolUse"), &not_json, "NOOP".into()), "NOOP", "codex has no verified busy form");
         assert_eq!(lost_reply(&call("claudecode", "PostToolUse"), &not_json, "NOOP".into()), "NOOP", "only a deny event is refused");
     }

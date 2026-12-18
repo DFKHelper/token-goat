@@ -242,10 +242,11 @@ pub fn answer_safely() {
     }
 }
 
-/// Writes `deadline::BUSY_ANSWER` unless an answer is already out.
+/// Writes the busy answer for the harness in flight unless an answer is already out.
 pub fn answer_busy() {
     if !answered() {
-        emit_claimed(&ANSWERED, BY_SAFE_ANSWER, crate::deadline::BUSY_ANSWER, write_bounded);
+        let (harness, _) = context();
+        emit_claimed(&ANSWERED, BY_SAFE_ANSWER, crate::deadline::busy_answer(&harness), write_bounded);
     }
 }
 
