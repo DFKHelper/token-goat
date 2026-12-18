@@ -81,5 +81,5 @@ post-merge:
 post-rewrite:
   commands:
     sync-on-rebase:
-      # Runs the same sync after git pull --rebase or git rebase
-      run: node scripts/post-merge.mjs
+      # Runs the same sync after git pull --rebase or git rebase; post-merge.mjs skips the amend case
+      run: node scripts/post-merge.mjs {1}

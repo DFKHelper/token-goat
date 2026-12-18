@@ -1052,6 +1052,24 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   }, 60_000)
 
+  it('skips the sync after an amend, leaving the log untouched', () => {
+    const { main, hosts, log, globalDir } = stageMain(false)
+    installRegistryCopy(globalDir)
+    const res = spawnSync(process.execPath, [path.join(main, 'scripts', 'post-merge.mjs'), 'amend'], { cwd: main, encoding: 'utf8', env: isolatedEnv(hosts, { TG_POST_MERGE_LOG: log, ...failingNpmPath() }) })
+    expect(res.status).toBe(0)
+    expect(res.stdout).toContain('token-goat post-merge: skipped after an amend; the working tree did not change')
+    expect(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').toBe('')
+  })
+
+  it('still syncs after a rebase', () => {
+    const { main, hosts, log, globalDir } = stageMain(false)
+    installRegistryCopy(globalDir)
+    const res = spawnSync(process.execPath, [path.join(main, 'scripts', 'post-merge.mjs'), 'rebase'], { cwd: main, encoding: 'utf8', env: isolatedEnv(hosts, { TG_POST_MERGE_LOG: log, ...failingNpmPath() }) })
+    expect(res.status).toBe(0)
+    expect(res.stdout).toContain('Full sync: `npm root -g` failed (exit 1)')
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+  })
+
   it('TG_POST_MERGE_SYNC=1 forces the full sync past a registry copy, and says why', () => {
     const { main, hosts, log, globalDir } = stageMain()
     installRegistryCopy(globalDir)

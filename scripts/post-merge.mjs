@@ -993,6 +993,10 @@ async function installKeepingLock() {
 }
 
 async function main() {
+  if (process.argv[2] === 'amend') {
+    console.log('token-goat post-merge: skipped after an amend; the working tree did not change')
+    process.exit(0)
+  }
   const changed = gitChangedFiles()
   console.log('[token-goat post-merge] Synchronizing token-goat after git pull/merge...')
 
