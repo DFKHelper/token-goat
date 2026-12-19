@@ -40,8 +40,8 @@ function decodeWindow(chunks: Buffer[], start: number, bom: Buffer): string {
   return decodeSource(start > 0 && bom.length > 0 ? Buffer.concat([bom, bytes]) : bytes)
 }
 
-/** Reads only a bounded line window from a large source file. */
-export function readWindowFromDiskStreaming(filePath: string, start: number, limit: number): string {
+/** Reads a line window ('lf': LF only; 'universal': CR, LF, CRLF). Undefined when start has no line. */
+export function readWindowFromDiskStreaming(filePath: string, start: number, limit: number, lineBreaks: 'lf' | 'universal' = 'universal'): string | undefined {
   const fd = fs.openSync(filePath, 'r')
   try {
     const readBuffer = Buffer.alloc(STREAMING_READ_CHUNK_BYTES)
@@ -118,7 +118,7 @@ export function readWindowFromDiskStreaming(filePath: string, start: number, lim
           if (finishLine(crOffset, absoluteOffset)) break
         }
 
-        if (code === 0x0d) {
+        if (code === 0x0d && lineBreaks === 'universal') {
           if (lineNumber === lastLine) {
             windowEnd = absoluteOffset
             break
@@ -139,7 +139,7 @@ export function readWindowFromDiskStreaming(filePath: string, start: number, lim
       lineNumber++
       if (lineNumber === start) setWindowStart(pendingCr + unitBytes)
     }
-    if (windowStart === undefined) return ''
+    if (windowStart === undefined) return undefined
     return decodeWindow(chunks, windowStart, prefix)
   } finally {
     fs.closeSync(fd)

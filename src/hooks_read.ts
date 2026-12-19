@@ -184,11 +184,11 @@ export function isSessionArtifactFile(filePath: string): boolean {
 }
 
 /** Measured bytes of `limit` lines of `filePath` from 1-based line `offset`; Infinity if unreadable. */
-function lineWindowBytes(filePath: string, offset: number, limit: number): number {
+export function lineWindowBytes(filePath: string, offset: number, limit: number): number {
   if (limit <= 0) return 0
   try {
-    const text = readWindowFromDiskStreaming(filePath, offset, limit)
-    return text === '' ? 0 : Buffer.byteLength(text, 'utf-8') + 1
+    const text = readWindowFromDiskStreaming(filePath, offset, limit, 'lf')
+    return text === undefined ? 0 : Buffer.byteLength(text, 'utf-8') + 1
   } catch {
     return Infinity
   }

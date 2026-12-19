@@ -511,7 +511,7 @@ export function readWindowFromDisk(event: HookEvent, normalized: string): string
   const window = size > STREAMING_READ_MIN_BYTES ? readRequestedSliceWindow(event) : undefined
   if (window?.limit !== undefined && window.limit > 0) {
     const start = window.offset !== undefined && window.offset >= 1 ? window.offset : 1
-    return readWindowFromDiskStreaming(onDisk, start, window.limit)
+    return readWindowFromDiskStreaming(onDisk, start, window.limit) ?? ''
   }
   const text = decodeSource(fs.readFileSync(onDisk))
   const resolvedWindow = window ?? readRequestedSliceWindow(event)
