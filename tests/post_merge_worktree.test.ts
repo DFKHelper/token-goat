@@ -1013,7 +1013,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     for (const dir of [hosts.codexHome, hosts.copilotHome, hosts.tokenGoatHome]) expect(fs.existsSync(dir), dir).toBe(false)
   })
 
-  it('syncs as before, and says so, when the global token-goat links to this checkout, even through a second link', () => {
+  it('full sync without --dev runs seven steps and says the global token-goat is this checkout, even through a second link', () => {
     const { main, hosts, log, globalDir } = stageMain(false)
     const alias = path.join(tempDir(), 'alias')
     fs.symlinkSync(main, alias, 'junction')
@@ -1026,7 +1026,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   })
 
-  it('syncs as before, and says so, when no global token-goat exists to compare with', () => {
+  it('full sync without --dev runs seven steps and says no global token-goat exists to compare with', () => {
     const { main, hosts, log } = stageMain(false)
     const res = runPostMerge(main, log, hosts)
     expect(res.status, res.stderr).toBe(0)

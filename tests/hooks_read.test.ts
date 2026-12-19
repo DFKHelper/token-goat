@@ -4814,7 +4814,9 @@ describe('an "unchanged since last read" deny states the sha and lines it compar
   })
 
   function makeArtifactFile(content: string): string {
-    const dir = path.join(os.tmpdir(), 'tool-results')
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg331-'))
+    tmpDirs.push(root)
+    const dir = path.join(root, 'tool-results')
     fs.mkdirSync(dir, { recursive: true })
     const file = path.join(dir, 'tg293-' + Math.random().toString(36).slice(2) + '.txt')
     fs.writeFileSync(file, content)
