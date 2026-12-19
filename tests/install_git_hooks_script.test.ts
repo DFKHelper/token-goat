@@ -1,15 +1,18 @@
 /** The `prepare` script must satisfy two requirements that pull in opposite directions: 1. A dev checkout gets its git hooks wired up. Before lefthook was added as a devDependency with a `prepare` script, `.git/hooks` was empty and every guard in lefthook.yml was decorative -- so a `prepare` that quietly does nothing is a real regression, not a nit. 2. `npm install -g .` still succeeds. npm runs `prepare` in a context without this project's node_modules/.bin on PATH, where a bare `lefthook install` fails with "'lefthook' is not recognized" -- which broke the global install CLAUDE.md prescribes as the dogfood step for every CLI/hook change. Both are asserted against the real script, spawned as npm spawns it, with a fake lefthook shim standing in for the real binary so the assertion is about *invocation*, not about lefthook. */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
-import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { waitGone } from './helpers/process_alive.js'
+import { processesCarrying } from './helpers/process_listing.js'
+import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 
 const SCRIPT_SRC = path.resolve(__dirname, '..', 'scripts', 'install-git-hooks.mjs')
 
 let root: string
+let owned: OwnedRun | undefined
 
 /** Lay out a fake project containing the real script, so `projectRoot` resolves inside the temp dir. */
 beforeEach(() => {
@@ -20,7 +23,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  fs.rmSync(root, { recursive: true, force: true })
+  try {
+    endOwned()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 /** The environment minus git's repo-pointing variables, so a spawned git finds the repo in its cwd. */
@@ -137,16 +144,17 @@ describe('prepare / install-git-hooks.mjs', () => {
     expect(fs.existsSync(marker)).toBe(false)
   })
 
-  it('ends the whole lefthook process tree and exits 1 when lefthook outlives its deadline', async () => {
+  it('exits 1 at the deadline and leaves no process it started running', async () => {
+    const owner = randomBytes(16).toString('hex')
     const pidFile = path.join(root, 'stub-pid.txt')
-    writeHungLefthook(root, pidFile)
-    let stubPid = 0
+    writeHungLefthook(root, pidFile, owner)
+    owned = { owner, pidFile }
     try {
       // A file, not a pipe: the hung stub inherits stdio and would keep a pipe open past spawnSync.
       const errFd = fs.openSync(path.join(root, 'lefthook.err'), 'w')
       const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'install-git-hooks.mjs')], {
         cwd: root,
-        env: { ...CLEAN_ENV, TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS: '300' },
+        env: { ...CLEAN_ENV, TG_IGH_OWNER: owner, TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS: '300' },
         stdio: ['ignore', 'ignore', errFd],
         timeout: 30_000,
         killSignal: 'SIGKILL',
@@ -154,24 +162,135 @@ describe('prepare / install-git-hooks.mjs', () => {
       fs.closeSync(errFd)
       expect(r.status).toBe(1)
       expect(fs.readFileSync(path.join(root, 'lefthook.err'), 'utf8')).toContain('did not finish within 300 ms')
-      stubPid = Number(fs.readFileSync(pidFile, 'utf8'))
+      // The pid file proves the stub started, so the scan below cannot pass over a stub that never ran.
+      const stubPid = Number(fs.readFileSync(pidFile, 'utf8'))
+      expect(stubPid).toBeGreaterThan(1)
       expect(await waitGone(stubPid)).toBe(true)
+      for (const pid of ownedPids(owner)) expect(await waitGone(pid)).toBe(true)
     } finally {
-      if (stubPid > 1) killIfCommandLine(stubPid, (commandLine) => commandLine.includes(pidFile))
+      killOwned(owner)
+    }
+  })
+
+  // No Windows row: Node delivers SIGTERM as TerminateProcess there, so the installer's handler never runs.
+  it.skipIf(process.platform === 'win32')('ends the lefthook tree when the installer gets SIGTERM', async () => {
+    const owner = randomBytes(16).toString('hex')
+    const pidFile = path.join(root, 'stub-pid.txt')
+    writeHungLefthook(root, pidFile, owner)
+    const errFd = fs.openSync(path.join(root, 'lefthook.err'), 'w')
+    const installer = spawn(process.execPath, [path.join(root, 'scripts', 'install-git-hooks.mjs')], {
+      cwd: root,
+      env: { ...CLEAN_ENV, TG_IGH_OWNER: owner, TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS: '600000' },
+      stdio: ['ignore', 'ignore', errFd],
+    })
+    fs.closeSync(errFd) // the child keeps its own copy of the descriptor
+    const run: OwnedRun = { owner, pidFile, installer }
+    owned = run
+    const exited = new Promise<void>((resolve) => installer.once('exit', () => resolve()))
+    try {
+      // SIGTERM is sent only after the stub has recorded its pid.
+      run.watch = watchForRecordedPid(pidFile)
+      await run.watch.done
+      const stubPid = recordedPid(pidFile)
+      installer.kill('SIGTERM')
+      await exited
+      expect(await waitGone(stubPid)).toBe(true)
+      for (const pid of ownedPids(owner)) expect(await waitGone(pid)).toBe(true)
+    } finally {
+      endOwned()
     }
   })
 })
 
-/** Write a lefthook shim that starts a child, records the child's pid in `pidFile`, and never exits. */
-function writeHungLefthook(projectDir: string, pidFile: string): void {
+/** Write a lefthook shim that records its own pid in `pidFile`, then never exits; the owner is in argv. */
+function writeHungLefthook(projectDir: string, pidFile: string, owner: string): void {
   const binDir = path.join(projectDir, 'node_modules', '.bin')
   fs.mkdirSync(binDir, { recursive: true })
   if (process.platform === 'win32') {
     const code = "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(function () {}, 1000)"
-    fs.writeFileSync(path.join(binDir, 'lefthook.cmd'), `@"${process.execPath}" -e "${code}" "${pidFile}"\r\n`)
+    // Owner token in argv: Node cannot read another process's environment on Windows.
+    fs.writeFileSync(path.join(binDir, 'lefthook.cmd'), `@"${process.execPath}" -e "${code}" "${pidFile}" "${owner}"\r\n`)
   } else {
     const shim = path.join(binDir, 'lefthook')
-    fs.writeFileSync(shim, `#!/bin/sh\nsleep 600 &\necho $! > "${pidFile}"\nwait\n`)
+    // The node stub carries the owner in argv; `wait` keeps the shell, and the stub, alive until the deadline.
+    fs.writeFileSync(shim, `#!/bin/sh\n"${process.execPath}" -e "setTimeout(function () {}, 600000)" "${owner}" &\necho "$!" > "${pidFile}"\nwait\n`)
     fs.chmodSync(shim, 0o755)
   }
+}
+
+/** Pids of live processes this run started with owner: command line on Windows, environment on POSIX. */
+function ownedPids(owner: string): number[] {
+  if (process.platform === 'win32') return processesCarrying(owner)
+  if (process.platform === 'linux') {
+    return fs
+      .readdirSync('/proc')
+      .filter((entry) => /^\d+$/.test(entry))
+      .map(Number)
+      .filter((pid) => {
+        try {
+          return fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`TG_IGH_OWNER=${owner}`)
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false // exited during the scan
+          throw err
+        }
+      })
+  }
+  // macOS: ps -E appends each process's environment to its command line; unverified here.
+  const r = spawnSync('ps', ['-E', '-ww', '-A', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 20_000 })
+  if (r.status !== 0) throw new Error(`ps -E failed: ${r.stderr}`)
+  return r.stdout
+    .split('\n')
+    .filter((line) => line.includes(`TG_IGH_OWNER=${owner}`))
+    .map((line) => Number(line.trim().split(/\s+/)[0]))
+}
+
+/** What a row started and must reap even when its own assertions or its timeout fail first. */
+interface OwnedRun {
+  owner: string
+  pidFile: string
+  installer?: ChildProcess
+  watch?: { done: Promise<void>; close: () => void }
+}
+
+/** The pid a stub recorded in `file`, or 0 while the file does not exist yet. */
+function recordedPid(file: string): number {
+  return fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0
+}
+
+/** Resolves once `file` holds a pid; a directory watch wakes the wait, and the row's own timeout ends one that never does. */
+function watchForRecordedPid(file: string): { done: Promise<void>; close: () => void } {
+  let watcher: fs.FSWatcher | undefined
+  const done = new Promise<void>((resolve, reject) => {
+    watcher = fs.watch(path.dirname(file), () => {
+      if (recordedPid(file) > 1) resolve()
+    })
+    watcher.on('error', reject)
+    if (recordedPid(file) > 1) resolve()
+  })
+  return {
+    done,
+    close: () => {
+      watcher?.close()
+      watcher = undefined
+    },
+  }
+}
+
+/** Reaps the current row's run: its watch, the installer if still alive, the recorded stub tree, and any process carrying the owner. */
+function endOwned(): void {
+  const run = owned
+  owned = undefined
+  if (run === undefined) return
+  run.watch?.close()
+  if (run.installer !== undefined && run.installer.exitCode === null && run.installer.signalCode === null) {
+    run.installer.kill('SIGKILL')
+  }
+  const stub = recordedPid(run.pidFile)
+  if (stub > 1) killIfCommandLine(stub, (commandLine) => commandLine.includes(run.owner), { tree: true })
+  killOwned(run.owner)
+}
+
+/** End every process this run started with owner, so a failed assertion cannot leave a stub running. */
+function killOwned(owner: string): void {
+  for (const pid of ownedPids(owner)) killIfCommandLine(pid, (commandLine) => commandLine.includes(owner), { tree: true })
 }
