@@ -16,7 +16,7 @@ import { escapeHintName, firstLinesCommand, headingTreeParts, hintTarget, hintTa
 import { addSectionReadReceipt } from './served_extent.js'
 import { isInsideRoot, isNodeModulesPath } from './path_containment.js'
 import { fingerprintContent } from './fingerprint.js'
-import { readWindowFromDiskStreaming } from './hooks_read_window_stream.js'
+import { readLineWindowFromDiskStreaming } from './hooks_read_window_stream.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHARS } from './paths.js'
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
@@ -187,8 +187,8 @@ export function isSessionArtifactFile(filePath: string): boolean {
 export function lineWindowBytes(filePath: string, offset: number, limit: number): number {
   if (limit <= 0) return 0
   try {
-    const text = readWindowFromDiskStreaming(filePath, offset, limit, 'lf')
-    return text === undefined ? 0 : Buffer.byteLength(text, 'utf-8') + 1
+    const found = readLineWindowFromDiskStreaming(filePath, offset, limit, 'lf')
+    return found === undefined ? 0 : Buffer.byteLength(found.text, 'utf-8') + 1 + found.leadingBomBytes
   } catch {
     return Infinity
   }

@@ -35,13 +35,24 @@ function codeUnitAt(buffer: Buffer, offset: number, encoding: SourceEncoding): n
   }
 }
 
-function decodeWindow(chunks: Buffer[], start: number, bom: Buffer): string {
+export interface LineWindow {
+  text: string
+  leadingBomBytes: number
+}
+
+function decodeWindow(chunks: Buffer[], start: number, bom: Buffer, encoding: SourceEncoding): LineWindow {
   const bytes = Buffer.concat(chunks)
-  return decodeSource(start > 0 && bom.length > 0 ? Buffer.concat([bom, bytes]) : bytes)
+  const leadingBomBytes = start === 0 && encoding === 'utf8-bom' ? bomBytes(encoding) : 0
+  return { text: decodeSource(start > 0 && bom.length > 0 ? Buffer.concat([bom, bytes]) : bytes), leadingBomBytes }
 }
 
 /** Reads a line window ('lf': LF only; 'universal': CR, LF, CRLF). Undefined when start has no line. */
 export function readWindowFromDiskStreaming(filePath: string, start: number, limit: number, lineBreaks: 'lf' | 'universal' = 'universal'): string | undefined {
+  return readLineWindowFromDiskStreaming(filePath, start, limit, lineBreaks)?.text
+}
+
+/** readWindowFromDiskStreaming plus leadingBomBytes: 3 when the window's raw bytes start with a UTF-8 BOM. */
+export function readLineWindowFromDiskStreaming(filePath: string, start: number, limit: number, lineBreaks: 'lf' | 'universal' = 'universal'): LineWindow | undefined {
   const fd = fs.openSync(filePath, 'r')
   try {
     const readBuffer = Buffer.alloc(STREAMING_READ_CHUNK_BYTES)
@@ -132,7 +143,7 @@ export function readWindowFromDiskStreaming(filePath: string, start: number, lim
       const completeEnd = dataStart + completeLength
       appendThrough(data, dataStart, windowEnd ?? completeEnd)
       carry = Buffer.from(data.subarray(completeLength))
-      if (windowEnd !== undefined) return decodeWindow(chunks, windowStart ?? 0, prefix)
+      if (windowEnd !== undefined) return decodeWindow(chunks, windowStart ?? 0, prefix, encoding)
     }
 
     if (pendingCr !== undefined) {
@@ -140,7 +151,7 @@ export function readWindowFromDiskStreaming(filePath: string, start: number, lim
       if (lineNumber === start) setWindowStart(pendingCr + unitBytes)
     }
     if (windowStart === undefined) return undefined
-    return decodeWindow(chunks, windowStart, prefix)
+    return decodeWindow(chunks, windowStart, prefix, encoding)
   } finally {
     fs.closeSync(fd)
   }

@@ -13,6 +13,11 @@ const CASES = [
   { name: 'single empty line, empty last piece', content: '\n', offset: 2, limit: 1, expected: 1 },
   { name: 'single empty line, both pieces', content: '\n', offset: 1, limit: 2, expected: 2 },
   { name: 'single empty line, past the end', content: '\n', offset: 3, limit: 1, expected: 0 },
+  // BOM rows: HAND-DERIVED from 088a13822:src/hooks_read.ts:186-193 (readFileSync keeps U+FEFF).
+  { name: 'UTF-8 BOM, first line', content: '\uFEFFa\nb', offset: 1, limit: 1, expected: 5 },
+  { name: 'UTF-8 BOM, second line', content: '\uFEFFa\nb', offset: 2, limit: 1, expected: 2 },
+  { name: 'UTF-8 BOM, empty first line', content: '\uFEFF\nb', offset: 1, limit: 1, expected: 4 },
+  { name: 'UTF-8 BOM, single line with no newline (end-of-file return)', content: '\uFEFFa', offset: 1, limit: 1, expected: 5 },
   { name: 'LF, first line', content: 'abc\ndef\n', offset: 1, limit: 1, expected: 4 },
   { name: 'LF, second line', content: 'abc\ndef\n', offset: 2, limit: 1, expected: 4 },
   { name: 'LF, one line, empty last piece', content: 'abc\n', offset: 2, limit: 1, expected: 1 },
