@@ -72,6 +72,9 @@ export function handlersFor(eventName: HookEventName, toolName: string): HookHan
   return (_handlers.get(eventName) ?? []).filter((r) => r.toolName === undefined || r.toolName === toolName).map((r) => r.handler)
 }
 
+/** Tools whose every call names a file; one that arrives with no readable path is the input-key drift signal. */
+const PATH_MANDATORY_TOOLS: ReadonlySet<string> = new Set(['Read', 'Edit', 'Write', 'NotebookEdit'])
+
 /** Build the Claude Code `matcher` string listing every tool `eventName` can fire for, or `null` when the event cannot safely be narrowed. Claude Code spawns a fresh process per matcher hit, and ~90% of that cost is Node startup plus bundle evaluation rather than the hook's own work — so a catch-all matcher pays full price for every tool token-goat has no handler for. Deriving the list from the live registry (instead of hardcoding it at the install site) is what keeps it from going stale as handlers are added. Returns `null` — meaning "use the catch-all" — in the two cases where narrowing would be wrong or unsafe: - the event has no registrations, or none carry a tool filter (non-tool events like pre_compact, which never receive a tool name at all); - some registration declares neither `toolName` nor `toolPattern`, i.e. it really does want every tool. Narrowing then would silently stop firing it. A handler that has weighed that and accepted it opts out with `followsMatcher: true`. The result is a `|`-joined alternation. Claude Code treats a matcher containing only `[a-zA-Z0-9_-]`, spaces, commas and pipes as a list of exact names, and anything else as an unanchored regex — so a `^mcp__`-style pattern makes the whole matcher regex-evaluated, which is exactly what prefix matching needs. */
 export function toolMatcherFor(eventName: HookEventName): string | null {
   const list = _handlers.get(eventName)
@@ -89,14 +92,21 @@ export function toolMatcherFor(eventName: HookEventName): string | null {
     }
   }
   if (parts.length === 0) return null
+  // The path-drift observer reads these on pre_tool_use, so each must reach that hook without a handler.
+  if (eventName === 'pre_tool_use') {
+    for (const tool of PATH_MANDATORY_TOOLS) {
+      if (!parts.includes(`^${tool}$`)) parts.push(`^${tool}$`)
+    }
+  }
   return parts.join('|')
 }
 
 /** Run every registered handler for `event.eventName` in registration order. Short-circuits and returns the first `deny`/`context`/`update` result; once a handler claims the event, later handlers do not run (they cannot see or override a decision already made). Returns `{ hookType: 'pass' }` when no handler is registered or every handler passes. A handler whose `toolName` filter does not match `event.toolName` is skipped without being called. */
-/** Record an unmatched tool name. Skipped when a handler takes every tool, or no handler names one. */
+/** Record an unmatched tool name. Skipped when a handler takes every tool, or no handler names one, or the path-drift observer watches it on pre_tool_use. */
 function noteUnrecognizedTool(event: HookEvent, list: readonly Registration[]): void {
   const toolName = event.toolName
   if (typeof toolName !== 'string' || toolName === '') return
+  if (event.eventName === 'pre_tool_use' && PATH_MANDATORY_TOOLS.has(toolName)) return
   const named: string[] = []
   for (const { toolName: want, toolPattern, followsMatcher } of list) {
     // A pattern-filtered handler (MCP dedup, browser image shrink, screenshot redirect -- see Registration's own doc comment) wants this tool just as much as an exact toolName match does, expressed as a regex because the tool names it matches are dynamic, so it counts as recognized too.
@@ -120,9 +130,6 @@ function noteUnrecognizedTool(event: HookEvent, list: readonly Registration[]): 
   const nearMiss = named.find((n) => foldToolName(n) === folded) ?? null
   recordUnmappedTool(toolName, event.eventName, nearMiss)
 }
-
-/** Tools whose every call names a file; one that arrives with no readable path is the input-key drift signal. */
-const PATH_MANDATORY_TOOLS: ReadonlySet<string> = new Set(['Read', 'Edit', 'Write', 'NotebookEdit'])
 
 /** Side-band input-key drift observation for a pre_tool_use event; a malformed payload or any failure here never changes what runs. */
 async function noteUnmappedInputKeys(event: HookEvent): Promise<void> {

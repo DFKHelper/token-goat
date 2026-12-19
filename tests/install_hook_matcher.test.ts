@@ -95,6 +95,12 @@ describe('toolMatcherFor', () => {
     }
   })
 
+  it('matches NotebookEdit on pre_tool_use, and only that name', () => {
+    const re = new RegExp(toolMatcherFor('pre_tool_use') ?? '')
+    expect(re.test('NotebookEdit')).toBe(true)
+    expect(re.test('MyNotebookEdit')).toBe(false)
+  })
+
   it('narrows post_tool_use to the handled tool set', () => {
     const post = toolMatcherFor('post_tool_use')
     expect(post).not.toBeNull()
@@ -161,6 +167,22 @@ describe('installHooks matcher narrowing', () => {
     const second = installHooks('project')
     expect(second.alreadyInstalled, 'a re-narrow counts as a change').toBe(false)
     expect(tokenGoatGroup(second.settingsPath, 'PreToolUse').matcher).toBe(toolMatcherFor('pre_tool_use'))
+  })
+
+  it('adds NotebookEdit to an existing narrowed pre_tool_use entry that predates it', () => {
+    // HAND-DERIVED: the list an earlier build wrote, i.e. today's matcher without the NotebookEdit fragment.
+    const first = installHooks('project')
+    const settings = JSON.parse(fs.readFileSync(first.settingsPath, 'utf8')) as { hooks: Record<string, HookGroup[]> }
+    for (const group of settings.hooks['PreToolUse'] ?? []) {
+      group.matcher = (group.matcher ?? '').split('|').filter((p) => p !== '^NotebookEdit$').join('|')
+    }
+    fs.writeFileSync(first.settingsPath, JSON.stringify(settings, null, 2))
+
+    const second = installHooks('project')
+    expect(second.alreadyInstalled, 'adding a tool to the matcher counts as a change').toBe(false)
+    const matcher = tokenGoatGroup(second.settingsPath, 'PreToolUse').matcher ?? ''
+    expect(matcher.split('|')).toContain('^NotebookEdit$')
+    expect(matcher).toBe(toolMatcherFor('pre_tool_use'))
   })
 
   it('adds the PowerShell tool to an existing narrowed entry that predates it', () => {

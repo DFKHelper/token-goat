@@ -279,6 +279,17 @@ describe('installCopilotCli (user scope)', () => {
     }
   })
 
+  it('writes no matcher on any generated Copilot hook entry', () => {
+    const result = installCopilotCli()
+    const config = JSON.parse(fs.readFileSync(result.configPath, 'utf8')) as {
+      hooks: Record<string, Array<Record<string, unknown>>>
+    }
+    expect(Object.keys(config.hooks).length, 'the config has hook events').toBeGreaterThan(0)
+    for (const [event, entries] of Object.entries(config.hooks)) {
+      for (const entry of entries) expect(entry, `${event} entry`).not.toHaveProperty('matcher')
+    }
+  })
+
   it('populates allowedEnvVars including TRACEPARENT and TRACESTATE on every generated hook entry', () => {
     const result = installCopilotCli()
     const config = JSON.parse(fs.readFileSync(result.configPath, 'utf8')) as {
