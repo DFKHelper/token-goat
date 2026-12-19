@@ -152,7 +152,15 @@ describe('prepare / install-git-hooks.mjs', () => {
     try {
       // A file, not a pipe: the hung stub inherits stdio and would keep a pipe open past spawnSync.
       const errFd = fs.openSync(path.join(root, 'lefthook.err'), 'w')
-      const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'install-git-hooks.mjs')], {
+      // Preloaded probe: records the signal listeners still held at exit; a clean run holds none.
+      const probePath = path.join(root, 'listeners.probe.cjs')
+      fs.writeFileSync(
+        probePath,
+        "process.on('exit', () => { const n = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => process.listenerCount(s)); " +
+          "require('fs').writeFileSync(require('path').join(__dirname, 'listeners.txt'), n.join(' ')) })",
+      )
+      const script = path.join(root, 'scripts', 'install-git-hooks.mjs')
+      const r = spawnSync(process.execPath, ['--require', probePath, script], {
         cwd: root,
         env: { ...CLEAN_ENV, TG_IGH_OWNER: owner, TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS: '300' },
         stdio: ['ignore', 'ignore', errFd],
@@ -162,6 +170,7 @@ describe('prepare / install-git-hooks.mjs', () => {
       fs.closeSync(errFd)
       expect(r.status).toBe(1)
       expect(fs.readFileSync(path.join(root, 'lefthook.err'), 'utf8')).toContain('did not finish within 300 ms')
+      expect(fs.readFileSync(path.join(root, 'listeners.txt'), 'utf8')).toBe('0 0 0')
       // The pid file proves the stub started, so the scan below cannot pass over a stub that never ran.
       const stubPid = Number(fs.readFileSync(pidFile, 'utf8'))
       expect(stubPid).toBeGreaterThan(1)

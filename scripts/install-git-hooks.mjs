@@ -70,7 +70,8 @@ const ENDING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 // End the tree rooted at `child`: taskkill /T while the Windows shell is still alive, else the POSIX process group.
 function endTree(child) {
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', timeout: 10_000, killSignal: 'SIGKILL' })
+    const r = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', timeout: 10_000, killSignal: 'SIGKILL' })
+    if (r.status !== 0) console.error(`install-git-hooks: taskkill did not end the lefthook tree at pid ${child.pid} (exit ${r.status ?? 'none'})`)
     return
   }
   if (Number.isInteger(child.pid) && child.pid > 1) {
@@ -87,23 +88,30 @@ function runLefthook(command, shell, timeoutMs) {
   return new Promise((resolve) => {
     // owner: this script; dies when lefthook exits, at the deadline, or on a signal in ENDING_SIGNALS
     const child = spawn(command, ['install'], { stdio: 'inherit', shell, detached: process.platform !== 'win32' })
-    for (const signal of ENDING_SIGNALS) {
-      process.on(signal, () => {
+    const signalHandlers = ENDING_SIGNALS.map((signal) => {
+      const handler = () => {
         endTree(child)
         process.exit(1)
-      })
+      }
+      process.on(signal, handler)
+      return [signal, handler]
+    })
+    // Drop the signal handlers once the child is settled, so a finished run leaves no listeners behind.
+    const settle = (outcome) => {
+      for (const [signal, handler] of signalHandlers) process.off(signal, handler)
+      resolve(outcome)
     }
     const timer = setTimeout(() => {
       endTree(child)
-      resolve({ timedOut: true })
+      settle({ timedOut: true })
     }, timeoutMs)
     child.on('error', (error) => {
       clearTimeout(timer)
-      resolve({ error })
+      settle({ error })
     })
     child.on('exit', (status, signal) => {
       clearTimeout(timer)
-      resolve({ status, signal })
+      settle({ status, signal })
     })
   })
 }
