@@ -932,7 +932,7 @@ function closeTelemetryConnection(): void {
     // Best-effort: nothing else to do with a close failure on our own connection.
   }
 }
-// Not perRequest: the hook server keeps the connection across requests; a reset still closes it.
+// Not perRequest: closeAllDbs closes it at each request start; this runs on full resets only.
 registerReset(closeTelemetryConnection)
 // closeAllDbs closes it too: an open handle blocks removing the data dir on Windows.
 registerCloseAllHook(closeTelemetryConnection)
