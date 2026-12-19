@@ -145,6 +145,14 @@ function armedAt(log: string): number | undefined {
   return m === null ? undefined : Number(m[1])
 }
 
+/** Row 26 answers first: its one stdout answer is the relay's, not the watchdog's `{}`. */
+function isAnswerFirst(row: MatrixRow): boolean {
+  return row.fault === 'db' && row.timer === 'held' && row.shape.event === 'pre_tool_use' && row.shape.name === 'Bash command'
+}
+
+/** CAPTURE: the built hook's stdout for row 26's Bash payload, from a failing run. */
+const RELAY_ANSWER_BASH = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"token-goat compress -f npm --timeout 600 -c 'npm test'","description":"Run test suite","timeout":120000,"run_in_background":false}}}`
+
 let active = 0
 const waiting: Array<() => void> = []
 /** At most POOL_SIZE rows hold a slot; a finished row hands its slot to the next waiter. */
@@ -179,7 +187,11 @@ describe(`hook never hangs under a stalled sync call (seed ${SEED}, ${rows.lengt
           expect(run.log, 'the stall was reached').toContain('delay-begin')
           expect(run.log, 'the stall was not released by its backstop').not.toContain('delay-end')
           expect(run.bounded, 'the watchdog ended the hook before the test bound killed it').toBe(false)
-          expect(run.stdout, 'exactly one answer on stdout: the watchdog\'s `{}`').toBe('{}')
+          if (isAnswerFirst(row)) {
+            expect(run.stdout, 'exactly one answer on stdout: the relay\'s answer, no second `{}`').toBe(RELAY_ANSWER_BASH)
+          } else {
+            expect(run.stdout, 'exactly one answer on stdout: the watchdog\'s `{}`').toBe('{}')
+          }
           if (process.platform === 'win32') {
             expect(run.status, 'the watchdog ends the process with exit status 1 on Windows').toBe(1)
             expect(run.signal, 'no signal name on Windows').toBeNull()
