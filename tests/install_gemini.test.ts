@@ -69,6 +69,12 @@ afterEach(() => {
 })
 
 describe('installGemini', () => {
+  it('keeps NotebookEdit out of the BeforeTool (pre_tool_use) matcher', () => {
+    installGemini()
+    const settings = readSettings()
+    expect(matchersFor(settings, 'BeforeTool').join('|')).not.toContain('NotebookEdit')
+  })
+
   it('writes settings.json with the token-goat hook entries under all four Gemini events on a fresh install', () => {
     const result = installGemini()
     expect(result.alreadyInstalled).toBe(false)
