@@ -1051,7 +1051,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(res.status).toBe(0)
     expect(res.stdout).toContain('Full sync: `npm root -g` did not answer within 0.3 s')
     expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
-  }, 60_000)
+  })
 
   it('reads the npm root deadline from its env override only when it is a positive integer, else 20 s', () => {
     expect(npmRootTimeoutMs({})).toBe(20_000)

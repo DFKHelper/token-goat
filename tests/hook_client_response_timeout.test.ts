@@ -66,7 +66,7 @@ describe('hook client settles a claimed attempt the server declines', () => {
     expect(settled).toBe(true)
     expect(outcome).toBeUndefined()
     expect(requests).toBe(1)
-  }, 10_000)
+  })
 
   it('settles a stale claim as undefined so the caller runs the request itself', async () => {
     const { settled, outcome, requests } = await claimedCall((socket) => {
@@ -76,14 +76,14 @@ describe('hook client settles a claimed attempt the server declines', () => {
     expect(settled).toBe(true)
     expect(outcome).toBeUndefined()
     expect(requests).toBe(1)
-  }, 10_000)
+  })
 
   it('keeps an answer lost after dispatch as lost, never retried on another slot', async () => {
     const { settled, outcome, requests } = await claimedCall((socket) => socket.destroy())
     expect(settled).toBe(true)
     expect(outcome).toBe('lost')
     expect(requests).toBe(1)
-  }, 10_000)
+  })
 })
 
 describe('hook client does not hold a call on a silent slot once a sibling is absent', () => {
@@ -149,7 +149,7 @@ describe('hook client does not hold a call on a silent slot once a sibling is ab
     } finally {
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
     }
-  }, 10_000)
+  })
 })
 
 // A slot that accepts the connection and never sends a challenge, so no attempt on it is ever claimed.
