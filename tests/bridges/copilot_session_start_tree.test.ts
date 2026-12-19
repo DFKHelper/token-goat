@@ -14,7 +14,7 @@ import { SESSION_START_OWNER_DEADLINE_EXIT } from '../../src/bridges/shim_common
 import { startBudgetAtShimStart } from '../helpers/shim_deadline.js'
 import { buildLegacyStartupOwner } from '../helpers/legacy_startup_owner.js'
 import type { Watchdog } from '../helpers/stall_proof_watchdog.js'
-import { alive, startBegan, assertInstalledResidentBypass, assertOwedDeliveredOnce, assertTreeDead, survivorsAfterWait, BUNDLE, buildWindowsBoundary, cleanupTrees, contextText, fileAppears, fixtureWatchdog, indexTreeFixture, installStartupOwner, ownedPids, readOwnedPid, runInstalledStartup, runTreeShim, premiseBranch, DEADLINE_FAIL_OPEN, expectDriftNotice, HANG_BACKSTOP_MS, ownerEndedOnDeadline, treeFixture } from '../helpers/copilot_session_start_tree.js'
+import { alive, startBegan, assertInstalledResidentBypass, assertOwedDeliveredOnce, assertTreeDead, survivorsAfterWait, BUNDLE, buildWindowsBoundary, cleanupTrees, contextText, fileAppears, fixtureWatchdog, indexTreeFixture, installStartupOwner, claimPid, readOwnedPid, runInstalledStartup, runTreeShim, premiseBranch, DEADLINE_FAIL_OPEN, expectDriftNotice, HANG_BACKSTOP_MS, ownerEndedOnDeadline, treeFixture } from '../helpers/copilot_session_start_tree.js'
 
 // Cleanup is synchronous process-table work, so no fixed hook wall-clock bound applies: a loaded machine makes it slow, never wrong.
 afterEach(cleanupTrees, 0)
@@ -187,7 +187,7 @@ process.stdout.write('{"hookSpecificOutput":{"additionalContext":"breakaway-deni
   if (attempt.startsWith('created:')) {
     // Windows may break away from libuv's inner permissive job, but not the owner's strict ancestor job. Successful creation is not proof of escape.
     const pid = Number(attempt.slice('created:'.length))
-    ownedPids.push(pid)
+    claimPid(pid)
     expect(Number.isInteger(pid) && pid > 0).toBe(true)
     expect(alive(pid), 'native breakaway descendant survived before teardown').toBe(false)
   } else {
@@ -216,7 +216,7 @@ it.runIf(process.platform === 'win32')('rejects breakaway from the strict job wi
     await ctx.annotate('branch: weak (the owner failed open on its own deadline)')
     if (existsSync(attempted) && readFileSync(attempted, 'utf8').startsWith('created:')) {
       const created = Number(readFileSync(attempted, 'utf8').slice('created:'.length))
-      ownedPids.push(created)
+      claimPid(created)
       expect(alive(created), 'a breakaway descendant survived the failed-open owner').toBe(false)
     }
     return
@@ -224,7 +224,7 @@ it.runIf(process.platform === 'win32')('rejects breakaway from the strict job wi
   await ctx.annotate('branch: strong (owner acknowledged)')
   expect(result.status, result.stderr).toBe(0)
   const attempt = readFileSync(attempted, 'utf8')
-  if (attempt.startsWith('created:')) ownedPids.push(Number(attempt.slice('created:'.length)))
+  if (attempt.startsWith('created:')) claimPid(Number(attempt.slice('created:'.length)))
   expect(attempt).toBe('denied:5')
   expect(existsSync(descendant)).toBe(false)
   expect(JSON.parse(result.stdout)).toMatchObject({
@@ -248,7 +248,7 @@ require('node:child_process').spawnSync(${JSON.stringify(boundary)}, ['hold', ${
   const owner = spawn(native, ['--session-start-owner-v1', String(Date.now() + 3000), process.execPath, entry, 'hook', 'session_start'], {
     env: fixture.env, stdio: 'pipe', windowsHide: true,
   })
-  if (owner.pid !== undefined) ownedPids.push(owner.pid)
+  if (owner.pid !== undefined) claimPid(owner.pid)
   owner.stdin.on('error', () => undefined)
   let stdout = ''
   owner.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString() })

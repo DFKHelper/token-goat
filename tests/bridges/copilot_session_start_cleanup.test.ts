@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { alive, cleanupTrees, fileAppears, ownedPids, ownedRoots } from '../helpers/copilot_session_start_tree.js'
+import { alive, cleanupTrees, fileAppears, claimPid, ownedRoots } from '../helpers/copilot_session_start_tree.js'
 
 const spawners: ChildProcess[] = []
 afterEach(() => { for (const child of spawners.splice(0)) child.kill('SIGKILL') }, 0)
@@ -57,7 +57,7 @@ it('kills a registered child that ignores SIGTERM and removes its folder', async
   // The spawner has exited once it closes, so the kernel has already handed its child to init.
   await new Promise<void>((resolve, reject) => { parent.once('error', reject); parent.once('close', () => resolve()) })
   const pid = waitFor(grandPidFile)
-  ownedPids.push(pid)
+  claimPid(pid)
   expect(alive(pid)).toBe(true)
   cleanupTrees()
   expect(alive(pid)).toBe(false)

@@ -25,6 +25,22 @@ export const HUNG_START_BUDGET_MS = 3000
 export const HANG_BACKSTOP_MS = 120_000
 export const ownedRoots: string[] = []
 export const ownedPids: number[] = []
+// Command line each claimed pid had at its claim; cleanup walks a pid only while it still matches.
+const ownedLines = new Map<number, string | null>()
+
+/** Claims a pid for cleanup, recording its command line so a reused pid is not walked later. */
+export function claimPid(pid: number, commandLine: string | null = commandLineOf(queryProcessCommandLine(pid))): void {
+  if (!ownedPids.includes(pid)) ownedPids.push(pid)
+  ownedLines.set(pid, commandLine)
+}
+
+/** True only while a claimed pid is alive with the command line recorded at its claim; fails closed. */
+function consumeClaim(pid: number): boolean {
+  const recorded = ownedLines.get(pid) ?? null
+  ownedLines.delete(pid)
+  if (recorded === null || recorded === '') return false
+  return alive(pid) && commandLineOf(queryProcessCommandLine(pid)) === recorded
+}
 const watchdogs = new Map<string, { watchdog: Watchdog; quietLimitMs: number }>()
 
 /** The one progress watchdog of a fixture's test: created by the first watched runner, shared by every later wait in that test, and stopped by cleanupTrees. */
@@ -110,7 +126,7 @@ export async function assertTreeDead(fixture: ReturnType<typeof treeFixture>): P
   for (const name of readdirSync(fixture.root).filter((entry) => entry.endsWith('.pid'))) {
     const pid = Number(readFileSync(join(fixture.root, name), 'utf8'))
     if (!Number.isInteger(pid) || pid <= 0) continue
-    if (!ownedPids.includes(pid)) ownedPids.push(pid)
+    if (!ownedPids.includes(pid)) claimPid(pid)
     named.set(pid, name)
   }
   const watchdog = watchdogs.get(fixture.root)?.watchdog ?? fixtureWatchdog(fixture, HANG_BACKSTOP_MS, 'tree teardown')
@@ -155,7 +171,7 @@ export function runOwedToolCall(fixture: ReturnType<typeof treeFixture>, harness
       cwd: fixture.project, windowsHide: true, stdio: 'pipe',
       env: { ...fixture.env, TOKEN_GOAT_HARNESS_OVERRIDE: harness, TOKEN_GOAT_NO_WORKER_SPAWN: '1', TOKEN_GOAT_HOOK_SERVER: '0' },
     })
-    if (child.pid !== undefined) ownedPids.push(child.pid)
+    if (child.pid !== undefined) claimPid(child.pid)
     let stdout = ''
     let stderr = ''
     watchdog.progress('post_tool_use spawned')
@@ -283,7 +299,7 @@ export function readOwnedPid(path: string): number {
   const text = readFileSync(path, 'utf8')
   const pid = Number(text)
   expect(Number.isInteger(pid) && pid > 0, `pid file ${path} held ${JSON.stringify(text)}`).toBe(true)
-  ownedPids.push(pid)
+  claimPid(pid)
   return pid
 }
 
@@ -324,7 +340,7 @@ function endTrees(sweep: 'always' | 'when-recorded'): void {
     for (const root of ownedRoots) {
       for (const name of readdirSync(root).filter((name) => name.endsWith('.pid'))) {
         const pid = Number(readFileSync(join(root, name), 'utf8'))
-        if (Number.isInteger(pid) && pid > 0 && !ownedPids.includes(pid)) ownedPids.push(pid)
+        if (Number.isInteger(pid) && pid > 0 && !ownedPids.includes(pid)) claimPid(pid)
       }
     }
   })
@@ -332,7 +348,7 @@ function endTrees(sweep: 'always' | 'when-recorded'): void {
     const victims = new Map<number, string>()
     const claimed = ownedPids.splice(0).reverse()
     startedAny = claimed.length > 0
-    const recorded = claimed.filter(alive)
+    const recorded = claimed.filter(consumeClaim)
     // The tree walk needs the table only while a recorded pid is still alive: a row that started nothing, or whose helpers have all exited, has no tree to walk.
     const table = recorded.length === 0 ? new Map<number, { ppid: number; args: string }>() : listProcesses()
     const walk = (pid: number): void => {
@@ -447,7 +463,7 @@ export function runTreeShim(options: {
   const child = spawn(process.execPath, [...(options.nodeArgs ?? []), fixture.shim, 'sessionStart', entry, ...deadlineArgs], {
     cwd: fixture.project, env: fixture.env, stdio: 'pipe', windowsHide: true,
   })
-  if (child.pid !== undefined) ownedPids.push(child.pid)
+  if (child.pid !== undefined) claimPid(child.pid)
   child.stdin.on('error', () => undefined)
   let stdout = ''
   let stderr = ''
@@ -513,7 +529,7 @@ export function runInstalledStartup(options: {
     : spawn(command, {
       shell: true, cwd: fixture.project, env: fixture.env, stdio: 'pipe', windowsHide: true,
     })
-  if (child.pid !== undefined) ownedPids.push(child.pid)
+  if (child.pid !== undefined) claimPid(child.pid)
   child.stdin.on('error', () => undefined)
   let stdout = ''
   let stderr = ''
@@ -551,7 +567,7 @@ export async function assertInstalledResidentBypass(fixture: ReturnType<typeof t
   const server = spawn(process.execPath, [BUNDLE, 'hook-server', 'run', '--slot', '0'], {
     cwd: fixture.project, env: fixture.env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
   })
-  if (server.pid !== undefined) ownedPids.push(server.pid)
+  if (server.pid !== undefined) claimPid(server.pid)
   let diagnostics = ''
   server.stderr?.on('data', (chunk: Buffer) => { watchdog.progress('resident stderr'); diagnostics += chunk.toString() })
   const data = join(fixture.root, 'home', 'dfk-helper', 'token-goat')

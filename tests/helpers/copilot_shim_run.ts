@@ -1,7 +1,7 @@
 /** HAND-DERIVED: runs the embedded Copilot shim as an async child whose exit is awaited, with no timer of its own (the per-test vitest timeout is the only bound); tree teardown on every path is cleanupTrees, which walks each registered pid's descendants and sweeps any process whose command line names a registered root. */
 import { spawn } from 'node:child_process'
 
-import { ownedPids, ownedRoots } from './copilot_session_start_tree.js'
+import { claimPid, ownedRoots } from './copilot_session_start_tree.js'
 
 export interface ShimRun { status: number | null; stdout: string; stderr: string }
 
@@ -10,7 +10,7 @@ export function runNodeAsync(options: { args: string[]; cwd: string; stdin: stri
   if (!ownedRoots.includes(options.cwd)) ownedRoots.push(options.cwd)
   return new Promise<ShimRun>((resolve, reject) => {
     const child = spawn(process.execPath, options.args, { cwd: options.cwd, env: options.env, stdio: 'pipe', windowsHide: true })
-    if (child.pid !== undefined) ownedPids.push(child.pid)
+    if (child.pid !== undefined) claimPid(child.pid)
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8')

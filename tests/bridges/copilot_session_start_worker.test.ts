@@ -6,7 +6,7 @@ import { afterEach, expect, it } from 'vitest'
 
 import Database from '../../src/sqlite_driver.js'
 import { commandLineOf, queryProcessCommandLine } from '../../src/resident_process.js'
-import { alive, aliveAs, assertOwedDeliveredOnce, BUNDLE, cleanupTrees, DEFERRED_DRIFT_NOTICE, expectDriftNotice, fixtureWatchdog, indexTreeFixture, ownedPids, ownedRoots, runInstalledStartup, runOwedToolCall, runTreeShim, startBegan, startupWorkerFixtureParent, treeFixture } from '../helpers/copilot_session_start_tree.js'
+import { alive, aliveAs, assertOwedDeliveredOnce, BUNDLE, cleanupTrees, DEFERRED_DRIFT_NOTICE, expectDriftNotice, fixtureWatchdog, indexTreeFixture, claimPid, ownedPids, ownedRoots, runInstalledStartup, runOwedToolCall, runTreeShim, startBegan, startupWorkerFixtureParent, treeFixture } from '../helpers/copilot_session_start_tree.js'
 
 afterEach(() => {
   const workers: number[] = []
@@ -16,7 +16,7 @@ afterEach(() => {
     const pid = Number(readFileSync(path, 'utf8'))
     if (Number.isSafeInteger(pid) && pid > 0) {
       workers.push(pid)
-      if (!ownedPids.includes(pid)) ownedPids.push(pid)
+      if (!ownedPids.includes(pid)) claimPid(pid)
     }
   }
   // Each worker is asked about as the process it was before the kill: the number is free for reuse the moment it dies, and a stranger that took it is not a survivor. Only a worker seen alive here can survive: a line the query could not read still counts it as ours, and a number already free is not a survivor.
@@ -122,7 +122,7 @@ if (process.argv[2] === '--worker-daemon') fs.writeFileSync(require('node:path')
       if (existsSync(canonicalPid)) {
         const canonical = Number(readFileSync(canonicalPid, 'utf8'))
         expect(Number.isSafeInteger(canonical) && canonical > 0).toBe(true)
-        ownedPids.push(canonical)
+        claimPid(canonical)
         expect(alive(canonical), 'canonical helper survived strict cleanup').toBe(false)
       } else {
         expect(missed, 'a delivered start ran the hook, which stamps the canonical pid').toBe(true)
@@ -133,7 +133,7 @@ if (process.argv[2] === '--worker-daemon') fs.writeFileSync(require('node:path')
       await until(fixture, 'worker indexed the first edit', () => {
         if (existsSync(pidPath)) {
           pid = Number(readFileSync(pidPath, 'utf8'))
-          if (Number.isSafeInteger(pid) && pid > 0 && !ownedPids.includes(pid)) ownedPids.push(pid)
+          if (Number.isSafeInteger(pid) && pid > 0 && !ownedPids.includes(pid)) claimPid(pid)
         }
         indexed = db.prepare('SELECT name FROM symbols WHERE name = ?').get('startupWorkerRecoveredSymbol') !== undefined
         return indexed && pid > 0 && alive(pid)
@@ -184,14 +184,14 @@ if (process.argv[2] === '--worker-daemon') fs.writeFileSync(require('node:path')
       expect(alive(second.child.pid ?? 0)).toBe(false)
       const secondCanonical = existsSync(canonicalPid) ? Number(readFileSync(canonicalPid, 'utf8')) : 0
       if (secondCanonical > 0) {
-        ownedPids.push(secondCanonical)
+        claimPid(secondCanonical)
         expect(alive(secondCanonical)).toBe(false)
       }
       // Every daemon that booted wrote its pid; the one worker holds the lease and any other candidate that booted lost the claim and is gone.
       const daemonPids = readdirSync(fixture.root).flatMap(name => /^daemon-(\d+)\.pid$/.exec(name)?.[1] ?? [])
       expect(daemonPids, 'the worker that holds the lease booted through the preload').toContain(String(pid))
       for (const other of daemonPids.filter(p => p !== String(pid))) {
-        ownedPids.push(Number(other))
+        claimPid(Number(other))
         await until(fixture, `daemon ${other} lost the claim and exited`, () => !alive(Number(other)))
       }
       console.log(`startup worker ${surface}: roots=${run.child.pid},${second.child.pid} exited; worker=${pid} alive; two real default drains verified`)
