@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process'
+import { type ChildProcess, spawn } from 'node:child_process'
 import * as os from 'node:os'
 
+import { killProcessTree } from '../../src/process_tree.js'
 import { resolveMaxWorkers } from '../setup/max-workers.js'
 
 export interface AsyncRun {
@@ -16,6 +17,12 @@ export interface SpawnAsyncOptions {
   readonly input?: string | undefined
   readonly timeoutMs?: number | undefined
   readonly verbatim?: boolean | undefined
+}
+
+// Ends the whole tree; an exited child is never signalled, since its pid may be reused.
+function endTree(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  killProcessTree(child.pid)
 }
 
 /** spawnSync's contract without blocking: resolves with status and both streams; killed at timeoutMs. */
@@ -35,7 +42,7 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
     // A child may exit before reading its input; its exit status is the result, not the broken pipe.
     child.stdin.on('error', () => undefined)
     child.stdin.end(opts.input ?? '')
-    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => child.kill(), opts.timeoutMs)
+    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => endTree(child), opts.timeoutMs)
     child.on('error', (e) => {
       clearTimeout(timer)
       reject(e)
