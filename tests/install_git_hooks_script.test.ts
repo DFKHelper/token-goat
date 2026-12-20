@@ -255,12 +255,14 @@ function writeHungLefthook(projectDir: string, pidFile: string, owner: string): 
 function ownedPids(owner: string): number[] {
   if (process.platform === 'win32') return processesCarrying(owner)
   if (process.platform === 'linux') {
+    const ownUid = fs.statSync('/proc/self').uid // a /proc/<pid> directory belongs to that process's uid
     return fs
       .readdirSync('/proc')
       .filter((entry) => /^\d+$/.test(entry))
       .map(Number)
       .filter((pid) => {
         try {
+          if (fs.statSync(`/proc/${pid}`).uid !== ownUid) return false // another user's environ is 0400 (WSL pid 1 is root's): never open it
           return fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`TG_IGH_OWNER=${owner}`)
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false // exited during the scan
