@@ -21,6 +21,12 @@ function write(rel: string, text: string): void {
   writeFileSync(path.join(root, rel), text)
 }
 
+// One fixed past mtime for every file a row rewrites, so a change is seen through its content and never through a clock tick
+const PINNED = new Date('2001-09-09T00:00:00Z')
+function pin(rel: string): void {
+  utimesSync(path.join(root, rel), PINNED, PINNED)
+}
+
 // The hook knobs stay out of the checked environment, so only what a test sets reaches the tool
 function envWith(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:TG_)?PREPUSH_|^TG_PREPUSH_NO_REUSE$/.test(k) && !GIT_VARS.includes(k)))
@@ -81,6 +87,17 @@ afterEach(() => {
 })
 
 describe('treeId', () => {
+  // The rewrite keeps the size and the indexed mtime, so the stat matches the staged entry and only a content comparison can see it
+  it('sees a same-size rewrite that keeps the indexed mtime', () => {
+    write('src/a.ts', 'export const a = 1\n')
+    pin('src/a.ts')
+    git('add', 'src/a.ts')
+    const staged = treeId(root)
+    write('src/a.ts', 'export const a = 2\n')
+    pin('src/a.ts')
+    expect(treeId(root)).not.toBe(staged)
+  })
+
   it('is stable for an unchanged tree and leaves the real index alone', () => {
     const before = readFileSync(path.join(root, '.git', 'index'))
     const a = treeId(root)
@@ -285,13 +302,17 @@ describe('the hook call sites', () => {
   it('reuses a commit-time record only when the staged index holds the tree that ran', () => {
     const cmd = counterCmd()
     write('src/a.ts', 'export const a = 1\n')
+    pin('src/a.ts')
     git('add', 'src/a.ts')
     write('src/a.ts', 'export const a = 2\n')
+    pin('src/a.ts')
     const commit = () => execFileSync(process.execPath, [TOOL, 'run', 'lint', '--publish', 'index', '--', ...cmd], { cwd: root, env: envWith(), encoding: 'utf8' })
     commit()
     expect(runs()).toBe(1)
     commit()
     expect(runs()).toBe(2)
+    // Unpinned on purpose: git add trusts a stat that still matches the entry, so this rewrite must move the mtime to be staged
+    write('src/a.ts', 'export const a = 2\n')
     git('add', 'src/a.ts')
     commit()
     expect(runs()).toBe(2)
@@ -301,6 +322,7 @@ describe('the hook call sites', () => {
     const cmd = counterCmd()
     const head = git('rev-parse', 'HEAD')
     write('src/a.ts', 'export const a = 2\n')
+    pin('src/a.ts')
     const push = (sha: string) => execFileSync(process.execPath, [TOOL, 'run', 'lint', '--', ...cmd], { cwd: root, env: envWith({ PREPUSH_PUBLISH: sha }), encoding: 'utf8' })
     push(head)
     expect(runs()).toBe(1)

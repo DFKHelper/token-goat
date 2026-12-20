@@ -2,7 +2,7 @@
 // Reuses a green check or test file when the identical bytes already passed. The key is a git tree id of the working tree made through a temporary index (so unstaged and untracked, non-ignored edits change it), the leg, the platform, the node version, a hash of the installed-dependency record, the env knobs that can change a result and, for the test legs, a hash of dist/. Usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] -- CMD ARGS... | filter LEG FOCUS_FILE TREE_FILE | record-files LEG FOCUS_FILE TREE_FILE. PREPUSH_FULL=1 ignores every record; TG_PREPUSH_NO_REUSE=1 neither reads nor writes one. Built-in modules only.
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { isMainModule } from './is-main-module.mjs'
 
@@ -41,8 +41,11 @@ export function treeId(root) {
   try {
     const real = process.env.GIT_INDEX_FILE || git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])
     const env = { ...process.env, GIT_INDEX_FILE: tmp }
-    if (real && existsSync(real)) copyFileSync(real, tmp)
-    else if (git(root, ['read-tree', 'HEAD'], env) === null) return null
+    if (real && existsSync(real)) {
+      copyFileSync(real, tmp)
+      // git trusts an entry's stat only while the index file is newer than the entry, so a copy keeping the real index's mtime lets a same-size rewrite with a restored mtime pass as unchanged; dating the copy 1 s after the epoch makes every entry racy (1 s, not 0, because git skips the racy check for a zero index timestamp)
+      utimesSync(tmp, 1, 1)
+    } else if (git(root, ['read-tree', 'HEAD'], env) === null) return null
     if (git(root, ['add', '-A'], env) === null) return null
     const id = git(root, ['write-tree'], env)
     return id && /^[0-9a-f]{40,64}$/.test(id) ? id : null
