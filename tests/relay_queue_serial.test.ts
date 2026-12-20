@@ -125,4 +125,20 @@ describe('relayInProcess runs calls one at a time', () => {
     // Eight queue operations per queued call is the bound. Every size is measured before the check, so a failure lists each size's count.
     expect(Object.entries(work).filter(([size, count]) => count > 8 * Number(size))).toEqual([])
   })
+
+  it('starts a healthy call within one wait of its enqueue when three calls ahead of it hang', async () => {
+    const hung = [call('h1', true), call('h2', true), call('h3', true)]
+    await enteredGate('h1').promise
+    const healthy = call('ok', false)
+    // Fake time: the healthy call must not start one tick early, and must start when its own wait runs out.
+    await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS - 1)
+    await flush()
+    expect(started).not.toContain('ok')
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+    expect(started).toContain('ok')
+    await healthy
+    for (const n of ['h1', 'h2', 'h3']) finishers.get(n)?.()
+    await Promise.all(hung)
+  })
 })

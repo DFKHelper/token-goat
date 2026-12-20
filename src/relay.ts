@@ -134,7 +134,7 @@ function safeSuggestions(output: HookOutput): HookOutput {
   return output
 }
 
-/** How long after a {@link relayInProcess} call started a call queued behind it waits for it to settle before it runs anyway. A handler that never settles would otherwise stall every later hook call in the host process for good, where the bridges' spawn fallback kills its child after 3000 ms. Set far above what a hook call has been seen to take: of 66,625 `hook:*` rows in this machine's ledger (2026-09-20 to 2026-09-24, Claude Code, Codex and Copilot CLI; each row a whole process lifetime, node startup included) p50 was 98 ms, p99 494 ms, p99.9 2,052 ms and the maximum 31,185 ms, and a document extraction a handler starts may run for MAX_DOCUMENT_WORK_MILLIS on its own, so the wait is that plus 5,000 ms. */
+/** How long a {@link relayInProcess} call waits in the queue, counted from its enqueue, before it runs anyway; a call that has started holds the queue behind it for the same long at most. A handler that never settles would otherwise stall every later hook call in the host process for good, where the bridges' spawn fallback kills its child after 3000 ms. Set far above what a hook call has been seen to take: of 66,625 `hook:*` rows in this machine's ledger (2026-09-20 to 2026-09-24, Claude Code, Codex and Copilot CLI; each row a whole process lifetime, node startup included) p50 was 98 ms, p99 494 ms, p99.9 2,052 ms and the maximum 31,185 ms, and a document extraction a handler starts may run for MAX_DOCUMENT_WORK_MILLIS on its own, so the wait is that plus 5,000 ms. */
 export const RELAY_QUEUE_WAIT_MS = MAX_DOCUMENT_WORK_MILLIS + 5_000
 
 let droppedLateSaves = 0
@@ -150,16 +150,34 @@ function resetDroppedLateSaves(): void {
 
 registerReset(resetDroppedLateSaves)
 
-/** One {@link relayInProcess} call's place in the queue. `expired` is set {@link RELAY_QUEUE_WAIT_MS} after it started; from then on it no longer holds up the calls queued behind it, though it still resolves to its own result. */
+/** One {@link relayInProcess} call's place in the queue. `expired` is set once the call has run {@link RELAY_QUEUE_WAIT_MS} since it started, or once a call queued after it started over it; from then on it no longer holds up the calls queued behind it, though it still resolves to its own result. */
 interface QueuedCall {
   expired: boolean
 }
 
-/** Settles once the most recently queued call has settled or expired. Each new call starts only after the tail it was queued behind, so no call runs beside an earlier one that has neither settled nor expired, and the queue does a fixed amount of work per call however many are waiting. */
+/** Settles once the most recently queued call has settled or expired. Each new call starts only after the tail it was queued behind, so no call runs beside an earlier one that has neither settled nor expired. A call still queued {@link RELAY_QUEUE_WAIT_MS} after its enqueue starts anyway and expires the earlier calls still running (see overlapBelow), so the wait is bounded per call; the queue does a fixed amount of work per call however many are waiting. */
 let queueTail: Promise<void> = Promise.resolve()
 
 /** Queue operations performed: one per enqueue, start and release. Read by the queue-bound test. */
 let queueWork = 0
+
+/** Enqueue order: each call's place among all calls. */
+let queueSeq = 0
+
+/** Every call with a lower seq is expired. A call that starts when its own wait runs out marks the calls ahead of it with this one number, so the work stays linear however many are queued. */
+let overlapBelow = 0
+
+/** Calls that have run out their own wait so far. A queued call compares this with its value at enqueue to tell whether a call ahead of it has hung since. */
+let expiredCount = 0
+
+/** Calls whose wait ended while no call ahead had run out its own. The next call to run out starts them. */
+const waitingPastDeadline = new Set<() => void>()
+
+function startWaiting(): void {
+  const due = [...waitingPastDeadline]
+  waitingPastDeadline.clear()
+  for (const start of due) start()
+}
 
 export function relayQueueWorkForTesting(): number {
   return queueWork
@@ -169,7 +187,7 @@ export function resetRelayQueueWorkForTesting(): void {
   queueWork = 0
 }
 
-/** Run the hook for `eventName` against an already-parsed payload and return the serialized wire JSON response as a string (never writes to stdout/stdin). This is the in-process counterpart of {@link relay}: it contains every step relay() performs after reading stdin, factored out so bridges that already run inside a long-lived Node process (OpenClaw, opencode, pi) or that spawn their own shim process (Codex, Claude Code, Copilot CLI) can call straight into the hook registry via `import()` instead of `spawnSync`-ing a second `token-goat hook <event>` process. `harnessWaitMs`, when given, is what the harness actually waited on before it stopped waiting — Claude Code's async-detach shim classifies eligibility and prints its early `{"async":true}` marker before this function ever runs, so the shim's own `performance.now()` at that print is the true harness-visible latency; without it, the `finally` below would keep recording this call's own full process lifetime even though the harness stopped listening long before that. Omitted for every synchronous call, where process lifetime and harness wait are the same number. On *any* error — invalid event name, malformed payload, handler throw — it resolves to `'{}'` so the caller's tool call proceeds unchanged. This function never throws and never rejects. Calls within one process run one at a time, in arrival order: each loads its session's state into module-level maps, awaits the handlers, then saves, so a concurrent call's load (opencode, OpenClaw and pi can run tool calls concurrently in one host process) used to replace the maps mid-call and save one session's reads under another's key. A call starts once the call queued before it has settled or has run {@link RELAY_QUEUE_WAIT_MS} since it started, so one that never settles cannot stall the process's later calls for longer than that; it still resolves to its own result whenever that arrives. */
+/** Run the hook for `eventName` against an already-parsed payload and return the serialized wire JSON response as a string (never writes to stdout/stdin). This is the in-process counterpart of {@link relay}: it contains every step relay() performs after reading stdin, factored out so bridges that already run inside a long-lived Node process (OpenClaw, opencode, pi) or that spawn their own shim process (Codex, Claude Code, Copilot CLI) can call straight into the hook registry via `import()` instead of `spawnSync`-ing a second `token-goat hook <event>` process. `harnessWaitMs`, when given, is what the harness actually waited on before it stopped waiting — Claude Code's async-detach shim classifies eligibility and prints its early `{"async":true}` marker before this function ever runs, so the shim's own `performance.now()` at that print is the true harness-visible latency; without it, the `finally` below would keep recording this call's own full process lifetime even though the harness stopped listening long before that. Omitted for every synchronous call, where process lifetime and harness wait are the same number. On *any* error — invalid event name, malformed payload, handler throw — it resolves to `'{}'` so the caller's tool call proceeds unchanged. This function never throws and never rejects. Calls within one process run one at a time, in arrival order: each loads its session's state into module-level maps, awaits the handlers, then saves, so a concurrent call's load (opencode, OpenClaw and pi can run tool calls concurrently in one host process) used to replace the maps mid-call and save one session's reads under another's key. A call starts once the call queued before it has settled or has run {@link RELAY_QUEUE_WAIT_MS} since it started; a call still queued {@link RELAY_QUEUE_WAIT_MS} after its own enqueue starts at once if a call ahead has already run out its wait since then, and otherwise at the next such expiry, so a call that never settles holds the calls behind it for one wait from its start. It still resolves to its own result whenever that arrives. */
 /** Options for {@link relayInProcess}. `elapsedMs` replaces the default clock for the duration this call records: `performance.now()` measures this process from its own start, which is what a caller waited on only when this process was started for the call. A resident server (hook_server.ts) serves calls from a process started long before, so it passes the caller's own elapsed time plus its handling time instead. */
 export interface RelayInProcessOptions {
   elapsedMs?: () => number
@@ -196,29 +214,65 @@ export function relayInProcess(eventName: string, rawPayload: unknown, harnessWa
   // Read now, under the caller's environment: a resident server swaps it in only for the duration of the request.
   const detail = opts.detail ?? nativeFallbackDetail()
   const probe = process.env[HOOK_PROBE_ENV] === '1'
-  const self: QueuedCall = { expired: false }
+  const seq = ++queueSeq
+  const expiredAtEnqueue = expiredCount
+  let ownExpired = false
+  let begun = false
   let release: () => void = () => undefined
   const released = new Promise<void>((resolve) => {
     release = () => resolve()
   })
-  const previous = queueTail
-  queueTail = released
-  queueWork += 1
-  return previous.then(() => {
+  let settle: (value: string) => void = () => undefined
+  let fail: (reason: unknown) => void = () => undefined
+  const outcome = new Promise<string>((resolve, reject) => {
+    settle = resolve
+    fail = reject
+  })
+  const self: QueuedCall = {
+    get expired() {
+      return ownExpired || seq < overlapBelow
+    },
+  }
+  // Still queued one wait after its enqueue: it starts over the calls ahead, marking the running ones expired, only if one of the calls ahead has run out its own wait since this call was queued. With none, it keeps waiting, so a healthy queue stays strictly serial.
+  const startOverRunning = (): void => {
+    if (begun) return
+    overlapBelow = Math.max(overlapBelow, seq)
+    begin()
+  }
+  const deadline = setTimeout(() => {
+    if (begun) return
+    if (expiredCount !== expiredAtEnqueue) startOverRunning()
+    else waitingPastDeadline.add(startOverRunning)
+  }, RELAY_QUEUE_WAIT_MS)
+  deadline.unref()
+  const begin = (): void => {
+    if (begun) return
+    begun = true
+    clearTimeout(deadline)
+    waitingPastDeadline.delete(startOverRunning)
     queueWork += 1
     // Unref'd, so a one-shot `token-goat hook` process never waits on it to exit.
-    const timer = setTimeout(() => {
-      self.expired = true
+    const hold = setTimeout(() => {
+      ownExpired = true
+      expiredCount += 1
       queueWork += 1
       release()
+      startWaiting()
     }, RELAY_QUEUE_WAIT_MS)
-    timer.unref()
-    return relayOne(eventName, rawPayload, harnessWaitMs, receivedAt, opts.elapsedMs ?? (() => performance.now()), self, opts.afterReply, detail, probe).finally(() => {
-      clearTimeout(timer)
-      queueWork += 1
-      release()
-    })
-  })
+    hold.unref()
+    relayOne(eventName, rawPayload, harnessWaitMs, receivedAt, opts.elapsedMs ?? (() => performance.now()), self, opts.afterReply, detail, probe)
+      .then(settle, fail)
+      .finally(() => {
+        clearTimeout(hold)
+        queueWork += 1
+        release()
+      })
+  }
+  queueWork += 1
+  const previous = queueTail
+  queueTail = released
+  void previous.then(begin)
+  return outcome
 }
 
 /** The tool a hook call concerns: `tool_name`, else Copilot's `toolName` mapped to its canonical name. */
