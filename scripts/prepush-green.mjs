@@ -37,6 +37,8 @@ function git(root, args, env) {
 export const SNAPSHOT_TIMEOUT_MS = 30_000
 // Bounds the Windows taskkill that ends a snapshot tree; a hung taskkill must not stall the gate.
 const TASKKILL_TIMEOUT_MS = 10_000
+// limit: stdout past this fails the snapshot (never truncated); revisit-when a real listing reaches it
+const SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024
 const live = new Set()
 // A snapshot git left running keeps its clean filter alive, so every live tree is ended on exit.
 process.on('exit', () => { for (const child of live) killTree(child) })
@@ -74,7 +76,17 @@ function snapshotGit(root, args, env, timeoutMs) {
     }, timeoutMs)
     live.add(child)
     child.once('exit', () => live.delete(child))
-    child.stdout.on('data', (chunk) => out.push(chunk))
+    let bytes = 0
+    child.stdout.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes <= SNAPSHOT_MAX_BYTES) {
+        out.push(chunk)
+        return
+      }
+      killTree(child)
+      child.stdout.destroy()
+      finish(null)
+    })
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(code === 0 ? Buffer.concat(out).toString('utf8').trim() : null))
   })

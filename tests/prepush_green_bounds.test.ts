@@ -95,10 +95,13 @@ function makeRepo(): string {
   return dir
 }
 
-// A git stand-in that ends with the given code on the next tick, after the snapshot has attached its listeners
-function exitingChild(code: number) {
+// A git stand-in: writes its stdout, then ends with the code on the next tick, after listeners attach
+function exitingChild(code: number, stdout?: Buffer) {
   const child = fakeChild()
-  process.nextTick(() => child.emit('close', code))
+  process.nextTick(() => {
+    if (stdout) child.stdout.emit('data', stdout)
+    child.emit('close', code)
+  })
   return child
 }
 
@@ -128,6 +131,26 @@ describe('prepush-green bounds', () => {
 
   it('still hashes the staged index when the lookup succeeds', async () => {
     const dir = makeRepo()
+    expect(await prepush.treeId(dir)).toMatch(/^[0-9a-f]{40,64}$/)
+  })
+
+  it('refuses a listing past the stdout cap: treeId is null, and the git child is ended, not hashed truncated', async () => {
+    const dir = makeRepo()
+    const listings: Array<ReturnType<typeof exitingChild>> = []
+    hooks.spawn = (args) => {
+      if (!args.includes('ls-files')) return undefined
+      const child = exitingChild(0, Buffer.alloc(64 * 1024 * 1024 + 1))
+      listings.push(child)
+      return child
+    }
+    expect(await prepush.treeId(dir)).toBeNull()
+    expect(listings).toHaveLength(1)
+    expect(listings[0].stdout.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a listing under the stdout cap', async () => {
+    const dir = makeRepo()
+    hooks.spawn = (args) => (args.includes('ls-files') ? exitingChild(0, Buffer.from('H tracked.txt\n')) : undefined)
     expect(await prepush.treeId(dir)).toMatch(/^[0-9a-f]{40,64}$/)
   })
 })
