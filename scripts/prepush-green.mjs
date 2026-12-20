@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Reuses a green check or test file when the identical bytes already passed. The key is a git tree id of the working tree made through a temporary index (so unstaged and untracked, non-ignored edits change it), the leg, the platform, the node version, a hash of the installed-dependency record, the env knobs that can change a result and, for the test legs, a hash of dist/. Usage: node scripts/prepush-green.mjs id | run NAME [--leg LEG] -- CMD ARGS... | filter LEG FOCUS_FILE TREE_FILE | record-files LEG FOCUS_FILE TREE_FILE. PREPUSH_FULL=1 ignores every record; TG_PREPUSH_NO_REUSE=1 neither reads nor writes one. Built-in modules only.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -33,29 +33,74 @@ function git(root, args, env) {
   return res.status === 0 ? res.stdout.trim() : null
 }
 
-/** @param {string} root @returns {string | null} the tree id of the working tree (tracked, unstaged and untracked non-ignored files), or null when it cannot be made; never touches the real index */
-export function treeId(root) {
-  const gitDir = git(root, ['rev-parse', '--path-format=absolute', '--git-dir'])
+// Bound for each snapshot git call: mirrors GIT_DEFAULT_TIMEOUT_MS (src/types.ts:60); a test pins the two.
+export const SNAPSHOT_TIMEOUT_MS = 30_000
+const live = new Set()
+// A snapshot git left running keeps its clean filter alive, so every live tree is ended on exit.
+process.on('exit', () => { for (const child of live) killTree(child) })
+
+function killTree(child) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
+    return
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch (err) {
+    if (err.code !== 'ESRCH') throw err
+  }
+}
+
+// Runs one git call for a snapshot: null on failure, or at timeoutMs with its whole tree ended.
+function snapshotGit(root, args, env, timeoutMs) {
+  return new Promise((resolve) => {
+    // owner: snapshotGit awaits it; dies when git exits, the timer ends its group, or the script exits
+    const child = spawn('git', args, { cwd: root, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'ignore'] })
+    const out = []
+    const finish = (value) => {
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      killTree(child)
+      finish(null)
+    }, timeoutMs)
+    live.add(child)
+    child.once('exit', () => live.delete(child))
+    child.stdout.on('data', (chunk) => out.push(chunk))
+    child.on('error', () => finish(null))
+    child.on('close', (code) => finish(code === 0 ? Buffer.concat(out).toString('utf8').trim() : null))
+  })
+}
+
+/** Tree id of the working tree; null on failure or timeout (never touches the real index). */
+export async function treeId(root, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
+  const run = (args, env) => snapshotGit(root, args, env, timeoutMs)
+  const gitDir = await run(['rev-parse', '--path-format=absolute', '--git-dir'])
   if (!gitDir) return null
   // git add -A skips assume-unchanged and skip-worktree entries, so an edit to one never moves the id
-  const flagged = git(root, ['ls-files', '-v'])
+  const flagged = await run(['ls-files', '-v'])
   if (flagged === null || /^(?:[a-z]|S) /m.test(flagged)) return null
   const tmp = path.join(gitDir, `token-goat-green-${process.pid}-${randomBytes(4).toString('hex')}.index`)
   try {
-    const real = process.env.GIT_INDEX_FILE || git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])
+    const real = process.env.GIT_INDEX_FILE || (await run(['rev-parse', '--path-format=absolute', '--git-path', 'index']))
     const env = { ...process.env, GIT_INDEX_FILE: tmp }
     if (real && existsSync(real)) {
       copyFileSync(real, tmp)
       // git trusts an entry's stat only while the index file is newer than the entry, so a copy keeping the real index's mtime lets a same-size rewrite with a restored mtime pass as unchanged; dating the copy 1 s after the epoch makes every entry racy (1 s, not 0, because git skips the racy check for a zero index timestamp)
       utimesSync(tmp, 1, 1)
-    } else if (git(root, ['read-tree', 'HEAD'], env) === null) return null
-    if (git(root, ['add', '-A'], env) === null) return null
-    const id = git(root, ['write-tree'], env)
+    } else if ((await run(['read-tree', 'HEAD'], env)) === null) return null
+    if ((await run(['add', '-A'], env)) === null) return null
+    const id = await run(['write-tree'], env)
     return id && /^[0-9a-f]{40,64}$/.test(id) ? id : null
   } catch {
     return null
   } finally {
-    rmSync(tmp, { force: true })
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // a temp index a killed git still holds can stay behind on Windows; nothing sweeps it yet
+    }
   }
 }
 
@@ -164,9 +209,9 @@ export function recordGreen(store, tree, parts, names, now = Date.now()) {
 const quoteWin = (a) => (/^[\w./:=@+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
 
 /** @param {string} root @param {string} name @param {string} leg @param {string[]} cmd @param {Record<string, string | undefined>} env @returns {number} the exit code: 0 for a reused green result without running, else the command's own code; a green run on an unmoved tree is recorded */
-export function runChecked(root, name, leg, cmd, env = process.env, publish) {
+export async function runChecked(root, name, leg, cmd, env = process.env, publish) {
   const store = storePath(root, env)
-  const before = store && !recordOff(env) ? treeId(root) : null
+  const before = store && !recordOff(env) ? await treeId(root) : null
   // The guard suite reads the built bundle, which the tree id does not see, so its record is keyed by the bundle hash the test legs use.
   const base = before ? keyParts(root, leg, env) : null
   const keyed = (keyBase) => (keyBase && name === GUARDS_CHECK ? { ...keyBase, dist: distHash(root) } : keyBase)
@@ -179,7 +224,7 @@ export function runChecked(root, name, leg, cmd, env = process.env, publish) {
   const win = process.platform === 'win32'
   const res = spawnSync(win ? cmd.map(quoteWin).join(' ') : cmd[0], win ? [] : cmd.slice(1), { cwd: root, stdio: 'inherit', shell: win, env })
   if (res.status !== 0) return res.status ?? 1
-  if (before && parts && store && treeId(root) === before) {
+  if (before && parts && store && (await treeId(root)) === before) {
     try {
       // globalSetup can rebuild a stale dist/ during the run, so the record names the bundle left after it
       recordGreen(store, before, keyed(base), [name])
@@ -216,10 +261,10 @@ function publishArg(args) {
   return at < 0 ? process.env.PREPUSH_PUBLISH : (args[at + 1] ?? '')
 }
 
-function main(argv, root, env) {
+async function main(argv, root, env) {
   const [cmd, ...rest] = argv
   if (cmd === 'id') {
-    const id = treeId(root)
+    const id = await treeId(root)
     if (!id) return 1
     process.stdout.write(`${id}\n`)
     return 0
@@ -242,7 +287,7 @@ function main(argv, root, env) {
     if (cmd === 'filter') {
       writeFileSync(treeFile, '')
       if (!store || recordOff(env)) return 0
-      const tree = treeId(root)
+      const tree = await treeId(root)
       if (!tree) return 0
       writeFileSync(treeFile, `${tree}\n`)
       if (reuseOff(env) || snapshotTree(root, publishArg(rest), tree) !== tree) return 0
@@ -255,7 +300,7 @@ function main(argv, root, env) {
       return 0
     }
     const start = existsSync(treeFile) ? readFileSync(treeFile, 'utf8').trim() : ''
-    if (!start || !store || recordOff(env) || treeId(root) !== start) return 0
+    if (!start || !store || recordOff(env) || (await treeId(root)) !== start) return 0
     try {
       recordGreen(store, start, keyParts(root, leg, env), readList(focus))
     } catch {
@@ -268,5 +313,5 @@ function main(argv, root, env) {
 }
 
 if (isMainModule(import.meta.url)) {
-  process.exitCode = main(process.argv.slice(2), git(process.cwd(), ['rev-parse', '--show-toplevel']) ?? process.cwd(), process.env)
+  process.exitCode = await main(process.argv.slice(2), git(process.cwd(), ['rev-parse', '--show-toplevel']) ?? process.cwd(), process.env)
 }

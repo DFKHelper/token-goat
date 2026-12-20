@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { keyParts, MAX_ENTRIES, readEntries, recordGreen, runChecked, splitGreen, STATIC_LEG, treeId } from '../scripts/prepush-green.mjs'
+import { keyParts, MAX_ENTRIES, readEntries, recordGreen, runChecked, SNAPSHOT_TIMEOUT_MS, splitGreen, STATIC_LEG, treeId } from '../scripts/prepush-green.mjs'
 
 const REPO = process.cwd()
 const TOOL = path.join(REPO, 'scripts', 'prepush-green.mjs')
@@ -88,141 +88,182 @@ afterEach(() => {
 
 describe('treeId', () => {
   // The rewrite keeps the size and the indexed mtime, so the stat matches the staged entry and only a content comparison can see it
-  it('sees a same-size rewrite that keeps the indexed mtime', () => {
+  it('sees a same-size rewrite that keeps the indexed mtime', async () => {
     write('src/a.ts', 'export const a = 1\n')
     pin('src/a.ts')
     git('add', 'src/a.ts')
-    const staged = treeId(root)
+    const staged = await treeId(root)
     write('src/a.ts', 'export const a = 2\n')
     pin('src/a.ts')
-    expect(treeId(root)).not.toBe(staged)
+    expect(await treeId(root)).not.toBe(staged)
   })
 
-  it('is stable for an unchanged tree and leaves the real index alone', () => {
+  it('is stable for an unchanged tree and leaves the real index alone', async () => {
     const before = readFileSync(path.join(root, '.git', 'index'))
-    const a = treeId(root)
+    const a = await treeId(root)
     expect(a).toMatch(/^[0-9a-f]{40,64}$/)
-    expect(treeId(root)).toBe(a)
+    expect(await treeId(root)).toBe(a)
     expect(readFileSync(path.join(root, '.git', 'index')).equals(before)).toBe(true)
     expect(git('status', '--porcelain')).toBe('')
     expect(readdirSync(path.join(root, '.git')).filter((n) => n.endsWith('.index'))).toEqual([])
   })
 
-  it('changes when an unstaged tracked file is edited', () => {
-    const before = treeId(root)
+  it('changes when an unstaged tracked file is edited', async () => {
+    const before = await treeId(root)
     write('src/a.ts', 'export const a = 2\n')
     expect(git('diff', '--name-only')).toBe('src/a.ts')
-    expect(treeId(root)).not.toBe(before)
+    expect(await treeId(root)).not.toBe(before)
   })
 
-  it('changes when an untracked file appears, and not for an ignored one', () => {
-    const before = treeId(root)
+  it('changes when an untracked file appears, and not for an ignored one', async () => {
+    const before = await treeId(root)
     write('ignored.txt', 'noise\n')
-    expect(treeId(root)).toBe(before)
+    expect(await treeId(root)).toBe(before)
     write('src/new.ts', 'export const n = 1\n')
-    expect(treeId(root)).not.toBe(before)
+    expect(await treeId(root)).not.toBe(before)
   })
 
-  it('is null outside a repository', () => {
+  it('is null outside a repository', async () => {
     const plain = mkdtempSync(path.join(tmpdir(), 'tg-green-plain-'))
     try {
-      expect(treeId(plain)).toBeNull()
+      expect(await treeId(plain)).toBeNull()
     } finally {
       rmSync(plain, { recursive: true, force: true })
+    }
+  })
+
+  // src/types.ts owns the value and the script cannot import it, so a test pins the copy
+  it('bounds a snapshot git call at the GIT_DEFAULT_TIMEOUT_MS that src/types.ts declares', () => {
+    const src = readFileSync(path.join(REPO, 'src', 'types.ts'), 'utf8')
+    const declared = Number(/export const GIT_DEFAULT_TIMEOUT_MS = ([\d_]+)/.exec(src)?.[1].replace(/_/g, ''))
+    expect(SNAPSHOT_TIMEOUT_MS).toBe(declared)
+  })
+
+  // A clean filter that never returns stands in for a stalled one: the snapshot ends its tree and answers null
+  it('answers null and ends the filter when a clean filter never returns', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tg-green-stall-'))
+    const repo = path.join(dir, 'repo')
+    const started = path.join(dir, 'started')
+    const latch = path.join(dir, 'latch')
+    let pending: Promise<string | null> | undefined
+    try {
+      mkdirSync(repo)
+      const gitIn = (args: string[]): void => {
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo })
+      }
+      gitIn(['init', '-q'])
+      gitIn(['config', 'filter.blk.clean', "sh -c 'touch ../started; cat >/dev/null; while [ ! -e ../latch ]; do sleep 0.1; done'"])
+      writeFileSync(path.join(repo, '.gitattributes'), '*.blk filter=blk\n')
+      gitIn(['add', '.gitattributes'])
+      writeFileSync(path.join(repo, 'x.blk'), 'x\n')
+      // backstop: answers only if no bound ends the call, so a removed bound fails the assertion
+      let backstop: ReturnType<typeof setTimeout> | undefined
+      const stuck = new Promise<string>((resolve) => {
+        backstop = setTimeout(() => resolve('never returned'), 10000)
+      })
+      pending = treeId(repo, 3000)
+      const id = await Promise.race([pending, stuck]).finally(() => clearTimeout(backstop))
+      expect(existsSync(started)).toBe(true)
+      expect(id).toBeNull()
+    } finally {
+      writeFileSync(latch, '')
+      // wait for git to exit before removing its directory; an unbounded call returns only after the latch
+      await pending
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   })
 })
 
 describe('runChecked', () => {
-  it('runs once, then reuses the green result and says so', () => {
+  it('runs once, then reuses the green result and says so', async () => {
     const cmd = counterCmd()
-    expect(runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(0)
+    expect(await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(0)
     expect(runs()).toBe(1)
-    expect(runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(0)
+    expect(await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(0)
     expect(runs()).toBe(1)
   })
 
-  it('runs again when an unstaged edit or an untracked file moves the tree', () => {
+  it('runs again when an unstaged edit or an untracked file moves the tree', async () => {
     const cmd = counterCmd()
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     write('src/a.ts', 'export const a = 3\n')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(2)
     write('src/untracked.ts', 'export const u = 1\n')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(3)
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(3)
   })
 
   // git add -A skips assume-unchanged and skip-worktree entries: an edit to one must still re-run
-  it('runs again when an assume-unchanged tracked file is edited', () => {
+  it('runs again when an assume-unchanged tracked file is edited', async () => {
     const cmd = counterCmd()
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(1)
     git('update-index', '--assume-unchanged', 'src/a.ts')
     write('src/a.ts', 'export const a = 2\n')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(2)
   })
 
-  it('runs again when a skip-worktree tracked file is edited', () => {
+  it('runs again when a skip-worktree tracked file is edited', async () => {
     const cmd = counterCmd()
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(1)
     git('update-index', '--skip-worktree', 'src/a.ts')
     write('src/a.ts', 'export const a = 2\n')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(2)
   })
 
-  it('reuses only the exact check name and the exact leg', () => {
+  it('reuses only the exact check name and the exact leg', async () => {
     const cmd = counterCmd()
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
-    runChecked(root, 'typecheck', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'typecheck', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(2)
-    runChecked(root, 'lint', 'win', cmd, envWith())
+    await runChecked(root, 'lint', 'win', cmd, envWith())
     expect(runs()).toBe(3)
   })
 
-  it('records nothing for a failed command', () => {
+  it('records nothing for a failed command', async () => {
     write('fail.mjs', 'process.exit(3)\n')
     const cmd = ['node', path.join(root, 'fail.mjs').replace(/\\/g, '/')]
-    expect(runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(3)
+    expect(await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(3)
     expect(readEntries(store)).toEqual([])
   })
 
-  it('records nothing when the tree moved during the run', () => {
+  it('records nothing when the tree moved during the run', async () => {
     const touch = `import * as fs from 'node:fs'\nfs.appendFileSync(${JSON.stringify(path.join(root, 'src/a.ts').replace(/\\/g, '/'))}, '// moved\\n')\n`
     const cmd = counterCmd(touch)
-    expect(runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(0)
+    expect(await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())).toBe(0)
     expect(readEntries(store)).toEqual([])
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(2)
   })
 
-  it('PREPUSH_FULL=1 ignores the record and TG_PREPUSH_NO_REUSE=1 neither reads nor writes one', () => {
+  it('PREPUSH_FULL=1 ignores the record and TG_PREPUSH_NO_REUSE=1 neither reads nor writes one', async () => {
     const cmd = counterCmd()
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith({ PREPUSH_FULL: '1' }))
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith({ PREPUSH_FULL: '1' }))
     expect(runs()).toBe(2)
     rmSync(path.dirname(store), { recursive: true, force: true })
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith({ TG_PREPUSH_NO_REUSE: '1' }))
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith({ TG_PREPUSH_NO_REUSE: '1' }))
     expect(existsSync(store)).toBe(false)
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith({ TG_PREPUSH_NO_REUSE: '1' }))
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith({ TG_PREPUSH_NO_REUSE: '1' }))
     expect(runs()).toBe(5)
   })
 
   // HAND-DERIVED: four unusable store contents, each a distinct way the file can be wrong: truncated JSON, a JSON null, an entry of the wrong shape, an empty file.
-  it.each(['{"entries": [', 'null', '{"entries": [{"tree": 1}]}', ''])('treats the corrupt record file %j as empty and replaces it with a sound one', (bad) => {
+  it.each(['{"entries": [', 'null', '{"entries": [{"tree": 1}]}', ''])('treats the corrupt record file %j as empty and replaces it with a sound one', async (bad) => {
     mkdirSync(path.dirname(store), { recursive: true })
     writeFileSync(store, bad)
     const cmd = counterCmd()
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(1)
     expect(readEntries(store)).toHaveLength(1)
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
     expect(runs()).toBe(1)
   })
 
@@ -255,53 +296,53 @@ describe('the snapshot a hook publishes', () => {
     git('commit', '-q', '-m', 'counter')
   })
 
-  it('reuses the record when the staged tree is the working tree', () => {
+  it('reuses the record when the staged tree is the working tree', async () => {
     write('src/a.ts', 'export const a = 2\n')
     git('add', 'src/a.ts')
     const cmd = counterCmd()
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
     expect(runs()).toBe(1)
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
     expect(runs()).toBe(1)
   })
 
-  it('runs again when an unstaged edit moves the tree off the staged snapshot', () => {
+  it('runs again when an unstaged edit moves the tree off the staged snapshot', async () => {
     const cmd = counterCmd()
     write('src/a.ts', 'export const a = 2\n')
     git('add', 'src/a.ts')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
     expect(runs()).toBe(1)
     write('src/a.ts', 'export const a = 3\n')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
     expect(runs()).toBe(2)
   })
 
-  it('does not reuse a record for a staged tree the checks never ran on', () => {
+  it('does not reuse a record for a staged tree the checks never ran on', async () => {
     const cmd = counterCmd()
     write('src/a.ts', 'export const a = 1\n')
     git('add', 'src/a.ts')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
     expect(runs()).toBe(1)
     write('src/a.ts', 'export const a = 2\n')
     git('add', 'src/a.ts')
     write('src/a.ts', 'export const a = 1\n')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), 'index')
     expect(runs()).toBe(2)
   })
 
-  it('does not reuse the record for HEAD when the outgoing commit has another tree', () => {
+  it('does not reuse the record for HEAD when the outgoing commit has another tree', async () => {
     const cmd = counterCmd()
     const head = git('rev-parse', 'HEAD')
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), head)
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), head)
     expect(runs()).toBe(1)
     write('src/b.ts', 'export const b = 1\n')
     git('add', 'src/b.ts')
     const outgoing = git('commit-tree', git('write-tree'), '-p', head, '-m', 'outgoing')
     git('reset', '-q')
     rmSync(path.join(root, 'src', 'b.ts'))
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), outgoing)
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), outgoing)
     expect(runs()).toBe(2)
-    runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), head)
+    await runChecked(root, 'lint', STATIC_LEG, cmd, envWith(), head)
     expect(runs()).toBe(2)
   })
 })
@@ -411,26 +452,26 @@ describe('test file reuse', () => {
     expect(splitGreen(files, readEntries(store), tree, parts('wsl'), parts(STATIC_LEG)).keep).toEqual(['tests/a.test.ts', 'tests/b.test.ts'])
   })
 
-  it('reuses a guard file only while the bundle the guards read is unchanged', () => {
+  it('reuses a guard file only while the bundle the guards read is unchanged', async () => {
     write('.gitignore', 'ran.txt\nignored.txt\n.green-store/\ndist/\n')
     write('dist/x.mjs', 'one')
     git('add', '-A')
     git('commit', '-q', '-m', 'bundle')
     const cmd = counterCmd()
-    const tree = treeId(root) ?? ''
+    const tree = await treeId(root) ?? ''
     expect(tree).toMatch(/^[0-9a-f]{40,64}$/)
-    expect(runChecked(root, 'guards', STATIC_LEG, cmd, envWith())).toBe(0)
+    expect(await runChecked(root, 'guards', STATIC_LEG, cmd, envWith())).toBe(0)
     expect(runs()).toBe(1)
     const guardFile = ['tests/guards/g.test.ts']
     // The run's env is keyed too, so the split is judged under the same env the record was written with.
     const keys = (leg: string) => keyParts(root, leg, envWith())
     expect(splitGreen(guardFile, readEntries(store), tree, keys('win'), keys(STATIC_LEG)).reused).toEqual(guardFile)
     write('dist/x.mjs', 'two')
-    expect(treeId(root)).toBe(tree)
+    expect(await treeId(root)).toBe(tree)
     expect(splitGreen(guardFile, readEntries(store), tree, keys('win'), keys(STATIC_LEG)).keep).toEqual(guardFile)
   })
 
-  it('records a guard run under the bundle the run left on disk, not the stale one hashed before it', () => {
+  it('records a guard run under the bundle the run left on disk, not the stale one hashed before it', async () => {
     write('.gitignore', 'ran.txt\nignored.txt\n.green-store/\ndist/\n')
     write('dist/x.mjs', 'old')
     git('add', '-A')
@@ -438,10 +479,10 @@ describe('test file reuse', () => {
     const bundle = path.join(root, 'dist', 'x.mjs').replace(/\\/g, '/')
     // Stands in for the globalSetup rebuild, which replaces a stale bundle while the guard run is in progress
     const cmd = counterCmd(`;(await import('node:fs')).writeFileSync(${JSON.stringify(bundle)}, 'new')\n`)
-    const tree = treeId(root) ?? ''
+    const tree = await treeId(root) ?? ''
     const guardFile = ['tests/guards/g.test.ts']
     const keys = (leg: string) => keyParts(root, leg, envWith())
-    expect(runChecked(root, 'guards', STATIC_LEG, cmd, envWith())).toBe(0)
+    expect(await runChecked(root, 'guards', STATIC_LEG, cmd, envWith())).toBe(0)
     expect(runs()).toBe(1)
     write('dist/x.mjs', 'new')
     expect(splitGreen(guardFile, readEntries(store), tree, keys('win'), keys(STATIC_LEG)).reused).toEqual(guardFile)
