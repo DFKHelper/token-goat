@@ -2,8 +2,12 @@ import { execFileSync, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { keyParts, MAX_ENTRIES, readEntries, recordGreen, runChecked, SNAPSHOT_TIMEOUT_MS, splitGreen, STATIC_LEG, treeId } from '../scripts/prepush-green.mjs'
+import { killProcessTree } from '../src/process_tree.js'
+import { killIfCommandLine } from './helpers/kill_if_command_line.js'
+import { waitGone } from './helpers/process_alive.js'
 
 const REPO = process.cwd()
 const TOOL = path.join(REPO, 'scripts', 'prepush-green.mjs')
@@ -172,6 +176,62 @@ describe('treeId', () => {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   })
+})
+
+describe('snapshotTree', () => {
+  it('answers null and reaps git when a promisor fetch never returns', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'prepush-snap-'))
+    const fwd = (p: string): string => p.replace(/\\/g, '/')
+    const shPath = (p: string): string => `'${fwd(p).replace(/^([A-Za-z]):/, (_, d: string) => `/${d}`)}'`
+    const gitAt = (cwd: string, ...args: string[]): string =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim()
+    const remote = path.join(dir, 'remote')
+    const local = path.join(dir, 'local')
+    const stall = path.join(dir, 'stall.mjs')
+    const driver = path.join(dir, 'driver.mjs')
+    const pidFile = path.join(dir, 'stall.pid')
+    let proc: ReturnType<typeof spawn> | undefined
+    try {
+      mkdirSync(remote)
+      mkdirSync(local)
+      gitAt(remote, 'init', '-q')
+      gitAt(remote, 'commit', '-q', '--allow-empty', '-m', 'one')
+      gitAt(remote, 'commit', '-q', '--allow-empty', '-m', 'two')
+      const promised = gitAt(remote, 'rev-parse', 'HEAD')
+      // A promisor remote whose upload-pack never answers, so git blocks in the fetch the way a hung network does
+      gitAt(local, 'init', '-q')
+      gitAt(local, 'remote', 'add', 'origin', fwd(remote))
+      gitAt(local, 'config', 'core.repositoryformatversion', '1')
+      gitAt(local, 'config', 'extensions.partialClone', 'origin')
+      gitAt(local, 'config', 'remote.origin.promisor', 'true')
+      gitAt(local, 'config', 'remote.origin.partialclonefilter', 'blob:none')
+      gitAt(local, 'config', 'remote.origin.uploadpack', `${shPath(process.execPath)} ${shPath(stall)} ${shPath(pidFile)}`)
+      writeFileSync(stall, "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.argv[2], String(process.pid))\nsetInterval(() => {}, 1 << 30)\n")
+      writeFileSync(driver, "const [moduleUrl, root, publish, bound] = process.argv.slice(2)\nconst { snapshotTree } = await import(moduleUrl)\nprocess.stdout.write(JSON.stringify(await snapshotTree(root, publish, 'working-tree', Number(bound))))\n")
+      const child = spawn(process.execPath, [driver, pathToFileURL(TOOL).href, fwd(local), promised, '5000'], { stdio: ['ignore', 'pipe', 'pipe'] })
+      proc = child
+      const stdout: string[] = []
+      child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk.toString()))
+      let failsafe: ReturnType<typeof setTimeout> | undefined
+      const stuck = new Promise<null>((resolve) => {
+        failsafe = setTimeout(() => { killProcessTree(child.pid); resolve(null) }, 15_000)
+      })
+      const closed = new Promise<{ status: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+        child.on('close', (status, signal) => resolve({ status, signal }))
+      })
+      const run = await Promise.race([closed, stuck]).finally(() => clearTimeout(failsafe))
+      expect(run?.status).toBe(0)
+      expect(run?.signal).toBeNull()
+      expect(JSON.parse(stdout.join(''))).toBeNull()
+      expect(existsSync(pidFile)).toBe(true)
+      expect(await waitGone(Number(readFileSync(pidFile, 'utf8')))).toBe(true)
+    } finally {
+      if (proc?.pid !== undefined && proc.exitCode === null && proc.signalCode === null) killIfCommandLine(proc.pid, (line) => line.includes(path.basename(dir)), { tree: true })
+      const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0
+      if (Number.isInteger(pid) && pid > 1) killIfCommandLine(pid, (line) => line.includes(path.basename(dir)))
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  }, 45_000)
 })
 
 describe('runChecked', () => {

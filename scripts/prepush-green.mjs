@@ -217,7 +217,7 @@ export async function runChecked(root, name, leg, cmd, env = process.env, publis
   const keyed = (keyBase) => (keyBase && name === GUARDS_CHECK ? { ...keyBase, dist: distHash(root) } : keyBase)
   const parts = keyed(base)
   if (before && parts && store && !reuseOff(env) && isGreen(store, before, parts, name) &&
-    snapshotTree(root, publish, before) === before) {
+    (await snapshotTree(root, publish, before)) === before) {
     process.stdout.write(`pre-push: reused green ${name} (same tree ${before.slice(0, 12)}, ${leg}, ${process.platform}, node ${process.version})\n`)
     return 0
   }
@@ -248,11 +248,12 @@ export function splitGreen(files, entries, tree, parts, staticParts) {
 const readList = (file) => readFileSync(file, 'utf8').split('\n').filter((l) => l !== '')
 
 // Tree a hook publishes: the staged index, a pushed commit's tree, or (no publish named) the tree itself.
-function snapshotTree(root, publish, wt) {
+export async function snapshotTree(root, publish, wt, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
   if (publish === undefined) return wt
-  if (publish === 'index') return git(root, ['write-tree'])
+  const run = (args) => snapshotGit(root, args, process.env, timeoutMs)
+  if (publish === 'index') return run(['write-tree'])
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(publish)) return null
-  return git(root, ['rev-parse', '--verify', '-q', `${publish}^{tree}`])
+  return run(['rev-parse', '--verify', '-q', `${publish}^{tree}`])
 }
 
 // The value after --publish; without it, the PREPUSH_PUBLISH that run-all-checks.sh exports.
@@ -290,7 +291,7 @@ async function main(argv, root, env) {
       const tree = await treeId(root)
       if (!tree) return 0
       writeFileSync(treeFile, `${tree}\n`)
-      if (reuseOff(env) || snapshotTree(root, publishArg(rest), tree) !== tree) return 0
+      if (reuseOff(env) || (await snapshotTree(root, publishArg(rest), tree)) !== tree) return 0
       const files = readList(focus)
       const { keep, reused } = splitGreen(files, readEntries(store), tree, keyParts(root, leg, env), keyParts(root, STATIC_LEG, env))
       if (reused.length > 0) {
