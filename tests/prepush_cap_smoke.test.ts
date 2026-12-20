@@ -173,9 +173,15 @@ describe('cap_run_stoppable', () => {
 
   it.skipIf(!bashAvailable)('ends a step still running at the stop and returns the stop status', () => {
     // The step records its pid and its parent's, then stays alive until something ends it; it has no end of its own to race the stop.
-    const r = runCap(`"${slash(process.execPath)}" -e "require('fs').writeFileSync('${slash(path.join(dir, 'step.pid'))}', process.pid + ' ' + process.ppid); require('fs').writeFileSync('${slash(path.join(dir, 'step.started'))}', '1'); setInterval(() => {}, 1000)"`)
-    expect(r.stdout).toContain('rc=125')
-    expect(stepsStillRunning()).toEqual([])
+    let stillRunning: number[]
+    try {
+      const r = runCap(`"${slash(process.execPath)}" -e "require('fs').writeFileSync('${slash(path.join(dir, 'step.pid'))}', process.pid + ' ' + process.ppid); require('fs').writeFileSync('${slash(path.join(dir, 'step.started'))}', '1'); setInterval(() => {}, 1000)"`)
+      expect(r.stdout).toContain('rc=125')
+    } finally {
+      // Reaped even when the assertion above throws, so a failed run never leaves the step alive.
+      stillRunning = stepsStillRunning()
+    }
+    expect(stillRunning).toEqual([])
   })
 
   it.skipIf(!bashAvailable)('returns a finished step its own status', () => {
