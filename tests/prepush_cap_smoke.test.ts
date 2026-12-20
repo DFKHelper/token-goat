@@ -134,8 +134,6 @@ describe('cap_run_stoppable', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'tg-prepush-cap-'))
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
-  // Registered after the removal above, so it runs first (stack order): the stopped step runs in dir and the cleanup process ends its tree just after the hook returns, so the directory is busy for a moment.
-  afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
 
   // Runs one bash script that sources the cap, then prints the status of cap_run_stoppable. The flag appears once the step has written step.started, if it does.
   const runCap = (stepArgs: string): { stdout: string; stderr: string } => {
@@ -160,10 +158,24 @@ describe('cap_run_stoppable', () => {
     return { stdout: r.stdout, stderr: r.stderr }
   }
 
+  // The cap may return the stop before the cleanup process has ended the step's tree, and Windows will not remove a directory a live process holds as its working directory, so each recorded pid is waited on (an OS exit event, bounded by the shipped grace) and any still alive is ended here.
+  const stepsStillRunning = (): number[] => {
+    if (process.platform !== 'win32' || !existsSync(path.join(dir, 'step.pid'))) return []
+    const pids = readFileSync(path.join(dir, 'step.pid'), 'utf8').trim().split(/\s+/).map(Number)
+    const boundMs = SHIPPED_REAP_GRACE_S * 1000
+    const alive = pids.filter((pid) => {
+      const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p -and -not $p.WaitForExit(${boundMs})) { 'alive' }`], { encoding: 'utf8', timeout: boundMs + 30_000 })
+      return r.stdout.trim() === 'alive'
+    })
+    for (const pid of alive) killIfCommandLine(pid, (commandLine) => commandLine.includes(path.basename(dir)), { tree: true })
+    return alive
+  }
+
   it.skipIf(!bashAvailable)('ends a step still running at the stop and returns the stop status', () => {
-    // The step records that it started, then stays alive until something ends it; it has no end of its own to race the stop.
-    const r = runCap(`"${slash(process.execPath)}" -e "require('fs').writeFileSync('${slash(path.join(dir, 'step.started'))}', '1'); setInterval(() => {}, 1000)"`)
+    // The step records its pid and its parent's, then stays alive until something ends it; it has no end of its own to race the stop.
+    const r = runCap(`"${slash(process.execPath)}" -e "require('fs').writeFileSync('${slash(path.join(dir, 'step.pid'))}', process.pid + ' ' + process.ppid); require('fs').writeFileSync('${slash(path.join(dir, 'step.started'))}', '1'); setInterval(() => {}, 1000)"`)
     expect(r.stdout).toContain('rc=125')
+    expect(stepsStillRunning()).toEqual([])
   })
 
   it.skipIf(!bashAvailable)('returns a finished step its own status', () => {

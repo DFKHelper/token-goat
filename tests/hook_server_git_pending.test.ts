@@ -39,6 +39,8 @@ let cwd: string
 
 beforeEach(() => {
   vi.stubEnv('TOKEN_GOAT_HOOK_SERVER', '1')
+  // callServer's hedge and handshake timers run on the wall clock, so a slow handshake lets the hedge ask slot 1 (no server there), which settles the call undefined; only the timers are faked.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   // The server asks for its own exit once told to stop; the test process must outlive that.
   vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
   cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pending-git-'))
@@ -47,6 +49,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await queryServers('stop')
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   fs.rmSync(cwd, { recursive: true, force: true })
