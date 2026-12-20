@@ -134,7 +134,8 @@ function safeSuggestions(output: HookOutput): HookOutput {
   return output
 }
 
-/** How long a {@link relayInProcess} call waits in the queue, counted from its enqueue, before it runs anyway; a call that has started holds the queue behind it for the same long at most. A handler that never settles would otherwise stall every later hook call in the host process for good, where the bridges' spawn fallback kills its child after 3000 ms. Set far above what a hook call has been seen to take: of 66,625 `hook:*` rows in this machine's ledger (2026-09-20 to 2026-09-24, Claude Code, Codex and Copilot CLI; each row a whole process lifetime, node startup included) p50 was 98 ms, p99 494 ms, p99.9 2,052 ms and the maximum 31,185 ms, and a document extraction a handler starts may run for MAX_DOCUMENT_WORK_MILLIS on its own, so the wait is that plus 5,000 ms. */
+// Stops a handler that never settles from stalling every later hook call in the host process.
+/** A queued call starts at enqueue plus W only once a call ahead has run out its own wait; worst case ~2W. */
 export const RELAY_QUEUE_WAIT_MS = MAX_DOCUMENT_WORK_MILLIS + 5_000
 
 let droppedLateSaves = 0
