@@ -4,7 +4,15 @@ import * as path from 'node:path'
 
 import Database from '../src/sqlite_driver.js'
 import { dataDir } from '../src/constants.js'
-import { beginStatBatch, endStatBatch, flushStatBatch, recordStat } from '../src/stats.js'
+import {
+  STAT_BATCH_FLUSH_ROWS,
+  STAT_BATCH_QUIET_MS,
+  beginStatBatch,
+  endStatBatch,
+  flushStatBatch,
+  recordStat,
+  statBatchDroppedRows,
+} from '../src/stats.js'
 
 // Each case records under its own kind, so rows from one case never count toward another.
 let caseNo = 0
@@ -46,17 +54,17 @@ describe('stat batch', () => {
   it('writes the batch once it reaches the flush threshold, without a flush call', () => {
     const kind = freshKind()
     beginStatBatch()
-    for (let i = 0; i < 64; i++) recordStat(kind, 1, 1)
-    expect(rowsOf(kind)).toBe(64)
+    for (let i = 0; i < STAT_BATCH_FLUSH_ROWS; i++) recordStat(kind, 1, 1)
+    expect(rowsOf(kind)).toBe(STAT_BATCH_FLUSH_ROWS)
   })
 
   it('writes held rows once the quiet interval passes with no new row', () => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const kind = freshKind()
     beginStatBatch()
     recordStat(kind, 1, 1)
     expect(rowsOf(kind)).toBe(0)
-    vi.advanceTimersByTime(1000)
+    vi.advanceTimersByTime(STAT_BATCH_QUIET_MS)
     expect(rowsOf(kind)).toBe(1)
   })
 
@@ -69,5 +77,27 @@ describe('stat batch', () => {
     expect(rowsOf(kind)).toBe(2)
     recordStat(kind, 1, 1)
     expect(rowsOf(kind)).toBe(3)
+  })
+
+  it('drops and counts the held rows of a flush that fails, and keeps recording', () => {
+    const kind = freshKind()
+    // Writing one row first creates global.db, so the trigger below has a stats table to attach to.
+    recordStat(kind, 1, 1)
+    beginStatBatch()
+    recordStat(kind, 1, 1)
+    recordStat(kind, 1, 1)
+    const dropped = statBatchDroppedRows()
+    const writer = new Database(path.join(dataDir(), 'global.db'))
+    try {
+      writer.exec("CREATE TRIGGER fail_stat_batch BEFORE INSERT ON stats BEGIN SELECT RAISE(ABORT, 'injected flush failure'); END")
+      flushStatBatch()
+    } finally {
+      writer.exec('DROP TRIGGER fail_stat_batch')
+      writer.close()
+    }
+    expect(statBatchDroppedRows() - dropped).toBe(2)
+    endStatBatch()
+    recordStat(kind, 1, 1)
+    expect(rowsOf(kind)).toBe(2)
   })
 })

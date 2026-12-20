@@ -1011,11 +1011,10 @@ interface StatRow {
   queueMs: number | undefined
 }
 
-// Bounds on a resident server's held rows. Flush at the row threshold, after a quiet period, or at the age cap; past the hard cap a row is dropped and counted.
-const STAT_BATCH_FLUSH_ROWS = 64
-const STAT_BATCH_MAX_ROWS = 1024
-const STAT_BATCH_QUIET_MS = 1000
-const STAT_BATCH_MAX_AGE_MS = 30_000
+// Bounds on a resident server's held rows: flush at the row threshold, after a quiet period, or at the age cap, so a hard kill loses at most that age or FLUSH_ROWS - 1 rows.
+export const STAT_BATCH_FLUSH_ROWS = 64
+export const STAT_BATCH_QUIET_MS = 1000
+const STAT_BATCH_MAX_AGE_MS = 5000
 
 interface StatBatch {
   rows: StatRow[]
@@ -1108,16 +1107,12 @@ export function flushStatBatch(): void {
   }
 }
 
-/** Rows dropped by this process because a batch was full or a flush failed. */
+/** Rows this process dropped because a flush of its held batch failed. */
 export function statBatchDroppedRows(): number {
   return droppedStatRows
 }
 
 function queueStatRow(batch: StatBatch, row: StatRow): void {
-  if (batch.rows.length >= STAT_BATCH_MAX_ROWS) {
-    droppedStatRows++
-    return
-  }
   batch.rows.push(row)
   if (batch.rows.length >= STAT_BATCH_FLUSH_ROWS) {
     flushStatBatch()

@@ -541,7 +541,7 @@ export function limitDbWaitsForHook(on = true): void {
   _connections.forEach((conn) => conn.pragma(`busy_timeout = ${connectionWaitBudgets().busyMs}`))
 }
 
-/** Runs `fn` so a connection it opens gets the hook budget, then restores the flag alone: rewriting the budget on connections already open would hand a patient wait back to the next hook call, which the rows being flushed were queued by and so already set short. */
+/** Runs `fn` so a connection it opens gets the hook budget, then restores the flag alone: connections already open keep the budget they were given (by the hook call that queued the rows being flushed), and the restore does not rewrite it. */
 export function withHookDbWaits<T>(fn: () => T): T {
   if (_hookWaits) return fn()
   _hookWaits = true

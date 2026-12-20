@@ -72,6 +72,8 @@ export interface ServerStatus {
   lastUsedAt: number
   served: number
   errors: number
+  /** Stats rows this server dropped because a flush of its held rows failed. */
+  statRowsDropped?: number
 }
 
 /** The real path of a bundle directory, or `dir` as given when it cannot be resolved. Exported for the native client's conformance test (tests/native_hook_conformance.test.ts), which holds tg-hook's port of this rule to it. */

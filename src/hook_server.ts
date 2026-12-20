@@ -36,7 +36,7 @@ import {
 import { relayInProcess } from './relay.js'
 import { primeHiddenRulesAhead, primeManagedPolicyAhead } from './rewrite_permission.js'
 import { clearPerRequestCaches } from './reset.js'
-import { beginStatBatch, flushStatBatch } from './stats.js'
+import { beginStatBatch, flushStatBatch, statBatchDroppedRows } from './stats.js'
 import { VERSION } from './version.js'
 
 /** The first slot stays up through a normal pause between turns; the overflow slots exist only for bursts of parallel tool calls and go away soon after one. */
@@ -280,8 +280,11 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   // Held stats rows are written before the process exits, so a clean stop or idle exit loses none.
   const exitOnceFlushed = (): void =>
     void Promise.all(flushing).then(() => {
-      flushStatBatch()
-      process.exit(0)
+      try {
+        flushStatBatch()
+      } finally {
+        process.exit(0)
+      }
     })
   // Stop accepting at once, and exit as soon as no request is in flight; one that is finishes and exits on its way out.
   const retire = (): void => {
@@ -435,7 +438,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         if (kind === 'status' || kind === 'stop') {
           // The served count a status reports is only true once the rows behind it are written.
           if (kind === 'status') flushStatBatch()
-          const resBody = JSON.stringify({ ok: true, info: { ...status } } satisfies ServerReply)
+          const resBody = JSON.stringify({ ok: true, info: { ...status, statRowsDropped: statBatchDroppedRows() } } satisfies ServerReply)
           endWith(socket, { t: 'res', mac: mac(key, 'R', nc, ns, resBody), body: resBody })
           // Exits once the answer has left, or once a request in flight has been answered.
           if (kind === 'stop' && !retiring) stop()
