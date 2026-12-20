@@ -392,6 +392,16 @@ export function ownsInstallId(cmd: string, id: string): boolean {
   return args.some((arg, i) => arg === `--install-id=${id}` || (arg === '--install-id' && args[i + 1] === id))
 }
 
+/** Whether `cmd` carries a `--data-dir` argument resolving to `dir`. */
+export function ownsDataDir(cmd: string, dir: string): boolean {
+  const args = argvOf(cmd)
+  return args.some((arg, i) => {
+    if (arg.startsWith('--data-dir=')) return sameDataDir(arg.slice('--data-dir='.length), dir)
+    const value = args[i + 1]
+    return arg === '--data-dir' && value !== undefined && sameDataDir(value, dir)
+  })
+}
+
 // MSVCRT argv split: spaces split outside double quotes; 2n backslashes before a quote leave n, then toggle.
 function argvOf(cmd: string): string[] {
   // limit: POSIX ps args= drops quotes, so a quoted pair reads as ours; revisit-when: POSIX argv keeps quotes

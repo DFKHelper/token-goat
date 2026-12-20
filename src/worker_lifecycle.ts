@@ -12,6 +12,7 @@ import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
 import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutOwnerToken } from './resident_process.js'
+import type { RetireReport } from './stray_residents.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
 
 /** Options shared by the in-thread and detached worker entry points. */
@@ -423,6 +424,45 @@ export interface StopWorkerOptions {
   readonly queryCommandLine?: (pid: number) => CommandLineQuery
   /** The launcher a worker of this install runs on; defaults to {@link daemonEntryScript}. */
   readonly entryScript?: string
+  /** Test seam for the install- and data-directory-scoped stray scan performed by {@link stopWorkerAndStraysDetailed}. */
+  readonly retireStrays?: (installId: string, dataDir: string, skip: readonly number[]) => Promise<RetireReport>
+}
+
+export interface StopWorkerAndStraysResult extends StopWorkerResult {
+  readonly residents: RetireReport
+}
+
+/** Stop the recorded worker, reap worker residents whose argv matches this data directory and install id, and report any process not confirmed gone. */
+export async function stopWorkerAndStraysDetailed(dir: string = dataDir(), expectedPid?: number, opts: StopWorkerOptions = {}): Promise<StopWorkerAndStraysResult> {
+  const primary = stopWorkerDetailed(dir, expectedPid, opts)
+  const installId = readInstallIdOrNull(dir)
+  if (installId === null) {
+    return {
+      stopped: false,
+      leftRunning: primary.leftRunning,
+      residents: { retired: [], survivors: [], unreadable: 'this data directory has no readable install id' },
+    }
+  }
+  const residents = opts.retireStrays !== undefined
+    ? await opts.retireStrays(installId, dir, primary.leftRunning === null ? [] : [primary.leftRunning])
+    : await (await import('./stray_residents.js')).retireStrayResidents({
+      kinds: ['worker'],
+      installId,
+      dataDir: dir,
+      skip: primary.leftRunning === null ? [] : [primary.leftRunning],
+    })
+  const unresolved = [
+    ...residents.survivors,
+    ...(residents.notTried ?? []),
+    ...(residents.unconfirmed ?? []),
+  ]
+  const confirmedGone = primary.stopped || residents.retired.length > 0
+  const clean = residents.unreadable === undefined && unresolved.length === 0
+  return {
+    stopped: confirmedGone && clean,
+    leftRunning: primary.leftRunning ?? unresolved[0] ?? null,
+    residents,
+  }
 }
 
 /** A pid claim is not proof; failed queries and hidden command lines remain unknown. */

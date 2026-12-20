@@ -6,6 +6,7 @@ import * as os from 'node:os'
 import { serveOne, swapEnv } from './batch_serve.js'
 import { hookServerEnabled } from './config.js'
 import { configPath, ensureDataDirPrivate } from './constants.js'
+import { restoreCallerNodeOptions } from './resident_process.js'
 import { limitDbWaitsForHook } from './db.js'
 import { isAdapterHarness, noopFor, noopOutputs, runAdapter, type AdapterHarness } from './hook_adapters.js'
 import {
@@ -225,6 +226,7 @@ function listen(server: net.Server, endpoint: string): Promise<boolean> {
 
 /** Run a server on `slot` until it retires. `runCli` is the CLI entry point, passed in rather than imported because the CLI is what imports this module. */
 export async function runHookServer(slot: number, runCli: RunCli, opts: { requestDeadlineMs?: number } = {}): Promise<void> {
+  restoreCallerNodeOptions()
   if (!Number.isInteger(slot) || slot < 0 || slot >= SERVER_SLOTS) throw new Error(`--slot must be an integer from 0 to ${SERVER_SLOTS - 1}`)
   if (!hookServerEnabled()) {
     touchMarker('disabled', configStamp())
@@ -485,7 +487,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   if (process.platform !== 'win32') socketIno = fs.statSync(endpoint, { bigint: true }).ino
   removeMarker('failed')
   setInterval(() => {
-    if (!busy && retireForMemory()) return
+    if (retireForMemory()) return
     if (!fs.existsSync(keyPath) || !ownsEndpoint()) stop()
     if (retiring) return
     // The tick checks the build only; the disabled switch is read at contact, not mid-request.

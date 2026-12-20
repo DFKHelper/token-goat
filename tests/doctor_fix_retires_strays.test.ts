@@ -135,6 +135,18 @@ describe('doctor --fix without an upgrade', () => {
     expect(result.errors).toEqual([])
   })
 
+  it('tracks a pid-file worker from another bundle by install id', async () => {
+    const crossBundleWorker = `${workerLine.replace(entry, 'C:/other/worktree/cli.js')} --install-id ${installId} --data-dir ${dataHome}`
+    spies.table.mockReturnValue([row(LIVE, crossBundleWorker)])
+    lines.set(LIVE, crossBundleWorker)
+    fs.writeFileSync(workerPidPath(dataHome), String(LIVE))
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(killed()).not.toContain(LIVE)
+    expect(result.notices).toContain(`Kept live: worker named by the pid file, pid ${LIVE}.`)
+  })
+
   it.each(['refused', 'lost'])('keeps a live hook server whose status exchange was %s, and never signals it', async () => {
     const liveHook = `${hookLine} --slot 0 --install-id ${installId} --data-dir ${dataHome}`
     spies.table.mockReturnValue([row(HOOK, liveHook)])

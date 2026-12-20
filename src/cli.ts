@@ -39,7 +39,8 @@ import { isUnderSystemTemp, resolveProjectRoot } from './project.js'
 import { runParallelSearch } from './search/search_cli.js'
 import { ALL_CHANNELS, type SearchChannel } from './search/types.js'
 import { embedPolicyResolver, runDetachedWorkerDaemon } from './worker.js'
-import { ensureWorkerAlive, isWorkerRunning, startDetachedWorker, stopWorkerDetailed, WorkerAlreadyRunningError, workerLeftRunningNote } from './worker_lifecycle.js'
+import { ensureWorkerAlive, isWorkerRunning, startDetachedWorker, stopWorkerAndStraysDetailed, WorkerAlreadyRunningError, workerLeftRunningNote } from './worker_lifecycle.js'
+import { describeRetirement } from './stray_residents.js'
 import { enqueueDirtyPathsSafe } from './hooks_index.js'
 // Loaded on demand inside cmdCompress, not at module scope: bash_runner pulls in the whole bash tool-filter registry (every language, linter, cloud and package-manager filter), which only the compress command ever uses. See the same reasoning for relay in cmdHook.
 import { runPrSlice } from './read_commands.js'
@@ -623,10 +624,16 @@ function cmdWorkerStart(): void {
   }
 }
 
-function cmdWorkerStop(): void {
-  const { stopped, leftRunning } = stopWorkerDetailed()
+async function cmdWorkerStop(): Promise<void> {
+  const result = await stopWorkerAndStraysDetailed()
+  const { stopped, leftRunning, residents } = result
   // A stop that left the worker running did not stop it: the CliError makes `guard` print the note on stderr and exit 1.
-  if (leftRunning !== null) throw new CliError(workerLeftRunningNote(leftRunning))
+  if (leftRunning !== null || residents.unreadable !== undefined || residents.survivors.length > 0
+    || (residents.notTried?.length ?? 0) > 0 || (residents.unconfirmed?.length ?? 0) > 0) {
+    throw new CliError(leftRunning === null
+      ? describeRetirement(residents) ?? 'Could not confirm all worker processes stopped.'
+      : workerLeftRunningNote(leftRunning))
+  }
   out(stopped ? 'Worker stopped.' : 'No running worker.')
 }
 

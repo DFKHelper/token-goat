@@ -6,9 +6,9 @@ import * as path from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { drainOnce, makeIndexer, maybeSpawnRssSuccessor, nextWorkerRssHandoffState, pendingEmbeddings, processDirtyBatch, clearRetryCount, resolveWorkerRssRetireBytes, runWorkerLoop, WORKER_RSS_RETIRE_BYTES, hasRecentForegroundActivity } from '../src/worker.js'
+import { abandonQueuedEmbeds, drainOnce, makeIndexer, maybeSpawnRssSuccessor, nextWorkerRssHandoffState, pendingEmbeddings, processDirtyBatch, clearRetryCount, resolveWorkerRssRetireBytes, runWorkerLoop, sigtermDrainDeadline, WORKER_RSS_RETIRE_BYTES, hasRecentForegroundActivity } from '../src/worker.js'
 import { getDirtyPathsFor } from '../src/dirty_queue.js'
-import { claimWorkerPidFile, clearWorkerCooldown, currentDaemonStamp, daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, isWorkerRunning, readWorkerCooldown, resolvePollIntervalMs, stopWorker, stopWorkerDetailed, workerCooldownPath, workerLeftRunningNote, workerPidPath, workerStampPath, writeWorkerCooldown } from '../src/worker_lifecycle.js'
+import { claimWorkerPidFile, clearWorkerCooldown, currentDaemonStamp, daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, isWorkerRunning, readWorkerCooldown, readWorkerRssHandoffState, resolvePollIntervalMs, stopWorker, stopWorkerDetailed, workerCooldownPath, workerLeftRunningNote, workerPidPath, workerStampPath, writeWorkerCooldown } from '../src/worker_lifecycle.js'
 import * as parserModule from '../src/parser.js'
 import * as projectModule from '../src/project.js'
 import { recordKnownRoot } from '../src/known_roots.js'
@@ -2272,6 +2272,91 @@ describe('worker RSS retirement', () => {
     expect(retirements).toEqual([{ hasRemainingWork: true }])
   })
 
+  it('durably hands off an in-flight embed when the hard RSS ceiling is crossed', async () => {
+    clearModuleCaches()
+    const source = path.join(DIR, 'rss-hard-inflight.ts')
+    fs.writeFileSync(source, 'export const hardRssInFlight = true\n')
+    writeQueue(DIR, [source])
+    fs.writeFileSync(workerPidPath(DIR), `${process.pid}\n`)
+
+    let releaseEmbed!: () => void
+    const embedGate = new Promise<void>((resolve) => { releaseEmbed = resolve })
+    let embedCompleted = false
+    let signalRssRaised!: () => void
+    const rssRaised = new Promise<void>((resolve) => { signalRssRaised = resolve })
+    let signalHandoffStarted!: () => void
+    const handoffStarted = new Promise<void>((resolve) => { signalHandoffStarted = resolve })
+    let signalHardExit!: () => void
+    const hardExited = new Promise<void>((resolve) => { signalHardExit = resolve })
+    let currentRssBytes = 0
+    let firstRssSample = true
+    let stop = false
+    let handoffInfo: { hasRemainingWork: boolean } | undefined
+    let handoffSucceeded = false
+    let exitCode: number | undefined
+    const successor = vi.fn()
+    const embedSpy = vi.spyOn(parserModule, 'indexFileEmbeddings')
+    embedSpy.mockImplementation(async () => {
+      await embedGate
+      embedCompleted = true
+    })
+    let worker: Promise<void> | undefined
+    try {
+      expect(drainOnce(DIR)).toBe(1)
+      expect(embedSpy).toHaveBeenCalledTimes(1)
+      worker = runWorkerLoop(DIR, 1_000, () => stop, {
+        rssRetireBytes: 0,
+        memoryRssBytes: () => 0,
+        maxRssBytes: 100,
+        rssBytes: () => {
+          if (firstRssSample) {
+            firstRssSample = false
+            queueMicrotask(() => {
+              currentRssBytes = 101
+              signalRssRaised()
+            })
+          }
+          return currentRssBytes
+        },
+        onHardRssRetire: async (info) => {
+          handoffInfo = info
+          signalHandoffStarted()
+          abandonQueuedEmbeds()
+          await sigtermDrainDeadline()
+          handoffSucceeded = maybeSpawnRssSuccessor(DIR, 100_000, successor)
+        },
+        hardExit: (code) => {
+          exitCode = code
+          stop = true
+          signalHardExit()
+        },
+      })
+
+      await rssRaised
+      expect(await Promise.race([handoffStarted.then(() => true), worker.then(() => false)])).toBe(true)
+      expect(handoffInfo?.hasRemainingWork).toBe(true)
+      expect(embedCompleted).toBe(false)
+      releaseEmbed()
+      expect(await Promise.race([hardExited.then(() => true), worker.then(() => false)])).toBe(true)
+      await worker
+
+      expect(exitCode).toBe(1)
+      expect(embedCompleted).toBe(true)
+      expect(handoffSucceeded).toBe(true)
+      expect(successor).toHaveBeenCalledWith(DIR)
+      expect(fs.existsSync(path.join(DIR, 'worker-rss-handoff.json'))).toBe(true)
+      expect(fs.existsSync(workerPidPath(DIR))).toBe(false)
+      expect(getFileEntry(normalizePath(source), path.join(DIR, 'global.db'))).not.toBeNull()
+      await pendingEmbeddings()
+    } finally {
+      stop = true
+      releaseEmbed()
+      await worker
+      await pendingEmbeddings()
+      clearModuleCaches()
+    }
+  })
+
   it('applies the cooldown and rolling limit through the successor path', () => {
     const initial = { lastHandoffMs: 0, handoffTimestampsMs: [] }
     const first = nextWorkerRssHandoffState(initial, 100_000)
@@ -2340,7 +2425,7 @@ describe('worker RSS retirement', () => {
 })
 
 describe('worker RSS retirement in the shipped bundle', () => {
-  it('indexes queued source through the default daemon path before retiring', async () => {
+  it('indexes queued source through the default daemon hard-RSS path before exiting', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-worker-rss-bundle-'))
     const repo = path.join(root, 'repo')
     const home = path.join(root, 'home')
@@ -2362,16 +2447,33 @@ describe('worker RSS retirement in the shipped bundle', () => {
           ...process.env,
           TOKEN_GOAT_HOME: home,
           TG_WORKER_DATA_DIR: dataDir,
-          TG_WORKER_RSS_RETIRE_BYTES: '1',
+          TG_WORKER_MAX_RSS_BYTES: '1',
           TG_WORKER_IDLE_EXIT_MS: '60000',
         },
         stdio: 'ignore',
       })
+      const parentPid = child.pid
+      if (parentPid === undefined) throw new Error('worker daemon process did not expose a pid')
 
       const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
         child!.once('exit', (code, signal) => resolve({ code, signal }))
       })
-      expect(exit).toEqual({ code: 0, signal: null })
+      expect(exit).toEqual({ code: 1, signal: null })
+      const handoff = readWorkerRssHandoffState(dataDir)
+      expect(handoff).toEqual(expect.objectContaining({
+        lastHandoffMs: expect.any(Number),
+        handoffTimestampsMs: expect.arrayContaining([expect.any(Number)]),
+      }))
+      const successorPid = Number(fs.readFileSync(workerPidPath(dataDir), 'utf8').trim())
+      expect(Number.isSafeInteger(successorPid) && successorPid > 1).toBe(true)
+      expect(successorPid).not.toBe(parentPid)
+      const successorStopped = stopWorker(dataDir, successorPid)
+      if (!successorStopped) {
+        await vi.waitFor(() => {
+          expect(fs.existsSync(workerPidPath(dataDir))).toBe(false)
+        }, { interval: 25, timeout: 5_000 })
+      }
+      expect(fs.existsSync(workerPidPath(dataDir))).toBe(false)
 
       const db = new Database(path.join(dataDir, 'global.db'), { readonly: true })
       try {
@@ -2386,9 +2488,15 @@ describe('worker RSS retirement in the shipped bundle', () => {
         child.kill('SIGKILL')
         await exited
       }
+      if (fs.existsSync(workerPidPath(dataDir))) {
+        const successorPid = Number(fs.readFileSync(workerPidPath(dataDir), 'utf8').trim())
+        if (Number.isSafeInteger(successorPid) && successorPid > 1 && successorPid !== child?.pid) {
+          stopWorker(dataDir, successorPid)
+        }
+      }
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
     // A scratch root must not survive the test: nothing with this prefix may sit in the repo root.
-    expect(fs.readdirSync(process.cwd()).filter((name) => name.startsWith('.tg-worker-rss-bundle-'))).toEqual([])
+    expect(fs.existsSync(root)).toBe(false)
   }, 15_000)
 })

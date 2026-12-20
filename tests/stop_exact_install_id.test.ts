@@ -62,6 +62,13 @@ describe('worker stop identity', () => {
     expect(result).toEqual({ stopped: true, leftRunning: null })
   })
 
+  it('stops a worker from another bundle when its command line carries this install id', () => {
+    ensureInstallId(dir)
+    const commandLine = workerLine(installIdArgs(dir)).replace(ENTRY, 'C:/other/worktree/cli.js')
+    const { result } = stopWithCommandLine(commandLine)
+    expect(result).toEqual({ stopped: true, leftRunning: null })
+  })
+
   it('leaves a worker that carries no install id running', () => {
     ensureInstallId(dir)
     const { result, pid } = stopWithCommandLine(workerLine([]))

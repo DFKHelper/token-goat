@@ -923,6 +923,36 @@ function sandboxOnDistCopy(): { sb: Sandbox; copy: string } {
 }
 
 describe('retirement', () => {
+  it('retires over the RSS ceiling while a request is still in flight', async () => {
+    const sb = sandbox()
+    const rssMarker = path.join(sb.base, 'rss-high')
+    const preload = path.join(sb.base, 'rss-preload.cjs')
+    const preloadArg = preload.split(path.sep).join('/')
+    fs.writeFileSync(
+      preload,
+      `const fs = require('node:fs')\nconst original = process.memoryUsage.bind(process)\nprocess.memoryUsage = () => fs.existsSync(${JSON.stringify(rssMarker)}) ? { ...original(), rss: 1073741825 } : original()\n`,
+    )
+    const nodeOptions = [process.env['NODE_OPTIONS'], `--require="${preloadArg}"`]
+      .filter((value): value is string => Boolean(value))
+      .join(' ')
+    const server = startServer(sb, 0, { NODE_OPTIONS: nodeOptions })
+    const [slot] = await waitForSlots(sb, [0])
+    expect(slot?.pid).toBe(server.child.pid)
+    const spawn = markerPath('spawn-0', sb.dataDir)
+    fs.writeFileSync(spawn, 'test marker')
+    const held = occupy(sb, readServerKey(sb.dataDir) as Buffer)
+    await held.running()
+
+    fs.writeFileSync(rssMarker, 'over ceiling')
+    await until('RSS retirement to clear the spawn marker during the held request', () =>
+      fs.existsSync(spawn) ? undefined : true,
+    )
+    held.release()
+    const reply = await held.reply
+    expect('status' in reply ? reply.status : reply).toBe(0)
+    expect(await exitsWithin(server.exit, 5000)).toBe(0)
+  })
+
   it('retires on its next contact once a bundle entry file is replaced, and the next call starts a fresh server', async () => {
     const { sb, copy } = sandboxOnDistCopy()
     const server = startServer(sb, 0)

@@ -1039,10 +1039,12 @@ export interface WorkerRetirePolicy {
   rssRetireBytes?: number
   memoryRssBytes?: () => number
   onMemoryRetire?: (info: { hasRemainingWork: boolean }) => void | Promise<void>
+  onHardRssRetire?: (info: { hasRemainingWork: boolean }) => void | Promise<void>
   maxLifetimeMs?: number
   maxRssBytes?: number
   clockMs?: () => number
   rssBytes?: () => number
+  hardExit?: (code: number) => void
   cpuClock?: CpuClock
   // Lets tests reach persistent-lock retirement without waiting through the production backoff horizon.
   lockStormBreakerOptions?: LockStormBreakerOptions
@@ -1198,7 +1200,8 @@ export async function runWorkerLoop(
         return (error as NodeJS.ErrnoException).code !== 'ENOENT'
       }
     }
-    return embedBacklogCursor !== null
+    return inFlightEmbeddings.size > 0
+      || embedBacklogCursor !== null
       || hasNonEmptyFile(queuePath)
       || listDrainingFiles(queuePath).some(hasNonEmptyFile)
       || hasNonEmptyFile(reconcilePath)
@@ -1266,14 +1269,55 @@ export async function runWorkerLoop(
         return assertNever(retireProbe)
     }
   }
+  let hardRssRetirementStarted = false
+  let hardRssRetirementCompletion: Promise<void> | undefined
+  const hardExit = retire?.hardExit ?? (process.argv.includes('--worker-daemon') ? (code: number) => process.exit(code) : undefined)
+  const beginHardRssRetirement = (currentRssBytes: number): void => {
+    if (hardRssRetirementStarted) return
+    hardRssRetirementStarted = true
+    memoryRetirementLatched = true
+    appendWorkerErrorLog(dir, `${new Date().toISOString()} worker exceeded hard RSS ceiling (${currentRssBytes} > ${maxRssBytes}); handing off before exit\n`)
+    if (hardExit === undefined) return
+    let resolveCompletion!: () => void
+    hardRssRetirementCompletion = new Promise<void>((resolve) => { resolveCompletion = resolve })
+    let exited = false
+    const exitOnce = (): void => {
+      if (exited) return
+      exited = true
+      clearTimeout(handoffDeadline)
+      try {
+        hardExit(1)
+      } finally {
+        resolveCompletion()
+      }
+    }
+    const handoffDeadline = setTimeout(exitOnce, SIGTERM_DRAIN_TIMEOUT_MS + 1_000)
+    try {
+      void Promise.resolve(retire?.onHardRssRetire?.({
+        hasRemainingWork: hasRemainingWorkerWork(),
+      })).then(exitOnce, (error: unknown) => {
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} RSS hard-exit handoff failed: ${extractErrorMessage(error)}\n`)
+      })
+    } catch (error) {
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} RSS hard-exit handoff failed: ${extractErrorMessage(error)}\n`)
+    }
+  }
   memoryRetireCheckForDrain = (force = false): boolean => {
     if (memoryRetirementLatched) return true
+    // Sample soft RSS periodically; check hard RSS after batches to persist paths before handoff.
     const nowMs = clockMs()
     if (!force && nowMs - lastMemoryRetireProbeMs < RETIRE_PROBE_INTERVAL_MS) return false
     lastMemoryRetireProbeMs = nowMs
     if (rssRetireBytes > 0 && memoryRssBytes() >= rssRetireBytes) memoryRetirementLatched = true
     return memoryRetirementLatched
   }
+  // Native allocations can exceed V8 old space; hand off durable work before the bounded exit.
+  const hardRssGuard = setInterval(() => {
+    if (maxRssBytes <= 0 || hardRssRetirementStarted) return
+    const currentRssBytes = rssBytes()
+    if (currentRssBytes > maxRssBytes) beginHardRssRetirement(currentRssBytes)
+  }, RETIRE_PROBE_INTERVAL_MS)
+  hardRssGuard.unref()
   // Past a ceiling. Asked only at an idle point, so a drain in progress is never cut short.
   const overCeiling = (): boolean => clockMs() - lifetimeStartMs > maxLifetimeMs || rssBytes() > maxRssBytes
   // Last unreadable-queue message logged: an unchanged failure repeats on every idle poll, so it is logged once.
@@ -1316,6 +1360,10 @@ export async function runWorkerLoop(
       // A bad batch must not kill the daemon; log it, then skip and retry next cycle.
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
+    }
+    if (maxRssBytes > 0) {
+      const currentRssBytes = rssBytes()
+      if (currentRssBytes > maxRssBytes) beginHardRssRetirement(currentRssBytes)
     }
     if (activeLockStorm?.retire !== undefined) {
       retireWithCooldown('lock-storm', activeLockStorm.retire.backoffMs)
@@ -1491,9 +1539,11 @@ export async function runWorkerLoop(
   }
   retireCheckForDrain = null
   memoryRetireCheckForDrain = null
+  clearInterval(hardRssGuard)
   activeLockStorm = null
   waker.close()
   if (memoryRetirement !== undefined) await retire?.onMemoryRetire?.(memoryRetirement)
+  await hardRssRetirementCompletion
   memoryRetirementLatched = false
 }
 
@@ -1545,12 +1595,26 @@ export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void 
   writeDrainHeartbeat(dir, true)
   // The loop returning is the daemon retiring (data dir gone, pid file lost, idle). Leave the way a SIGTERM does -- after in-flight embeds settle, bounded -- rather than trusting the event loop to empty: on Windows an open handle left by the sweeps would keep a retired daemon alive, invisible.
   let memoryRetirement: { hasRemainingWork: boolean } | undefined
+  let hardRssHandoffHandled = false
   void runWorkerLoop(dir, safeInterval, undefined, {
     onMemoryRetire: (info) => { memoryRetirement = info },
+    onHardRssRetire: async (info) => {
+      hardRssHandoffHandled = true
+      memoryRetirement = info
+      abandonQueuedEmbeds()
+      await sigtermDrainDeadline()
+      if (info.hasRemainingWork) {
+        try {
+          if (!maybeSpawnRssSuccessor(dir)) writeRssSuccessorFailureCooldown(dir)
+        } catch (error) {
+          appendWorkerErrorLog(dir, `${new Date().toISOString()} RSS hard-exit successor spawn failed: ${extractErrorMessage(error)}`)
+        }
+      }
+    },
   }).finally(() => {
     abandonQueuedEmbeds()
     void sigtermDrainDeadline().finally(() => {
-      if (memoryRetirement?.hasRemainingWork) {
+      if (memoryRetirement?.hasRemainingWork && !hardRssHandoffHandled) {
         try {
           if (!maybeSpawnRssSuccessor(dir)) writeRssSuccessorFailureCooldown(dir)
         } catch (error) {
