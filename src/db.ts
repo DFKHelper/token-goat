@@ -541,6 +541,17 @@ export function limitDbWaitsForHook(on = true): void {
   _connections.forEach((conn) => conn.pragma(`busy_timeout = ${connectionWaitBudgets().busyMs}`))
 }
 
+/** Runs `fn` so a connection it opens gets the hook budget, then restores the flag alone: rewriting the budget on connections already open would hand a patient wait back to the next hook call, which the rows being flushed were queued by and so already set short. */
+export function withHookDbWaits<T>(fn: () => T): T {
+  if (_hookWaits) return fn()
+  _hookWaits = true
+  try {
+    return fn()
+  } finally {
+    _hookWaits = false
+  }
+}
+
 /** The busy_timeout and the WAL-switch deadline, in milliseconds, that a connection opened now gets: the patient indexing budgets, or the hook's short ones after {@link limitDbWaitsForHook}. */
 export function connectionWaitBudgets(): { busyMs: number; walSwitchMs: number } {
   return _hookWaits ? { busyMs: HOOK_DB_WAIT_MS, walSwitchMs: HOOK_DB_WAIT_MS } : { busyMs: 15000, walSwitchMs: WAL_SWITCH_DEADLINE_MS }

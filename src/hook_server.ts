@@ -36,6 +36,7 @@ import {
 import { relayInProcess } from './relay.js'
 import { primeHiddenRulesAhead, primeManagedPolicyAhead } from './rewrite_permission.js'
 import { clearPerRequestCaches } from './reset.js'
+import { beginStatBatch, flushStatBatch } from './stats.js'
 import { VERSION } from './version.js'
 
 /** The first slot stays up through a normal pause between turns; the overflow slots exist only for bursts of parallel tool calls and go away soon after one. */
@@ -102,6 +103,8 @@ function retirementReason(loadedStamp: string, judgeEnabled: boolean): string | 
 async function handle(request: WorkRequest, runCli: RunCli, send: (res: ServerReply) => void): Promise<void> {
   clearPerRequestCaches()
   if (request.kind === 'cli') {
+    // A CLI request reads the stats table in this process, so the rows held for earlier calls are written first.
+    flushStatBatch()
     const res = await serveOne({ id: 0, argv: request.argv, cwd: request.cwd, env: request.env }, runCli, clearPerRequestCaches)
     return send({ ok: true, stdout: res.stdout, stderr: res.stderr, status: res.status })
   }
@@ -228,6 +231,8 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
     return
   }
   ensureDataDirPrivate()
+  // Stats rows are held and written off the answer path; they are written on a quiet period, a status or CLI request, the row threshold, the age cap, or exit.
+  beginStatBatch()
   primeHiddenRulesAhead()
   primeManagedPolicyAhead()
   const key = ensureServerKey()
@@ -272,7 +277,12 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
     }
   }
   const server = net.createServer((socket) => serveConnection(socket))
-  const exitOnceFlushed = (): void => void Promise.all(flushing).then(() => process.exit(0))
+  // Held stats rows are written before the process exits, so a clean stop or idle exit loses none.
+  const exitOnceFlushed = (): void =>
+    void Promise.all(flushing).then(() => {
+      flushStatBatch()
+      process.exit(0)
+    })
   // Stop accepting at once, and exit as soon as no request is in flight; one that is finishes and exits on its way out.
   const retire = (): void => {
     retiring = true
@@ -423,6 +433,8 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         }
         const kind = (request as { kind?: unknown } | null | undefined)?.kind
         if (kind === 'status' || kind === 'stop') {
+          // The served count a status reports is only true once the rows behind it are written.
+          if (kind === 'status') flushStatBatch()
           const resBody = JSON.stringify({ ok: true, info: { ...status } } satisfies ServerReply)
           endWith(socket, { t: 'res', mac: mac(key, 'R', nc, ns, resBody), body: resBody })
           // Exits once the answer has left, or once a request in flight has been answered.

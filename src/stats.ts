@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
-import { getDb, isReadOnlyDb, registerCloseAllHook, WAL_SIZE_LIMIT_PRAGMA, writeMarkDirFor } from './db.js'
+import { getDb, isReadOnlyDb, registerCloseAllHook, WAL_SIZE_LIMIT_PRAGMA, withHookDbWaits, writeMarkDirFor } from './db.js'
 import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
@@ -997,6 +997,141 @@ const lastLockHolderSampleAt = new Map<string, number>()
 // Not perRequest: a reset starts a fresh sample window.
 registerReset(() => lastLockHolderSampleAt.clear())
 
+/** One stats row with every value it needs already resolved, so it can be written later. */
+interface StatRow {
+  ts: number
+  kind: string
+  bytesSaved: number
+  tokensSaved: number
+  detail: string | null
+  traceparent: string | null
+  harness: string
+  durationMs: number | undefined
+  tool: string | undefined
+  queueMs: number | undefined
+}
+
+// Bounds on a resident server's held rows. Flush at the row threshold, after a quiet period, or at the age cap; past the hard cap a row is dropped and counted.
+const STAT_BATCH_FLUSH_ROWS = 64
+const STAT_BATCH_MAX_ROWS = 1024
+const STAT_BATCH_QUIET_MS = 1000
+const STAT_BATCH_MAX_AGE_MS = 30_000
+
+interface StatBatch {
+  rows: StatRow[]
+  quiet?: NodeJS.Timeout | undefined
+  maxAge?: NodeJS.Timeout | undefined
+}
+
+let statBatch: StatBatch | undefined
+let droppedStatRows = 0
+
+/** Inserts one resolved row, with only the columns this database has. */
+function writeStatRow(db: SqliteDatabase, row: StatRow): void {
+  // Built from whichever optional columns this database actually has rather than one branch per combination: with harness, traceparent, tg_version and duration_ms all optional that would be sixteen arms, and the arm for any un-exercised combination is exactly where a silently-dropped column hides. Column names here are literals, never caller input.
+  const cols = ['ts', 'kind', 'bytes_saved', 'tokens_saved', 'detail']
+  const vals: unknown[] = [row.ts, row.kind, row.bytesSaved, row.tokensSaved, row.detail]
+  if (statsHasHarnessColumn(db)) {
+    cols.push('harness')
+    vals.push(row.harness)
+  }
+  if (statsHasTraceparentColumn(db)) {
+    cols.push('traceparent')
+    vals.push(row.traceparent)
+  }
+  if (statsHasVersionColumn(db)) {
+    cols.push('tg_version')
+    vals.push(VERSION)
+  }
+  if (row.durationMs !== undefined && statsHasDurationColumn(db)) {
+    cols.push('duration_ms')
+    vals.push(Math.round(row.durationMs))
+  }
+  if (statsHasAttributionColumns(db)) {
+    if (row.tool !== undefined) {
+      cols.push('tool')
+      vals.push(row.tool)
+    }
+    if (row.queueMs !== undefined) {
+      cols.push('queue_ms')
+      vals.push(Math.round(row.queueMs))
+    }
+  }
+  db.prepare(`INSERT INTO stats (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...vals)
+}
+
+/** A failed stats write is recorded, and a lock refusal samples its holders at most once per kind a second. */
+function noteStatWriteFailure(kind: string, e: unknown): void {
+  recordStatWriteFailure(kind, e)
+  if (isLockContention(e)) {
+    const last = lastLockHolderSampleAt.get(kind)
+    const now = Date.now()
+    if (last === undefined || now - last < 0 || now - last >= LOCK_HOLDER_SAMPLE_MIN_INTERVAL_MS) {
+      lastLockHolderSampleAt.set(kind, now)
+      recordLockHolders(dataDir(), kind)
+    }
+  }
+}
+
+/** Starts holding this process's stats rows until {@link flushStatBatch}, so a resident server answers the next call without first writing this one. */
+export function beginStatBatch(): void {
+  statBatch ??= { rows: [] }
+}
+
+/** Writes the held rows and stops holding: the close of {@link beginStatBatch}. */
+export function endStatBatch(): void {
+  flushStatBatch()
+  statBatch = undefined
+}
+
+/** Writes every held row in one transaction. A failed write drops its rows and counts them. */
+export function flushStatBatch(): void {
+  const batch = statBatch
+  if (batch === undefined || batch.rows.length === 0) return
+  if (batch.quiet !== undefined) clearTimeout(batch.quiet)
+  if (batch.maxAge !== undefined) clearTimeout(batch.maxAge)
+  batch.quiet = undefined
+  batch.maxAge = undefined
+  const rows = batch.rows.splice(0, batch.rows.length)
+  try {
+    // On the hook budget: a flush can run between requests, and must not hold the server for the patient wait.
+    withHookDbWaits(() =>
+      withTelemetryWriteDb((db) => {
+        db.transaction(() => {
+          for (const row of rows) writeStatRow(db, row)
+        })()
+      }),
+    )
+  } catch (e) {
+    droppedStatRows += rows.length
+    noteStatWriteFailure(rows[0]?.kind ?? 'stats', e)
+  }
+}
+
+/** Rows dropped by this process because a batch was full or a flush failed. */
+export function statBatchDroppedRows(): number {
+  return droppedStatRows
+}
+
+function queueStatRow(batch: StatBatch, row: StatRow): void {
+  if (batch.rows.length >= STAT_BATCH_MAX_ROWS) {
+    droppedStatRows++
+    return
+  }
+  batch.rows.push(row)
+  if (batch.rows.length >= STAT_BATCH_FLUSH_ROWS) {
+    flushStatBatch()
+    return
+  }
+  if (batch.quiet !== undefined) clearTimeout(batch.quiet)
+  batch.quiet = setTimeout(flushStatBatch, STAT_BATCH_QUIET_MS)
+  batch.quiet.unref()
+  if (batch.maxAge === undefined) {
+    batch.maxAge = setTimeout(flushStatBatch, STAT_BATCH_MAX_AGE_MS)
+    batch.maxAge.unref()
+  }
+}
+
 /** Record a stat event in the global database. Silently no-ops on any error so hook paths are never blocked. Pass `_testDb` in tests to inject a pre-initialized database. */
 export function recordStat(
   kind: string,
@@ -1011,59 +1146,30 @@ export function recordStat(
 ): void {
   // A diagnostic's own hook call (doctor's preToolUse check, the headless probe) is not one the harness made: it leaves no row, and on a machine nothing was indexed on it must not create the ledger either.
   if (_testDb === undefined && process.env[HOOK_PROBE_ENV] === '1') return
-  const write = (db: SqliteDatabase): void => {
-    const ts = Math.floor(Date.now() / 1000)
-    const tp = traceparent ?? process.env['TRACEPARENT'] ?? process.env['traceparent'] ?? null
-    // Built from whichever optional columns this database actually has rather than one branch per combination: with harness, traceparent, tg_version and duration_ms all optional that would be sixteen arms, and the arm for any un-exercised combination is exactly where a silently-dropped column hides. Column names here are literals, never caller input.
-    const cols = ['ts', 'kind', 'bytes_saved', 'tokens_saved', 'detail']
-    // Redacted before storage, so a token passed as a flag never reaches the stats table.
-    const storedDetail = typeof detail === 'string' ? redactSecrets(detail).text : null
-    const vals: unknown[] = [ts, kind, bytesSaved, tokensSaved, storedDetail]
-    if (statsHasHarnessColumn(db)) {
-      cols.push('harness')
-      vals.push(getHarnessName())
-    }
-    if (statsHasTraceparentColumn(db)) {
-      cols.push('traceparent')
-      vals.push(tp)
-    }
-    if (statsHasVersionColumn(db)) {
-      cols.push('tg_version')
-      vals.push(VERSION)
-    }
-    if (durationMs !== undefined && statsHasDurationColumn(db)) {
-      cols.push('duration_ms')
-      vals.push(Math.round(durationMs))
-    }
-    if (statsHasAttributionColumns(db)) {
-      if (tool !== undefined) {
-        cols.push('tool')
-        vals.push(tool)
-      }
-      if (queueMs !== undefined) {
-        cols.push('queue_ms')
-        vals.push(Math.round(queueMs))
-      }
-    }
-    db.prepare(
-      `INSERT INTO stats (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
-    ).run(...vals)
-  }
   try {
-    if (_testDb) write(_testDb)
-    else withTelemetryWriteDb(write)
+    // Resolved here, at the call, so a row held in a batch keeps the values it had when it was recorded.
+    const row: StatRow = {
+      ts: Math.floor(Date.now() / 1000),
+      kind,
+      bytesSaved,
+      tokensSaved,
+      // Redacted before storage, so a token passed as a flag never reaches the stats table.
+      detail: typeof detail === 'string' ? redactSecrets(detail).text : null,
+      traceparent: traceparent ?? process.env['TRACEPARENT'] ?? process.env['traceparent'] ?? null,
+      harness: getHarnessName(),
+      durationMs,
+      tool,
+      queueMs,
+    }
+    if (_testDb === undefined && statBatch !== undefined) {
+      queueStatRow(statBatch, row)
+      return
+    }
+    if (_testDb) writeStatRow(_testDb, row)
+    else withTelemetryWriteDb((db) => writeStatRow(db, row))
   } catch (e) {
     // Best-effort — never block the hook path. The write is still lost, but recordStatWriteFailure gives it somewhere to land that does not share fate with the database that just refused it.
-    recordStatWriteFailure(kind, e)
-    // Lock-refused writes sample holders, at most one per kind per second: the counts are sampled.
-    if (isLockContention(e)) {
-      const last = lastLockHolderSampleAt.get(kind)
-      const now = Date.now()
-      if (last === undefined || now - last < 0 || now - last >= LOCK_HOLDER_SAMPLE_MIN_INTERVAL_MS) {
-        lastLockHolderSampleAt.set(kind, now)
-        recordLockHolders(dataDir(), kind)
-      }
-    }
+    noteStatWriteFailure(kind, e)
   }
 }
 
