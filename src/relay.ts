@@ -137,6 +137,7 @@ function safeSuggestions(output: HookOutput): HookOutput {
 // Stops a handler that never settles from stalling every later hook call in the host process.
 /** A queued call starts at enqueue plus W only once a call ahead has run out its own wait; worst case ~2W. */
 export const RELAY_QUEUE_WAIT_MS = MAX_DOCUMENT_WORK_MILLIS + 5_000
+// Accepted (Ruling 375): a call queued behind a hung call may start beside a healthy one, briefly overlapping.
 
 let droppedLateSaves = 0
 
