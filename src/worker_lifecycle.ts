@@ -437,6 +437,13 @@ export async function stopWorkerAndStraysDetailed(dir: string = dataDir(), expec
   const primary = stopWorkerDetailed(dir, expectedPid, opts)
   const installId = readInstallIdOrNull(dir)
   if (installId === null) {
+    if (primary.leftRunning === null && readPidFile(dir) === null) {
+      return {
+        stopped: primary.stopped,
+        leftRunning: null,
+        residents: { retired: [], survivors: [] },
+      }
+    }
     return {
       stopped: false,
       leftRunning: primary.leftRunning,

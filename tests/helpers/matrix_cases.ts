@@ -2260,6 +2260,7 @@ export const cases: Record<string, () => void | Promise<void>> = {
       }
     }
     const stopped = run(['worker', 'stop'], { env })
+    expect(stopped.status, stopped.stderr).toBe(0)
     expect(stopped.stdout).toContain('Worker stopped.')
   },
   'hook-server': () => {

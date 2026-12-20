@@ -47,6 +47,21 @@ describe('stopWorkerAndStraysDetailed', () => {
     expect(result).toMatchObject({ stopped: false, leftRunning: 42002 })
   })
 
+  it('does not report an unreadable install id when no worker is running', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `tg worker stop-${process.pid}-`))
+    dirs.push(dir)
+    const retireStrays = vi.fn(async () => ({ retired: [], survivors: [] }))
+
+    const result = await stopWorkerAndStraysDetailed(dir, undefined, { retireStrays })
+
+    expect(result).toEqual({
+      stopped: false,
+      leftRunning: null,
+      residents: { retired: [], survivors: [] },
+    })
+    expect(retireStrays).not.toHaveBeenCalled()
+  })
+
   it('matches only the exact data directory carried in quoted or equals-form argv', () => {
     const dir = dataDir()
     const quoted = `node token-goat.mjs --worker-daemon --install-id ${INSTALL_ID} --data-dir "${dir}"`
