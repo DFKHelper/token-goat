@@ -8,6 +8,7 @@ import os from 'node:os'
 import { waitGone } from './helpers/process_alive.js'
 import { processesCarrying } from './helpers/process_listing.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
+import { environCarries } from './helpers/proc_environ_carries.js'
 
 const SCRIPT_SRC = path.resolve(__dirname, '..', 'scripts', 'install-git-hooks.mjs')
 
@@ -259,16 +260,7 @@ function ownedPids(owner: string): number[] {
       .readdirSync('/proc')
       .filter((entry) => /^\d+$/.test(entry))
       .map(Number)
-      .filter((pid) => {
-        try {
-          return fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`TG_IGH_OWNER=${owner}`)
-        } catch (err) {
-          // Gone, or unreadable (another user's process, e.g. WSL pid 1 is root's at mode 0400): it cannot be shown to carry the owner token.
-          const code = (err as NodeJS.ErrnoException).code
-          if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') return false
-          throw err
-        }
-      })
+      .filter((pid) => environCarries(pid, `TG_IGH_OWNER=${owner}`))
   }
   // macOS: ps -E appends each process's environment to its command line; unverified here.
   const r = spawnSync('ps', ['-E', '-ww', '-A', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 20_000 })
