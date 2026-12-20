@@ -2341,7 +2341,7 @@ describe('worker RSS retirement', () => {
 
 describe('worker RSS retirement in the shipped bundle', () => {
   it('indexes queued source through the default daemon path before retiring', async () => {
-    const root = path.join(process.cwd(), `.tg-worker-rss-bundle-${process.pid}-${Date.now()}`)
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-worker-rss-bundle-'))
     const repo = path.join(root, 'repo')
     const home = path.join(root, 'home')
     const dataDir = path.join(root, 'worker-data')
@@ -2388,5 +2388,7 @@ describe('worker RSS retirement in the shipped bundle', () => {
       }
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
+    // A scratch root must not survive the test: nothing with this prefix may sit in the repo root.
+    expect(fs.readdirSync(process.cwd()).filter((name) => name.startsWith('.tg-worker-rss-bundle-'))).toEqual([])
   }, 15_000)
 })
