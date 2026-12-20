@@ -142,10 +142,11 @@ export function keyParts(root, leg, env = process.env) {
   return { leg, platform: process.platform, node: process.version, root: normRoot(root), deps, dist, env: sha256(envLines.join('\n')) }
 }
 
-/** @param {string} root @returns {string | null} where the record lives: PREPUSH_GREEN_STORE, else token-goat-prepush/green.json under the git common dir */
-export function storePath(root, env = process.env) {
+/** @param {string} root @returns {Promise<string | null>} the record file; null when git is silent */
+export async function storePath(root, env = process.env, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
   if (env.PREPUSH_GREEN_STORE) return env.PREPUSH_GREEN_STORE
-  const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const args = ['rev-parse', '--path-format=absolute', '--git-common-dir']
+  const common = await snapshotGit(root, args, process.env, timeoutMs)
   return common ? path.join(common, 'token-goat-prepush', 'green.json') : null
 }
 
@@ -208,9 +209,9 @@ export function recordGreen(store, tree, parts, names, now = Date.now()) {
 
 const quoteWin = (a) => (/^[\w./:=@+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
 
-/** @param {string} root @param {string} name @param {string} leg @param {string[]} cmd @param {Record<string, string | undefined>} env @returns {number} the exit code: 0 for a reused green result without running, else the command's own code; a green run on an unmoved tree is recorded */
+// Resolves to 0 when a green record covers the check unrun or the command passes, else its exit code.
 export async function runChecked(root, name, leg, cmd, env = process.env, publish) {
-  const store = storePath(root, env)
+  const store = await storePath(root, env)
   const before = store && !recordOff(env) ? await treeId(root) : null
   // The guard suite reads the built bundle, which the tree id does not see, so its record is keyed by the bundle hash the test legs use.
   const base = before ? keyParts(root, leg, env) : null
@@ -284,7 +285,7 @@ async function main(argv, root, env) {
   if (cmd === 'filter' || cmd === 'record-files') {
     const [leg, focus, treeFile] = rest
     if (!leg || !focus || !treeFile) return 2
-    const store = storePath(root, env)
+    const store = await storePath(root, env)
     if (cmd === 'filter') {
       writeFileSync(treeFile, '')
       if (!store || recordOff(env)) return 0

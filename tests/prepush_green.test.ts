@@ -8,6 +8,7 @@ import { keyParts, MAX_ENTRIES, readEntries, recordGreen, runChecked, SNAPSHOT_T
 import { killProcessTree } from '../src/process_tree.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { waitGone } from './helpers/process_alive.js'
+import { spawnAsync } from './helpers/spawn_async.js'
 
 const REPO = process.cwd()
 const TOOL = path.join(REPO, 'scripts', 'prepush-green.mjs')
@@ -593,4 +594,48 @@ describe('test file reuse', () => {
     run('record-files', 'win', list, treeFile)
     expect(readEntries(store)).toEqual([])
   })
+})
+
+/** A git stand-in: a copy of node preloaded to record its pid and block forever on a git-style invocation. */
+function neverGit(dir: string): { bin: string; pidFile: string; env: NodeJS.ProcessEnv } {
+  const bin = path.join(dir, 'bin')
+  mkdirSync(bin, { recursive: true })
+  cpSync(process.execPath, path.join(bin, process.platform === 'win32' ? 'git.exe' : 'git'))
+  const preload = path.join(dir, 'never-git.cjs')
+  writeFileSync(preload, [
+    "if (!String(process.argv[1]).endsWith('.mjs')) {",
+    "  require('node:fs').writeFileSync(process.env.STAND_PID_FILE, String(process.pid))",
+    '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)',
+    '}',
+  ].join('\n'))
+  const pidFile = path.join(dir, 'stand-in.pid')
+  const nodeOptions = `${process.env['NODE_OPTIONS'] ?? ''} --require ${preload.split(path.sep).join('/')}`
+  return { bin, pidFile, env: { ...process.env, NODE_OPTIONS: nodeOptions, STAND_PID_FILE: pidFile } }
+}
+
+describe('storePath', () => {
+  it('answers null when git never returns, so the checks run instead of reusing a record', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'prepush-store-'))
+    const driver = path.join(dir, 'driver.mjs')
+    const { bin, pidFile, env } = neverGit(dir)
+    let standPid = 0
+    try {
+      writeFileSync(driver, [
+        "import path from 'node:path'",
+        'const [moduleUrl, root, binDir, bound] = process.argv.slice(2)',
+        "process.env.PATH = `${binDir}${path.delimiter}${process.env.PATH ?? ''}`",
+        'const { storePath } = await import(moduleUrl)',
+        'process.stdout.write(JSON.stringify(await storePath(root, {}, Number(bound))))',
+      ].join('\n'))
+      const run = await spawnAsync(process.execPath, [driver, pathToFileURL(TOOL).href, REPO, bin, '300'], { env, timeoutMs: 20_000 })
+      expect(existsSync(pidFile), 'the git stand-in was never reached').toBe(true)
+      standPid = Number(readFileSync(pidFile, 'utf8'))
+      expect(run.status, run.stderr).toBe(0)
+      expect(JSON.parse(run.stdout)).toBeNull()
+      expect(await waitGone(standPid)).toBe(true)
+    } finally {
+      if (standPid > 1) killIfCommandLine(standPid, (line) => line.includes(path.basename(dir)))
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  }, 45_000)
 })

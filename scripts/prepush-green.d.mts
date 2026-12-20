@@ -20,7 +20,7 @@ export const SNAPSHOT_TIMEOUT_MS: number
 export function treeId(root: string, timeoutMs?: number): Promise<string | null>
 export function snapshotTree(root: string, publish: string | undefined, wt: string, timeoutMs?: number): Promise<string | null>
 export function keyParts(root: string, leg: string, env?: Record<string, string | undefined>): KeyParts
-export function storePath(root: string, env?: Record<string, string | undefined>): string | null
+export function storePath(root: string, env?: Record<string, string | undefined>, timeoutMs?: number): Promise<string | null>
 export function readEntries(store: string): GreenEntry[]
 export function isGreen(store: string, tree: string, parts: KeyParts, name: string): boolean
 export function recordGreen(store: string, tree: string, parts: KeyParts, names: string[], now?: number): void
