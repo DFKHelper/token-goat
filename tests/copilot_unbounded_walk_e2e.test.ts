@@ -8,11 +8,11 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
-import { copilotCapture } from './fixtures/copilot_cli_1_0_88.js'
 import { runNodeAsync } from './helpers/copilot_shim_run.js'
 
 const BUNDLE = fileURLToPath(new URL('../dist/token-goat.mjs', import.meta.url))
-const COPILOT_FIXTURE = 'F5-001-preToolUse-bash-find-root'
+// FORMAT-DERIVED (PROVENANCE.tsv), so it lives outside the CAPTURE directory copilot_cli_1_0_88.ts loads from.
+const COPILOT_FIXTURE = fileURLToPath(new URL('./fixtures/copilot_cli_format_derived/F5-001-preToolUse-bash-find-root.json', import.meta.url))
 const UNBOUNDED = 'find / -name modernize-uplift.md -not -path */node_modules/*'
 const BOUNDED = 'find . -maxdepth 2'
 // The opening of the walk refusal's message (src/unbounded_walk.ts), returned unchanged on both hosts.
@@ -34,7 +34,8 @@ function mkTemp(prefix: string): string {
 
 /** The Copilot stdin for a bash call running `command`: the captured shape with only the command swapped. */
 function copilotPayload(proj: string, command: string): Record<string, unknown> {
-  const payload = copilotCapture(COPILOT_FIXTURE, { proj })
+  const escape = (value: string): string => JSON.stringify(value).slice(1, -1)
+  const payload = JSON.parse(fs.readFileSync(COPILOT_FIXTURE, 'utf8').split('{{PROJ}}').join(escape(proj))) as Record<string, unknown>
   return { ...payload, toolArgs: { ...(payload['toolArgs'] as Record<string, unknown>), command } }
 }
 
