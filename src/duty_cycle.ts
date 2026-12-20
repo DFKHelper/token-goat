@@ -16,6 +16,9 @@ export const systemCpuClock: CpuClock = {
 
 /** Default cap, in cores averaged over time, for the idle backlog; the rest of the ceiling is headroom for foreground drains. */
 export const DEFAULT_BACKLOG_MAX_CORES = 0.7
+/** Default cap, in cores averaged over time, for active dirty-queue drains. */
+export const DEFAULT_DRAIN_MAX_CORES = 0.75
+const MAX_DRAIN_MAX_CORES = 0.84
 
 /** How many wall seconds of budget an idle daemon may bank, which bounds the first burst after a long quiet period. */
 const BURST_SECONDS = 5
@@ -24,6 +27,12 @@ const BURST_SECONDS = 5
 export function resolveBacklogMaxCores(env: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(env['TG_WORKER_BACKLOG_MAX_CORES'])
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_BACKLOG_MAX_CORES
+}
+
+/** Reads the active-drain cap from `TG_WORKER_DRAIN_MAX_CORES`, falling back for absent or invalid values. */
+export function resolveDrainMaxCores(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env['TG_WORKER_DRAIN_MAX_CORES'])
+  return Number.isFinite(raw) && raw > 0 ? Math.min(raw, MAX_DRAIN_MAX_CORES) : DEFAULT_DRAIN_MAX_CORES
 }
 
 export class DutyCycleThrottle {
@@ -54,11 +63,16 @@ export class DutyCycleThrottle {
   allowed(): boolean {
     return this.balanceMs >= 0
   }
+
+  /** Bounded rest needed to repay a negative CPU budget; zero when another cycle may start. */
+  restMs(maxRestMs: number): number {
+    return this.allowed() ? 0 : Math.min(maxRestMs, Math.ceil(-this.balanceMs / this.maxCores))
+  }
 }
 
 const DEFAULT_CPU_SATURATION_THRESHOLD_PERCENT = 85
 const DEFAULT_CPU_SATURATION_WINDOW_MS = 30_000
-const DEFAULT_CPU_RETIRE_AFTER_MS = 600_000
+export const DEFAULT_CPU_RETIRE_AFTER_MS = 120_000
 const DEFAULT_CPU_MAX_SLEEP_MS = 5_000
 const MAX_CPU_SATURATION_SLEEP_MS = 5_000
 

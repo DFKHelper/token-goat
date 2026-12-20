@@ -10,13 +10,15 @@ import { describe, expect, it } from 'vitest'
 
 import { parsePsProcessList } from '../src/cli_doctor_process.js'
 import { normalizePath } from '../src/paths.js'
-import { classifyPosixPsRun, commandLineOf, isResidentCommand, isResidentOfInstall, isTokenGoatResidentProcess, queryProcessCommandLine, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
+import { classifyPosixPsRun, commandLineOf, isResidentCommand, isResidentOfInstall, isTokenGoatResidentProcess, queryProcessCommandLine, RESIDENT_MAX_OLD_SPACE_MB, residentKindOf, restoreCallerNodeOptions, statIsZombie, terminateProcessTree, withResidentHeapCap, zombiesInPsRows } from '../src/resident_process.js'
+import { WORKER_RSS_RETIRE_BYTES } from '../src/worker.js'
 import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 
 const ENTRY = process.platform === 'win32' ? 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\token-goat\\dist\\token-goat.mjs' : '/usr/lib/node_modules/token-goat/dist/token-goat.mjs'
 const NODE = process.platform === 'win32' ? '"C:\\Program Files\\nodejs\\node.exe"' : '/usr/bin/node'
 const WORKER = `${NODE} ${process.platform === 'win32' ? `"${ENTRY}"` : ENTRY} --worker-daemon`
 const HOOK_SERVER = `${NODE} ${ENTRY} hook-server run --slot 1`
+const HEAP_CAP_OPTION = `--max-old-space-size=${RESIDENT_MAX_OLD_SPACE_MB}`
 
 describe('residentKindOf', () => {
   it('names the worker daemon and the hook server, and nothing else', () => {
@@ -90,6 +92,11 @@ describe('isResidentOfInstall', () => {
 })
 
 describe('resident heap cap', () => {
+  it('keeps the V8 heap cap at 640 MiB and below the worker RSS ceiling', () => {
+    expect(RESIDENT_MAX_OLD_SPACE_MB).toBe(640)
+    expect(RESIDENT_MAX_OLD_SPACE_MB).toBeLessThan(WORKER_RSS_RETIRE_BYTES / (1024 * 1024))
+  })
+
   it('adds a startup cap without changing argv[1] or the caller environment', () => {
     const original: NodeJS.ProcessEnv = {
       ...process.env,
@@ -97,7 +104,7 @@ describe('resident heap cap', () => {
     }
     const capped = withResidentHeapCap(original)
 
-    expect(capped['NODE_OPTIONS']).toBe('--trace-warnings --max-old-space-size=1536')
+    expect(capped['NODE_OPTIONS']).toBe(`--trace-warnings ${HEAP_CAP_OPTION}`)
     expect(capped['TG_SYNTHETIC_HEAP_CAP']).toBe('1')
     expect(capped['TG_ORIG_NODE_OPTIONS']).toBe('--trace-warnings')
     expect(original['NODE_OPTIONS']).toBe('--trace-warnings')
@@ -105,9 +112,9 @@ describe('resident heap cap', () => {
   })
 
   it.each([
-    ['--max-old-space-size=4096 --trace-warnings', '--max-old-space-size=1536 --trace-warnings'],
-    ['--trace-warnings --max-old-space-size 4096', '--trace-warnings --max-old-space-size=1536'],
-    ['--max-old-space-size=1024 --trace-warnings', '--max-old-space-size=1024 --trace-warnings'],
+    ['--max-old-space-size=4096 --trace-warnings', `${HEAP_CAP_OPTION} --trace-warnings`],
+    ['--trace-warnings --max-old-space-size 4096', `--trace-warnings ${HEAP_CAP_OPTION}`],
+    ['--max-old-space-size=1024 --trace-warnings', `${HEAP_CAP_OPTION} --trace-warnings`],
   ])('bounds inherited V8 heap settings and preserves other options (%s)', (nodeOptions, expected) => {
     const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: nodeOptions }
     const capped = withResidentHeapCap(env)
@@ -125,9 +132,9 @@ describe('resident heap cap', () => {
     const capped = withResidentHeapCap({ Node_Options: '--trace-warnings' })
     const childEnv = withResidentHeapCap(env)
 
-    expect(capped['NODE_OPTIONS']).toBe('--trace-warnings --max-old-space-size=1536')
+    expect(capped['NODE_OPTIONS']).toBe(`--trace-warnings ${HEAP_CAP_OPTION}`)
     expect(capped['Node_Options']).toBeUndefined()
-    expect(childEnv['NODE_OPTIONS']).toBe('--max-old-space-size=1536 --trace-warnings')
+    expect(childEnv['NODE_OPTIONS']).toBe(`${HEAP_CAP_OPTION} --trace-warnings`)
     expect(childEnv['Node_Options']).toBeUndefined()
 
     const child = spawnSync(process.execPath, ['-e', `
@@ -140,12 +147,12 @@ describe('resident heap cap', () => {
     expect(child.error).toBeUndefined()
     expect(child.status).toBe(0)
     const result = JSON.parse(child.stdout) as { options: string; heapLimit: number }
-    expect(result.options).toBe('--max-old-space-size=1536 --trace-warnings')
+    expect(result.options).toBe(`${HEAP_CAP_OPTION} --trace-warnings`)
     expect(result.heapLimit).toBeLessThan(2_500_000_000)
   })
 
   it('restores caller NODE_OPTIONS and clears synthetic markers', () => {
-    const callerOptions = `${process.env.NODE_OPTIONS ?? ''} --trace-warnings`.trim()
+    const callerOptions = `${process.env['NODE_OPTIONS'] ?? ''} --trace-warnings`.trim()
     const env = withResidentHeapCap({ ...process.env, NODE_OPTIONS: callerOptions })
     restoreCallerNodeOptions(env)
 

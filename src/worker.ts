@@ -5,46 +5,49 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { dataDir, globalDbPath } from './constants.js'
-import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
-import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
-import { parserStampCurrent } from './stamp_authority.js'
-import { CpuSaturationGuard, DutyCycleThrottle, LockStormBreaker, isSqliteLockError, resolveBacklogMaxCores, type CpuClock, type CpuSaturationSample, type LockStormAdvice, type LockStormBreakerOptions } from './duty_cycle.js'
+import { type CpuClock, CpuSaturationGuard, type CpuSaturationSample, DutyCycleThrottle, isSqliteLockError, type LockStormAdvice, LockStormBreaker, type LockStormBreakerOptions, resolveBacklogMaxCores, resolveDrainMaxCores } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
+import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
+import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
+import { parserStampCurrent } from './stamp_authority.js'
 
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
 export const DAEMON_EMBED_THREADS = 1
-import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
-import { pruneUnembeddableChunks } from './embed_backfill.js'
-import { getFileEntry } from './index_reader.js'
-import { readPreHashStamp, restampVerifiedUnchanged, type PreHashStamp } from './reconcile.js'
-import { normalizePath } from './paths.js'
-import { countNoun, foldPath, isUnderBlockedRoot, extractErrorMessage } from './util.js'
+
 import { configProjectRootFor, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
-import { pathEqClause } from './sql_path.js'
-import { removeFileFromIndex, pruneDeletedFiles, sweepKnownRoots } from './index_prune.js'
-import { indexVerdict } from './read_deny.js'
-import { recordKnownRootThrottled, sweepExpiredKnownRootMarkers } from './known_roots.js'
-import { reclaimIndex, walCheckpointBusyNoWait } from './index_reclaim.js'
-import { applyIndexingPriority } from './process_priority.js'
-import { cleanup_stale } from './snapshots.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, type DirtyQueueReadIo, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots } from './disk_cache.js'
+import { pruneUnembeddableChunks } from './embed_backfill.js'
+import { modelDownloadHeld } from './embed_preflight.js'
+import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
+import { pruneDeletedFiles, removeFileFromIndex, sweepKnownRoots } from './index_prune.js'
+import { getFileEntry } from './index_reader.js'
+import { reclaimIndex, walCheckpointBusyNoWait } from './index_reclaim.js'
+import { recordKnownRootThrottled, sweepExpiredKnownRootMarkers } from './known_roots.js'
+import { failedAtOf } from './model_download_gate.js'
+import { normalizePath } from './paths.js'
+import { applyIndexingPriority } from './process_priority.js'
+import { findProject, isUnderSystemTemp } from './project.js'
+import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
+import { indexVerdict } from './read_deny.js'
+import { type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
+import { drainReconcileRequestsAsync } from './reconcile_requests.js'
+import { registerReset } from './reset.js'
+import { restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { sweepStaleShrinkCopies } from './shrink_temp_copies.js'
-import { findProject, isUnderSystemTemp } from './project.js'
-import { registerReset } from './reset.js'
-import { modelDownloadHeld } from './embed_preflight.js'
-import { failedAtOf } from './model_download_gate.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor, type DirtyQueueReadIo } from './dirty_queue.js'
-import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
-import { drainReconcileRequestsAsync } from './reconcile_requests.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerCooldown, clearWorkerHealthCheckMarker, positiveIntEnv, readPidFile, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeWorkerCooldown, type PidFileWriter } from './worker_lifecycle.js'
+import { cleanup_stale } from './snapshots.js'
+import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
-import { restoreCallerNodeOptions } from './resident_process.js'
+import { countNoun, extractErrorMessage, foldPath, isUnderBlockedRoot } from './util.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerCooldown, clearWorkerHealthCheckMarker, type PidFileWriter, positiveIntEnv, readPidFile, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeWorkerCooldown } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
+const MAX_ACTIVE_DRAIN_SLEEP_MS = 5_000
+const CPU_SATURATION_RETIRE_COOLDOWN_MS = 30_000
 
 /** How long a foreground session write suppresses heavy background worker maintenance (embedding backlog walks, known-roots sweeps, snapshot/cache sweeps, idle vacuuming) so interactive CLI turns do not compete with background I/O. */
 export const FOREGROUND_ACTIVITY_YIELD_MS = 6_000
@@ -1046,6 +1049,7 @@ export interface WorkerRetirePolicy {
   rssBytes?: () => number
   hardExit?: (code: number) => void
   cpuClock?: CpuClock
+  drainThrottle?: DutyCycleThrottle
   // Lets tests reach persistent-lock retirement without waiting through the production backoff horizon.
   lockStormBreakerOptions?: LockStormBreakerOptions
   // Queue reads for the ceiling retire check; a test injects one that fails.
@@ -1173,6 +1177,8 @@ export async function runWorkerLoop(
   let retirementLogged = false
   // Caps the idle backlog walk's average CPU: inference runs on this thread and its native threads, and an uncapped walk held several cores for hours. See duty_cycle.ts.
   const backlogThrottle = installDaemonCpuThrottle(new DutyCycleThrottle(resolveBacklogMaxCores()))
+  // Active queue drains get a separate, stricter budget; the first drain always runs before this budget can ask for a rest.
+  const drainThrottle = retire?.drainThrottle ?? new DutyCycleThrottle(resolveDrainMaxCores(), retire?.cpuClock)
   // The daemon runs its sessions on at most one thread however many the foreground CLI is configured to use; see DAEMON_EMBED_THREADS.
   setSessionThreadLimit(DAEMON_EMBED_THREADS)
   let embeddingsWereReady = true
@@ -1361,6 +1367,8 @@ export async function runWorkerLoop(
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
     }
+    drainThrottle.sample()
+    const activeDrainSleepMs = processed > 0 ? drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS) : 0
     if (maxRssBytes > 0) {
       const currentRssBytes = rssBytes()
       if (currentRssBytes > maxRssBytes) beginHardRssRetirement(currentRssBytes)
@@ -1392,11 +1400,11 @@ export async function runWorkerLoop(
       break
     }
     if (cpuSampledDuringDrain?.action === 'retire') {
-      retireWithCooldown('cpu-saturation', Math.max(1, pollIntervalMs))
+      retireWithCooldown('cpu-saturation', CPU_SATURATION_RETIRE_COOLDOWN_MS)
       break
     }
     if (cpuSampledDuringDrain?.action === 'yield') {
-      await waker.sleep(cpuSampledDuringDrain.sleepMs)
+      await waker.sleep(Math.max(cpuSampledDuringDrain.sleepMs, activeDrainSleepMs))
       continue
     }
     // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
@@ -1532,17 +1540,24 @@ export async function runWorkerLoop(
     // limit: an append after this idle exit waits for the next enqueue revisit-when: a path sits unindexed
     const cpuSample = cpuSaturationGuard.sample()
     if (cpuSample.action === 'retire') {
-      retireWithCooldown('cpu-saturation', Math.max(1, pollIntervalMs))
+      retireWithCooldown('cpu-saturation', CPU_SATURATION_RETIRE_COOLDOWN_MS)
       break
     }
-    await waker.sleep(cpuSample.action === 'yield' ? cpuSample.sleepMs : pollIntervalMs)
+    await waker.sleep(Math.max(cpuSample.action === 'yield' ? cpuSample.sleepMs : pollIntervalMs, activeDrainSleepMs))
   }
   retireCheckForDrain = null
   memoryRetireCheckForDrain = null
   clearInterval(hardRssGuard)
   activeLockStorm = null
   waker.close()
-  if (memoryRetirement !== undefined) await retire?.onMemoryRetire?.(memoryRetirement)
+  if (memoryRetirement !== undefined) {
+    try {
+      removeOwnWorkerPidFile(dir)
+    } catch (err) {
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not remove the pid file: ${extractErrorMessage(err)}\n`)
+    }
+    await retire?.onMemoryRetire?.(memoryRetirement)
+  }
   await hardRssRetirementCompletion
   memoryRetirementLatched = false
 }

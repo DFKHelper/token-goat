@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  type CpuClock,
   CpuSaturationGuard,
+  DEFAULT_BACKLOG_MAX_CORES,
+  DEFAULT_CPU_RETIRE_AFTER_MS,
+  DEFAULT_DRAIN_MAX_CORES,
   DutyCycleThrottle,
   isSqliteLockError,
   LockStormBreaker,
   resolveBacklogMaxCores,
-  DEFAULT_BACKLOG_MAX_CORES,
-  type CpuClock,
+  resolveDrainMaxCores,
 } from '../src/duty_cycle.js'
 
 // Provenance: HAND-DERIVED. The expected averages are computed from the token-bucket arithmetic (earn maxCores per wall second, spend CPU seconds), not from the implementation.
@@ -62,6 +65,22 @@ describe('DutyCycleThrottle', () => {
     throttle.sample()
     expect(throttle.allowed()).toBe(false)
   })
+
+  it('returns a bounded rest between active drain cycles after overspending', () => {
+    const clock = fakeClock()
+    const throttle = new DutyCycleThrottle(DEFAULT_DRAIN_MAX_CORES, clock)
+    clock.advance(0, 4_000)
+    throttle.sample()
+
+    expect(throttle.allowed()).toBe(false)
+    expect(throttle.restMs(5_000)).toBe(334)
+    expect(throttle.restMs(100)).toBe(100)
+
+    clock.advance(334, 0)
+    throttle.sample()
+    expect(throttle.allowed()).toBe(true)
+    expect(throttle.restMs(5_000)).toBe(0)
+  })
 })
 
 describe('resolveBacklogMaxCores', () => {
@@ -71,9 +90,31 @@ describe('resolveBacklogMaxCores', () => {
     expect(resolveBacklogMaxCores({ TG_WORKER_BACKLOG_MAX_CORES: '0' })).toBe(DEFAULT_BACKLOG_MAX_CORES)
     expect(resolveBacklogMaxCores({})).toBe(DEFAULT_BACKLOG_MAX_CORES)
   })
+
+  describe('resolveDrainMaxCores', () => {
+    it('uses the active-drain default, accepts valid overrides, and caps them below 85%', () => {
+      expect(DEFAULT_DRAIN_MAX_CORES).toBeLessThan(0.85)
+      expect(resolveDrainMaxCores({})).toBe(DEFAULT_DRAIN_MAX_CORES)
+      expect(resolveDrainMaxCores({ TG_WORKER_DRAIN_MAX_CORES: '0.8' })).toBe(0.8)
+      expect(resolveDrainMaxCores({ TG_WORKER_DRAIN_MAX_CORES: '2' })).toBe(0.84)
+      expect(resolveDrainMaxCores({ TG_WORKER_DRAIN_MAX_CORES: 'invalid' })).toBe(DEFAULT_DRAIN_MAX_CORES)
+    })
+  })
 })
 
 describe('CpuSaturationGuard', () => {
+  it('retires after the default two-minute sustained saturation limit', () => {
+    const clock = fakeClock()
+    const guard = new CpuSaturationGuard(clock, {})
+    expect(DEFAULT_CPU_RETIRE_AFTER_MS).toBe(120_000)
+
+    for (let interval = 0; interval <= DEFAULT_CPU_RETIRE_AFTER_MS; interval += 30_000) {
+      clock.advance(30_000, 30_000)
+      expect(guard.sample().action).toBe(interval === DEFAULT_CPU_RETIRE_AFTER_MS ? 'retire' : 'yield')
+    }
+    expect(guard.shouldRetire).toBe(true)
+  })
+
   it('yields on sustained saturation, retires after the continuous limit, and resets', () => {
     const clock = fakeClock()
     const guard = new CpuSaturationGuard(clock, {

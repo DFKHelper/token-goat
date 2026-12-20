@@ -7,13 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { defaultConfig } from '../src/config.js'
 import { closeAllDbs } from '../src/db.js'
-import { DutyCycleThrottle, type CpuClock } from '../src/duty_cycle.js'
+import { type CpuClock, DutyCycleThrottle } from '../src/duty_cycle.js'
 import { DEFAULT_EMBED_THREADS } from '../src/embed_model.js'
+import { effectiveSessionThreads } from '../src/embed_runtime.js'
 import { DEFAULT_DIM, setPipelineFnForTesting } from '../src/embeddings.js'
 import { fingerprintFile } from '../src/fingerprint.js'
+import { getFileEntry } from '../src/index_reader.js'
 import { indexFileSync } from '../src/parser.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { effectiveSessionThreads } from '../src/embed_runtime.js'
 import { abandonQueuedEmbeds, installDaemonCpuThrottle, makeIndexer, pendingEmbeddings, runWorkerLoop } from '../src/worker.js'
 
 let DIR: string
@@ -126,5 +127,41 @@ describe('daemon embed duty cycle', () => {
     dispatchDaemonEmbed()
     await pendingEmbeddings()
     expect(pipelineCalls).toBeGreaterThan(0)
+  })
+})
+
+describe('daemon active-drain duty cycle', () => {
+  it('rests after an overspent active drain before starting the next cycle', async () => {
+    const queuePath = path.join(DIR, 'queue', 'dirty.txt')
+    fs.mkdirSync(path.dirname(queuePath), { recursive: true })
+    fs.writeFileSync(queuePath, `${filePath}\n`)
+    const clock = manualClock()
+    const drainThrottle = new DutyCycleThrottle(0.75, clock)
+    clock.cpu += 10_000
+    drainThrottle.sample()
+    let stopChecks = 0
+    let loopDone = false
+    const loop = runWorkerLoop(
+      DIR,
+      10,
+      () => ++stopChecks >= 3,
+      { pidFileGraceMs: 600_000, idleExitMs: 600_000, drainThrottle },
+    ).then(() => {
+      loopDone = true
+    })
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getFileEntry(filePath, dbPath)).not.toBeNull()
+      expect(stopChecks).toBe(2)
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(loopDone).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await loop
+      expect(stopChecks).toBe(3)
+    } finally {
+      await vi.advanceTimersByTimeAsync(5_000)
+      await loop
+    }
   })
 })

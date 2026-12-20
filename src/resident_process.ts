@@ -1,6 +1,6 @@
 /** Recognising, reading and ending token-goat's own resident background processes (the worker daemon and the hook servers) by command line. A process counts only when its command line both names a resident entry (`--worker-daemon`, `hook-server run`) and names this install's launcher script, never on its name alone: a node process that is not ours must never be signalled. Imports only Node built-ins and the Windows helpers, so worker_lifecycle.ts can use it on a hook's eager path. */
 
-import { type ChildProcess, spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { type ChildProcess, type SpawnSyncReturns, spawnSync } from 'node:child_process'
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -11,7 +11,7 @@ import { windowsSystem32Exe } from './windows_system32.js'
 
 export type ResidentKind = 'worker' | 'hook-server'
 
-export const RESIDENT_MAX_OLD_SPACE_MB = 1536
+export const RESIDENT_MAX_OLD_SPACE_MB = 640
 
 export function withResidentHeapCap(env: NodeJS.ProcessEnv, maxOldSpaceMb = RESIDENT_MAX_OLD_SPACE_MB): NodeJS.ProcessEnv {
   const nodeOptionsKeys = Object.keys(env).filter((key) => key.toLowerCase() === 'node_options')
