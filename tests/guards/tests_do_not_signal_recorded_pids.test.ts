@@ -790,10 +790,21 @@ describe('the scan', () => {
   })
 })
 
+let repoFlagged: readonly string[] | undefined
+
+/** Every flagged site in every test file, scanned once: both tests below read the same list. */
+function repoFlaggedSites(): readonly string[] {
+  if (repoFlagged === undefined) {
+    repoFlagged = testFiles()
+      .filter((rel) => rel !== SELF)
+      .flatMap((rel) => flaggedSites(rel, fs.readFileSync(path.join(TESTS_DIR, rel), 'utf8')))
+  }
+  return repoFlagged
+}
+
 describe('no test signals a pid it only recorded', () => {
   it('finds every signalling site on a handle, a probe, or the allowlist', () => {
-    const files = testFiles().filter((rel) => rel !== SELF)
-    const sites = files.flatMap((rel) => flaggedSites(rel, fs.readFileSync(path.join(TESTS_DIR, rel), 'utf8')))
+    const sites = repoFlaggedSites()
     const unexplained = sites.filter((site) => {
       const [head, ...rest] = site.split(': ')
       const rel = head!.split(':')[0]!
@@ -804,8 +815,7 @@ describe('no test signals a pid it only recorded', () => {
   })
 
   it('has no allowlist entry without a site, and a reason on each', () => {
-    const files = testFiles().filter((rel) => rel !== SELF)
-    const sites = files.flatMap((rel) => flaggedSites(rel, fs.readFileSync(path.join(TESTS_DIR, rel), 'utf8')))
+    const sites = repoFlaggedSites()
     for (const a of ALLOWED) {
       expect(a.reason.length, `${a.file}: ${a.text} has no reason`).toBeGreaterThan(20)
       expect(
