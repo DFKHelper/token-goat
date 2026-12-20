@@ -163,7 +163,7 @@ export function serverEnabled(): boolean {
 }
 
 /** Send `request` to the first free server. `undefined` means nothing was dispatched and the caller should do the work itself; `'lost'` means a server took the request and then failed to answer. Slot 0 is asked first; a slot that has not answered within {@link HEDGE_MS} keeps being waited on while the next slot is asked beside it, and the first server to answer the handshake takes the request. A server in synchronous work answers the handshake the moment that work ends, so waiting on every held slot at once is a bounded wait for whichever frees first, and no slot is newly asked once {@link FIND_BUDGET_MS} has passed. A slot that answers busy or refuses moves the call on to the next slot at once, and an absent slot (no endpoint or nothing listening) settles the call at once with `undefined` and cancels the slots still waiting, starting that slot in the background first when `autostart` is set; a stale answer or an oversize request also settles at once with `undefined`. */
-export async function callServer(request: ServerRequest, opts: { autostart?: boolean; handshakeMs?: number } = {}): Promise<ServerReply | 'lost' | undefined> {
+export async function callServer(request: ServerRequest, opts: { autostart?: boolean; handshakeMs?: number; hedgeMs?: number } = {}): Promise<ServerReply | 'lost' | undefined> {
   if (!serverEnabled()) return undefined
   const autostart = opts.autostart !== false
   const key = readServerKey()
@@ -224,7 +224,7 @@ export async function callServer(request: ServerRequest, opts: { autostart?: boo
         }
         askNext()
       })
-      if (next < SERVER_SLOTS) hedge = setTimeout(askNext, HEDGE_MS)
+      if (next < SERVER_SLOTS) hedge = setTimeout(askNext, opts.hedgeMs ?? HEDGE_MS)
     }
     askNext()
   })
