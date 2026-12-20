@@ -273,17 +273,19 @@ require('node:child_process').spawnSync(${JSON.stringify(boundary)}, ['hold', ${
     let ownerGone = false
     owner.once('close', () => { ownerGone = true })
     await waitUntil(() => existsSync(descendantFile) || ownerGone)
-    if (!existsSync(descendantFile)) {
-      // Machine load let the owner reach its own deadline before the helper ran: it closed the job itself, so the invariant left is that nothing it started survives.
-      await ctx.annotate('branch: weak (the owner reached its own deadline before the descendant existed)')
+    // The owner's session-start deadline closes the job whenever it passes, so it can pass before the helper runs or after it, while this check is pending under load: take one liveness read here, branch on it, and assert only the closure that follows.
+    const rootLive = existsSync(rootPidFile) && alive(readOwnedPid(rootPidFile))
+    const descendantLive = existsSync(descendantFile) && alive(readOwnedPid(descendantFile))
+    if (!rootLive || !descendantLive) {
+      // Machine load let the owner reach its own deadline before the root and descendant were both seen live: it closed the job itself, so the invariant left is that nothing it started survives.
+      await ctx.annotate('branch: weak (the owner reached its own deadline before the root and descendant were both seen live)')
       await closed
       expect(stdout).toBe('')
-      await waitUntil(() => !existsSync(rootPidFile) || !alive(readOwnedPid(rootPidFile)))
+      await waitUntil(() => (!existsSync(rootPidFile) || !alive(readOwnedPid(rootPidFile)))
+        && (!existsSync(descendantFile) || !alive(readOwnedPid(descendantFile))))
       return
     }
-    await ctx.annotate('branch: strong (descendant live when the owner was killed)')
-    expect(alive(readOwnedPid(rootPidFile))).toBe(true)
-    expect(alive(readOwnedPid(descendantFile))).toBe(true)
+    await ctx.annotate('branch: strong (root and descendant live when observed)')
   } else if (phase === 'at-creation') {
     // Race owner termination against canonical process creation, without a spawn-then-assign seam or a test-only pause in the production owner.
     owner.stdin.end('{}')
