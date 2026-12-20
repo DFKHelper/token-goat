@@ -62,8 +62,17 @@ async function shimClaimAnswer() {
   await new Promise(() => {})
 }`
 
+/** The in-process call's deferred bookkeeping (`relayInProcess`'s `afterReply`, relay.ts): its latency row is written after the answer, not before. The queue drains on `exit`, which runs after the shim's final stdout write has flushed, whichever bridge's `main` wrote it, so the shared shims need no per-bridge write site. Each item is fail-soft, so a failed stat never changes the answer. */
+export const SHIM_AFTER_ANSWER = `const shimAfterAnswer = [];
+process.on('exit', () => {
+  for (const work of shimAfterAnswer.splice(0)) {
+    try { work(); } catch {}
+  }
+});`
+
 /** `tryInProcess()`: the resident server, then the in-process `dist/token-goat-hook.mjs` fast path. Requires {@link SHIM_TRY_SERVER} alongside it. */
 export const SHIM_TRY_IN_PROCESS = `${SHIM_WATCHDOG}
+${SHIM_AFTER_ANSWER}
 
 // Attempts the in-process hook call: import()s dist/token-goat-hook.mjs (a sibling of
 // the baked token-goat entry path, built with zero load-time side effects -- unlike
@@ -100,7 +109,7 @@ async function tryInProcessRoutes(entryPath, eventName, input, harnessWaitMs) {
     // Abandoned means the shim is already answering from its fallback ladder; a worker armed now would fire after that answer.
     if (shimAbandoned) return undefined
     shimArmWatchdog(mod)
-    return await mod.relayInProcess(eventName, payload, harnessWaitMs)
+    return await mod.relayInProcess(eventName, payload, harnessWaitMs, { afterReply: (work) => { shimAfterAnswer.push(work) } })
   } catch {
     return undefined
   }
