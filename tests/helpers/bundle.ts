@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { spawnAsync } from './spawn_async.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const ROOT = path.join(HERE, '..', '..')
@@ -88,6 +89,19 @@ export function runBundle(
     stdout: res.stdout ?? '',
     stderr: res.stderr ?? '',
   }
+}
+
+/** The async twin of runBundle: the same bundle and options, so a caller can keep several bundle processes running at once. */
+export async function runBundleAsync(
+  args: string[],
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number },
+): Promise<RunResult> {
+  return spawnAsync(process.execPath, [BUNDLE, ...args], {
+    cwd: opts?.cwd,
+    env: opts?.env,
+    input: opts?.input,
+    timeoutMs: opts?.timeout,
+  })
 }
 
 export function runCli(args: string[], input = ''): RunResult {

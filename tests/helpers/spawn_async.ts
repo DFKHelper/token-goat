@@ -1,0 +1,70 @@
+import { spawn } from 'node:child_process'
+import * as os from 'node:os'
+
+import { resolveMaxWorkers } from '../setup/max-workers.js'
+
+export interface AsyncRun {
+  readonly status: number | null
+  readonly stdout: string
+  readonly stderr: string
+}
+
+export interface SpawnAsyncOptions {
+  readonly cwd?: string | undefined
+  readonly env?: NodeJS.ProcessEnv | undefined
+  /** Written to stdin and then closed; empty when omitted, as spawnSync does. */
+  readonly input?: string | undefined
+  readonly timeoutMs?: number | undefined
+  readonly verbatim?: boolean | undefined
+}
+
+/** spawnSync's contract without blocking: resolves with status and both streams; killed at timeoutMs. */
+export function spawnAsync(program: string, args: readonly string[], opts: SpawnAsyncOptions): Promise<AsyncRun> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      windowsHide: true,
+      windowsVerbatimArguments: opts.verbatim === true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    child.stdout.on('data', (chunk: Buffer) => out.push(chunk))
+    child.stderr.on('data', (chunk: Buffer) => err.push(chunk))
+    // A child may exit before reading its input; its exit status is the result, not the broken pipe.
+    child.stdin.on('error', () => undefined)
+    child.stdin.end(opts.input ?? '')
+    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => child.kill(), opts.timeoutMs)
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      reject(e)
+    })
+    child.on('close', (status) => {
+      clearTimeout(timer)
+      resolve({ status, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') })
+    })
+  })
+}
+
+/** Fan-out width for in-test children: the worker width vitest.config.ts resolves, before idle narrowing. */
+export const SPAWN_CONCURRENCY = resolveMaxWorkers(process.platform, os.cpus().length, os.totalmem() / 2 ** 30)
+
+/** Runs `run` over `items`, `limit` at a time; a failure starts nothing new and throws after all settle. */
+export async function mapBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const pending = items.map((item, index) => ({ item, index }))
+  const out: R[] = []
+  const state: { failure?: { readonly error: unknown } } = {}
+  const lane = async (): Promise<void> => {
+    for (let job = pending.shift(); job !== undefined && state.failure === undefined; job = pending.shift()) {
+      try {
+        out[job.index] = await run(job.item)
+      } catch (error) {
+        if (state.failure === undefined) state.failure = { error }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane))
+  if (state.failure !== undefined) throw state.failure.error
+  return out
+}

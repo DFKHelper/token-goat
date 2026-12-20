@@ -18,6 +18,7 @@ import { ASYNC_DETACH_LINE, isAsyncDetachEligible, noopFor } from '../src/hook_a
 import { hookCommandRewrittenSpan, nativeHookCommandLine, splitHookCommand } from '../src/native_hook.js'
 import { powerShellCommandArgs, resolvePowerShell, resolveWindowsBash } from '../src/shell.js'
 import { HARNESS_HOOK_PAYLOADS } from './fixtures/harness_hook_payloads.js'
+import { mapBounded, SPAWN_CONCURRENCY, spawnAsync } from './helpers/spawn_async.js'
 
 const WIN = process.platform === 'win32'
 const SPECIAL_DIR = `tg q'x $y %z% (a) & é`
@@ -119,7 +120,7 @@ function uncOf(p: string): string {
   return `\\\\localhost\\${p.slice(0, 1)}$${p.slice(2)}`
 }
 
-function run(row: Row, layout: Layout): Outcome {
+async function run(row: Row, layout: Layout): Promise<Outcome> {
   const prog = shellProgram(row.shell)
   if (prog === null) throw new Error(`no ${row.shell} shell on this machine`)
   const dirName =
@@ -177,14 +178,12 @@ function run(row: Row, layout: Layout): Outcome {
     PATH: pathEnv,
     ...(layout.exit === 2 ? { TG_TEST_EXIT: '2' } : { TG_TEST_EXIT: '' }),
   }
-  const r = spawnSync(prog.program, prog.args(command), {
+  const r = await spawnAsync(prog.program, prog.args(command), {
     env,
-    encoding: 'utf8',
-    timeout: 60_000,
-    windowsHide: true,
+    timeoutMs: 60_000,
     cwd: dir,
     input: '{}',
-    windowsVerbatimArguments: prog.verbatim === true,
+    verbatim: prog.verbatim === true,
   })
   const out = r.stdout
   const route: Route = out.includes('"route":"exe"') ? 'exe' : out.includes('"route":"node"') ? 'node' : 'safe'
@@ -218,9 +217,11 @@ describe('the guarded command on every wiring row, in its own shell', () => {
   })
 
   for (const row of wiringRows) {
-    it(`${row.harness} ${row.event} via ${row.shell}: exe, Node, then the safe answer, exit 0`, () => {
-      for (const [name, layout] of CASES) {
-        const o = run(row, layout)
+    it(`${row.harness} ${row.event} via ${row.shell}: exe, Node, then the safe answer, exit 0`, async () => {
+      // The three layouts are separate shell processes, so they run together; the assertions still run in layout order.
+      const outs = await mapBounded(CASES, SPAWN_CONCURRENCY, ([, layout]) => run(row, layout))
+      CASES.forEach(([name, layout], i) => {
+        const o = outs[i]!
         const want = expectedRoute(layout)
         expect(o.route, `${name}: ${o.stdout}`).toBe(want)
         expect(o.status, name).toBe(0)
@@ -230,7 +231,7 @@ describe('the guarded command on every wiring row, in its own shell', () => {
           expect(o.notice?.schema, name).toBe(1)
           expect(o.notice?.events?.[0]?.route, name).toBe('guard')
         } else expect(o.markerWritten, name).toBe(false)
-      }
+      })
     })
   }
 })
@@ -270,18 +271,23 @@ describe('the guard on the routes the wiring rows do not cross', () => {
   ]
   for (const shell of shells) {
     for (const [name, layout] of EXOTIC) {
-      it.skipIf(layout.unc === true && !WIN)(`${name} through ${shell}`, () => {
-        const o = run(rep(shell), layout)
+      it.skipIf(layout.unc === true && !WIN)(`${name} through ${shell}`, async () => {
+        const o = await run(rep(shell), layout)
         expect(o.route, o.stdout).toBe(expectedRoute(layout))
         expect(o.status).toBe(0)
         if (o.route === 'safe') expect(o.markerWritten).toBe(true)
       })
     }
-    it(`an exit 2 block with its JSON still blocks through ${shell}, on the exe and the Node route`, () => {
-      const viaExe = run(rep(shell), { exe: 'ok', shim: true, nodeAbs: true, nodeOnPath: false, exit: 2 })
+    it(`an exit 2 block with its JSON still blocks through ${shell}, on the exe and the Node route`, async () => {
+      const exitTwo: Layout[] = [
+        { exe: 'ok', shim: true, nodeAbs: true, nodeOnPath: false, exit: 2 },
+        { exe: 'missing', shim: true, nodeAbs: true, nodeOnPath: false, exit: 2 },
+      ]
+      const runs = await mapBounded(exitTwo, SPAWN_CONCURRENCY, (layout) => run(rep(shell), layout))
+      const viaExe = runs[0]!
+      const viaNode = runs[1]!
       expect(viaExe.status).toBe(2)
       expect(JSON.parse(viaExe.stdout)).toEqual({ route: 'exe', decision: 'block' })
-      const viaNode = run(rep(shell), { exe: 'missing', shim: true, nodeAbs: true, nodeOnPath: false, exit: 2 })
       expect(viaNode.status).toBe(2)
       expect(JSON.parse(viaNode.stdout)).toEqual({ route: 'node', decision: 'block' })
     })

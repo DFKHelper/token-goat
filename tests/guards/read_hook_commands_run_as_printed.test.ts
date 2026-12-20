@@ -12,9 +12,10 @@ import type { HookEvent } from '../../src/hook_registry.js'
 import { indexFileSync } from '../../src/parser.js'
 import { normalizePath } from '../../src/paths.js'
 import { clearModuleCaches } from '../../src/reset.js'
-import { runBundle } from '../helpers/bundle.js'
+import { runBundle, runBundleAsync } from '../helpers/bundle.js'
 import { makeHookEvent } from '../helpers/hook-event.js'
 import { POSIX_SH, shRunAll } from '../helpers/shell_argv.js'
+import { mapBounded, SPAWN_CONCURRENCY } from '../helpers/spawn_async.js'
 
 // Guarded action: a read hook (or deny, refusal or hint builder) prints text holding a token-goat command for the model to run. Producers found with `token-goat refs ... --callers` and `search`: preReadHandler (every pre-read hint and deny: hooks_read.ts, hooks_read_policy.ts first-read policy, hooks_read_slice.ts truncatedReadDenyMessage and editAnywayHint, hint_target.ts and hint_suggestion_guard.ts builders) and postReadHandler (hooks_read_post.ts structural-navigation hint). Each is driven through its real handler below, never through a builder alone, so a branch that prints a command is reached the way the host reaches it. Provenance of the fixture inputs: HAND-DERIVED. Every file body below is synthetic text generated in this test from the loop that writes it, independent of the hint code, and sized to sit past the 50,000-byte first-read threshold (or under it where the name says small). Provenance of the exit-0 contract: FORMAT-DERIVED from src/cli.ts and the read_*.ts runners, where a command that resolves its target returns 0 with its slice on stdout and one that finds nothing returns 1 with a notice (read_inspect.ts runListSections returns 1 on a document with no sections).
 
@@ -239,15 +240,17 @@ describe('every token-goat command a read hook prints runs as printed (FU #154)'
         expect(strays, `extra output smuggled by a printed command for ${fx.name}`).toEqual([])
       })
 
-      it('exits 0 with non-empty output for every printed command against the built bundle', () => {
+      it('exits 0 with non-empty output for every printed command against the built bundle', async () => {
         const { commands } = resolve(fx)
         const file = pathOf.get(fx.name)!
+        const runnable = commands.filter((c) => c.argv.length !== 0 && !PLACEHOLDER_RE.test(c.command))
         const failures: string[] = []
-        for (const c of commands) {
-          if (c.argv.length === 0 || PLACEHOLDER_RE.test(c.command)) continue
-          const res = runBundle(c.argv, { cwd: path.dirname(file), env: { ...process.env, TOKEN_GOAT_EMBEDDINGS_ENABLED: '0' }, timeout: 60000 })
+        // Each command is its own process with its own exit status; SPAWN_CONCURRENCY caps the fan-out.
+        const results = await mapBounded(runnable, SPAWN_CONCURRENCY, (c) => runBundleAsync(c.argv, { cwd: path.dirname(file), env: { ...process.env, TOKEN_GOAT_EMBEDDINGS_ENABLED: '0' }, timeout: 60000 }))
+        runnable.forEach((c, j) => {
+          const res = results[j]!
           if (res.status !== 0 || res.stdout.trim() === '') failures.push(`[${c.step}] ${c.command} -> exit ${String(res.status)}, stdout ${res.stdout.trim() === '' ? 'empty' : 'non-empty'}, stderr: ${res.stderr.trim().slice(0, 160)}`)
-        }
+        })
         expect(failures, `printed commands that did not run for ${fx.name}`).toEqual([])
       })
     })
