@@ -37,6 +37,9 @@ function git(root, args, env) {
 export function treeId(root) {
   const gitDir = git(root, ['rev-parse', '--path-format=absolute', '--git-dir'])
   if (!gitDir) return null
+  // git add -A skips assume-unchanged and skip-worktree entries, so an edit to one never moves the id
+  const flagged = git(root, ['ls-files', '-v'])
+  if (flagged === null || /^(?:[a-z]|S) /m.test(flagged)) return null
   const tmp = path.join(gitDir, `token-goat-green-${process.pid}-${randomBytes(4).toString('hex')}.index`)
   try {
     const real = process.env.GIT_INDEX_FILE || git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])

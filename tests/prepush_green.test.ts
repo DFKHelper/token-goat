@@ -155,6 +155,27 @@ describe('runChecked', () => {
     expect(runs()).toBe(3)
   })
 
+  // git add -A skips assume-unchanged and skip-worktree entries: an edit to one must still re-run
+  it('runs again when an assume-unchanged tracked file is edited', () => {
+    const cmd = counterCmd()
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    expect(runs()).toBe(1)
+    git('update-index', '--assume-unchanged', 'src/a.ts')
+    write('src/a.ts', 'export const a = 2\n')
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    expect(runs()).toBe(2)
+  })
+
+  it('runs again when a skip-worktree tracked file is edited', () => {
+    const cmd = counterCmd()
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    expect(runs()).toBe(1)
+    git('update-index', '--skip-worktree', 'src/a.ts')
+    write('src/a.ts', 'export const a = 2\n')
+    runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
+    expect(runs()).toBe(2)
+  })
+
   it('reuses only the exact check name and the exact leg', () => {
     const cmd = counterCmd()
     runChecked(root, 'lint', STATIC_LEG, cmd, envWith())
