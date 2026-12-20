@@ -56,13 +56,13 @@ function writeFakeLefthook(projectDir: string, markerPath: string): void {
   }
 }
 
-function runPrepare(projectDir: string = root): { status: number | null; stderr: string } {
-  const r = spawnSync(process.execPath, [path.join(projectDir, 'scripts', 'install-git-hooks.mjs')], {
+function runPrepare(projectDir: string = root, args: string[] = []): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(process.execPath, [path.join(projectDir, 'scripts', 'install-git-hooks.mjs'), ...args], {
     cwd: projectDir,
     encoding: 'utf8',
     env: CLEAN_ENV,
   })
-  return { status: r.status, stderr: r.stderr }
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr }
 }
 
 describe('prepare / install-git-hooks.mjs', () => {
@@ -84,6 +84,30 @@ describe('prepare / install-git-hooks.mjs', () => {
 
     expect(status).toBe(0)
     expect(stderr).toBe('')
+  })
+
+  it.each(['--help', '-h'])('%s prints usage, exits 0 and installs nothing', (flag) => {
+    // Lefthook is present, so an install that ignored the flag would run it and leave the marker.
+    const marker = path.join(root, 'invoked.txt')
+    writeFakeLefthook(root, marker)
+
+    const { status, stdout } = runPrepare(root, [flag])
+
+    expect(status).toBe(0)
+    expect(stdout).toContain('Usage: node scripts/install-git-hooks.mjs')
+    expect(fs.existsSync(marker)).toBe(false)
+  })
+
+  it('exits 2 with usage on an unknown argument and installs nothing', () => {
+    const marker = path.join(root, 'invoked.txt')
+    writeFakeLefthook(root, marker)
+
+    const { status, stderr } = runPrepare(root, ['--bogus'])
+
+    expect(status).toBe(2)
+    expect(stderr).toContain("unknown argument '--bogus'")
+    expect(stderr).toContain('Usage: node scripts/install-git-hooks.mjs')
+    expect(fs.existsSync(marker)).toBe(false)
   })
 
   it('propagates a failure when lefthook is present but fails', () => {

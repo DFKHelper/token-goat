@@ -43,6 +43,23 @@ function isLinkedWorktree(dir) {
   return { linked: path.resolve(gitDir) !== path.resolve(commonDir) }
 }
 
+const USAGE = [
+  'Usage: node scripts/install-git-hooks.mjs [-h | --help]',
+  'Runs `lefthook install` in a development checkout; npm runs this script as the `prepare` hook.',
+  'Options:',
+  '  -h, --help   print this usage and exit without installing hooks',
+].join('\n')
+// --help and -h print usage and exit before any install step; any other argument is an error.
+const argv = process.argv.slice(2)
+const unknownArg = argv.find((arg) => arg !== '--help' && arg !== '-h')
+if (unknownArg !== undefined) {
+  console.error(`install-git-hooks: unknown argument '${unknownArg}'\n${USAGE}`)
+  process.exit(2)
+}
+if (argv.length > 0) {
+  console.log(USAGE)
+  process.exit(0)
+}
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const bin = findLefthookBin(projectRoot)
 
