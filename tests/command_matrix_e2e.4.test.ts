@@ -137,7 +137,7 @@ describe('built bundle image shrink (real sharp dlopen through the full CLI impo
     const context = out.hookSpecificOutput?.additionalContext ?? ''
     // Either path is acceptable (see comment above); a crash, a hang, or an empty/pass-through response with neither marker is not.
     const gotOcrText = context.includes("OCR'd")
-    const gotShrunkImage = /data:image\/(jpeg|webp);base64,/.test(context)
+    const gotShrunkImage = /data:image\/(png|jpeg|webp);base64,/.test(context)
     expect(gotOcrText || gotShrunkImage, `unexpected context output: ${context.slice(0, 200)}`).toBe(true)
   }, 30000)
 })

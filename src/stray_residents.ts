@@ -117,10 +117,12 @@ function matchingPids(opts: RetireOptions): MatchingPids | string {
   const ours = owned.filter((p) => p.startTime !== undefined && p.startTime !== '')
   const starts = new Map<number, string>()
   for (const p of ours) starts.set(p.processId, p.startTime ?? '')
-  const legacy = others.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds) && !hasInstallIdToken(p.commandLine))
+  const legacy = residents.filter((p) => isResidentOfInstall(p.commandLine, entry, opts.kinds) && !hasInstallIdToken(p.commandLine))
   const unjudgeable = [...owned.filter((p) => !ours.includes(p)), ...legacy]
   const claimed = legacy.filter((p) => p.commandLine.split(/\s+/).includes('--claim-worker'))
-  return { pids: ours.map((p) => p.processId), starts, hidden: [...others.filter(hidesItsCommandLine), ...unjudgeable].map((p) => p.processId), legacy: legacy.map((p) => p.processId), claimed: claimed.map((p) => p.processId) }
+  // A hidden node process cannot be tied to a specific data directory. Keep it unconfirmed for install-wide sweeps, but never let it fail a scoped stop.
+  const hidden = opts.dataDir === undefined ? others.filter(hidesItsCommandLine) : []
+  return { pids: ours.map((p) => p.processId), starts, hidden: [...hidden, ...unjudgeable].map((p) => p.processId), legacy: legacy.map((p) => p.processId), claimed: claimed.map((p) => p.processId) }
 }
 
 /** Who a pid's fresh line says it is: 'ours' by id, 'unknown' if unreadable or id-less, else other. */

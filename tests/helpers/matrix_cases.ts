@@ -2239,7 +2239,7 @@ export const cases: Record<string, () => void | Promise<void>> = {
     const env = tgEnv(dataBase)
     const r = run(['worker', 'start'], { env })
     expect(r.status, r.stderr).toBe(0)
-    expect(r.stdout).toMatch(/Worker started \(pid \d+\)\.|Worker already running\./)
+    expect(r.stdout).toMatch(/Worker started \(pid \d+\)\./)
     const pid = parseInt(r.stdout.match(/Worker started \(pid (\d+)\)/)?.[1] ?? '', 10)
     // A failed kill is reported beside the case's own failure, never in its place.
     onTestFinished(() => {
@@ -2258,9 +2258,16 @@ export const cases: Record<string, () => void | Promise<void>> = {
         }
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
       }
+      let heartbeatPid = '(no heartbeat)'
+      try {
+        heartbeatPid = fs.readFileSync(beat, 'utf8').trim()
+      } catch {
+        // Keep the failure diagnostic explicit when startup never wrote its heartbeat.
+      }
+      expect(heartbeatPid, `worker start returned pid ${pid}, but its heartbeat named ${heartbeatPid}`).toBe(String(pid))
     }
     const stopped = run(['worker', 'stop'], { env })
-    expect(stopped.status, stopped.stderr).toBe(0)
+    expect(stopped.status, `start output=${r.stdout}; isolated data=${dataBase}\n${stopped.stderr}`).toBe(0)
     expect(stopped.stdout).toContain('Worker stopped.')
   },
   'hook-server': () => {

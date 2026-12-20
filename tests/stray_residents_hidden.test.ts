@@ -47,6 +47,26 @@ describe('retireStrayResidents over a process whose command line is hidden', () 
     expect(note).toContain('not ended')
   })
 
+  it('does not attribute hidden or out-of-directory legacy processes to a scoped sweep', async () => {
+    const otherDir = `node ${daemonEntryScript()} --worker-daemon --data-dir C:\\other\\token-goat`
+    spies.table.mockReturnValue([
+      hiddenNode(HIDDEN),
+      { processId: LISTED, parentProcessId: 1, name: 'node.exe', commandLine: otherDir },
+    ])
+
+    const report = await retireStrayResidents({
+      installId: ID,
+      kinds: ['worker'],
+      dataDir: 'C:\\isolated\\token-goat',
+      deadlineMs: 1e12,
+    })
+
+    expect(spies.terminate).not.toHaveBeenCalled()
+    expect(report.unconfirmed ?? []).toEqual([])
+    expect(report.legacy ?? []).toEqual([])
+    expect(describeRetirement(report)).toBeNull()
+  })
+
   it('ends the listed worker beside a hidden one, and reports only the hidden one as unconfirmed', async () => {
     spies.table.mockReturnValue([listedWorker(LISTED), hiddenNode(HIDDEN)])
 
