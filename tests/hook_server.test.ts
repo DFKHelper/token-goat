@@ -5,7 +5,6 @@ import * as fs from 'node:fs'
 import * as net from 'node:net'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -623,82 +622,36 @@ describe('busy servers', () => {
     fs.writeFileSync(
       driver,
       [
-        "import { createInterface } from 'node:readline'",
         "import { pathToFileURL } from 'node:url'",
         'const [clientPath, input, calls] = process.argv.slice(2)',
         'const { callServer } = await import(pathToFileURL(clientPath).href)',
         // FORMAT-DERIVED from src/hook_client.ts relayViaServer, which builds this request with the same fields. The handshake allowance is raised from its 150ms default because that default is how long a caller will wait on a slow machine before running locally, a tuning choice this test is not about: with it out of the way, a call turned away here was told busy, which is the defect.
         'const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined))',
-        "const go = createInterface({ input: process.stdin })[Symbol.asyncIterator]()",
         'let served = 0',
         'const turnedAway = []',
         'for (let i = 0; i < Number(calls); i++) {',
         "  const reply = await callServer({ kind: 'hook', event: 'pre_tool_use', input, elapsedMs: performance.now(), env, cwd: process.cwd() }, { handshakeMs: 10000 })",
         '  if (reply !== undefined) served++',
         '  else turnedAway.push(i)',
-        "  process.stdout.write('ready ' + i + '\\n')",
-        '  await go.next()',
         '}',
-        'process.stdin.destroy()',
         "if (turnedAway.length > 0) process.stderr.write('turned away: calls ' + turnedAway.join(', '))",
-        "process.stdout.write(String(served) + '\\n')",
+        'process.stdout.write(String(served))',
         '',
       ].join('\n'),
     )
     const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' }, session_id: 'back-to-back' })
-    const statsRows = (): number => {
-      const db = new Database(path.join(sb.dataDir, 'global.db'), { readonly: true })
-      try {
-        return (db.prepare("SELECT COUNT(*) AS c FROM stats WHERE kind = 'hook:pre_tool_use'").get() as { c: number }).c
-      } finally {
-        db.close()
-      }
-    }
-    const child = spawn(process.execPath, [driver, path.join(path.dirname(sb.bundle), 'token-goat-hook-client.mjs'), input, String(calls)], {
-      cwd: sb.proj,
-      env: { ...sb.env },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    let stderr = ''
-    child.stderr.on('data', (d: Buffer) => (stderr += d.toString('utf8')))
-    const finalLines: string[] = []
-    let gateError: unknown
-    const exited = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)))
-    // The server writes a call's stats row after it has answered and before it takes the next handshake, so a call sent while that row is pending can fall back (src/hook_client.ts HEDGE_MS, pinned by hook_client_response_timeout.test.ts). This test is about rows and slots, not that window: the driver goes on to call i+1 only once call i's row is written.
-    createInterface({ input: child.stdout }).on('line', (line) => {
-      const ready = /^ready (\d+)$/.exec(line)
-      if (!ready) {
-        finalLines.push(line)
-        return
-      }
-      const done = Number(ready[1]) + 1
-      void until(`the stats row for call ${done}`, () => {
-        try {
-          return statsRows() >= done ? true : undefined
-        } catch {
-          return undefined
-        }
-      }).then(
-        () => child.stdin.write('go\n'),
-        (err: unknown) => {
-          gateError = err
-          child.kill()
-        },
-      )
-    })
-    let code: number | null
-    try {
-      code = await exited
-    } finally {
-      child.kill()
-    }
-    expect(gateError, String(gateError)).toBeUndefined()
-    expect(code, stderr).toBe(0)
+    const run = await runNodeAsync(sb, [driver, path.join(path.dirname(sb.bundle), 'token-goat-hook-client.mjs'), input, String(calls)], {})
+    expect(run.status, run.stderr).toBe(0)
     // Every call reached slot 0. One told it was busy would have gone to slot 1, found nothing there, and run locally.
-    expect(stderr).not.toContain('turned away')
-    expect(finalLines).toEqual([String(calls)])
+    expect(run.stdout, run.stderr).toBe(String(calls))
     await expectServedBySlot(sb, { 0: calls })
-    expect(statsRows()).toBe(calls)
+    // The server answers before it writes the row, so a row missing here is one that was deferred and never written.
+    const db = new Database(path.join(sb.dataDir, 'global.db'), { readonly: true })
+    try {
+      expect((db.prepare("SELECT COUNT(*) AS c FROM stats WHERE kind = 'hook:pre_tool_use'").get() as { c: number }).c).toBe(calls)
+    } finally {
+      db.close()
+    }
   })
 
   // CI caught the back-to-back test above turning away 3 to 5 of 25 calls on Windows: the server stayed busy until its answer had drained, and a caller that had already read it could reconnect first. A caller that stops reading stretches that window without limit, so it makes the case deterministic.
