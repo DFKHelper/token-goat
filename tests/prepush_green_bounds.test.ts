@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events'
-import type * as childProcess from 'node:child_process'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as childProcess from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as prepush from '../scripts/prepush-green.mjs'
 
 // Fault seams for the calls the tool makes to git and taskkill. A row sets one to make a call fail or stall; an unset seam runs the real call.
@@ -53,6 +56,52 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+const GIT_VARS = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE'] as const
+const savedGit: Record<string, string | undefined> = {}
+const dirs: string[] = []
+
+beforeAll(() => {
+  for (const name of GIT_VARS) {
+    savedGit[name] = process.env[name]
+    delete process.env[name]
+  }
+})
+
+afterAll(() => {
+  for (const name of GIT_VARS) {
+    if (savedGit[name] === undefined) delete process.env[name]
+    else process.env[name] = savedGit[name]
+  }
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function git(dir: string, ...args: string[]): string {
+  return childProcess.execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim()
+}
+
+// A repo with one commit and one force-added ignored file, the staged entry a lost index lookup would drop
+function makeRepo(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'prepush-bounds-'))
+  dirs.push(dir)
+  git(dir, 'init', '-q')
+  git(dir, 'config', 'user.email', 'bounds@example.invalid')
+  git(dir, 'config', 'user.name', 'bounds')
+  writeFileSync(path.join(dir, 'tracked.txt'), 'one\n')
+  writeFileSync(path.join(dir, '.gitignore'), 'secret.log\n')
+  git(dir, 'add', 'tracked.txt', '.gitignore')
+  git(dir, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'base')
+  writeFileSync(path.join(dir, 'secret.log'), 'staged\n')
+  git(dir, 'add', '-f', 'secret.log')
+  return dir
+}
+
+// A git stand-in that ends with the given code on the next tick, after the snapshot has attached its listeners
+function exitingChild(code: number) {
+  const child = fakeChild()
+  process.nextTick(() => child.emit('close', code))
+  return child
+}
+
 describe('prepush-green bounds', () => {
   it('bounds the Windows taskkill, and when it fails ends the owned child and closes its pipe', async () => {
     setPlatform('win32')
@@ -68,5 +117,17 @@ describe('prepush-green bounds', () => {
     expect(timeouts).toEqual([expect.any(Number)])
     expect(child.kill).toHaveBeenCalledTimes(1)
     expect(child.stdout.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends treeId with null when the index lookup fails, rather than hashing HEAD without the staged file', async () => {
+    const dir = makeRepo()
+    // `git rev-parse --git-path index` exits nonzero, so the real index cannot be read
+    hooks.spawn = (args) => (args.includes('--git-path') ? exitingChild(1) : undefined)
+    expect(await prepush.treeId(dir)).toBeNull()
+  })
+
+  it('still hashes the staged index when the lookup succeeds', async () => {
+    const dir = makeRepo()
+    expect(await prepush.treeId(dir)).toMatch(/^[0-9a-f]{40,64}$/)
   })
 })
