@@ -1,0 +1,1 @@
+{"sessionId":"walk-e2e-synthetic-session","timestamp":1797749800000,"cwd":"{{PROJ}}","toolName":"bash","toolArgs":{"command":"find / -name modernize-uplift.md -not -path */node_modules/*","description":"Search the whole disk for a file"},"traceparent":"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"}
