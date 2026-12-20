@@ -142,16 +142,21 @@ process.stdout.write(JSON.stringify({ out: out ?? null }))
   return (JSON.parse(res.stdout ?? '') as { out: string | null }).out
 }
 
-// The rows of the relayed hook call that the server's stats table holds: one pre_tool_use row per deny.
-function hookRows(sb: Sandbox): number {
+// Counts the server's stats rows that match a SQL condition, every row by default.
+function statRows(sb: Sandbox, where = '1 = 1'): number {
   const file = path.join(sb.dataDir, 'global.db')
   if (!fs.existsSync(file)) return 0
   const db = new Database(file, { readonly: true })
   try {
-    return (db.prepare("SELECT COUNT(*) AS c FROM stats WHERE kind = 'hook:pre_tool_use'").get() as { c: number }).c
+    return (db.prepare(`SELECT COUNT(*) AS c FROM stats WHERE ${where}`).get() as { c: number }).c
   } finally {
     db.close()
   }
+}
+
+// The rows of the relayed hook call that the server's stats table holds: one pre_tool_use row per deny.
+function hookRows(sb: Sandbox): number {
+  return statRows(sb, "kind = 'hook:pre_tool_use'")
 }
 
 describe('a status request flushes the rows the server holds', () => {
@@ -166,7 +171,7 @@ describe('a status request flushes the rows the server holds', () => {
     expect(hookRows(sb)).toBe(1)
   })
 
-  it('writes nothing on a status request that holds no rows, and reports no drop', async () => {
+  it('writes nothing on a second status request once the held row is flushed, and reports no drop', async () => {
     const sb = sandbox()
     startServer(sb)
     await waitForServer(sb)
@@ -177,5 +182,30 @@ describe('a status request flushes the rows the server holds', () => {
     const again = statuses(sb)
     expect(hookRows(sb)).toBe(1)
     expect(again.find((s) => s.slot === 0)?.statRowsDropped ?? 0).toBe(0)
+  })
+
+  it('counts the rows a failed flush drops, and the next status reply reports the count', async () => {
+    const sb = sandbox()
+    startServer(sb)
+    await waitForServer(sb)
+    blockAutostart(sb)
+    // The first flush creates global.db and its stats table, so the refusing trigger below has a table to attach to.
+    const rowsBeforeSeed = statRows(sb)
+    expect(relayDeny(sb, 'status-flush-seed')).not.toBeNull()
+    statuses(sb)
+    expect(hookRows(sb)).toBe(1)
+    // The seed relay's flushed rows are what one relay writes; the refused flush below holds the same relay's rows.
+    const rowsPerRelay = statRows(sb) - rowsBeforeSeed
+    expect(rowsPerRelay).toBeGreaterThan(0)
+    // A trigger that refuses every stats insert makes the next flush's write fail through the real SQLite path.
+    const db = new Database(path.join(sb.dataDir, 'global.db'))
+    try {
+      db.exec("CREATE TRIGGER refuse_stats BEFORE INSERT ON stats BEGIN SELECT RAISE(ABORT, 'refused by test'); END")
+    } finally {
+      db.close()
+    }
+    expect(relayDeny(sb, 'status-flush-drop')).not.toBeNull()
+    expect(statuses(sb).find((s) => s.slot === 0)?.statRowsDropped).toBe(rowsPerRelay)
+    expect(hookRows(sb)).toBe(1)
   })
 })

@@ -41,6 +41,14 @@ describe('hook --harness value check, through the built bundle', () => {
     expect(res.stderr).toBe('')
   })
 
+  // HAND-DERIVED: case and space variants; detectHarness lowercases and trims (src/bridges/registry.ts:48).
+  it.each([[' codex '], ['Codex'], ['COPILOT_CLI']])('accepts the case and space variant %j silently', (value) => {
+    const res = runHook(['--harness', value])
+    expect(res.status, `hook stderr: ${res.stderr}`).toBe(0)
+    expect(res.stdout.trim()).toBe('{}')
+    expect(res.stderr).toBe('')
+  })
+
   it('accepts the --harness=<value> spelling of an installer value silently', () => {
     const res = runHook(['--harness=copilot_cli'])
     expect(res.status).toBe(0)

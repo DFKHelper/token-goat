@@ -24,8 +24,12 @@ function trackedSourceFiles(): string[] {
   return trackedFiles({ pathspec: ['*.ts'] }).filter((f) => TYPECHECKED_ROOTS.some((root) => f.startsWith(root)))
 }
 
-// Minimal glob match for the shapes tsconfig.tests.json uses: `**` spans segments, `*` stays in one.
+// Minimal glob match: `**` spans segments, `*` stays in one; a name with no `*` also covers files beneath it.
 function matchesGlob(pattern: string, filePath: string): boolean {
+  if (!pattern.includes('*')) {
+    const dir = pattern.replace(/\/+$/, '')
+    return filePath === dir || filePath.startsWith(`${dir}/`)
+  }
   const rx = pattern
     .split('/')
     .map((seg) => (seg === '**' ? '(?:[^/]+/)*' : `${seg.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')}/`))
@@ -60,5 +64,12 @@ describe('the test typecheck project loads every tracked TypeScript file it shou
     for (const stray of ['scratch/draft.ts', 'src/inline.ts']) {
       expect(isLoaded(stray, project)).toBe(false)
     }
+  })
+
+  it('does not load a file under an excluded directory, and keeps a longer sibling name', () => {
+    // Negative control: an excluded directory covers the files under it, and not a longer sibling name.
+    const excluding: TypecheckProject = { include: ['tests/**/*'], exclude: ['tests/fixtures'] }
+    expect(isLoaded('tests/fixtures/x.ts', excluding)).toBe(false)
+    expect(isLoaded('tests/fixtures_extra/x.ts', excluding)).toBe(true)
   })
 })
