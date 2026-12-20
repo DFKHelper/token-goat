@@ -69,6 +69,7 @@ import { runPayloads } from './cli_payloads.js'
 import { _applyFiltersAndPrint, cmdBashOutput, cmdMcpOutput, cmdWebOutput, type RecallFilterOpts } from './cli_cached_output.js'
 import { redactIfDotenv } from './dotenv_redact.js'
 import { BRIDGE_CAPABILITY_MATRIX, bridgesStatusToJson, formatBridgesStatus } from './bridges_status.js'
+import { KNOWN_HARNESS_NAMES } from './bridges/registry.js'
 import { buildCommandManifest, filterCommandManifest, formatCommandManifest } from './cli_commands.js'
 import { ensureNewline, extractErrorMessage, cappedSourceBytesSaved, isUnderBlockedRoot, countNoun } from './util.js'
 import { findProject } from './project.js'
@@ -587,9 +588,12 @@ async function cmdMcpServe(): Promise<void> {
 }
 
 async function cmdHook(event: string, opts: { harness?: string }): Promise<void> {
-  // A bridge that writes a bare command string into its host tool's config (no in-process env-setting hook like pi.ts/copilot_cli.ts have) can self-identify via this flag instead — same purpose as TOKEN_GOAT_HARNESS_OVERRIDE, just passed as an argv flag since there's no JS relay script in the middle to set process.env directly. detectHarness() itself already validates the value against KNOWN_HARNESS_NAMES and ignores anything unrecognized, so no extra validation is needed here.
+  // A bridge that writes a bare command string into its host tool's config (no in-process env-setting hook like pi.ts/copilot_cli.ts have) can self-identify via this flag instead — same purpose as TOKEN_GOAT_HARNESS_OVERRIDE, just passed as an argv flag since there's no JS relay script in the middle to set process.env directly. detectHarness() itself already validates the value against KNOWN_HARNESS_NAMES and ignores anything unrecognized, so the hook still answers as it would without the flag; the refusal below only tells a mistyped flag apart from a valid one on stderr, and never changes stdout or the exit code.
   if (typeof opts.harness === 'string' && opts.harness.length > 0) {
     process.env[ENV_KEYS.HARNESS_OVERRIDE] = opts.harness
+    if (!KNOWN_HARNESS_NAMES.has(opts.harness)) {
+      err(`token-goat: unknown --harness value ${echoedValue(opts.harness)}; valid values: ${[...KNOWN_HARNESS_NAMES].join(', ')}. The hook ignores it and detects the harness from the environment.`)
+    }
   }
   // Imported here rather than at module scope: relay.ts side-effect-imports every hook handler to register them, so a top-level import made every CLI command -- `symbol`, `read`, even `--version` -- parse the whole hook subsystem, the bash tool-filter registry and the HTML extractor before doing anything. Only this one command needs any of it. Hooks themselves are unaffected: they run through dist/token-goat-hook.mjs, which imports relay directly.
   const { relay } = await import('./relay.js')
