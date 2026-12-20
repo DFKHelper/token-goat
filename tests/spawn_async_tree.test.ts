@@ -14,6 +14,7 @@ const CHILD = [
   'const [tag, pidFile] = process.argv.slice(1)',
   "const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', tag], { stdio: 'ignore', detached: true })",
   'fs.writeFileSync(pidFile, JSON.stringify({ child: process.pid, grandchild: grandchild.pid }))',
+  "process.stdout.write('pids-written')",
   'setInterval(() => {}, 1000)',
 ].join('\n')
 
@@ -24,8 +25,9 @@ it('ends the grandchild too when the async spawn times out', async () => {
   const pidFile = path.join(dir, 'pids.json')
   let pids: { child: number; grandchild: number } | undefined
   try {
-    await spawnAsync(process.execPath, ['-e', CHILD, tag, pidFile], { timeoutMs: 2000 })
-    expect(existsSync(pidFile), 'the child wrote no pids before the 2000 ms timeout').toBe(true)
+    // The timeout starts once the child has written its pids, so a slow start cannot beat it.
+    await spawnAsync(process.execPath, ['-e', CHILD, tag, pidFile], { timeoutMs: 2000, timeoutStartsOn: 'pids-written' })
+    expect(existsSync(pidFile), 'the child wrote no pids before it exited').toBe(true)
     pids = JSON.parse(readFileSync(pidFile, 'utf8')) as { child: number; grandchild: number }
     expect(typeof pids.grandchild, 'the grandchild never reported a pid').toBe('number')
     expect(await waitGone(pids.child)).toBe(true)

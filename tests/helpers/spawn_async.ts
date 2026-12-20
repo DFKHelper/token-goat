@@ -16,6 +16,8 @@ export interface SpawnAsyncOptions {
   /** Written to stdin and then closed; empty when omitted, as spawnSync does. */
   readonly input?: string | undefined
   readonly timeoutMs?: number | undefined
+  /** Starts the timeoutMs clock once stdout holds this text, not at spawn; untimed until then. */
+  readonly timeoutStartsOn?: string | undefined
   readonly verbatim?: boolean | undefined
 }
 
@@ -37,12 +39,21 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
     })
     const out: Buffer[] = []
     const err: Buffer[] = []
-    child.stdout.on('data', (chunk: Buffer) => out.push(chunk))
+    let timer: NodeJS.Timeout | undefined
+    // Arms the timeout once: at spawn, or when stdout first holds timeoutStartsOn.
+    const armTimeout = (): void => {
+      if (timer === undefined && opts.timeoutMs !== undefined) timer = setTimeout(() => endTree(child), opts.timeoutMs)
+    }
+    const startsOn = opts.timeoutStartsOn
+    child.stdout.on('data', (chunk: Buffer) => {
+      out.push(chunk)
+      if (startsOn !== undefined && Buffer.concat(out).toString('utf8').includes(startsOn)) armTimeout()
+    })
     child.stderr.on('data', (chunk: Buffer) => err.push(chunk))
     // A child may exit before reading its input; its exit status is the result, not the broken pipe.
     child.stdin.on('error', () => undefined)
     child.stdin.end(opts.input ?? '')
-    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => endTree(child), opts.timeoutMs)
+    if (startsOn === undefined) armTimeout()
     child.on('error', (e) => {
       clearTimeout(timer)
       reject(e)
