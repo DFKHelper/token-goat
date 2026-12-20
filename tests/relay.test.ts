@@ -349,7 +349,7 @@ describe('relayInProcess queue bound', () => {
     expect(await first).toContain('late verdict')
   })
 
-  // HAND-DERIVED: the expectations follow from the queue rule (a call waits for every call queued before it until that call settles or has run RELAY_QUEUE_WAIT_MS since it started, not at all behind one that started out of order while the call it skipped still hangs, and again for each such call once the skipped call has settled), not from the implementation's output.
+  // HAND-DERIVED: the expectations follow from the queue rule (a call waits for the call queued before it until that call settles or has run RELAY_QUEUE_WAIT_MS since it started, and nothing runs beside a call that has neither settled nor run out its wait), not from the implementation's output.
   describe('when handlers keep hanging', () => {
     const started: string[] = []
     const releases: Array<() => void> = []
@@ -361,6 +361,8 @@ describe('relayInProcess queue bound', () => {
       for (let i = 0; i < 250 && !started.includes(n); i++) await realDelay(20)
       return started.includes(n)
     }
+    // A call starts in microtasks once the one ahead settles or expires, so one flush shows whether it has started; a real-time sleep adds nothing to that check.
+    const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
     beforeEach(() => {
       started.length = 0
@@ -376,7 +378,7 @@ describe('relayInProcess queue bound', () => {
       for (const release of releases.splice(0)) release()
     })
 
-    it('pays the wait once: a call behind one that started after a timed-out wait starts at once', async () => {
+    it('pays one wait per hung call: a call behind one that started after a timed-out wait starts only once that call has run its own wait', async () => {
       const hung = [call('a', true), call('b', true)]
       expect(await startedBy('a')).toBe(true)
       await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS - 1)
@@ -385,8 +387,18 @@ describe('relayInProcess queue bound', () => {
       expect(await startedBy('b')).toBe(true)
 
       hung.push(call('c', true))
+      await flush()
+      expect(started).toEqual(['a', 'b'])
+      await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS - 1)
+      expect(started).toEqual(['a', 'b'])
+      await vi.advanceTimersByTimeAsync(1)
       expect(await startedBy('c')).toBe(true)
-      expect(await Promise.race([call('d', false), realDelay(5000).then(() => 'still waiting')])).toBe('{}')
+
+      const queued = call('d', false)
+      await flush()
+      expect(started).toEqual(['a', 'b', 'c'])
+      await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS)
+      expect(await Promise.race([queued, realDelay(5000).then(() => 'still waiting')])).toBe('{}')
       expect(started).toEqual(['a', 'b', 'c', 'd'])
       for (const release of releases.splice(0)) release()
       await Promise.all(hung)
@@ -411,17 +423,22 @@ describe('relayInProcess queue bound', () => {
       await Promise.all(hung)
     })
 
-    it('lets a call queued during the wait go with the call ahead of it, not a full wait after it was queued', async () => {
+    it('holds a call queued during the wait until the call ahead of it has run its own wait', async () => {
       const hung = [call('a', true), call('b', true)]
       expect(await startedBy('a')).toBe(true)
-      await realDelay(200)
+      await flush()
       await vi.advanceTimersByTimeAsync(30_000)
       hung.push(call('c', true))
-      await realDelay(200)
+      await flush()
       await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS - 30_001)
       expect(started).toEqual(['a'])
       await vi.advanceTimersByTimeAsync(1)
       expect(await startedBy('b')).toBe(true)
+      await flush()
+      expect(started).toEqual(['a', 'b'])
+      await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS - 1)
+      expect(started).toEqual(['a', 'b'])
+      await vi.advanceTimersByTimeAsync(1)
       expect(await startedBy('c')).toBe(true)
       for (const release of releases.splice(0)) release()
       await Promise.all(hung)
@@ -465,27 +482,20 @@ describe('relayInProcess queue bound', () => {
       await Promise.all(hung)
     })
 
-    it('waits for every call that went ahead of a hung one once it settles, not only the last', async () => {
-      const hung = [call('a', true), call('b', true)]
+    it('starts the call behind a hung one as soon as that one settles, without a further wait', async () => {
+      const hung = [call('a', true), call('b', true), call('c', true)]
       expect(await startedBy('a')).toBe(true)
-      await realDelay(200)
       await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS)
       expect(await startedBy('b')).toBe(true)
-      hung.push(call('c', true))
+      await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS)
       expect(await startedBy('c')).toBe(true)
-      releases.shift()?.()
-      await hung[0]
 
       const queued = call('d', false)
-      await realDelay(200)
+      await flush()
+      expect(started).toEqual(['a', 'b', 'c'])
       releases.pop()?.()
-      await hung[2]
-      await realDelay(200)
-      expect(started).toEqual(['a', 'b', 'c'])
-      await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS - 1)
-      expect(started).toEqual(['a', 'b', 'c'])
-      await vi.advanceTimersByTimeAsync(1)
       expect(await Promise.race([queued, realDelay(5000).then(() => 'still waiting')])).toBe('{}')
+      expect(started).toEqual(['a', 'b', 'c', 'd'])
       for (const release of releases.splice(0)) release()
       await Promise.all(hung)
     })
