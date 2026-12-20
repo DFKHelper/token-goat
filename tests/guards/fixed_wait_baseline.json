@@ -1,4 +1,5 @@
 {
+  "tests/stat_batch_status_flush.test.ts::waitForServer::sleep(100)#1": "legitimate: poll: the loop ends once the server answers a status request; the 100 ms tick only paces the check, and the 30 s deadline only fails a server that never starts",
   "tests/bash_runner_heartbeat_stall.test.ts::stallUntil::Atomics.wait(gate, 0, 0, 5)#1": "legitimate: poll: the loop ends once ready() holds past the minimum stall and throws at the give-up cap; the 5 ms tick only paces the check",
   "tests/bash_runner_stdin_release.test.ts::it(lets a process that never closes its stdin exit once run() resolves)::setTimeout(() => { child.kill() resolve('hung') }, 20_000)#1": "legitimate: failure-deadline: the test passes on the child exiting once run() resolves and fails only if it never comes",
   "tests/bridges/copilot_session_start_cleanup.test.ts::waitFor::Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)#1": "legitimate: poll: the loop ends on the pid file appearing with its content, not on elapsed time",

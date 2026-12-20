@@ -20,7 +20,9 @@ export async function cmdHookServerRun(opts: { slot?: string }): Promise<void> {
 }
 
 export function formatHookServerStatus(s: ServerStatus, now: number = Date.now()): string {
-  return `slot ${s.slot}: pid ${s.pid}, v${s.version}, up ${formatAge(now - s.startedAt)}, served ${s.served}, errors ${s.errors}, idle ${formatAge(now - s.lastUsedAt)}`
+  // Shown only when a flush failed, so a healthy server's line is unchanged; the count is the one place a dropped stats row surfaces.
+  const dropped = (s.statRowsDropped ?? 0) > 0 ? `, ${s.statRowsDropped} stats rows dropped` : ''
+  return `slot ${s.slot}: pid ${s.pid}, v${s.version}, up ${formatAge(now - s.startedAt)}, served ${s.served}, errors ${s.errors}, idle ${formatAge(now - s.lastUsedAt)}${dropped}`
 }
 
 export async function cmdHookServerStatus(opts: { json?: boolean }): Promise<void> {

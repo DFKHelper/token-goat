@@ -902,7 +902,8 @@ export function checkWorker(dir: string): DoctorResult {
 export function checkHookServer(state: { enabled: boolean; statuses: readonly ServerStatus[]; failure?: string | undefined }): DoctorResult {
   const name = 'Hook server'
   if (!state.enabled) return { name, status: 'ok', message: 'off (hooks.server or TOKEN_GOAT_HOOK_SERVER); every hook call starts its own process' }
-  if (state.statuses.length > 0) return { name, status: 'ok', message: `${state.statuses.length} running (${state.statuses.map((s) => `slot ${s.slot}, pid ${s.pid}, ${s.served} served`).join('; ')})` }
+  // A dropped stats row is a lost record, so it is named here whenever a running server reports one; a healthy server's text is unchanged.
+  if (state.statuses.length > 0) return { name, status: 'ok', message: `${state.statuses.length} running (${state.statuses.map((s) => `slot ${s.slot}, pid ${s.pid}, ${s.served} served${(s.statRowsDropped ?? 0) > 0 ? `, ${s.statRowsDropped} stats rows dropped` : ''}`).join('; ')})` }
   if (state.failure !== undefined) return { name, status: 'warn', message: `not running, and the last start failed: ${state.failure}. Run \`token-goat hook-server run\` to see it in the foreground` }
   return { name, status: 'ok', message: 'not running; the next hook call starts one' }
 }
