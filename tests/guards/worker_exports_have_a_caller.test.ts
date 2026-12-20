@@ -60,16 +60,38 @@ function strippedSrc(): ReadonlyMap<string, readonly string[]> {
   return strippedCache
 }
 
+interface SrcSite {
+  file: string
+  line: number
+}
+
+let siteCache: ReadonlyMap<string, readonly SrcSite[]> | undefined
+
+/** The stripped src lines holding each export name, found in one pass: a `\bname\b` match is exactly a whole-word token. */
+function siteIndex(): ReadonlyMap<string, readonly SrcSite[]> {
+  if (siteCache === undefined) {
+    const wanted = new Set(workerExports().map((e) => e.name))
+    const map = new Map<string, SrcSite[]>()
+    for (const [file, lines] of strippedSrc()) {
+      for (let i = 0; i < lines.length; i++) {
+        for (const tok of new Set(lines[i]!.match(/\w+/g) ?? [])) {
+          if (!wanted.has(tok)) continue
+          const sites = map.get(tok) ?? []
+          sites.push({ file, line: i + 1 })
+          map.set(tok, sites)
+        }
+      }
+    }
+    siteCache = map
+  }
+  return siteCache
+}
+
 /** True when `name` is referenced anywhere in src (any file) other than on `declLine` of worker.ts itself -- i.e. it has at least one real USE, not just its own declaration. */
 function hasCaller(name: string, declFile: string, declLine: number): boolean {
-  const nameRe = new RegExp(`\\b${name}\\b`)
-  for (const [f, lines] of strippedSrc()) {
-    for (let i = 0; i < lines.length; i++) {
-      if (path.resolve(f) === path.resolve(declFile) && i + 1 === declLine) continue
-      if (nameRe.test(lines[i]!)) return true
-    }
-  }
-  return false
+  return (siteIndex().get(name) ?? []).some(
+    (s) => !(path.resolve(s.file) === path.resolve(declFile) && s.line === declLine),
+  )
 }
 
 /** Exports with no reference anywhere in src outside their own declaration, and why that is fine. An entry here that stops being true (a symbol regains a real caller, or genuinely becomes dead) is caught by the "still real" checks below. */
