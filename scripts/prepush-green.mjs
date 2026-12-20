@@ -35,13 +35,20 @@ function git(root, args, env) {
 
 // Bound for each snapshot git call: mirrors GIT_DEFAULT_TIMEOUT_MS (src/types.ts:60); a test pins the two.
 export const SNAPSHOT_TIMEOUT_MS = 30_000
+// Bounds the Windows taskkill that ends a snapshot tree; a hung taskkill must not stall the gate.
+const TASKKILL_TIMEOUT_MS = 10_000
 const live = new Set()
 // A snapshot git left running keeps its clean filter alive, so every live tree is ended on exit.
 process.on('exit', () => { for (const child of live) killTree(child) })
 
 function killTree(child) {
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
+    const res = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_TIMEOUT_MS, killSignal: 'SIGKILL' })
+    // a failed or timed-out taskkill leaves the tree up: end the owned child and close its pipe
+    if (res.status !== 0) {
+      child.kill()
+      child.stdout?.destroy()
+    }
     return
   }
   try {
