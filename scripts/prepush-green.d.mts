@@ -20,12 +20,12 @@ export const SNAPSHOT_TIMEOUT_MS: number
 export function killTree(child: { pid?: number; kill?: () => unknown; stdout?: { destroy(): unknown } | null }): void
 export function stopOnSignals(exit?: (code: number) => unknown): () => void
 export function repoRoot(cwd: string, timeoutMs?: number): Promise<string | null>
-export function treeId(root: string | null,timeoutMs?: number): Promise<string | null>
+export function treeId(root: string | null, timeoutMs?: number): Promise<string | null>
 export function snapshotTree(root: string, publish: string | undefined, wt: string, timeoutMs?: number): Promise<string | null>
 export function keyParts(root: string, leg: string, env?: Record<string, string | undefined>): KeyParts
 export function storePath(root: string | null,env?: Record<string, string | undefined>, timeoutMs?: number): Promise<string | null>
 export function readEntries(store: string): GreenEntry[]
 export function isGreen(store: string, tree: string, parts: KeyParts, name: string): boolean
 export function recordGreen(store: string, tree: string, parts: KeyParts, names: string[], now?: number): void
-export function runChecked(root: string, name: string, leg: string, cmd: string[], env?: Record<string, string | undefined>, publish?: string): Promise<number>
+export function runChecked(root: string | null, name: string, leg: string, cmd: string[], env?: Record<string, string | undefined>, publish?: string): Promise<number>
 export function splitGreen(files: string[], entries: GreenEntry[], tree: string, parts: KeyParts, staticParts: KeyParts): { keep: string[]; reused: string[] }

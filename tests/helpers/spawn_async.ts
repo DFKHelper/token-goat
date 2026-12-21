@@ -36,6 +36,10 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 20_000
 
 /** spawnSync's contract without blocking: resolves with status and both streams; a timeout ends the whole tree. */
 export function spawnAsync(program: string, args: readonly string[], opts: SpawnAsyncOptions): Promise<AsyncRun> {
+  // Without timeoutStartsOn the timeout clock starts at spawn, so startupStartsOn would never arm; refuse it before spawning.
+  if (opts.startupStartsOn !== undefined && opts.timeoutStartsOn === undefined) {
+    throw new Error('spawnAsync: startupStartsOn needs timeoutStartsOn; without it the startup bound never arms')
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(program, args, {
       cwd: opts.cwd,

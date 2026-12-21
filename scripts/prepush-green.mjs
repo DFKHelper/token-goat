@@ -73,9 +73,10 @@ export function stopOnSignals(exit = process.exit) {
   }
 }
 
-// Resolves the repo root, or null when git does not answer within timeoutMs; a cwd fallback is never used.
+// Resolves the repo root: null when git fails, times out, or prints nothing; no cwd fallback is used.
 export async function repoRoot(cwd, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
-  return snapshotGit(cwd, ['rev-parse', '--show-toplevel'], process.env, timeoutMs)
+  const root = await snapshotGit(cwd, ['rev-parse', '--show-toplevel'], process.env, timeoutMs)
+  return root || null
 }
 
 // Runs one git call for a snapshot: null on failure, or at timeoutMs with its whole tree ended.

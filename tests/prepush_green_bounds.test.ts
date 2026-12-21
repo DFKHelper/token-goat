@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import * as childProcess from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -199,6 +199,65 @@ describe('prepush-green bounds', () => {
     }
     child.emit('close', null)
     expect(await pending).toBeNull()
+  })
+
+  it('ends every owned tree on SIGTERM, exits 143, and the returned function removes the handlers', async () => {
+    setPlatform('linux')
+    const child = fakeChild()
+    hooks.spawn = () => child
+    const pending = prepush.repoRoot(process.cwd(), 60_000)
+    const exit = vi.fn()
+    const stop = prepush.stopOnSignals(exit)
+    try {
+      process.emit('SIGTERM')
+      expect(exit).toHaveBeenCalledWith(143)
+      expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+    } finally {
+      stop()
+    }
+    child.emit('close', null)
+    expect(await pending).toBeNull()
+  })
+
+  // SIGHUP is never delivered on win32, so the row would exercise only a synthetic emit there.
+  it.skipIf(process.platform === 'win32')('ends every owned tree on SIGHUP, exits 129, and the returned function removes the handlers', async () => {
+    setPlatform('linux')
+    const child = fakeChild()
+    hooks.spawn = () => child
+    const pending = prepush.repoRoot(process.cwd(), 60_000)
+    const exit = vi.fn()
+    const stop = prepush.stopOnSignals(exit)
+    try {
+      process.emit('SIGHUP')
+      expect(exit).toHaveBeenCalledWith(129)
+      expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+    } finally {
+      stop()
+    }
+    child.emit('close', null)
+    expect(await pending).toBeNull()
+  })
+
+  it('treats a root lookup that prints nothing as no root: the check runs in cwd and no store is used', async () => {
+    setPlatform('linux')
+    const child = fakeChild()
+    hooks.spawn = () => child
+    const pending = prepush.repoRoot(process.cwd(), 60_000)
+    child.emit('close', 0)
+    expect(await pending).toBeNull()
+    hooks.spawn = undefined
+    // With no root there is no store, so runChecked neither reads nor writes a green record.
+    expect(await prepush.storePath(null, process.env)).toBeNull()
+    const dir = mkdtempSync(path.join(tmpdir(), 'prepush-null-root-'))
+    const marker = path.join(dir, 'ran')
+    try {
+      const cmd = [process.execPath, '-e', 'require("node:fs").writeFileSync(process.argv[1], "ran")', marker]
+      const status = await prepush.runChecked(null, 'null-root', prepush.STATIC_LEG, cmd, process.env, undefined)
+      expect(status).toBe(0)
+      expect(existsSync(marker), 'the check did not run').toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('bounds the repo-root lookup: a git that never answers is ended and no root is returned', async () => {
