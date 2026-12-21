@@ -511,8 +511,10 @@ describe('the cmd form answers when PowerShell cannot be started', () => {
     try {
       const safe = '{"hookSpecificOutput":{"hookEventName":"PreToolUse"},"x":[1,2]}'
       const line = cmdLine(safe)
+      // 10 s bound vs a 39 ms measured wall (verbose reporter, win32, one run); SIGKILL ends a hung cmd.exe.
       const r = spawnSync(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
         encoding: 'utf8', windowsVerbatimArguments: true, windowsHide: true, cwd: dir, input: '{}',
+        timeout: 10_000, killSignal: 'SIGKILL',
         env: { PATH: dir, SystemRoot: process.env['SystemRoot'] ?? 'C:/Windows' },
       })
       expect({ status: r.status, stdout: r.stdout.trim() }).toEqual({ status: 0, stdout: safe })

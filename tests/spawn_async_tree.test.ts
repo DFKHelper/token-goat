@@ -37,3 +37,29 @@ it('ends the grandchild too when the async spawn times out', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 40_000)
+
+// The child prints pids-written, never this marker, so it stalls at startup with its pids already on disk.
+it('ends the tree when the child stalls before its startup marker', async () => {
+  const tag = randomUUID()
+  const dir = mkdtempSync(path.join(tmpdir(), 'spawn-tree-'))
+  const pidFile = path.join(dir, 'pids.json')
+  let pids: { child: number; grandchild: number } | undefined
+  let backstop: NodeJS.Timeout | undefined
+  try {
+    // The 5 s startup bound covers node booting and writing the pid file; the 30 s backstop only fails the red case.
+    const outcome = await Promise.race([
+      spawnAsync(process.execPath, ['-e', CHILD, tag, pidFile], { timeoutMs: 2000, timeoutStartsOn: 'never-printed', startupTimeoutMs: 5000 }).then(() => 'ended' as const),
+      new Promise<'backstop'>((resolve) => { backstop = setTimeout(() => resolve('backstop'), 30_000) }),
+    ])
+    pids = existsSync(pidFile) ? (JSON.parse(readFileSync(pidFile, 'utf8')) as { child: number; grandchild: number }) : undefined
+    expect(outcome, 'the stalled child outlived its startup bound').toBe('ended')
+    expect(pids, 'the child wrote no pids before it stalled').toBeDefined()
+    const { child, grandchild } = pids as { child: number; grandchild: number }
+    expect(await waitGone(child)).toBe(true)
+    expect(await waitGone(grandchild)).toBe(true)
+  } finally {
+    clearTimeout(backstop)
+    if (pids) killAllIfCommandLine([pids.child, pids.grandchild], (commandLine) => commandLine.includes(tag), { tree: true })
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 40_000)

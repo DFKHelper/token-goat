@@ -16,8 +16,10 @@ export interface SpawnAsyncOptions {
   /** Written to stdin and then closed; empty when omitted, as spawnSync does. */
   readonly input?: string | undefined
   readonly timeoutMs?: number | undefined
-  /** Starts the timeoutMs clock once stdout holds this text, not at spawn; untimed until then. */
+  /** Starts the timeoutMs clock once stdout holds this text; until then the child gets startupTimeoutMs. */
   readonly timeoutStartsOn?: string | undefined
+  /** Bounds the wait for timeoutStartsOn; a child still silent at this bound is ended with its tree. */
+  readonly startupTimeoutMs?: number | undefined
   readonly verbatim?: boolean | undefined
 }
 
@@ -27,7 +29,10 @@ function endTree(child: ChildProcess): void {
   killProcessTree(child.pid)
 }
 
-/** spawnSync's contract without blocking: resolves with status and both streams; killed at timeoutMs. */
+// limit: start-marker wait before the child is ended; revisit-when: a timeoutStartsOn caller's marker takes over 20 s
+const DEFAULT_STARTUP_TIMEOUT_MS = 20_000
+
+/** spawnSync's contract without blocking: resolves with status and both streams; a timeout ends the whole tree. */
 export function spawnAsync(program: string, args: readonly string[], opts: SpawnAsyncOptions): Promise<AsyncRun> {
   return new Promise((resolve, reject) => {
     const child = spawn(program, args, {
@@ -40,20 +45,26 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
     const out: Buffer[] = []
     const err: Buffer[] = []
     let timer: NodeJS.Timeout | undefined
-    // Arms the timeout once: at spawn, or when stdout first holds timeoutStartsOn.
-    const armTimeout = (): void => {
-      if (timer === undefined && opts.timeoutMs !== undefined) timer = setTimeout(() => endTree(child), opts.timeoutMs)
+    // Replaces any pending timer; undefined leaves the child untimed.
+    const arm = (ms: number | undefined): void => {
+      clearTimeout(timer)
+      timer = ms === undefined ? undefined : setTimeout(() => endTree(child), ms)
     }
     const startsOn = opts.timeoutStartsOn
+    // Until stdout holds timeoutStartsOn the child gets the startup bound, so a stalled child is still ended.
+    let started = startsOn === undefined
+    arm(started ? opts.timeoutMs : (opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS))
     child.stdout.on('data', (chunk: Buffer) => {
       out.push(chunk)
-      if (startsOn !== undefined && Buffer.concat(out).toString('utf8').includes(startsOn)) armTimeout()
+      if (!started && startsOn !== undefined && Buffer.concat(out).toString('utf8').includes(startsOn)) {
+        started = true
+        arm(opts.timeoutMs)
+      }
     })
     child.stderr.on('data', (chunk: Buffer) => err.push(chunk))
     // A child may exit before reading its input; its exit status is the result, not the broken pipe.
     child.stdin.on('error', () => undefined)
     child.stdin.end(opts.input ?? '')
-    if (startsOn === undefined) armTimeout()
     child.on('error', (e) => {
       clearTimeout(timer)
       reject(e)
