@@ -98,6 +98,26 @@ describe('post-merge Windows survivor selection', () => {
     ])
   })
 
+  it('keeps a direct child stamped one millisecond after the root exit', () => {
+    // HAND-DERIVED: exit 5000, child 5001 picked by hand; expected kept, not taken from selectSurvivors
+    const rootPid = 100
+    const spawnedAtMs = 1000
+    const rootExitedAtMs = 5000
+    const rows = [{ pid: 200, ppid: rootPid, createdMs: rootExitedAtMs + 1 }]
+
+    expect(selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, true)).toEqual([{ pid: 200, createdMs: 5001 }])
+  })
+
+  it('drops a direct child stamped past the exit tolerance', () => {
+    // HAND-DERIVED: exit 5000 + 100 ms tolerance + 1 = 5101 picked by hand; expected dropped
+    const rootPid = 100
+    const spawnedAtMs = 1000
+    const rootExitedAtMs = 5000
+    const rows = [{ pid: 200, ppid: rootPid, createdMs: rootExitedAtMs + 100 + 1 }]
+
+    expect(selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, true)).toEqual([])
+  })
+
   it('rejects pre-spawn children while retaining same-millisecond descendants', () => {
     const rootPid = Math.max(process.pid, process.ppid) + 10_000
     const spawnedAtMs = 1_000

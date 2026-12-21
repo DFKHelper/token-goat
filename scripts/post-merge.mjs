@@ -129,6 +129,9 @@ function parseProcessRows(text) {
   return rows
 }
 
+// Child stamps (WMI CreationDate) and the exit stamp (Date.now) are two ms clocks: allow 100 ms.
+const CHILD_EXIT_TOLERANCE_MS = 100
+
 export function selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, rootExited) {
   const created = new Map()
   const excludedPids = new Set([process.pid, process.ppid])
@@ -146,13 +149,16 @@ export function selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, root
   }
   const recycledRootCreatedMs = rootHasExited ? rootCreatedMs : undefined
   const parentCreatedMs = rootHasExited ? spawnedAtMs : Math.max(spawnedAtMs, rootCreatedMs ?? spawnedAtMs)
+  // Tolerance only when no root row shows pid reuse; a recycled root keeps the exact exit bound.
+  const exitToleranceMs = recycledRootCreatedMs === undefined ? CHILD_EXIT_TOLERANCE_MS : 0
+  const childExitBoundMs = rootExitedAtMs + exitToleranceMs
   for (const row of rows) {
     if (
       row.ppid === rootPid &&
       !excludedPids.has(row.pid) &&
       row.createdMs >= spawnedAtMs &&
       row.createdMs >= parentCreatedMs &&
-      row.createdMs <= rootExitedAtMs &&
+      row.createdMs <= childExitBoundMs &&
       (recycledRootCreatedMs === undefined || row.createdMs < recycledRootCreatedMs)
     ) {
       created.set(row.pid, row.createdMs)
