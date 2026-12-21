@@ -90,7 +90,9 @@ pub fn run(mut command: Vec<OsString>, started: Instant, call: &Call, limit: Opt
             }
             match rx.try_recv() {
                 Ok(Ok((candidate, diagnostics))) => {
-                    deliver(&candidate, &diagnostics, crate::out::emit, |text| eprint!("{text}"));
+                    deliver(&candidate, &diagnostics, crate::out::emit, |text| {
+                        let _ = crate::out::stderr_diagnostic(text.as_bytes());
+                    });
                     return 0;
                 }
                 Ok(Err(error)) => return fall_back(&command, &framed, deadline, call, &error),
@@ -116,7 +118,7 @@ fn fall_back(command: &[OsString], framed: &std::sync::Mutex<Option<Vec<u8>>>, d
     if deadline.saturating_duration_since(Instant::now()) <= Duration::from_millis(crate::startup_owner::RESERVE_MS) {
         return fail_open(reason);
     }
-    eprintln!("tg-hook: SessionStart relay failed ({reason}); trying the Node route");
+    let _ = crate::out::stderr_diagnostic(format!("tg-hook: SessionStart relay failed ({reason}); trying the Node route\n").as_bytes());
     let Some(bytes) = framed.lock().ok().and_then(|mut slot| slot.take()) else { return fail_open(reason) };
     let extra = command[command.len() - 1..].to_vec();
     let opts = crate::fallback::Opts { harness: call.harness.clone(), event: Some(call.event.clone()), deadline: Some(deadline), extra, ..crate::fallback::Opts::bare() };
@@ -124,7 +126,7 @@ fn fall_back(command: &[OsString], framed: &std::sync::Mutex<Option<Vec<u8>>>, d
 }
 
 fn fail_open(reason: &str) -> i32 {
-    eprintln!("tg-hook: SessionStart failed open: {reason}");
+    let _ = crate::out::stderr_diagnostic(format!("tg-hook: SessionStart failed open: {reason}\n").as_bytes());
     crate::out::fail_open_noting("startup", reason.to_string())
 }
 

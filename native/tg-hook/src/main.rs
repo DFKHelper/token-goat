@@ -179,7 +179,7 @@ fn main() {
                 out::fail_open()
             }
             None => {
-                eprintln!("{USAGE}");
+                let _ = out::stderr_diagnostic(format!("{USAGE}\n").as_bytes());
                 out::fail_open()
             }
         },

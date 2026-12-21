@@ -325,10 +325,66 @@ pub fn answer_then_record(answer: impl FnOnce(), record: impl FnOnce() + Send + 
     record_waiting(record, deadline, wait)
 }
 
+/// Set once a stderr write was abandoned at its wait; every later stderr write is then dropped at once.
+static STDERR_BLOCKED: AtomicBool = AtomicBool::new(false);
+
+/// The longest a diagnostic waits on stderr, since one can precede the answer and must not hold it.
+// limit: a diagnostic unwritten after this long is dropped; revisit-when: healthy hosts lose diagnostics
+const STDERR_GRACE: Duration = Duration::from_millis(300);
+
+/// A duplicate of fd 2; its writes skip std's stderr lock, so a write blocked on a full pipe holds no lock.
+#[cfg(unix)]
+fn dup_stderr() -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsFd;
+    std::io::stderr().as_fd().try_clone_to_owned().map(std::fs::File::from)
+}
+
+/// A duplicate of the stderr handle; its writes skip std's stderr lock, so a blocked write holds no lock.
+#[cfg(windows)]
+fn dup_stderr() -> std::io::Result<std::fs::File> {
+    use std::os::windows::io::AsHandle;
+    std::io::stderr().as_handle().try_clone_to_owned().map(std::fs::File::from)
+}
+
+/// Writes `data` to stderr on a duplicate handle; a write still blocked at `end` is abandoned.
+fn write_stderr(data: &[u8], end: Instant) -> std::io::Result<()> {
+    if data.is_empty() || STDERR_BLOCKED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut err = dup_stderr()?;
+    let bytes = data.to_vec();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    // owner: this call; ends with its write, or with the process if the write stays blocked past `end`
+    std::thread::Builder::new().spawn(move || {
+        let _ = done_tx.send(err.write_all(&bytes));
+    })?;
+    let wait = end.saturating_duration_since(Instant::now()).max(WRITE_GRACE);
+    match done_rx.recv_timeout(wait) {
+        Ok(written) => written,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            STDERR_BLOCKED.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(()),
+    }
+}
+
+/// Forwards a route's held stderr, waiting at most `wait` (the route's remaining budget).
+pub fn stderr_held(data: &[u8], wait: Duration) {
+    let _ = write_stderr(data, Instant::now() + wait);
+}
+
+/// Writes a diagnostic, waiting at most until the call's deadline or `STDERR_GRACE`, whichever is sooner.
+pub fn stderr_diagnostic(data: &[u8]) -> std::io::Result<()> {
+    let grace = Instant::now() + STDERR_GRACE;
+    let end = DEADLINE.lock().ok().and_then(|slot| *slot).map_or(grace, |deadline| deadline.min(grace));
+    write_stderr(data, end)
+}
+
 /// Turns a panic anywhere, on any thread, into the safe answer and exit 0. Release builds abort on panic, which the host would see as a crash; this hook runs first and ends the process itself.
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
-        let _ = writeln!(std::io::stderr(), "tg-hook: internal error, answering the safe no-op: {info}");
+        let _ = stderr_diagnostic(format!("tg-hook: internal error, answering the safe no-op: {info}\n").as_bytes());
         fail_open_noting("panic", info.to_string())
     }));
 }

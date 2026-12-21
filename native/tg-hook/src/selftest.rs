@@ -125,17 +125,17 @@ fn print_ascii(value: &Value) {
 pub fn run_vectors() -> i32 {
     let mut input = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut input) {
-        eprintln!("tg-hook: cannot read stdin: {e}");
+        let _ = crate::out::stderr_diagnostic(format!("tg-hook: cannot read stdin: {e}\n").as_bytes());
         return 2;
     }
     let cases = match protocol::parse_json_lossy(&input) {
         Ok(Value::Array(cases)) => cases,
         Ok(_) => {
-            eprintln!("tg-hook: --selftest-vectors expects a JSON array");
+            let _ = crate::out::stderr_diagnostic(b"tg-hook: --selftest-vectors expects a JSON array\n");
             return 2;
         }
         Err(e) => {
-            eprintln!("tg-hook: --selftest-vectors input is not JSON: {e}");
+            let _ = crate::out::stderr_diagnostic(format!("tg-hook: --selftest-vectors input is not JSON: {e}\n").as_bytes());
             return 2;
         }
     };

@@ -293,31 +293,7 @@ fn exec_within(
 
 /// Forwards held stderr, waiting at most `wait`; a host that stops reading must not stall the call.
 fn forward_stderr(held_err: Vec<u8>, wait: Duration) {
-    if held_err.is_empty() {
-        return;
-    }
-    // Write a duplicate of fd 2: a forwarder blocked on a full pipe must not hold std's stderr lock.
-    let Some(mut err) = dup_stderr() else { return };
-    let (done_tx, done_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = err.write_all(&held_err);
-        let _ = done_tx.send(());
-    });
-    let _ = done_rx.recv_timeout(wait);
-}
-
-/// A duplicate of fd 2 whose writes skip std's stderr lock; `None` when the duplicate fails.
-#[cfg(unix)]
-fn dup_stderr() -> Option<std::fs::File> {
-    use std::os::fd::AsFd;
-    std::io::stderr().as_fd().try_clone_to_owned().ok().map(std::fs::File::from)
-}
-
-/// A duplicate of the stderr handle whose writes skip std's stderr lock; `None` when the duplicate fails.
-#[cfg(windows)]
-fn dup_stderr() -> Option<std::fs::File> {
-    use std::os::windows::io::AsHandle;
-    std::io::stderr().as_handle().try_clone_to_owned().ok().map(std::fs::File::from)
+    out::stderr_held(&held_err, wait);
 }
 
 #[rustfmt::skip]
@@ -491,7 +467,7 @@ mod tests {
         // A later stderr write must return within the deadline while the host still does not read.
         let (probe_tx, probe_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = std::io::stderr().write_all(&[]);
+            let _ = crate::out::stderr_diagnostic(b"x");
             let _ = probe_tx.send(());
         });
         println!("PROBE returned={}", probe_rx.recv_timeout(deadline).is_ok());

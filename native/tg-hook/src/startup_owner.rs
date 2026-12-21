@@ -181,7 +181,7 @@ fn execute(args: &[OsString]) -> Result<String, String> {
     // Only the installed-entry relay owns a shim, whose fail-open diagnostics
     // must reach the harness. Canonical owner invocations retain their behavior.
     if args.last().is_some_and(|arg| arg.to_str().is_some_and(|text| text.starts_with("--session-start-deadline="))) {
-        std::io::stderr().write_all(&diagnostics).map_err(|e| e.to_string())?;
+        crate::out::stderr_diagnostic(&diagnostics).map_err(|e| e.to_string())?;
     }
     let candidate: serde_json::Value = serde_json::from_slice(&output).map_err(|e| format!("hook helper returned invalid JSON: {e}"))?;
     if !candidate.is_object() {
@@ -217,7 +217,7 @@ pub fn run(args: &[OsString]) -> i32 {
             0
         }
         Err(error) => {
-            eprintln!("tg-hook startup owner: {error}");
+            let _ = crate::out::stderr_diagnostic(format!("tg-hook startup owner: {error}\n").as_bytes());
             1
         }
     }
