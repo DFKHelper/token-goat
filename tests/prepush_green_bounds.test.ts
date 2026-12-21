@@ -136,6 +136,13 @@ describe('prepush-green bounds', () => {
     expect(await prepush.treeId(dir)).toBeNull()
   })
 
+  it('ends treeId with null when the index lookup exits 0 with empty stdout, rather than hashing HEAD', async () => {
+    const dir = makeRepo()
+    // `git rev-parse --git-path index` exits 0 with no output, so the real index path is unknown
+    hooks.spawn = (args) => (args.includes('--git-path') ? exitingChild(0) : undefined)
+    expect(await prepush.treeId(dir)).toBeNull()
+  })
+
   it('still hashes the staged index when the lookup succeeds', async () => {
     const dir = makeRepo()
     expect(await prepush.treeId(dir)).toMatch(/^[0-9a-f]{40,64}$/)

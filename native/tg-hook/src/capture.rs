@@ -448,9 +448,7 @@ mod tests {
         println!("{{}}");
     }
 
-    /// Child of `a_stderr_forward_the_host_never_reads_ends_at_the_call_deadline`: one byte of stderr,
-    /// then one served call whose route writes 256 KiB to stderr (64 KiB are held and forwarded).
-    /// The lone byte leaves the forward more than a pipe's free space, so it blocks unless bounded.
+    /// Child of the test below: a lone stderr byte, then 256 KiB that blocks unless the forward is bounded.
     #[test]
     #[ignore = "only runs as the stalled-forward child of the test below"]
     fn stderr_forward_child() {
@@ -486,8 +484,7 @@ mod tests {
             .spawn()
             .unwrap();
         drop(spawning);
-        // This handle stays open and unread, as a host that stopped reading leaves it. Dropping it
-        // would fail the child's write with EPIPE at once, and the test would pass for the wrong reason.
+        // Held open and unread, as a stalled host leaves it; dropping it gives EPIPE, a wrong-reason pass.
         let _unread_stderr = child.stderr.take();
         let exited = poll_within(BACKSTOP, || child.try_wait().ok().flatten()).is_some();
         if !exited {

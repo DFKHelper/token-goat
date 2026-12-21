@@ -123,8 +123,8 @@ export async function treeId(root, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
   const tmp = path.join(gitDir, `token-goat-green-${process.pid}-${randomBytes(4).toString('hex')}.index`)
   try {
     const real = process.env.GIT_INDEX_FILE || (await run(['rev-parse', '--path-format=absolute', '--git-path', 'index']))
-    // a failed lookup ends the id: a HEAD fallback drops the staged entries the real index holds
-    if (real === null) return null
+    // a failed or empty lookup ends the id: a HEAD fallback drops the staged entries the real index holds
+    if (!real) return null
     const env = { ...process.env, GIT_INDEX_FILE: tmp }
     if (real && existsSync(real)) {
       copyFileSync(real, tmp)
