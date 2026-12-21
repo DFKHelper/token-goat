@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { constants } from 'node:os'
 import path from 'node:path'
 import { isMainModule } from './is-main-module.mjs'
 
@@ -28,11 +29,6 @@ export function recordOff(env) {
   return env.TG_PREPUSH_NO_REUSE === '1'
 }
 
-function git(root, args, env) {
-  const res = spawnSync('git', args, { cwd: root, encoding: 'utf8', env: env ?? process.env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
-  return res.status === 0 ? res.stdout.trim() : null
-}
-
 // Bound for each snapshot git call: mirrors GIT_DEFAULT_TIMEOUT_MS (src/types.ts:60); a test pins the two.
 export const SNAPSHOT_TIMEOUT_MS = 30_000
 // Bounds the Windows taskkill that ends a snapshot tree; a hung taskkill must not stall the gate.
@@ -43,7 +39,9 @@ const live = new Set()
 // A snapshot git left running keeps its clean filter alive, so every live tree is ended on exit.
 process.on('exit', () => { for (const child of live) killTree(child) })
 
-function killTree(child) {
+export function killTree(child) {
+  // -0 and -1 name the caller's own group and every process: signal only a real child pid
+  if (!(Number.isInteger(child.pid) && child.pid > 1)) return
   if (process.platform === 'win32') {
     const res = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_TIMEOUT_MS, killSignal: 'SIGKILL' })
     // a failed or timed-out taskkill leaves the tree up: end the owned child and close its pipe
@@ -58,6 +56,26 @@ function killTree(child) {
   } catch (err) {
     if (err.code !== 'ESRCH') throw err
   }
+}
+
+// Ends every owned tree when the gate is interrupted; the returned function removes the handlers.
+export function stopOnSignals(exit = process.exit) {
+  const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => {
+    const onSignal = () => {
+      for (const child of live) killTree(child)
+      exit(128 + constants.signals[signal])
+    }
+    process.on(signal, onSignal)
+    return [signal, onSignal]
+  })
+  return () => {
+    for (const [signal, onSignal] of handlers) process.off(signal, onSignal)
+  }
+}
+
+// Resolves the repo root, or cwd when git does not answer within timeoutMs.
+export async function repoRoot(cwd, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
+  return (await snapshotGit(cwd, ['rev-parse', '--show-toplevel'], process.env, timeoutMs)) ?? cwd
 }
 
 // Runs one git call for a snapshot: null on failure, or at timeoutMs with its whole tree ended.
@@ -336,5 +354,6 @@ async function main(argv, root, env) {
 }
 
 if (isMainModule(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2), git(process.cwd(), ['rev-parse', '--show-toplevel']) ?? process.cwd(), process.env)
+  stopOnSignals()
+  process.exitCode = await main(process.argv.slice(2), await repoRoot(process.cwd()), process.env)
 }

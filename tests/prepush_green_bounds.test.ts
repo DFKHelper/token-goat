@@ -153,4 +153,43 @@ describe('prepush-green bounds', () => {
     hooks.spawn = (args) => (args.includes('ls-files') ? exitingChild(0, Buffer.from('H tracked.txt\n')) : undefined)
     expect(await prepush.treeId(dir)).toMatch(/^[0-9a-f]{40,64}$/)
   })
+
+  it('sends no signal for a child with no real pid, on either platform', () => {
+    const taskkill = vi.fn(() => ({ status: 0 }))
+    hooks.taskkill = taskkill
+    for (const pid of [undefined, 0, 1]) {
+      setPlatform('win32')
+      prepush.killTree({ pid })
+      setPlatform('linux')
+      prepush.killTree({ pid })
+    }
+    expect(taskkill).not.toHaveBeenCalled()
+    expect(process.kill).not.toHaveBeenCalled()
+  })
+
+  it('ends every owned tree on SIGINT, exits 130, and the returned function removes the handlers', async () => {
+    setPlatform('linux')
+    const child = fakeChild()
+    hooks.spawn = () => child
+    const pending = prepush.repoRoot(process.cwd(), 60_000)
+    const exit = vi.fn()
+    const stop = prepush.stopOnSignals(exit)
+    try {
+      process.emit('SIGINT')
+      expect(exit).toHaveBeenCalledWith(130)
+      expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+    } finally {
+      stop()
+    }
+    child.emit('close', null)
+    expect(await pending).toBe(process.cwd())
+  })
+
+  it('bounds the repo-root lookup: a git that never answers is ended and the cwd is returned', async () => {
+    setPlatform('linux')
+    const child = fakeChild()
+    hooks.spawn = () => child
+    expect(await prepush.repoRoot(process.cwd(), 50)).toBe(process.cwd())
+    expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+  })
 })
