@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Pre-commit Rust format and clippy gate for native/tg-hook, resolving cargo.exe on Windows when PATH only exposes a cargo.cmd wrapper or rustup lives in CARGO_HOME. */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,6 +35,49 @@ export function nativeRustTimeoutMs(stepDefaultMs, env = process.env) {
   return Number.isInteger(ms) && ms > 0 ? ms : stepDefaultMs
 }
 
+// taskkill walks the tree from its root, so it must run while the root (the cmd shim on win32) is alive. Path by absolute System32 location, as src/process_tree.ts does: a bare name would resolve from the crate dir first.
+const TASKKILL = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
+const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
+
+// Ends the cargo tree rooted at pid: taskkill on win32, the process group of a detached child on POSIX.
+function endTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return
+  if (process.platform === 'win32') {
+    const result = spawnSync(TASKKILL, ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: 15_000, killSignal: 'SIGKILL' })
+    if (result.status !== 0) process.stderr.write(`rust-lint: taskkill exited ${result.status} for cargo tree ${pid}\n`)
+    return
+  }
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error
+  }
+}
+
+// Runs one cargo step; a timeout ends the whole tree before it resolves { timedOut: true }.
+function runBounded(file, args, { cwd, shell, timeout }) {
+  return new Promise((resolve) => {
+    // owner: this script; dies when cargo exits, the bound ends its tree, or a forwarded signal does.
+    const child = spawn(file, args, { cwd, stdio: 'inherit', windowsHide: true, shell, detached: process.platform !== 'win32' })
+    const onSignal = (signal) => {
+      endTree(child.pid)
+      process.exit(128 + os.constants.signals[signal])
+    }
+    const done = (result) => {
+      clearTimeout(timer)
+      for (const signal of FORWARDED_SIGNALS) process.off(signal, onSignal)
+      resolve(result)
+    }
+    for (const signal of FORWARDED_SIGNALS) process.on(signal, onSignal)
+    const timer = setTimeout(() => {
+      endTree(child.pid)
+      done({ timedOut: true })
+    }, timeout)
+    child.on('error', (error) => done({ error }))
+    child.on('exit', (status, signal) => done({ status, signal }))
+  })
+}
+
 // Importing this module (the tests do) must not run cargo: only the script entry point runs the checks.
 if (isMainModule(import.meta.url)) {
   const cargo = resolveCargo()
@@ -43,8 +86,8 @@ if (isMainModule(import.meta.url)) {
     [['clippy', '--locked', '--all-targets', '--', '-D', 'warnings'], 1_200_000],
   ]) {
     const timeout = nativeRustTimeoutMs(defaultMs)
-    const result = spawnSync(cargo.file, args, { cwd: CRATE_DIR, stdio: 'inherit', windowsHide: true, shell: cargo.shell, timeout, killSignal: 'SIGKILL' })
-    if (result.error?.code === 'ETIMEDOUT') {
+    const result = await runBounded(cargo.file, args, { cwd: CRATE_DIR, shell: cargo.shell, timeout })
+    if (result.timedOut) {
       process.stderr.write(`rust-lint: cargo ${args[0]} did not finish within ${timeout} ms and was killed; the check failed\n`)
       process.exit(1)
     }

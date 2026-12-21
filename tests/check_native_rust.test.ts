@@ -1,6 +1,6 @@
 /** Lint gate as a child on Windows; fake cargo.cmd records args, no real cargo. Provenance: HAND-DERIVED. */
-import { spawnSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -82,6 +82,101 @@ describe.skipIf(process.platform !== 'win32')('check-native-rust.mjs with only a
       } finally {
         closeSync(out)
         rmSync(root, { recursive: true, force: true })
+      }
+    }
+  })
+})
+
+// One file, two roles: `stub` records its pid and starts a `grandchild`; both hang until a 20 s backstop.
+const TREE_SOURCE = [
+  "const fs = require('node:fs')",
+  "const { spawn } = require('node:child_process')",
+  'const [, , role, first, second] = process.argv',
+  "if (role === 'grandchild') fs.writeFileSync(first, String(process.pid))",
+  "else { fs.writeFileSync(first, String(process.pid)); spawn(process.execPath, [__filename, 'grandchild', second], { stdio: 'ignore' }) }",
+  'setInterval(() => {}, 1000)',
+  'setTimeout(() => process.exit(3), 20_000)',
+  '',
+].join('\n')
+
+describe('check-native-rust.mjs ends the whole cargo tree when a step times out', () => {
+  // Only an integer above 1 counts as a pid: an empty file is not one, and 0 signals our own group.
+  const readPid = (pidFile: string): number | undefined => {
+    if (!existsSync(pidFile)) return undefined
+    const text = readFileSync(pidFile, 'utf8')
+    if (text.trim() === '') return undefined
+    const pid = Number(text)
+    return Number.isInteger(pid) && pid > 1 ? pid : undefined
+  }
+  const isAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'EPERM'
+    }
+  }
+  const waitUntil = async (condition: () => boolean, deadlineMs: number): Promise<boolean> => {
+    const deadline = Date.now() + deadlineMs
+    while (!condition()) {
+      if (Date.now() >= deadline) return false
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    return true
+  }
+  // Ends a process this row started, by its recorded pid, only while its command line names the tree.
+  const endRecorded = (pidFile: string, tree: string): void => {
+    const pid = readPid(pidFile)
+    if (pid === undefined) return
+    try {
+      killIfCommandLine(pid, (commandLine) => commandLine.includes(tree), { signal: 'SIGKILL', tree: true })
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err
+    }
+  }
+
+  it('ends the cargo tree on a timeout: no grandchild of the cargo stub survives the bound', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tg-native-rust-tree-'))
+    // Output goes to a file, not a pipe, so no inherited handle keeps a killed tree's pipes open.
+    const out = openSync(path.join(root, 'out.txt'), 'w')
+    const stubPidFile = path.join(root, 'stub.pid')
+    const grandchildPidFile = path.join(root, 'grandchild.pid')
+    const tree = path.join(root, 'cargo-tree.cjs')
+    try {
+      const bin = path.join(root, 'bin')
+      mkdirSync(bin)
+      writeFileSync(tree, TREE_SOURCE)
+      const launch = `"${process.execPath}" "${tree}" stub "${stubPidFile}" "${grandchildPidFile}"`
+      if (process.platform === 'win32') {
+        writeFileSync(path.join(bin, 'cargo.cmd'), ['@echo off', launch, ''].join('\r\n'))
+      } else {
+        writeFileSync(path.join(bin, 'cargo'), ['#!/bin/sh', `exec ${launch}`, ''].join('\n'))
+        chmodSync(path.join(bin, 'cargo'), 0o755)
+      }
+      const env: NodeJS.ProcessEnv = { ...process.env, CARGO_HOME: path.join(root, 'no-cargo-home'), TG_CHECK_NATIVE_RUST_TIMEOUT_MS: '1500' }
+      for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
+      env.PATH = bin
+      const child = spawn(process.execPath, [SCRIPT], { cwd: ROOT, env, stdio: ['ignore', out, out] })
+      const status = await new Promise<number | null>((resolve, reject) => {
+        child.on('error', reject)
+        child.on('exit', (code) => resolve(code))
+      })
+      const text = readFileSync(path.join(root, 'out.txt'), 'utf8')
+      expect(status, text).toBe(1)
+      expect(text).toContain('cargo fmt did not finish within 1500 ms and was killed')
+      const grandchild = (await waitUntil(() => readPid(grandchildPidFile) !== undefined, 2_000)) ? readPid(grandchildPidFile) : undefined
+      if (grandchild === undefined) throw new Error('the grandchild wrote no pid, so the row cannot judge the kill')
+      expect(await waitUntil(() => !isAlive(grandchild), 2_000), `grandchild ${grandchild} outlived the bound`).toBe(true)
+    } finally {
+      try {
+        endRecorded(grandchildPidFile, tree)
+      } finally {
+        try {
+          endRecorded(stubPidFile, tree)
+        } finally {
+          closeSync(out)
+          rmSync(root, { recursive: true, force: true })
+        }
       }
     }
   })
