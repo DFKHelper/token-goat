@@ -16,7 +16,7 @@ export interface SpawnAsyncOptions {
   /** Written to stdin and then closed; empty when omitted, as spawnSync does. */
   readonly input?: string | undefined
   readonly timeoutMs?: number | undefined
-  /** Starts the timeoutMs clock once stdout holds this text; until then the child gets startupTimeoutMs. */
+  /** Starts the timeoutMs clock once stdout holds this text; until then startupTimeoutMs (default 20 s). */
   readonly timeoutStartsOn?: string | undefined
   /** Bounds the wait for timeoutStartsOn; a child still silent at this bound is ended with its tree. */
   readonly startupTimeoutMs?: number | undefined
@@ -38,7 +38,9 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 20_000
 export function spawnAsync(program: string, args: readonly string[], opts: SpawnAsyncOptions): Promise<AsyncRun> {
   // Without timeoutStartsOn the timeout clock starts at spawn, so startupStartsOn would never arm; refuse it before spawning.
   if (opts.startupStartsOn !== undefined && opts.timeoutStartsOn === undefined) {
-    return Promise.reject(new Error('spawnAsync: startupStartsOn needs timeoutStartsOn; without it the startup bound never arms'))
+    return Promise.reject(
+      new Error('spawnAsync: startupStartsOn needs timeoutStartsOn; without it the startup bound never arms'),
+    )
   }
   return new Promise((resolve, reject) => {
     const child = spawn(program, args, {
