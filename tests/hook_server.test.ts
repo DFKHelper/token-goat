@@ -1268,16 +1268,11 @@ describe('request deadline', () => {
     const flushOpts = opts.shipping === true ? '' : `flushDeadlineMs: ${opts.flushDeadlineMs ?? FLUSH_DEADLINE_MS}, minDrainBytesPerMs: ${opts.minDrainBytesPerMs ?? DRAIN_FLOOR_BYTES_PER_MS}, `
     const lines = [
       `import { runHookServer } from ${JSON.stringify(entry)}`,
-      // Records the cut timers exitOnceFlushed arms, batched into one stderr line per exit.
+      // Records each cut timer exitOnceFlushed arms as it is armed: a write deferred to setImmediate is lost when the exit that follows runs first.
       "import * as fsSync from 'node:fs'",
-      'const cutDelays = []',
-      'let cutWrite',
       'const realSetTimeout = globalThis.setTimeout',
       'globalThis.setTimeout = (fn, ms, ...rest) => {',
-      "  if (new Error().stack.includes('exitOnceFlushed')) {",
-      '    cutDelays.push(Number(ms))',
-      "    cutWrite ??= setImmediate(() => { fsSync.writeSync(2, 'armed ' + cutDelays.join(' ') + '\\n'); cutDelays.length = 0; cutWrite = undefined })",
-      '  }',
+      "  if (new Error().stack.includes('exitOnceFlushed')) fsSync.writeSync(2, 'armed ' + Number(ms) + '\\n')",
       '  return realSetTimeout(fn, ms, ...rest)',
       '}',
       'const never = () => new Promise(() => undefined)',
@@ -1396,7 +1391,8 @@ describe('request deadline', () => {
     void stalled.reply.catch(() => undefined)
     await stalled.dispatched
     await Promise.race([clientStalled, exited.then(() => Promise.reject(new Error('the server exited before the client stalled')))])
-    const cuts = armed((delays) => delays.length > 0, MARGIN_MS)
+    // One cut per open socket (the stalled reply and the stop control), each recorded as armed: wait for both so the maximum does not depend on which the Set visits first.
+    const cuts = armed((delays) => delays.length >= 2, MARGIN_MS)
     void cuts.catch(() => undefined)
     await rawRequest(endpointOf(sb), key, { kind: 'stop' } as ServerRequest, { control: true }).reply
     expect(Math.max(...(await cuts)), 'the cut counts the whole frame: the flush deadline plus 64 KiB of drain at one byte per ms').toBeGreaterThanOrEqual(FLUSH_DEADLINE_MS + MID_BYTES)
