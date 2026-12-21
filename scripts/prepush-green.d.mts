@@ -27,5 +27,5 @@ export function storePath(root: string | null, env?: Record<string, string | und
 export function readEntries(store: string): GreenEntry[]
 export function isGreen(store: string, tree: string, parts: KeyParts, name: string): boolean
 export function recordGreen(store: string, tree: string, parts: KeyParts, names: string[], now?: number): void
-export function runChecked(root: string | null, name: string, leg: string, cmd: string[], env?: Record<string, string | undefined>, publish?: string): Promise<number>
+export function runChecked(root: string | null, name: string, leg: string, cmd: string[], env?: Record<string, string | undefined>, publish?: string, deadlineMs?: number): Promise<number>
 export function splitGreen(files: string[], entries: GreenEntry[], tree: string, parts: KeyParts, staticParts: KeyParts): { keep: string[]; reused: string[] }

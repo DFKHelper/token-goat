@@ -96,7 +96,7 @@ function snapshotGit(root, args, env, timeoutMs) {
       clearTimeout(exitWait)
       resolve(value)
     }
-    // resolves only once the killed git has exited, so no caller removes a file git still holds
+    // waits up to KILL_EXIT_WAIT_MS for the killed git; past that a temp index it still holds can remain
     const endTree = () => {
       if (ended) return
       ended = true
@@ -109,7 +109,6 @@ function snapshotGit(root, args, env, timeoutMs) {
     live.add(child)
     child.once('exit', () => {
       exited = true
-      live.delete(child)
     })
     let bytes = 0
     child.stdout.on('data', (chunk) => {
@@ -122,7 +121,10 @@ function snapshotGit(root, args, env, timeoutMs) {
       child.stdout.destroy()
     })
     child.on('error', () => finish(null))
-    child.on('close', (code) => finish(code === 0 && !ended ? Buffer.concat(out).toString('utf8').trim() : null))
+    child.on('close', (code) => {
+      live.delete(child)
+      finish(code === 0 && !ended ? Buffer.concat(out).toString('utf8').trim() : null)
+    })
   })
 }
 
@@ -141,7 +143,7 @@ export async function treeId(root, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
     // a failed or empty lookup ends the id: a HEAD fallback drops the staged entries the real index holds
     if (!real) return null
     const env = { ...process.env, GIT_INDEX_FILE: tmp }
-    if (real && existsSync(real)) {
+    if (existsSync(real)) {
       copyFileSync(real, tmp)
       // git trusts an entry's stat only while the index file is newer than the entry, so a copy keeping the real index's mtime lets a same-size rewrite with a restored mtime pass as unchanged; dating the copy 1 s after the epoch makes every entry racy (1 s, not 0, because git skips the racy check for a zero index timestamp)
       utimesSync(tmp, 1, 1)
@@ -269,8 +271,12 @@ export function recordGreen(store, tree, parts, names, now = Date.now()) {
 
 const quoteWin = (a) => (/^[\w./:=@+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
 
+// the hook's fast-guards took 82.51 s for 3405 tests on this host; 650 s is about eight times that
+
+// limit: a check running past this bound is killed and fails; revisit-when: a measured check nears 650 s
+const CHECK_DEADLINE_MS = 650_000
 // Resolves to 0 when a green record covers the check unrun or the command passes, else its exit code.
-export async function runChecked(root, name, leg, cmd, env = process.env, publish) {
+export async function runChecked(root, name, leg, cmd, env = process.env, publish, deadlineMs = CHECK_DEADLINE_MS) {
   const store = await storePath(root, env)
   const before = store && !recordOff(env) ? await treeId(root) : null
   // The guard suite reads the built bundle, which the tree id does not see, so its record is keyed by the bundle hash the test legs use.
@@ -285,12 +291,21 @@ export async function runChecked(root, name, leg, cmd, env = process.env, publis
   const win = process.platform === 'win32'
   // async, not spawnSync: stopOnSignals ends only live children; detached lets killTree reach the group
   const status = await new Promise((resolve) => {
-    // owner: runChecked awaits it; dies when it exits or a stop signal ends its group
+    // owner: runChecked awaits it; dies when it exits, its deadline ends its group, or a stop signal does
     const child = spawn(win ? cmd.map(quoteWin).join(' ') : cmd[0], win ? [] : cmd.slice(1), { cwd: root ?? process.cwd(), stdio: 'inherit', shell: win, env, detached: !win })
     live.add(child)
+    // a check past its deadline is ended with its tree and fails, so a hung check cannot stall the gate
+    let overdue = false
+    const timer = setTimeout(() => {
+      overdue = true
+      killTree(child)
+    }, deadlineMs)
     const settle = (code) => {
+      clearTimeout(timer)
       live.delete(child)
-      resolve(code)
+      if (!overdue) return resolve(code)
+      process.stderr.write(`prepush-green: ${name} exceeded its ${deadlineMs / 1000} s deadline and was killed\n`)
+      resolve(124)
     }
     child.once('error', () => settle(1))
     child.once('exit', (code) => settle(code ?? 1))
