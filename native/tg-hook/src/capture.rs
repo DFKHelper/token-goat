@@ -291,6 +291,16 @@ fn exec_within(
     exec_traced(argv, stdin, reason, handed, harness, event, &mut Trace::default()).map(Routed::Ran)
 }
 
+/// Forwards held stderr, waiting at most `wait`; a host that stops reading must not stall the call.
+fn forward_stderr(held_err: Vec<u8>, wait: Duration) {
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stderr().write_all(&held_err);
+        let _ = done_tx.send(());
+    });
+    let _ = done_rx.recv_timeout(wait);
+}
+
 #[rustfmt::skip]
 fn exec_traced(
     argv: &[OsString], stdin: Stdin, reason: &str, timeout: Duration, harness: &str, event: &str,
@@ -373,7 +383,7 @@ fn exec_traced(
     trace.stderr_bytes = Some(held_err.len());
     let code = judge(status.code(), &held, &held_err, empty_ok)?;
     out::emit(&String::from_utf8_lossy(&held));
-    let _ = std::io::stderr().write_all(&held_err);
+    forward_stderr(held_err, left(end));
     Ok(Outcome { code })
 }
 
@@ -441,6 +451,53 @@ mod tests {
             err.write_all(&block).expect("stderr was closed by the reader");
         }
         println!("{{}}");
+    }
+
+    /// Child of `a_stderr_forward_the_host_never_reads_ends_at_the_call_deadline`: one byte of stderr,
+    /// then one served call whose route writes 256 KiB to stderr (64 KiB are held and forwarded).
+    /// The lone byte leaves the forward more than a pipe's free space, so it blocks unless bounded.
+    #[test]
+    #[ignore = "only runs as the stalled-forward child of the test below"]
+    fn stderr_forward_child() {
+        if !std::env::args().any(|a| a == "capture::tests::stderr_forward_child") {
+            return;
+        }
+        let _ = std::io::stderr().write_all(b"x");
+        let route: &str = "process.stderr.write(Buffer.alloc(262144, 120)); process.stdout.write('{}')";
+        let argv: Vec<OsString> = vec!["node".into(), "-e".into(), route.into()];
+        let deadline = Duration::from_secs(5);
+        let mut trace = Trace::default();
+        let got = exec_traced(&argv, Stdin::Null, "test", deadline, "claudecode", "pre_tool_use", &mut trace);
+        println!("OUTCOME served={}", got.is_ok());
+    }
+
+    /// A stderr forward the host never reads must end at the call's deadline, not at the backstop.
+    #[test]
+    fn a_stderr_forward_the_host_never_reads_ends_at_the_call_deadline() {
+        // Spawned under SPAWN as exec_traced does: a concurrent inherit-flag clear hands this child dead stdio.
+        let spawning = SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "capture::tests::stderr_forward_child", "--nocapture"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(spawning);
+        // This handle stays open and unread, as a host that stopped reading leaves it. Dropping it
+        // would fail the child's write with EPIPE at once, and the test would pass for the wrong reason.
+        let _unread_stderr = child.stderr.take();
+        let exited = poll_within(BACKSTOP, || child.try_wait().ok().flatten()).is_some();
+        if !exited {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        let mut stdout = String::new();
+        if let Some(mut pipe) = child.stdout.take() {
+            let _ = pipe.read_to_string(&mut stdout);
+        }
+        assert!(exited, "the call ran past its deadline: the forward of its stderr was still blocked after {BACKSTOP:?}");
+        assert!(status.success() && stdout.contains("OUTCOME served=true"), "child {status:?} printed: {stdout}");
     }
 
     /// Lanes in a directory of one test's own, removed when the guard drops, so no other test's holders count against it.
