@@ -46,9 +46,9 @@ it('ends the tree when the child stalls before its startup marker', async () => 
   let pids: { child: number; grandchild: number } | undefined
   let backstop: NodeJS.Timeout | undefined
   try {
-    // The 5 s startup bound covers node booting and writing the pid file; the 30 s backstop only fails the red case.
+    // The 5 s startup bound starts at pids-written, so the pid file exists first. Backstop: 30 s.
     const outcome = await Promise.race([
-      spawnAsync(process.execPath, ['-e', CHILD, tag, pidFile], { timeoutMs: 2000, timeoutStartsOn: 'never-printed', startupTimeoutMs: 5000 }).then(() => 'ended' as const),
+      spawnAsync(process.execPath, ['-e', CHILD, tag, pidFile], { timeoutMs: 2000, timeoutStartsOn: 'never-printed', startupStartsOn: 'pids-written', startupTimeoutMs: 5000 }).then(() => 'ended' as const),
       new Promise<'backstop'>((resolve) => { backstop = setTimeout(() => resolve('backstop'), 30_000) }),
     ])
     pids = existsSync(pidFile) ? (JSON.parse(readFileSync(pidFile, 'utf8')) as { child: number; grandchild: number }) : undefined

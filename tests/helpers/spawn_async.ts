@@ -20,6 +20,8 @@ export interface SpawnAsyncOptions {
   readonly timeoutStartsOn?: string | undefined
   /** Bounds the wait for timeoutStartsOn; a child still silent at this bound is ended with its tree. */
   readonly startupTimeoutMs?: number | undefined
+  /** Starts the startupTimeoutMs clock once stdout holds this text; until then the boot bound applies. */
+  readonly startupStartsOn?: string | undefined
   readonly verbatim?: boolean | undefined
 }
 
@@ -29,7 +31,7 @@ function endTree(child: ChildProcess): void {
   killProcessTree(child.pid)
 }
 
-// limit: start-marker wait before the child is ended; revisit-when: a timeoutStartsOn caller's marker takes over 20 s
+// limit: boot wait before a child is ended; revisit-when: a start marker waits past 20 s
 const DEFAULT_STARTUP_TIMEOUT_MS = 20_000
 
 /** spawnSync's contract without blocking: resolves with status and both streams; a timeout ends the whole tree. */
@@ -53,10 +55,21 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
     const startsOn = opts.timeoutStartsOn
     // Until stdout holds timeoutStartsOn the child gets the startup bound, so a stalled child is still ended.
     let started = startsOn === undefined
-    arm(started ? opts.timeoutMs : (opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS))
+    const armsOn = opts.startupStartsOn
+    const startupMs = opts.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS
+    // With armsOn the startup bound waits for its event; the boot bound ends a child that never prints it.
+    let armed = armsOn === undefined
+    const startupAtSpawn = armed ? startupMs : DEFAULT_STARTUP_TIMEOUT_MS
+    arm(started ? opts.timeoutMs : startupAtSpawn)
     child.stdout.on('data', (chunk: Buffer) => {
       out.push(chunk)
-      if (!started && startsOn !== undefined && Buffer.concat(out).toString('utf8').includes(startsOn)) {
+      if (armed && started) return
+      const text = Buffer.concat(out).toString('utf8')
+      if (!armed && armsOn !== undefined && text.includes(armsOn)) {
+        armed = true
+        if (!started) arm(startupMs)
+      }
+      if (!started && startsOn !== undefined && text.includes(startsOn)) {
         started = true
         arm(opts.timeoutMs)
       }
