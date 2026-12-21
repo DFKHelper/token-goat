@@ -39,8 +39,8 @@ it('ends the grandchild too when the async spawn times out', async () => {
 }, 40_000)
 
 // startupStartsOn alone would never arm its bound, so the call is refused before any child is spawned.
-it('refuses startupStartsOn without timeoutStartsOn, before spawning a child', () => {
-  expect(() => spawnAsync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 2000, startupStartsOn: 'pids-written' })).toThrow('startupStartsOn needs timeoutStartsOn')
+it('refuses startupStartsOn without timeoutStartsOn, before spawning a child', async () => {
+  await expect(spawnAsync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 2000, startupStartsOn: 'pids-written' })).rejects.toThrow('startupStartsOn needs timeoutStartsOn')
 })
 
 // The child prints pids-written, never this marker, so it stalls at startup with its pids already on disk.

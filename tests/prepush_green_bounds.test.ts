@@ -255,6 +255,9 @@ describe('prepush-green bounds', () => {
       const status = await prepush.runChecked(null, 'null-root', prepush.STATIC_LEG, cmd, process.env, undefined)
       expect(status).toBe(0)
       expect(existsSync(marker), 'the check did not run').toBe(true)
+      rmSync(marker)
+      expect(await prepush.runChecked(null, 'null-root', prepush.STATIC_LEG, cmd, process.env, undefined)).toBe(0)
+      expect(existsSync(marker), 'the second run reused a green record and the check did not run').toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
