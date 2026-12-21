@@ -4,7 +4,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as nodeFs from 'node:fs'
 import * as prepush from '../scripts/prepush-green.mjs'
+
+const fsHooks = vi.hoisted(() => ({ rmSync: undefined as (() => never) | undefined }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof nodeFs>()
+  return { ...actual, rmSync: (...args: Parameters<typeof nodeFs.rmSync>) => (fsHooks.rmSync ? fsHooks.rmSync() : actual.rmSync(...args)) }
+})
 
 // Fault seams for the calls the tool makes to git and taskkill. A row sets one to make a call fail or stall; an unset seam runs the real call.
 const hooks = vi.hoisted(() => ({
@@ -191,5 +198,20 @@ describe('prepush-green bounds', () => {
     hooks.spawn = () => child
     expect(await prepush.repoRoot(process.cwd(), 50)).toBe(process.cwd())
     expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+  })
+
+  it('warns on stderr when the temp index cannot be removed, and still returns the id', async () => {
+    const dir = makeRepo()
+    const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    fsHooks.rmSync = () => {
+      throw new Error('EBUSY: resource busy or locked')
+    }
+    try {
+      expect(await prepush.treeId(dir)).toMatch(/^[0-9a-f]{40,64}$/)
+    } finally {
+      fsHooks.rmSync = undefined
+    }
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not remove temp index'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('EBUSY: resource busy or locked'))
   })
 })

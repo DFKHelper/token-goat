@@ -137,8 +137,9 @@ export async function treeId(root, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
   } finally {
     try {
       rmSync(tmp, { force: true })
-    } catch {
+    } catch (err) {
       // a temp index a killed git still holds can stay behind on Windows; nothing sweeps it yet
+      process.stderr.write(`prepush-green: could not remove temp index ${tmp}: ${err.message}\n`)
     }
   }
 }
