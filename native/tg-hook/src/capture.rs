@@ -293,12 +293,31 @@ fn exec_within(
 
 /// Forwards held stderr, waiting at most `wait`; a host that stops reading must not stall the call.
 fn forward_stderr(held_err: Vec<u8>, wait: Duration) {
+    if held_err.is_empty() {
+        return;
+    }
+    // Write a duplicate of fd 2: a forwarder blocked on a full pipe must not hold std's stderr lock.
+    let Some(mut err) = dup_stderr() else { return };
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = std::io::stderr().write_all(&held_err);
+        let _ = err.write_all(&held_err);
         let _ = done_tx.send(());
     });
     let _ = done_rx.recv_timeout(wait);
+}
+
+/// A duplicate of fd 2 whose writes skip std's stderr lock; `None` when the duplicate fails.
+#[cfg(unix)]
+fn dup_stderr() -> Option<std::fs::File> {
+    use std::os::fd::AsFd;
+    std::io::stderr().as_fd().try_clone_to_owned().ok().map(std::fs::File::from)
+}
+
+/// A duplicate of the stderr handle whose writes skip std's stderr lock; `None` when the duplicate fails.
+#[cfg(windows)]
+fn dup_stderr() -> Option<std::fs::File> {
+    use std::os::windows::io::AsHandle;
+    std::io::stderr().as_handle().try_clone_to_owned().ok().map(std::fs::File::from)
 }
 
 #[rustfmt::skip]
@@ -469,6 +488,13 @@ mod tests {
         let mut trace = Trace::default();
         let got = exec_traced(&argv, Stdin::Null, "test", deadline, "claudecode", "pre_tool_use", &mut trace);
         println!("OUTCOME served={}", got.is_ok());
+        // A later stderr write must return within the deadline while the host still does not read.
+        let (probe_tx, probe_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = std::io::stderr().write_all(&[]);
+            let _ = probe_tx.send(());
+        });
+        println!("PROBE returned={}", probe_rx.recv_timeout(deadline).is_ok());
     }
 
     /// A stderr forward the host never reads must end at the call's deadline, not at the backstop.
@@ -498,6 +524,21 @@ mod tests {
         }
         assert!(exited, "the call ran past its deadline: the forward of its stderr was still blocked after {BACKSTOP:?}");
         assert!(status.success() && stdout.contains("OUTCOME served=true"), "child {status:?} printed: {stdout}");
+        assert!(stdout.contains("PROBE returned=true"), "a later stderr write blocked behind the stalled forward: {stdout}");
+    }
+
+    #[test]
+    fn an_empty_stderr_forward_takes_no_stderr_lock() {
+        // Another thread holds std's stderr lock; a forward of nothing must still return at once.
+        let held = std::io::stderr().lock();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            forward_stderr(Vec::new(), BACKSTOP * 2);
+            let _ = done_tx.send(());
+        });
+        let returned = done_rx.recv_timeout(BACKSTOP).is_ok();
+        drop(held);
+        assert!(returned, "an empty forward waited for std's stderr lock");
     }
 
     /// Lanes in a directory of one test's own, removed when the guard drops, so no other test's holders count against it.
