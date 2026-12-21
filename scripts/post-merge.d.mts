@@ -45,6 +45,8 @@ export function makeBundleExecutable(file: string, platform?: NodeJS.Platform): 
 
 export function npmRootTimeoutMs(env?: NodeJS.ProcessEnv): number
 
+export function gitProbeTimeoutMs(env?: NodeJS.ProcessEnv): number
+
 export function selectSurvivors(
   rows: readonly ProcessRow[],
   rootPid: number,

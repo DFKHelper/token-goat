@@ -751,12 +751,19 @@ function copilotUserHooksDir() {
   return path.join(override && override.trim() !== '' ? path.resolve(override) : path.join(os.homedir(), '.copilot'), 'hooks')
 }
 
+/** Deadline in ms per git probe: TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS if a positive integer, else 15 s. */
+export function gitProbeTimeoutMs(env = process.env) {
+  return deadlineMs(env, 'TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS', 15_000)
+}
+
 function gitChangedFiles() {
   const executable = gitExecutable(projectRoot)
   if (executable === null) return unknownChangedFiles('git was not found on PATH')
   const diff = spawnSync(executable, ['diff-tree', '-r', '--name-only', '--no-commit-id', 'ORIG_HEAD', 'HEAD'], {
     cwd: projectRoot,
     encoding: 'utf8',
+    timeout: gitProbeTimeoutMs(),
+    killSignal: 'SIGKILL',
   })
   if (diff.status === 0) return diff.stdout.split(/\r?\n/).filter(Boolean)
   return unknownChangedFiles(probeFailure(diff))
@@ -784,6 +791,8 @@ function isLinkedWorktree(cwd) {
   const res = spawnSync(executable, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], {
     cwd,
     encoding: 'utf8',
+    timeout: gitProbeTimeoutMs(),
+    killSignal: 'SIGKILL',
   })
   if (res.status !== 0 || !res.stdout) return null
   const [gitDir, commonDir] = res.stdout.split(/\r?\n/).filter(Boolean)
@@ -793,8 +802,13 @@ function isLinkedWorktree(cwd) {
 
 /** Deadline for `npm root -g`: `TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS` when a positive integer, else 20 s. */
 export function npmRootTimeoutMs(env = process.env) {
-  const ms = Number(env.TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS)
-  return Number.isInteger(ms) && ms > 0 ? ms : 20_000
+  return deadlineMs(env, 'TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS', 20_000)
+}
+
+/** Positive-integer ms from `env[name]`, else `fallbackMs`; shared by every post-merge deadline. */
+function deadlineMs(env, name, fallbackMs) {
+  const ms = Number(env[name])
+  return Number.isInteger(ms) && ms > 0 ? ms : fallbackMs
 }
 
 /** Global token-goat dir from `npm root -g`: no dir is missing evidence, not a verdict; bounded in time. */

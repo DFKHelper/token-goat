@@ -8,6 +8,7 @@ import {
   endWindowsOwnedTree,
   PROCESS_TERMINATE_SCRIPT,
   drainWindowsOwnedTree,
+  gitProbeTimeoutMs,
   killVerifiedSurvivors,
   npmRootTimeoutMs,
   selectSurvivors,
@@ -1053,6 +1054,22 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   })
 
+  it.skipIf(process.platform === 'win32')('a git probe that never answers is ended at its bound: the worktree probe fails safe with its notice and writes no token-goat log', () => {
+    const { main, hosts, log, globalDir } = stageMain(false)
+    installRegistryCopy(globalDir)
+    const dir = tempDir()
+    fs.mkdirSync(dir, { recursive: true })
+    // A single node process per probe, so the bound's SIGKILL ends all of it; its own exit at 20 s writes a marker only a mutant without the bound reaches.
+    fs.writeFileSync(path.join(dir, 'git'), `#!${process.execPath}\nconst fs = require('node:fs')\nsetInterval(() => {}, 1000)\nsetTimeout(() => { fs.writeFileSync(process.env.TG_STUB_GIT_BACKSTOP, 'ran'); process.exit(3) }, 20_000)\n`, { mode: 0o755 })
+    const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+    const backstop = path.join(dir, 'backstop')
+    const env: NodeJS.ProcessEnv = { [pathKey]: `${dir}${path.delimiter}${process.env[pathKey] ?? ''}`, TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '300', TG_STUB_GIT_BACKSTOP: backstop }
+    const res = runPostMerge(main, log, hosts, env)
+    expect(res.stdout).toContain('The git worktree probe failed, so this is not provably the main checkout')
+    expect(fs.existsSync(backstop), 'the git stub outlived its bound').toBe(false)
+    expect(fs.existsSync(log), 'no install step ran').toBe(false)
+  })
+
   it('reads the npm root deadline from its env override only when it is a positive integer, else 20 s', () => {
     expect(npmRootTimeoutMs({})).toBe(20_000)
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '' })).toBe(20_000)
@@ -1061,6 +1078,16 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '-300' })).toBe(20_000)
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '1.5' })).toBe(20_000)
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '300' })).toBe(300)
+  })
+
+  it('reads the git probe deadline from its env override only when a positive integer, else 15 s', () => {
+    expect(gitProbeTimeoutMs({})).toBe(15_000)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '' })).toBe(15_000)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '0' })).toBe(15_000)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '-1' })).toBe(15_000)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: 'NaN' })).toBe(15_000)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '1.5' })).toBe(15_000)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '300' })).toBe(300)
   })
 
   it('skips the sync after an amend, leaving the log untouched', () => {

@@ -1,0 +1,4 @@
+# Ignored build output a retired token-goat worktree may delete. Patterns are anchored at the
+# worktree root; a trailing slash covers the directory's contents.
+dist/
+native/tg-hook/target/

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isMainModule } from './is-main-module.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CRATE_DIR = path.join(ROOT, 'native', 'tg-hook')
@@ -28,15 +29,29 @@ function resolveCargo() {
   return shim === null ? { file: 'cargo', shell: false } : { file: `"${shim}"`, shell: true }
 }
 
-const cargo = resolveCargo()
-for (const args of [
-  ['fmt', '--', '--check'],
-  ['clippy', '--locked', '--all-targets', '--', '-D', 'warnings'],
-]) {
-  const result = spawnSync(cargo.file, args, { cwd: CRATE_DIR, stdio: 'inherit', windowsHide: true, shell: cargo.shell })
-  if (result.error) {
-    process.stderr.write(`rust-lint: failed to start ${cargo.file}: ${result.error.message}\n`)
-    process.exit(1)
+/** Per-step bound: `TG_CHECK_NATIVE_RUST_TIMEOUT_MS` when a positive integer, else `stepDefaultMs`. */
+export function nativeRustTimeoutMs(stepDefaultMs, env = process.env) {
+  const ms = Number(env.TG_CHECK_NATIVE_RUST_TIMEOUT_MS)
+  return Number.isInteger(ms) && ms > 0 ? ms : stepDefaultMs
+}
+
+// Importing this module (the tests do) must not run cargo: only the script entry point runs the checks.
+if (isMainModule(import.meta.url)) {
+  const cargo = resolveCargo()
+  for (const [args, defaultMs] of [
+    [['fmt', '--', '--check'], 120_000],
+    [['clippy', '--locked', '--all-targets', '--', '-D', 'warnings'], 1_200_000],
+  ]) {
+    const timeout = nativeRustTimeoutMs(defaultMs)
+    const result = spawnSync(cargo.file, args, { cwd: CRATE_DIR, stdio: 'inherit', windowsHide: true, shell: cargo.shell, timeout, killSignal: 'SIGKILL' })
+    if (result.error?.code === 'ETIMEDOUT') {
+      process.stderr.write(`rust-lint: cargo ${args[0]} did not finish within ${timeout} ms and was killed; the check failed\n`)
+      process.exit(1)
+    }
+    if (result.error) {
+      process.stderr.write(`rust-lint: failed to start ${cargo.file}: ${result.error.message}\n`)
+      process.exit(1)
+    }
+    if (result.status !== 0) process.exit(result.status ?? 1)
   }
-  if (result.status !== 0) process.exit(result.status ?? 1)
 }
