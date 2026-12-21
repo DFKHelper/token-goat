@@ -32,7 +32,8 @@ function resolveCargo() {
 /** Per-step bound: `TG_CHECK_NATIVE_RUST_TIMEOUT_MS` when a positive integer, else `stepDefaultMs`. */
 export function nativeRustTimeoutMs(stepDefaultMs, env = process.env) {
   const ms = Number(env.TG_CHECK_NATIVE_RUST_TIMEOUT_MS)
-  return Number.isInteger(ms) && ms > 0 ? ms : stepDefaultMs
+  // Above 2^31-1 ms Node sets a timer to 1 ms, so such a bound falls back to the default.
+  return Number.isInteger(ms) && ms > 0 && ms <= 2147483647 ? ms : stepDefaultMs
 }
 
 // taskkill walks the tree from its root, so it must run while the root (the cmd shim on win32) is alive. Path by absolute System32 location, as src/process_tree.ts does: a bare name would resolve from the crate dir first.

@@ -149,9 +149,7 @@ export function selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, root
   }
   const recycledRootCreatedMs = rootHasExited ? rootCreatedMs : undefined
   const parentCreatedMs = rootHasExited ? spawnedAtMs : Math.max(spawnedAtMs, rootCreatedMs ?? spawnedAtMs)
-  // Tolerance only when no root row shows pid reuse; a recycled root keeps the exact exit bound.
-  const exitToleranceMs = recycledRootCreatedMs === undefined ? CHILD_EXIT_TOLERANCE_MS : 0
-  const childExitBoundMs = rootExitedAtMs + exitToleranceMs
+  const childExitBoundMs = childExitBoundFor(rootCreatedMs, rootExitedAtMs, rootExited)
   for (const row of rows) {
     if (
       row.ppid === rootPid &&
@@ -213,7 +211,14 @@ export function killVerifiedSurvivors(
   return verifiedTargets
 }
 
-function selectWindowsOwnedTargets(
+function childExitBoundFor(rootCreatedMs, rootExitedAtMs, rootExited) {
+  const rootHasExited = rootExited ?? (rootCreatedMs === undefined || rootCreatedMs > rootExitedAtMs)
+  const recycledRootCreatedMs = rootHasExited ? rootCreatedMs : undefined
+  // Tolerance only when no root row shows pid reuse; a recycled root keeps the exact exit bound.
+  return rootExitedAtMs + (recycledRootCreatedMs === undefined ? CHILD_EXIT_TOLERANCE_MS : 0)
+}
+
+export function selectWindowsOwnedTargets(
   rows,
   rootPid,
   spawnedAtMs,
@@ -249,12 +254,13 @@ function selectWindowsOwnedTargets(
     ? []
     : selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs)
   const ownedRoot = verifiedOwned.get(rootPid)
+  const rootChildBoundMs = childExitBoundFor(rowsByPid.get(rootPid)?.createdMs, rootExitedAtMs)
   for (const target of rootSurvivors) {
     if (target.pid !== rootPid && rowsByPid.get(target.pid)?.ppid !== rootPid) continue
     const row = rowsByPid.get(target.pid)
     if (row === undefined || row.createdMs !== target.createdMs) continue
     if (row.ppid === rootPid && ownedRoot !== undefined) {
-      const maxChildCreatedMs = Math.min(ownedRoot.maxChildCreatedMs, rootExitedAtMs)
+      const maxChildCreatedMs = Math.min(ownedRoot.maxChildCreatedMs, rootChildBoundMs)
       if (row.createdMs < ownedRoot.createdMs || row.createdMs > maxChildCreatedMs) continue
     }
     addTarget(row)
@@ -264,7 +270,7 @@ function selectWindowsOwnedTargets(
     const current = rowsByPid.get(pid)
     if (current !== undefined && current.createdMs === owned.createdMs) addTarget(current)
     const maxChildCreatedMs =
-      pid === rootPid ? Math.min(owned.maxChildCreatedMs, rootExitedAtMs) : owned.maxChildCreatedMs
+      pid === rootPid ? Math.min(owned.maxChildCreatedMs, rootChildBoundMs) : owned.maxChildCreatedMs
     for (const row of rows) {
       if (
         row.ppid !== pid ||
@@ -814,7 +820,8 @@ export function npmRootTimeoutMs(env = process.env) {
 /** Positive-integer ms from `env[name]`, else `fallbackMs`; shared by every post-merge deadline. */
 function deadlineMs(env, name, fallbackMs) {
   const ms = Number(env[name])
-  return Number.isInteger(ms) && ms > 0 ? ms : fallbackMs
+  // Above 2^31-1 ms Node sets a timer to 1 ms, so such a bound falls back to the default.
+  return Number.isInteger(ms) && ms > 0 && ms <= 2147483647 ? ms : fallbackMs
 }
 
 /** Global token-goat dir from `npm root -g`: no dir is missing evidence, not a verdict; bounded in time. */

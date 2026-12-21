@@ -55,6 +55,15 @@ export function selectSurvivors(
   rootExited?: boolean,
 ): ProcessIdentity[]
 
+export function selectWindowsOwnedTargets(
+  rows: readonly ProcessRow[],
+  rootPid: number,
+  spawnedAtMs: number,
+  rootExitedAtMs: number,
+  verifiedOwned: ReadonlyMap<number, { createdMs: number; maxChildCreatedMs: number }>,
+  rootVerificationFailed: boolean,
+): ProcessIdentity[]
+
 export function shouldKillSurvivor(
   target: ProcessIdentity,
   current: ProcessIdentity | null | undefined,

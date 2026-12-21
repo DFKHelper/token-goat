@@ -1,5 +1,5 @@
 /** Lint gate as a child on Windows; fake cargo.cmd records args, no real cargo. Provenance: HAND-DERIVED. */
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -21,6 +21,8 @@ describe('nativeRustTimeoutMs', () => {
     expect(nativeRustTimeoutMs(120_000, { TG_CHECK_NATIVE_RUST_TIMEOUT_MS: 'NaN' })).toBe(120_000)
     expect(nativeRustTimeoutMs(120_000, { TG_CHECK_NATIVE_RUST_TIMEOUT_MS: '1.5' })).toBe(120_000)
     expect(nativeRustTimeoutMs(120_000, { TG_CHECK_NATIVE_RUST_TIMEOUT_MS: '300' })).toBe(300)
+    expect(nativeRustTimeoutMs(120_000, { TG_CHECK_NATIVE_RUST_TIMEOUT_MS: '2147483647' })).toBe(2147483647)
+    expect(nativeRustTimeoutMs(120_000, { TG_CHECK_NATIVE_RUST_TIMEOUT_MS: '2147483648' })).toBe(120_000)
   })
 })
 
@@ -142,6 +144,7 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
     const stubPidFile = path.join(root, 'stub.pid')
     const grandchildPidFile = path.join(root, 'grandchild.pid')
     const tree = path.join(root, 'cargo-tree.cjs')
+    let child: ChildProcess | undefined
     try {
       const bin = path.join(root, 'bin')
       mkdirSync(bin)
@@ -156,10 +159,11 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
       const env: NodeJS.ProcessEnv = { ...process.env, CARGO_HOME: path.join(root, 'no-cargo-home'), TG_CHECK_NATIVE_RUST_TIMEOUT_MS: '1500' }
       for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
       env.PATH = bin
-      const child = spawn(process.execPath, [SCRIPT], { cwd: ROOT, env, stdio: ['ignore', out, out] })
+      const started = spawn(process.execPath, [SCRIPT], { cwd: ROOT, env, stdio: ['ignore', out, out] })
+      child = started
       const status = await new Promise<number | null>((resolve, reject) => {
-        child.on('error', reject)
-        child.on('exit', (code) => resolve(code))
+        started.on('error', reject)
+        started.on('exit', (code) => resolve(code))
       })
       const text = readFileSync(path.join(root, 'out.txt'), 'utf8')
       expect(status, text).toBe(1)
@@ -169,13 +173,18 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
       expect(await waitUntil(() => !isAlive(grandchild), 2_000), `grandchild ${grandchild} outlived the bound`).toBe(true)
     } finally {
       try {
-        endRecorded(grandchildPidFile, tree)
+        // Ends the cargo child this row started by its handle; endRecorded ends the recorded tree.
+        if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       } finally {
         try {
-          endRecorded(stubPidFile, tree)
+          endRecorded(grandchildPidFile, tree)
         } finally {
-          closeSync(out)
-          rmSync(root, { recursive: true, force: true })
+          try {
+            endRecorded(stubPidFile, tree)
+          } finally {
+            closeSync(out)
+            rmSync(root, { recursive: true, force: true })
+          }
         }
       }
     }

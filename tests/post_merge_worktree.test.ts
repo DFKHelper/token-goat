@@ -12,6 +12,7 @@ import {
   killVerifiedSurvivors,
   npmRootTimeoutMs,
   selectSurvivors,
+  selectWindowsOwnedTargets,
   shouldKillSurvivor,
 } from '../scripts/post-merge.mjs'
 import { codexHookScriptPath } from '../src/bridges/codex_install.js'
@@ -1090,6 +1091,58 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(fs.existsSync(log), 'no install step ran').toBe(false)
   })
 
+  it.skipIf(process.platform !== 'win32')('a git launcher that leaves its real git holding the stdout pipe is ended at the probe bound, and post-merge does not wait for that grandchild', () => {
+    const { main, hosts, log, globalDir } = stageMain(false)
+    installRegistryCopy(globalDir)
+    const bin = tempDir()
+    fs.mkdirSync(bin, { recursive: true })
+    // A node.exe copy named git.exe is the launcher; only its rev-parse probe hangs, other calls exit 0.
+    fs.copyFileSync(process.execPath, path.join(bin, 'git.exe'))
+    const preloadPath = path.join(bin, 'launcher-preload.cjs')
+    const grandchildPath = path.join(bin, 'grandchild.cjs')
+    const pidsFile = path.join(bin, 'pids.jsonl')
+    const backstop = path.join(bin, 'backstop')
+    fs.writeFileSync(preloadPath, `if (require('node:path').basename(process.execPath).toLowerCase() === 'git.exe') {\nif (!process.argv.some((arg) => arg === 'rev-parse' || arg.endsWith('rev-parse'))) process.exit(0)\nconst child = require('node:child_process').spawn(process.env.TG_STUB_REAL_NODE, [process.env.TG_STUB_GRANDCHILD], { stdio: 'inherit' })\nrequire('node:fs').appendFileSync(process.env.TG_STUB_PIDS, JSON.stringify({ stub: process.pid, grandchild: child.pid }) + '\\n')\nAtomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000)\nprocess.exit(1)\n}\n`)
+    fs.writeFileSync(grandchildPath, `const fs = require('node:fs')\nsetTimeout(() => { fs.writeFileSync(process.env.TG_STUB_GIT_BACKSTOP, 'ran'); process.exit(0) }, 30_000)\n`)
+    const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+    const env: NodeJS.ProcessEnv = {
+      [pathKey]: `${bin}${path.delimiter}${process.env[pathKey] ?? ''}`,
+      NODE_OPTIONS: [process.env['NODE_OPTIONS'], `--require "${preloadPath.split(path.sep).join('/')}"`].filter(Boolean).join(' '),
+      TG_STUB_REAL_NODE: process.execPath,
+      TG_STUB_GRANDCHILD: grandchildPath,
+      TG_STUB_PIDS: pidsFile,
+      TG_STUB_GIT_BACKSTOP: backstop,
+      TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '5000',
+    }
+    try {
+      const res = runPostMerge(main, log, hosts, env)
+      expect(res.stdout).toContain('The git worktree probe failed, so this is not provably the main checkout')
+      expect(fs.existsSync(pidsFile), 'the launcher never started, so the row proves nothing').toBe(true)
+      expect(fs.existsSync(backstop), 'post-merge waited for the grandchild git to finish').toBe(false)
+      expect(fs.existsSync(log), 'no install step ran').toBe(false)
+    } finally {
+      for (const line of fs.existsSync(pidsFile) ? fs.readFileSync(pidsFile, 'utf8').split('\n') : []) {
+        if (line === '') continue
+        const { stub, grandchild } = JSON.parse(line) as { stub: number; grandchild: number }
+        for (const pid of [stub, grandchild]) {
+          try {
+            killIfCommandLine(pid, (commandLine) => commandLine.includes(bin), { signal: 'SIGKILL', tree: true })
+          } catch (error) {
+            process.stderr.write(`could not end recorded pid ${pid}: ${String(error)}\n`)
+          }
+        }
+      }
+    }
+  })
+
+  it('selectWindowsOwnedTargets admits a child inside the exit tolerance of a root whose row is gone, as selectSurvivors does', () => {
+    // HAND-DERIVED: root 100 created 1000, exits 5000; child 200 created 5050 (within the 100 ms tolerance).
+    const rows = [{ pid: 200, ppid: 100, createdMs: 5050 }]
+    const verifiedOwned = new Map([[100, { createdMs: 1000, maxChildCreatedMs: Infinity }]])
+    expect(selectSurvivors(rows, 100, 900, 5000)).toEqual([{ pid: 200, createdMs: 5050 }])
+    expect(selectWindowsOwnedTargets(rows, 100, 900, 5000, verifiedOwned, false)).toEqual([{ pid: 200, createdMs: 5050 }])
+  })
+
   it('reads the npm root deadline from its env override only when it is a positive integer, else 20 s', () => {
     expect(npmRootTimeoutMs({})).toBe(20_000)
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '' })).toBe(20_000)
@@ -1098,6 +1151,8 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '-300' })).toBe(20_000)
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '1.5' })).toBe(20_000)
     expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '300' })).toBe(300)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '2147483647' })).toBe(2147483647)
+    expect(npmRootTimeoutMs({ TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '2147483648' })).toBe(20_000)
   })
 
   it('reads the git probe deadline from its env override only when a positive integer, else 15 s', () => {
@@ -1108,6 +1163,8 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: 'NaN' })).toBe(15_000)
     expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '1.5' })).toBe(15_000)
     expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '300' })).toBe(300)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '2147483647' })).toBe(2147483647)
+    expect(gitProbeTimeoutMs({ TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '2147483648' })).toBe(15_000)
   })
 
   it('skips the sync after an amend, leaving the log untouched', () => {
