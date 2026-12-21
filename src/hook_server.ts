@@ -14,6 +14,7 @@ import {
   challengeMacV2,
   configStamp,
   doneFrameMac,
+  encodeFrame,
   endpointFor,
   ensureServerKey,
   HARNESS_PROTOCOL_VERSION,
@@ -28,7 +29,6 @@ import {
   SERVER_SLOTS,
   serverKeyPath,
   touchMarker,
-  writeFrame,
   type HarnessHookRequest,
   type ServerReply,
   type ServerRequest,
@@ -46,6 +46,29 @@ const IDLE_EXIT_MS = { primary: 30 * 60_000, overflow: 3 * 60_000 }
 const REQUEST_DEADLINE_MS = 10 * 60_000
 /** Thrown by the per-request race when {@link REQUEST_DEADLINE_MS} (or the test override) passes first. */
 class RequestDeadlineError extends Error {}
+/** Shutdown waits this long for sent answers; a caller that never reads its answer is cut off. */
+export const FLUSH_DEADLINE_MS = 5_000
+/** Slowest drain (bytes per ms) a pending reply is given: each byte left adds 1 / this ms to its deadline. */
+export const MIN_DRAIN_BYTES_PER_MS = (64 * 1024) / 1_000
+/** Longest a socket's flush deadline may grow: 2 minutes, so a huge pending reply cannot hold exit longer. */
+// limit: a floor-rate reader loses replies over ~7.2 MiB at this cap; revisit-when: a cut reply is reported
+export const FLUSH_DEADLINE_CAP_MS = 120_000
+/** v when it is a finite number above 0, else fallback: NaN, 0 or a negative would reach setTimeout as 1 ms. */
+function positiveOr(v: number | undefined, fallback: number): number {
+  return v !== undefined && Number.isFinite(v) && v > 0 ? v : fallback
+}
+/** The flush deadline a server runs with: the caller's override, or the shipping default. */
+export function resolveFlushDeadlineMs(opts: { flushDeadlineMs?: number }): number {
+  return positiveOr(opts.flushDeadlineMs, FLUSH_DEADLINE_MS)
+}
+/** The slowest drain rate a server runs with: the caller's override, or the shipping default. */
+export function resolveMinDrainBytesPerMs(opts: { minDrainBytesPerMs?: number }): number {
+  return positiveOr(opts.minDrainBytesPerMs, MIN_DRAIN_BYTES_PER_MS)
+}
+/** Delay before a socket with `pendingBytes` unsent is cut: its flush deadline plus its drain, capped. */
+export function flushCutMs(pendingBytes: number, flushDeadlineMs: number, minDrainBytesPerMs: number): number {
+  return Math.min(flushDeadlineMs + pendingBytes / minDrainBytesPerMs, FLUSH_DEADLINE_CAP_MS)
+}
 /** Idle exit for `slot`: its default, or a smaller TG_HOOK_SERVER_IDLE_EXIT_MS (positive whole ms). */
 export function resolveIdleExitMs(slot: number, env: NodeJS.ProcessEnv = process.env): number {
   const fallback = slot === 0 ? IDLE_EXIT_MS.primary : IDLE_EXIT_MS.overflow
@@ -224,8 +247,20 @@ function listen(server: net.Server, endpoint: string): Promise<boolean> {
   })
 }
 
+/** Options for {@link runHookServer}. Fields marked as test seams are for tests only. */
+interface RunHookServerOptions {
+  /** Test seam: overrides REQUEST_DEADLINE_MS. */
+  requestDeadlineMs?: number
+  /** Test seam: overrides FLUSH_DEADLINE_MS. */
+  flushDeadlineMs?: number
+  /** Test seam: overrides MIN_DRAIN_BYTES_PER_MS. */
+  minDrainBytesPerMs?: number
+  /** Test seam: receives socket.writableLength after each reply is queued. */
+  onReplyQueued?: (pendingBytes: number) => void
+}
+
 /** Run a server on `slot` until it retires. `runCli` is the CLI entry point, passed in rather than imported because the CLI is what imports this module. */
-export async function runHookServer(slot: number, runCli: RunCli, opts: { requestDeadlineMs?: number } = {}): Promise<void> {
+export async function runHookServer(slot: number, runCli: RunCli, opts: RunHookServerOptions = {}): Promise<void> {
   restoreCallerNodeOptions()
   if (!Number.isInteger(slot) || slot < 0 || slot >= SERVER_SLOTS) throw new Error(`--slot must be an integer from 0 to ${SERVER_SLOTS - 1}`)
   if (!hookServerEnabled()) {
@@ -252,15 +287,24 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
   let busy = false
   let retiring = false
   let idleTimer: NodeJS.Timeout | undefined
-  // Answers still draining to callers. Serving the next call never waits on these; exiting does, so an answer already sent is never cut short.
+  // Answers still draining to callers. Serving never waits on them; an exit waits up to the flush deadline.
   const flushing = new Set<Promise<void>>()
   // Callers holding a challenge whose request has not arrived. Such a caller counts its request as handed over once sent, and one never answered fails open to `{}`, so a server that stops tells each of them it is retiring, which they read as "run it yourself", rather than exiting under them.
   const awaitingRequest = new Set<net.Socket>()
+  // Every connection still open, so an exit past the flush deadline can end each one.
+  const openSockets = new Set<net.Socket>()
+  // Cumulative per socket over its life: bytes the kernel took stay counted after writableLength drops.
+  const queuedFrameBytes = new WeakMap<net.Socket, number>()
+  const sendFrame = (socket: net.Socket, frame: unknown): void => {
+    const bytes = encodeFrame(frame)
+    queuedFrameBytes.set(socket, (queuedFrameBytes.get(socket) ?? 0) + bytes.length)
+    socket.write(bytes)
+  }
   /** Send `frame` as the last word on `socket`, held in `flushing` until it has left this process. */
   const endWith = (socket: net.Socket, frame: Record<string, unknown>): void => {
     const flushed = new Promise<void>((resolve) => {
       socket.once('close', () => resolve())
-      writeFrame(socket, frame)
+      sendFrame(socket, frame)
       socket.end(() => resolve())
     })
     flushing.add(flushed)
@@ -279,15 +323,25 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
     }
   }
   const server = net.createServer((socket) => serveConnection(socket))
-  // Held stats rows are written before the process exits, so a clean stop or idle exit loses none.
-  const exitOnceFlushed = (): void =>
+  const flushDeadlineMs = resolveFlushDeadlineMs(opts)
+  const minDrainBytesPerMs = resolveMinDrainBytesPerMs(opts)
+  // Held stats rows are written before the process exits, so a clean stop or idle exit loses none. A reply nobody reads is cut off at a deadline that grows with the bytes still pending on its socket.
+  const exitOnceFlushed = (): void => {
+    const cuts = [...openSockets].map((socket) => {
+      // limit: total counts every frame sent, over-stating long streams; revisit-when: a cut reply is reported
+      const pending = queuedFrameBytes.get(socket) ?? 0
+      const cutMs = flushCutMs(pending, flushDeadlineMs, minDrainBytesPerMs)
+      return setTimeout(() => socket.destroy(), cutMs)
+    })
     void Promise.all(flushing).then(() => {
+      for (const cut of cuts) clearTimeout(cut)
       try {
         flushStatBatch()
       } finally {
         process.exit(0)
       }
     })
+  }
   // Stop accepting at once, and exit as soon as no request is in flight; one that is finishes and exits on its way out.
   const retire = (): void => {
     retiring = true
@@ -345,7 +399,11 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
     let harness: AdapterHarness | undefined
     socket.setTimeout(HANDSHAKE_IDLE_MS, () => socket.destroy())
     socket.on('error', () => socket.destroy())
-    socket.once('close', () => awaitingRequest.delete(socket))
+    openSockets.add(socket)
+    socket.once('close', () => {
+      awaitingRequest.delete(socket)
+      openSockets.delete(socket)
+    })
     const onMessage = (msg: Record<string, unknown>): void => {
       if (msg['t'] === 'hello' && nc === '') {
         const v2 = msg['v'] === HARNESS_PROTOCOL_VERSION
@@ -359,7 +417,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         const reason = retiring ? 'retiring' : retirementReason(loadedStamp, !busy)
         if (reason !== undefined) {
           markRetirement(reason)
-          writeFrame(socket, { t: 'stale' })
+          sendFrame(socket, { t: 'stale' })
           socket.end(() => {
             if (!retiring) stop()
           })
@@ -367,16 +425,16 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         }
         // A status or stop request is answered without waiting for the one in flight, so `hook-server stop` reaches a server mid-request.
         if (busy && (harness !== undefined || msg['ctl'] !== true)) {
-          writeFrame(socket, { t: 'busy' })
+          sendFrame(socket, { t: 'busy' })
           return void socket.end()
         }
         nc = msg['nc']
         ns = nonce()
         if (harness === undefined) {
-          writeFrame(socket, { t: 'challenge', v: PROTOCOL_VERSION, ns, mac: mac(key, 'S', nc, ns) })
+          sendFrame(socket, { t: 'challenge', v: PROTOCOL_VERSION, ns, mac: mac(key, 'S', nc, ns) })
         } else {
           const { noop, noops } = noopOutputs(harness)
-          writeFrame(socket, { t: 'challenge', v: HARNESS_PROTOCOL_VERSION, ns, noop, noops, mac: challengeMacV2(key, nc, ns, harness, noop, noops) })
+          sendFrame(socket, { t: 'challenge', v: HARNESS_PROTOCOL_VERSION, ns, noop, noops, mac: challengeMacV2(key, nc, ns, harness, noop, noops) })
         }
         awaitingRequest.add(socket)
         return
@@ -389,7 +447,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         const request = parseHarnessRequest(body, h)
         if (request === undefined) return void socket.destroy()
         if (busy || retiring) {
-          writeFrame(socket, { t: retiring ? 'stale' : 'busy' })
+          sendFrame(socket, { t: retiring ? 'stale' : 'busy' })
           return void socket.end()
         }
         busy = true
@@ -399,7 +457,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         let finished = false
         const early = (data: string): void => {
           if (finished) return
-          writeFrame(socket, { t: 'out', seq, data, mac: outFrameMac(key, nc, ns, seq, data) })
+          sendFrame(socket, { t: 'out', seq, data, mac: outFrameMac(key, nc, ns, seq, data) })
           seq++
         }
         const finish = (stdout: string, exit: number): void => {
@@ -448,7 +506,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
         }
         // Another caller may have been dispatched between this one's challenge and its request, or asked this server to stop.
         if (busy || retiring) {
-          writeFrame(socket, { t: retiring ? 'stale' : 'busy' })
+          sendFrame(socket, { t: retiring ? 'stale' : 'busy' })
           return void socket.end()
         }
         busy = true
@@ -460,6 +518,7 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: { reques
           replied = true
           const resBody = JSON.stringify(res)
           endWith(socket, { t: 'res', mac: mac(key, 'R', nc, ns, resBody), body: resBody })
+          opts.onReplyQueued?.(socket.writableLength)
         }
         void (async () => {
           try {

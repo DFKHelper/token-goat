@@ -31,6 +31,7 @@ import {
   type ServerRequest,
   type ServerStatus,
 } from '../src/hook_ipc.js'
+import { FLUSH_DEADLINE_CAP_MS, FLUSH_DEADLINE_MS as SHIPPING_FLUSH_DEADLINE_MS, MIN_DRAIN_BYTES_PER_MS as SHIPPING_MIN_DRAIN_BYTES_PER_MS, flushCutMs, resolveFlushDeadlineMs, resolveMinDrainBytesPerMs } from '../src/hook_server.js'
 import Database from '../src/sqlite_driver.js'
 import { BUNDLE, ROOT } from './helpers/bundle.js'
 import { gitInitInto } from './helpers/git-repo.js'
@@ -215,13 +216,13 @@ function servedTotal(sb: Sandbox): number {
 
 /** Waits for the served count to reach `n`, then asserts it exactly. The stats row is written after the caller has its answer (src/hook_server.ts handle), so a status read straight after a call can precede the row; polling for the real count, and asserting it once it arrives, keeps a slow machine from reading the moment before while still failing on a count that is wrong. */
 async function expectServedTotal(sb: Sandbox, n: number, label?: string): Promise<void> {
-  await until(`${n} served calls`, () => (servedTotal(sb) === n ? true : undefined)).catch(() => undefined)
+  await until(`${n} served calls`, () => (servedTotal(sb) === n ? true : undefined))
   expect(servedTotal(sb), label).toBe(n)
 }
 
 /** {@link expectServedTotal} per slot. */
 async function expectServedBySlot(sb: Sandbox, expected: Record<number, number>): Promise<void> {
-  await until('the expected per-slot served counts', () => (JSON.stringify(servedBySlot(sb)) === JSON.stringify(expected) ? true : undefined)).catch(() => undefined)
+  await until('the expected per-slot served counts', () => (JSON.stringify(servedBySlot(sb)) === JSON.stringify(expected) ? true : undefined))
   expect(servedBySlot(sb)).toEqual(expected)
 }
 
@@ -317,16 +318,51 @@ function distEndpoint(sb: Sandbox, slot: number): string {
   return path.join(os.tmpdir(), `token-goat-${process.getuid?.() ?? 'u'}`, `${id}.sock`)
 }
 
+/** Each client socket rawRequest opens; every test destroys them all, even one that failed part-way. */
+const clientSockets = new Set<net.Socket>()
+afterEach(() => {
+  for (const socket of clientSockets) socket.destroy()
+  clientSockets.clear()
+})
+
 /** Speaks the client side of the handshake by hand (FORMAT-DERIVED from src/hook_client.ts attempt) to hold a server busy with a request of the test's choosing. With `stall`, it stops reading once the request is sent, as a caller slow to take its answer would, until `resume` is called. */
-function rawRequest(endpoint: string, key: Buffer, request: ServerRequest, opts: { stall?: boolean } = {}): { dispatched: Promise<void>; reply: Promise<ServerReply>; resume: () => void } {
+function rawRequest(endpoint: string, key: Buffer, request: ServerRequest, opts: { stall?: boolean; control?: boolean; paceMs?: number; stallAfterBytes?: number; onStalled?: () => void } = {}): { dispatched: Promise<void>; reply: Promise<ServerReply>; firstByte: Promise<void>; resume: () => void } {
+  // With stallAfterBytes, the reader pauses once it has read that many reply bytes, then calls onStalled.
+  let readBytes = 0
+  let hasStalled = false
   let markDispatched: () => void = () => undefined
   const dispatched = new Promise<void>((resolve) => (markDispatched = resolve))
+  let markFirstByte: () => void = () => undefined
+  const firstByte = new Promise<void>((resolve) => (markFirstByte = resolve))
+  // With paceMs, the reader pauses after every PACE_BYTES of the reply.
+  const PACE_BYTES = 64 * 1024
+  let sent = false
+  let paced = 0
   const socket = net.connect(endpoint)
+  clientSockets.add(socket)
   const reply = new Promise<ServerReply>((resolve, reject) => {
+    socket.once('close', () => reject(new Error('the server closed the connection before the reply')))
+    // Counted only once the request is sent, so the first chunk seen is the reply, not the challenge.
+    socket.on('data', (chunk: Buffer) => {
+      if (!sent) return
+      markFirstByte()
+      readBytes += chunk.length
+      if (opts.stallAfterBytes !== undefined && !hasStalled && readBytes >= opts.stallAfterBytes) {
+        hasStalled = true
+        socket.pause()
+        opts.onStalled?.()
+      }
+      if (opts.paceMs === undefined) return
+      paced += chunk.length
+      if (paced < PACE_BYTES) return
+      paced = 0
+      socket.pause()
+      setTimeout(() => socket.resume(), opts.paceMs)
+    })
     const nc = nonce()
     let ns = ''
     socket.on('error', reject)
-    socket.on('connect', () => writeFrame(socket, { t: 'hello', v: PROTOCOL_VERSION, nc }))
+    socket.on('connect', () => writeFrame(socket, { t: 'hello', v: PROTOCOL_VERSION, nc, ...(opts.control === true ? { ctl: true } : {}) }))
     readFrames(
       socket,
       (msg) => {
@@ -335,6 +371,7 @@ function rawRequest(endpoint: string, key: Buffer, request: ServerRequest, opts:
           if (!macMatches(mac(key, 'S', nc, ns), msg['mac'])) return reject(new Error('server failed the key challenge'))
           const body = JSON.stringify(request)
           writeFrame(socket, { t: 'req', mac: mac(key, 'C', nc, ns, body), body })
+          sent = true
           if (opts.stall) socket.pause()
           markDispatched()
           return
@@ -350,7 +387,8 @@ function rawRequest(endpoint: string, key: Buffer, request: ServerRequest, opts:
       reject,
     )
   })
-  return { dispatched, reply, resume: () => void socket.resume() }
+  void reply.catch(() => undefined)
+  return { dispatched, reply, firstByte, resume: () => void socket.resume() }
 }
 
 /** Evaluates `fn` with this process's data directory pointed at the sandbox's, so real exports that read it (configStamp) answer for the sandbox. */
@@ -1057,8 +1095,11 @@ describe('retirement', () => {
     expect('status' in reply ? reply.status : reply).toBe(0)
     expect(readMarker('disabled', sb.dataDir)).toBeUndefined()
     expect(await exitsWithin(server.exit, 500)).toBe('still running')
-    expectSameRun(cli(sb, ['section', 'notes.md::Alpha']), cold(sb, ['section', 'notes.md::Alpha']))
+    // The contact goes straight to slot 0. Routed through the client, a slot 0 still in its handshake past HEDGE_MS (src/hook_client.ts) can lose to the hedge's absent answer and run cold: same output, no served count. That routing is tested in tests/hook_client_hedge.test.ts; this row asserts the server's judgment on a contact sent to it directly.
+    const contact = await rawRequest(distEndpoint(sb, 0), readServerKey(sb.dataDir) as Buffer, { kind: 'cli', argv: ['section', 'notes.md::Alpha'], env: callerEnv, cwd: sb.proj }).reply
+    expect(contact).toMatchObject({ ok: true, stdout: cold(sb, ['section', 'notes.md::Alpha']).stdout })
     await expectServedBySlot(sb, { 0: 2 })
+    expectSameRun(cli(sb, ['section', 'notes.md::Alpha']), cold(sb, ['section', 'notes.md::Alpha']))
   })
 
   it('records why a start failed in the failed marker, and clears it once a server is listening', async () => {
@@ -1203,15 +1244,45 @@ describe('request deadline', () => {
   // Slack for a loaded host on top of the deadline; the exit event, not this, is what normally ends a wait.
   const MARGIN_MS = 20_000
   const HANG_ARG = 'hang'
+  // Argv whose reply is 8 MiB, large enough that a client which never reads it leaves the server's write blocked.
+  const BIG_ARG = 'big'
+  // Argv whose reply is 64 KiB, which the kernel can take whole for a client that never reads it.
+  const MID_ARG = 'mid'
+  const MID_BYTES = 64 * 1024
+  const FLUSH_DEADLINE_MS = 300
+  // Test floor: an 8 MiB reply drains within MARGIN_MS at this rate; the shipping floor would not.
+  const DRAIN_FLOOR_BYTES_PER_MS = 4096
+  // Argv whose reply is exactly 2 MiB, which a slow reader must still take in full.
+  const SLOW_ARG = 'slow'
+  const SLOW_PAYLOAD = '0123456789abcdef'.repeat(131072)
+  // The slow reader's base and floor: each pause is shorter than the base; its rate stays far above the floor.
+  const SLOW_BASE_MS = 100
+  const SLOW_FLOOR_BYTES_PER_MS = 256
+  const SLOW_PACE_MS = 10
 
-  /** Runs src/hook_server.ts's runHookServer in its own process (through tsx) with a short deadline; `runCli` never settles for argv `hang` and answers at once otherwise. Resolves once it is listening. */
-  async function startDeadlineServer(sb: Sandbox): Promise<{ child: ChildProcess; exited: Promise<number | null> }> {
+  /** Runs src/hook_server.ts's runHookServer in its own process (through tsx) with short deadlines; `runCli` never settles for argv `hang`, answers `big` with an 8 MiB reply, and answers at once otherwise. Resolves once it is listening. */
+  async function startDeadlineServer(sb: Sandbox, opts: { flushDeadlineMs?: number; minDrainBytesPerMs?: number; shipping?: boolean } = {}): Promise<{ child: ChildProcess; exited: Promise<number | null>; queued: Promise<number>; armed: (ready: (delays: number[]) => boolean, guardMs: number) => Promise<number[]> }> {
     const script = path.join(sb.base, 'deadline-server.mjs')
     const entry = pathToFileURL(path.join(ROOT, 'src', 'hook_server.ts')).href
+    // A shipping server gets no flush or drain override, so it runs the shipping defaults.
+    const flushOpts = opts.shipping === true ? '' : `flushDeadlineMs: ${opts.flushDeadlineMs ?? FLUSH_DEADLINE_MS}, minDrainBytesPerMs: ${opts.minDrainBytesPerMs ?? DRAIN_FLOOR_BYTES_PER_MS}, `
     const lines = [
       `import { runHookServer } from ${JSON.stringify(entry)}`,
+      // Records the cut timers exitOnceFlushed arms, batched into one stderr line per exit.
+      "import * as fsSync from 'node:fs'",
+      'const cutDelays = []',
+      'let cutWrite',
+      'const realSetTimeout = globalThis.setTimeout',
+      'globalThis.setTimeout = (fn, ms, ...rest) => {',
+      "  if (new Error().stack.includes('exitOnceFlushed')) {",
+      '    cutDelays.push(Number(ms))',
+      "    cutWrite ??= setImmediate(() => { fsSync.writeSync(2, 'armed ' + cutDelays.join(' ') + '\\n'); cutDelays.length = 0; cutWrite = undefined })",
+      '  }',
+      '  return realSetTimeout(fn, ms, ...rest)',
+      '}',
       'const never = () => new Promise(() => undefined)',
-      `await runHookServer(0, (argv) => (argv.includes(${JSON.stringify(HANG_ARG)}) ? never() : Promise.resolve()), { requestDeadlineMs: ${DEADLINE_MS} })`,
+      'const writeBig = async () => { process.stdout.write("x".repeat(8 * 1024 * 1024)) }',
+      `await runHookServer(0, (argv) => (argv.includes(${JSON.stringify(HANG_ARG)}) ? never() : argv.includes(${JSON.stringify(BIG_ARG)}) ? writeBig() : argv.includes(${JSON.stringify(MID_ARG)}) ? (async () => { process.stdout.write("x".repeat(${MID_BYTES})) })() : argv.includes(${JSON.stringify(SLOW_ARG)}) ? (async () => { process.stdout.write("0123456789abcdef".repeat(131072)) })() : Promise.resolve()), { requestDeadlineMs: ${DEADLINE_MS}, ${flushOpts}onReplyQueued: (pending) => process.stderr.write('reply queued ' + pending + '\\n') })`,
       "process.stdout.write('ready\\n')",
     ]
     fs.writeFileSync(script, lines.join('\n'))
@@ -1220,7 +1291,37 @@ describe('request deadline', () => {
     if (child.pid !== undefined) sb.pids.add(child.pid)
     sb.cleanup.push(() => reapTree(child))
     let stderr = ''
-    child.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
+    let markQueued: (pending: number) => void = () => undefined
+    // The child's stderr line for a queued reply carries the bytes still unsent, so a test can act on it.
+    const queued = new Promise<number>((resolve) => (markQueued = resolve))
+    const listeners = new Set<() => void>()
+    child.stderr?.on('data', (d: Buffer) => {
+      stderr += d.toString()
+      const match = /reply queued (\d+)\n/.exec(stderr)
+      if (match) markQueued(Number(match[1]))
+      for (const listener of listeners) listener()
+    })
+    // Resolves with the cut delays armed since this call once `ready` holds; rejects after guardMs.
+    const armed = (ready: (delays: number[]) => boolean, guardMs: number): Promise<number[]> => {
+      const from = stderr.length
+      const delaysSince = (): number[] => [...stderr.slice(from).matchAll(/armed ([^\n]*)\n/g)].flatMap((m) => (m[1] ?? '').split(' ').map(Number))
+      return new Promise<number[]>((resolve, reject) => {
+        let guard: NodeJS.Timeout | undefined = undefined
+        const check = (): void => {
+          const delays = delaysSince()
+          if (!ready(delays)) return
+          listeners.delete(check)
+          clearTimeout(guard)
+          resolve(delays)
+        }
+        guard = setTimeout(() => {
+          listeners.delete(check)
+          reject(new Error(`no cut was armed within ${guardMs} ms; saw [${delaysSince().join(', ')}]`))
+        }, guardMs)
+        listeners.add(check)
+        check()
+      })
+    }
     const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)))
     await new Promise<void>((resolve, reject) => {
       let out = ''
@@ -1230,7 +1331,7 @@ describe('request deadline', () => {
       })
       void exited.then((code) => reject(new Error(`server exited ${String(code)} before listening: ${stderr}`)))
     })
-    return { child, exited }
+    return { child, exited, queued, armed }
   }
 
   /** Ends `child` and everything it started; a bare kill() on Windows would leave forked children behind. */
@@ -1266,5 +1367,108 @@ describe('request deadline', () => {
     expect(child.exitCode, 'no exit code yet').toBeNull()
     const again = await rawRequest(endpointOf(sb), readServerKey(sb.dataDir) as Buffer, cliRequest(sb, ['quick'])).reply
     expect(again.ok, 'it still serves the next request').toBe(true)
+  })
+
+  it('ends a shutdown whose reply a client never reads', async () => {
+    const sb = sandbox()
+    const { exited, queued } = await startDeadlineServer(sb)
+    const key = readServerKey(sb.dataDir) as Buffer
+    // The reply is 8 MiB and this client never reads it, so the server's flush of that reply never completes.
+    const stalled = rawRequest(endpointOf(sb), key, cliRequest(sb, [BIG_ARG]), { stall: true })
+    void stalled.reply.catch(() => undefined)
+    await stalled.dispatched
+    // The stop goes out only once the reply is queued, so the exit has a flush in progress to wait on.
+    const pending = await Promise.race([queued, exited.then(() => Promise.reject(new Error('the server exited before the reply was queued')))])
+    expect(pending, 'the 8 MiB reply is still unsent when the stop goes out, so its write is blocked').toBeGreaterThan(0)
+    // A stop on a control connection is accepted while the server is busy, and it asks the server to exit through that flush.
+    await rawRequest(endpointOf(sb), key, { kind: 'stop' } as ServerRequest, { control: true }).reply
+    expect(await exitsWithin(exited, MARGIN_MS), 'the server exits once the flush deadline passes, though the reply never drains').toBe(0)
+  })
+
+  it('arms the cut of a reply by its whole frame, not only the bytes still unsent', async () => {
+    const sb = sandbox()
+    const { exited, armed } = await startDeadlineServer(sb, { flushDeadlineMs: FLUSH_DEADLINE_MS, minDrainBytesPerMs: 1 })
+    const key = readServerKey(sb.dataDir) as Buffer
+    // The client reads 16 KiB of the 64 KiB reply, then stops. The kernel holds most of the rest, so the server's writable buffer is nearly empty: the cut must still count the whole frame.
+    let readStalled: () => void = () => undefined
+    const clientStalled = new Promise<void>((resolve) => (readStalled = resolve))
+    const stalled = rawRequest(endpointOf(sb), key, cliRequest(sb, [MID_ARG]), { stallAfterBytes: 16 * 1024, onStalled: () => readStalled() })
+    void stalled.reply.catch(() => undefined)
+    await stalled.dispatched
+    await Promise.race([clientStalled, exited.then(() => Promise.reject(new Error('the server exited before the client stalled')))])
+    const cuts = armed((delays) => delays.length > 0, MARGIN_MS)
+    void cuts.catch(() => undefined)
+    await rawRequest(endpointOf(sb), key, { kind: 'stop' } as ServerRequest, { control: true }).reply
+    expect(Math.max(...(await cuts)), 'the cut counts the whole frame: the flush deadline plus 64 KiB of drain at one byte per ms').toBeGreaterThanOrEqual(FLUSH_DEADLINE_MS + MID_BYTES)
+  })
+
+  it('clamps the cut of a socket whose queued bytes pass the cap to FLUSH_DEADLINE_CAP_MS on the real exit path', async () => {
+    const sb = sandbox()
+    const { exited, queued, armed } = await startDeadlineServer(sb, { flushDeadlineMs: FLUSH_DEADLINE_MS, minDrainBytesPerMs: 1 })
+    const key = readServerKey(sb.dataDir) as Buffer
+    const stalled = rawRequest(endpointOf(sb), key, cliRequest(sb, [BIG_ARG]), { stall: true })
+    void stalled.reply.catch(() => undefined)
+    await stalled.dispatched
+    await Promise.race([queued, exited.then(() => Promise.reject(new Error('the server exited before the reply was queued')))])
+    const cuts = armed((delays) => delays.length > 0, MARGIN_MS)
+    void cuts.catch(() => undefined)
+    await rawRequest(endpointOf(sb), key, { kind: 'stop' } as ServerRequest, { control: true }).reply
+    expect(Math.max(...(await cuts)), 'an 8 MiB reply at one byte per ms would be cut after 8 MiB of drain; the cap clamps it').toBe(FLUSH_DEADLINE_CAP_MS)
+  })
+
+  it('caps the cut of a client that never reads at FLUSH_DEADLINE_CAP_MS under the shipping deadline and drain floor', async () => {
+    const sb = sandbox()
+    const { exited, queued, armed } = await startDeadlineServer(sb, { shipping: true })
+    const key = readServerKey(sb.dataDir) as Buffer
+    const stalled = rawRequest(endpointOf(sb), key, cliRequest(sb, [BIG_ARG]), { stall: true })
+    void stalled.reply.catch(() => undefined)
+    await stalled.dispatched
+    await Promise.race([queued, exited.then(() => Promise.reject(new Error('the server exited before the reply was queued')))])
+    const cuts = armed((delays) => delays.length > 0, MARGIN_MS)
+    void cuts.catch(() => undefined)
+    await rawRequest(endpointOf(sb), key, { kind: 'stop' } as ServerRequest, { control: true }).reply
+    expect(Math.max(...(await cuts)), 'the stalled 8 MiB reply is capped at FLUSH_DEADLINE_CAP_MS at the shipping deadline and drain floor').toBe(FLUSH_DEADLINE_CAP_MS)
+  })
+
+  it.each([
+    ['within the base and the floor', { flushDeadlineMs: SLOW_BASE_MS, minDrainBytesPerMs: SLOW_FLOOR_BYTES_PER_MS }],
+    ['unusable flush options, which resolve to the shipping defaults', { flushDeadlineMs: Number.NaN, minDrainBytesPerMs: 0 }],
+  ])('streams a slow reader its whole reply (%s), then exits once the reply is read', async (_label, flush) => {
+    const sb = sandbox()
+    const { exited } = await startDeadlineServer(sb, flush)
+    const key = readServerKey(sb.dataDir) as Buffer
+    const slow = rawRequest(endpointOf(sb), key, cliRequest(sb, [SLOW_ARG]), { paceMs: SLOW_PACE_MS })
+    // The stop goes out once the reply is in flight, so the exit waits on a reader that still has bytes to take.
+    await Promise.race([slow.firstByte, slow.reply])
+    await rawRequest(endpointOf(sb), key, { kind: 'stop' } as ServerRequest, { control: true }).reply
+    const outcome = await slow.reply.then((r) => r, (e: unknown) => String(e))
+    const received = typeof outcome === 'string' || !('stdout' in outcome) ? undefined : outcome.stdout
+    const note = typeof outcome === 'string' ? outcome : 'the reply resolved'
+    expect(received?.length ?? 0, `the slow reader receives all ${SLOW_PAYLOAD.length} bytes of the reply (${note})`).toBe(SLOW_PAYLOAD.length)
+    expect(received === SLOW_PAYLOAD, 'the slow reader receives the reply byte for byte').toBe(true)
+    expect(await exitsWithin(exited, MARGIN_MS), 'the server exits once the slow reader has taken the reply').toBe(0)
+  })
+})
+
+describe('flush deadline default', () => {
+  it('resolves an unset or unusable flush deadline to the shipping default', () => {
+    // cli_hook_server.ts passes no flushDeadlineMs, so this default is what the shipped server runs with.
+    for (const unusable of [undefined, Number.NaN, 0, -1]) {
+      expect(resolveFlushDeadlineMs({ flushDeadlineMs: unusable }), `flushDeadlineMs ${String(unusable)} resolves to the shipping default`).toBe(SHIPPING_FLUSH_DEADLINE_MS)
+    }
+    expect(resolveFlushDeadlineMs({ flushDeadlineMs: 250 }), 'a valid override is used unchanged').toBe(250)
+  })
+
+  it('resolves an unset or unusable drain rate to the shipping default', () => {
+    for (const unusable of [undefined, Number.NaN, 0, -1]) {
+      expect(resolveMinDrainBytesPerMs({ minDrainBytesPerMs: unusable }), `minDrainBytesPerMs ${String(unusable)} resolves to the shipping default`).toBe(SHIPPING_MIN_DRAIN_BYTES_PER_MS)
+    }
+    expect(resolveMinDrainBytesPerMs({ minDrainBytesPerMs: 250 }), 'a valid override is used unchanged').toBe(250)
+  })
+
+  it('caps the cut delay at FLUSH_DEADLINE_CAP_MS however many bytes are pending', () => {
+    expect(flushCutMs(0, SHIPPING_FLUSH_DEADLINE_MS, SHIPPING_MIN_DRAIN_BYTES_PER_MS), 'nothing pending gets the flush deadline').toBe(SHIPPING_FLUSH_DEADLINE_MS)
+    expect(flushCutMs(1024 * 1024, SHIPPING_FLUSH_DEADLINE_MS, SHIPPING_MIN_DRAIN_BYTES_PER_MS), 'a MiB pending adds its drain time').toBe(SHIPPING_FLUSH_DEADLINE_MS + (1024 * 1024) / SHIPPING_MIN_DRAIN_BYTES_PER_MS)
+    expect(flushCutMs(1024 ** 4, SHIPPING_FLUSH_DEADLINE_MS, SHIPPING_MIN_DRAIN_BYTES_PER_MS), 'a TiB pending is cut at the cap').toBe(FLUSH_DEADLINE_CAP_MS)
   })
 })
