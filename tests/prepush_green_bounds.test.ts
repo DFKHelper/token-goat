@@ -7,10 +7,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type * as nodeFs from 'node:fs'
 import * as prepush from '../scripts/prepush-green.mjs'
 
-const fsHooks = vi.hoisted(() => ({ rmSync: undefined as (() => never) | undefined }))
+const fsHooks = vi.hoisted(() => ({ rmSync: undefined as ((...args: unknown[]) => unknown) | undefined }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof nodeFs>()
-  return { ...actual, rmSync: (...args: Parameters<typeof nodeFs.rmSync>) => (fsHooks.rmSync ? fsHooks.rmSync() : actual.rmSync(...args)) }
+  return { ...actual, rmSync: (...args: Parameters<typeof nodeFs.rmSync>) => (fsHooks.rmSync ? fsHooks.rmSync(...args) : actual.rmSync(...args)) }
 })
 
 // Fault seams for the calls the tool makes to git and taskkill. A row sets one to make a call fail or stall; an unset seam runs the real call.
@@ -121,6 +121,12 @@ describe('prepush-green bounds', () => {
       return { status: 1 }
     }
     const child = fakeChild()
+    // the fallback kill emits exit, so the bounded wait for a killed git ends at once
+    child.kill.mockImplementation(() => {
+      child.emit('exit', null)
+      return true
+    })
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     // The first git call stalls past its 1 ms budget, so the snapshot timer runs killTree on it
     hooks.spawn = () => child
     expect(await prepush.treeId(process.cwd(), 1)).toBeNull()
@@ -274,6 +280,11 @@ describe('prepush-green bounds', () => {
     setPlatform('linux')
     const child = fakeChild()
     hooks.spawn = () => child
+    // the kill emits exit, so the bounded wait for a killed git ends at once
+    vi.mocked(process.kill).mockImplementation(() => {
+      child.emit('exit', null, 'SIGKILL')
+      return true
+    })
     expect(await prepush.repoRoot(process.cwd(), 50)).toBeNull()
     expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
   })
@@ -291,5 +302,94 @@ describe('prepush-green bounds', () => {
     }
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not remove temp index'))
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('EBUSY: resource busy or locked'))
+  })
+
+  for (const platform of ['linux', 'win32'] as const) {
+    it(`ends a runChecked check when a stop signal arrives (${platform})`, async () => {
+      setPlatform(platform)
+      const check = fakeChild()
+      const taskkill = vi.fn(() => ({ status: 0 }))
+      hooks.taskkill = taskkill
+      const started = new Promise<void>((resolve) => {
+        hooks.spawn = (args) => {
+          // storePath asks git for the common dir first; every other spawn is the check
+          if (args[0] === 'rev-parse') return exitingChild(0)
+          resolve()
+          return check
+        }
+      })
+      const exit = vi.fn()
+      const stop = prepush.stopOnSignals(exit)
+      try {
+        // a blank store skips the tree id, so the check is the first spawn after the store lookup
+        const env = { ...process.env, PREPUSH_GREEN_STORE: '' }
+        const pending = prepush.runChecked(process.cwd(), 'stop-signal', prepush.STATIC_LEG, [process.execPath, '-e', '0'], env)
+        await Promise.race([started, pending])
+        process.emit('SIGTERM')
+        expect(exit).toHaveBeenCalledWith(143)
+        if (platform === 'win32') {
+          expect(taskkill).toHaveBeenCalledWith(expect.arrayContaining([String(FAKE_PID)]), expect.anything())
+        } else {
+          expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+        }
+        check.emit('exit', null, 'SIGTERM')
+        expect(await pending).toBe(1)
+      } finally {
+        stop()
+      }
+    })
+  }
+
+  it('names the pid on stderr when taskkill fails, and still ends the top process', () => {
+    setPlatform('win32')
+    hooks.taskkill = () => ({ status: 1 })
+    const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const child = fakeChild()
+    prepush.killTree(child)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`pid ${FAKE_PID}`))
+    expect(child.kill).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends the process group on POSIX and writes no taskkill warning', () => {
+    setPlatform('linux')
+    const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    prepush.killTree(fakeChild())
+    expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('removes the temp index only after a killed snapshot git has exited', async () => {
+    setPlatform('win32')
+    const stalled = fakeChild()
+    const addStarted = new Promise<void>((resolve) => {
+      hooks.spawn = (args) => {
+        if (!args.includes('add')) return exitingChild(0, Buffer.from('/nonexistent-token-goat-test/.git\n'))
+        resolve()
+        return stalled
+      }
+    })
+    const killed = new Promise<void>((resolve) => {
+      hooks.taskkill = () => {
+        resolve()
+        return { status: 0 }
+      }
+    })
+    const removed = vi.fn()
+    fsHooks.rmSync = removed
+    try {
+      const pending = prepush.treeId(process.cwd())
+      await addStarted
+      // a chunk past the cap makes snapshotGit end its tree at once
+      stalled.stdout.emit('data', Buffer.alloc(64 * 1024 * 1024 + 1))
+      await killed
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(removed).not.toHaveBeenCalled()
+      stalled.emit('exit', null, 'SIGKILL')
+      expect(await pending).toBeNull()
+      const paths = removed.mock.calls.map((call) => call[0])
+      expect(paths).toEqual(expect.arrayContaining([expect.stringMatching(/token-goat-green-.*\.index$/), expect.stringMatching(/\.index\.lock$/)]))
+    } finally {
+      fsHooks.rmSync = undefined
+    }
   })
 })

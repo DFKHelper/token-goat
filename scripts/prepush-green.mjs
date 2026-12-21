@@ -33,6 +33,8 @@ export function recordOff(env) {
 export const SNAPSHOT_TIMEOUT_MS = 30_000
 // Bounds the Windows taskkill that ends a snapshot tree; a hung taskkill must not stall the gate.
 const TASKKILL_TIMEOUT_MS = 10_000
+// limit: wait for a killed snapshot git to exit; revisit-when: a temp index stays locked after a kill
+const KILL_EXIT_WAIT_MS = 2_000
 // limit: stdout past this fails the snapshot (never truncated); revisit-when a real listing reaches it
 const SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024
 const live = new Set()
@@ -46,6 +48,7 @@ export function killTree(child) {
     const res = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_TIMEOUT_MS, killSignal: 'SIGKILL' })
     // a failed or timed-out taskkill leaves the tree up: end the owned child and close its pipe
     if (res.status !== 0) {
+      process.stderr.write(`prepush-green: taskkill failed for pid ${child.pid} (${res.error?.code ?? res.status ?? res.signal}); its children may still run\n`)
       child.kill()
       child.stdout?.destroy()
     }
@@ -85,16 +88,29 @@ function snapshotGit(root, args, env, timeoutMs) {
     // owner: snapshotGit awaits it; dies when git exits, the timer ends its group, or the script exits
     const child = spawn('git', args, { cwd: root, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'ignore'] })
     const out = []
+    let ended = false
+    let exited = false
+    let exitWait = null
     const finish = (value) => {
       clearTimeout(timer)
+      clearTimeout(exitWait)
       resolve(value)
     }
-    const timer = setTimeout(() => {
+    // resolves only once the killed git has exited, so no caller removes a file git still holds
+    const endTree = () => {
+      if (ended) return
+      ended = true
       killTree(child)
-      finish(null)
-    }, timeoutMs)
+      if (exited) return finish(null)
+      child.once('exit', () => finish(null))
+      exitWait = setTimeout(() => finish(null), KILL_EXIT_WAIT_MS)
+    }
+    const timer = setTimeout(endTree, timeoutMs)
     live.add(child)
-    child.once('exit', () => live.delete(child))
+    child.once('exit', () => {
+      exited = true
+      live.delete(child)
+    })
     let bytes = 0
     child.stdout.on('data', (chunk) => {
       bytes += chunk.length
@@ -102,12 +118,11 @@ function snapshotGit(root, args, env, timeoutMs) {
         out.push(chunk)
         return
       }
-      killTree(child)
+      endTree()
       child.stdout.destroy()
-      finish(null)
     })
     child.on('error', () => finish(null))
-    child.on('close', (code) => finish(code === 0 ? Buffer.concat(out).toString('utf8').trim() : null))
+    child.on('close', (code) => finish(code === 0 && !ended ? Buffer.concat(out).toString('utf8').trim() : null))
   })
 }
 
@@ -137,11 +152,13 @@ export async function treeId(root, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
   } catch {
     return null
   } finally {
-    try {
-      rmSync(tmp, { force: true })
-    } catch (err) {
-      // a temp index a killed git still holds can stay behind on Windows; nothing sweeps it yet
-      process.stderr.write(`prepush-green: could not remove temp index ${tmp}: ${err.message}\n`)
+    // a killed git can hold the temp index or its lock; snapshotGit waits for its exit first
+    for (const file of [tmp, `${tmp}.lock`]) {
+      try {
+        rmSync(file, { force: true })
+      } catch (err) {
+        process.stderr.write(`prepush-green: could not remove temp index ${file}: ${err.message}\n`)
+      }
     }
   }
 }
@@ -266,8 +283,19 @@ export async function runChecked(root, name, leg, cmd, env = process.env, publis
     return 0
   }
   const win = process.platform === 'win32'
-  const res = spawnSync(win ? cmd.map(quoteWin).join(' ') : cmd[0], win ? [] : cmd.slice(1), { cwd: root ?? process.cwd(), stdio: 'inherit', shell: win, env })
-  if (res.status !== 0) return res.status ?? 1
+  // async, not spawnSync: stopOnSignals ends only live children; detached lets killTree reach the group
+  const status = await new Promise((resolve) => {
+    // owner: runChecked awaits it; dies when it exits or a stop signal ends its group
+    const child = spawn(win ? cmd.map(quoteWin).join(' ') : cmd[0], win ? [] : cmd.slice(1), { cwd: root ?? process.cwd(), stdio: 'inherit', shell: win, env, detached: !win })
+    live.add(child)
+    const settle = (code) => {
+      live.delete(child)
+      resolve(code)
+    }
+    child.once('error', () => settle(1))
+    child.once('exit', (code) => settle(code ?? 1))
+  })
+  if (status !== 0) return status
   if (before && parts && store && (await treeId(root)) === before) {
     try {
       // globalSetup can rebuild a stale dist/ during the run, so the record names the bundle left after it
