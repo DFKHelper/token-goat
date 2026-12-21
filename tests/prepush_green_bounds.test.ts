@@ -3,7 +3,7 @@ import * as childProcess from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type * as nodeFs from 'node:fs'
 import * as prepush from '../scripts/prepush-green.mjs'
 
@@ -39,6 +39,9 @@ function fakeChild(pid: number | undefined = FAKE_PID) {
     pid,
     stdout: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
     kill: vi.fn(() => true),
+    // as on a real ChildProcess, set before exit is emitted; win32 killTree reads both to skip an exited pid
+    exitCode: null as number | null,
+    signalCode: null as string | null,
   })
   made.push(child)
   return child
@@ -137,6 +140,20 @@ describe('prepush-green bounds', () => {
     expect(timeouts).toEqual([expect.any(Number)])
     expect(child.kill).toHaveBeenCalledTimes(1)
     expect(child.stdout.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles a snapshot git whose timeout kill throws, so treeId still resolves', async () => {
+    setPlatform('win32')
+    const child = fakeChild()
+    // the kill emits exit before it throws, so the snapshot settles without waiting out the exit bound
+    hooks.taskkill = () => {
+      child.emit('exit', null)
+      throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' })
+    }
+    hooks.spawn = () => child
+    const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    expect(await prepush.treeId(process.cwd(), 1)).toBeNull()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('snapshot git could not be ended'))
   })
 
   it('ends treeId with null when the index lookup fails, rather than hashing HEAD without the staged file', async () => {
@@ -349,7 +366,13 @@ describe('prepush-green bounds', () => {
   it('ends a runChecked check that outlives its deadline, and fails it naming the check', async () => {
     setPlatform('linux')
     const check = fakeChild()
-    hooks.spawn = (args) => (args[0] === 'rev-parse' ? exitingChild(0) : check)
+    const started = new Promise<void>((resolve) => {
+      hooks.spawn = (args) => {
+        if (args[0] === 'rev-parse') return exitingChild(0)
+        resolve()
+        return check
+      }
+    })
     // the kill emits exit, so the check settles on the kill and not on a clock
     vi.mocked(process.kill).mockImplementation(() => {
       check.emit('exit', null, 'SIGKILL')
@@ -365,6 +388,8 @@ describe('prepush-green bounds', () => {
       void settled.then((code) => {
         outcome = code
       })
+      // the check is spawned before the clock moves, so its deadline timer is armed when time advances
+      await started
       // advancing past the deadline fires it; a timer that never fires leaves outcome unset
       await vi.advanceTimersByTimeAsync(deadlineMs + 1)
       expect(outcome).toBe(124)
@@ -376,24 +401,227 @@ describe('prepush-green bounds', () => {
     }
   })
 
-  it('keeps a snapshot git in the live set until its pipes close, so a stop after its exit still ends the tree', async () => {
+  for (const platform of ['linux', 'win32'] as const) {
+    it(`settles an overdue check whose kill never emits exit (${platform})`, async () => {
+      setPlatform(platform)
+      const taskkill = vi.fn(() => ({ status: 0 }))
+      hooks.taskkill = taskkill
+      const check = fakeChild()
+      const started = new Promise<void>((resolve) => {
+        hooks.spawn = (args) => {
+          if (args[0] === 'rev-parse') return exitingChild(0)
+          resolve()
+          return check
+        }
+      })
+      const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+      const env = { ...process.env, PREPUSH_GREEN_STORE: '' }
+      const deadlineMs = 50
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let outcome: number | undefined
+        const settled = prepush.runChecked(process.cwd(), 'kill-no-exit', prepush.STATIC_LEG, [process.execPath, '-e', '0'], env, undefined, deadlineMs)
+        void settled.then((code) => {
+          outcome = code
+        })
+        await started
+        await vi.advanceTimersByTimeAsync(deadlineMs)
+        // the kill went out and no exit followed, so the reap bound is the only timer left to fire
+        await vi.runOnlyPendingTimersAsync()
+        expect(outcome).toBe(124)
+        // the kill reached its seam before the row settled without an exit
+        if (platform === 'win32') {
+          expect(taskkill).toHaveBeenCalledWith(['/T', '/F', '/PID', String(FAKE_PID)], expect.anything())
+        } else {
+          expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+        }
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('did not exit after the kill'))
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`pid ${FAKE_PID} may survive`))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it(`settles an overdue check whose kill throws (${platform})`, async () => {
+      setPlatform(platform)
+      const taskkill = vi.fn(() => {
+        throw new Error('taskkill could not start')
+      })
+      if (platform === 'win32') {
+        hooks.taskkill = taskkill
+      } else {
+        vi.mocked(process.kill).mockImplementation(() => {
+          throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+        })
+      }
+      const check = fakeChild()
+      const started = new Promise<void>((resolve) => {
+        hooks.spawn = (args) => {
+          if (args[0] === 'rev-parse') return exitingChild(0)
+          resolve()
+          return check
+        }
+      })
+      const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+      const env = { ...process.env, PREPUSH_GREEN_STORE: '' }
+      const deadlineMs = 50
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let outcome: number | undefined
+        const settled = prepush.runChecked(process.cwd(), 'kill-throws', prepush.STATIC_LEG, [process.execPath, '-e', '0'], env, undefined, deadlineMs)
+        void settled.then((code) => {
+          outcome = code
+        })
+        await started
+        await vi.advanceTimersByTimeAsync(deadlineMs)
+        await vi.runOnlyPendingTimersAsync()
+        expect(outcome).toBe(124)
+        // the throw came from the kill seam, so the kill was reached before the row settled
+        if (platform === 'win32') {
+          expect(taskkill).toHaveBeenCalledWith(['/T', '/F', '/PID', String(FAKE_PID)], expect.anything())
+        } else {
+          expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+        }
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be ended'))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  }
+
+  for (const platform of ['linux', 'win32'] as const) {
+    it(`${platform === 'win32' ? 'sends no taskkill to' : 'still signals the group of'} a child that already exited (${platform})`, () => {
+      setPlatform(platform)
+      const taskkill = vi.fn(() => ({ status: 0 }))
+      hooks.taskkill = taskkill
+      const exited = fakeChild()
+      exited.exitCode = 0
+      const signalled = fakeChild()
+      signalled.signalCode = 'SIGTERM'
+      prepush.killTree(exited)
+      prepush.killTree(signalled)
+      if (platform === 'win32') {
+        // taskkill names a pid by number, so an exited pid may name another process by now
+        expect(taskkill).not.toHaveBeenCalled()
+        expect(process.kill).not.toHaveBeenCalled()
+      } else {
+        // a POSIX group outlives an exited leader while a member lives, so both children are signaled
+        expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+        expect(process.kill).toHaveBeenCalledTimes(2)
+      }
+      expect(exited.kill).not.toHaveBeenCalled()
+      expect(signalled.kill).not.toHaveBeenCalled()
+    })
+  }
+
+  it('clears a runChecked check deadline timer when the check exits on its own', async () => {
     setPlatform('linux')
-    const child = fakeChild()
-    hooks.spawn = () => child
-    const pending = prepush.repoRoot(process.cwd(), 60_000)
-    // the git exits while a grandchild may still hold its pipes, so its tree stays owned until close
-    child.emit('exit', 0, null)
+    const check = fakeChild()
+    const started = new Promise<void>((resolve) => {
+      hooks.spawn = (args) => {
+        if (args[0] === 'rev-parse') return exitingChild(0)
+        resolve()
+        return check
+      }
+    })
+    const env = { ...process.env, PREPUSH_GREEN_STORE: '' }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const pending = prepush.runChecked(process.cwd(), 'exits-on-its-own', prepush.STATIC_LEG, [process.execPath, '-e', '0'], env, undefined, 60_000)
+      await started
+      expect(vi.getTimerCount()).toBe(1)
+      check.emit('exit', 0, null)
+      expect(await pending).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  for (const platform of ['linux', 'win32'] as const) {
+    it(`keeps a snapshot git in the live set until its pipes close, so a stop after its exit ${platform === 'win32' ? 'sends no kill' : 'still ends the tree'} (${platform})`, async () => {
+      setPlatform(platform)
+      const taskkill = vi.fn(() => ({ status: 0 }))
+      hooks.taskkill = taskkill
+      const child = fakeChild()
+      hooks.spawn = () => child
+      const pending = prepush.repoRoot(process.cwd(), 60_000)
+      // the git has exited, but its group may still hold a member; win32 never signals an exited pid
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+      const exit = vi.fn()
+      const stop = prepush.stopOnSignals(exit)
+      try {
+        process.emit('SIGTERM')
+        expect(exit).toHaveBeenCalledWith(143)
+        if (platform === 'win32') {
+          expect(taskkill).not.toHaveBeenCalled()
+        } else {
+          expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+        }
+      } finally {
+        stop()
+      }
+      child.emit('close', 0)
+      expect(await pending).toBeNull()
+    })
+  }
+
+  it('drops a check whose spawn failed from the live set once its close follows the error', async () => {
+    setPlatform('linux')
+    const check = fakeChild()
+    const started = new Promise<void>((resolve) => {
+      hooks.spawn = (args) => {
+        if (args[0] === 'rev-parse') return exitingChild(0)
+        resolve()
+        return check
+      }
+    })
+    const env = { ...process.env, PREPUSH_GREEN_STORE: '' }
+    const pending = prepush.runChecked(process.cwd(), 'spawn-fails', prepush.STATIC_LEG, ['no-such-check'], env, undefined, 60_000)
+    await started
+    // Node emits 'error' then 'close' for a failed spawn (ENOENT) and never 'exit'
+    check.emit('error', Object.assign(new Error('spawn no-such-check ENOENT'), { code: 'ENOENT' }))
+    check.emit('close', -2, null)
+    expect(await pending).toBe(1)
     const exit = vi.fn()
     const stop = prepush.stopOnSignals(exit)
     try {
       process.emit('SIGTERM')
       expect(exit).toHaveBeenCalledWith(143)
-      expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
+      expect(process.kill).not.toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
     } finally {
       stop()
     }
-    child.emit('close', 0)
-    expect(await pending).toBeNull()
+  })
+
+  it('ends the second live tree when the first kill throws, and names the error code once', async () => {
+    setPlatform('linux')
+    const first = fakeChild(FAKE_PID)
+    const second = fakeChild(FAKE_PID - 1)
+    const children = [first, second]
+    hooks.spawn = () => children.shift()
+    const pendingFirst = prepush.repoRoot(process.cwd(), 60_000)
+    const pendingSecond = prepush.repoRoot(process.cwd(), 60_000)
+    vi.mocked(process.kill).mockImplementation((pid) => {
+      if (pid === -FAKE_PID) throw Object.assign(new Error('kill refused'), { code: 'EPERM' })
+      return true
+    })
+    const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const exit = vi.fn()
+    const stop = prepush.stopOnSignals(exit)
+    try {
+      process.emit('SIGTERM')
+      expect(exit).toHaveBeenCalledWith(143)
+      expect(process.kill).toHaveBeenCalledWith(-(FAKE_PID - 1), 'SIGKILL')
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('EPERM'))
+    } finally {
+      stop()
+    }
+    for (const child of [first, second]) child.emit('close', 0)
+    expect(await pendingFirst).toBeNull()
+    expect(await pendingSecond).toBeNull()
   })
 
   it('names the pid on stderr when taskkill fails, and still ends the top process', () => {
@@ -412,6 +640,35 @@ describe('prepush-green bounds', () => {
     prepush.killTree(fakeChild())
     expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
     expect(warn).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(process.platform === 'win32')('a real group kill ends a detached shell and the sleep it backgrounds', async () => {
+    // the beforeEach stub would hide the real signal, so this row restores the real process.kill
+    vi.mocked(process.kill).mockRestore()
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false
+        throw err
+      }
+    }
+    // detached makes the shell its own group leader, so the group kill reaches the sleep it backgrounds
+    const leader = childProcess.spawn('sh', ['-c', 'sleep 30 & echo $!; wait'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    onTestFinished(() => {
+      // ends the group on every exit, including a timeout that abandons this body
+      if (leader.exitCode === null && leader.signalCode === null) prepush.killTree(leader)
+    })
+    const exited = new Promise<void>((resolve) => leader.once('exit', () => resolve()))
+    const grandchild = await new Promise<number>((resolve) => {
+      leader.stdout.once('data', (chunk: Buffer) => resolve(Number(chunk.toString().trim())))
+    })
+    expect(alive(grandchild)).toBe(true)
+    prepush.killTree(leader)
+    await exited
+    // a zombie not yet reaped by init still answers kill(pid, 0), so the poll is bounded
+    await vi.waitFor(() => expect(alive(grandchild)).toBe(false), { timeout: 5_000, interval: 25 })
   })
 
   it('removes the temp index only after a killed snapshot git has exited', async () => {

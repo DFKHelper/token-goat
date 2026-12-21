@@ -33,18 +33,20 @@ export function recordOff(env) {
 export const SNAPSHOT_TIMEOUT_MS = 30_000
 // Bounds the Windows taskkill that ends a snapshot tree; a hung taskkill must not stall the gate.
 const TASKKILL_TIMEOUT_MS = 10_000
-// limit: wait for a killed snapshot git to exit; revisit-when: a temp index stays locked after a kill
+// limit: wait for a killed git or check to exit; revisit-when: a temp index stays locked after a kill
 const KILL_EXIT_WAIT_MS = 2_000
 // limit: stdout past this fails the snapshot (never truncated); revisit-when a real listing reaches it
 const SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024
 const live = new Set()
 // A snapshot git left running keeps its clean filter alive, so every live tree is ended on exit.
-process.on('exit', () => { for (const child of live) killTree(child) })
+process.on('exit', endLive)
 
 export function killTree(child) {
   // -0 and -1 name the caller's own group and every process: signal only a real child pid
   if (!(Number.isInteger(child.pid) && child.pid > 1)) return
   if (process.platform === 'win32') {
+    // an exited child's pid may name another process by now, so taskkill never targets it
+    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return
     const res = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_TIMEOUT_MS, killSignal: 'SIGKILL' })
     // a failed or timed-out taskkill leaves the tree up: end the owned child and close its pipe
     if (res.status !== 0) {
@@ -54,6 +56,7 @@ export function killTree(child) {
     }
     return
   }
+  // POSIX signals the group: it outlives an exited leader while a member lives
   try {
     process.kill(-child.pid, 'SIGKILL')
   } catch (err) {
@@ -61,11 +64,22 @@ export function killTree(child) {
   }
 }
 
+// Ends each live tree in turn; a tree whose kill throws is named on one stderr line and the rest still end.
+function endLive() {
+  for (const child of [...live]) {
+    live.delete(child)
+    try {
+      killTree(child)
+    } catch (err) {
+      process.stderr.write(`prepush-green: pid ${child.pid} could not be ended (${err?.code ?? 'no error code'}); its children may still run\n`)
+    }
+  }
+}
 // Ends every owned tree when the gate is interrupted; the returned function removes the handlers.
 export function stopOnSignals(exit = process.exit) {
   const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => {
     const onSignal = () => {
-      for (const child of live) killTree(child)
+      endLive()
       exit(128 + constants.signals[signal])
     }
     process.on(signal, onSignal)
@@ -100,7 +114,11 @@ function snapshotGit(root, args, env, timeoutMs) {
     const endTree = () => {
       if (ended) return
       ended = true
-      killTree(child)
+      try {
+        killTree(child)
+      } catch (err) {
+        process.stderr.write(`prepush-green: snapshot git could not be ended (${err.code ?? err.message}); its children may still run\n`)
+      }
       if (exited) return finish(null)
       child.once('exit', () => finish(null))
       exitWait = setTimeout(() => finish(null), KILL_EXIT_WAIT_MS)
@@ -154,7 +172,7 @@ export async function treeId(root, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
   } catch {
     return null
   } finally {
-    // a killed git can hold the temp index or its lock; snapshotGit waits for its exit first
+    // a killed git can hold the temp index or its lock; snapshotGit waits at most KILL_EXIT_WAIT_MS for it
     for (const file of [tmp, `${tmp}.lock`]) {
       try {
         rmSync(file, { force: true })
@@ -271,9 +289,7 @@ export function recordGreen(store, tree, parts, names, now = Date.now()) {
 
 const quoteWin = (a) => (/^[\w./:=@+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
 
-// the hook's fast-guards took 82.51 s for 3405 tests on this host; 650 s is about eight times that
-
-// limit: a check running past this bound is killed and fails; revisit-when: a measured check nears 650 s
+// limit: checks past 650 s are killed (fast-guards: 82.51 s, 3405 tests); revisit-when: a check nears 650 s
 const CHECK_DEADLINE_MS = 650_000
 // Resolves to 0 when a green record covers the check unrun or the command passes, else its exit code.
 export async function runChecked(root, name, leg, cmd, env = process.env, publish, deadlineMs = CHECK_DEADLINE_MS) {
@@ -296,19 +312,40 @@ export async function runChecked(root, name, leg, cmd, env = process.env, publis
     live.add(child)
     // a check past its deadline is ended with its tree and fails, so a hung check cannot stall the gate
     let overdue = false
-    const timer = setTimeout(() => {
-      overdue = true
-      killTree(child)
-    }, deadlineMs)
-    const settle = (code) => {
+    let done = false
+    let timer = null
+    let reap = null
+    const settle = (code, reaped = false) => {
+      if (done) return
+      done = true
       clearTimeout(timer)
-      live.delete(child)
+      clearTimeout(reap)
       if (!overdue) return resolve(code)
+      if (reaped) {
+        process.stderr.write(`prepush-green: ${name} exceeded its ${deadlineMs / 1000} s deadline and did not exit after the kill\n`)
+        process.stderr.write(`prepush-green: pid ${child.pid} may survive; end it by hand\n`)
+        return resolve(124)
+      }
       process.stderr.write(`prepush-green: ${name} exceeded its ${deadlineMs / 1000} s deadline and was killed\n`)
       resolve(124)
     }
+    timer = setTimeout(() => {
+      overdue = true
+      // a kill that yields no exit, or throws, still settles once KILL_EXIT_WAIT_MS passes
+      reap = setTimeout(() => settle(124, true), KILL_EXIT_WAIT_MS)
+      try {
+        killTree(child)
+      } catch (err) {
+        process.stderr.write(`prepush-green: ${name} could not be ended (${err.code ?? err.message}); its children may still run\n`)
+      }
+    }, deadlineMs)
     child.once('error', () => settle(1))
-    child.once('exit', (code) => settle(code ?? 1))
+    child.once('exit', (code) => {
+      live.delete(child)
+      settle(code ?? 1)
+    })
+    // a spawn 'error' emits 'close' but never 'exit', so 'close' also drops the child from live
+    child.once('close', () => live.delete(child))
   })
   if (status !== 0) return status
   if (before && parts && store && (await treeId(root)) === before) {

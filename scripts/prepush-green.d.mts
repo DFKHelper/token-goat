@@ -17,7 +17,7 @@ export interface GreenEntry extends KeyParts {
 export function reuseOff(env: Record<string, string | undefined>): boolean
 export function recordOff(env: Record<string, string | undefined>): boolean
 export const SNAPSHOT_TIMEOUT_MS: number
-export function killTree(child: { pid?: number; kill?: () => unknown; stdout?: { destroy(): unknown } | null }): void
+export function killTree(child: { pid?: number; kill?: () => unknown; stdout?: { destroy(): unknown } | null; exitCode?: number | null; signalCode?: string | null }): void
 export function stopOnSignals(exit?: (code: number) => unknown): () => void
 export function repoRoot(cwd: string, timeoutMs?: number): Promise<string | null>
 export function treeId(root: string | null, timeoutMs?: number): Promise<string | null>
