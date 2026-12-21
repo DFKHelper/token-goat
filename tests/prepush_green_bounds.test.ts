@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import * as childProcess from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -141,6 +141,15 @@ describe('prepush-green bounds', () => {
     expect(await prepush.treeId(dir)).toMatch(/^[0-9a-f]{40,64}$/)
   })
 
+  it('a flagged root file leaves no tree id when treeId runs from a subfolder', async () => {
+    const dir = makeRepo()
+    const sub = path.join(dir, 'pkg')
+    mkdirSync(sub)
+    // git add -A skips assume-unchanged entries, so the flag scan must cover the whole repo, not the subfolder
+    git(dir, 'update-index', '--assume-unchanged', 'tracked.txt')
+    expect(await prepush.treeId(sub)).toBeNull()
+  })
+
   it('refuses a listing past the stdout cap: treeId is null, and the git child is ended, not hashed truncated', async () => {
     const dir = makeRepo()
     const listings: Array<ReturnType<typeof exitingChild>> = []
@@ -189,14 +198,14 @@ describe('prepush-green bounds', () => {
       stop()
     }
     child.emit('close', null)
-    expect(await pending).toBe(process.cwd())
+    expect(await pending).toBeNull()
   })
 
-  it('bounds the repo-root lookup: a git that never answers is ended and the cwd is returned', async () => {
+  it('bounds the repo-root lookup: a git that never answers is ended and no root is returned', async () => {
     setPlatform('linux')
     const child = fakeChild()
     hooks.spawn = () => child
-    expect(await prepush.repoRoot(process.cwd(), 50)).toBe(process.cwd())
+    expect(await prepush.repoRoot(process.cwd(), 50)).toBeNull()
     expect(process.kill).toHaveBeenCalledWith(-FAKE_PID, 'SIGKILL')
   })
 

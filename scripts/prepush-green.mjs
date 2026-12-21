@@ -73,9 +73,9 @@ export function stopOnSignals(exit = process.exit) {
   }
 }
 
-// Resolves the repo root, or cwd when git does not answer within timeoutMs.
+// Resolves the repo root, or null when git does not answer within timeoutMs; a cwd fallback is never used.
 export async function repoRoot(cwd, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
-  return (await snapshotGit(cwd, ['rev-parse', '--show-toplevel'], process.env, timeoutMs)) ?? cwd
+  return snapshotGit(cwd, ['rev-parse', '--show-toplevel'], process.env, timeoutMs)
 }
 
 // Runs one git call for a snapshot: null on failure, or at timeoutMs with its whole tree ended.
@@ -112,11 +112,12 @@ function snapshotGit(root, args, env, timeoutMs) {
 
 /** Tree id of the working tree; null on failure or timeout (never touches the real index). */
 export async function treeId(root, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
+  if (!root) return null
   const run = (args, env) => snapshotGit(root, args, env, timeoutMs)
   const gitDir = await run(['rev-parse', '--path-format=absolute', '--git-dir'])
   if (!gitDir) return null
-  // git add -A skips assume-unchanged and skip-worktree entries, so an edit to one never moves the id
-  const flagged = await run(['ls-files', '-v'])
+  // git add -A skips assume-unchanged and skip-worktree entries, so the :/ scan finds every flagged file
+  const flagged = await run(['ls-files', '-v', '--', ':/'])
   if (flagged === null || /^(?:[a-z]|S) /m.test(flagged)) return null
   const tmp = path.join(gitDir, `token-goat-green-${process.pid}-${randomBytes(4).toString('hex')}.index`)
   try {
@@ -182,9 +183,10 @@ export function keyParts(root, leg, env = process.env) {
   return { leg, platform: process.platform, node: process.version, root: normRoot(root), deps, dist, env: sha256(envLines.join('\n')) }
 }
 
-/** @param {string} root @returns {Promise<string | null>} the record file; null when git is silent */
+/** @param {string | null} root @returns {Promise<string | null>} the record file; null when git is silent */
 export async function storePath(root, env = process.env, timeoutMs = SNAPSHOT_TIMEOUT_MS) {
   if (env.PREPUSH_GREEN_STORE) return env.PREPUSH_GREEN_STORE
+  if (!root) return null
   const args = ['rev-parse', '--path-format=absolute', '--git-common-dir']
   const common = await snapshotGit(root, args, process.env, timeoutMs)
   return common ? path.join(common, 'token-goat-prepush', 'green.json') : null
@@ -263,7 +265,7 @@ export async function runChecked(root, name, leg, cmd, env = process.env, publis
     return 0
   }
   const win = process.platform === 'win32'
-  const res = spawnSync(win ? cmd.map(quoteWin).join(' ') : cmd[0], win ? [] : cmd.slice(1), { cwd: root, stdio: 'inherit', shell: win, env })
+  const res = spawnSync(win ? cmd.map(quoteWin).join(' ') : cmd[0], win ? [] : cmd.slice(1), { cwd: root ?? process.cwd(), stdio: 'inherit', shell: win, env })
   if (res.status !== 0) return res.status ?? 1
   if (before && parts && store && (await treeId(root)) === before) {
     try {
