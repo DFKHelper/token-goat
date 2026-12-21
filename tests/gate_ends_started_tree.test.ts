@@ -77,3 +77,22 @@ describe('a command that leaves a background child behind', () => {
     expect(processAlive(pid as number), 'the plain run does not own the tree').toBe(true)
   })
 })
+
+describe('a run with no tool filter that sets endTreeAfterExit', () => {
+  const endsName = 'the child is gone after the run returns (not on macOS or Windows without bash.exe)'
+  it.skipIf(!platformCanEnd || noWindowsBash)(endsName, async () => {
+    const code = await run(backgroundCommand(), { endTreeAfterExit: true })
+    const pid = recordedPid()
+    expect(code, 'the verdict stays a pass').toBe(0)
+    expect(pid, 'the sleeper recorded its pid').toBeTypeOf('number')
+    expect(processAlive(pid as number), 'the background child is not alive after the run returns').toBe(false)
+  })
+
+  const plainName = 'a run without the option leaves the child alone (not on Windows without bash.exe)'
+  it.skipIf(noWindowsBash)(plainName, async () => {
+    const code = await run(backgroundCommand())
+    const pid = recordedPid()
+    expect(code).toBe(0)
+    expect(processAlive(pid as number), 'the unfiltered run does not own the tree').toBe(true)
+  })
+})

@@ -14,7 +14,7 @@ import { deliveredOutputBytes } from './delivery_cap.js'
 import { displaySafeText } from './paths.js'
 import { adaptPowerShellCommand } from './powershell_compat.js'
 import { powerShellCommandArgs, resolvePowerShell, wrappedShell } from './shell.js' // tg-powershell-output-unread: runs the user's own command, not a token-goat process query
-import { type KillResult, spawnOwned } from './process_tree.js'
+import { type KillResult, type OwnedChild, spawnOwned } from './process_tree.js'
 import { recordStat } from './stats.js'
 import { PassthroughFilter } from './tool_filters/generic.js'
 import {
@@ -257,7 +257,7 @@ export async function run(command: string, opts: RunOptions = {}): Promise<numbe
     if ((opts.maxTokens ?? 0) > 0 || opts.quietSuccess) {
       return wrapAndCompress(command, argv, new PassthroughFilter(), timeout, resolveProfile(opts.compressionProfile), opts)
     }
-    return passthrough(command, timeout, opts.cwd, opts.env, opts.nativeShell, opts.shellType, opts.rawStdin)
+    return passthrough(command, timeout, opts.cwd, opts.env, opts.nativeShell, opts.shellType, opts.rawStdin, opts.endTreeAfterExit)
   }
   return wrapAndCompress(command, argv, filter, timeout, resolveProfile(opts.compressionProfile), opts)
 }
@@ -278,6 +278,12 @@ export function runRaw(
   return passthrough(command, timeout, undefined, undefined, nativeShell, shellType, rawStdin)
 }
 
+/** Settles a closed owned child: ends its leftovers when the caller owns the tree, then drops the hooks. */
+function settleOwned(owned: OwnedChild, endTreeAfterExit: boolean | undefined): void {
+  if (endTreeAfterExit === true) owned.endLeftovers()
+  owned.release()
+}
+
 /** Run *command* with no compression, inheriting the parent's stdout and stderr. The command runs as an owned process tree (see {@link spawnOwned}): the timeout kills the shell and everything it started, not just the shell. */
 async function passthrough(
   command: string,
@@ -287,6 +293,7 @@ async function passthrough(
   nativeShell?: boolean,
   shellType?: string,
   rawStdin?: boolean,
+  endTreeAfterExit?: boolean,
 ): Promise<number> {
   const { file, args, shell, cmdEnv, origin } = spawnTarget(command, nativeShell, shellType)
   const owned = spawnOwned(file, args, { cwd, shell, env: mergeSpawnEnv(env, cmdEnv), stdio: [childStdin(rawStdin, 'inherit'), 'inherit', 'inherit'] })
@@ -301,7 +308,7 @@ async function passthrough(
     owned.child.once('close', (code, signal) => resolve({ code, signal }))
   })
   clearTimeout(timeoutHandle)
-  owned.release()
+  settleOwned(owned, endTreeAfterExit)
   if (timedOut) return 124
   // A spawn failure (ENOENT) leaves no status; exit 127 like a shell's "command not found" instead of reporting success.
   if (result.error) {
@@ -407,8 +414,7 @@ async function wrapAndCompress(
   heartbeat.stop()
   clearTimeout(timeoutHandle)
   clearTimeout(drainTimer)
-  if (opts.endTreeAfterExit === true) owned.endLeftovers()
-  owned.release()
+  settleOwned(owned, opts.endTreeAfterExit)
   // Release the caller's stdin explicitly instead of relying on the pipe's own cleanup, so a library caller's event loop is never held open by it.
   if (child.stdin) {
     process.stdin.unpipe(child.stdin)
