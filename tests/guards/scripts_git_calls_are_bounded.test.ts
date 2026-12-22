@@ -12,7 +12,7 @@ import { pinnedPopulation } from './population.js'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..', '..')
 const SCRIPTS_DIR = path.join(REPO, 'scripts')
-const SOURCE = /\.(?:ts|mts|cts|mjs|js)$/
+const SOURCE = /\.(?:ts|mts|cts|mjs|cjs|js)$/
 const SYNC_STARTS = new Set(['spawnSync', 'execFileSync', 'execSync'])
 
 export interface UnboundedGitStart {
@@ -56,8 +56,36 @@ function timeoutProblem(options: ts.Expression | undefined): string | undefined 
     else if (ts.isShorthandPropertyAssignment(p)) props.set(p.name.text, undefined)
   }
   if (!props.has('timeout')) return 'no timeout'
+  const timeout = props.get('timeout')
+  if (timeout !== undefined && ts.isNumericLiteral(timeout) && Number(timeout.text) === 0) return 'timeout: 0 never fires'
   const signal = props.get('killSignal')
   if (!signal || !ts.isStringLiteralLike(signal) || signal.text !== 'SIGKILL') return "no killSignal: 'SIGKILL'"
+  return undefined
+}
+
+const CHILD_PROCESS = new Set(['child_process', 'node:child_process'])
+
+/** Local names an import binds to a synchronous start, so `import { spawnSync as run }` is judged as spawnSync. */
+function childProcessAliases(sf: ts.SourceFile): Map<string, string> {
+  const aliases = new Map<string, string>()
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || !CHILD_PROCESS.has(st.moduleSpecifier.text)) continue
+    const bindings = st.importClause?.namedBindings
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const el of bindings.elements) {
+        const imported = (el.propertyName ?? el.name).text
+        if (SYNC_STARTS.has(imported)) aliases.set(el.name.text, imported)
+      }
+    }
+  }
+  return aliases
+}
+
+/** The synchronous start a call makes: a bare or aliased name, or a member of a namespace import (`cp.spawnSync`). */
+function syncCallee(call: ts.CallExpression, aliases: ReadonlyMap<string, string>): string | undefined {
+  const callee = call.expression
+  if (ts.isIdentifier(callee)) return aliases.get(callee.text) ?? (SYNC_STARTS.has(callee.text) ? callee.text : undefined)
+  if (ts.isPropertyAccessExpression(callee) && SYNC_STARTS.has(callee.name.text)) return callee.name.text
   return undefined
 }
 
@@ -72,13 +100,13 @@ export function unboundedGitStarts(code: string, file: string): UnboundedGitStar
     ts.forEachChild(node, collect)
   }
   collect(sf)
+  const aliases = childProcessAliases(sf)
   const out: UnboundedGitStart[] = []
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && SYNC_STARTS.has(node.expression.text)) {
-      const name = node.expression.text
-      const args = node.arguments
-      if (isGitProgram(args[0], gitIdents, name)) {
-        const reason = timeoutProblem(name === 'execSync' ? args[1] : args[2])
+    if (ts.isCallExpression(node)) {
+      const name = syncCallee(node, aliases)
+      if (name !== undefined && isGitProgram(node.arguments[0], gitIdents, name)) {
+        const reason = timeoutProblem(name === 'execSync' ? node.arguments[1] : node.arguments[2])
         if (reason !== undefined) out.push({ line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, name, reason })
       }
     }
@@ -89,6 +117,11 @@ export function unboundedGitStarts(code: string, file: string): UnboundedGitStar
 }
 
 describe('git starts in scripts/ are bounded', () => {
+  // Provenance: HAND-DERIVED. The .cjs extension is the one the guard's source filter names; a script in that form is a source too.
+  it.each(['scripts/hook.cjs', 'scripts/hook.mjs', 'scripts/hook.ts'])('lists %s as a script source', (rel) => {
+    expect(SOURCE.test(rel)).toBe(true)
+  })
+
   it('every synchronous git start in scripts/ names a timeout that SIGKILLs it', () => {
     const files = pinnedPopulation({
       what: 'source files under scripts/',
@@ -117,6 +150,13 @@ describe('git starts in scripts/ are bounded', () => {
     ["const exe = gitExecutable(cwd)\nspawnSync(exe, ['status'], { cwd, timeout: 5_000, killSignal: 'SIGKILL' })", 0],
     ["spawnSync('npm', ['ci'], { cwd })", 0],
     ["spawn('git', ['status'], { detached: true })", 0],
+    ["spawnSync('git', ['status'], { cwd, timeout: 0, killSignal: 'SIGKILL' })", 1],
+    ["import { spawnSync as run } from 'node:child_process'\nrun('git', ['status'], { cwd })", 1],
+    ["import { spawnSync as run } from 'node:child_process'\nrun('git', ['status'], { cwd, timeout: 5_000, killSignal: 'SIGKILL' })", 0],
+    ["import * as cp from 'node:child_process'\ncp.spawnSync('git', ['status'], { cwd })", 1],
+    ["import * as cp from 'node:child_process'\ncp.spawnSync('git', ['status'], { cwd, timeout: 5_000, killSignal: 'SIGKILL' })", 0],
+    ["execFileSync('git', ['rev-parse', 'HEAD'], { timeout: 5_000 })", 1],
+    ["import { spawnSync as run } from 'node:child_process'\nrun('npm', ['ci'], { cwd })", 0],
     ["// spawnSync('git', ['status'])\nconst x = 1", 0],
   ])('the scan finds %s to have %i unbounded git start(s)', (source, expected) => {
     expect(unboundedGitStarts(source, 'fixture.mjs')).toHaveLength(expected)

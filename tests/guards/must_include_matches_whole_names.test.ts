@@ -28,6 +28,10 @@ describe('pinnedPopulation mustInclude matches whole names', () => {
     expect(() => pinnedPopulation(spec(['src/a.ts::backupFile(mcpPath)'], ['backupFile']))).not.toThrow()
   })
 
+  it('accepts a needle whose first occurrence is inside a longer name and whose later occurrence is whole', () => {
+    expect(() => pinnedPopulation(spec(['src/mcp_cli.ts (cli.ts)'], ['cli.ts']))).not.toThrow()
+  })
+
   it('fails closed on an empty needle rather than matching every item', () => {
     expect(() => pinnedPopulation(spec(['src/a.ts'], ['']))).toThrow('no longer contains ""')
   })

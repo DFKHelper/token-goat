@@ -1,6 +1,7 @@
 /** Sandbox, process and request helpers shared by the tests/hook_server.*.test.ts files. */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import * as crypto from 'node:crypto'
+import { once } from 'node:events'
 import * as fs from 'node:fs'
 import * as net from 'node:net'
 import * as os from 'node:os'
@@ -101,6 +102,8 @@ export function runNodeAsync(sb: Sandbox, argv: string[], opts: NodeOpts): Promi
   const start = performance.now()
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, argv, { cwd: opts.cwd ?? sb.proj, env: { ...sb.env, ...opts.env }, stdio: ['pipe', 'pipe', 'pipe'] })
+    // Tracked so the sandbox cleanup ends it if it is still alive when the test ends.
+    sb.children.push(child)
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString('utf8')))
@@ -376,40 +379,59 @@ export function sandboxOnDistCopy(): { sb: Sandbox; copy: string } {
 /** Per-test cleanup for each tests/hook_server.*.test.ts file: call it once at the top level. */
 export function registerHookServerCleanup(): void {
   afterEach(async () => {
-    // A pid whose command line could not be read is reported after every sandbox has been cleaned up.
-    let unreadable: unknown
-    while (sandboxes.length > 0) {
-      const sb = sandboxes.pop() as Sandbox
-      for (const release of sb.releases) release()
-      // Servers that answer this sandbox's own status, asked before the stop: a pid reported over its authenticated endpoint is the sandbox's, which stays true when the OS command-line query fails.
-      const answering = new Set<number>()
-      try {
-        for (const s of statuses(sb)) answering.add(s.pid)
-      } catch {
-        // nothing answers: the stop and the handles below still run
-      }
-      try {
-        cli(sb, ['hook-server', 'stop'])
-      } catch {
-        // the stop below by pid still runs
-      }
-      const deadline = Date.now() + 5000
-      for (const pid of sb.pids) {
-        while (pidAlive(pid) && Date.now() < deadline) await sleep(50)
-      }
-      try {
-        killAllIfCommandLine(sb.pids, isHookServerCommandLine, { signal: 'SIGTERM', tied: (pid) => answering.has(pid) || tiedToHandles(sb.children)(pid) })
-      } catch (err) {
-        unreadable ??= err
-      }
-      for (const child of sb.children) if (child.exitCode === null && child.signalCode === null) child.kill()
-      for (const fn of sb.cleanup) fn()
-      fs.rmSync(sb.base, { recursive: true, force: true })
-    }
-    if (unreadable !== undefined) throw unreadable
+    await cleanupSandboxes()
   })
   afterEach(() => {
     for (const socket of clientSockets) socket.destroy()
     clientSockets.clear()
   })
+}
+
+/** Tears down every sandbox this file created; registerHookServerCleanup runs it after each test. */
+export async function cleanupSandboxes(): Promise<void> {
+  // Every step of every sandbox runs even when an earlier one throws (an EBUSY on rmSync must not skip the later sandboxes); the failures are thrown together at the end.
+  const failures: unknown[] = []
+  const attempt = (step: () => void): void => {
+    try {
+      step()
+    } catch (err) {
+      failures.push(err)
+    }
+  }
+  while (sandboxes.length > 0) {
+    const sb = sandboxes.pop() as Sandbox
+    for (const release of sb.releases) attempt(release)
+    // Servers that answer this sandbox's own status, asked before the stop: a pid reported over its authenticated endpoint is the sandbox's, which stays true when the OS command-line query fails.
+    const answering = new Set<number>()
+    try {
+      for (const s of statuses(sb)) answering.add(s.pid)
+    } catch {
+      // nothing answers: the stop and the handles below still run
+    }
+    try {
+      cli(sb, ['hook-server', 'stop'])
+    } catch {
+      // the stop below by pid still runs
+    }
+    const deadline = Date.now() + 5000
+    for (const pid of sb.pids) {
+      while (pidAlive(pid) && Date.now() < deadline) await sleep(50)
+    }
+    try {
+      killAllIfCommandLine(sb.pids, isHookServerCommandLine, { signal: 'SIGTERM', tied: (pid) => answering.has(pid) || tiedToHandles(sb.children)(pid) })
+    } catch (err) {
+      failures.push(err)
+    }
+    for (const child of sb.children) if (child.exitCode === null && child.signalCode === null) attempt(() => child.kill())
+    // A process still holding the sandbox as its working directory makes rmSync fail with EPERM on Windows, so wait for each kill to land.
+    for (const child of sb.children) {
+      if (child.exitCode !== null || child.signalCode !== null) continue
+      // The limit is a failure deadline: a kill that never lands is reported, and the other sandboxes are still cleaned.
+      await once(child, 'exit', { signal: AbortSignal.timeout(5000) }).catch((err: unknown) => failures.push(err))
+    }
+    for (const fn of sb.cleanup) attempt(fn)
+    attempt(() => fs.rmSync(sb.base, { recursive: true, force: true }))
+  }
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1) throw new AggregateError(failures, 'hook server sandbox cleanup failed')
 }

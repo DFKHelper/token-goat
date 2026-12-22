@@ -3,6 +3,7 @@ import * as os from 'node:os'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { spawnConcurrencyFor } from './helpers/spawn_async.js'
 import { idleCpuCount, idleForRun, medianIdleCpus, resolveMaxWorkers, sampleIdleCpus, ROOMY_CPUS, ROOMY_MEMORY_GB, WORKER_CEILING, WORKER_CEILING_WIN32 } from './setup/max-workers.js'
 
 // The assertions pin worker counts, so the caller's environment must not reach them: clear the two variables that change the resolved count and restore the caller's values afterwards.
@@ -67,6 +68,18 @@ describe('resolveMaxWorkers', () => {
 
   it('caps a very large machine at the ceiling', () => {
     expect(resolveMaxWorkers('linux', 256, 512)).toBe(WORKER_CEILING)
+  })
+
+  it('keeps the spawn fan-out at the win32 base on Windows and the worker width elsewhere', () => {
+    expect(spawnConcurrencyFor('win32', 26, 64, 20)).toBe(WORKER_CEILING_WIN32)
+    expect(spawnConcurrencyFor('linux', 26, 128, 20)).toBe(WORKER_CEILING)
+  })
+
+  it('takes the cautious width for a core or memory count that is not finite', () => {
+    expect(resolveMaxWorkers('win32', Number.NaN, 64, undefined, 20)).toBe(WORKER_CEILING_WIN32)
+    expect(resolveMaxWorkers('win32', Number.POSITIVE_INFINITY, 64, undefined, 20)).toBe(WORKER_CEILING_WIN32)
+    expect(resolveMaxWorkers('win32', 26, Number.NaN, undefined, 20)).toBe(WORKER_CEILING_WIN32)
+    expect(resolveMaxWorkers('linux', Number.NaN, 128)).toBe(6)
   })
 
   it('honors TOKEN_GOAT_TEST_MAX_WORKERS env override when set', () => {
@@ -149,6 +162,10 @@ describe('resolveMaxWorkers follows free memory on a roomy win32 machine', () =>
   it('leaves the width alone when free memory is unknown', () => {
     expect(resolveMaxWorkers('win32', 26, 64, undefined, undefined)).toBe(8)
     expect(resolveMaxWorkers('win32', 26, 64, undefined, Number.NaN)).toBe(8)
+  })
+
+  it('takes the cautious win32 width when free memory is infinite', () => {
+    expect(resolveMaxWorkers('win32', 26, 64, undefined, Number.POSITIVE_INFINITY)).toBe(WORKER_CEILING_WIN32)
   })
 
   it('leaves the other platforms and the small win32 width alone', () => {

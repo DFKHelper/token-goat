@@ -47,7 +47,7 @@
   "tests/hook_client_held_slots.test.ts::until::sleep(20)#1": "legitimate: poll: the loop ends on the awaited server event, not on elapsed time",
   "tests/hook_late_stdin.test.ts::lateHook::setTimeout(() => child.stdin.end(JSON.stringify(payload)), LATE_MS)#1": "legitimate: modelled-stall: models a stdin payload that arrives 6.5 s late, which is the case under test",
   "tests/hook_never_hangs.test.ts::runHook::setTimeout(() => { bounded = true; hook.kill() }, NO_ANSWER_BOUND_MS)#1": "legitimate: failure-deadline: the timer kills the hook and records the bound when it fires, and close or error clears it first",
-  "tests/helpers/hook_server_sandbox.ts::afterEach()::sleep(50)#1": "legitimate: poll: the loop ends on the spawned server pids exiting, not on elapsed time",
+  "tests/helpers/hook_server_sandbox.ts::cleanupSandboxes::sleep(50)#1": "legitimate: poll: the loop ends on the spawned server pids exiting, not on elapsed time",
   "tests/hook_server.deadline.test.ts::it(does not exit a server whose request finishes before the deadline)::sleep(DEADLINE_MS + 1500)#1": "legitimate: modelled-stall: models time passing beyond the finished request's deadline, which no event marks, so only waiting past it shows the server outlived it",
   "tests/helpers/hook_server_sandbox.ts::until::sleep(100)#1": "legitimate: poll: the loop ends on the awaited server value, not on elapsed time",
   "tests/index_inline_embed_budget.test.ts::<module>::setTimeout(resolve, EMBED_MS)#1": "legitimate: modelled-stall: models a 25 ms embed call in the stand-in, whose cost the inline budget under test counts",

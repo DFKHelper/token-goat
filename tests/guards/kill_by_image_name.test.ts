@@ -13,8 +13,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..', '..')
 const SCANNED_DIRS = ['src', 'scripts', 'tests', 'native', '.lefthook-scripts']
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'target', '.git'])
-const CANDIDATE = /\.(?:ts|mts|cts|mjs|js|rs|sh)$|^\.lefthook-scripts\//
-const SCRIPT_SOURCE = /\.(?:ts|mts|cts|mjs|js)$/
+export const CANDIDATE = /\.(?:ts|mts|cts|mjs|cjs|js|rs|sh|ps1|cmd|yml)$|^\.lefthook-scripts\//
+const SCRIPT_SOURCE = /\.(?:ts|mts|cts|mjs|cjs|js)$/
+const STOP_BY_NAME = /\bStop-Process\b[^;|]*-(?:Name|ProcessName)\b/i
+// A YAML `key: ` (optionally a list item's `- `) before a command: the value after it is a command line.
+const YAML_KEY = /^[ \t]*(?:-[ \t]+)?[\w-]+:[ \t]+/gm
 // A superset of every start below: a file without one of these words cannot start a kill by name.
 const KILL_HINT = /taskkill|pkill|killall|\/\/?im\b/i
 const PROCESS_STARTS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'spawnOwned', 'run'])
@@ -66,26 +69,67 @@ function shellKills(text: string): boolean {
   return flat.split(/[;&|(){}`\n]/).some((segment) => commandKills(segment.split(/\s+/).map((w) => w.replace(/^["']+|["']+$/g, '')).filter((w) => w !== '')))
 }
 
-function calleeName(call: ts.CallExpression): string {
-  const callee = call.expression
-  return ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : ''
+/** Local names bound by an import of a process start, so `import { spawnSync as run2 }` is judged as spawnSync. */
+function processAliases(sf: ts.SourceFile): Map<string, string> {
+  const aliases = new Map<string, string>()
+  for (const st of sf.statements) {
+    const bindings = ts.isImportDeclaration(st) ? st.importClause?.namedBindings : undefined
+    if (bindings === undefined || !ts.isNamedImports(bindings)) continue
+    for (const el of bindings.elements) {
+      const imported = (el.propertyName ?? el.name).text
+      if (PROCESS_STARTS.has(imported)) aliases.set(el.name.text, imported)
+    }
+  }
+  return aliases
 }
 
-/** The string texts an argument hands to a process start: a literal, a template (its substitutions blanked), or the elements of an array. */
-function argTexts(arg: ts.Expression): string[] {
-  if (ts.isStringLiteralLike(arg)) return [arg.text]
-  if (ts.isTemplateExpression(arg)) return [arg.head.text + arg.templateSpans.map((s) => ` ${s.literal.text}`).join('')]
-  if (ts.isArrayLiteralExpression(arg)) return arg.elements.flatMap(argTexts)
-  return []
+/** Every `name = initializer` in the file, by name. Same-file only: a value assembled in another file is not followed. */
+function declarations(sf: ts.SourceFile): Map<string, ts.Expression> {
+  const out = new Map<string, ts.Expression>()
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) out.set(node.name.text, node.initializer)
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return out
+}
+
+function calleeName(call: ts.CallExpression, aliases: ReadonlyMap<string, string>): string {
+  const callee = call.expression
+  if (ts.isIdentifier(callee)) return aliases.get(callee.text) ?? callee.text
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : ''
+}
+
+/** The text an expression evaluates to: a literal, a template or a `+` join (unknown parts blanked), or a same-file name's initializer. */
+function textOf(expr: ts.Expression, decls: ReadonlyMap<string, ts.Expression>, depth = 0): string | undefined {
+  if (ts.isStringLiteralLike(expr)) return expr.text
+  if (ts.isTemplateExpression(expr)) return expr.head.text + expr.templateSpans.map((s) => ` ${s.literal.text}`).join('')
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return (textOf(expr.left, decls, depth) ?? ' ') + (textOf(expr.right, decls, depth) ?? ' ')
+  }
+  if (ts.isIdentifier(expr) && depth < 8) {
+    const init = decls.get(expr.text)
+    return init === undefined ? undefined : textOf(init, decls, depth + 1)
+  }
+  return undefined
+}
+
+/** The string texts an argument hands to a process start: an expression's text, or the texts of an array's elements. */
+function argTexts(arg: ts.Expression, decls: ReadonlyMap<string, ts.Expression>): string[] {
+  if (ts.isArrayLiteralExpression(arg)) return arg.elements.flatMap((e) => argTexts(e, decls))
+  const text = textOf(arg, decls)
+  return text === undefined ? [] : [text]
 }
 
 function tsKills(code: string, file: string): boolean {
   const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const aliases = processAliases(sf)
+  const decls = declarations(sf)
   let found = false
   const visit = (node: ts.Node): void => {
     if (found) return
-    if (ts.isCallExpression(node) && PROCESS_STARTS.has(calleeName(node))) {
-      const texts = node.arguments.flatMap(argTexts)
+    if (ts.isCallExpression(node) && PROCESS_STARTS.has(calleeName(node, aliases))) {
+      const texts = node.arguments.flatMap((a) => argTexts(a, decls))
       found = texts.some((t) => shellKills(t) || IM_FLAG.test(t))
     }
     ts.forEachChild(node, visit)
@@ -101,13 +145,29 @@ function rustKills(code: string): boolean {
   })
 }
 
+/** PowerShell and cmd: a shell command line, or a Stop-Process that names its targets (`-Name`), outside comment lines. */
+function scriptKills(code: string): boolean {
+  return shellKills(code) || code.split(/\r?\n/).some((line) => !line.trimStart().startsWith('#') && STOP_BY_NAME.test(line))
+}
+
+/** YAML: each `key: value` (a CI step's `run:`) is a command line; the keys themselves are not. */
+function yamlKills(code: string): boolean {
+  return shellKills(code.replace(YAML_KEY, ' '))
+}
+
 function startsKillByName(code: string, file: string): boolean {
   if (file.endsWith('.rs')) return rustKills(code)
   if (SCRIPT_SOURCE.test(file)) return tsKills(code, file)
+  if (/\.(?:ps1|cmd)$/.test(file)) return scriptKills(code)
+  if (file.endsWith('.yml')) return yamlKills(code)
   return shellKills(code)
 }
 
 describe('no file ends a process by image name', () => {
+  it.each(['scripts/hook.cjs', 'scripts/run.ps1', 'scripts/run.cmd', 'scripts/ci.yml'])('scans %s as a candidate', (rel) => {
+    expect(CANDIDATE.test(rel)).toBe(true)
+  })
+
   it('no source in the scanned trees starts taskkill /IM, pkill or killall', () => {
     const files = pinnedPopulation({
       what: 'source files in src, scripts, tests, native and .lefthook-scripts',
@@ -151,6 +211,19 @@ describe('no file ends a process by image name', () => {
     ['Command::new("taskkill").args(["/IM", "node.exe"])', 'fixture.rs', true],
     ['Command::new("taskkill").args(["/T", "/F", "/PID", pid])', 'fixture.rs', false],
     ['// taskkill /IM node.exe', 'fixture.rs', false],
+    // Not followed: a command assembled in another file or returned by a function (cross-file data flow); each fixture is one file.
+    ["import { spawnSync as run2 } from 'node:child_process'\nrun2('taskkill', ['/IM', 'node.exe'])", 'fixture.ts', true],
+    ["spawnSync('taskkill ' + '/IM node.exe')", 'fixture.ts', true],
+    ["const cmd = 'taskkill /IM node.exe'\nspawnSync('sh', ['-c', cmd])", 'fixture.ts', true],
+    ["spawnSync('taskkill', ['/IM', 'node.exe'])", 'fixture.cjs', true],
+    ['Stop-Process -Name node', 'fixture.ps1', true],
+    ['Stop-Process -Id $pid', 'fixture.ps1', false],
+    ['& taskkill /IM node.exe', 'fixture.ps1', true],
+    ['cmd /c taskkill /IM node.exe', 'fixture.cmd', true],
+    ["spawnSync('cmd', ['/c', 'taskkill /IM node.exe'])", 'fixture.ts', true],
+    ['ls | xargs taskkill /IM', 'fixture.sh', true],
+    ['      - run: taskkill /IM node.exe', 'fixture.yml', true],
+    ['# run: taskkill /IM node.exe', 'fixture.yml', false],
   ])('the scan reads %s in %s as a kill=%s', (source, file, expected) => {
     expect(startsKillByName(source, file)).toBe(expected)
   })

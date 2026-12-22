@@ -23,13 +23,15 @@ export function resolveMaxWorkers(platform: string, cpus: number, memoryGb: numb
     const parsed = parseInt(envVal, 10)
     if (!Number.isNaN(parsed) && parsed > 0) return parsed
   }
-  const belowRoomyBar = cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB
+  const belowRoomyBar = !Number.isFinite(cpus) || !Number.isFinite(memoryGb) || cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB
   const width = platform === 'win32' ? (belowRoomyBar ? WORKER_CEILING_WIN32 : roomyWin32Width(freeMemoryGb)) : belowRoomyBar ? 6 : WORKER_CEILING
   return narrowToIdle(width, idleCpus)
 }
 
 function roomyWin32Width(freeMemoryGb: number | undefined): number {
   if (freeMemoryGb === undefined || Number.isNaN(freeMemoryGb)) return WORKER_ROOMY_WIN32
+  // An infinite reading is no measurement: take the cautious base.
+  if (!Number.isFinite(freeMemoryGb)) return WORKER_CEILING_WIN32
   return Math.min(WORKER_ROOMY_WIN32, Math.max(WORKER_CEILING_WIN32, Math.floor(freeMemoryGb / FREE_GB_PER_WORKER)))
 }
 
