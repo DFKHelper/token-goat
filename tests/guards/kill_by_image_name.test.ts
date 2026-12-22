@@ -15,11 +15,11 @@ const SCANNED_DIRS = ['src', 'scripts', 'tests', 'native', '.lefthook-scripts', 
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'target', '.git'])
 export const CANDIDATE = /\.(?:ts|mts|cts|mjs|cjs|js|rs|sh|ps1|psm1|cmd|bat|ya?ml)$|^\.lefthook-scripts\//
 const SCRIPT_SOURCE = /\.(?:ts|mts|cts|mjs|cjs|js)$/
-const STOP_BY_NAME = /\bStop-Process\b[^;|]*-(?:Name|ProcessName)\b|\bGet-Process\b[^;|]*-(?:Name|ProcessName)\b[^;]*\|\s*Stop-Process\b/i
+const STOP_BY_NAME = /\b(?:Stop-Process|spps)\b[^;|]*-(?:Name|ProcessName)\b|\b(?:Get-Process|gps)\b(?:[^;|]*-(?:Name|ProcessName)\b|\s+[\w*])[^;]*\|\s*(?:Stop-Process|spps)\b/i
 // A YAML `key: ` (optionally a list item's `- `) before a command: the value after it is a command line.
 const YAML_KEY = /^[ \t]*(?:-[ \t]+)?[\w-]+:[ \t]+/gm
 // A superset of every start below: a file without one of these words cannot start a kill by name.
-const KILL_HINT = /taskkill|pkill|killall|\/\/?im\b/i
+const KILL_HINT = /taskkill|pkill|killall|stop-process|spps|\/\/?im\b/i
 const PROCESS_STARTS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'spawnOwned', 'run'])
 const NAME_KILLERS = new Set(['pkill', 'killall'])
 const IM_FLAG = /^\/\/?im$/i
@@ -219,6 +219,10 @@ describe('no file ends a process by image name', () => {
     ['Stop-Process -Name node', 'fixture.ps1', true],
     ['Stop-Process -Id $pid', 'fixture.ps1', false],
     ['Get-Process -Name node | Stop-Process -Force', 'fixture.ps1', true],
+    ['Get-Process node | Stop-Process -Force', 'fixture.ps1', true],
+    ['spps -Name node', 'fixture.ps1', true],
+    ['gps node | spps', 'fixture.ps1', true],
+    ['Get-Process -Id $pid | Stop-Process', 'fixture.ps1', false],
     ['Get-Process -Name node | Select-Object Id', 'fixture.ps1', false],
     ['& taskkill /IM node.exe', 'fixture.ps1', true],
     ['cmd /c taskkill /IM node.exe', 'fixture.cmd', true],

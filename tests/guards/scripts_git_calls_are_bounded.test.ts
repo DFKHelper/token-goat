@@ -90,6 +90,14 @@ function syncCallee(call: ts.CallExpression, aliases: ReadonlyMap<string, string
   return undefined
 }
 
+/** True when a function whose name says git encloses the call: its program may be a parameter or a shell wrapper (runGitProbe). */
+function insideGitFunction(node: ts.Node): boolean {
+  for (let at: ts.Node | undefined = node.parent; at !== undefined; at = at.parent) {
+    if ((ts.isFunctionDeclaration(at) || ts.isVariableDeclaration(at)) && at.name && ts.isIdentifier(at.name) && /[gG]it(?![a-z])/.test(at.name.text) && !ts.isCallExpression((at as ts.VariableDeclaration).initializer ?? at)) return true
+  }
+  return false
+}
+
 /** Synchronous git starts in one source file that no timeout bounds. Pure, so negative controls run on in-memory text. */
 export function unboundedGitStarts(code: string, file: string): UnboundedGitStart[] {
   const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
@@ -106,7 +114,9 @@ export function unboundedGitStarts(code: string, file: string): UnboundedGitStar
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       const name = syncCallee(node, aliases)
-      if (name !== undefined && isGitProgram(node.arguments[0], gitIdents, name)) {
+      const program = node.arguments[0]
+      const named = program !== undefined && !ts.isStringLiteralLike(program) && insideGitFunction(node)
+      if (name !== undefined && (named || isGitProgram(program, gitIdents, name))) {
         const reason = timeoutProblem(name === 'execSync' ? node.arguments[1] : node.arguments[2])
         if (reason !== undefined) out.push({ line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, name, reason })
       }
@@ -159,6 +169,10 @@ describe('git starts in scripts/ are bounded', () => {
     ["import * as cp from 'node:child_process'\ncp.spawnSync('git', ['status'], { cwd, timeout: 5_000, killSignal: 'SIGKILL' })", 0],
     ["execFileSync('git', ['rev-parse', 'HEAD'], { timeout: 5_000 })", 1],
     ["import { spawnSync as run } from 'node:child_process'\nrun('npm', ['ci'], { cwd })", 0],
+    ["function runGitProbe(executable, args) {\n  const command = grouped ? '/bin/sh' : executable\n  return spawnSync(command, args, { cwd })\n}", 1],
+    ["function runGitProbe(executable, args) {\n  const command = grouped ? '/bin/sh' : executable\n  return spawnSync(command, args, { cwd, timeout: bound(), killSignal: 'SIGKILL' })\n}", 0],
+    ["const runGit = (exe, args) => spawnSync(exe, args, { cwd })", 1],
+    ["function legitimate(exe, args) {\n  return spawnSync(exe, args, { cwd })\n}", 0],
     ["// spawnSync('git', ['status'])\nconst x = 1", 0],
   ])('the scan finds %s to have %i unbounded git start(s)', (source, expected) => {
     expect(unboundedGitStarts(source, 'fixture.mjs')).toHaveLength(expected)
