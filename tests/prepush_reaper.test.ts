@@ -486,6 +486,58 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(alive(num('sleep.winpid')), 'the shadowed sleep was ended after all, so the row proves nothing').toBe(true)
   })
 
+  // A shadow of proc_id, sourced after the real one: the first read of the tracked sleep (DRIVER_SHADOW=first) or every read of it (DRIVER_SHADOW=always) comes back empty, as a failed /proc read does. Written in a file, so no backslash reaches a shell.
+  const procShadow = (): string =>
+    [
+      'source() {',
+      '  builtin source "$@" || return',
+      '  if declare -F proc_id >/dev/null && ! declare -F real_proc_id >/dev/null; then',
+      '    eval "$(declare -f proc_id | sed "s/^proc_id /real_proc_id /")"',
+      '    proc_id() {',
+      '      local m="" n=0',
+      '      if [[ -r "$DRIVER_DIR/sleep.pid" ]]; then read -r m <"$DRIVER_DIR/sleep.pid" || true; fi',
+      '      if [[ -n "$m" && "$1" == "$m" ]]; then',
+      '        if [[ -r "$DRIVER_DIR/shadow-reads" ]]; then read -r n <"$DRIVER_DIR/shadow-reads" || n=0; fi',
+      '        if [[ "${DRIVER_SHADOW:-}" == always || $n -lt 3 ]]; then echo $((n + 1)) >"$DRIVER_DIR/shadow-reads"; ST=""; PP=""; SS=""; return 0; fi',
+      '      fi',
+      '      real_proc_id "$@"',
+      '    }',
+      '  fi',
+      '}',
+      '',
+    ].join('\n')
+  const taskkillStub = (): string => {
+    const bin = file('bin')
+    mkdirSync(bin)
+    const taskkill = path.join(bin, 'taskkill')
+    writeFileSync(taskkill, '#!/usr/bin/env bash\nexit 0\n')
+    chmodSync(taskkill, 0o755)
+    return bin
+  }
+  // An identity read that comes back empty once, for a pid that still exists, is unknown rather than gone: the sleep is ended on a later read, and the record holds no "left running" for it.
+  it.skipIf(!bashAvailable)('ends a process whose first identity read came back empty', () => {
+    const shadow = file('proc-shadow.sh')
+    writeFileSync(shadow, procShadow())
+    runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(taskkillStub()), DRIVER_SHADOW: 'first' }, REAP_GRACE_S)
+    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the cleanup process outlived its deadline').toBe(true)
+    expect(alive(num('sleep.winpid')), 'the sleep survived an empty first identity read').toBe(false)
+    // The sleep is in the set the kill starts with (an unknown identity is pending, not gone), so the record's "ending:" line names it.
+    expect(record(), 'the record does not name the sleep among the processes it ends').toMatch(new RegExp(`^ending:.* ${num('sleep.pid')}( |$)`, 'm'))
+    expect(record()).toContain(`ended: ${num('sleep.pid')}`)
+    expect(record()).not.toContain(`left running: ${num('sleep.pid')}`)
+  })
+
+  // An identity that is never readable while its pid exists is not signaled (Ruling 48): the sleep is named with the reason, once, and the cleanup process still exits by its deadline.
+  it.skipIf(!bashAvailable)('names a process whose identity is never readable as left running, and exits by its deadline', () => {
+    const shadow = file('proc-shadow.sh')
+    writeFileSync(shadow, procShadow())
+    runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(taskkillStub()), DRIVER_SHADOW: 'always' }, REAP_GRACE_S)
+    expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the cleanup process outlived its deadline').toBe(true)
+    expect(alive(num('sleep.winpid')), 'the sleep was signaled without a readable identity').toBe(true)
+    expect(record()).toContain(`identity unreadable: ${num('sleep.pid')}`)
+    expect(record().split(`left running: ${num('sleep.pid')}`).length - 1, record()).toBe(1)
+  })
+
   // A leg whose own -KILL is shadowed still ends once its only child is ended (its script has nothing left to run), so "ended" is the true record for it and "left running" would be the false one. A smoke row once expected "left running" from such a leg and got "ended" (2026-11-01): the record was right, the stub leg's last command was a child that the cleanup process ended. The record may say "ended" only for a leg that is gone, so the row checks both.
   it.skipIf(!bashAvailable)('records a leg as ended, and it is gone, when ending its child lets it finish', () => {
     const bin = file('bin')
@@ -866,6 +918,105 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     ])
     expect(got.survived, 'six ticks with a failing sleep went on, so the loop would spin').toBeUndefined()
     expect(got.status, 'the process did not end with a failure status').toBe('1')
+  })
+
+  // A mkfifo stand-in: for a cleanup process's own directory (its name carries tg-reap.) it records its Windows pid and sleeps past the row, so the start never reaches its up file; any other fifo goes to the real mkfifo. The sleep carries the row tag for the afterEach sweep.
+  const writeStalledMkfifo = (): string => {
+    const stub = file('stalled-mkfifo')
+    mkdirSync(stub)
+    const script = path.join(stub, 'mkfifo')
+    writeFileSync(script, [
+      '#!/usr/bin/env bash',
+      'case "$*" in *tg-reap.*)',
+      '  w=$$; if [[ -r "/proc/$$/winpid" ]]; then read -r w <"/proc/$$/winpid"; fi',
+      `  echo "$w" >"${slash(file('stalled.winpid'))}"`,
+      `  sleep 300.${tag}`,
+      '  ;;',
+      'esac',
+      'exec /usr/bin/mkfifo "$@"',
+      '',
+    ].join('\n'))
+    chmodSync(script, 0o755)
+    return slash(stub)
+  }
+
+  // Ruling 388-C(a): the cleanup process run alone, its tick fifo stalled, ends by its turn count and takes its stalled child with it.
+  it.skipIf(!bashAvailable)('ends a cleanup process whose tick fifo never returns, by its turn count, and the child it stalled on', () => {
+    const stub = writeStalledMkfifo()
+    writeFileSync(file('alone.sh'), [
+      'if command -v cygpath >/dev/null 2>&1; then STUB_BIN=$(cygpath -u "$STUB_BIN"); fi',
+      'PATH="$STUB_BIN:$PATH"',
+      'mkdir -p "$DRIVER_DIR/tg-reap.alone" "$DRIVER_DIR/store"',
+      `"$BASH" "${slash(REAPER_SCRIPT)}" "$$" "$DRIVER_DIR/tg-reap.alone" "$DRIVER_DIR/store/reaper-last.txt" 0 8 5`,
+      'echo "reaper exit $?"',
+      '',
+    ].join('\n'))
+    const out = openSync(file('driver.out'), 'w')
+    spawned = true
+    let r: SpawnSyncReturns<Buffer>
+    try {
+      r = spawnSync(GIT_BASH, [slash(file('alone.sh'))], {
+        env: { ...process.env, DRIVER_DIR: slash(dir), STUB_BIN: stub, REAP_UP_TURNS: '3' },
+        stdio: ['ignore', out, out],
+        timeout: SPAWN_TIMEOUT_MS,
+      })
+    } finally {
+      closeSync(out)
+    }
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(r.error, said).toBeUndefined()
+    expect(readFileSync(file('store/reaper-last.txt'), 'utf8')).toContain('watchdog: not up after 3 turns')
+    expect(goneWithin(num('stalled.winpid'), 10), 'the stalled mkfifo child is still running').toBe(true)
+    let left: number[] = []
+    for (let n = 0; n < 40; n++) {
+      left = processesCarrying(`300.${tag}`)
+      if (left.length === 0) break
+      pause(250)
+    }
+    expect(left, `the child the cleanup process stalled on is still running: ${left.join(', ')}`).toEqual([])
+  })
+
+  // Ruling 388-C(b): the first start stalls, the cap ends it and starts exactly one more without the fifo; a leg registered after that is still ended.
+  it.skipIf(!bashAvailable)('starts the cleanup process once more without its tick fifo when the first start stalls, and still ends a registered leg', () => {
+    runDriver([], { STUB_BIN: writeStalledMkfifo(), REAP_UP_TURNS: '3' })
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said).toContain('starting it once more without its tick fifo')
+    expect(said).not.toContain('was not up')
+    const record = (): string => readFileSync(file('store/reaper-last.txt'), 'utf8')
+    expect(record(), 'the retried cleanup process never came up').toContain('reaper: pid=')
+    // Waits on the cleanup process's own exit line, written after it has ended its legs; a failure deadline only.
+    for (let n = 0; n < 300 && !record().includes('exit: '); n++) pause(100)
+    expect(record(), 'the retried cleanup process did not exit').toContain('exit: ')
+    expect(goneWithin(num('sleep.winpid'), REAP_EXIT_SLACK_S), 'the registered leg was not ended').toBe(true)
+    expect(goneWithin(num('stalled.winpid'), 10), 'the stalled mkfifo child of the first start is still running').toBe(true)
+  })
+
+  // Ruling 388-C(c): a healthy start is neither retried nor ended by the watchdog. No REAP_UP_TURNS here: the shipped turn bound is the one under test.
+  it.skipIf(!bashAvailable)('does not retry a healthy start, and the watchdog ends nothing', () => {
+    runDriver([])
+    expect(readFileSync(file('driver.out'), 'utf8')).not.toContain('starting it once more')
+    const record = readFileSync(file('store/reaper-last.txt'), 'utf8')
+    expect(record.split('\n').filter((l) => l.startsWith('reaper: pid=')), record).toHaveLength(1)
+    expect(record, record).not.toContain('watchdog: ')
+  })
+
+  // Ruling 388-T1f: the first start stalls on purpose on every run (its tick fifo never returns), so the cap ends it and starts once more without the fifo. The retried cleanup process must name what it leaves running as a first start does: the shadowed sleep is ended by no kill, so the record carries `left running: <pid>`.
+  it.skipIf(!bashAvailable)('names a process the retried cleanup process cannot end as left running, after a stalled first start', () => {
+    const stub = writeStalledMkfifo()
+    const taskkill = path.join(file('stalled-mkfifo'), 'taskkill')
+    writeFileSync(taskkill, '#!/usr/bin/env bash\nexit 0\n')
+    chmodSync(taskkill, 0o755)
+    const shadow = file('kill-shadow.sh')
+    writeFileSync(
+      shadow,
+      ['kill() {', '  local a m=""', '  if [[ -r "$DRIVER_DIR/sleep.pid" ]]; then read -r m <"$DRIVER_DIR/sleep.pid" || true; fi', '  for a in "$@"; do', '    if [[ -n "$m" && "$a" == "$m" && "$*" == *-KILL* ]]; then return 0; fi', '  done', '  builtin kill "$@"', '}', ''].join('\n'),
+    )
+    runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: stub, REAP_UP_TURNS: '3' }, REAP_GRACE_S)
+    expect(readFileSync(file('driver.out'), 'utf8'), 'the first start did not stall, so the retry did not run').toContain('starting it once more without its tick fifo')
+    for (let n = 0; n < 300 && !record().includes('exit: '); n++) pause(100)
+    expect(record(), 'the retried cleanup process did not exit').toContain('exit: ')
+    expect(record(), 'the retried cleanup process named nothing it leaves running').toContain(`left running: ${num('sleep.pid')}`)
+    expect(alive(num('sleep.winpid')), 'the shadowed sleep was ended after all, so the row proves nothing').toBe(true)
   })
 
   // Each bounded call replays its own output file: a shared file let a call that ran nothing replay the previous call's output.

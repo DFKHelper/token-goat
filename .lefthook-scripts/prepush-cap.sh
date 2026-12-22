@@ -104,10 +104,48 @@ cap_signal() {
   kill "-$1" "$2" 2>/dev/null || true
 }
 
-# Starts the cleanup process and waits for it to say it is up or to be gone, never for a fixed count of ticks (bounded by the hard stop, HARD_STOP_DEFAULT_S or the lower PREPUSH_HARD_STOP_S; unbounded under PREPUSH_FULL=1, which is uncapped, so an alive cleanup process that never says it is up holds that run); without it nothing would end a leg, so the push fails. Names the pids an earlier cleanup process could not end, then clears that record. Idempotent. A run with no hard stop (PREPUSH_FULL=1) gives it no life limit of its own.
+# Launches one cleanup process into REAP_DIR ($1 empty, or 1 for REAP_NO_FIFO=1) and waits until it says it is up, is gone, the hard stop passes, or CAP_UP_TURNS turns (default 25) have gone by. Returns 0 once up. Otherwise it sets REAP_FAIL_MSG and returns 1, leaving the process for cap_reaper_end.
+cap_reaper_launch() {
+  local life=0 stop_at="" turns=0
+  if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then life=$(( ${HOOK_LIMIT_S:-600} + REAP_GRACE_S )); fi
+  REAP_NO_FIFO="$1" "$BASH" "$CAP_SELF_DIR/prepush-reaper.sh" "$$" "$REAP_DIR" "$REAP_RECORD" "$life" "$REAP_GRACE_S" "$CAP_KILL_WIN_S" </dev/null >/dev/null 2>&1 9<&- &
+  REAP_PID=$!
+  cap_record_start "$REAP_PID"
+  disown "$REAP_PID" 2>/dev/null || true
+  if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then
+    stop_at=$HARD_STOP_DEFAULT_S
+    if [[ "${PREPUSH_HARD_STOP_S:-}" =~ ^[0-9]{1,4}$ ]] && (( 10#$PREPUSH_HARD_STOP_S > 0 && 10#$PREPUSH_HARD_STOP_S < stop_at )); then stop_at=$((10#$PREPUSH_HARD_STOP_S)); fi
+  fi
+  # Judged by liveness and the up file, not the start time: a late-settling anchor reads a live pid as gone.
+  while [[ ! -e "$REAP_DIR/up" ]] && cap_reaper_alive "$REAP_PID" && { [[ -z "$stop_at" ]] || (( SECONDS < stop_at )); } && (( turns < ${CAP_UP_TURNS:-25} )); do cap_tick; turns=$((turns + 1)); done
+  if [[ -e "$REAP_DIR/up" ]]; then return 0; fi
+  # Budget wording only once the hard stop has passed; before it, elapsed seconds and last state say why.
+  if ! cap_reaper_alive "$REAP_PID"; then
+    REAP_FAIL_MSG="pre-push: the cleanup process exited before it started (elapsed ${SECONDS}s, last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
+  elif [[ -n "$stop_at" ]] && (( SECONDS >= stop_at )); then
+    REAP_FAIL_MSG="pre-push: the cleanup process was not up by the ${stop_at}s hard-stop budget (elapsed ${SECONDS}s, last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
+  else
+    REAP_FAIL_MSG="pre-push: the cleanup process was not up after ${SECONDS}s (last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
+  fi
+  return 1
+}
+
+# Ends the cleanup process cap_reaper_launch started, if it is still ours: TERM each tick until it is gone, KILL after CAP_KILL_WIN_S. A misread anchor skips the signal (fail-safe).
+cap_reaper_end() {
+  local n=0
+  cap_reaper_alive "$REAP_PID" || return 0
+  while cap_leg_is "$REAP_PID"; do
+    if (( n >= CAP_KILL_WIN_S )); then cap_signal 9 "$REAP_PID"; break; fi
+    cap_signal TERM "$REAP_PID"
+    cap_tick
+    n=$((n + 1))
+  done
+}
+
+# Starts the cleanup process and waits for it to say it is up or to be gone, never for a fixed count of ticks (bounded by the hard stop, HARD_STOP_DEFAULT_S or the lower PREPUSH_HARD_STOP_S; under PREPUSH_FULL=1 by CAP_UP_TURNS turns alone, so an alive cleanup process that never says it is up cannot hold that run); without it nothing would end a leg, so the push fails. Names the pids an earlier cleanup process could not end, then clears that record. Idempotent. A run with no hard stop (PREPUSH_FULL=1) gives it no life limit of its own.
 cap_reaper_start() {
   [[ -z "$REAP_DIR" ]] || return 0
-  local base store life stop_at="" l left="" n=0
+  local base store l left=""
   base="${TMP_BASE:-${TMPDIR:-/tmp}}"
   store="$base"
   if [[ -n "${FAILED_STORE:-}" ]]; then store="${FAILED_STORE%/*}"; fi
@@ -124,39 +162,20 @@ cap_reaper_start() {
   REAP_DIR="$(mktemp -d "$base/tg-reap.XXXXXX")" || { echo "pre-push: cannot make the cleanup process's directory, so the push fails rather than run legs nothing would end"; exit 1; }
   : >"$REAP_DIR/pids"
   : >"$REAP_DIR/requests"
-  life=0
-  if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then life=$(( ${HOOK_LIMIT_S:-600} + REAP_GRACE_S )); fi
   REAP_BORN=$SECONDS
-  "$BASH" "$CAP_SELF_DIR/prepush-reaper.sh" "$$" "$REAP_DIR" "$REAP_RECORD" "$life" "$REAP_GRACE_S" "$CAP_KILL_WIN_S" </dev/null >/dev/null 2>&1 9<&- &
-  REAP_PID=$!
-  cap_record_start "$REAP_PID"
-  disown "$REAP_PID" 2>/dev/null || true
-  if [[ "${PREPUSH_FULL:-0}" != "1" ]]; then
-    stop_at=$HARD_STOP_DEFAULT_S
-    if [[ "${PREPUSH_HARD_STOP_S:-}" =~ ^[0-9]{1,4}$ ]] && (( 10#$PREPUSH_HARD_STOP_S > 0 && 10#$PREPUSH_HARD_STOP_S < stop_at )); then stop_at=$((10#$PREPUSH_HARD_STOP_S)); fi
-  fi
-  # Judged by liveness and the up file, not the start time: a late-settling anchor reads a live pid as gone.
-  while [[ ! -e "$REAP_DIR/up" ]] && cap_reaper_alive "$REAP_PID" && { [[ -z "$stop_at" ]] || (( SECONDS < stop_at )); }; do cap_tick; done
-  if [[ ! -e "$REAP_DIR/up" ]]; then
-    if cap_reaper_alive "$REAP_PID"; then
-      # TERM each tick until gone, KILL after CAP_KILL_WIN_S; a misread anchor skips the signal (fail-safe).
-      while cap_leg_is "$REAP_PID"; do
-        if (( n >= CAP_KILL_WIN_S )); then cap_signal 9 "$REAP_PID"; break; fi
-        cap_signal TERM "$REAP_PID"
-        cap_tick
-        n=$((n + 1))
-      done
-      # Budget wording only once the hard stop has passed; before it, elapsed seconds and last state say why.
-      if [[ -n "$stop_at" ]] && (( SECONDS >= stop_at )); then
-        echo "pre-push: the cleanup process was not up by the ${stop_at}s hard-stop budget (elapsed ${SECONDS}s, last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
-      else
-        echo "pre-push: the cleanup process was not up after ${SECONDS}s (last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
-      fi
-    else
-      echo "pre-push: the cleanup process exited before it started (elapsed ${SECONDS}s, last state ${ST:-unknown}), so the push fails rather than run legs nothing would end"
-    fi
-    exit 1
-  fi
+  if cap_reaper_launch ""; then return 0; fi
+  # The first start is not up: end it, then start exactly one more cleanup process in a fresh directory, without the tick fifo that may have stalled.
+  cap_reaper_end
+  rm -rf -- "$REAP_DIR" 2>/dev/null || true
+  echo "pre-push: the cleanup process did not come up; starting it once more without its tick fifo"
+  REAP_DIR="$(mktemp -d "$base/tg-reap.XXXXXX")" || { echo "pre-push: cannot make the cleanup process's directory, so the push fails rather than run legs nothing would end"; exit 1; }
+  : >"$REAP_DIR/pids"
+  : >"$REAP_DIR/requests"
+  REAP_BORN=$SECONDS
+  if cap_reaper_launch 1; then return 0; fi
+  cap_reaper_end
+  echo "$REAP_FAIL_MSG"
+  exit 1
 }
 
 # Tells the cleanup process about a leg, right after it starts; builtins only. $1: the leg's pid.

@@ -30,6 +30,11 @@ proc_is_same() {
   proc_id "$1"
   [[ -n "$SS" && "$SS" == "$2" && "$ST" != Z && "$ST" != X ]]
 }
+# True while pid $1 exists: its /proc directory where /proc names this process, else kill -0. A failed identity read is no proof that the pid is gone.
+pid_exists() {
+  local root=${PROC_ROOT:-/proc}
+  if [[ -d "$root/$$" ]]; then [[ -d "$root/$1" ]]; else kill -0 "$1" 2>/dev/null; fi
+}
 # True when a process identity can be read here: /proc or ps (PROC_ROOT and PS_BIN override them for tests). With neither, no pid is proven, so none is signaled (Ruling 47).
 proc_identity_source() {
   [[ -d "${PROC_ROOT:-/proc}/$$" ]] || command -v "${PS_BIN:-ps}" >/dev/null 2>&1

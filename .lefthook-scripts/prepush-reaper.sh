@@ -68,6 +68,8 @@ rec() { printf '%s\n' "$*" >>"$RECORD" 2>/dev/null || true; }
 # One second with no fork: a timed read on a fifo that is never written and that no child inherits (every child starts with 9<&-). Only a timeout (status above 128) means a second passed: a read that returns at once (a closed or broken descriptor, an EOF) would make the loop spin on one core, so any other status sleeps the second instead.
 tick_open() {
   local fifo="$DIR/tick"
+  # REAP_NO_FIFO=1 opens nothing: the tick is the sleep alone, so a stalled mkfifo cannot hold the start.
+  [[ "${REAP_NO_FIFO:-}" != 1 ]] || return 0
   mkfifo "$fifo" 2>/dev/null || return 1
   exec 9<>"$fifo" || return 1
   rm -f -- "$fifo"
@@ -75,7 +77,7 @@ tick_open() {
 tick() {
   local rc=0
   backstop
-  read -r -t 1 -u 9 _ 2>/dev/null || rc=$?
+  if [[ "${REAP_NO_FIFO:-}" != 1 ]]; then read -r -t 1 -u 9 _ 2>/dev/null || rc=$?; fi
   if (( rc > 128 )); then
     TICK_FAILS=0
   elif sleep 1 </dev/null 9<&- 2>/dev/null; then
@@ -123,21 +125,42 @@ ent_alive() {
   if [[ -z "${K_START[$i]}" ]]; then
     proc_id "${K_PID[$i]}"
     if [[ -n "$SS" && "$ST" != Z && "$ST" != X ]]; then
+      K_UNK[$i]=""
       if (( TICKS > ${K_BORN[$i]} )); then K_START[$i]=$SS; K_PPID[$i]=$PP; K_SEEN[$i]=$TICKS; rec "anchored: ${K_PID[$i]}"; fi
       return 0
     fi
     if [[ "$ST" == Z ]] && (( TICKS - ${K_BORN[$i]} < SETTLE_TICKS )); then return 0; fi
+    if ent_unknown "$i"; then return 0; fi
     K_GONE[$i]=1
     return 1
   fi
-  if proc_is_same "${K_PID[$i]}" "${K_START[$i]}"; then K_SEEN[$i]=$TICKS; return 0; fi
-  if exec_continues "${K_PID[$i]}" "${K_SEEN[$i]:-}" "${K_PPID[$i]:-}"; then K_START[$i]=$SS; K_SEEN[$i]=$TICKS; rec "reanchored: ${K_PID[$i]}"; return 0; fi
+  if proc_is_same "${K_PID[$i]}" "${K_START[$i]}"; then K_SEEN[$i]=$TICKS; K_UNK[$i]=""; return 0; fi
+  if exec_continues "${K_PID[$i]}" "${K_SEEN[$i]:-}" "${K_PPID[$i]:-}"; then K_START[$i]=$SS; K_SEEN[$i]=$TICKS; K_UNK[$i]=""; rec "reanchored: ${K_PID[$i]}"; return 0; fi
+  proc_id "${K_PID[$i]}"
+  if ent_unknown "$i"; then return 0; fi
   # Refused, never signaled: a live process this entry cannot prove is its own; the refusal is recorded.
   if [[ -n "$SS" && "$ST" != Z && "$ST" != X ]]; then rec "refused-reanchor: ${K_PID[$i]}"; fi
   K_GONE[$i]=1
   return 1
 }
 
+# An identity that cannot be read while the pid still exists is unknown, not gone: a failed read is no proof of death. Pending for SETTLE_TICKS past its first unknown tick, then named once with the reason. Nothing is signaled on it (Ruling 48).
+# Callers read the identity just before (proc_id sets ST and SS).
+ent_unknown() {
+  local i=$1
+  if [[ -n "$SS" || "$ST" == X ]] || ! pid_exists "${K_PID[$i]}"; then K_UNK[$i]=""; return 1; fi
+  [[ -n "${K_UNK[$i]}" ]] || K_UNK[$i]=$TICKS
+  [[ "${K_UNK[$i]}" == named ]] && return 0
+  if (( TICKS - ${K_UNK[$i]} < SETTLE_TICKS )); then return 0; fi
+  name_unreadable "$i"
+  return 0
+}
+# Records an unreadable entry once: the reason, then the left-running line the caller's record reads.
+name_unreadable() {
+  K_UNK[$1]=named
+  rec "identity unreadable: ${K_PID[$1]}"
+  rec "left running: ${K_PID[$1]}"
+}
 # Ruling 48: an entry is signaled only once its start time is recorded; an entry still in the tick that registered it has an unknown identity (its pid may be reused or not yet exec'd) and is left alone, since liveness proves nothing.
 ent_ours() {
   ent_alive "$1" && [[ -n "${K_START[$1]}" ]]
@@ -387,9 +410,25 @@ note_owner() {
   [[ -n "$GONE_AT" ]] || owner_alive || mark_gone
 }
 
+# Ends every descendant of the pid it is given, deepest first; the watchdog itself is a child of this process, so it is skipped.
+kill_tree() {
+  local parent=$1 p s rest self=""
+  read -r self _ </proc/self/stat 2>/dev/null || self=""
+  for p in /proc/[0-9]*; do
+    p=${p##*/}
+    [[ "$p" != "$self" ]] || continue
+    s=$(cat "/proc/$p/stat" 2>/dev/null) || continue
+    rest=${s##*) }
+    set -- $rest
+    [[ "$2" == "$parent" ]] || continue
+    kill_tree "$p"
+    kill -KILL "$p" 2>/dev/null || true
+  done
+}
+
 # A second process that ends this one from outside when its own loop cannot (one clock read, absolute deadline).
 watchdog() {
-  local main=$1 t0=$SECONDS bound gbound gone="" dgone="" main_start=""
+  local main=$1 t0=$SECONDS bound gbound gone="" dgone="" main_start="" up_turns=0
   trap - EXIT TERM
   trap '' INT HUP
   # Bound: the effective life limit plus grace, window and slack; the hook gone, the grace past.
@@ -400,6 +439,11 @@ watchdog() {
   while :; do
     sleep 1 </dev/null 9<&- 2>/dev/null || exit 0
     pid_still_ours "$main" "$main_start" || exit 0
+    # Until the up file exists each turn counts; at the turn bound the start is taken as stalled and ends through the kill path below.
+    if [[ ! -e "$DIR/up" ]]; then
+      up_turns=$((up_turns + 1))
+      if (( up_turns >= ${REAP_UP_TURNS:-20} )); then rec "watchdog: not up after $up_turns turns"; break; fi
+    fi
     (( SECONDS - t0 < bound )) || break
     if [[ -z "$gone" ]] && ! owner_alive; then gone=$SECONDS; fi
     if [[ -n "$gone" ]] && (( SECONDS - gone >= gbound )); then break; fi
@@ -411,6 +455,9 @@ watchdog() {
   # Ruling 48: with no recorded start for the cleanup process nothing is signaled, since liveness alone proves nothing; the process ends only by its own loop.
   if [[ -n "$main_start" ]]; then
     rec "watchdog: ending the cleanup process $main"
+    # Stopped before its tree is walked, so a start that resumes when its stalled child dies cannot write its up file first.
+    kill -STOP "$main" 2>/dev/null || true
+    kill_tree "$main"
     kill -KILL "$main" 2>/dev/null || true
   fi
   sleep 1 </dev/null 9<&- 2>/dev/null || true
@@ -434,7 +481,10 @@ finish() {
   done
   for (( i = 0; i < K_N; i++ )); do
     [[ -z "${K_JOB[$i]}" ]] || continue
-    if ent_alive "$i"; then rec "left running: ${K_PID[$i]}"; fi
+    [[ "${K_UNK[$i]}" != named ]] || continue
+    if ent_alive "$i"; then
+      if [[ -n "${K_UNK[$i]}" ]]; then name_unreadable "$i"; else rec "left running: ${K_PID[$i]}"; fi
+    fi
   done
   rm -rf -- "$DIR" 2>/dev/null || true
 }
@@ -443,19 +493,20 @@ finish() {
 trap finish EXIT
 trap 'exit 143' TERM
 
-tick_open || exit 1
 proc_id "$OWNER"
 OWNER_START=$SS
 owner_alive || exit 1
-winpid_of "$$"
-printf '%s %s\n' "$$" "$W" >"$DIR/up" || exit 1
-rec "reaper: pid=$$ winpid=$W owner=$OWNER life=$LIFE grace=$GRACE"
-
+# The watchdog starts before the first step that can stall (tick_open, winpid_of, the up file), so a stall there ends through its turn bound.
 watchdog "$$" </dev/null >/dev/null 2>&1 9<&- &
 WD_PID=$!
 # The watchdog's start time is recorded here, so finish ends it only while that identity holds.
 proc_id "$WD_PID"
 WD_START=$SS
+
+tick_open || exit 1
+winpid_of "$$"
+printf '%s %s\n' "$$" "$W" >"$DIR/up" || exit 1
+rec "reaper: pid=$$ winpid=$W owner=$OWNER life=$LIFE grace=$GRACE"
 while :; do
   # Its own directory gone means nothing can reach it any more, so it ends.
   [[ -d "$DIR" ]] || exit 0
