@@ -11,18 +11,26 @@ import { isCiRun } from './ci-run.js'
 
 export const WORKER_CEILING = 12
 export const WORKER_CEILING_WIN32 = 4
+export const WORKER_ROOMY_WIN32 = 8
 export const ROOMY_CPUS = 16
 export const ROOMY_MEMORY_GB = 32
+const FREE_GB_PER_WORKER = 1.5
 
-// The ceiling rather than something like `cpus - 2` because the bar is already above the ceiling: at the smallest machine that clears it, `cpus - 2` is 14, so a per-core term could never bind and would only read as if it did. 12 is the largest arm measured green here, not an extrapolation. On Windows, process spawning carries high OS overhead and each worker spawns subprocesses, creating process storms and V8 heap exhaustion if scaled to 12. Capped at WORKER_CEILING_WIN32 (4).
-export function resolveMaxWorkers(platform: string, cpus: number, memoryGb: number, idleCpus?: number): number {
+// The ceiling rather than something like `cpus - 2` because the bar is already above the ceiling: at the smallest machine that clears it, `cpus - 2` is 14, so a per-core term could never bind and would only read as if it did. 12 is the largest arm measured green here, not an extrapolation. On Windows, process spawning carries high OS overhead and each worker spawns subprocesses, creating process storms and V8 heap exhaustion if scaled to 12. win32 takes WORKER_CEILING_WIN32 (4) below the roomy bar; at or above it, WORKER_ROOMY_WIN32 (8) only where free memory carries it at 1.5 GB per worker. Free-memory bound: floored at WORKER_CEILING_WIN32 by this rule alone; undefined or NaN free memory leaves the width alone. Idle narrowing applies after it.
+export function resolveMaxWorkers(platform: string, cpus: number, memoryGb: number, idleCpus?: number, freeMemoryGb?: number): number {
   const envVal = process.env['TOKEN_GOAT_TEST_MAX_WORKERS']
   if (envVal !== undefined && envVal !== '') {
     const parsed = parseInt(envVal, 10)
     if (!Number.isNaN(parsed) && parsed > 0) return parsed
   }
-  const width = platform === 'win32' ? WORKER_CEILING_WIN32 : cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB ? 6 : WORKER_CEILING
+  const belowRoomyBar = cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB
+  const width = platform === 'win32' ? (belowRoomyBar ? WORKER_CEILING_WIN32 : roomyWin32Width(freeMemoryGb)) : belowRoomyBar ? 6 : WORKER_CEILING
   return narrowToIdle(width, idleCpus)
+}
+
+function roomyWin32Width(freeMemoryGb: number | undefined): number {
+  if (freeMemoryGb === undefined || Number.isNaN(freeMemoryGb)) return WORKER_ROOMY_WIN32
+  return Math.min(WORKER_ROOMY_WIN32, Math.max(WORKER_CEILING_WIN32, Math.floor(freeMemoryGb / FREE_GB_PER_WORKER)))
 }
 
 // The width above is what an otherwise idle machine of that shape can carry. What starves the pool is fewer free cores than workers, not a low idle percentage: a full Windows run on a 26-core machine held at about 68% CPU by other sessions (about 8 cores free) logged 40 "Failed to start forks worker ... Timeout waiting for worker to respond" and a 60s setup-hook timeout, yet 8 free cores carry 4 workers. So the pool is capped at the whole free cores, one worker per free core with no headroom term and no new tunable; the floor is one worker and the result is never above `width`. No sample (undefined) leaves the width alone. A quiet machine with fewer cores than the width (a 4-vCPU Linux runner, width 6) now gets its core count.

@@ -10,10 +10,11 @@ import RetryVisibilityReporter from './tests/setup/retry-visibility-reporter.js'
 
 const cpus = os.cpus().length
 const memoryGb = os.totalmem() / 2 ** 30
+const freeMemoryGb = os.freemem() / 2 ** 30
 const sampledIdle = sampleIdleCpus(() => os.cpus(), 100)
 const idle = idleForRun(process.env, sampledIdle)
-const maxWorkers = resolveMaxWorkers(process.platform, cpus, memoryGb, idle)
-const width = resolveMaxWorkers(process.platform, cpus, memoryGb)
+const maxWorkers = resolveMaxWorkers(process.platform, cpus, memoryGb, idle, freeMemoryGb)
+const width = resolveMaxWorkers(process.platform, cpus, memoryGb, undefined, freeMemoryGb)
 const sampleLabel = sampledIdle === undefined ? 'unavailable' : sampledIdle.toFixed(2)
 const override = process.env['TOKEN_GOAT_TEST_MAX_WORKERS']
 const reason = override ? `set by TOKEN_GOAT_TEST_MAX_WORKERS=${override}` : `width ${width}`

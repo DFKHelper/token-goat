@@ -96,7 +96,7 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
 }
 
 /** Fan-out width for in-test children: the worker width vitest.config.ts resolves, before idle narrowing. */
-export const SPAWN_CONCURRENCY = resolveMaxWorkers(process.platform, os.cpus().length, os.totalmem() / 2 ** 30)
+export const SPAWN_CONCURRENCY = resolveMaxWorkers(process.platform, os.cpus().length, os.totalmem() / 2 ** 30, undefined, os.freemem() / 2 ** 30)
 
 /** Runs `run` over `items`, `limit` at a time; a failure starts nothing new and throws after all settle. */
 export async function mapBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
