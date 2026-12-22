@@ -17,6 +17,17 @@ describe('hook server sandbox cleanup', () => {
     expect(fs.existsSync(second.base)).toBe(false)
   })
 
+  it('throws every failure together when steps of two sandboxes throw', async () => {
+    for (const code of ['first', 'second']) {
+      sandbox().cleanup.push(() => {
+        throw new Error(code)
+      })
+    }
+    const err = await cleanupSandboxes().catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(AggregateError)
+    expect((err as AggregateError).errors.map((e: Error) => e.message)).toEqual(['second', 'first'])
+  })
+
   it('ends a child that runNodeAsync started and that is still alive', async () => {
     const sb = sandbox()
     // The script's own 10 s timer is the death condition if the cleanup never runs.
@@ -25,7 +36,8 @@ describe('hook server sandbox cleanup', () => {
     try {
       expect(child).toBeDefined()
       await cleanupSandboxes()
-      expect(child?.killed).toBe(true)
+      // The exit itself, not only the signal: the cleanup waits for each kill to land before it removes the folder.
+      expect(child?.exitCode ?? child?.signalCode).not.toBeNull()
     } finally {
       child?.kill()
       await run

@@ -58,6 +58,7 @@ function timeoutProblem(options: ts.Expression | undefined): string | undefined 
   if (!props.has('timeout')) return 'no timeout'
   const timeout = props.get('timeout')
   if (timeout !== undefined && ts.isNumericLiteral(timeout) && Number(timeout.text) === 0) return 'timeout: 0 never fires'
+  if (timeout !== undefined && ts.isIdentifier(timeout) && timeout.text === 'undefined') return 'timeout: undefined never fires'
   const signal = props.get('killSignal')
   if (!signal || !ts.isStringLiteralLike(signal) || signal.text !== 'SIGKILL') return "no killSignal: 'SIGKILL'"
   return undefined
@@ -151,6 +152,7 @@ describe('git starts in scripts/ are bounded', () => {
     ["spawnSync('npm', ['ci'], { cwd })", 0],
     ["spawn('git', ['status'], { detached: true })", 0],
     ["spawnSync('git', ['status'], { cwd, timeout: 0, killSignal: 'SIGKILL' })", 1],
+    ["spawnSync('git', ['status'], { cwd, timeout: undefined, killSignal: 'SIGKILL' })", 1],
     ["import { spawnSync as run } from 'node:child_process'\nrun('git', ['status'], { cwd })", 1],
     ["import { spawnSync as run } from 'node:child_process'\nrun('git', ['status'], { cwd, timeout: 5_000, killSignal: 'SIGKILL' })", 0],
     ["import * as cp from 'node:child_process'\ncp.spawnSync('git', ['status'], { cwd })", 1],

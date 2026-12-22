@@ -11,11 +11,11 @@ import { pinnedPopulation } from './population.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..', '..')
-const SCANNED_DIRS = ['src', 'scripts', 'tests', 'native', '.lefthook-scripts']
+const SCANNED_DIRS = ['src', 'scripts', 'tests', 'native', '.lefthook-scripts', '.github']
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'target', '.git'])
-export const CANDIDATE = /\.(?:ts|mts|cts|mjs|cjs|js|rs|sh|ps1|cmd|yml)$|^\.lefthook-scripts\//
+export const CANDIDATE = /\.(?:ts|mts|cts|mjs|cjs|js|rs|sh|ps1|psm1|cmd|bat|ya?ml)$|^\.lefthook-scripts\//
 const SCRIPT_SOURCE = /\.(?:ts|mts|cts|mjs|cjs|js)$/
-const STOP_BY_NAME = /\bStop-Process\b[^;|]*-(?:Name|ProcessName)\b/i
+const STOP_BY_NAME = /\bStop-Process\b[^;|]*-(?:Name|ProcessName)\b|\bGet-Process\b[^;|]*-(?:Name|ProcessName)\b[^;]*\|\s*Stop-Process\b/i
 // A YAML `key: ` (optionally a list item's `- `) before a command: the value after it is a command line.
 const YAML_KEY = /^[ \t]*(?:-[ \t]+)?[\w-]+:[ \t]+/gm
 // A superset of every start below: a file without one of these words cannot start a kill by name.
@@ -218,6 +218,8 @@ describe('no file ends a process by image name', () => {
     ["spawnSync('taskkill', ['/IM', 'node.exe'])", 'fixture.cjs', true],
     ['Stop-Process -Name node', 'fixture.ps1', true],
     ['Stop-Process -Id $pid', 'fixture.ps1', false],
+    ['Get-Process -Name node | Stop-Process -Force', 'fixture.ps1', true],
+    ['Get-Process -Name node | Select-Object Id', 'fixture.ps1', false],
     ['& taskkill /IM node.exe', 'fixture.ps1', true],
     ['cmd /c taskkill /IM node.exe', 'fixture.cmd', true],
     ["spawnSync('cmd', ['/c', 'taskkill /IM node.exe'])", 'fixture.ts', true],
