@@ -14,6 +14,7 @@ export const PROCESS_TERMINATE_SCRIPT: string
 type InstallDecision = {
   other: string | null
   reason: string
+  sameInstall: boolean
 }
 
 type HookEntryState = 'here' | 'elsewhere' | 'absent'
@@ -23,6 +24,7 @@ export function chooseInstallDecision(options: {
   found: { dir: string | null; reason: string }
   checkoutRoot?: string
   hookStates?: readonly HookEntryState[]
+  otherEntry?: string | null
   windows?: boolean
 }): InstallDecision
 

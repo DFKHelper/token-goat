@@ -36,6 +36,7 @@ export function globalEntryPath(): string | null {
 export function assertHookEntryAllowed(entryPath: string | undefined, opts: { dev: boolean; globalEntry?: () => string | null }): void {
   if (opts.dev || !isDevCheckoutEntry(entryPath)) return
   const installed = (opts.globalEntry ?? globalEntryPath)()
-  const instead = installed === null ? 'the npm global install (npm install -g token-goat)' : `node ${quotedArg(installed)} install`
+  const devFlag = installed !== null && isDevCheckoutEntry(installed) ? ' --dev' : ''
+  const instead = installed === null ? 'the npm global install (npm install -g token-goat)' : `node ${quotedArg(installed)} install${devFlag}`
   throw new Error(`refusing to register ${entryPath} as the hook entry: it runs from a git checkout. Run ${instead} instead, or re-run token-goat install --dev to register this checkout on purpose.`)
 }

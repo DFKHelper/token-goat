@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  chooseInstallDecision,
   endWindowsOwnedTree,
   PROCESS_TERMINATE_SCRIPT,
   drainWindowsOwnedTree,
@@ -69,7 +70,7 @@ function runProcessTerminateScript(target: { pid: number; createdMs: number }) {
 const STUB_BUILD = [
   "import fs from 'node:fs'",
   "fs.mkdirSync('dist', { recursive: true })",
-  "fs.writeFileSync('dist/token-goat.mjs', \"import fs from 'node:fs'; const args = process.argv.slice(2); const delay = Number(process.env.TG_POST_MERGE_TEST_DELAY_MS); if (args[0] === 'doctor' && args[1] === '--repair' && delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay); fs.appendFileSync(process.env.TG_POST_MERGE_LOG, args.join(' ') + '\\\\n'); if (args[0] === 'install' && !args.includes('--dev') && process.env.TG_POST_MERGE_TEST_REFUSE === '1') { process.stderr.write('refusing to register'); process.exitCode = 1 }\")",
+  "fs.writeFileSync('dist/token-goat.mjs', \"import fs from 'node:fs'; const args = process.argv.slice(2); const delay = Number(process.env.TG_POST_MERGE_TEST_DELAY_MS); if (args[0] === 'doctor' && args[1] === '--repair' && delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay); fs.appendFileSync(process.env.TG_POST_MERGE_LOG, args.join(' ') + '\\\\n'); fs.appendFileSync(process.env.TG_POST_MERGE_LOG + '.entry', process.argv[1] + ' ' + args.join(' ') + '\\\\n'); if (args[0] === 'install' && !args.includes('--dev') && process.env.TG_POST_MERGE_TEST_REFUSE === '1') { process.stderr.write('refusing to register'); process.exitCode = 1 }\")",
   '',
 ].join('\n')
 
@@ -813,6 +814,102 @@ describe('post-merge sync in a linked worktree', () => {
   })
 })
 
+describe('post-merge hook entries that reach this checkout', () => {
+  /** A junction (or symlink) to `main`, and the bundle path through it: the spelling a hook command takes once its checkout is linked. */
+  function bundleThroughLink(main: string): string {
+    const link = path.join(tempDir(), 'checkout-link')
+    fs.symlinkSync(main, link, 'junction')
+    return path.join(link, 'dist', 'token-goat.mjs')
+  }
+
+  it('runs install and doctor through the global entry when the global token-goat is this checkout', () => {
+    const main = gitRepoWithCommit()
+    stageCheckout(main)
+    const hosts = isolatedHosts()
+    const globalPkg = path.join(globalRoot(hosts), 'token-goat')
+    fs.mkdirSync(path.dirname(globalPkg), { recursive: true })
+    fs.symlinkSync(main, globalPkg, 'junction')
+    seedClaudeEntry(hosts, path.join(main, 'dist', 'token-goat.mjs'))
+    const log = path.join(tempDir(), 'same-install.log')
+    const res = runPostMerge(main, log, hosts)
+    expect(res.status, res.stderr).toBe(0)
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index'])
+    const bundle = path.join(main, 'dist', 'token-goat.mjs')
+    const globalEntry = path.join(globalPkg, 'dist', 'token-goat.mjs')
+    expect(loggedArgs(`${log}.entry`)).toEqual([
+      `${bundle} hook-server stop`,
+      `${bundle} worker stop`,
+      `${bundle} worker start`,
+      `${globalEntry} install --dev`,
+      `${globalEntry} doctor --repair --dev`,
+      `${bundle} project prune`,
+      `${bundle} index`,
+    ])
+  })
+
+  it('registers with --dev when the Claude Code settings entry reaches this checkout through a junction', () => {
+    const main = gitRepoWithCommit()
+    stageCheckout(main)
+    const hosts = isolatedHosts()
+    seedClaudeEntry(hosts, bundleThroughLink(main))
+    const log = path.join(tempDir(), 'claude-link.log')
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(res.status, res.stderr).toBe(0)
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index'])
+  })
+
+  it('refreshes Copilot CLI user hooks with --dev when its hooks file reaches this checkout through a junction', () => {
+    const main = gitRepoWithCommit()
+    stageCheckout(main)
+    const hosts = isolatedHosts()
+    const savedCopilot = process.env['COPILOT_HOME']
+    process.env['COPILOT_HOME'] = hosts.copilotHome
+    try {
+      writeShim(copilotCliScriptPath())
+    } finally {
+      if (savedCopilot === undefined) delete process.env['COPILOT_HOME']
+      else process.env['COPILOT_HOME'] = savedCopilot
+    }
+    const copilotFile = path.join(hosts.copilotHome, 'hooks', 'token-goat.json')
+    fs.mkdirSync(path.dirname(copilotFile), { recursive: true })
+    const command = `"${process.execPath}" "${bundleThroughLink(main)}"`
+    fs.writeFileSync(copilotFile, JSON.stringify({ hooks: [{ type: 'command', command }] }))
+    seedClaudeEntry(hosts, bundleThroughLink(main))
+    const log = path.join(tempDir(), 'copilot-link.log')
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(res.status, res.stderr).toBe(0)
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'install --copilot --dev', 'doctor --repair --dev', 'project prune', 'index'])
+  })
+
+  it('builds only when npm root -g gives no answer and the hooks name an install whose entry file exists', () => {
+    const main = gitRepoWithCommit()
+    stageCheckout(main)
+    const hosts = isolatedHosts()
+    const other = path.join(tempDir(), 'other-install', 'dist', 'token-goat.mjs')
+    fs.mkdirSync(path.dirname(other), { recursive: true })
+    fs.writeFileSync(other, '// another install\n')
+    seedClaudeEntry(hosts, other)
+    const log = path.join(tempDir(), 'other-install.log')
+    const res = runPostMerge(main, log, hosts, fastNpmEnvironment(main))
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toContain('Build only, not the active install')
+    expect(res.stdout).not.toContain('Full sync')
+    expect(fs.existsSync(log), 'no step ran').toBe(false)
+  })
+
+  it('keeps the full sync when the hook names a dangling token-goat path', () => {
+    const main = gitRepoWithCommit()
+    stageCheckout(main)
+    const hosts = isolatedHosts()
+    seedClaudeEntry(hosts, path.join(tempDir(), 'gone-install', 'dist', 'token-goat.mjs'))
+    const log = path.join(tempDir(), 'dangling.log')
+    const res = runPostMerge(main, log, hosts)
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toContain('Full sync')
+    expect(loggedArgs(log)).toContain('install')
+  })
+})
+
 describe('post-merge changed files and worktree probe that fail', () => {
   it('runs the dependency step and says why when the changed-file diff fails', () => {
     const root = gitRepoWithCommit()
@@ -1043,17 +1140,105 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     for (const dir of [hosts.codexHome, hosts.copilotHome, hosts.tokenGoatHome]) expect(fs.existsSync(dir), dir).toBe(false)
   })
 
-  it('full sync without --dev runs seven steps and says the global token-goat is this checkout, even through a second link', () => {
+  // HAND-DERIVED: a second junction to this checkout stands for the global link; the install layout is what npm writes.
+  function stageSameInstall(): { main: string; hosts: ReturnType<typeof isolatedHosts>; log: string } {
     const { main, hosts, log, globalDir } = stageMain(false)
     const alias = path.join(tempDir(), 'alias')
     fs.symlinkSync(main, alias, 'junction')
     fs.mkdirSync(path.dirname(globalDir), { recursive: true })
     fs.symlinkSync(alias, globalDir, 'junction')
-    const res = runPostMerge(main, log, hosts)
+    return { main, hosts, log }
+  }
+
+  // HAND-DERIVED: a placeholder shim at the path each install writes; CODEX_HOME and COPILOT_HOME are restored after.
+  function withHostHomes(hosts: ReturnType<typeof isolatedHosts>, seed: () => void): void {
+    const saved = { CODEX_HOME: process.env['CODEX_HOME'], COPILOT_HOME: process.env['COPILOT_HOME'] }
+    process.env['CODEX_HOME'] = hosts.codexHome
+    process.env['COPILOT_HOME'] = hosts.copilotHome
+    try {
+      seed()
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }
+
+  it('same install: full sync without --dev registers through the global entry with --dev, even through a second link', () => {
+    const { main, hosts, log } = stageSameInstall()
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(loggedArgs(log)).toEqual(FULL_SYNC)
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).not.toContain('not the active install')
-    expect(res.stdout).toContain('Full sync: the global token-goat is this checkout')
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+    expect(res.stdout).toContain('Full sync: configured token-goat hooks run this checkout')
+  })
+
+  it('same install: the Copilot CLI user hook registers with --dev', () => {
+    const { main, hosts, log } = stageSameInstall()
+    withHostHomes(hosts, () => writeShim(copilotCliScriptPath()))
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(loggedArgs(log)).toContain('install --copilot --dev')
+    expect(res.status, res.stderr).toBe(0)
+  })
+
+  it('same install: the Copilot CLI project hook registers with --dev', () => {
+    const { main, hosts, log } = stageSameInstall()
+    withHostHomes(hosts, () => writeShim(copilotCliScriptPath({ local: true, projectRoot: main })))
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(loggedArgs(log)).toContain('install --copilot --local --dev')
+    expect(res.status, res.stderr).toBe(0)
+  })
+
+  it('same install: the Codex hook registers with --dev', () => {
+    const { main, hosts, log } = stageSameInstall()
+    withHostHomes(hosts, () => writeShim(codexHookScriptPath()))
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(loggedArgs(log)).toContain('install --codex --dev')
+    expect(res.status, res.stderr).toBe(0)
+  })
+
+  it('unrelated checkout: a global token-goat that is another checkout stays build only', () => {
+    const { main, hosts, log, globalDir } = stageMain(false)
+    const other = gitRepoWithCommit()
+    fs.mkdirSync(path.dirname(globalDir), { recursive: true })
+    fs.symlinkSync(other, globalDir, 'junction')
+    const res = runPostMerge(main, log, hosts)
+    expect(res.status, res.stderr).toBe(0)
+    expect(fs.existsSync(log), 'no step ran the bundle').toBe(false)
+    expect(res.stdout).toContain('Build only, not the active install')
+    expect(res.stdout).toContain(fs.realpathSync.native(other))
+  })
+
+  it('same install: a forced full sync passes --dev through the global entry', () => {
+    const { main, hosts, log } = stageSameInstall()
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_SYNC: '1', TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(loggedArgs(log)).toContain('install --dev')
+    expect(res.status, res.stderr).toBe(0)
+  })
+
+  it('same install: a run whose hooks already name this checkout passes --dev to the Copilot CLI hook', () => {
+    const { main, hosts, log, globalDir } = stageMain(true)
+    const alias = path.join(tempDir(), 'alias')
+    fs.symlinkSync(main, alias, 'junction')
+    fs.mkdirSync(path.dirname(globalDir), { recursive: true })
+    fs.symlinkSync(alias, globalDir, 'junction')
+    withHostHomes(hosts, () => writeShim(copilotCliScriptPath()))
+    const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
+    expect(loggedArgs(log)).toContain('install --copilot --dev')
+    expect(res.status, res.stderr).toBe(0)
+  })
+
+  it('chooseInstallDecision reports sameInstall on every branch', () => {
+    const main = gitRepoWithCommit()
+    const found = { dir: fs.realpathSync.native(main), reason: 'the global token-goat resolves' }
+    expect(chooseInstallDecision({ force: true, found, checkoutRoot: main }).sameInstall).toBe(true)
+    expect(chooseInstallDecision({ found, checkoutRoot: main, hookStates: ['here'] }).sameInstall).toBe(true)
+    const other = fs.realpathSync.native(gitRepoWithCommit())
+    expect(chooseInstallDecision({ force: true, found: { dir: other, reason: 'x' }, checkoutRoot: main }).sameInstall).toBe(false)
+    const plain = chooseInstallDecision({ found: { dir: other, reason: 'x' }, checkoutRoot: main })
+    expect(plain.sameInstall).toBe(false)
+    expect(plain.other).toBe(other)
   })
 
   it('full sync without --dev runs seven steps and says no global token-goat exists to compare with', () => {

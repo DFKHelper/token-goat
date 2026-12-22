@@ -733,6 +733,32 @@ function hookCommandTexts(text) {
   return found
 }
 
+/** Real path of `file`, or null when it does not resolve. */
+function realPathOrNull(file) {
+  try {
+    return fs.realpathSync.native(file)
+  } catch {
+    return null
+  }
+}
+
+/** Whether `file` resolves, through a junction, a symlink or another spelling, to this checkout's bundle. */
+function isThisBundle(file) {
+  const bundle = realPathOrNull(bundlePath)
+  const target = bundle === null ? null : realPathOrNull(file)
+  return target !== null && normalizedPath(target) === normalizedPath(bundle)
+}
+
+/** The absolute token-goat paths a hook command names; quote-aware, so a quoted path may hold spaces. */
+function hookCommandPaths(command) {
+  const paths = []
+  for (const match of command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+    const token = match[1] ?? match[2] ?? match[3]
+    if (path.isAbsolute(token) && normalizedPath(token).includes('token-goat')) paths.push(token)
+  }
+  return paths
+}
+
 /** 'here' when a hook command runs this bundle, 'elsewhere' for another token-goat command, else 'absent'. */
 function hookEntryState(file) {
   let text
@@ -741,9 +767,22 @@ function hookEntryState(file) {
   } catch {
     return 'absent'
   }
-  const commands = hookCommandTexts(text).map(normalizedPath)
-  if (commands.some((command) => command.includes(normalizedPath(bundlePath)))) return 'here'
-  return commands.some((command) => command.includes('token-goat')) ? 'elsewhere' : 'absent'
+  const commands = hookCommandTexts(text)
+  const texts = commands.map(normalizedPath)
+  if (texts.some((command) => command.includes(normalizedPath(bundlePath)))) return 'here'
+  if (commands.some((command) => hookCommandPaths(command).some((entry) => isThisBundle(entry)))) return 'here'
+  return texts.some((command) => command.includes('token-goat')) ? 'elsewhere' : 'absent'
+}
+
+/** The token-goat entry paths a host file's hook commands name, other than this checkout's bundle: another install's. */
+function hookElsewherePaths(file) {
+  let text
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch {
+    return []
+  }
+  return hookCommandTexts(text).flatMap(hookCommandPaths).filter((entry) => !isThisBundle(entry))
 }
 
 /** `--dev` for an install step writing to `file`, only when that file's entry already names this checkout: the gap a sync repairs. */
@@ -850,35 +889,42 @@ function globalInstallDir() {
   const root = res.stdout.trim()
   if (!root) return { dir: null, reason: '`npm root -g` printed nothing' }
   try {
-    return { dir: fs.realpathSync.native(path.join(root, 'token-goat')) }
+    const dir = fs.realpathSync.native(path.join(root, 'token-goat'))
+    return { dir, entry: path.join(root, 'token-goat', 'dist', 'token-goat.mjs') }
   } catch {
     return { dir: null, reason: `no global token-goat package under ${root}` }
   }
 }
 
 /** Whether this checkout is the install the hooks run: `{ other, reason }`, with `other` the global install directory when it is somewhere else (build only) and null when the full sync should run, `reason` saying why. TG_POST_MERGE_SYNC=1 forces the full sync without asking npm. Both sides go through realpath, and compare case-folded on Windows, where one directory has several spellings. */
-export function chooseInstallDecision({ force = false, found, checkoutRoot = projectRoot, hookStates = [], windows = isWin }) {
-  if (force) return { other: null, reason: 'TG_POST_MERGE_SYNC=1 forces it' }
-  if (hookStates.includes('here') && !hookStates.includes('elsewhere')) {
-    return { other: null, reason: 'configured token-goat hooks run this checkout' }
-  }
-  if (found.dir === null) return { other: null, reason: `${found.reason}, so nothing says another install is active` }
+export function chooseInstallDecision({ force = false, found, checkoutRoot = projectRoot, hookStates = [], otherEntry = null, windows = isWin }) {
   const fold = (value) => windows ? value.toLowerCase() : value
-  let here
-  try {
-    here = fs.realpathSync.native(checkoutRoot)
-  } catch {
-    return { other: null, reason: 'this checkout\'s own path does not resolve, so nothing says another install is active' }
+  const here = realPathOrNull(checkoutRoot)
+  const globalDir = found.dir === null ? null : realPathOrNull(found.dir)
+  const sameInstall = here !== null && globalDir !== null && fold(globalDir) === fold(here)
+  if (force) return { other: null, reason: 'TG_POST_MERGE_SYNC=1 forces it', sameInstall }
+  if (hookStates.includes('here') && !hookStates.includes('elsewhere')) {
+    return { other: null, reason: 'configured token-goat hooks run this checkout', sameInstall }
   }
-  if (fold(path.resolve(found.dir)) === fold(path.resolve(here))) return { other: null, reason: 'the global token-goat is this checkout' }
-  return { other: found.dir, reason: `the global token-goat is ${found.dir}` }
+  // npm names no install, but a hook names another one whose entry exists: build only, since a sync would rewrite its hooks.
+  if (found.dir === null && otherEntry !== null) {
+    return { other: otherEntry, reason: `the hooks run another install at ${otherEntry}, and npm root -g names no active install`, sameInstall }
+  }
+  if (found.dir === null) return { other: null, reason: `${found.reason}, so nothing says another install is active`, sameInstall }
+  if (here === null) {
+    return { other: null, reason: 'this checkout\'s own path does not resolve, so nothing says another install is active', sameInstall }
+  }
+  if (sameInstall) return { other: null, reason: 'the global token-goat is this checkout', sameInstall }
+  return { other: found.dir, reason: `the global token-goat is ${found.dir}`, sameInstall }
 }
 
 function installDecision(found) {
+  const files = Object.values(hostConfigFiles())
   return chooseInstallDecision({
     force: process.env.TG_POST_MERGE_SYNC === '1',
     found,
-    hookStates: Object.values(hostConfigFiles()).map(hookEntryState),
+    hookStates: files.map(hookEntryState),
+    otherEntry: files.flatMap(hookElsewherePaths).find((entry) => fs.existsSync(entry)) ?? null,
   })
 }
 
@@ -1106,6 +1152,10 @@ async function main() {
   }
   console.log(`[token-goat post-merge] Full sync: ${decision.reason}.`)
 
+  // Same install: install and doctor run through the global entry with --dev, so hooks name that path
+  const installEntry = decision.sameInstall && global.entry ? global.entry : bundlePath
+  const devFor = (file) => (decision.sameInstall ? ['--dev'] : devFlagFor(file))
+
   // 3. Stop resident hook servers (they will respawn with the new build on next hook call)
   await runStep('Stopping resident hook servers', nodeCmd, [bundlePath, 'hook-server', 'stop'])
 
@@ -1114,18 +1164,18 @@ async function main() {
   if (workerStopped) await runStep('Starting worker daemon', nodeCmd, [bundlePath, 'worker', 'start'])
 
   // 5. Refresh shims and instructions across harnesses
-  await runStep('Refreshing Claude Code hooks & shims', nodeCmd, [bundlePath, 'install', ...devFlagFor(hostConfigFiles().claudeUser)])
+  await runStep('Refreshing Claude Code hooks & shims', nodeCmd, [installEntry, 'install', ...devFor(hostConfigFiles().claudeUser)])
   // The other hosts are refreshed only where token-goat's shim already is: `install --codex` or `--copilot` on a machine without that host would create its config directory and wire hooks into a tool the user does not have.
   if (hasShim(copilotUserHooksDir())) {
-    await runStep('Refreshing Copilot CLI user hooks & shims', nodeCmd, [bundlePath, 'install', '--copilot', ...devFlagFor(hostConfigFiles().copilotUser)])
+    await runStep('Refreshing Copilot CLI user hooks & shims', nodeCmd, [installEntry, 'install', '--copilot', ...devFor(hostConfigFiles().copilotUser)])
   }
   if (hasShim(path.join(projectRoot, '.github', 'hooks'))) {
-    await runStep('Refreshing Copilot CLI project hooks & shims', nodeCmd, [bundlePath, 'install', '--copilot', '--local', ...devFlagFor(hostConfigFiles().copilotProject)])
+    await runStep('Refreshing Copilot CLI project hooks & shims', nodeCmd, [installEntry, 'install', '--copilot', '--local', ...devFor(hostConfigFiles().copilotProject)])
   }
   if (hasShim(codexHooksDir())) {
-    await runStep('Refreshing Codex CLI hooks & shims', nodeCmd, [bundlePath, 'install', '--codex', ...devFlagFor(hostConfigFiles().codex)])
+    await runStep('Refreshing Codex CLI hooks & shims', nodeCmd, [installEntry, 'install', '--codex', ...devFor(hostConfigFiles().codex)])
   }
-  await runStep('Running doctor repairs across configured harnesses', nodeCmd, [bundlePath, 'doctor', '--repair', ...doctorDevFlag()])
+  await runStep('Running doctor repairs across configured harnesses', nodeCmd, [installEntry, 'doctor', '--repair', ...(decision.sameInstall ? ['--dev'] : doctorDevFlag())])
 
   // 6. Prune and index
   await runStep('Pruning stale index entries', nodeCmd, [bundlePath, 'project', 'prune'])

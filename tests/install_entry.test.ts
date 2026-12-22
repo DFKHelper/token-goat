@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -7,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cmdInstall } from '../src/cli_install.js'
 import { repairHarnessHooks } from '../src/cli_doctor_hooks.js'
 import { codexHookScriptPath } from '../src/bridges/codex_install.js'
+import { copilotCliScriptPath } from '../src/bridges/copilot_cli_install.js'
 import { installHooks, settingsPath } from '../src/install.js'
 import { installedLauncher } from '../src/cli_upgrade.js'
 import { assertHookEntryAllowed, isDevCheckoutEntry, packageRootOf } from '../src/install_entry.js'
@@ -136,6 +138,63 @@ describe('assertHookEntryAllowed', () => {
 
   it('allows an entry that is not a checkout', () => {
     expect(() => assertHookEntryAllowed(makeGlobalEntry(), { dev: false, globalEntry: () => null })).not.toThrow()
+  })
+
+  it('names --dev in the way out when the global entry is itself a checkout', () => {
+    const checkout = makeCheckout('refused-by-checkout-global', false)
+    const globalCheckout = makeCheckout('global-checkout', false)
+    expect(() => assertHookEntryAllowed(checkout, { dev: false, globalEntry: () => globalCheckout })).toThrow(/install --dev instead/)
+  })
+
+  it('names the way out without --dev when the global entry is an ordinary npm install', () => {
+    const checkout = makeCheckout('refused-by-npm-global', false)
+    expect(() => assertHookEntryAllowed(checkout, { dev: false, globalEntry: () => makeGlobalEntry() })).toThrow(/ install instead, or re-run/)
+  })
+})
+
+describe('the built bundle registers the entry it runs from', () => {
+  // HAND-DERIVED: the junction stands in for the npm global link to this checkout.
+  it('install --dev run through a linked package writes the real checkout entry into the Claude Code and Copilot CLI hooks', () => {
+    const checkoutRoot = path.resolve(__dirname, '..')
+    const real = fs.realpathSync.native(path.join(checkoutRoot, 'dist', 'token-goat.mjs'))
+    expect(fs.existsSync(real), 'globalSetup builds dist/token-goat.mjs before the suite runs').toBe(true)
+    const link = path.join(TMP, 'node_modules', 'token-goat')
+    fs.mkdirSync(path.dirname(link), { recursive: true })
+    fs.symlinkSync(checkoutRoot, link, 'junction')
+    try {
+      const entry = path.join(link, 'dist', 'token-goat.mjs')
+      const printed: string[] = []
+      for (const args of [['install', '--dev'], ['install', '--copilot', '--dev']]) {
+        const res = spawnSync(process.execPath, [entry, ...args], { cwd: TMP, encoding: 'utf8', env: process.env })
+        expect(res.status, `${args.join(' ')}: ${res.stderr}`).toBe(0)
+        printed.push(`${args.join(' ')} printed: ${res.stdout}`)
+      }
+      const claude = settingsPath('user')
+      expect(fs.existsSync(claude), `no Claude settings at ${claude}; ${printed.join('')}`).toBe(true)
+      // token-goat.mjs paths a config names, quoted or bare; parsed JSON strings arrive already unescaped.
+      const entryPattern = /"([^"\r\n]*token-goat\.mjs)"|'([^'\r\n]*token-goat\.mjs)'|([^\s"'`]*token-goat\.mjs)/g
+      const namedEntries = (node: unknown): string[] => {
+        if (typeof node === 'string') return [...node.matchAll(entryPattern)].map((m) => m[1] ?? m[2] ?? m[3])
+        if (Array.isArray(node)) return node.flatMap(namedEntries)
+        if (node === null || typeof node !== 'object') return []
+        return Object.values(node).flatMap(namedEntries)
+      }
+      // Each token-goat.mjs a host config names must resolve to the checkout entry, and there must be one.
+      const expectResolves = (host: string, text: string): void => {
+        const entries = namedEntries(JSON.parse(text))
+        expect.soft(entries.length, `${host} names no token-goat.mjs; its config is ${text}`).toBeGreaterThan(0)
+        for (const named of entries) {
+          const resolved = fs.existsSync(named) ? fs.realpathSync.native(named) : `missing: ${named}`
+          expect.soft(resolved, `${host} names ${named}`).toBe(real)
+        }
+      }
+      expectResolves('Claude Code hook', fs.readFileSync(claude, 'utf8'))
+      const copilotConfig = path.join(path.dirname(copilotCliScriptPath()), 'token-goat.json')
+      expectResolves('Copilot CLI hook', fs.readFileSync(copilotConfig, 'utf8'))
+    } finally {
+      if (process.platform === 'win32') fs.rmdirSync(link)
+      else fs.unlinkSync(link)
+    }
   })
 })
 
