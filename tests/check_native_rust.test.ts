@@ -184,6 +184,64 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
     }
   })
 
+  // Provenance: HAND-DERIVED. POSIX only. Ruling 388-D: the bound is armed by a starter that fires it only once the stub has printed its pid, so the timeout ends the tree that exists, and the default timer stays covered by the rows above.
+  it.skipIf(process.platform === 'win32')('runBounded ends the stub tree its timeout fires for once the stub has printed its pid', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tg-run-bounded-timer-'))
+    const stub = path.join(root, 'stub.cjs')
+    const stubPidFile = path.join(root, 'stub.pid')
+    const driverFile = path.join(root, 'driver.mjs')
+    let driver: ChildProcess | undefined
+    try {
+      writeFileSync(stub, "require('node:fs').writeFileSync(process.argv[2], String(process.pid))\nprocess.stdout.write('stub\\n')\nsetInterval(() => {}, 1000)\nsetTimeout(() => process.exit(3), 60_000)\n")
+      const scriptUrl = new URL('../scripts/check-native-rust.mjs', import.meta.url).href
+      writeFileSync(driverFile, [
+        "import { existsSync, readFileSync } from 'node:fs'",
+        `import { runBounded } from ${JSON.stringify(scriptUrl)}`,
+        `const pidFile = ${JSON.stringify(stubPidFile)}`,
+        // Fires the bound once the pid file holds the stub's pid: the stub writes it before its readiness line.
+        'const startWhenPrinted = (fire) => {',
+        '  const poll = setInterval(() => {',
+        '    if (existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0) { clearInterval(poll); fire() }',
+        '  }, 20)',
+        '  return poll',
+        '}',
+        `const result = await runBounded(process.execPath, [${JSON.stringify(stub)}, pidFile], { cwd: ${JSON.stringify(root)}, shell: false, timeout: 60_000, startTimer: startWhenPrinted })`,
+        'process.stdout.write(`result ${JSON.stringify(result)}\\n`)',
+        '',
+      ].join('\n'))
+      const started = spawn(process.execPath, [driverFile], { stdio: ['ignore', 'pipe', 'ignore'] })
+      driver = started
+      let text = ''
+      started.stdout.on('data', (chunk: Buffer) => {
+        text += chunk.toString()
+      })
+      const closed = within(new Promise<number | null>((resolve, reject) => {
+        started.on('error', reject)
+        started.on('close', (code) => resolve(code))
+      }))
+      expect(await closed, `the driver did not exit cleanly\n${text}`).toBe(0)
+      expect(text, 'the bound did not end the run as a timeout').toContain('"timedOut":true')
+      const stubPid = Number(readFileSync(stubPidFile, 'utf8'))
+      let alive = true
+      try {
+        process.kill(stubPid, 0)
+      } catch {
+        alive = false
+      }
+      expect(alive, `the stub (pid ${stubPid}) outlived its timeout`).toBe(false)
+    } finally {
+      try {
+        if (driver !== undefined) driver.kill('SIGKILL')
+      } finally {
+        try {
+          endRecorded(stubPidFile, stub)
+        } finally {
+          rmSync(root, { recursive: true, force: true })
+        }
+      }
+    }
+  })
+
   // Provenance: HAND-DERIVED. POSIX only: forwarding signals the detached process group.
   it.skipIf(process.platform === 'win32')('runBounded forwards SIGTERM to the tree it started', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'tg-run-bounded-signal-'))
