@@ -217,9 +217,33 @@ report_slowest() {
 }
 
 report_failure() {
-  local name=$1
-  echo "pre-push: $name FAILED (last 120 lines; full log: $LOG_DIR/$name.log)"
-  cap_bounded tail -n 120 "$LOG_DIR/$name.log"
+  local name=$1 log total start pat first n end
+  log="$LOG_DIR/$name.log"
+  echo "pre-push: $name FAILED (last 120 lines; full log: $log)"
+  total=$(awk 'END { print NR }' "$log" 2>/dev/null || :)
+  total=${total:-0}
+  start=$((total > 120 ? total - 119 : 1))
+  # Pass-marked rows (a check mark, or a line starting ok) never count; strong markers beat loose words.
+  pat='FAIL( |$)|×|✗|✖|Failed Tests|not ok|Traceback|AssertionError|error TS[0-9]'
+  first=$(awk -v m="$pat" '/✓|√|^ok( |$)/ { next } $0 ~ m { print NR; exit }' "$log" 2>/dev/null || :)
+  if [ -z "$first" ]; then
+    pat='FAIL|not ok|Failed Tests|Traceback|AssertionError|error TS[0-9]|[Ll]eaks? found|deadline|killed'
+    first=$(awk -v m="$pat" '/✓|√|^ok( |$)/ { next } $0 ~ m { print NR; exit }' "$log" 2>/dev/null || :)
+  fi
+  first=${first:-1}
+  if (( first < start )); then
+    end=$((first + 119))
+    if (( end >= start )); then end=$((start - 1)); fi
+    n=$(awk -v m="$pat" -v s="$start" '/✓|√|^ok( |$)/ { next } $0 ~ m && NR < s { c++ } END { print c + 0 }' "$log" 2>/dev/null || :)
+    if (( n > 1 )); then
+      echo "pre-push: $n failure markers above the tail (line: text):"
+      cap_bounded awk -v m="$pat" -v s="$start" '/✓|√|^ok( |$)/ { next } $0 ~ m && NR < s && k++ < 40 { print NR ": " $0 }' "$log"
+      if (( n > 40 )); then echo "pre-push: $((n - 40)) more marker lines not listed"; fi
+    fi
+    cap_bounded sed -n "${first},${end}p" "$log"
+    if (( start - end > 1 )); then echo "pre-push: $((start - end - 1)) lines not shown; the tail follows"; fi
+  fi
+  cap_bounded tail -n 120 "$log"
 }
 
 # Runs on every exit path (success, failure, INT, TERM). The WSL script gets TERM first so its own trap can end the Linux-side tree, which taskkill on the Windows side cannot reach; then every job still alive is killed with its tree.
