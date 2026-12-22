@@ -1,4 +1,4 @@
-/** Unit coverage for the resident hook server's wire protocol and on-disk state (src/hook_ipc.ts): frame codec, HMAC handshake primitives, the shared key, endpoint naming, marker files and the config stamp. The end-to-end behavior of a real server built on these lives in tests/hook_server.test.ts. */
+/** Unit coverage for the resident hook server's wire protocol and on-disk state (src/hook_ipc.ts): frame codec, HMAC handshake primitives, the shared key, endpoint naming, marker files and the config stamp. The end-to-end behavior of a real server built on these lives in the tests/hook_server.*.test.ts files. */
 import { EventEmitter } from 'node:events'
 import * as fs from 'node:fs'
 import type * as net from 'node:net'

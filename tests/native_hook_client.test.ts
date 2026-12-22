@@ -400,7 +400,7 @@ afterAll(async () => {
 
 // ---------- the real server ----------
 
-/** HAND-DERIVED: the Bash redirect tests/hook_server.test.ts uses (bashDenyPayload), blocked by the claudecode pre_tool_use handler; each call has its own session, since a repeat in one session gets a shorter refusal. */
+/** HAND-DERIVED: the Bash redirect tests/helpers/hook_server_sandbox.ts uses (bashDenyPayload), blocked by the claudecode pre_tool_use handler; each call has its own session, since a repeat in one session gets a shorter refusal. */
 const redirectPayload = (sid: string): string => JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'find . -name "*.ts" | xargs grep -l TokenGoat' }, session_id: sid })
 
 /** A command after `--` that must never run: reaching it means the client fell back. */

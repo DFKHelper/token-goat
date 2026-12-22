@@ -2276,7 +2276,7 @@ export const cases: Record<string, () => void | Promise<void>> = {
     expect(r.stdout + r.stderr).toMatch(/status[\s\S]*?stop/)
   },
   'hook-server status': () => {
-    // A fresh data dir has no key, so nothing answers; the serving path itself is covered end to end in tests/hook_server.test.ts.
+    // A fresh data dir has no key, so nothing answers; the serving path itself is covered end to end in tests/hook_server.serving.test.ts.
     const env = { ...tgEnv(mkIsolated('tg-matrix-hsstatus-')), TOKEN_GOAT_HOOK_SERVER: '1' }
     const r = run(['hook-server', 'status'], { env })
     expect(r.status, r.stderr).toBe(0)
@@ -2292,7 +2292,7 @@ export const cases: Record<string, () => void | Promise<void>> = {
     expect(r.stdout).toBe('No hook server is running.\n')
   },
   'hook-server run': () => {
-    // Only the two paths that end on their own can run under spawnSync: turned off (exits at once, leaving the disabled marker clients read) and a bad slot (fails, leaving the failed marker doctor reads). A listening server is exercised in tests/hook_server.test.ts.
+    // Only the two paths that end on their own can run under spawnSync: turned off (exits at once, leaving the disabled marker clients read) and a bad slot (fails, leaving the failed marker doctor reads). A listening server is exercised in tests/hook_server.*.test.ts.
     const base = mkIsolated('tg-matrix-hsrun-')
     const env = tgEnv(base)
     const dataDir = process.platform === 'win32' ? path.join(base, 'dfk-helper', 'token-goat') : path.join(base, 'token-goat')

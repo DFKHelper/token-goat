@@ -434,7 +434,7 @@ function walk(dir: string, rel: string, out: string[]): void {
 function testFiles(): readonly string[] {
   const items: string[] = []
   walk(TESTS_DIR, '', items)
-  return pinnedPopulation({ what: 'script files under tests/', items, floor: 500, mustInclude: ['worker_retire.test.ts', 'hook_server.test.ts', 'setup/build-bundle.ts', 'helpers/kill_if_command_line.ts'] })
+  return pinnedPopulation({ what: 'script files under tests/', items, floor: 500, mustIncludeExact: ['worker_retire.test.ts', 'hook_server.deadline.test.ts', 'setup/build-bundle.ts', 'helpers/kill_if_command_line.ts'] })
 }
 
 describe('the scan', () => {

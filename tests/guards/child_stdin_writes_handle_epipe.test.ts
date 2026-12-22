@@ -31,7 +31,7 @@ function writerFiles(): readonly string[] {
     const src = fs.readFileSync(f, 'utf8')
     return CHILD_PROCESS.test(src) && /\.stdin[?!]?\.(?:write|end)\(/.test(src)
   }).map((f) => path.relative(TESTS, f).split(path.sep).join('/'))
-  return pinnedPopulation({ what: 'test files writing to a child process stdin', items, floor: 5, mustInclude: ['native_hook_install_e2e.test.ts', 'hook_server.test.ts', 'helpers/matrix_cases.ts', 'helpers/batch-cli.ts'] })
+  return pinnedPopulation({ what: 'test files writing to a child process stdin', items, floor: 5, mustInclude: ['native_hook_install_e2e.test.ts', 'helpers/hook_server_sandbox.ts', 'helpers/matrix_cases.ts', 'helpers/batch-cli.ts'] })
 }
 
 /** Every test source that imports child_process, pinned so the stub scan cannot pass on an emptied directory walk. */

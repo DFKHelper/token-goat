@@ -602,7 +602,7 @@ describe('v1 clients', () => {
         '',
       ].join('\n'),
     )
-    // HAND-DERIVED payload, the redirect the harness cases above use (tests/hook_server.test.ts bashDenyPayload); each run has its own session, since a repeat in one session gets a shorter refusal.
+    // HAND-DERIVED payload, the redirect the harness cases above use (tests/helpers/hook_server_sandbox.ts bashDenyPayload); each run has its own session, since a repeat in one session gets a shorter refusal.
     const payload = (sid: string): string => JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'find . -name "*.ts" | xargs grep -l TokenGoat' }, session_id: sid })
     const client = path.join(path.dirname(BUNDLE), 'token-goat-hook-client.mjs')
     const relayed = spawnSync(process.execPath, [driver, client, 'pre_tool_use'], { cwd: sb.proj, env: { ...sb.env, TOKEN_GOAT_HOOK_SERVER: '1' }, input: payload('v1-relay'), encoding: 'utf8', timeout: 60_000 })
