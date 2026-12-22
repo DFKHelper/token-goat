@@ -8,7 +8,7 @@ import { resolveOnPath, spawnResolvedSync } from './process_util.js'
 import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
 import { HOOK_PROBE_ENV } from './stats.js'
-import { listSiblingSessionStates } from './session_store.js'
+import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
 import { foldPath, toKB } from './util.js'
 import { gitFindings } from './git_hint.js'
 import type { GitFindings } from './git_hint.js'
@@ -99,7 +99,7 @@ function selectManifestFiles(siblings: readonly SerializedSession[]): { files: F
   const ownFiles = [...getSessionFiles().values()]
   const siblingFiles = siblings.flatMap((s) => s.files)
   const files = siblingFiles.length > 0 ? mergeManifestFiles(ownFiles, siblingFiles) : ownFiles
-  const editedFiles = files.filter((f) => f.wasEdited)
+  const editedFiles = files.filter((f) => f.wasEdited && !isEphemeralScratchPath(f.path))
   // Noise is dropped before the cap, never after. A session whose most-read paths are all lockfiles and `node_modules` entries would otherwise spend the whole row cap on rows it then discards and render `### Read files` as a heading with nothing under it -- a heading that asserts the list below is what was read. Edited files are exempt: a lockfile someone actually edited is a fact about the session, not incidental traffic.
   const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoisePath(f.path))
   // A file reached only through `token-goat read "file::symbol"` gets a readCount: 0, wasEdited: false entry carrying symbols_read (see recordSymbolRead in session.ts), so it falls through BOTH filters above and used to vanish from the manifest entirely -- while computeAdaptiveBudget was still granting it a symbolsBonus for content that was never emitted, and postCompactHandler's survival canary was sampling a path the manifest never printed. Give it its own bucket.

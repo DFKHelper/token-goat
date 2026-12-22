@@ -21,6 +21,7 @@ const _require = createRequire(import.meta.url)
 
 // One Database handle per absolute db path. Keyed by the resolved path so two callers naming the same file via different relative strings share a handle.
 const _connections = new Map<string, SqliteDatabase>()
+const _telemetryConnections = new Map<string, SqliteDatabase>()
 
 /** Index-DB schema (matches the spec for Layer 2). Tables: - files   — one row per indexed source file. - symbols — extracted definitions (functions, classes, types, ...). - refs    — references/usages of names, for caller lookups. - chunks  — semantic search chunk metadata (filePath, startLine, endLine, text, kind). - notes   — file/symbol-attached architecture notes with a staleness fingerprint (notes.ts). - outline_listing_cache — bounded, redacted outline-listing cache. - symbols_fts — FTS5 mirror of symbols for full-text name/body search. The FTS5 table is content-linked to `symbols` (external-content) so the row data lives once in `symbols`; triggers keep the index in sync on write. `index_retries` holds the worker's transient-read-failure counters instead of a column on `files`. The count has to survive across processes -- the edit hook is a short-lived CLI process, the drain loop a long-lived daemon -- so it has to be on disk in the DB they share. Putting it in `files` meant minting a row there for a path that had never been indexed, and a `files` row is what three readers take to mean "this file is in the index": indexMatchesDisk (index_freshness.ts) and healStaleIndex/staleWarning (read_commands.ts) each read a row with no sha as a pre-fingerprinting legacy row and accept it as-is, so a never-indexed file that hit one transient lock during a drain looked indexed and lost its on-demand self-heal for good. `files.retry_count` is still created for older databases and is no longer read or written. Prose belongs in this comment rather than in an SQL `--` line inside the template literal below: a comment here is stripped by the bundler, while one inside the string ships verbatim in every hook process's eager chunk set. tests/guards/dist_chunks_deduped.test.ts holds the ceiling that catches the difference. */
 const SCHEMA_SQL = `
@@ -907,6 +908,30 @@ export function getDb(dbPath: string, opts: { create?: boolean } = {}): SqliteDa
   return conn
 }
 
+/** Reuse a short-wait telemetry writer; the caller initializes missing databases. */
+export function getTelemetryDb(dbPath: string, busyTimeoutMs: number): SqliteDatabase {
+  const { resolved, key } = connectionKey(dbPath)
+  const existing = _telemetryConnections.get(key)
+  if (existing !== undefined) return existing
+  const conn = new Database(resolved, { timeout: busyTimeoutMs })
+  try {
+    conn.pragma(WAL_SIZE_LIMIT_PRAGMA)
+    if (String(conn.pragma('journal_mode', { simple: true })).toLowerCase() === 'wal') {
+      conn.pragma('synchronous = NORMAL')
+      conn.pragma('wal_autocheckpoint = 0')
+    }
+  } catch (e) {
+    try {
+      conn.close()
+    } catch {
+      // The setup error is the useful failure; this connection was never cached.
+    }
+    throw e
+  }
+  _telemetryConnections.set(key, conn)
+  return conn
+}
+
 /** The read-only half of getDb, reached only with {@link allowReadOnlyIndex} in force and a read-write open refused for lack of write access. When the read-only open fails too, the read-write refusal is what the caller sees, unless the database was readable and turned out to be one this build cannot serve (a schema version error), which is the more useful thing to say. */
 function openReadOnlyFallback(resolved: string, key: string, fallback: { onFirstUse: () => void; used: boolean }, writeError: unknown): SqliteDatabase {
   let conn: SqliteDatabase
@@ -926,7 +951,7 @@ function openReadOnlyFallback(resolved: string, key: string, fallback: { onFirst
 /** Close the cached connection for `dbPath` if one is open. No-op otherwise. */
 export function closeDb(dbPath: string): void {
   const { key } = connectionKey(dbPath)
-  for (const cache of [_connections, _readOnlyConnections]) {
+  for (const cache of [_connections, _readOnlyConnections, _telemetryConnections]) {
     const conn = cache.get(key)
     if (conn === undefined) continue
     try {
@@ -966,7 +991,7 @@ export function closeAllDbsCollect(): unknown[] {
     errors.push(err)
   }
   _emptyIndex = undefined
-  for (const cache of [_connections, _readOnlyConnections]) {
+  for (const cache of [_connections, _readOnlyConnections, _telemetryConnections]) {
     for (const conn of cache.values()) {
       try {
         conn.close()

@@ -4,7 +4,8 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
-import { getDb, isReadOnlyDb, registerCloseAllHook, WAL_SIZE_LIMIT_PRAGMA, withHookDbWaits, writeMarkDirFor } from './db.js'
+import { closeDb } from './db.js'
+import { getDb, getTelemetryDb, isReadOnlyDb, withHookDbWaits, writeMarkDirFor } from './db.js'
 import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
@@ -918,59 +919,18 @@ export { recordStatWriteFailure }
 // Telemetry writes wait 200ms on a lock, not 15000ms: a lost row costs a measurement, never a hook's wait.
 const STATS_WRITE_BUSY_TIMEOUT_MS = 200
 
-/** The reused global.db connection, keyed by path: the column probes cache per connection object. */
-let telemetryConnection: { dbPath: string; db: SqliteDatabase } | undefined
-
-/** Drops the reused telemetry connection; a close failure is ignored, the handle is dropped either way. */
-function closeTelemetryConnection(): void {
-  const held = telemetryConnection
-  telemetryConnection = undefined
-  if (held === undefined) return
-  try {
-    held.db.close()
-  } catch {
-    // Best-effort: nothing else to do with a close failure on our own connection.
-  }
-}
-// Not perRequest: closeAllDbs closes it at each request start; this runs on full resets only.
-registerReset(closeTelemetryConnection)
-// closeAllDbs closes it too: an open handle blocks removing the data dir on Windows.
-registerCloseAllHook(closeTelemetryConnection)
-
-/** Runs one telemetry write on the reused short-budget global.db connection; throws what the write throws. */
+/** Ensures the stats schema and writes through a separately cached short-wait connection. */
 export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void {
-  // getGlobalDb() bootstraps the schema on the shared connection's own wait budget, not a second one.
   getGlobalDb()
   const dbPath = path.join(dataDir(), 'global.db')
-  // Served read-only (allowReadOnlyIndex): the row has nowhere to go and stats are already off.
+  // Served read-only: the row has nowhere to go and stats are already off.
   if (isReadOnlyDb(dbPath)) return
-  // Reused on STATS_WRITE_BUSY_TIMEOUT_MS, not getDb()'s wait: a held lock costs one short budget.
-  if (telemetryConnection === undefined || telemetryConnection.dbPath !== dbPath) {
-    // The connection to another path is closed before its handle is replaced.
-    const previous = telemetryConnection
-    telemetryConnection = undefined
-    try {
-      previous?.db.close()
-    } catch {
-      // Best-effort: the old handle is dropped either way.
-    }
-    telemetryConnection = { dbPath, db: new Database(dbPath, { timeout: STATS_WRITE_BUSY_TIMEOUT_MS }) }
-  }
-  const db = telemetryConnection.db
+  const db = getTelemetryDb(dbPath, STATS_WRITE_BUSY_TIMEOUT_MS)
   try {
-    db.pragma(WAL_SIZE_LIMIT_PRAGMA)
-    // NORMAL under WAL can lose the latest commits on power loss, never corrupt; other modes can.
-    if (String(db.pragma('journal_mode', { simple: true })).toLowerCase() === 'wal') db.pragma('synchronous = NORMAL')
     write(db)
-  } catch (e) {
-    // A failed write drops the reused connection, so the next write opens a fresh one.
-    telemetryConnection = undefined
-    try {
-      db.close()
-    } catch {
-      // Best-effort: the failed handle is dropped either way.
-    }
-    throw e
+  } catch (error) {
+    closeDb(dbPath)
+    throw error
   }
 }
 
@@ -1011,15 +971,24 @@ interface StatRow {
   queueMs: number | undefined
 }
 
-// Bounds on a resident server's held rows: flush at the row threshold, after a quiet period, or at the age cap, so a hard kill loses at most that age or FLUSH_ROWS - 1 rows.
+// Bounds the queue at STAT_BATCH_MAX_PENDING; persistent lock contention can retain rows beyond the age cap until a retry succeeds or a final flush drops them.
 export const STAT_BATCH_FLUSH_ROWS = 64
 export const STAT_BATCH_QUIET_MS = 1000
 const STAT_BATCH_MAX_AGE_MS = 5000
+const STAT_BATCH_MAX_PENDING = 512
+const STAT_BATCH_RETRY_BASE_MS = 1000
+const STAT_BATCH_RETRY_MAX_MS = 30_000
+const RETRY_TIMER_FLUSH = Symbol('retry timer flush')
+
+type FlushStatBatchOptions = { final?: boolean; [RETRY_TIMER_FLUSH]?: true }
 
 interface StatBatch {
   rows: StatRow[]
   quiet?: NodeJS.Timeout | undefined
   maxAge?: NodeJS.Timeout | undefined
+  retryTimer?: NodeJS.Timeout | undefined
+  consecutiveBusyFailures: number
+  flushing: boolean
 }
 
 let statBatch: StatBatch | undefined
@@ -1074,7 +1043,7 @@ function noteStatWriteFailure(kind: string, e: unknown): void {
 
 /** Starts holding this process's stats rows until {@link flushStatBatch}, so a resident server answers the next call without first writing this one. */
 export function beginStatBatch(): void {
-  statBatch ??= { rows: [] }
+  statBatch ??= { rows: [], consecutiveBusyFailures: 0, flushing: false }
 }
 
 /** Writes the held rows and stops holding: the close of {@link beginStatBatch}. */
@@ -1083,15 +1052,29 @@ export function endStatBatch(): void {
   statBatch = undefined
 }
 
-/** Writes every held row in one transaction. A failed write drops its rows and counts them. */
-export function flushStatBatch(): void {
+/** Writes held rows in one transaction; final flushes drop failures, while busy retries retain them. */
+export function flushStatBatch(options: FlushStatBatchOptions = {}): void {
+  const final = options.final ?? true
   const batch = statBatch
-  if (batch === undefined || batch.rows.length === 0) return
+  if (batch === undefined || batch.flushing) return
+  if (!final && batch.retryTimer !== undefined) {
+    if (options[RETRY_TIMER_FLUSH] !== true) return
+    batch.retryTimer = undefined
+  }
   if (batch.quiet !== undefined) clearTimeout(batch.quiet)
   if (batch.maxAge !== undefined) clearTimeout(batch.maxAge)
   batch.quiet = undefined
   batch.maxAge = undefined
+  if (final) {
+    if (batch.retryTimer !== undefined) clearTimeout(batch.retryTimer)
+    batch.retryTimer = undefined
+    batch.consecutiveBusyFailures = 0
+  }
+  if (batch.rows.length === 0) return
   const rows = batch.rows.splice(0, batch.rows.length)
+  batch.flushing = true
+  let succeeded = false
+  let writeError: unknown
   try {
     // On the hook budget: a flush can run between requests, and must not hold the server for the patient wait.
     withHookDbWaits(() =>
@@ -1101,10 +1084,70 @@ export function flushStatBatch(): void {
         })()
       }),
     )
+    succeeded = true
   } catch (e) {
-    droppedStatRows += rows.length
-    noteStatWriteFailure(rows[0]?.kind ?? 'stats', e)
+    writeError = e
+  } finally {
+    batch.flushing = false
   }
+  if (succeeded) {
+    if (batch.retryTimer !== undefined) clearTimeout(batch.retryTimer)
+    batch.retryTimer = undefined
+    batch.consecutiveBusyFailures = 0
+    if (batch.rows.length >= STAT_BATCH_FLUSH_ROWS) {
+      flushStatBatch({ final: false })
+    } else if (batch.rows.length > 0) {
+      batch.quiet = setTimeout(flushStatBatch.bind(undefined, { final: false }), STAT_BATCH_QUIET_MS)
+      batch.quiet.unref()
+      if (batch.maxAge === undefined) {
+        batch.maxAge = setTimeout(flushStatBatch.bind(undefined, { final: false }), STAT_BATCH_MAX_AGE_MS)
+        batch.maxAge.unref()
+      }
+    }
+    return
+  }
+  if (!final && isLockContention(writeError)) {
+    batch.rows = rows.concat(batch.rows)
+    const excess = batch.rows.length - STAT_BATCH_MAX_PENDING
+    if (excess > 0) {
+      const dropped = batch.rows.splice(0, excess)
+      droppedStatRows += dropped.length
+      noteStatWriteFailure(
+        dropped[0]?.kind ?? 'stats',
+        new Error(`stat batch queue cap overflow dropped ${dropped.length} oldest rows`),
+      )
+    }
+    batch.consecutiveBusyFailures++
+    const delay = Math.min(
+      STAT_BATCH_RETRY_MAX_MS,
+      STAT_BATCH_RETRY_BASE_MS * 2 ** (batch.consecutiveBusyFailures - 1),
+    )
+    batch.retryTimer = setTimeout(
+      flushStatBatch.bind(undefined, { final: false, [RETRY_TIMER_FLUSH]: true }),
+      delay,
+    )
+    batch.retryTimer.unref()
+    const kind = rows[0]?.kind ?? 'stats'
+    const last = lastLockHolderSampleAt.get(kind)
+    const now = Date.now()
+    if (last === undefined || now - last < 0 || now - last >= LOCK_HOLDER_SAMPLE_MIN_INTERVAL_MS) {
+      lastLockHolderSampleAt.set(kind, now)
+      recordLockHolders(dataDir(), kind)
+    }
+    return
+  }
+  const dropped = final ? rows.concat(batch.rows.splice(0)) : rows
+  droppedStatRows += dropped.length
+  if (batch.retryTimer !== undefined) clearTimeout(batch.retryTimer)
+  batch.retryTimer = undefined
+  batch.consecutiveBusyFailures = 0
+  if (final) {
+    if (batch.quiet !== undefined) clearTimeout(batch.quiet)
+    if (batch.maxAge !== undefined) clearTimeout(batch.maxAge)
+    batch.quiet = undefined
+    batch.maxAge = undefined
+  }
+  noteStatWriteFailure(dropped[0]?.kind ?? 'stats', writeError)
 }
 
 /** Rows this process dropped because a flush of its held batch failed. */
@@ -1114,15 +1157,25 @@ export function statBatchDroppedRows(): number {
 
 function queueStatRow(batch: StatBatch, row: StatRow): void {
   batch.rows.push(row)
+  const excess = batch.rows.length - STAT_BATCH_MAX_PENDING
+  if (excess > 0) {
+    const dropped = batch.rows.splice(0, excess)
+    droppedStatRows += dropped.length
+    noteStatWriteFailure(
+      dropped[0]?.kind ?? 'stats',
+      new Error(`stat batch queue cap overflow dropped ${dropped.length} oldest rows`),
+    )
+  }
+  if (batch.retryTimer !== undefined || batch.flushing) return
   if (batch.rows.length >= STAT_BATCH_FLUSH_ROWS) {
-    flushStatBatch()
+    flushStatBatch({ final: false })
     return
   }
   if (batch.quiet !== undefined) clearTimeout(batch.quiet)
-  batch.quiet = setTimeout(flushStatBatch, STAT_BATCH_QUIET_MS)
+  batch.quiet = setTimeout(flushStatBatch.bind(undefined, { final: false }), STAT_BATCH_QUIET_MS)
   batch.quiet.unref()
   if (batch.maxAge === undefined) {
-    batch.maxAge = setTimeout(flushStatBatch, STAT_BATCH_MAX_AGE_MS)
+    batch.maxAge = setTimeout(flushStatBatch.bind(undefined, { final: false }), STAT_BATCH_MAX_AGE_MS)
     batch.maxAge.unref()
   }
 }

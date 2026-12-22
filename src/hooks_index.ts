@@ -14,6 +14,22 @@ import type { HookOutput } from './types.js'
 import { appendDirtyQueuePaths, appendReconcileRequest, dirtyQueuePathFor, getDirtyPathsFor } from './dirty_queue.js'
 import { ensureWorkerAlive } from './worker_lifecycle.js'
 
+function isUnderDevShm(value: string): boolean {
+  if (process.platform !== 'linux') return false
+  const absolute = path.resolve(value)
+  let resolved = absolute
+  try {
+    resolved = fs.realpathSync(absolute)
+  } catch {
+    try {
+      resolved = path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute))
+    } catch {
+      // Keep the resolved spelling when the target and its parent do not exist yet.
+    }
+  }
+  return resolved === '/dev/shm' || resolved.startsWith('/dev/shm/')
+}
+
 /** Absolute path to the dirty queue file (`{dataDir}/queue/dirty.txt`). */
 export function dirtyQueuePath(): string {
   return dirtyQueuePathFor(dataDir())
@@ -30,17 +46,19 @@ export function appendDirtyPath(normalizedPath: string): void {
   // Deliberately NOT calling worker.ts's clearRetryCount here anymore: doing so unconditionally opened a full DB connection (WAL pragma, schema exec, FTS triggers, sqlite-vec extension load attempt) via getDb() on every single edit hook invocation -- and could even create global.db from scratch if it did not exist yet -- just to run a retry-counter reset that is a no-op for virtually every file. The daemon's own dequeue logic already covers this: every path whose fingerprintFile read succeeds during a drain has its retry_count cleared right there (see processDirtyBatch's clearRetryCount call in worker.ts), so a freshly-edited file gets its retry budget restored automatically the next time it is read successfully -- no separate reset needed on the hot hook path. The only case this trades away is a file whose retry budget was already exhausted from an earlier transient-lock episode AND that fails to fingerprint again on the very first drain immediately following this edit: it will not be requeued that one cycle, but the next edit re-enqueues it and the cycle repeats -- it is never permanently lost, only occasionally slower to recover a mid-collision retry.
 }
 
-/** Enqueue `filePath` for background reindexing, never letting a queue-append failure block the write/read it follows. Pass `alreadyResolved: true` when the caller has already run the path through {@link resolveIndexPath} (avoids re-resolving); omitted or `false` resolves it here. A path under the OS temp dir is dropped here, once, for every caller: nothing there should become a permanent index row (see isUnderSystemTemp), and when only the edit hook refused it, shell redirects, `tee` and `sed -i` into scratch files filled one real index with 3,186 of them. */
+/** Enqueue `filePath` for background reindexing, never letting a queue-append failure block the write/read it follows. Pass `alreadyResolved: true` when the caller has already run the path through {@link resolveIndexPath} (avoids re-resolving); omitted or `false` resolves it here. Paths under the OS temp dir are dropped, and /dev/shm paths are dropped when the queue is persistent, so neither kind can become a permanent index row. */
 export function enqueueDirtyPathSafe(filePath: string, opts?: { alreadyResolved?: boolean }): number {
   return enqueueDirtyPathsSafe([filePath], opts)
 }
 
-/** Batch form of {@link enqueueDirtyPathSafe}: the same `resolveIndexPath` + `isUnderSystemTemp` filter over the whole array, then one queue append and one `ensureWorkerAlive()` for the set rather than one of each per path. `reconcileProject` fans a whole sweep's changed/added/removed set through here. Calling the single-path form in a loop made the append cost grow with the queue it was filling. `opts.dir` names the data directory whose queue is appended to, for the worker sweeping on behalf of the directory it drains; omitted, it is {@link dataDir}. Returns how many paths reached the queue, which is fewer than were passed whenever the temp-dir filter dropped some and zero when the append failed: a caller reporting a count reports what the worker will drain, not what it offered. */
+/** Batch form of {@link enqueueDirtyPathSafe}: resolve and filter all paths before one queue append and one `ensureWorkerAlive()` call. `opts.dir` names the data directory whose queue is appended to, for the worker sweeping on behalf of the directory it drains; omitted, it is {@link dataDir}. Returns how many paths reached the queue, which is fewer than were passed when temp or persistent-storage /dev/shm paths were dropped, and zero when the append failed. */
 export function enqueueDirtyPathsSafe(filePaths: string[], opts?: { alreadyResolved?: boolean; dir?: string }): number {
   const resolved: string[] = []
+  const queueUsesEphemeralStorage = isUnderDevShm(opts?.dir ?? dataDir())
   try {
     for (const filePath of filePaths) {
       const r = opts?.alreadyResolved === true ? filePath : resolveIndexPath(filePath)
+      if (isUnderDevShm(r) && !queueUsesEphemeralStorage) continue
       // A path under the OS temp dir is dropped without disqualifying the rest of the batch, and an all-temp batch takes the same early return the single-path form always has: nothing was queued, so there is nothing to wake a worker for.
       if (isUnderSystemTemp(r)) continue
       resolved.push(r)

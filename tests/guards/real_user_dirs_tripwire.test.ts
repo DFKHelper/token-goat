@@ -182,7 +182,7 @@ const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
   'src/cli_doctor_harness_perf.ts': 3,
   'src/cli_mcp_audit.ts': 1,
   'src/codex_rules.ts': 1,
-  'src/constants.ts': 5,
+  'src/constants.ts': 6, // Includes the distinct TOKEN_GOAT_HOME fallback; explicit TOKEN_GOAT_DATA_DIR and /dev/shm routing remain unchanged.
   'src/copilot_home.ts': 4,
   'src/copilot_skill_path.ts': 4,
   'src/hooks_bash.ts': 2,

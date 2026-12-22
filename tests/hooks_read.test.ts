@@ -26,7 +26,7 @@ import { buildLineDiff, readRequestedSliceWindow } from '../src/hooks_read_slice
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
-import { saveSessionState, SESSIONS_SUBDIR } from '../src/session_store.js'
+import { hasImageProbe, normalizeImageProbePath, recordImageProbe, saveSessionState, sessionSidecarPath, SESSIONS_SUBDIR } from '../src/session_store.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
 import { storeCompact, setSkillOutputsDirForTesting, contentHash } from '../src/skill_cache.js'
 import { compactPathFor, writeCompact } from '../src/doc_compact.js'
@@ -44,6 +44,7 @@ import { makeHookEvent } from './helpers/hook-event.js'
 
 const tmpFiles: string[] = []
 const indexedFiles: string[] = []
+const imageProbeLedgers: string[] = []
 
 // Unrecognized extension (deliberately not .txt) so callers testing the generic size-based gate exercise that path specifically, not one of the per-type handlers dispatchFileTypeHandler() now short-circuits .txt/.csv/.html/etc to.
 function makeTmpFile(content = 'data'): string {
@@ -100,6 +101,13 @@ function readEvent(filePath: string | undefined): HookEvent {
     toolInput: filePath === undefined ? {} : { file_path: filePath },
     sessionId: 'test',
   })
+}
+
+function recordTestImageProbe(filePath: string, kind: 'image-meta' | 'image-text'): boolean {
+  const sessionId = getSessionId()
+  const ledgerPath = sessionSidecarPath(sessionId, '.image-probes')
+  if (ledgerPath !== null && !imageProbeLedgers.includes(ledgerPath)) imageProbeLedgers.push(ledgerPath)
+  return recordImageProbe(sessionId, filePath, kind)
 }
 
 // A Read call with offset/limit — the real Read tool schema's line-window params.
@@ -171,6 +179,15 @@ beforeEach(() => {
 afterEach(() => {
   clearModuleCaches()
   unpinProtectRecentReadsToZero()
+  while (imageProbeLedgers.length > 0) {
+    const ledger = imageProbeLedgers.pop()
+    if (ledger === undefined) continue
+    try {
+      fs.unlinkSync(ledger)
+    } catch {
+      // The session ledger may not have been created when persistence failed.
+    }
+  }
   if (indexedFiles.length > 0) {
     const db = getDb(globalDbPath())
     for (const filePath of indexedFiles.splice(0)) {
@@ -2015,7 +2032,7 @@ Examples here`
     }
   })
 
-  it('a retry (offset/limit) on an oversized markdown file that was just denied on its first read still gets heading-tree guidance, not a "you already read this" 2nd-read deny (regression: recordActualRead() was called unconditionally before the deny check, so a genuinely-first-and-denied read got marked as read, and a subsequent retry fell through to the generic 2nd-read markdown deny instead of repeating the heading-tree message a genuinely-unread file should get)', () => {
+  it('a retry of an oversized markdown file reuses a compact heading hint without recording a blocked read', () => {
     const mdContent = `# Title
 Some content here
 
@@ -2033,6 +2050,9 @@ Examples here`
 
     // Same 500KB-plus fixture as the sibling "hard-denies the FIRST read" test above.
     const p = _makeTmpMdFile(mdContent + 'x'.repeat(520 * 1024))
+    const fixedTimeSeconds = Math.floor(Date.now() / 1000)
+    fs.utimesSync(p, fixedTimeSeconds, fixedTimeSeconds)
+    expect(fs.statSync(p).mtimeMs).toBe(fixedTimeSeconds * 1000)
 
     const first = preReadHandler(readEvent(p))
     expect(first.hookType).toBe('deny')
@@ -2047,10 +2067,37 @@ Examples here`
     const retry = preReadHandler(readEventWithRange(p, 0, 50))
     expect(retry.hookType).toBe('deny')
     if (retry.hookType === 'deny') {
-      // Heading-tree guidance again — not the generic "Markdown file already read this session" 2nd-read deny, which would be wrong for a file that was never actually read.
-      expect(retry.message).toContain('Large markdown file')
-      expect(retry.message).toContain('# Title')
+      expect(retry.message).toContain('token-goat section ')
+      expect(retry.message).not.toContain('Large markdown file')
+      expect(retry.message).not.toContain('# Title')
       expect(retry.message).not.toContain('Markdown file already read this session')
+      expect(retry.message.split(/\r?\n/)).toHaveLength(1)
+    }
+
+    const sizeBeforeAppend = fs.statSync(p).size
+    fs.appendFileSync(p, 'x')
+    fs.utimesSync(p, fixedTimeSeconds, fixedTimeSeconds)
+    const sizeOnlyStat = fs.statSync(p)
+    expect(sizeOnlyStat.size).toBeGreaterThan(sizeBeforeAppend)
+    expect(sizeOnlyStat.mtimeMs).toBe(fixedTimeSeconds * 1000)
+    const sizeOnlyChange = preReadHandler(readEventWithRange(p, 0, 50))
+    expect(sizeOnlyChange.hookType).toBe('deny')
+    if (sizeOnlyChange.hookType === 'deny') {
+      expect(sizeOnlyChange.message).toContain('Large markdown file')
+      expect(sizeOnlyChange.message).toContain('# Title')
+      expect(sizeOnlyChange.message).toContain('## Installation')
+      expect(sizeOnlyChange.message).toContain('### Quick Start')
+      expect(sizeOnlyChange.message).toContain('## Usage')
+      expect(sizeOnlyChange.message).toContain('### Examples')
+    }
+
+    const changedMtimeSeconds = fixedTimeSeconds + 10
+    fs.utimesSync(p, changedMtimeSeconds, changedMtimeSeconds)
+    const changed = preReadHandler(readEventWithRange(p, 0, 50))
+    expect(changed.hookType).toBe('deny')
+    if (changed.hookType === 'deny') {
+      expect(changed.message).toContain('Large markdown file')
+      expect(changed.message).toContain('# Title')
     }
   })
 
@@ -2129,7 +2176,9 @@ Some content that makes the file large enough`
     const result = preReadHandler(readEvent(p))
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
-      expect(result.message).toContain('Large markdown file')
+      expect(result.message).toContain('token-goat section ')
+      expect(result.message).not.toContain('Large markdown file')
+      expect(result.message.split(/\r?\n/)).toHaveLength(1)
     }
   })
 
@@ -2261,6 +2310,7 @@ Some content that makes the file large enough`
     // 60KB: below LARGE_FILE_BYTES/FILE_TYPE_THRESHOLDS.generic (100KB) so neither of those branches fires, but at/above REREAD_DENY_BYTES (50KB) so the size-based re-read deny in the generic dedup branch would fire on an un-exempted 2nd read.
     fs.writeFileSync(p, Buffer.alloc(60 * 1024, 1))
     tmpFiles.push(p)
+    expect(recordTestImageProbe(p, 'image-meta')).toBe(true)
 
     const r1 = preReadHandler(readEvent(p))
     expect(r1.hookType).toBe('pass')
@@ -2271,6 +2321,44 @@ Some content that makes the file large enough`
     // reads >= 2 unconditionally denies in the un-exempted branch, regardless of size.
     const r3 = preReadHandler(readEvent(p))
     expect(r3.hookType).toBe('pass')
+  })
+
+  it('denies the first Read/view of an image and allows it after image-meta or image-text is recorded', () => {
+    const imagePath = makeTmpFileNamed('image-gate.png', 'pixels')
+    const viewEvent = () => makeHookEvent({
+      toolName: 'view',
+      toolInput: { path: imagePath },
+      sessionId: 'test',
+    })
+
+    for (const result of [preReadHandler(readEvent(imagePath)), preReadHandler(viewEvent())]) {
+      expect(result.hookType).toBe('deny')
+      if (result.hookType === 'deny') expect(result.message).toContain('[tg] Image gate')
+    }
+
+    expect(recordTestImageProbe(imagePath, 'image-meta')).toBe(true)
+    expect(preReadHandler(readEvent(imagePath)).hookType).not.toBe('deny')
+    expect(preReadHandler(viewEvent()).hookType).not.toBe('deny')
+
+    const ocrPath = makeTmpFileNamed('image-gate-ocr.png', 'pixels')
+    expect(recordTestImageProbe(ocrPath, 'image-text')).toBe(true)
+    expect(hasImageProbe(getSessionId(), ocrPath)).toBe(true)
+    expect(preReadHandler(readEvent(ocrPath)).hookType).not.toBe('deny')
+  })
+
+  it('normalizes Windows case and separators for image-probe session keys without gating opaque binaries', () => {
+    const shortPath = String.raw`C:\Users\GABRIE~1.GRI\Pictures\sample.png`
+    const equivalentPath = 'c:/users/gabrie~1.gri/pictures/sample.png'
+    expect(normalizeImageProbePath(shortPath)).toBe(normalizeImageProbePath(equivalentPath))
+
+    const sessionId = getSessionId()
+    const ledgerPath = sessionSidecarPath(sessionId, '.image-probes')
+    if (ledgerPath !== null && !imageProbeLedgers.includes(ledgerPath)) imageProbeLedgers.push(ledgerPath)
+    expect(recordImageProbe(sessionId, shortPath, 'image-text')).toBe(true)
+    expect(hasImageProbe(sessionId, equivalentPath)).toBe(true)
+
+    const opaqueBinary = makeTmpFile('opaque data')
+    expect(preReadHandler(readEvent(opaqueBinary)).hookType).not.toBe('deny')
   })
 
   it('recognizes .cs as a source extension for the count-based re-read deny (regression: SOURCE_EXT_RE used to hand-maintain a duplicate of parser_types.ts\'s extension list and omitted .cs, .mjs/.cjs/.mts/.cts, .cc/.cxx/.hpp/.hxx, .kts, and .pyi despite each having a real tree-sitter adapter)', () => {

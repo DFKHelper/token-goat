@@ -137,6 +137,7 @@ const ALLOW_AT_DEADLINE: readonly (readonly [string, string])[] = [
   ['Glob', 'search, not a write or shell tool (src/hooks_glob.ts)'],
   ['Grep', 'search, not a write or shell tool (src/hooks_grep.ts, src/hooks_read.ts)'],
   ['Read', 'read, not a write or shell tool (src/hooks_read.ts, src/image_shrink.ts)'],
+  ['view', 'read, not a write or shell tool (src/hooks_read.ts)'],
   ['Skill', 'skill load, not a write or shell tool (src/hooks_skill.ts)'],
   ['WebSearch', 'web search, not a write or shell tool (src/hooks_websearch.ts)'],
 ]

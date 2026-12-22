@@ -9,6 +9,7 @@ import { type HookOutput } from './types.js'
 import { sweepStaleRepairScripts } from './bash_backslash_repair.js'
 import { mayBeVerificationCommand } from './hooks_verification.js'
 import { getFileServedOutputs, recordFileServedOutput, recordBashOutput, recordBashRerun, recordCurlDownload, recordFileLineRange, resetFileLineRanges, recordFileRead, markFileTruncated, wasHintShown, markHintShown, recordCliRead, recordServedSectionTarget, recordSymbolRead, takeBashStartCwd, takePendingLargeFileHint, getSessionId, GENERIC_SERVED_OUTPUT_KEY } from './session.js'
+import { recordImageProbe } from './session_store.js'
 import { resolveIndexPath, toDisplayPath, displaySafePath, displaySafeText, dirAtIndexKey, hostPathOfIndexKey, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { decodeSource } from './encoding.js'
 import { fingerprintFileWithBytes, shortFingerprint } from './fingerprint.js'
@@ -75,6 +76,7 @@ import {
   extractGetContentHead,
   extractCurlUrl,
   extractTgSurgicalRead,
+  extractTgImageProbe,
   isCurlGetCommand,
   isReadOnlyGhApi,
   GH_VIEW_BATCH_HINT_KEY,
@@ -794,6 +796,13 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     let tgRead = extractTgSurgicalRead(cmd, runDir)
     // The shim skips the pre hook for token-goat's own command (bridges/shim_common.ts::SHIM_OWN_COMMAND_BYPASS), so no start directory is held for it and, on Claude Code's main thread, runDir applies the cd a second time to a cwd it already moved. When the target is missing there, this hook's cwd is where the cd landed; a file under runDir keeps runDir, which is right wherever the shell did not move.
     if (heldStartCwd === null && cwd !== null && tgRead?.filePath != null && !isFileAtIndexKey(tgRead.filePath)) tgRead = extractTgSurgicalRead(cmd, cwd)
+    let tgImageProbe = extractTgImageProbe(cmd, runDir)
+    if (heldStartCwd === null && cwd !== null && tgImageProbe !== null && !isFileAtIndexKey(tgImageProbe.filePath)) {
+      tgImageProbe = extractTgImageProbe(cmd, cwd)
+    }
+    if (tgImageProbe !== null && (exitCode === null || exitCode === 0)) {
+      recordImageProbe(getSessionId(), tgImageProbe.filePath, tgImageProbe.kind)
+    }
     let sectionReceipt: SectionReadReceipt | null = null
     if (tgRead?.sub === 'section' && tgRead.sectionReceiptNonce !== undefined) {
       try {

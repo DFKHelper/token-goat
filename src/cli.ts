@@ -3,6 +3,7 @@ import { attemptedCommandName, suggestForUnknownCommand } from './command_intent
 import { renamedFlagsIn, rewriteOptionIntent, suggestForUnknownOption } from './option_intent.js'
 import { spawnSync } from 'child_process'
 import * as fs from 'fs'
+import * as path from 'node:path'
 // Type-only imports: erased at compile time, so referencing them here does not eagerly load mcp_server.js (and transitively the whole MCP protocol layer and zod) at CLI startup. The runtime values are lazy-imported only inside cmdMcpServe.
 import type { createMcpServer as CreateMcpServerFn } from './mcp_server.js'
 import { assertReadAllowed, indexVerdict } from './read_deny.js'
@@ -295,6 +296,26 @@ async function cmdSearch(
 /** How long `index` spends embedding in the foreground, after the first file, before it leaves the rest to the background worker. */
 export const INDEX_INLINE_EMBED_BUDGET_MS = 20_000
 
+function isUnderDevShmPath(value: string): boolean {
+  if (process.platform !== 'linux') return false
+  const absolute = path.resolve(value)
+  let resolved = absolute
+  try {
+    resolved = fs.realpathSync(absolute)
+  } catch {
+    try {
+      resolved = path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute))
+    } catch {
+      // Keep the resolved spelling when the target and its parent do not exist yet.
+    }
+  }
+  return resolved === '/dev/shm' || resolved.startsWith('/dev/shm/')
+}
+
+function isPersistentDevShmIndexPath(root: string, dbPath: string): boolean {
+  return isUnderDevShmPath(root) && !isUnderDevShmPath(dbPath)
+}
+
 export async function cmdIndex(
   pathArg?: string,
   opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; embedBudgetMs?: number } = {},
@@ -303,6 +324,9 @@ export async function cmdIndex(
   const root = pathArg === undefined ? process.cwd() : hostPathOfTypedPath(pathArg)
   if (!fs.existsSync(root)) throw new CliError(`${echoedValue(pathArg ?? root)} does not exist.`)
   const dbPath = opts.dbPath ?? globalDbPath()
+  if (root === '/dev/shm' || isPersistentDevShmIndexPath(root, dbPath)) {
+    throw new CliError('Refusing to index a /dev/shm root into persistent token-goat storage.')
+  }
   const force = opts.force === true
   // An explicit index takes the stamp authority (a version tie included; --force from any build) before any row is read, so this run reparses foreign stamps. See stamp_authority.ts.
   claimAuthorityForIndex(getDb(dbPath), force)

@@ -45,8 +45,8 @@ import { findProject } from '../src/project.js'
 import { setEntry } from '../src/project_memory.js'
 import { invalidateConfigCache } from '../src/config.js'
 import { storeBlob } from '../src/disk_cache.js'
-import { saveSessionState, SESSIONS_SUBDIR } from '../src/session_store.js'
-import { importSessionState, recordBashOutput, recordFileEdit, recordFileRead, recordWebFetch, type FileEntry } from '../src/session.js'
+import { readSessionStateFile, saveSessionState, SESSIONS_SUBDIR } from '../src/session_store.js'
+import { importSessionState, recordBashOutput, recordFileEdit, recordFileRead, recordMarkdownHeadingHint, recordWebFetch, type FileEntry } from '../src/session.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
@@ -560,6 +560,54 @@ auto_trigger_multiplier = 2.0
       const manifest = buildManifest('real-session-id')
       expect(manifest).toContain('gamma.ts')
       expect(manifest).toContain('delta.ts')
+    })
+
+    it('omits ephemeral scratch temp edits but retains durable state and source edits', () => {
+      recordFileEdit('/proj/.scratch/remediation-STATE.v3.tmp')
+      recordFileEdit('/proj/.scratch/atomic-write.tmp')
+      recordFileEdit('/proj/tmp/remediation-STATE.backup.tmp')
+      recordFileEdit('/proj/.scratch/remediation-STATE.md')
+      recordFileEdit('/proj/src/real-change.ts')
+      saveSessionState('ephemeral-edit-session')
+
+      const manifest = buildManifest('ephemeral-edit-session')
+      expect(manifest).not.toContain('remediation-STATE.v3.tmp')
+      expect(manifest).not.toContain('atomic-write.tmp')
+      expect(manifest).not.toContain('remediation-STATE.backup.tmp')
+      expect(manifest).toContain('/proj/.scratch/remediation-STATE.md')
+      expect(manifest).toContain('/proj/src/real-change.ts')
+    })
+
+    it('keeps real edited paths when the session file cap evicts scratch temp edits', () => {
+      const scratchPaths = Array.from(
+        { length: 505 },
+        (_, index) => `/proj/.scratch/state-${index}.tmp`,
+      )
+      const realEditedPaths = [
+        '/proj/src/real-change.ts',
+        '/proj/docs/edited.md',
+        '/proj/package.json',
+      ]
+
+      for (const filePath of [...scratchPaths, ...realEditedPaths]) {
+        recordFileEdit(filePath)
+      }
+      saveSessionState('scratch-cap-session')
+
+      const saved = readSessionStateFile('scratch-cap-session')
+      const savedPaths = new Set((saved?.files ?? []).map((file) => file.path))
+      expect(saved?.files).toHaveLength(500)
+      expect(realEditedPaths.every((filePath) => savedPaths.has(filePath))).toBe(true)
+      expect(scratchPaths.filter((filePath) => !savedPaths.has(filePath))).toHaveLength(8)
+    })
+
+    it('persists a Markdown heading-hint identity across session-state reads', () => {
+      recordMarkdownHeadingHint('C:/proj/docs/guide.md', 51_200, 1_234)
+      saveSessionState('markdown-heading-session')
+
+      const saved = readSessionStateFile('markdown-heading-session')
+      const entry = saved?.files.find((file) => file.markdownHeadingHint?.size === 51_200)
+      expect(entry?.markdownHeadingHint).toMatchObject({ size: 51_200, mtimeMs: 1_234 })
     })
 
     it('carries the project notes behind the edits and ahead of the reads, so a long read list cannot cut them', () => {

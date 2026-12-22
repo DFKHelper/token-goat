@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   extractMarkdownHeadings,
   formatHeadingTree,
+  formatRepeatedHeadingHint,
   getWellKnownSections,
   extractChangelogVersionHint,
   MARKDOWN_SIZE_THRESHOLD,
@@ -136,6 +137,12 @@ Subtitle
 })
 
 describe('formatHeadingTree', () => {
+  it('formats a repeated heading hint as one section command', () => {
+    const result = formatRepeatedHeadingHint('/project/README.md', 'Installation')
+    expect(result).toBe('token-goat section "/project/README.md::Installation"')
+    expect(result.split(/\r?\n/)).toHaveLength(1)
+  })
+
   it('formats headings with proper indentation', () => {
     const headings = [
       { level: 1, text: 'Title', lineNumber: 1 },

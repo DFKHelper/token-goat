@@ -590,6 +590,29 @@ function embeddingBoundariesMoved(db: SqliteDatabase, filePath: string, result: 
 }
 
 /** Write a parsed result's rows into the index DB, replacing any prior rows for the file in a single transaction (DELETE + INSERT, matching the Python bulk-replace strategy) so a re-index never leaves stale symbols behind. Called by {@link indexFileSync}, the worker drain loop's synchronous entry point. */
+function resolvedPathForDevShmGuard(value: string): string {
+  const absolute = path.resolve(value)
+  try {
+    return fs.realpathSync(absolute)
+  } catch {
+    try {
+      return path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute))
+    } catch {
+      return absolute
+    }
+  }
+}
+
+function isUnderDevShm(value: string): boolean {
+  if (process.platform !== 'linux') return false
+  const resolved = resolvedPathForDevShmGuard(value)
+  return resolved === '/dev/shm' || resolved.startsWith('/dev/shm/')
+}
+
+function shouldSkipDevShmIndexPath(filePath: string, dbPath: string): boolean {
+  return isUnderDevShm(filePath) && !isUnderDevShm(dbPath)
+}
+
 function writeParseResult(
   filePath: string,
   content: Buffer,
@@ -598,6 +621,8 @@ function writeParseResult(
   stamp: PreHashStamp,
   precomputedSha?: string,
 ): void {
+  if (shouldSkipDevShmIndexPath(filePath, dbPath)) return
+
   const db = getDb(dbPath)
 
   // Hash the SAME raw bytes that were actually parsed, not a fresh disk re-read: if the file changes between the parse read and this write, a re-read here would record a SHA that does not match the symbols/refs actually written below, and the worker's SHA-gated incremental drain would skip reindexing a file whose stored SHA happens to match a later version, leaving it permanently stuck with stale symbols. Takes the raw Buffer (not the utf8-decoded string used for parsing) so this SHA is computed over the same bytes worker.ts's gate hashes via fingerprintFile() -- a lossy utf8 decode/re-encode round-trip on invalid-UTF-8 content would otherwise produce a different digest than hashing the raw bytes directly, permanently defeating the gate for any such file. writeParseResult's only caller (indexFileSync) always has a successfully-read Buffer in hand by the time it calls this -- a read failure returns or throws before reaching this call -- so there is never a "content is unreadable" case to fall back to a disk re-read for.
@@ -682,6 +707,8 @@ export function readParseStamp(filePath: string): PreHashStamp {
 export function indexFileSync(rawPath: string, dbPath: string = globalDbPath(), preRead?: PreReadBytes): void {
   // Every symbols/refs/files row this call writes derives from this one spelling, so the whole parse side of the index agrees on a single name for the file. See canonicalizeIndexPath.
   const filePath = canonicalizeIndexPath(rawPath)
+  if (shouldSkipDevShmIndexPath(filePath, dbPath)) return
+
   const ixCfg = loadConfig().indexing
   if (ixCfg !== undefined && isParseSkipEligible(filePath, ixCfg)) {
     // Purge stale rows AND the files row (sha) so the file settles into a stable not-indexed state instead of being re-selected as "changed" on every drain; also drop any embedding rows it held before becoming skip-eligible (indexFileSync is called directly from read_commands' --force-refresh path).
@@ -896,6 +923,8 @@ export async function indexFileEmbeddings(
 ): Promise<void> {
   // Same canonicalization as indexFileSync, for the same reason: chunk rows must be keyed by the spelling the parse side wrote, not by whatever the caller happened to pass.
   const filePath = canonicalizeIndexPath(rawPath)
+  if (shouldSkipDevShmIndexPath(filePath, dbPath)) return
+
   const ixCfg = loadConfig().indexing
   if (!ixCfg.embeddings_enabled) {
     // Stamp a disabled-marker embed_sha even though no embedding actually ran, so makeIndexer's embedUnchanged gate (worker.ts) can hold for this content the next time it's touched while STILL disabled -- otherwise every re-touch of an unchanged file re-enters indexFileEmbeddings just to hit this same early-return again, on every drain, for as long as embeddings stay disabled. Deliberately NOT the real sha (see disabledEmbedSha's doc comment): re-enabling embeddings later must not be mistaken for "already embedded, unchanged".

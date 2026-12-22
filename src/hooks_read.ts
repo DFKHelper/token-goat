@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, recordFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, type CurrentFileHash } from './session.js'
+import { statIdentity, recordFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -64,6 +64,7 @@ import { extractShellBannerHeading } from './section_reader.js'
 import { isLockFile, isManifestFile, isInBuildDir, isGeneratedFile } from './hints/lang_patterns.js'
 import {
   extractMarkdownHeadings,
+  formatRepeatedHeadingHint,
   getWellKnownSections,
   extractChangelogVersionHint,
   MARKDOWN_SIZE_THRESHOLD,
@@ -80,6 +81,7 @@ import { getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
 import { dataDir } from './constants.js'
 import { detectLanguage } from './parser_types.js'
 import { languageHasFlag } from './language_specs.js'
+import { hasImageProbe } from './session_store.js'
 
 /** True when `basename` is a tsconfig or jsconfig file. */
 function isTsConfigFile(basename: string): boolean {
@@ -999,10 +1001,12 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   if (event.toolName !== 'Grep' && isMarkdown) {
     let fileContent: string | null = null
     let markdownSize: number | null = null
+    let markdownMtimeMs: number | null = null
     try {
-      const sz = statSize(onDisk)
-      if (sz !== null && sz >= MARKDOWN_SIZE_THRESHOLD) {
-        markdownSize = sz
+      const markdownStat = fs.statSync(onDisk)
+      if (markdownStat.size >= MARKDOWN_SIZE_THRESHOLD) {
+        markdownSize = markdownStat.size
+        markdownMtimeMs = markdownStat.mtimeMs
         fileContent = readPreimageText()
       }
     } catch {
@@ -1043,7 +1047,16 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
             ? leadWithCommand(`token-goat outline ${quotedArg(shown)}`, 'to navigate the document') + '\n'
             : leadWithCommand(firstLinesCommand(shown), 'to read its first lines') + '\n'
         const treeGuidance = guidance
-        let message = treeLead + treeGuidance + '\n' + fenceUntrustedFileContent(sectionsList + changelogExtra) + wellKnownText
+        const headingHintAlreadyShown =
+          markdownSize !== null &&
+          markdownMtimeMs !== null &&
+          wasMarkdownHeadingHintShown(normalized, markdownSize, markdownMtimeMs)
+        const repeatedHint = headingHintAlreadyShown
+          ? headingTarget.real
+            ? addSectionReadReceipt(formatRepeatedHeadingHint(shown, headingTarget.name))
+            : `token-goat outline ${quotedArg(shown)}`
+          : null
+        let message = repeatedHint ?? (treeLead + treeGuidance + '\n' + fenceUntrustedFileContent(sectionsList + changelogExtra) + wellKnownText)
         // A re-read is always hard-denied. A first read is also hard-denied when the file is at or above the generic large-file deny threshold: this branch returns before the size-based deny further below ever runs, so it must enforce that gate itself. A genuine, bounded offset/limit request gates on the requested slice's size instead of the whole file's, same as the generic large-file gate and the file-type dispatcher further below — a small window into a huge markdown file should be let through rather than hard-denied.
         const slice = estimateRequestedSlice(event, normalized)
         const gateSize =
@@ -1099,7 +1112,10 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
             recordStat('session_hint', 0, 0)
           } else {
             // Only a genuinely-first read leaves Read/Edit's precondition unsatisfied -- a prior real read (alreadyRead) already satisfied it, so the "edit anyway" escape hatch would steer toward token-goat replace/write-file when a plain Edit works fine.
-            message += ' ' + editAnywayHint(normalized)
+            if (!headingHintAlreadyShown) message += ' ' + editAnywayHint(normalized)
+          }
+          if (markdownSize !== null && markdownMtimeMs !== null) {
+            recordMarkdownHeadingHint(normalized, markdownSize, markdownMtimeMs)
           }
           return denyOutput(message)
         }
@@ -1115,6 +1131,9 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         ) {
           // 0 bytes and 0 tokens, deliberately, exactly as the heading-tree re-read deny above books itself. There is no first-read deny of this shape anywhere in the transcript corpus, so its outcome rates (abandoned / substituted / shell-read / retried) are unknown -- the only figures available are borrowed from the re-read heading-tree census, and crediting withheld bytes against borrowed rates would book a saving this path has never demonstrated. The stat exists to make the intervention countable in `session-audit` so its kill conditions can be checked, not to claim a win.
           recordStat('subagent_markdown_first_read_deny', 0, 0)
+          if (markdownSize !== null && markdownMtimeMs !== null) {
+            recordMarkdownHeadingHint(normalized, markdownSize, markdownMtimeMs)
+          }
           return denyOutput(
             'Subagent first read of a large markdown file (' +
             Math.round(markdownSize / 1024) + 'KB). Read the section you need, not the whole file.\n\n' +
@@ -1122,7 +1141,11 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           )
         }
         recordActualRead(event, normalized)
-        return quietContextOutput(message, [normalized])
+        const headingOutput = quietContextOutput(message, [normalized])
+        if (headingOutput.hookType === 'context' && markdownSize !== null && markdownMtimeMs !== null) {
+          recordMarkdownHeadingHint(normalized, markdownSize, markdownMtimeMs)
+        }
+        return headingOutput
       }
     }
   }
@@ -1759,9 +1782,26 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
 
 /** Public wrapper: intercepts every `context` (hint) output from {@link preReadHandlerInner} for efficacy tracking/suppression — see hint_stats.ts's module doc comment. */
 export function preReadHandler(event: HookEvent): HookOutput {
-  // Before anything below stats or reads the path: this runs ahead of the user's approval, see preToolPathDeclined.
+  const rawViewPath = event.toolName === 'view' ? event.toolInput['path'] : undefined
   const rawGrepPath = event.toolName === 'Grep' ? event.toolInput['path'] : undefined
-  const target = getFilePath(event) ?? (typeof rawGrepPath === 'string' && rawGrepPath !== '' ? resolveEventPath(event, rawGrepPath) : undefined)
+  const target = getFilePath(event) ??
+    (typeof rawViewPath === 'string' && rawViewPath !== ''
+      ? resolveEventPath(event, rawViewPath)
+      : typeof rawGrepPath === 'string' && rawGrepPath !== ''
+        ? resolveEventPath(event, rawGrepPath)
+        : undefined)
+  if (
+    (event.toolName === 'Read' || event.toolName === 'view') &&
+    target !== undefined &&
+    isImagePath(target) &&
+    !hasImageProbe(getSessionId(), target)
+  ) {
+    const imagePath = displaySafePath(normalizePath(target))
+    return denyOutput(
+      `Image gate: run ${fencedCommand('token-goat image-meta ' + quotedArg(imagePath))} (and ${fencedCommand('token-goat image-text ' + quotedArg(imagePath))} if reading text/OCR) before opening an image with view/Read. Re-run view afterwards only if pixel layout/color inspection is still needed.`,
+    )
+  }
+  // Before anything below stats or reads the path: this runs ahead of the user's approval, see preToolPathDeclined.
   if (preToolPathDeclined(event, target)) return passOutput()
   // A host-denied path gets no diff, hint or snapshot: the call passes through to the host.
   if (target !== undefined && hookReadDenied(target, getCwd(event))) return passOutput()
@@ -1787,4 +1827,5 @@ export function preReadHandler(event: HookEvent): HookOutput {
 }
 
 registerHook('pre_tool_use', preReadHandler, { toolName: 'Read' })
+registerHook('pre_tool_use', preReadHandler, { toolName: 'view' })
 registerHook('pre_tool_use', preReadHandler, { toolName: 'Grep' })

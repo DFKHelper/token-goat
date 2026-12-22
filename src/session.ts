@@ -72,6 +72,8 @@ export interface FileEntry {
   readonly symbols_read?: string[]
   /** Cheap file identity (size + mtimeMs) captured by statSync at the moment the most recent line range was recorded via {@link recordFileLineRange}. Lets the repeated-range deny in hooks_read.ts tell whether disk has moved since without a snapshot or a hash: if a later statSync of the same file no longer matches, an external edit landed between the two reads and the recorded ranges must not keep denying. */
   readonly rangeFileIdentity?: FileRangeIdentity
+  /** File identity and compaction epoch for a large-Markdown heading list already emitted to this session. */
+  readonly markdownHeadingHint?: { readonly size: number; readonly mtimeMs: number; readonly epoch: number; readonly recordedAt: number }
   /** The lifetime `readCount`/`fullReadCount` this entry carried when its first read after the compaction stamped at `at` landed, so {@link epochReadCounts} can tell the reads still in context from the ones that compaction dropped. Set by {@link recordFileRead}; absent on an entry first read in the current epoch, whose counts are already epoch counts. */
   readonly epochBase?: EpochBase
 }
@@ -238,7 +240,19 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
   const current = _files.get(key)
   if (current === undefined) return
   if (before === undefined) {
-    _files.delete(key)
+    if (current.markdownHeadingHint === undefined) {
+      _files.delete(key)
+    } else {
+      _files.set(key, {
+        path: current.path,
+        readCount: 0,
+        lastReadAt: 0,
+        wasEdited: current.wasEdited,
+        sizeBytes: current.sizeBytes,
+        ...(current.lastEditedAt !== undefined ? { lastEditedAt: current.lastEditedAt } : {}),
+        markdownHeadingHint: current.markdownHeadingHint,
+      })
+    }
     return
   }
   // The epoch base stays as the refused read left it: either the one `before` carried, or the one that read opened from `before`'s own counts, which nets the restored counts to nothing in the epoch.
@@ -307,6 +321,31 @@ export function recordFileEdit(filePath: string): void {
     return
   }
   _files.set(key, { ...prev, wasEdited: true, lastEditedAt: now })
+}
+
+export function wasMarkdownHeadingHintShown(filePath: string, size: number, mtimeMs: number): boolean {
+  const entry = _files.get(resolveFilesKey(normalizePath(filePath)))
+  const hint = entry?.markdownHeadingHint
+  return hint !== undefined && hint.epoch === _compactedAt && hint.size === size && hint.mtimeMs === mtimeMs
+}
+
+export function recordMarkdownHeadingHint(filePath: string, size: number, mtimeMs: number): void {
+  const normalized = normalizePath(filePath)
+  const key = resolveFilesKey(normalized)
+  const previous = _files.get(key)
+  const markdownHeadingHint = { size, mtimeMs, epoch: _compactedAt, recordedAt: Date.now() }
+  if (previous === undefined) {
+    _files.set(key, {
+      path: key,
+      readCount: 0,
+      lastReadAt: 0,
+      wasEdited: false,
+      sizeBytes: fileSize(normalized),
+      markdownHeadingHint,
+    })
+    return
+  }
+  _files.set(key, { ...previous, markdownHeadingHint })
 }
 
 /** Return all tracked file entries, keyed by normalized absolute path. */

@@ -182,14 +182,21 @@ export function extractCatFile(cmd: string): { filePath: string; isDoc: boolean;
   // A bounded read belongs to the head and tail handlers. Its parameter starts a token, so a name such as `precision-first-low-promotion/SKILL.md` is not one.
   if (/(?:^|\s)-(?:TotalCount|Head|First|Tail)\b/i.test(cmd)) return null
   // Loop-46 census (8,179 real cat-headed commands): 144 qualifying reads spelled the identical read with a trailing `2>&1` or `2>/dev/null` and got no hint at all, so the suffix is accepted like extractSedRange already does. The `2>/dev/null` spelling signals an existence-tolerant read (dominated by memory-recall probes of files that may not exist), so it is admitted advisory-only: denying it would push the agent at a possibly missing file.
-  const m = /^(cat|bat|type|Get-Content|gc)(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+(?:"([^"]+)"|'([^']+)'|(\S+?))(?:\s+-[a-zA-Z].*?)?(?:\s+2>(&1|\/dev\/null))?\s*$/i.exec(cmd)
+  const m = /^(cat|bat|type|Get-Content|gc)(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(cmd)
   if (!m) return null
+  let suffix = cmd.slice(m[0].length).trimEnd()
+  const redirect = /\s+2>(&1|\/dev\/null)$/.exec(suffix)
+  const advisoryOnly = redirect?.[1] === '/dev/null'
+  if (redirect) suffix = suffix.slice(0, redirect.index).trimEnd()
+  suffix = suffix.trim()
+  if (suffix !== '' && !/^-[a-zA-Z]/.test(suffix)) return null
+  if (/[\r\n]/.test(suffix)) return null
   const cmd0 = m[1]!
   const filePath = m[2] ?? m[3] ?? m[4]
   if (filePath === undefined) return null
   const r = classifyCatPath(filePath, cmd0)
   if (r === null) return null
-  return { ...r, advisoryOnly: m[5] === '/dev/null' }
+  return { ...r, advisoryOnly }
 }
 
 // Multi-file variant: `cat a.ts b.ts` (2+ path args) slips past the single-path extractCatFile (its `$` anchor rejects a trailing second path), so a multi-file cat used to bypass the deny entirely. Tokenizes every path argument and returns the qualifying ones so the same per-path deny/hint fires. Returns null unless the command is a bare cat/bat/type/Get-Content with 2+ arguments and at least one qualifying path.
@@ -198,7 +205,7 @@ export function extractCatFilesMulti(
 ): Array<{ filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean; cmd0: string }> | null {
   // Only a bare `cat a b c`: bail on any pipe/redirect/chain/substitution so a piped single read (`cat -n f | jq`, `cat f | grep`) still passes through untouched, the same way the `$`-anchored single-path extractCatFile never matched those.
   if (/[|<>;&`]/.test(cmd) || cmd.includes('$(')) return null
-  const m = /^(cat|bat|type|Get-Content|gc)\s+(.+?)\s*$/i.exec(cmd)
+  const m = /^(cat|bat|type|Get-Content|gc)\s+(.+)$/i.exec(cmd.trimEnd())
   if (!m) return null
   const cmd0 = m[1]!
   const tokens = m[2]!.match(/"[^"]+"|'[^']+'|\S+/g) ?? []
@@ -210,7 +217,7 @@ export function extractCatFilesMulti(
 }
 
 export const POWERSHELL_WRAP_RE = /^(?:powershell|pwsh)(?:\.exe)?(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*\s+(?:-Command|-c|-EncodedCommand)\s+(?:"([^"]*)"|'([^']*)')\s*$/i
-export const PS_GETCONTENT_INNER_RE = /^(?:Get-Content|gc|cat|type)(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+(?:"([^"]+)"|'([^']+)'|(\S+?))(?:\s+-[a-zA-Z].*)?\s*$/i
+export const PS_GETCONTENT_INNER_RE = /^(?:Get-Content|gc|cat|type)(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:[ \t]+-[a-zA-Z][^\s]*(?:[ \t]+\S+)*)?[ \t]*$/i
 export const PS_FILE_METHOD_RE = /\[(?:System\.)?IO\.File\]::(?:ReadAllText|ReadAllLines|ReadAllBytes|ReadLines|OpenText)\(\s*['"]([^'"]+)['"]/i
 
 /** True when the command writes back the same path it read, making it an in-place edit rather than a read into context. Denying an in-place edit only forces the same script into a file, which then runs unchecked, so the extractors treat this shape as none of their business. The guard is keyed on the WRITE and takes the read's path as an argument, because keying it on the read is what broke twice: it lived inside {@link extractNodeFileRead}'s `readFileSync` branch alone, so `node -e "const p=require('./package.json'); ...writeFileSync('./package.json', ...)"` -- the ordinary version-bump one-liner -- was denied while the byte-identical edit spelled `readFileSync` was allowed, and the denial told the caller that `fs.readFileSync()` bypasses read hooks for a command that never calls it. {@link extractPowerShellFileMethodRead} had no such guard at all, so `[IO.File]::WriteAllText('a.ts', [IO.File]::ReadAllText('a.ts')...)` was denied outright with `token-goat outline` suggested as the substitute, which cannot perform an edit. `methods` is the writing API of the runtime in question, since the two share no spelling: Node writes with `writeFileSync`/`appendFileSync`, .NET with the `WriteAll*`/`AppendAll*` family. */
@@ -303,7 +310,7 @@ export function extractRgSymbolSearch(cmd: string): { filePath: string; identifi
   if (isTempPath(filePath)) return null
 
   // Exclude recursive flags — those search directories, not a single file. The flag's leading `-` must be a real token boundary (preceded by whitespace/start-of-string, followed by whitespace/end-of-string): without that anchor, `-[a-zA-Z]*r[a-zA-Z]*\b` also matched deep inside any unrelated long flag that merely contains the letter 'r' anywhere after its OWN second dash (`--color=never`, `--sort=path`, ...), since the regex engine could anchor its leading `-` off that second dash instead of requiring a genuine single-dash flag token — silently suppressing this hint for some of the most common rg/grep flags in real commands.
-  if (/(?:^|\s)-[a-zA-Z]*[rR][a-zA-Z]*(?=\s|$)/.test(cmd) || /(?:^|\s)--recursive(?=\s|$)/.test(cmd)) return null
+  if (/(?:^|\s)-[a-qA-Qs-zS-Z]*[rR][a-zA-Z]*(?=\s|$)/.test(cmd) || /(?:^|\s)--recursive(?=\s|$)/.test(cmd)) return null
 
   return { filePath, identifier: pattern }
 }
@@ -579,9 +586,12 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
   }
 
   // Heredoc form: python3 - << 'PYEOF'\n...\nPYEOF
-  const heredocMatch = /^python3?\s+-\s+<<\s*'?(\w+)'?\s*\n([\s\S]*?)\n\1\s*$/.exec(pythonBody)
-  if (heredocMatch) {
-    const body = heredocMatch[2] ?? ''
+  const heredocHeader = /^python3?\s+-\s+<<\s*'?(\w+)'?\s*\n/.exec(pythonBody)
+  const heredocTail = heredocHeader
+    ? new RegExp(`\\n${escapeRegExp(heredocHeader[1]!)}\\s*$`).exec(pythonBody.slice(heredocHeader[0].length))
+    : null
+  if (heredocHeader && heredocTail) {
+    const body = pythonBody.slice(heredocHeader[0].length, heredocHeader[0].length + heredocTail.index)
     // Write-mode exclusion in the heredoc body
     if (pythonOpenWritesAFile(body) || pythonWritesThroughFileObject(body)) return null
     // Direct: open(r'path.ext') or open("path.ext") in body
@@ -674,10 +684,13 @@ export function extractAwkRange(cmd: string): { filePath: string; ranges: Array<
   const program = m[1] ?? m[2]
   if (program === undefined) return null
   // Two spellings of one range: a program carrying a further condition, or an action that transforms the line (substr/length projections, %.Ns truncation), is doing more than showing a span, so it is left alone rather than described wrongly. But an action that prints each whole line, at most prefixed with its line number (`{print}`, `{print $0}`, `{print NR": "$0}`, `{printf "%d: %s\n", NR, $0}`), emits exactly the span and is the same read respelled — loop-46 census (916 real awk-headed commands): 91 qualifying range reads carried such an action and got no hint, vs 41 genuinely transforming actions which stay unhinted.
-  const cmp = /^\s*NR\s*>=\s*(\d+)\s*&&\s*NR\s*<=\s*(\d+)\s*(\{.*\})?\s*$/.exec(program)
-  const rng = /^\s*NR\s*==\s*(\d+)\s*,\s*NR\s*==\s*(\d+)\s*(\{.*\})?\s*$/.exec(program)
+  const trimmedProgram = program.trim()
+  const actionStart = trimmedProgram.indexOf('{')
+  const action = actionStart < 0 ? undefined : trimmedProgram.slice(actionStart)
+  const rangeExpression = actionStart < 0 ? trimmedProgram : trimmedProgram.slice(0, actionStart).trimEnd()
+  const cmp = /^NR\s*>=\s*(\d+)\s*&&\s*NR\s*<=\s*(\d+)$/.exec(rangeExpression)
+  const rng = /^NR\s*==\s*(\d+)\s*,\s*NR\s*==\s*(\d+)$/.exec(rangeExpression)
   const hit = cmp ?? rng
-  const action = hit?.[3]
   if (action !== undefined && !/^\{\s*(?:print(?:\s+NR\s*"[^"%]*"\s*\$0|\s+\$0)?|printf\s*"%d[^%"]*%s\\n"\s*,\s*NR\s*,\s*\$0)\s*\}$/.test(action)) return null
   if (!hit) return null
   const start = parseInt(hit[1] as string, 10)
@@ -884,11 +897,14 @@ export function extractGetContentTail(cmd: string): { filePath: string; isDoc: b
 
 // Extracts file path from `Get-Content <path> | Select-Object -First N` (PowerShell).
 export function extractGetContentSelectFirst(cmd: string): { filePath: string; isDoc: boolean; isConfig: boolean; isSql: boolean; isXml: boolean; n: number } | null {
-  const m = /^(Get-Content|gc)\s+([^|]+)\s*\|\s*(Select-Object|select)\s+(-First\s+(\d+))/i.exec(cmd)
-  if (!m) return null
+  const pipeIndex = cmd.indexOf('|')
+  if (pipeIndex < 0) return null
+  const source = /^(Get-Content|gc)\s+(.+)$/i.exec(cmd.slice(0, pipeIndex))
+  const selector = /^\s*(Select-Object|select)\s+(-First\s+(\d+))/i.exec(cmd.slice(pipeIndex + 1))
+  if (!source || !selector) return null
   // A `-Path` flag names the very positional argument that follows it (e.g. `Get-Content -Path src/auth.ts | ...`); left unstripped it became a permanent prefix of the extracted path, matching the same fix in extractGetContentTail.
-  const filePath = (m[2]?.trim() ?? '').replace(/^-Path\s+/i, '').replace(/^["']|["']$/g, '')
-  const n = parseInt(m[5] ?? '0', 10)
+  const filePath = (source[2]?.trim() ?? '').replace(/^-Path\s+/i, '').replace(/^["']|["']$/g, '')
+  const n = parseInt(selector[3] ?? '0', 10)
   if (n <= 10) return null // already surgical -- matches extractGetContentTail's <=10 threshold
   if (!filePath) return null
   if (isTempPath(filePath)) return null
@@ -1027,11 +1043,14 @@ export function extractToolResultsFile(cmd: string): { path: string } | null {
 
 /** Returns true when the command is a directory listing (eza --long or ls … | head) for which `token-goat map --compact` is a cheaper alternative. */
 export function extractDirectoryListing(cmd: string): boolean {
+  const isEza = /^eza\s+/.test(cmd)
+  const isLongEza = isEza && cmd.includes('--long') && /--long\s+\S+/.test(cmd)
+  const isTreeEza = isEza && cmd.includes('--tree')
   return (
-    /^eza\s+.*--long\s+\S+/.test(cmd) ||
-    /^eza\s+.*--tree/.test(cmd) ||
+    isLongEza ||
+    isTreeEza ||
     /^tree(\s|$)/.test(cmd) ||
-    /^ls\s+(?:\S+\s+)*-[a-zA-Z]*R[a-zA-Z]*(?:\s|$)/.test(cmd) ||
+    /^ls\s+(?:\S+\s+)*-[a-qA-Qs-zS-Z]*R[a-zA-Z]*(?:\s|$)/.test(cmd) ||
     /^ls\s+(?:-[la]+\s+)?(\S+)\s*[|]\s*head/.test(cmd) ||
     /^ls\s+(?:-[la]+\s+)?(\S+)\s*[|]\s*grep/.test(cmd) ||
     /^ls\s+(?:-[la]+\s+)?(\S+)\s*[|]\s*wc/.test(cmd) ||
@@ -1041,13 +1060,22 @@ export function extractDirectoryListing(cmd: string): boolean {
 
 /** Detects `for f in FILES; do wc -l $f; done` size-probing idioms. */
 export function extractForLoopWcL(cmd: string): boolean {
-  return /^for\s+\w+\s+in\s+.*;\s*do\s+wc\s+-l/.test(cmd)
+  const loopHeader = /^for\s+\w+\s+in\s+/.exec(cmd)
+  if (!loopHeader) return false
+  const remainder = cmd.slice(loopHeader[0].length)
+  const semicolon = remainder.indexOf(';')
+  if (semicolon < 0 || /[\r\n]/.test(remainder.slice(0, semicolon))) return false
+  return /^\s*do\s+wc\s+-l/.test(remainder.slice(semicolon + 1))
 }
 
 /** Returns a parsed find command descriptor when the command is a `find` invocation. - `extGlob`: the glob pattern from `-name "*.ext"`, or null when absent. - `isXargsGrepL`: true when the pipeline ends with `| xargs grep -l` (symbol search anti-pattern). Returns null when the command does not start with `find`. */
 export function extractFindCommand(cmd: string): { extGlob: string | null; isXargsGrepL: boolean } | null {
   if (!/^find\b/.test(cmd)) return null
-  const isXargsGrepL = /[|]\s*xargs\s+(?:grep|rg)\s+.*-l\b/.test(cmd)
+  const isXargsGrepL = cmd.split('|').some((part, index) => {
+    if (index === 0) return false
+    const grepCommand = /^\s*xargs\s+(?:grep|rg)\s+/.exec(part)
+    return grepCommand !== null && /-l\b/.test(part.slice(grepCommand[0].length))
+  })
   const nameMatch = /-name\s+['"]([^'"]+)['"]/i.exec(cmd)
   const extGlob = nameMatch ? (nameMatch[1] ?? null) : null
   return { extGlob, isXargsGrepL }
@@ -1125,9 +1153,12 @@ function splitCommandWordsAt(cmd: string): { words: string[]; starts: number[] }
     if (quote !== null) {
       // Inside double quotes a backslash still escapes the quote character, so `"X: \" y"` is one word holding a literal `"`. Reading it as the closing quote split the word there and left the rest of the command parsed as if it were positional arguments.
       if (ch === '\\' && quote === '"' && i + 1 < cmd.length) {
-        cur += cmd[i + 1] as string
-        i++
-        continue
+        const next = cmd[i + 1] as string
+        if (next === '"' || next === '\\') {
+          cur += next
+          i++
+          continue
+        }
       }
       if (ch === quote) quote = null
       else cur += ch
@@ -1313,15 +1344,42 @@ export function extractCurlUrl(cmd: string): string | null {
   return null
 }
 
+/** Match a token-goat image inspection and resolve its file path against cwd. */
+export function extractTgImageProbe(
+  cmd: string,
+  cwd: string | null,
+): { kind: 'image-meta' | 'image-text'; filePath: string } | null {
+  const match = /^(?:token-goat|tg)\s+(image-meta|image-text)(?=\s|$)/.exec(cmd)
+  if (match === null) return null
+  const words = splitCommandWords(cmd.slice(match[0].length).trim())
+  let rawPath: string | undefined
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    if (word === '--json' || word === '-j') continue
+    if (word === '--lang') {
+      i++
+      continue
+    }
+    if (word.startsWith('-')) continue
+    rawPath = word
+    break
+  }
+  if (rawPath === undefined) return null
+  return {
+    kind: match[1] === 'image-meta' ? 'image-meta' : 'image-text',
+    filePath: resolveIndexPath(rawPath, cwd ?? process.cwd()),
+  }
+}
+
 /** Match a `token-goat symbol|read|section|skill-body|skill-compact|map <spec>` invocation. `spec` mirrors read_commands.ts's `file::target` split for read/section; skill-body/skill-compact/map dedup on the raw remainder (map's remainder is just an optional `--compact` flag, or empty). `stats` is intentionally excluded -- its output changes as the session progresses, so deduping it would suppress a legitimately different result. `cwd` is the bash command's working directory (from the hook event), used to resolve a relative file path the same way the CLI itself would. */
 export function extractTgSurgicalRead(
   cmd: string,
   cwd: string | null,
 ): { sub: string; spec: string; filePath: string | null; sectionReceiptNonce?: string; sectionReadSessionKey?: string } | null {
-  const m = /^(?:token-goat|tg)\s+(symbol|read|section|skill-body|skill-compact|map)(?:\s+(.*))?$/.exec(cmd)
+  const m = /^(?:token-goat|tg)\s+(symbol|read|section|skill-body|skill-compact|map)(?=\s|$)/.exec(cmd)
   if (!m) return null
   const sub = m[1]!
-  const rest = (m[2] ?? '').trim()
+  const rest = cmd.slice(m[0].length).trim()
 
   // map takes no file::symbol spec, only an optional --compact flag (or nothing) -- dedup on the raw remainder, same as skill-body/skill-compact without a --path.
   if (sub === 'map') {
@@ -1378,6 +1436,7 @@ export function extractTgSurgicalRead(
         positional.push(word)
       }
     }
+
     rawSpec =
       positional.length === 2 && !positional[0]!.includes('::') && !positional[1]!.includes('::')
         ? `${positional[0]}::${positional[1]}`

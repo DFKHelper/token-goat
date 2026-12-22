@@ -1,5 +1,6 @@
 /** The indexing-priority lever. Provenance: the priority numbers asserted below are CAPTURE, read off a real round-trip on the development host (Windows 11, Node 24) rather than off Node's documentation or off this module's own table: os.constants.priority -> {"PRIORITY_LOW":19,"PRIORITY_BELOW_NORMAL":10,"PRIORITY_NORMAL":0, "PRIORITY_ABOVE_NORMAL":-7,"PRIORITY_HIGH":-14,"PRIORITY_HIGHEST":-20} os.getPriority() before                      -> 0 os.setPriority(0, PRIORITY_BELOW_NORMAL) then -> 10 os.setPriority(0, PRIORITY_LOW)          then -> 19 The `applyIndexingPriority` test re-reads `os.getPriority()` after the call rather than trusting that capture, so a platform where the class does not actually move fails here instead of quietly reporting success while changing nothing. */
 import * as os from 'node:os'
+import type * as ChildProcess from 'node:child_process'
 
 import { describe, expect, it, vi, afterEach } from 'vitest'
 
@@ -146,6 +147,37 @@ describe('applyIndexingPriority', () => {
       expect(setPriority, 'setPriority on a LOW pid would raise it').not.toHaveBeenCalled()
     } finally {
       cleanup()
+    }
+  })
+
+  it('best-effort requests Linux idle I/O priority for a demoted process', async () => {
+    const execFileSync = vi.fn(() => {
+      const error = new Error('ionice is unavailable') as NodeJS.ErrnoException
+      error.code = 'ENOENT'
+      throw error
+    })
+    vi.doMock('node:child_process', async (importOriginal) => {
+      const actual = await importOriginal<typeof ChildProcess>()
+      return { ...actual, execFileSync }
+    })
+    vi.stubGlobal('process', new Proxy(process, {
+      get(target, property) {
+        return property === 'platform' ? 'linux' : Reflect.get(target, property, target)
+      },
+    }))
+    const { mod, setPriority } = await loadWithPriority(os.constants.priority.PRIORITY_NORMAL)
+    try {
+      expect(mod.applyIndexingPriorityTo(424242)).toBe(true)
+      expect(setPriority).toHaveBeenCalledWith(424242, os.constants.priority.PRIORITY_BELOW_NORMAL)
+      expect(execFileSync).toHaveBeenCalledWith('ionice', ['-c', '3', '-p', '424242'], {
+        timeout: 250,
+        stdio: 'ignore',
+      })
+    } finally {
+      cleanup()
+      vi.doUnmock('node:child_process')
+      vi.unstubAllGlobals()
+      vi.resetModules()
     }
   })
 })

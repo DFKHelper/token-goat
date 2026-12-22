@@ -137,6 +137,10 @@ export function formatHeadingTreeParts(headings: MarkdownHeading[], filePath: st
   return { guidance: guidanceLines.join('\n'), sectionsList: sectionLines.join('\n') }
 }
 
+export function formatRepeatedHeadingHint(filePath: string, heading: string): string {
+  return `token-goat section ${quotedArg(`${filePath}::${heading}`)}`
+}
+
 /** Format headings as a compact hint block for user display. Handles duplicate headings by appending #2, #3 etc. Caps output at MAX_OUTPUT_LINES. Returns token-goat's own instructions and the file-derived heading list concatenated into one string. Callers that must fence untrusted content separately from trusted instructions (see CLAUDE.arch.md::Security Boundaries) should use `formatHeadingTreeParts` instead. */
 export function formatHeadingTree(headings: MarkdownHeading[], filePath: string): string {
   const { guidance, sectionsList } = formatHeadingTreeParts(headings, filePath)

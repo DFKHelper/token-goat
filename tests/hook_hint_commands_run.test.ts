@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { extractTgSurgicalRead } from '../src/bash_extractors.js'
+import { extractTgImageProbe, extractTgSurgicalRead } from '../src/bash_extractors.js'
 import { preReadHandler } from '../src/hooks_read.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { getConsumedSectionTargets, getFileLineRanges } from '../src/session.js'
@@ -18,6 +18,7 @@ import {
 } from '../src/served_extent.js'
 import { tokenGoatHome } from '../src/constants.js'
 import { normalizePath } from '../src/paths.js'
+import { hasImageProbe } from '../src/session_store.js'
 import { projectTranscriptsDir } from '../src/claude_config_dir.js'
 import { runSpawned } from './helpers/batch-cli.js'
 import { makeHookEvent } from './helpers/hook-event.js'
@@ -552,6 +553,45 @@ describe('section receipt command parsing', () => {
       filePath: normalized,
       sectionReceiptNonce: nonce,
       sectionReadSessionKey: sessionKey,
+    })
+  })
+
+  describe('image probe command parsing', () => {
+    it('records successful image-meta and image-text commands in the session ledger', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-image-probe-'))
+      tmpDirs.push(dir)
+      const imagePath = path.join(dir, 'sample image.png')
+      fs.writeFileSync(imagePath, 'image fixture')
+      const sessionId = `image-probe-${randomUUID()}`
+      const tokenHome = path.join(dir, 'token-goat-home')
+      const previousHome = process.env['TOKEN_GOAT_HOME']
+      const previousSession = process.env['CLAUDE_CODE_SESSION_ID']
+      process.env['TOKEN_GOAT_HOME'] = tokenHome
+      process.env['CLAUDE_CODE_SESSION_ID'] = sessionId
+
+      try {
+        expect(tokenGoatHome()).toBe(tokenHome)
+        const metaCommand = `token-goat image-meta "${imagePath}"`
+        expect(extractTgImageProbe(metaCommand, dir)).toEqual({
+          kind: 'image-meta',
+          filePath: normalizePath(imagePath),
+        })
+        await postBashHandler(postBashEvent(metaCommand, 'Dimensions: 1x1', sessionId, dir))
+        expect(hasImageProbe(sessionId, imagePath)).toBe(true)
+
+        const textCommand = `token-goat image-text --lang eng "${imagePath}"`
+        expect(extractTgImageProbe(textCommand, dir)).toEqual({
+          kind: 'image-text',
+          filePath: normalizePath(imagePath),
+        })
+        await postBashHandler(postBashEvent(textCommand, 'Characters: 0', sessionId, dir))
+        expect(hasImageProbe(sessionId, imagePath)).toBe(true)
+      } finally {
+        if (previousHome === undefined) delete process.env['TOKEN_GOAT_HOME']
+        else process.env['TOKEN_GOAT_HOME'] = previousHome
+        if (previousSession === undefined) delete process.env['CLAUDE_CODE_SESSION_ID']
+        else process.env['CLAUDE_CODE_SESSION_ID'] = previousSession
+      }
     })
   })
 

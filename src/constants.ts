@@ -46,8 +46,40 @@ function homeFallbackOrGuard(): string {
   return dataDirForHome(os.homedir())
 }
 
-/** Compute the platform-appropriate data directory for the *current* process. Matches platformdirs.user_data_dir("token-goat", "dfk-helper"): - Windows:   %LOCALAPPDATA%\dfk-helper\token-goat - macOS:     ~/Library/Application Support/token-goat - Linux/BSD: $XDG_DATA_HOME/token-goat (falls back to ~/.local/share/token-goat) Env-var overrides are validated via `safeEnvDir`; malformed values fall back to the home-based default (via `dataDirForHome`) so a crafted env var cannot redirect data paths. */
+/** Compute the platform-appropriate data directory for the *current* process. On Linux, a /dev/shm working directory selects ephemeral storage unless a data-dir override already targets /dev/shm; otherwise `TOKEN_GOAT_DATA_DIR` takes precedence before the platform-specific environment override or home-based default. */
+function isUnderDevShm(value: string): boolean {
+  const resolved = path.resolve(value)
+  return resolved === '/dev/shm' || resolved.startsWith('/dev/shm/')
+}
+
+function devShmCwdDataDir(): string | undefined {
+  if (process.platform !== 'linux') return undefined
+
+  const explicit = process.env['TOKEN_GOAT_DATA_DIR']?.trim()
+  const xdg = safeEnvDir(process.env['XDG_DATA_HOME'] ?? '')
+  if ((explicit && isUnderDevShm(explicit)) || (xdg && isUnderDevShm(xdg))) return undefined
+
+  let cwd: string
+  try {
+    cwd = fs.realpathSync(process.cwd())
+  } catch {
+    cwd = process.cwd()
+  }
+  if (!isUnderDevShm(cwd)) return undefined
+
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
+  return path.join('/dev/shm', `token-goat-ephemeral-${uid}`)
+}
+
 function defaultDataDir(): string {
+  const ephemeral = devShmCwdDataDir()
+  if (ephemeral !== undefined) return ephemeral
+
+  const explicit = process.env['TOKEN_GOAT_DATA_DIR']?.trim()
+  if (explicit) {
+    return path.resolve(explicit)
+  }
+
   const platform = process.platform
   if (platform === 'win32') {
     const raw = process.env['LOCALAPPDATA'] ?? ''

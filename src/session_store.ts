@@ -76,6 +76,83 @@ export function sessionSidecarPath(sessionId: string, suffix: string): string | 
   return candidate
 }
 
+export type ImageProbeKind = 'image-meta' | 'image-text'
+
+const IMAGE_PROBE_SUFFIX = '.image-probes'
+const IMAGE_PROBE_LOCK_WAIT_MS = 500
+
+/** Canonical path key; native realpath resolves 8.3 aliases on Windows. */
+export function normalizeImageProbePath(filePath: string): string {
+  const windowsPath = /^[A-Za-z]:[\\/]/.test(filePath) || /^\\\\/.test(filePath)
+  if (windowsPath) {
+    const candidate = path.win32.normalize(filePath.replace(/\//g, '\\'))
+    try {
+      return path.win32.normalize(fs.realpathSync.native(candidate)).toLowerCase()
+    } catch {
+      return candidate.toLowerCase()
+    }
+  }
+  const normalized = normalizePath(filePath)
+  try {
+    const realPath = normalizePath(fs.realpathSync.native(path.resolve(normalized)))
+    return process.platform === 'win32' ? realPath.toLowerCase() : realPath
+  } catch {
+    const absolute = normalizePath(path.resolve(normalized))
+    return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+  }
+}
+
+function readImageProbeLedger(filePath: string): Map<string, Set<ImageProbeKind>> {
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return new Map()
+    const probes = new Map<string, Set<ImageProbeKind>>()
+    for (const [imagePath, value] of Object.entries(raw)) {
+      if (!Array.isArray(value)) continue
+      const kinds = new Set<ImageProbeKind>()
+      for (const item of value) {
+        if (item === 'image-meta' || item === 'image-text') kinds.add(item)
+      }
+      if (kinds.size > 0) probes.set(imagePath, kinds)
+    }
+    return probes
+  } catch {
+    return new Map()
+  }
+}
+
+/** Record a successful image-meta/image-text run for this session and path. */
+export function recordImageProbe(sessionId: string, filePath: string, kind: ImageProbeKind): boolean {
+  const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
+  if (ledgerPath === null) return false
+  try {
+    ensureSessionDirectory(sessionId)
+    const write = (): boolean => {
+      const probes = readImageProbeLedger(ledgerPath)
+      const key = normalizeImageProbePath(filePath)
+      const kinds = probes.get(key) ?? new Set<ImageProbeKind>()
+      kinds.add(kind)
+      probes.set(key, kinds)
+      const serialized = Object.fromEntries(
+        [...probes.entries()].map(([imagePath, values]) => [imagePath, [...values].sort()]),
+      )
+      atomicWriteText(ledgerPath, JSON.stringify(serialized))
+      return true
+    }
+    return withFileLock(`${ledgerPath}.lock`, write, { waitMs: IMAGE_PROBE_LOCK_WAIT_MS }) === true
+  } catch {
+    return false
+  }
+}
+
+/** Whether this session recorded either supported image inspection for path. */
+export function hasImageProbe(sessionId: string, filePath: string): boolean {
+  const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
+  if (ledgerPath === null) return false
+  const probes = readImageProbeLedger(ledgerPath)
+  return (probes.get(normalizeImageProbePath(filePath))?.size ?? 0) > 0
+}
+
 function asStringPairs(raw: unknown): Array<[string, string]> {
   if (!Array.isArray(raw)) return []
   const out: Array<[string, string]> = []
@@ -125,6 +202,26 @@ function asFileEntry(raw: unknown): FileEntry | null {
   ) {
     const fp = (rangeIdentity as Record<string, unknown>)['fp']
     entry = { ...entry, rangeFileIdentity: { size: (rangeIdentity as Record<string, unknown>)['size'] as number, mtimeMs: (rangeIdentity as Record<string, unknown>)['mtimeMs'] as number, ...(typeof fp === 'string' && RANGE_FP_SHAPE.test(fp) ? { fp } : {}) } }
+  }
+  const markdownHeadingHint = o['markdownHeadingHint']
+  if (markdownHeadingHint !== null && typeof markdownHeadingHint === 'object') {
+    const hint = markdownHeadingHint as Record<string, unknown>
+    if (
+      typeof hint['size'] === 'number' &&
+      typeof hint['mtimeMs'] === 'number' &&
+      typeof hint['epoch'] === 'number' &&
+      typeof hint['recordedAt'] === 'number'
+    ) {
+      entry = {
+        ...entry,
+        markdownHeadingHint: {
+          size: hint['size'],
+          mtimeMs: hint['mtimeMs'],
+          epoch: hint['epoch'],
+          recordedAt: hint['recordedAt'],
+        },
+      }
+    }
   }
   // Preserve the epoch snapshot so the manifest and the re-read denies still count only the reads since the last compaction after a save -> load round-trip; dropped, every later process would fall back to lifetime counts.
   const epochBase = o['epochBase']
@@ -317,6 +414,10 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
     sizeBytes: newest.sizeBytes,
   }
   if (newest.rangeFileIdentity) merged = { ...merged, rangeFileIdentity: newest.rangeFileIdentity }
+  const markdownHint = [a.markdownHeadingHint, b.markdownHeadingHint]
+    .filter((hint) => hint !== undefined)
+    .sort((left, right) => (right.epoch - left.epoch) || (right.recordedAt - left.recordedAt))[0]
+  if (markdownHint) merged = { ...merged, markdownHeadingHint: markdownHint }
   if (a.wasTruncated || b.wasTruncated) merged = { ...merged, wasTruncated: true }
   const lastFullReadAt = Math.max(a.lastFullReadAt ?? 0, b.lastFullReadAt ?? 0)
   if (lastFullReadAt > 0) merged = { ...merged, lastFullReadAt }
@@ -545,10 +646,25 @@ function mergeSeenImageHashes(disk: string[], mem: string[]): string[] {
 }
 
 /** Drop all but the `max` most relevant file entries: edited ones first, then most-recently-read. Ranking on `lastReadAt` alone evicted exactly the entries worth keeping. `recordFileEdit` stores a new entry with `lastReadAt: 0` -- correctly, since an edit is not a read and a fabricated read timestamp would let the dedup path claim the model has seen content it never received -- so a file this session edited and never read sorted below every file it read once, and at the cap it went first. Those entries are what `selectManifestFiles` and the resume packet's edited-files list are built from, which makes them the most expensive ones to lose. The edit flag carries that priority instead of a timestamp, so nothing has to invent a read that did not happen. */
+export function isEphemeralScratchPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/')
+  const parts = normalized.toLowerCase().split('/')
+  const basename = parts[parts.length - 1] ?? ''
+  return basename.endsWith('.tmp') && (parts.includes('.scratch') || /-state.*\.tmp$/i.test(basename))
+}
+
 function capFiles(s: SerializedSession, max: number): SerializedSession {
   if (s.files.length <= max) return s
   const kept = [...s.files]
-    .sort((a, b) => (a.wasEdited === b.wasEdited ? b.lastReadAt - a.lastReadAt : a.wasEdited ? -1 : 1))
+    .sort((a, b) => {
+      if (a.wasEdited !== b.wasEdited) return a.wasEdited ? -1 : 1
+      if (a.wasEdited && b.wasEdited) {
+        const aTemporary = isEphemeralScratchPath(a.path)
+        const bTemporary = isEphemeralScratchPath(b.path)
+        if (aTemporary !== bTemporary) return aTemporary ? 1 : -1
+      }
+      return b.lastReadAt - a.lastReadAt
+    })
     .slice(0, max)
   return { ...s, files: kept }
 }

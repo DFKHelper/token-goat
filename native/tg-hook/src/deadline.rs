@@ -96,7 +96,7 @@ enum Tool {
 fn tool_of(name: &str) -> Tool {
     match name.to_ascii_lowercase().replace(['_', '-'], "").as_str() {
         "bash" | "powershell" => Tool::Shell,
-        "read" | "grep" | "glob" => Tool::ReadOnly,
+        "read" | "view" | "grep" | "glob" => Tool::ReadOnly,
         "write" | "edit" | "multiedit" => Tool::Write,
         _ => Tool::Other,
     }

@@ -127,8 +127,8 @@ function retirementReason(loadedStamp: string, judgeEnabled: boolean): string | 
 async function handle(request: WorkRequest, runCli: RunCli, send: (res: ServerReply) => void): Promise<void> {
   clearPerRequestCaches()
   if (request.kind === 'cli') {
-    // A CLI request reads the stats table in this process, so the rows held for earlier calls are written first.
-    flushStatBatch()
+    // Try writing rows held for earlier calls before the CLI reads the stats table.
+    flushStatBatch({ final: false })
     const res = await serveOne({ id: 0, argv: request.argv, cwd: request.cwd, env: request.env }, runCli, clearPerRequestCaches)
     return send({ ok: true, stdout: res.stdout, stderr: res.stderr, status: res.status })
   }
@@ -496,8 +496,8 @@ export async function runHookServer(slot: number, runCli: RunCli, opts: RunHookS
         }
         const kind = (request as { kind?: unknown } | null | undefined)?.kind
         if (kind === 'status' || kind === 'stop') {
-          // The served count a status reports is only true once the rows behind it are written.
-          if (kind === 'status') flushStatBatch()
+          // The status reply includes the dropped-row count after a best-effort flush.
+          if (kind === 'status') flushStatBatch({ final: false })
           const resBody = JSON.stringify({ ok: true, info: { ...status, statRowsDropped: statBatchDroppedRows() } } satisfies ServerReply)
           endWith(socket, { t: 'res', mac: mac(key, 'R', nc, ns, resBody), body: resBody })
           // Exits once the answer has left, or once a request in flight has been answered.
