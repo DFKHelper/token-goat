@@ -45,6 +45,8 @@ export function hydrateNativeHookClient(options?: {
 
 export function makeBundleExecutable(file: string, platform?: NodeJS.Platform): void
 
+export function hookCommandPaths(command: string): string[]
+
 export function npmRootTimeoutMs(env?: NodeJS.ProcessEnv): number
 
 export function gitProbeTimeoutMs(env?: NodeJS.ProcessEnv): number

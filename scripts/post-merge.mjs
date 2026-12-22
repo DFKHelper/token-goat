@@ -765,18 +765,21 @@ function runsThisBundle(file) {
 
 const INTERPRETER_NAME = /^(node|nodejs|bun|deno|sh|bash|dash|zsh|python3?|pwsh|powershell)(\.exe)?$/i
 
-/** The tokens of a hook command, quote-aware, minus the interpreters it runs with: their paths name no install. */
+/** The tokens of a hook command, quote-aware, minus its first token when that is an interpreter. */
 function hookCommandTokens(command) {
   const tokens = []
+  let leading = true
   for (const match of command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
     const token = match[1] ?? match[2] ?? match[3]
-    if (!INTERPRETER_NAME.test(normalizedPath(token).split('/').pop())) tokens.push(token)
+    const interpreter = leading && INTERPRETER_NAME.test(normalizedPath(token).split('/').pop())
+    leading = false
+    if (!interpreter) tokens.push(token)
   }
   return tokens
 }
 
 /** The absolute token-goat paths a hook command names as its script operands; a quoted path may hold spaces. */
-function hookCommandPaths(command) {
+export function hookCommandPaths(command) {
   return hookCommandTokens(command).filter((token) => path.isAbsolute(token) && normalizedPath(token).includes('token-goat'))
 }
 

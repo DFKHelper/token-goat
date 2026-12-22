@@ -20,12 +20,12 @@ afterAll(() => {
 })
 
 // Writes `lines` as the failed leg's log, runs report_failure over it, and returns the output and exit status.
-function runReport(lines: string[]): { out: string; status: number | null } {
+function runReport(lines: string[] | null): { out: string; status: number | null } {
   const root = mkdtempSync(path.join(tmpdir(), 'tg-report-failure-'))
   roots.push(root)
   const logDir = path.join(root, 'log')
   mkdirSync(logDir)
-  writeFileSync(path.join(logDir, 'tests.log'), `${lines.join('\n')}\n`)
+  if (lines) writeFileSync(path.join(logDir, 'tests.log'), `${lines.join('\n')}\n`)
   const driver = path.join(root, 'driver.sh')
   writeFileSync(
     driver,
@@ -102,5 +102,21 @@ describe.skipIf(!bashAvailable)('report_failure excerpt on a failed leg', () => 
     expect(out).toContain('6: FAIL tests/a.test.ts > first failure')
     expect(out).toContain('207: × tests/b.test.ts > second failure')
     expect(status).toBe(0)
+  })
+
+  // Provenance: HAND-DERIVED. The only marker is the loose word deadline, so only the second pattern can find it.
+  it('shows a loose-only match above the tail once, with no gap line', () => {
+    const { out, status } = runReport(['worker deadline exceeded after 30 s', ...numbered('row', 200)])
+    expect(countOf(out, 'worker deadline exceeded after 30 s')).toBe(1)
+    expect(out).toContain('row 200')
+    expect(out).not.toMatch(/lines not shown/)
+    expect(status).toBe(0)
+  })
+
+  // Provenance: HAND-DERIVED. No log file was written: the header still names the leg, and no excerpt is invented.
+  it('names the failed leg and prints no excerpt when the log file is missing', () => {
+    const { out } = runReport(null)
+    expect(out).toContain('pre-push: tests FAILED')
+    expect(out).not.toMatch(/failure markers|lines not shown/)
   })
 })

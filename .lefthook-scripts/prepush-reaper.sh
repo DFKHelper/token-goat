@@ -162,8 +162,9 @@ name_unreadable() {
   rec "left running: ${K_PID[$1]}"
 }
 # Ruling 48: an entry is signaled only once its start time is recorded; an entry still in the tick that registered it has an unknown identity (its pid may be reused or not yet exec'd) and is left alone, since liveness proves nothing.
+# K_UNK is set while this tick cannot read the identity: an unproven entry is not ours.
 ent_ours() {
-  ent_alive "$1" && [[ -n "${K_START[$1]}" ]]
+  ent_alive "$1" && [[ -n "${K_START[$1]}" && -z "${K_UNK[$1]}" ]]
 }
 
 # Sets F to the index of the live entry for pid $1.
@@ -413,6 +414,16 @@ note_owner() {
 # Ends every descendant of the pid it is given, deepest first; the watchdog itself is a child of this process, so it is skipped.
 kill_tree() {
   local parent=$1 p s rest self=""
+  # No /proc (macOS): children come from pgrep -P. In the watchdog $$ is the cleanup process, so its own pid is the parent of a command substitution that execs in place.
+  if [[ ! -d "${PROC_ROOT:-/proc}/$$" ]]; then
+    self=$(exec sh -c 'echo "$PPID"')
+    for p in $(pgrep -P "$parent" 2>/dev/null || true); do
+      [[ "$p" != "$$" && "$p" != "$self" ]] || continue
+      kill_tree "$p"
+      kill -KILL "$p" 2>/dev/null || true
+    done
+    return 0
+  fi
   read -r self _ </proc/self/stat 2>/dev/null || self=""
   for p in /proc/[0-9]*; do
     p=${p##*/}
