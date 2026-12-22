@@ -2,6 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -12,7 +13,6 @@ import {
   gitProbeTimeoutMs,
   killVerifiedSurvivors,
   npmRootTimeoutMs,
-  runGitProbe,
   selectSurvivors,
   selectWindowsOwnedTargets,
   shouldKillSurvivor,
@@ -713,6 +713,19 @@ async function waitForProcessGone(pid: number, timeoutMs: number): Promise<NodeJ
   return undefined
 }
 
+// HAND-DERIVED: a POSIX git stub that starts a sleeping child and records its pid by rename, so a reader never sees a partial file.
+function writeProbeFixture(): { dir: string; stub: string; probe: string; childPidFile: string } {
+  const dir = tempDir()
+  fs.mkdirSync(dir, { recursive: true })
+  const childPidFile = path.join(dir, 'child.pid')
+  const stub = path.join(dir, 'git')
+  fs.writeFileSync(stub, `#!/bin/sh\nsleep 1000 &\necho $! > "${childPidFile}.tmp" && mv "${childPidFile}.tmp" "${childPidFile}"\nwait\n`, { mode: 0o755 })
+  // The probe script is a separate process that calls runGitProbe, so the test can wait on its exit or signal it.
+  const probe = path.join(dir, 'probe.mjs')
+  fs.writeFileSync(probe, `import { runGitProbe } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\nrunGitProbe(process.argv[2], ['rev-parse'], process.argv[3])\n`)
+  return { dir, stub, probe, childPidFile }
+}
+
 function fastNpmEnvironment(root: string): NodeJS.ProcessEnv {
   const bundleDir = path.join(root, 'dist')
   fs.mkdirSync(bundleDir, { recursive: true })
@@ -893,6 +906,8 @@ describe('post-merge hook entries that reach this checkout', () => {
     const res = runPostMerge(main, log, hosts, fastNpmEnvironment(main))
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('Build only, not the active install')
+    expect(res.stdout).toContain(`the hooks run another install at ${other}, and npm root -g names no active install`)
+    expect(res.stdout).toContain('run `npm install -g .` here, then `token-goat install`')
     expect(res.stdout).not.toContain('Full sync')
     expect(fs.existsSync(log), 'no step ran').toBe(false)
   })
@@ -906,6 +921,8 @@ describe('post-merge hook entries that reach this checkout', () => {
     const res = runPostMerge(main, log, hosts)
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('Full sync')
+    expect(res.stdout).not.toContain('another install at')
+    expect(res.stdout).not.toContain('Build only')
     expect(loggedArgs(log)).toContain('install')
   })
 })
@@ -1268,6 +1285,20 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
   })
 
+  it('a hook that names only a shim of this checkout is this checkout, so the sync is not reduced to a build', () => {
+    // HAND-DERIVED: a shim is a script that runs this checkout's bundle; the hook names the shim, not the bundle.
+    const { main, hosts, log } = stageMain(false)
+    const bundle = path.join(main, 'dist', 'token-goat.mjs')
+    const shim = path.join(tempDir(), 'token-goat')
+    fs.mkdirSync(path.dirname(shim), { recursive: true })
+    fs.writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${bundle}" "$@"\n`, { mode: 0o755 })
+    seedClaudeEntry(hosts, shim)
+    const res = runPostMerge(main, log, hosts, failingNpmPath())
+    expect(res.stdout).not.toContain('Build only')
+    expect(res.stdout).not.toContain(`another install at ${shim}`)
+    expect(fs.existsSync(log), 'the shim names this checkout, so the full sync ran').toBe(true)
+  })
+
   it.skipIf(process.platform === 'win32')('a git probe that never answers is ended at its bound: the worktree probe fails safe with its notice and writes no token-goat log', () => {
     const { main, hosts, log, globalDir } = stageMain(false)
     installRegistryCopy(globalDir)
@@ -1285,27 +1316,86 @@ describe('post-merge sync in a checkout that is not the active install', () => {
   })
 
   it.skipIf(process.platform === 'win32')('runGitProbe ends the git process group at its bound, so a child the probe started is gone', { timeout: 30_000 }, async () => {
-    // HAND-DERIVED: a stub git starts a sleeping child; after the probe times out, that child must be gone.
-    const dir = tempDir()
-    fs.mkdirSync(dir, { recursive: true })
-    const tag = `tg-f5b-${process.pid}-${Math.random().toString(36).slice(2)}`
-    const stub = path.join(dir, 'git')
-    fs.writeFileSync(stub, `#!${process.execPath}\nconst fs = require('node:fs')\nconst path = require('node:path')\nconst { spawn } = require('node:child_process')\nconst child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '${tag}'], { stdio: 'ignore' })\nfs.writeFileSync(path.join(__dirname, 'child.pid'), String(child.pid))\nsetInterval(() => {}, 1000)\n`, { mode: 0o755 })
-    const priorBound = process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS
-    process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS = '3000'
+    // The probe runs in its own process so the test can wait on events; the bound stays at 3 s.
+    const { dir, stub, probe, childPidFile } = writeProbeFixture()
+    const owner = spawn(process.execPath, [probe, stub, dir], { stdio: 'ignore', env: { ...process.env, TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '3000' } })
     let childPid: number | undefined
     try {
-      const result = runGitProbe(stub, ['rev-parse'], dir)
-      expect((result.error as NodeJS.ErrnoException | undefined)?.code).toBe('ETIMEDOUT')
-      childPid = Number(fs.readFileSync(path.join(dir, 'child.pid'), 'utf8'))
+      await new Promise<void>((resolve) => owner.once('exit', () => resolve()))
+      expect(fs.existsSync(childPidFile), 'the git stub never started its child').toBe(true)
+      childPid = Number(fs.readFileSync(childPidFile, 'utf8'))
       expect(Number.isInteger(childPid) && childPid > 1).toBe(true)
       expect(await waitForProcessGone(childPid, 5_000)).toBeDefined()
     } finally {
-      if (priorBound === undefined) delete process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS
-      else process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS = priorBound
-      if (childPid !== undefined && childPid > 1) {
-        killIfCommandLine(childPid, (commandLine) => commandLine.includes(tag), { signal: 'SIGKILL' })
-      }
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL')
+      if (childPid !== undefined && childPid > 1) killIfCommandLine(childPid, (commandLine) => commandLine.includes('sleep 1000'), { signal: 'SIGKILL' })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('SIGTERM to the process that runs a git probe ends the probe group, so its child is gone', { timeout: 30_000 }, async () => {
+    // The probe process gets SIGTERM while git is still running; its group must end before the 15 s bound.
+    const { dir, stub, probe, childPidFile } = writeProbeFixture()
+    const owner = spawn(process.execPath, [probe, stub, dir], { stdio: 'ignore', env: { ...process.env, TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '15000' } })
+    let childPid: number | undefined
+    try {
+      await waitForFile(childPidFile, 10_000)
+      childPid = Number(fs.readFileSync(childPidFile, 'utf8'))
+      owner.kill('SIGTERM')
+      await new Promise<void>((resolve) => owner.once('exit', () => resolve()))
+      expect(await waitForProcessGone(childPid, 5_000), 'the probe group outlived its SIGTERM-ed owner').toBeDefined()
+    } finally {
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL')
+      if (childPid !== undefined && childPid > 1) killIfCommandLine(childPid, (commandLine) => commandLine.includes('sleep 1000'), { signal: 'SIGKILL' })
+    }
+  })
+
+  // HAND-DERIVED: a probe script that runs runGitProbe on a stub git and writes its status, signal and output to a result file by rename.
+  const writeCaptureProbe = (dir: string): string => {
+    const probe = path.join(dir, 'probe.mjs')
+    fs.writeFileSync(probe, `import * as fs from 'node:fs'\nimport { runGitProbe } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\nconst res = runGitProbe(process.argv[2], ['rev-parse'], process.argv[3])\nfs.writeFileSync(process.argv[4] + '.tmp', JSON.stringify({ status: res.status, signal: res.signal, stdout: res.stdout, stderr: res.stderr }))\nfs.renameSync(process.argv[4] + '.tmp', process.argv[4])\n`)
+    return probe
+  }
+
+  it.skipIf(process.platform === 'win32')('the probe watcher holds no pipe: a probe whose git exits at once returns while the watcher sleep is still blocked', { timeout: 30_000 }, async () => {
+    // Event-owned, no clock: the watcher's sleep blocks reading a FIFO this test holds open, and the test releases it only after the probe's result file is seen.
+    const dir = tempDir()
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true })
+    const fifo = path.join(dir, 'release.fifo')
+    expect(spawnSync('mkfifo', [fifo]).status, 'mkfifo failed').toBe(0)
+    // HAND-DERIVED: a sleep stub that blocks on the FIFO; the wrapper calls sleep only from its watcher.
+    fs.writeFileSync(path.join(dir, 'bin', 'sleep'), `#!/bin/sh\nread _ < "${fifo}"\n`, { mode: 0o755 })
+    // HAND-DERIVED: a git stub that answers at once with known output on both streams.
+    const stub = path.join(dir, 'git')
+    fs.writeFileSync(stub, '#!/bin/sh\necho known-output\necho known-error >&2\nexit 0\n', { mode: 0o755 })
+    const result = path.join(dir, 'result.json')
+    const probe = writeCaptureProbe(dir)
+    const release = fs.openSync(fifo, 'r+')
+    const owner = spawn(process.execPath, [probe, stub, dir, result], { stdio: 'ignore', env: { ...process.env, PATH: `${path.join(dir, 'bin')}${path.delimiter}${process.env['PATH'] ?? ''}`, TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '30000' } })
+    try {
+      await waitForFile(result, 10_000)
+      expect(JSON.parse(fs.readFileSync(result, 'utf8'))).toEqual({ status: 0, signal: null, stdout: 'known-output\n', stderr: 'known-error\n' })
+    } finally {
+      fs.writeSync(release, '\n')
+      fs.closeSync(release)
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL')
+      if (owner.exitCode === null && owner.signalCode === null) await new Promise<void>((resolve) => owner.once('exit', () => resolve()))
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('a probe git that ends by a signal reaches the caller as that signal, with its output', { timeout: 30_000 }, async () => {
+    const dir = tempDir()
+    fs.mkdirSync(dir, { recursive: true })
+    // HAND-DERIVED: a git stub that prints, then ends itself with SIGTERM.
+    const stub = path.join(dir, 'git')
+    fs.writeFileSync(stub, '#!/bin/sh\necho known-output\nkill -TERM $$\n', { mode: 0o755 })
+    const result = path.join(dir, 'result.json')
+    const probe = writeCaptureProbe(dir)
+    const owner = spawn(process.execPath, [probe, stub, dir, result], { stdio: 'ignore', env: { ...process.env, TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '30000' } })
+    try {
+      await waitForFile(result, 10_000)
+      expect(JSON.parse(fs.readFileSync(result, 'utf8'))).toEqual({ status: null, signal: 'SIGTERM', stdout: 'known-output\n', stderr: '' })
+    } finally {
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL')
     }
   })
 

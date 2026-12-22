@@ -749,6 +749,20 @@ function isThisBundle(file) {
   return target !== null && normalizedPath(target) === normalizedPath(bundle)
 }
 
+/** limit: a shim is a few lines of shell; revisit-when a shim script legitimately exceeds 16 KB. */
+const SHIM_MAX_BYTES = 16 * 1024
+
+/** Whether `file` is this checkout's bundle, or a small script (a shim) whose text names that bundle. */
+function runsThisBundle(file) {
+  if (isThisBundle(file)) return true
+  try {
+    if (fs.statSync(file).size > SHIM_MAX_BYTES) return false
+    return normalizedPath(fs.readFileSync(file, 'utf8')).includes(normalizedPath(bundlePath))
+  } catch {
+    return false
+  }
+}
+
 /** The absolute token-goat paths a hook command names; quote-aware, so a quoted path may hold spaces. */
 function hookCommandPaths(command) {
   const paths = []
@@ -770,11 +784,11 @@ function hookEntryState(file) {
   const commands = hookCommandTexts(text)
   const texts = commands.map(normalizedPath)
   if (texts.some((command) => command.includes(normalizedPath(bundlePath)))) return 'here'
-  if (commands.some((command) => hookCommandPaths(command).some((entry) => isThisBundle(entry)))) return 'here'
+  if (commands.some((command) => hookCommandPaths(command).some((entry) => runsThisBundle(entry)))) return 'here'
   return texts.some((command) => command.includes('token-goat')) ? 'elsewhere' : 'absent'
 }
 
-/** The token-goat entry paths a host file's hook commands name, other than this checkout's bundle: another install's. */
+/** The token-goat entry paths a host file's hook commands name, other than this checkout's bundle or a shim of it: another install's. */
 function hookElsewherePaths(file) {
   let text
   try {
@@ -782,7 +796,7 @@ function hookElsewherePaths(file) {
   } catch {
     return []
   }
-  return hookCommandTexts(text).flatMap(hookCommandPaths).filter((entry) => !isThisBundle(entry))
+  return hookCommandTexts(text).flatMap(hookCommandPaths).filter((entry) => !runsThisBundle(entry))
 }
 
 /** `--dev` for an install step writing to `file`, only when that file's entry already names this checkout: the gap a sync repairs. */
@@ -807,10 +821,18 @@ export function gitProbeTimeoutMs(env = process.env) {
   return deadlineMs(env, 'TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS', 15_000)
 }
 
+// POSIX wrapper: the probe's watcher kills its own group (kill 0) once the parent is gone, since JS signal handlers cannot run during spawnSync. The watcher holds no pipe and ends with the probe; a probe ended by a signal re-raises it.
+const GIT_PROBE_WRAPPER =
+  'parent=$1; shift; "$@" & child=$!; ' +
+  '( while kill -0 "$parent" 2>/dev/null && kill -0 "$$" 2>/dev/null; do sleep 0.1 || sleep 1; done; kill -0 "$parent" 2>/dev/null || kill -KILL 0 ) </dev/null >/dev/null 2>&1 & watcher=$!; ' +
+  'wait "$child"; rc=$?; kill "$watcher" 2>/dev/null; ' +
+  'if [ "$rc" -gt 128 ]; then kill -s "$(kill -l "$rc" 2>/dev/null)" $$ 2>/dev/null; fi; exit "$rc"'
 // Bounded git probe: POSIX git leads its own group, so a timeout ends its children; win32 keeps plain spawn.
 export function runGitProbe(executable, args, cwd) {
   const grouped = process.platform !== 'win32'
-  const result = spawnSync(executable, args, {
+  const command = grouped ? '/bin/sh' : executable
+  const argv = grouped ? ['-c', GIT_PROBE_WRAPPER, 'sh', String(process.pid), executable, ...args] : args
+  const result = spawnSync(command, argv, {
     cwd,
     encoding: 'utf8',
     timeout: gitProbeTimeoutMs(),
