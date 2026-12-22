@@ -118,7 +118,8 @@ export function materializeCorpus(repoRoot: string, golden: readonly GoldenQuery
   for (const d of generateDistractors(count, names, DISTRACTOR_SEED)) write(d.path, null, d.content)
   const ident = ['-c', 'user.name=eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgsign=false']
   for (const args of [['init', '-q'], ['add', '-A'], [...ident, 'commit', '-q', '-m', 'eval corpus']]) {
-    const g = spawnSync('git', args, { cwd: dest, encoding: 'utf8', windowsHide: true })
+    // init, add -A and commit over the labelled corpus plus its distractors: a generous bound; a timeout sets g.error and throws below.
+    const g = spawnSync('git', args, { cwd: dest, encoding: 'utf8', windowsHide: true, timeout: 300_000, killSignal: 'SIGKILL' })
     if (g.error !== undefined || g.status !== 0) throw new Error(`git ${args.join(' ')} failed in ${dest}: ${g.error?.message ?? g.stderr}`)
   }
 }

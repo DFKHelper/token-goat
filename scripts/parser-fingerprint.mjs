@@ -337,7 +337,7 @@ function repoPath(file) {
 
 // NUL-separated git output, so a path comes back unquoted whatever its bytes.
 function gitRecords(args) {
-  return execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  return execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30_000, killSignal: 'SIGKILL' })
     .split('\0')
     .filter((record) => record !== '')
 }
@@ -363,9 +363,12 @@ function indexView() {
     if (match) shas.set(match[2], match[1])
   }
   const paths = [...shas.keys()]
+  // Every src/ blob in one process: a large input, so the bound is generous; a timeout kills git and throws.
   const out = execFileSync('git', ['-C', ROOT, 'cat-file', '--batch'], {
     input: paths.map((rel) => shas.get(rel) + '\n').join(''),
     maxBuffer: 256 * 1024 * 1024,
+    timeout: 300_000,
+    killSignal: 'SIGKILL',
   })
   const blobs = new Map()
   let at = 0

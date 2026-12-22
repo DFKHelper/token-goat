@@ -7,6 +7,8 @@ import { ArchDocError } from './config.mjs'
 import { gitExecutable } from '../git-executable.mjs'
 
 const GIT_MAX_BUFFER = 256 * 1024 * 1024
+// A git read that outlives this is killed; runGit throws on it rather than report the repository as absent.
+const GIT_TIMEOUT_MS = 120_000
 const REGULAR_MODES = new Set(['100644', '100755'])
 const CAT_FILE_SIZE = /^[0-9]+$/
 
@@ -14,8 +16,16 @@ const CAT_FILE_SIZE = /^[0-9]+$/
 export function runGit(cwd, args, input) {
   const executable = gitExecutable(cwd)
   if (executable === null) throw new ArchDocError('git executable not found on PATH')
-  const result = spawnSync(executable, ['-c', 'core.quotepath=false', ...args], { cwd, input, maxBuffer: GIT_MAX_BUFFER, windowsHide: true })
+  const result = spawnSync(executable, ['-c', 'core.quotepath=false', ...args], {
+    cwd,
+    input,
+    maxBuffer: GIT_MAX_BUFFER,
+    windowsHide: true,
+    timeout: GIT_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  })
   if (result.error && result.error.code === 'ENOENT') throw new ArchDocError('git executable not found on PATH')
+  if (result.error && result.error.code === 'ETIMEDOUT') throw new ArchDocError(`git ${args[0]} did not finish within ${GIT_TIMEOUT_MS} ms`)
   return result.status === 0 && !result.error ? result.stdout : null
 }
 

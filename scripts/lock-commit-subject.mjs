@@ -32,7 +32,12 @@ function subjectOf(messageFile) {
 }
 
 function stagedFiles() {
-  const out = execFileSync('git', ['diff', '--cached', '--name-only', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const out = execFileSync('git', ['diff', '--cached', '--name-only', '-z'], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 30_000,
+    killSignal: 'SIGKILL',
+  })
   return out.split('\0').filter(Boolean)
 }
 

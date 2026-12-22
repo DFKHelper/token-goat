@@ -18,8 +18,7 @@ const evidenceFiles = [
   "12-eval-paired.txt",
 ];
 
-// The list above is hand-maintained, so a capture added to the directory and
-// forgotten here would silently never reach the page. Fail loudly instead.
+// The list above is hand-maintained, so a capture added to the directory and forgotten here would silently never reach the page. Fail loudly instead.
 const onDisk = readdirSync(resolve(root, "demo", "evidence"))
   .filter((name) => name.endsWith(".txt"))
   .sort();
@@ -75,7 +74,7 @@ function representativeSchemaCatalog() {
 const baselines = {
   map: {
     label: "Git-tracked file list",
-    text: execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }),
+    text: execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }),
   },
   outline: {
     label: "Full README",
