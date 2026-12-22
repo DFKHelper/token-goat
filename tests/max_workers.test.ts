@@ -3,7 +3,6 @@ import * as os from 'node:os'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { spawnConcurrencyFor } from './helpers/spawn_async.js'
 import { idleCpuCount, idleForRun, medianIdleCpus, resolveMaxWorkers, sampleIdleCpus, ROOMY_CPUS, ROOMY_MEMORY_GB, WORKER_CEILING, WORKER_CEILING_WIN32 } from './setup/max-workers.js'
 
 // The assertions pin worker counts, so the caller's environment must not reach them: clear the two variables that change the resolved count and restore the caller's values afterwards.
@@ -48,14 +47,9 @@ describe('resolveMaxWorkers', () => {
     expect(resolveMaxWorkers('linux', ROOMY_CPUS, ROOMY_MEMORY_GB)).toBe(WORKER_CEILING)
   })
 
-  it('caps win32 at 4 below the roomy bar and at 8 only on a machine with both many cores and much memory', () => {
+  it('always caps win32 at WORKER_CEILING_WIN32 to avoid process and heap explosion', () => {
+    expect(resolveMaxWorkers('win32', 26, 128)).toBe(WORKER_CEILING_WIN32)
     expect(resolveMaxWorkers('win32', 4, 16)).toBe(WORKER_CEILING_WIN32)
-    expect(resolveMaxWorkers('win32', 26, 16)).toBe(WORKER_CEILING_WIN32)
-    expect(resolveMaxWorkers('win32', 15, 64)).toBe(WORKER_CEILING_WIN32)
-    // 26 cores and 64 GB: the Windows workstation the 8-worker arm was measured green on.
-    expect(resolveMaxWorkers('win32', 26, 64)).toBe(8)
-    expect(resolveMaxWorkers('win32', 16, 32)).toBe(8)
-    expect(resolveMaxWorkers('win32', 26, 128)).toBe(8)
   })
 
   it('never returns fewer workers than the platform base', () => {
@@ -68,18 +62,6 @@ describe('resolveMaxWorkers', () => {
 
   it('caps a very large machine at the ceiling', () => {
     expect(resolveMaxWorkers('linux', 256, 512)).toBe(WORKER_CEILING)
-  })
-
-  it('keeps the spawn fan-out at the win32 base on Windows and the worker width elsewhere', () => {
-    expect(spawnConcurrencyFor('win32', 26, 64, 20)).toBe(WORKER_CEILING_WIN32)
-    expect(spawnConcurrencyFor('linux', 26, 128, 20)).toBe(WORKER_CEILING)
-  })
-
-  it('takes the cautious width for a core or memory count that is not finite', () => {
-    expect(resolveMaxWorkers('win32', Number.NaN, 64, undefined, 20)).toBe(WORKER_CEILING_WIN32)
-    expect(resolveMaxWorkers('win32', Number.POSITIVE_INFINITY, 64, undefined, 20)).toBe(WORKER_CEILING_WIN32)
-    expect(resolveMaxWorkers('win32', 26, Number.NaN, undefined, 20)).toBe(WORKER_CEILING_WIN32)
-    expect(resolveMaxWorkers('linux', Number.NaN, 128)).toBe(6)
   })
 
   it('honors TOKEN_GOAT_TEST_MAX_WORKERS env override when set', () => {
@@ -98,8 +80,8 @@ describe('resolveMaxWorkers', () => {
 // Provenance: HAND-DERIVED. Every expected width is min(width, max(1, floor(idle cores))) worked out on paper from the row's own numbers; the 26-core row with 8 idle cores is the shape of the rejected pre-push run (log C:/tgwt/push_fail2_7f42686d9.tests.log: 40 forks workers failed to start), where 8 free cores still carry the full 4 workers.
 describe('resolveMaxWorkers follows the idle CPU', () => {
   it('keeps the full width on a big busy machine that still has free cores', () => {
-    // 26 cores, 8 idle, win32 width 8: min(8, floor(8)) = 8
-    expect(resolveMaxWorkers('win32', 26, 128, 8)).toBe(8)
+    // 26 cores, 8 idle, win32 width 4: min(4, floor(8)) = 4
+    expect(resolveMaxWorkers('win32', 26, 128, 8)).toBe(4)
   })
 
   it('narrows the pool to the free cores when they are fewer than the workers', () => {
@@ -124,15 +106,13 @@ describe('resolveMaxWorkers follows the idle CPU', () => {
   })
 
   it('never goes above the width the machine shape gives', () => {
-    expect(resolveMaxWorkers('win32', 26, 128, 500)).toBe(8)
-    expect(resolveMaxWorkers('win32', 4, 16, 500)).toBe(WORKER_CEILING_WIN32)
+    expect(resolveMaxWorkers('win32', 26, 128, 500)).toBe(WORKER_CEILING_WIN32)
     expect(resolveMaxWorkers('linux', 26, 128, 500)).toBe(WORKER_CEILING)
   })
 
   it('leaves the width alone when there is no sample', () => {
-    expect(resolveMaxWorkers('win32', 26, 128, undefined)).toBe(8)
-    expect(resolveMaxWorkers('win32', 26, 128, Number.NaN)).toBe(8)
-    expect(resolveMaxWorkers('win32', 4, 16, undefined)).toBe(WORKER_CEILING_WIN32)
+    expect(resolveMaxWorkers('win32', 26, 128, undefined)).toBe(WORKER_CEILING_WIN32)
+    expect(resolveMaxWorkers('win32', 26, 128, Number.NaN)).toBe(WORKER_CEILING_WIN32)
   })
 
   it('lets the env override win over the idle narrowing', () => {
@@ -144,33 +124,6 @@ describe('resolveMaxWorkers follows the idle CPU', () => {
       if (previous === undefined) delete process.env['TOKEN_GOAT_TEST_MAX_WORKERS']
       else process.env['TOKEN_GOAT_TEST_MAX_WORKERS'] = previous
     }
-  })
-})
-
-// Provenance: HAND-DERIVED. Roomy win32 width 8 at 1.5 GB free per worker: floor(free / 1.5), floored at 4 and capped at 8.
-describe('resolveMaxWorkers follows free memory on a roomy win32 machine', () => {
-  it('gives 1.5 GB of free memory per worker, never below the win32 base', () => {
-    expect(resolveMaxWorkers('win32', 26, 64, undefined, 20)).toBe(8)
-    expect(resolveMaxWorkers('win32', 26, 64, undefined, 9)).toBe(6)
-    expect(resolveMaxWorkers('win32', 26, 64, undefined, 2)).toBe(4)
-  })
-
-  it('applies the idle narrowing after the memory bound', () => {
-    expect(resolveMaxWorkers('win32', 26, 64, 3, 9)).toBe(3)
-  })
-
-  it('leaves the width alone when free memory is unknown', () => {
-    expect(resolveMaxWorkers('win32', 26, 64, undefined, undefined)).toBe(8)
-    expect(resolveMaxWorkers('win32', 26, 64, undefined, Number.NaN)).toBe(8)
-  })
-
-  it('takes the cautious win32 width when free memory is infinite', () => {
-    expect(resolveMaxWorkers('win32', 26, 64, undefined, Number.POSITIVE_INFINITY)).toBe(WORKER_CEILING_WIN32)
-  })
-
-  it('leaves the other platforms and the small win32 width alone', () => {
-    expect(resolveMaxWorkers('linux', 26, 128, undefined, 2)).toBe(WORKER_CEILING)
-    expect(resolveMaxWorkers('win32', 4, 16, undefined, 1)).toBe(WORKER_CEILING_WIN32)
   })
 })
 
