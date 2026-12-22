@@ -56,7 +56,7 @@ function endTree(pid) {
 }
 
 // Runs one cargo step; a timeout ends the whole tree before it resolves { timedOut: true }.
-function runBounded(file, args, { cwd, shell, timeout }) {
+export function runBounded(file, args, { cwd, shell, timeout }) {
   return new Promise((resolve) => {
     // owner: this script; dies when cargo exits, the bound ends its tree, or a forwarded signal does.
     const child = spawn(file, args, { cwd, stdio: 'inherit', windowsHide: true, shell, detached: process.platform !== 'win32' })

@@ -89,13 +89,13 @@ describe.skipIf(process.platform !== 'win32')('check-native-rust.mjs with only a
   })
 })
 
-// One file, two roles: `stub` records its pid and starts a `grandchild`; both hang until a 20 s backstop.
+// One file, two roles: the stub prints the grandchild pid, then both hang past the 15 s safety wait.
 const TREE_SOURCE = [
   "const fs = require('node:fs')",
   "const { spawn } = require('node:child_process')",
   'const [, , role, first, second] = process.argv',
   "if (role === 'grandchild') fs.writeFileSync(first, String(process.pid))",
-  "else { fs.writeFileSync(first, String(process.pid)); spawn(process.execPath, [__filename, 'grandchild', second], { stdio: 'ignore' }) }",
+  "else { fs.writeFileSync(first, String(process.pid)); const child = spawn(process.execPath, [__filename, 'grandchild', second], { stdio: 'inherit' }); fs.writeSync(1, 'grandchild ' + child.pid + '\\n') }",
   'setInterval(() => {}, 1000)',
   'setTimeout(() => process.exit(3), 20_000)',
   '',
@@ -110,21 +110,14 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
     const pid = Number(text)
     return Number.isInteger(pid) && pid > 1 ? pid : undefined
   }
-  const isAlive = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch (err) {
-      return (err as NodeJS.ErrnoException).code === 'EPERM'
-    }
-  }
-  const waitUntil = async (condition: () => boolean, deadlineMs: number): Promise<boolean> => {
-    const deadline = Date.now() + deadlineMs
-    while (!condition()) {
-      if (Date.now() >= deadline) return false
-      await new Promise((resolve) => setImmediate(resolve))
-    }
-    return true
+  // Safety deadline only: a wait that times out fails the row; it never decides a pass.
+  const SAFETY_MS = 15_000
+  const within = <T>(event: Promise<T>): Promise<T | undefined> => {
+    let timer: NodeJS.Timeout | undefined
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), SAFETY_MS)
+    })
+    return Promise.race([event, deadline]).finally(() => clearTimeout(timer))
   }
   // Ends a process this row started, by its recorded pid, only while its command line names the tree.
   const endRecorded = (pidFile: string, tree: string): void => {
@@ -139,8 +132,6 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
 
   it('ends the cargo tree on a timeout: no grandchild of the cargo stub survives the bound', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'tg-native-rust-tree-'))
-    // Output goes to a file, not a pipe, so no inherited handle keeps a killed tree's pipes open.
-    const out = openSync(path.join(root, 'out.txt'), 'w')
     const stubPidFile = path.join(root, 'stub.pid')
     const grandchildPidFile = path.join(root, 'grandchild.pid')
     const tree = path.join(root, 'cargo-tree.cjs')
@@ -159,18 +150,22 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
       const env: NodeJS.ProcessEnv = { ...process.env, CARGO_HOME: path.join(root, 'no-cargo-home'), TG_CHECK_NATIVE_RUST_TIMEOUT_MS: '1500' }
       for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
       env.PATH = bin
-      const started = spawn(process.execPath, [SCRIPT], { cwd: ROOT, env, stdio: ['ignore', out, out] })
+      // Pipes, not a file: the grandchild inherits them, so the inherited pipe closes only once it has exited.
+      const started = spawn(process.execPath, [SCRIPT], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] })
       child = started
-      const status = await new Promise<number | null>((resolve, reject) => {
+      let text = ''
+      started.stdout.on('data', (chunk: Buffer) => { text += chunk.toString() })
+      started.stderr.on('data', (chunk: Buffer) => { text += chunk.toString() })
+      // The pipe closes only after every holder has exited, the grandchild included.
+      const closed = await within(new Promise<number | null>((resolve, reject) => {
         started.on('error', reject)
-        started.on('exit', (code) => resolve(code))
-      })
-      const text = readFileSync(path.join(root, 'out.txt'), 'utf8')
-      expect(status, text).toBe(1)
+        started.on('close', (code) => resolve(code))
+      }))
+      expect(closed, `a process the bound should have ended still holds the output pipe\n${text}`).not.toBeUndefined()
+      expect(closed, text).toBe(1)
       expect(text).toContain('cargo fmt did not finish within 1500 ms and was killed')
-      const grandchild = (await waitUntil(() => readPid(grandchildPidFile) !== undefined, 2_000)) ? readPid(grandchildPidFile) : undefined
-      if (grandchild === undefined) throw new Error('the grandchild wrote no pid, so the row cannot judge the kill')
-      expect(await waitUntil(() => !isAlive(grandchild), 2_000), `grandchild ${grandchild} outlived the bound`).toBe(true)
+      const grandchild = Number(/grandchild (\d+)/.exec(text)?.[1] ?? 0)
+      expect(grandchild, `the stub printed no grandchild pid before the bound fired\n${text}`).toBeGreaterThan(1)
     } finally {
       try {
         // Ends the cargo child this row started by its handle; endRecorded ends the recorded tree.
@@ -182,9 +177,50 @@ describe('check-native-rust.mjs ends the whole cargo tree when a step times out'
           try {
             endRecorded(stubPidFile, tree)
           } finally {
-            closeSync(out)
             rmSync(root, { recursive: true, force: true })
           }
+        }
+      }
+    }
+  })
+
+  // Provenance: HAND-DERIVED. POSIX only: forwarding signals the detached process group.
+  it.skipIf(process.platform === 'win32')('runBounded forwards SIGTERM to the tree it started', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tg-run-bounded-signal-'))
+    const stub = path.join(root, 'stub.cjs')
+    const stubPidFile = path.join(root, 'stub.pid')
+    const driverFile = path.join(root, 'driver.mjs')
+    let driver: ChildProcess | undefined
+    try {
+      writeFileSync(stub, "require('node:fs').writeFileSync(process.argv[2], String(process.pid))\nprocess.stdout.write('stub\\n')\nsetInterval(() => {}, 1000)\nsetTimeout(() => process.exit(3), 60_000)\n")
+      const scriptUrl = new URL('../scripts/check-native-rust.mjs', import.meta.url).href
+      writeFileSync(driverFile, `import { runBounded } from ${JSON.stringify(scriptUrl)}\nawait runBounded(process.execPath, [${JSON.stringify(stub)}, ${JSON.stringify(stubPidFile)}], { cwd: ${JSON.stringify(root)}, shell: false, timeout: 60_000 })\n`)
+      const started = spawn(process.execPath, [driverFile], { stdio: ['ignore', 'pipe', 'ignore'] })
+      driver = started
+      let text = ''
+      const printed = within(new Promise<boolean>((resolve) => {
+        started.stdout.on('data', (chunk: Buffer) => {
+          text += chunk.toString()
+          if (text.includes('stub\n')) resolve(true)
+        })
+      }))
+      // Listeners are attached before the signal is sent, so the close event cannot be missed.
+      const closed = within(new Promise<number | null>((resolve, reject) => {
+        started.on('error', reject)
+        started.on('close', (code) => resolve(code))
+      }))
+      expect(await printed, `the stub never printed its readiness line\n${text}`).toBe(true)
+      started.kill('SIGTERM')
+      // The stdout pipe closes only after the stub, which inherited it, has exited with its driver.
+      expect(await closed, `the stub outlived its driver after SIGTERM\n${text}`).toBe(143)
+    } finally {
+      try {
+        if (driver !== undefined) driver.kill('SIGKILL')
+      } finally {
+        try {
+          endRecorded(stubPidFile, stub)
+        } finally {
+          rmSync(root, { recursive: true, force: true })
         }
       }
     }
