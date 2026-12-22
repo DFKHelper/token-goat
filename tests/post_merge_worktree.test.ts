@@ -578,10 +578,10 @@ function isolatedHosts(): {
 }
 
 /** HAND-DERIVED: a user-scope hook entry naming `bundle`; the shape is not captured from install output. */
-function seedClaudeEntry(hosts: ReturnType<typeof isolatedHosts>, bundle: string): void {
+function seedClaudeEntry(hosts: ReturnType<typeof isolatedHosts>, bundle: string, interpreter: string = process.execPath): void {
   const file = path.join(hosts.home, '.claude', 'settings.json')
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  const command = `"${process.execPath}" "${bundle}"`
+  const command = `"${interpreter}" "${bundle}"`
   fs.writeFileSync(file, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } }))
 }
 
@@ -909,6 +909,26 @@ describe('post-merge hook entries that reach this checkout', () => {
     expect(res.stdout).toContain(`the hooks run another install at ${other}, and npm root -g names no active install`)
     expect(res.stdout).toContain('run `npm install -g .` here, then `token-goat install`')
     expect(res.stdout).not.toContain('Full sync')
+    expect(fs.existsSync(log), 'no step ran').toBe(false)
+  })
+
+  it('names the install a hook runs, not an interpreter under a token-goat folder, and builds only', () => {
+    const main = gitRepoWithCommit()
+    stageCheckout(main)
+    const hosts = isolatedHosts()
+    const other = path.join(tempDir(), 'other-install', 'dist', 'token-goat.mjs')
+    fs.mkdirSync(path.dirname(other), { recursive: true })
+    fs.writeFileSync(other, '// another install\n')
+    const fakeNode = path.join(tempDir(), 'token-goat-tools', 'node')
+    fs.mkdirSync(path.dirname(fakeNode), { recursive: true })
+    fs.writeFileSync(fakeNode, '// fake interpreter\n')
+    seedClaudeEntry(hosts, other, fakeNode)
+    const log = path.join(tempDir(), 'fake-interpreter.log')
+    const res = runPostMerge(main, log, hosts, fastNpmEnvironment(main))
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toContain('Build only, not the active install')
+    expect(res.stdout).toContain(`the hooks run another install at ${other}, and npm root -g names no active install`)
+    expect(res.stdout).not.toContain(fakeNode)
     expect(fs.existsSync(log), 'no step ran').toBe(false)
   })
 

@@ -763,14 +763,21 @@ function runsThisBundle(file) {
   }
 }
 
-/** The absolute token-goat paths a hook command names; quote-aware, so a quoted path may hold spaces. */
-function hookCommandPaths(command) {
-  const paths = []
+const INTERPRETER_NAME = /^(node|nodejs|bun|deno|sh|bash|dash|zsh|python3?|pwsh|powershell)(\.exe)?$/i
+
+/** The tokens of a hook command, quote-aware, minus the interpreters it runs with: their paths name no install. */
+function hookCommandTokens(command) {
+  const tokens = []
   for (const match of command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
     const token = match[1] ?? match[2] ?? match[3]
-    if (path.isAbsolute(token) && normalizedPath(token).includes('token-goat')) paths.push(token)
+    if (!INTERPRETER_NAME.test(normalizedPath(token).split('/').pop())) tokens.push(token)
   }
-  return paths
+  return tokens
+}
+
+/** The absolute token-goat paths a hook command names as its script operands; a quoted path may hold spaces. */
+function hookCommandPaths(command) {
+  return hookCommandTokens(command).filter((token) => path.isAbsolute(token) && normalizedPath(token).includes('token-goat'))
 }
 
 /** 'here' when a hook command runs this bundle, 'elsewhere' for another token-goat command, else 'absent'. */
@@ -785,7 +792,8 @@ function hookEntryState(file) {
   const texts = commands.map(normalizedPath)
   if (texts.some((command) => command.includes(normalizedPath(bundlePath)))) return 'here'
   if (commands.some((command) => hookCommandPaths(command).some((entry) => runsThisBundle(entry)))) return 'here'
-  return texts.some((command) => command.includes('token-goat')) ? 'elsewhere' : 'absent'
+  const elsewhere = commands.some((command) => hookCommandTokens(command).some((token) => normalizedPath(token).includes('token-goat')))
+  return elsewhere ? 'elsewhere' : 'absent'
 }
 
 /** The token-goat entry paths a host file's hook commands name, other than this checkout's bundle or a shim of it: another install's. */
@@ -821,12 +829,10 @@ export function gitProbeTimeoutMs(env = process.env) {
   return deadlineMs(env, 'TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS', 15_000)
 }
 
-// POSIX wrapper: the probe's watcher kills its own group (kill 0) once the parent is gone, since JS signal handlers cannot run during spawnSync. The watcher holds no pipe and ends with the probe; a probe ended by a signal re-raises it.
+// POSIX: a watcher kills the probe group once its parent is gone; exec, so a signal end reaches the caller.
 const GIT_PROBE_WRAPPER =
-  'parent=$1; shift; "$@" & child=$!; ' +
-  '( while kill -0 "$parent" 2>/dev/null && kill -0 "$$" 2>/dev/null; do sleep 0.1 || sleep 1; done; kill -0 "$parent" 2>/dev/null || kill -KILL 0 ) </dev/null >/dev/null 2>&1 & watcher=$!; ' +
-  'wait "$child"; rc=$?; kill "$watcher" 2>/dev/null; ' +
-  'if [ "$rc" -gt 128 ]; then kill -s "$(kill -l "$rc" 2>/dev/null)" $$ 2>/dev/null; fi; exit "$rc"'
+  'parent=$1; shift; ( while kill -0 "$parent" 2>/dev/null && kill -0 "$$" 2>/dev/null; do sleep 0.1 || sleep 1; done; ' +
+  'kill -0 "$parent" 2>/dev/null || kill -KILL 0 ) </dev/null >/dev/null 2>&1 & exec "$@"'
 // Bounded git probe: POSIX git leads its own group, so a timeout ends its children; win32 keeps plain spawn.
 export function runGitProbe(executable, args, cwd) {
   const grouped = process.platform !== 'win32'
