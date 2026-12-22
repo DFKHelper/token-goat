@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Pre-commit Rust format and clippy gate for native/tg-hook, resolving cargo.exe on Windows when PATH only exposes a cargo.cmd wrapper or rustup lives in CARGO_HOME. */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, writeSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -89,11 +89,11 @@ if (isMainModule(import.meta.url)) {
     const timeout = nativeRustTimeoutMs(defaultMs)
     const result = await runBounded(cargo.file, args, { cwd: CRATE_DIR, shell: cargo.shell, timeout })
     if (result.timedOut) {
-      process.stderr.write(`rust-lint: cargo ${args[0]} did not finish within ${timeout} ms and was killed; the check failed\n`)
+      writeSync(2, `rust-lint: cargo ${args[0]} did not finish within ${timeout} ms and was killed; the check failed\n`)
       process.exit(1)
     }
     if (result.error) {
-      process.stderr.write(`rust-lint: failed to start ${cargo.file}: ${result.error.message}\n`)
+      writeSync(2, `rust-lint: failed to start ${cargo.file}: ${result.error.message}\n`)
       process.exit(1)
     }
     if (result.status !== 0) process.exit(result.status ?? 1)

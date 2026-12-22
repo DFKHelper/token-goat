@@ -119,6 +119,13 @@ describe('post-merge Windows survivor selection', () => {
     expect(selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, true)).toEqual([])
   })
 
+  it('drops a root row stamped at the exit ms and its children', () => {
+    // HAND-DERIVED: root 100 stamped at exit 5000 is a reused pid, child 5050 follows it; expected [] by hand
+    const rows = [{ pid: 100, ppid: 1, createdMs: 5000 }, { pid: 200, ppid: 100, createdMs: 5050 }]
+
+    expect(selectSurvivors(rows, 100, 900, 5000)).toEqual([])
+  })
+
   it('rejects pre-spawn children while retaining same-millisecond descendants', () => {
     const rootPid = Math.max(process.pid, process.ppid) + 10_000
     const spawnedAtMs = 1_000
@@ -1141,6 +1148,14 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     const verifiedOwned = new Map([[100, { createdMs: 1000, maxChildCreatedMs: Infinity }]])
     expect(selectSurvivors(rows, 100, 900, 5000)).toEqual([{ pid: 200, createdMs: 5050 }])
     expect(selectWindowsOwnedTargets(rows, 100, 900, 5000, verifiedOwned, false)).toEqual([{ pid: 200, createdMs: 5050 }])
+  })
+
+  it('selectWindowsOwnedTargets drops a child inside the tolerance of a recycled root row', () => {
+    // HAND-DERIVED: root 100 owned at 1000, reused at 5010; exit 5000; child 200 at 5005 is not targeted.
+    const rows = [{ pid: 200, ppid: 100, createdMs: 5005 }, { pid: 100, ppid: 1, createdMs: 5010 }]
+    const verifiedOwned = new Map([[100, { createdMs: 1000, maxChildCreatedMs: Infinity }]])
+    const targets = selectWindowsOwnedTargets(rows, 100, 900, 5000, verifiedOwned, false)
+    expect(targets.map((target) => target.pid)).not.toContain(200)
   })
 
   it('reads the npm root deadline from its env override only when it is a positive integer, else 20 s', () => {

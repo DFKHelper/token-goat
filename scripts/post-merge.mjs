@@ -129,7 +129,7 @@ function parseProcessRows(text) {
   return rows
 }
 
-// Child stamps (WMI CreationDate) and the exit stamp (Date.now) are two ms clocks: allow 100 ms.
+// 100 ms is a chosen allowance for the gap between WMI CreationDate and Date.now exit, not a measured skew.
 const CHILD_EXIT_TOLERANCE_MS = 100
 
 export function selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, rootExited) {
@@ -138,11 +138,11 @@ export function selectSurvivors(rows, rootPid, spawnedAtMs, rootExitedAtMs, root
   const rootRow = rows.find((row) => row.pid === rootPid)
   const rootCreatedMs = rootRow?.createdMs
   if (rootCreatedMs !== undefined && rootCreatedMs < spawnedAtMs) return []
-  const rootHasExited = rootExited ?? (rootCreatedMs === undefined || rootCreatedMs > rootExitedAtMs)
+  const rootHasExited = rootExited ?? (rootCreatedMs === undefined || rootCreatedMs >= rootExitedAtMs)
   if (
     rootCreatedMs !== undefined &&
     rootCreatedMs >= spawnedAtMs &&
-    (!rootHasExited || rootCreatedMs <= rootExitedAtMs) &&
+    (!rootHasExited || rootCreatedMs < rootExitedAtMs) &&
     !excludedPids.has(rootPid)
   ) {
     created.set(rootPid, rootCreatedMs)
@@ -212,7 +212,7 @@ export function killVerifiedSurvivors(
 }
 
 function childExitBoundFor(rootCreatedMs, rootExitedAtMs, rootExited) {
-  const rootHasExited = rootExited ?? (rootCreatedMs === undefined || rootCreatedMs > rootExitedAtMs)
+  const rootHasExited = rootExited ?? (rootCreatedMs === undefined || rootCreatedMs >= rootExitedAtMs)
   const recycledRootCreatedMs = rootHasExited ? rootCreatedMs : undefined
   // Tolerance only when no root row shows pid reuse; a recycled root keeps the exact exit bound.
   return rootExitedAtMs + (recycledRootCreatedMs === undefined ? CHILD_EXIT_TOLERANCE_MS : 0)
