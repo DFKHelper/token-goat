@@ -45,7 +45,7 @@ function endTree(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return
   if (process.platform === 'win32') {
     const result = spawnSync(TASKKILL, ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: 15_000, killSignal: 'SIGKILL' })
-    if (result.status !== 0) process.stderr.write(`rust-lint: taskkill exited ${result.status} for cargo tree ${pid}\n`)
+    if (result.status !== 0) writeSync(2, `rust-lint: taskkill exited ${result.status} for cargo tree ${pid}\n`)
     return
   }
   try {

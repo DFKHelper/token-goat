@@ -11,6 +11,7 @@ import {
   gitProbeTimeoutMs,
   killVerifiedSurvivors,
   npmRootTimeoutMs,
+  runGitProbe,
   selectSurvivors,
   selectWindowsOwnedTargets,
   shouldKillSurvivor,
@@ -1096,6 +1097,31 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(res.stdout).toContain('The git worktree probe failed, so this is not provably the main checkout')
     expect(fs.existsSync(backstop), 'the git stub outlived its bound').toBe(false)
     expect(fs.existsSync(log), 'no install step ran').toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')('runGitProbe ends the git process group at its bound, so a child the probe started is gone', { timeout: 30_000 }, async () => {
+    // HAND-DERIVED: a stub git starts a sleeping child; after the probe times out, that child must be gone.
+    const dir = tempDir()
+    fs.mkdirSync(dir, { recursive: true })
+    const tag = `tg-f5b-${process.pid}-${Math.random().toString(36).slice(2)}`
+    const stub = path.join(dir, 'git')
+    fs.writeFileSync(stub, `#!${process.execPath}\nconst fs = require('node:fs')\nconst path = require('node:path')\nconst { spawn } = require('node:child_process')\nconst child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '${tag}'], { stdio: 'ignore' })\nfs.writeFileSync(path.join(__dirname, 'child.pid'), String(child.pid))\nsetInterval(() => {}, 1000)\n`, { mode: 0o755 })
+    const priorBound = process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS
+    process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS = '3000'
+    let childPid: number | undefined
+    try {
+      const result = runGitProbe(stub, ['rev-parse'], dir)
+      expect((result.error as NodeJS.ErrnoException | undefined)?.code).toBe('ETIMEDOUT')
+      childPid = Number(fs.readFileSync(path.join(dir, 'child.pid'), 'utf8'))
+      expect(Number.isInteger(childPid) && childPid > 1).toBe(true)
+      expect(await waitForProcessGone(childPid, 5_000)).toBeDefined()
+    } finally {
+      if (priorBound === undefined) delete process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS
+      else process.env.TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS = priorBound
+      if (childPid !== undefined && childPid > 1) {
+        killIfCommandLine(childPid, (commandLine) => commandLine.includes(tag), { signal: 'SIGKILL' })
+      }
+    }
   })
 
   it.skipIf(process.platform !== 'win32')('a git launcher that leaves its real git holding the stdout pipe is ended at the probe bound, and post-merge does not wait for that grandchild', () => {

@@ -768,15 +768,31 @@ export function gitProbeTimeoutMs(env = process.env) {
   return deadlineMs(env, 'TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS', 15_000)
 }
 
-function gitChangedFiles() {
-  const executable = gitExecutable(projectRoot)
-  if (executable === null) return unknownChangedFiles('git was not found on PATH')
-  const diff = spawnSync(executable, ['diff-tree', '-r', '--name-only', '--no-commit-id', 'ORIG_HEAD', 'HEAD'], {
-    cwd: projectRoot,
+// Bounded git probe: POSIX git leads its own group, so a timeout ends its children; win32 keeps plain spawn.
+export function runGitProbe(executable, args, cwd) {
+  const grouped = process.platform !== 'win32'
+  const result = spawnSync(executable, args, {
+    cwd,
     encoding: 'utf8',
     timeout: gitProbeTimeoutMs(),
     killSignal: 'SIGKILL',
+    // owner: this probe; dies when git exits or the timeout below SIGKILLs its process group.
+    detached: grouped,
   })
+  if (grouped && result.error?.code === 'ETIMEDOUT' && Number.isInteger(result.pid) && result.pid > 1) {
+    try {
+      process.kill(-result.pid, 'SIGKILL')
+    } catch {
+      // Best-effort cleanup: every kill error is ignored so it never turns a probe failure into a throw.
+    }
+  }
+  return result
+}
+
+function gitChangedFiles() {
+  const executable = gitExecutable(projectRoot)
+  if (executable === null) return unknownChangedFiles('git was not found on PATH')
+  const diff = runGitProbe(executable, ['diff-tree', '-r', '--name-only', '--no-commit-id', 'ORIG_HEAD', 'HEAD'], projectRoot)
   if (diff.status === 0) return diff.stdout.split(/\r?\n/).filter(Boolean)
   return unknownChangedFiles(probeFailure(diff))
 }
@@ -800,12 +816,7 @@ function isLinkedWorktree(cwd) {
   const executable = gitExecutable(cwd)
   // null: git cannot answer, so this is not provably the main checkout.
   if (executable === null) return null
-  const res = spawnSync(executable, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], {
-    cwd,
-    encoding: 'utf8',
-    timeout: gitProbeTimeoutMs(),
-    killSignal: 'SIGKILL',
-  })
+  const res = runGitProbe(executable, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], cwd)
   if (res.status !== 0 || !res.stdout) return null
   const [gitDir, commonDir] = res.stdout.split(/\r?\n/).filter(Boolean)
   if (!gitDir || !commonDir) return null

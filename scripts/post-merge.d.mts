@@ -47,6 +47,12 @@ export function npmRootTimeoutMs(env?: NodeJS.ProcessEnv): number
 
 export function gitProbeTimeoutMs(env?: NodeJS.ProcessEnv): number
 
+export function runGitProbe(
+  executable: string,
+  args: readonly string[],
+  cwd: string,
+): import('node:child_process').SpawnSyncReturns<string>
+
 export function selectSurvivors(
   rows: readonly ProcessRow[],
   rootPid: number,
