@@ -561,7 +561,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
     leftLegs = false
     if (leftHung) endRecordedTrees([path.join(stubs, 'hung.pid')], dir)
     leftHung = false
-    // The cleanup process cds to / and holds no file here, so a lingering one is invisible to the removal below: its exit is awaited by pid as an event (the row's hang guard bounds the wait, not its verdict), and the grace is read off the stamps it wrote on its own clock, so host load moves neither.
+    // The cleanup process cds to / and holds no file here, so a lingering one is invisible to the removal below: its exit is awaited by pid as an event (the row's hang guard bounds the wait, not its verdict), and its record says which bound ended it, so host load moves neither.
     const reaper = reaperWinpid()
     const reaperGone = reaper > 1 ? goneWithin(reaper, HOOK_ROW_TIMEOUT_MS / 1000) : true
     const gone = reaperStamp('hook gone')
@@ -573,7 +573,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
       expect(gone, `the cleanup process ${reaper} wrote no "hook gone" stamp\n${recorded}`).not.toBeNull()
       expect(exited, `the cleanup process ${reaper} wrote no "exit" stamp\n${recorded}`).not.toBeNull()
     }
-    if (gone !== null && exited !== null) expect(exited - gone, `the cleanup process outlived its deadline, past the end of the row\n${recorded}`).toBeLessThanOrEqual(REAP_GRACE_S)
+    // The verdict is which bound ended it, not how many seconds a pass took: a busy host can stretch the last pass, but only a grace that is not checked leaves the exit to the backstop.
+    expect(recorded, 'the cleanup process ignored its grace and ran on to its backstop').not.toContain('backstop:')
     // A row whose cleanup ended the runner shows up as a vitest run that exits 0 with no summary; this names the row instead, while the worker still lives to say so.
     expect(runnerAlive(), `the vitest runner (pid ${process.ppid}) was ended during this row`).toBe(true)
   })

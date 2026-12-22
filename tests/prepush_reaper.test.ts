@@ -9,6 +9,7 @@ import { HARD_STOP_DEFAULT_S } from '../scripts/prepush-budget.mjs'
 import { queryProcessCommandLine } from '../src/resident_process.js'
 import { killAllIfCommandLine, killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { pause, processesCarrying } from './helpers/process_listing.js'
+import { reaperRecordPid } from './helpers/reaper_record.js'
 
 const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 const CAP_SCRIPT = fileURLToPath(new URL('../.lefthook-scripts/prepush-cap.sh', import.meta.url))
@@ -288,10 +289,10 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       '  [[ "${FUNCNAME[1]:-}" == cap_reaper_alive ]] || return 0',
       '  ST=Z',
       '}',
-      // Each tick advances the hook clock a second without waiting; the trap prints the seconds it advanced.
-      'cap_tick() { SECONDS=$((SECONDS + 1)); }',
-      'T0=$SECONDS',
-      'trap \'echo "elapsed=$((SECONDS - T0))"\' EXIT',
+      // Each tick advances the hook clock a second without waiting; the trap prints the ticks taken, not the clock, which real seconds move too.
+      'TICKS=0',
+      'cap_tick() { SECONDS=$((SECONDS + 1)); TICKS=$((TICKS + 1)); }',
+      'trap \'echo "ticks=$TICKS"\' EXIT',
       'cap_reaper_start',
       'echo "STARTED"',
       '',
@@ -314,9 +315,9 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(r.status, said).toBe(1)
     expect(said, 'a zombie read stayed alive past the settle window').toContain('the cleanup process exited before it started')
     expect(said, 'the push waited for the hard stop instead of judging the zombie dead').not.toContain('hard-stop budget')
-    const elapsed = /elapsed=(\d+)/.exec(said)
-    expect(elapsed, `the hook clock was not reported: ${said}`).not.toBeNull()
-    expect(Number(elapsed?.[1]), 'hook seconds before the zombie was judged dead').toBeLessThanOrEqual(10)
+    const ticks = /ticks=(\d+)/.exec(said)
+    expect(ticks, `the ticks were not reported: ${said}`).not.toBeNull()
+    expect(Number(ticks?.[1]), 'ticks before the zombie was judged dead').toBeLessThanOrEqual(10)
   })
 
   // The cleanup process is alive and never says it is up, but its recorded start time is wrong, which is the last line the hook reads for it, so an anchor check reads it as gone at once. Judged by liveness it is still running: the push waits to the hard stop and fails with the budget notice, never the exited-before-start one.
@@ -1013,7 +1014,10 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     )
     runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: stub, REAP_UP_TURNS: '3' }, REAP_GRACE_S)
     expect(readFileSync(file('driver.out'), 'utf8'), 'the first start did not stall, so the retry did not run').toContain('starting it once more without its tick fifo')
-    for (let n = 0; n < 300 && !record().includes('exit: '); n++) pause(100)
+    // Waits on the cleanup process itself by the Windows pid its record names: finish writes "exit" before its "left running" lines.
+    const reaper = reaperRecordPid(record()) ?? 0
+    expect(reaper > 1, `the retried cleanup process named no Windows pid\n${record()}`).toBe(true)
+    expect(goneWithin(reaper, REAP_GRACE_S + 2 * REAP_EXIT_SLACK_S), 'the retried cleanup process did not exit').toBe(true)
     expect(record(), 'the retried cleanup process did not exit').toContain('exit: ')
     expect(record(), 'the retried cleanup process named nothing it leaves running').toContain(`left running: ${num('sleep.pid')}`)
     expect(alive(num('sleep.winpid')), 'the shadowed sleep was ended after all, so the row proves nothing').toBe(true)

@@ -97,7 +97,7 @@ backstop() {
   [[ -z "$FINISHED" && -n "$START" ]] || return 0
   (( SECONDS < DEADLINE )) || exit 0
   if [[ -n "$GONE_AT" ]]; then
-    (( SECONDS - GONE_AT < GRACE + WIN + 5 )) || exit 0
+    (( SECONDS - GONE_AT < GRACE + WIN + 5 )) || { rec "backstop: the grace did not end this process"; exit 0; }
   elif (( LIFE > 0 )); then
     (( SECONDS - START < LIFE + GRACE + WIN + 5 )) || exit 0
   fi
