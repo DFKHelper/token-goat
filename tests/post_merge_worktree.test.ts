@@ -1089,7 +1089,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     const dir = tempDir()
     fs.mkdirSync(dir, { recursive: true })
     // A single node process per probe, so the bound's SIGKILL ends all of it; its own exit at 20 s writes a marker only a mutant without the bound reaches.
-    fs.writeFileSync(path.join(dir, 'git'), `#!${process.execPath}\nconst fs = require('node:fs')\nsetInterval(() => {}, 1000)\nsetTimeout(() => { fs.writeFileSync(process.env.TG_STUB_GIT_BACKSTOP, 'ran'); process.exit(3) }, 20_000)\n`, { mode: 0o755 })
+    fs.writeFileSync(path.join(dir, 'git'), `#!${process.execPath}\nconst fs = require('node:fs')\n// diff-tree answers empty so the sync reaches the worktree probe; rev-parse, that probe, never answers\nif (!process.argv.includes('rev-parse')) process.exit(0)\nsetInterval(() => {}, 1000)\nsetTimeout(() => { fs.writeFileSync(process.env.TG_STUB_GIT_BACKSTOP, 'ran'); process.exit(3) }, 20_000)\n`, { mode: 0o755 })
     const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
     const backstop = path.join(dir, 'backstop')
     const env: NodeJS.ProcessEnv = { [pathKey]: `${dir}${path.delimiter}${process.env[pathKey] ?? ''}`, TG_POST_MERGE_GIT_PROBE_TIMEOUT_MS: '300', TG_STUB_GIT_BACKSTOP: backstop }
