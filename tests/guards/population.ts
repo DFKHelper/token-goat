@@ -10,7 +10,7 @@ export interface PinnedPopulationSpec {
   readonly floor: number
   /** Optional upper bound, for a population whose size is a MEASUREMENT rather than a growing list. A floor alone cannot tell "pinned a little below the live count" from "pinned at a number the author guessed and never checked". This repo shipped the second: a call-graph closure pinned at 40 against a believed population of 45, whose real size was 111 -- so the floor could have lost 71 members, 64% of the guard's subject matter, without saying a word. Nothing was wrong with the floor's arithmetic; the belief behind it was never falsifiable. A ceiling makes it falsifiable. Pin it a little ABOVE the count you actually measured, and the author who guessed 45 gets a red test at 111 instead of a silent 64% hole. Growth past it is not a defect -- it is the prompt to re-measure and re-pin BOTH numbers together, which is the step that was skipped. Opt-in, and deliberately so: a population that is "every file under tests/" legitimately grows without bound, and a ceiling there would be noise. Use it where the number means something -- a call-graph closure, a call-site set, an adapter registry. */
   readonly ceiling?: number
-  /** Members that must be present, matched as substrings so callers can name a path tail (`src/parser.ts`) without knowing the absolute prefix. These are the members whose absence would hollow out the guard while leaving its count intact. SUBSTRING MATCHING IS A HAZARD FOR ANY NEEDLE ENDING IN AN IDENTIFIER, and it has already cost this repo a live near-miss. `mustInclude: ['vscode_install.ts::installVscode']` went on passing after a refactor moved every write out of `installVscode` into a new `installVscodeScoped` wrapper -- because the new name CONTAINS the old one. The anchor was pinned to a function that no longer had a single write site in it, and it would equally have survived deleting `installVscode` outright as long as any similarly-prefixed sibling remained. Use {@link mustIncludeExact} for a needle that names a symbol; keep this one for path tails, where a prefix match is what you actually want. */
+  /** Members that must be present, matched as whole names: a needle must start and end on a name edge (`/`, `::` or `(`), so callers can name a path tail (`src/parser.ts`) without knowing the absolute prefix. These are the members whose absence would hollow out the guard while leaving its count intact. A BARE SUBSTRING MATCH IS A HAZARD FOR ANY NEEDLE, and it has already cost this repo a live near-miss. `mustInclude: ['vscode_install.ts::installVscode']` went on passing after a refactor moved every write out of `installVscode` into a new `installVscodeScoped` wrapper -- because the new name CONTAINS the old one. The anchor was pinned to a function that no longer had a single write site in it, and it would equally have survived deleting `installVscode` outright as long as any similarly-prefixed sibling remained. Use {@link mustIncludeExact} for a needle that names a symbol; keep this one for path tails. */
   readonly mustInclude?: readonly string[]
   /** Members that must be present as an EXACT equality against at least one item, or -- for an item built by joining fields with `::` -- as an exact match on a leading run of those fields. The `::`-prefix form is what makes this usable: a population of `file::fn::call` items wants to be anchored at `file::fn` without restating the call text, but "starts with `file::fn`" must not also accept `file::fnScoped`. Requiring the next character to be a `::` separator gives the prefix a boundary, so `vscode_install.ts::installVscode` matches `src/bridges/vscode_install.ts::installVscode::backupFile(mcpPath)` and does NOT match `src/bridges/vscode_install.ts::installVscodeScoped::backupFile(mcpPath)`. */
   readonly mustIncludeExact?: readonly string[]
@@ -23,6 +23,21 @@ function matchesExactly(item: string, needle: string): boolean {
   if (tail === null) return false
   // The needle may name a path tail of a `/`-joined item, or a leading field run of a `::`-joined one; either way the character after it has to be a separator rather than more identifier.
   return tail.startsWith('::')
+}
+
+/** Does `needle` occur in `item` with no name character glued to an end it starts or ends on? So `cli.ts` is not found inside `mcp_cli.ts`, nor `installVscode` inside `installVscodeScoped`. */
+function containsWhole(item: string, needle: string): boolean {
+  if (needle === '') return false
+  for (let at = item.indexOf(needle); at !== -1; at = item.indexOf(needle, at + 1)) {
+    const startsGlued = isNameChar(needle.charAt(0)) && isNameChar(item.charAt(at - 1))
+    const endsGlued = isNameChar(needle.charAt(needle.length - 1)) && isNameChar(item.charAt(at + needle.length))
+    if (!startsGlued && !endsGlued) return true
+  }
+  return false
+}
+
+function isNameChar(c: string): boolean {
+  return /^[A-Za-z0-9_]$/.test(c)
 }
 
 /** Assert a scanned population is real, then return it for iteration. Returns `items` unchanged so a guard reads `for (const f of pinnedPopulation({...}))` and cannot accidentally iterate the unchecked array instead -- the check is on the path to the data, not beside it. */
@@ -65,7 +80,7 @@ export function pinnedPopulation(spec: PinnedPopulationSpec): readonly string[] 
 
   for (const needle of mustInclude) {
     expect(
-      items.some((i) => i.includes(needle)),
+      items.some((i) => containsWhole(i, needle)),
       `the "${what}" population no longer contains "${needle}". The count still meets its floor, so ` +
         `this is a substitution rather than a collapse: the guard is still scanning something, just ` +
         `not the member it was pinned to cover. Restore the member, or repin the anchor and say why.`,
