@@ -7,6 +7,7 @@ import { checkEmbeddingModel, checkUnmappedTools, runDoctorAndExit, runDoctorRep
 import * as embedModel from '../src/embed_model.js'
 import * as embedRuntime from '../src/embed_runtime.js'
 import * as cliUpgrade from '../src/cli_upgrade.js'
+import * as cliDoctorProcess from '../src/cli_doctor_process.js'
 import * as configModule from '../src/config.js'
 import { recordCreatedConfig, takeCreatedConfig } from '../src/bridges/created_configs.js'
 import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
@@ -62,6 +63,8 @@ describe('doctor auto-repair and embedding model checks', () => {
     vi.spyOn(embedModel, 'ensureModelFiles').mockRejectedValue(new Error('unexpected model download: this test did not stub ensureModelFiles'))
     vi.spyOn(embedRuntime, 'ensureWasmBinary').mockRejectedValue(new Error('unexpected WebAssembly binary download: this test did not stub ensureWasmBinary'))
     vi.spyOn(cliUpgrade, 'performUpgrade').mockResolvedValue({ ok: false, message: 'unexpected upgrade: this test did not stub performUpgrade' })
+    // Each repair lists the live process table (a PowerShell Get-CimInstance on Windows) for the stray and server sweeps. No row here asserts on a live process; readWindowsProcesses is tested in tests/cli_doctor_process.test.ts.
+    vi.spyOn(cliDoctorProcess, 'readAllProcesses').mockReturnValue([])
     userHome =fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-repair-home-'))
     projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-repair-root-'))
     vi.spyOn(process, 'cwd').mockReturnValue(projectRoot)
