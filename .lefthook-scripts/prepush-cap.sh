@@ -280,6 +280,15 @@ cap_watch() {
   printf '%s\n' "$SECONDS" >"$flag"
 }
 
+# Starts the watchdog and adds it to PIDS so cleanup ends it; wait_legs calls this again after an early death.
+cap_watch_start() {
+  cap_watch "$$" "$HARD_STOP_S" "$HARD_FLAG" &
+  HARD_PID=$!
+  PIDS+=("$HARD_PID")
+  # The watchdog's pid for a test: USR1 makes it write the flag (the stop); a TERM exits without it (an early death).
+  printf '%s\n' "$HARD_PID" >"$LOG_DIR/hard-stop.pid"
+}
+
 # Starts the watchdog and adds it to PIDS, so cleanup ends it on every exit path. PREPUSH_FULL=1 starts none: that run is uncapped by request.
 cap_start() {
   HARD_FLAG="$LOG_DIR/hard-stop.flag"
@@ -291,11 +300,7 @@ cap_start() {
   echo "pre-push: hard stop at ${HARD_STOP_S}s (pre-push limit ${HOOK_LIMIT_S}s; $HARD_STOP_SRC)"
   # Opened here so the watchdog subshell inherits the fifo and its first tick forks nothing.
   cap_tick_open
-  cap_watch "$$" "$HARD_STOP_S" "$HARD_FLAG" &
-  HARD_PID=$!
-  PIDS+=("$HARD_PID")
-  # The watchdog's pid, for a test that fires the stop as an event: its TERM trap ends it, which wait_legs reads as the stop.
-  printf '%s\n' "$HARD_PID" >"$LOG_DIR/hard-stop.pid"
+  cap_watch_start
 }
 
 # End the whole process tree under one background job. Git Bash pids map to Windows pids through /proc/<pid>/winpid, and taskkill /T takes the node children with them; elsewhere walk the children with pgrep.

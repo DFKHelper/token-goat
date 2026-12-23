@@ -535,7 +535,17 @@ describe('the hard stop ends the legs of a real hook run', () => {
       // Records whether the pid the stop is sent to is a live watchdog: an exited pid there also reads as the stop, so the rows check this.
       '  if kill -0 "$hard_pid" 2>/dev/null; then echo live >"$STUB_DIR/watchdog.state"; else echo gone >"$STUB_DIR/watchdog.state"; fi',
       '  printf "%s\\n" "$EPOCHREALTIME" >"$STUB_DIR/fired.epoch"',
-      '  kill -TERM "$hard_pid"',
+      // A stop is USR1: the watchdog writes the flag then exits, which wait_legs reads as the stop. A TERM would exit with no flag, an early death.
+      '  kill -USR1 "$hard_pid"',
+      'fi',
+      // STUB_EARLY_KILL_LEG ends the watchdog by TERM, which exits with no flag: an early death. STUB_EARLY_KILLS counts the kills; each waits for the restarted watchdog's pid first.
+      `if [[ "\${STUB_EARLY_KILL_LEG:-}" == "${leg.leg}" ]]; then`,
+      '  for ((k = 1; k <= ${STUB_EARLY_KILLS:-1}; k++)); do',
+      '    old="$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
+      '    kill -TERM "$old"',
+      '    (( k < ${STUB_EARLY_KILLS:-1} )) || break',
+      '    for ((i = 0; i < 60; i++)); do [[ "$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)" != "$old" ]] && break; sleep 1; done',
+      '  done',
       'fi',
       `sleep "\${${leg.env}:-0}"`,
       `: >"$STUB_DIR/${leg.leg}.done"`,
@@ -756,6 +766,25 @@ describe('the hard stop ends the legs of a real hook run', () => {
     expect(r.status, r.out).toBe(1)
   })
 
+  // A watchdog that exits by TERM leaves no flag, so it is an early death, not a stop: wait_legs starts it again for the same deadline.
+  hookRow('a hard-stop watchdog ended early by TERM is started again and the run still finishes its legs', () => {
+    const r = runHook({ STUB_EARLY_KILL_LEG: 'typecheck', STUB_TYPECHECK_S: '3' })
+    expect(r.timedOut, r.out).toBe(false)
+    expect(r.out).toContain('pre-push: the hard-stop watchdog ended early at ')
+    expect(r.out).toContain(' without firing; starting it again')
+    expect(r.out, r.out).not.toContain('still running at the')
+    expect(existsSync(path.join(stubs, 'typecheck.done')), r.out).toBe(true)
+    expect(r.status, r.out).toBe(0)
+  })
+
+  // Killed again after the restart, the watchdog has ended early twice: the legs it was to end are not verified, so the run names it and fails.
+  hookRow('a hard-stop watchdog ended early twice fails the push and names it', () => {
+    const r = runHook({ STUB_EARLY_KILL_LEG: 'typecheck', STUB_EARLY_KILLS: '2', STUB_TYPECHECK_S: '60' })
+    expect(r.timedOut, r.out).toBe(false)
+    expect(r.out).toContain('pre-push: the hard-stop watchdog ended early twice')
+    expect(r.status, r.out).toBe(1)
+  })
+
   // A parallel WSL leg is not in the first wait; its stub ignores TERM, so only the TERM wait and the tree kill end it. It fires the stop, so it is running when the stop comes.
   hookRow('a parallel WSL leg started before the stop is ended by it, even when it ignores TERM', () => {
     const r = runHook({ PREPUSH_PARALLEL_WSL: '1', TG_PREPUSH_WSL: '1', STUB_FIRE_STOP: 'wsl-test', STUB_TYPECHECK_S: '60', STUB_WSL_S: '50' })
@@ -780,7 +809,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
         '#!/usr/bin/env bash',
         'for d in "$TMPDIR"/token-goat-secrets.*; do [ -e "$d" ] && basename "$d"; done > "$STUB_DIR/secrets.dirs"',
         'hard_pid="$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
-        'kill -TERM "$hard_pid"',
+        'kill -USR1 "$hard_pid"',
         'sleep 60',
         '',
       ].join('\n'),
@@ -990,7 +1019,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
         'echo "$(cat /proc/$$/winpid 2>/dev/null || echo $$)" >"$STUB_DIR/tests.pid"',
         'echo $$ >"$STUB_DIR/unkillable"',
         'printf "%s\\n" "$EPOCHREALTIME" >"$STUB_DIR/fired.epoch"',
-        'kill -TERM "$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
+        'kill -USR1 "$(cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
         // A loop, not a last `sleep`: the cleanup process ends the sleep child (only the leg's own pid is shadowed), and a script whose last command was that sleep would then end by itself, so the leg would be truly gone and "ended" would be the right record.
         'while [[ -e "$STUB_DIR/unkillable" ]]; do sleep 1; done',
         '',

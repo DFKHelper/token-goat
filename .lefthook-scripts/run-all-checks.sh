@@ -70,7 +70,7 @@ run_check() {
   START[$name]=$SECONDS
 }
 
-# Waits for the named legs in the order they finish, so each leg's end time is its own and not the moment a slower earlier leg released the wait. Marks FAILED[name] for each leg that exited non-zero. The hard-stop watchdog is waited on too: when it fires, every leg still running is ended and reported (prepush-cap.sh), and a leg ended by the stop is not a failure.
+# Waits for the named legs in the order they finish, so each leg's end time is its own and not the moment a slower earlier leg released the wait. Marks FAILED[name] for each leg that exited non-zero. The hard-stop watchdog is waited on too: when it fires (its flag file says so), every leg still running is ended and reported (prepush-cap.sh), and a leg ended by the stop is not a failure. An exit without the flag is an early death: the watchdog is started again once, and a second one ends the legs and fails the push.
 wait_legs() {
   local -A pid_of=()
   local name left=0 fin rc
@@ -85,11 +85,25 @@ wait_legs() {
     wait -n -p fin "${pid_of[@]}" || rc=$?
     if [[ -n "$HARD_PID" && "$fin" == "$HARD_PID" ]]; then
       wait "$HARD_PID" 2>/dev/null || true
+      # Only a fired watchdog writes the flag; an exit without it is an early death, restarted once.
+      if [[ ! -e "$HARD_FLAG" && "$HARD_EARLY" -eq 0 ]]; then
+        HARD_EARLY=1
+        echo "pre-push: the hard-stop watchdog ended early at ${SECONDS}s without firing; starting it again"
+        cap_watch_start
+        pid_of[hardstop]=$HARD_PID
+        continue
+      fi
       HARD_PID=""
       HARD_FIRED=1
       stop_all_legs
       cap_stop_time
-      cap_report_stop "$CAP_STOP_AT" "${STOP_ENDED[@]}"
+      if [[ -e "$HARD_FLAG" ]]; then
+        cap_report_stop "$CAP_STOP_AT" "${STOP_ENDED[@]}"
+      else
+        # The stop never fired, so no hard-stop notice: the legs it ended were not verified.
+        echo "pre-push: the hard-stop watchdog ended early twice (again at ${SECONDS}s without firing); the push fails, its legs were not verified"
+        FAIL=1
+      fi
       break
     fi
     for name in "${!pid_of[@]}"; do
@@ -291,6 +305,7 @@ fi
 
 FAIL=0
 HARD_FIRED=""
+HARD_EARLY=0
 
 # Lint, typecheck, secret scan and Windows suite finish first; WSL starts only when all four passed.
 wait_legs typecheck ts-checks secrets tests
