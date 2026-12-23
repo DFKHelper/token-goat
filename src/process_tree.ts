@@ -398,7 +398,15 @@ export function spawnOwned(file: string, args: string[], options: SpawnOptions):
     ? options
     : { ...options, env: { ...inherited, [OWNER_TOKEN_VAR]: ownerChain(inherited, token) } }
   const spawnedAt = Date.now()
-  const child = spawn(file, args, spawnOptions)
+  // Armed before spawn, so a signal that lands inside the spawn call still ends the tree; released below if spawn throws.
+  hook()
+  let child: ChildProcess
+  try {
+    child = spawn(file, args, spawnOptions)
+  } catch (err) {
+    if (live.size === 0) unhook()
+    throw err
+  }
   let killed = false
   let ended = false
   let closed = false

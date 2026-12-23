@@ -101,13 +101,6 @@ export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree, platfo
       resolve({ ok: false, reason: 'gh is not installed or not on PATH' })
       return
     }
-    const child = spawnImpl(gh, ['repo', 'view', REPO, '--json', 'description'], {
-      cwd: ROOT,
-      windowsHide: true,
-      // owner: main, which awaits it; dies when gh exits, the timeout ends it, or SIGINT or SIGTERM does.
-      detached: platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
     let stdout = ''
     let exited = false
     let exitCode = null
@@ -137,8 +130,22 @@ export function runGhRepoView({ spawnImpl = spawn, endTreeImpl = endTree, platfo
       else if (code !== 0) settle({ ok: false, reason: `gh repo view exited ${code}; run gh auth status` })
       else settle({ ok: true, stdout })
     }
+    // Armed before spawn, so a signal that lands inside the spawn call still ends the gh tree.
     process.on('SIGINT', onSignal)
     process.on('SIGTERM', onSignal)
+    let child
+    try {
+      child = spawnImpl(gh, ['repo', 'view', REPO, '--json', 'description'], {
+        cwd: ROOT,
+        windowsHide: true,
+        // owner: main, which awaits it; dies when gh exits, the timeout ends it, or SIGINT or SIGTERM does.
+        detached: platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+    } catch (err) {
+      release()
+      throw err
+    }
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk) => {
       stdout += chunk

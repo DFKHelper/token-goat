@@ -103,11 +103,11 @@ function endTree(child) {
 // Run `lefthook install`, ending its whole tree if it outlives `timeoutMs`. Resolves with { timedOut }, { error } or { status, signal }.
 function runLefthook(command, shell, timeoutMs) {
   return new Promise((resolve) => {
-    // owner: this script; dies when lefthook exits, at the deadline, or on a signal in ENDING_SIGNALS
-    const child = spawn(command, ['install'], { stdio: 'inherit', shell, detached: process.platform !== 'win32' })
+    let child
+    // Armed before spawn, so a signal that lands inside the spawn call still finds the handler and ends the tree.
     const signalHandlers = ENDING_SIGNALS.map((signal) => {
       const handler = () => {
-        endTree(child)
+        if (child !== undefined) endTree(child)
         process.exit(1)
       }
       process.on(signal, handler)
@@ -117,6 +117,13 @@ function runLefthook(command, shell, timeoutMs) {
     const settle = (outcome) => {
       for (const [signal, handler] of signalHandlers) process.off(signal, handler)
       resolve(outcome)
+    }
+    try {
+      // owner: this script; dies when lefthook exits, at the deadline, or on a signal in ENDING_SIGNALS
+      child = spawn(command, ['install'], { stdio: 'inherit', shell, detached: process.platform !== 'win32' })
+    } catch (error) {
+      settle({ error })
+      return
     }
     const timer = setTimeout(() => {
       endTree(child)

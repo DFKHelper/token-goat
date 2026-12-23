@@ -535,6 +535,8 @@ async function runStep(label, cmd, args, options = {}) {
       ? { status: null, error: new Error('npm-cli.js was not found in npm_execpath or beside Node'), stderr: null }
       : await new Promise((resolve) => {
           const spawnedAtMs = Date.now()
+          // Armed before spawn, so a signal that lands inside the spawn call still stops the step tree.
+          hookOwnerListeners()
           const child = spawn(cmd, args, {
             cwd: projectRoot,
             ...options,

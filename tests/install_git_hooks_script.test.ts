@@ -206,6 +206,50 @@ describe('prepare / install-git-hooks.mjs', () => {
     }
   })
 
+  it('holds the ending-signal handlers when spawn is called', () => {
+    writeFakeLefthook(root, path.join(root, 'lefthook.args'))
+    const r = spawnSync(process.execPath, ['--require', writeSpawnProbe(root), path.join(root, 'scripts', 'install-git-hooks.mjs')], {
+      cwd: root,
+      env: CLEAN_ENV,
+      stdio: 'ignore',
+      timeout: 30_000,
+    })
+    expect(r.status).toBe(0)
+    expect(fs.readFileSync(path.join(root, 'listeners-at-spawn.txt'), 'utf8')).toBe('1 1 1')
+  })
+
+  it('reports a spawn that throws as `did not start`, not as an uncaught exception', () => {
+    writeFakeLefthook(root, path.join(root, 'lefthook.args'))
+    const r = spawnSync(process.execPath, ['--require', writeSpawnProbe(root, { throwFromSpawn: true }), path.join(root, 'scripts', 'install-git-hooks.mjs')], {
+      cwd: root,
+      env: CLEAN_ENV,
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('did not start: spawn probe')
+  })
+
+  it.skipIf(process.platform === 'win32')('ends the lefthook tree when SIGTERM lands while the installer is inside spawn', async () => {
+    const owner = randomBytes(16).toString('hex')
+    const pidFile = path.join(root, 'stub-pid.txt')
+    writeHungLefthook(root, pidFile, owner)
+    owned = { owner, pidFile }
+    // The probe holds the signal until the stub has recorded its pid, so the tree is certainly alive when SIGTERM lands.
+    const r = spawnSync(process.execPath, ['--require', writeSpawnProbe(root, { pidFile }), path.join(root, 'scripts', 'install-git-hooks.mjs')], {
+      cwd: root,
+      env: { ...CLEAN_ENV, TG_IGH_OWNER: owner, TG_INSTALL_GIT_HOOKS_LEFTHOOK_TIMEOUT_MS: '600000' },
+      stdio: 'ignore',
+      timeout: 30_000,
+      killSignal: 'SIGKILL',
+    })
+    expect(r.status).toBe(1)
+    const stubPid = Number(fs.readFileSync(pidFile, 'utf8'))
+    expect(stubPid).toBeGreaterThan(1)
+    expect(await waitGone(stubPid)).toBe(true)
+    for (const pid of ownedPids(owner)) expect(await waitGone(pid)).toBe(true)
+  })
+
   // No Windows row: Node delivers SIGTERM as TerminateProcess there, so the installer's handler never runs.
   it.skipIf(process.platform === 'win32')('ends the lefthook tree when the installer gets SIGTERM', async () => {
     const owner = randomBytes(16).toString('hex')
@@ -250,6 +294,41 @@ function writeHungLefthook(projectDir: string, pidFile: string, owner: string): 
     fs.writeFileSync(shim, `#!/bin/sh\n"${process.execPath}" -e "setTimeout(function () {}, 600000)" "${owner}" &\necho "$!" > "${pidFile}"\nwait\n`)
     fs.chmodSync(shim, 0o755)
   }
+}
+
+/** Preload that wraps child_process.spawn: it writes the signal listeners held at the spawn call to listeners-at-spawn.txt. `throwFromSpawn` makes that call throw. With `pidFile`, it polls (with a deadline) until the stub has recorded its pid, then sends SIGTERM to this process right after spawn returns. */
+function writeSpawnProbe(dir: string, options: { pidFile?: string; throwFromSpawn?: boolean } = {}): string {
+  const probePath = path.join(dir, 'spawn.probe.cjs')
+  const kill =
+    options.pidFile === undefined
+      ? []
+      : [
+          `const pidFile = ${JSON.stringify(options.pidFile)}`,
+          "const ready = () => { try { return Number(fs.readFileSync(pidFile, 'utf8')) > 1 } catch { return false } }",
+          'const deadline = Date.now() + 20000',
+          'while (!ready()) {',
+          "  if (Date.now() > deadline) throw new Error('stub never recorded a pid')",
+          '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)',
+          '}',
+          "process.kill(process.pid, 'SIGTERM')",
+        ]
+  fs.writeFileSync(
+    probePath,
+    [
+      "const fs = require('fs')",
+      "const path = require('path')",
+      "const cp = require('child_process')",
+      'const realSpawn = cp.spawn',
+      'cp.spawn = function (...args) {',
+      "  const n = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => process.listenerCount(s))",
+      "  fs.writeFileSync(path.join(__dirname, 'listeners-at-spawn.txt'), n.join(' '))",
+      options.throwFromSpawn === true ? "  throw new Error('spawn probe')" : '  const child = realSpawn.apply(this, args)',
+      ...kill,
+      '  return child',
+      '}',
+    ].join('\n'),
+  )
+  return probePath
 }
 
 /** Pids of live processes this run started with owner: command line on Windows, environment on POSIX. */

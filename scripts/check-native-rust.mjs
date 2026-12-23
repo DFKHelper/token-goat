@@ -58,8 +58,7 @@ function endTree(pid) {
 // Runs one cargo step; a timeout ends the whole tree before it resolves { timedOut: true }. startTimer arms the bound; it defaults to setTimeout, and a caller that must not fire the bound before its own readiness point (a test) supplies its own.
 export function runBounded(file, args, { cwd, shell, timeout, startTimer = setTimeout }) {
   return new Promise((resolve) => {
-    // owner: this script; dies when cargo exits, the bound ends its tree, or a forwarded signal does.
-    const child = spawn(file, args, { cwd, stdio: 'inherit', windowsHide: true, shell, detached: process.platform !== 'win32' })
+    let child
     const onSignal = (signal) => {
       endTree(child.pid)
       process.exit(128 + os.constants.signals[signal])
@@ -69,7 +68,15 @@ export function runBounded(file, args, { cwd, shell, timeout, startTimer = setTi
       for (const signal of FORWARDED_SIGNALS) process.off(signal, onSignal)
       resolve(result)
     }
+    // Armed before spawn, so a signal that lands inside the spawn call still ends the tree.
     for (const signal of FORWARDED_SIGNALS) process.on(signal, onSignal)
+    try {
+      // owner: this script; dies when cargo exits, the bound ends its tree, or a forwarded signal does.
+      child = spawn(file, args, { cwd, stdio: 'inherit', windowsHide: true, shell, detached: process.platform !== 'win32' })
+    } catch (err) {
+      for (const signal of FORWARDED_SIGNALS) process.off(signal, onSignal)
+      throw err
+    }
     const timer = startTimer(() => {
       endTree(child.pid)
       done({ timedOut: true })
