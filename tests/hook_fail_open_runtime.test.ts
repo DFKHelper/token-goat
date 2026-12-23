@@ -45,7 +45,10 @@ beforeAll(() => {
 })
 
 afterEach(() => {
-  for (const child of children.splice(0)) killProcessTree(child.pid)
+  // An exited child is already reaped; its taskkill per row was the file's largest spawn cost.
+  for (const child of children.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) killProcessTree(child.pid)
+  }
   if (base !== '') fs.rmSync(base, { recursive: true, force: true })
   base = ''
 })
