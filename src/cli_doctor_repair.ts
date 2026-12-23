@@ -320,6 +320,18 @@ export async function runDoctorRepair(opts?: {
   const hookRepair = repairHarnessHooks(opts?.rootDir, { dev: opts?.dev === true })
   repairs.push(...hookRepair.repairs)
   errors.push(...hookRepair.errors)
+  if (hookRepair.errors.length === 0) {
+    try {
+      const { clearHookBroken, hookBrokenPath } = await import('./hook_pointer.js')
+      const targetDataDir = opts?.dataDir ?? defaultDataDir()
+      if (fs.existsSync(hookBrokenPath(targetDataDir))) {
+        clearHookBroken(targetDataDir)
+        repairs.push('Cleared stale hook-broken.json notice after verifying harness hooks')
+      }
+    } catch {
+      // Non-fatal: doctor reports the notice again if it cannot be cleared.
+    }
+  }
 
   // 6d. Delete unmapped-tool rows a handler pattern covers; the plain doctor only hides them. Only write to a db whose integrity probe ran and passed.
   if (integrityOk && !malformedDb) {

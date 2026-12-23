@@ -71,11 +71,17 @@ describe('doctor with a corrupt global.db', () => {
     const plain = await runDoctorAndExit({ dataDir: path.dirname(globalDbPath()), rootDir: root, processes: [] })
     expect(plain).toBe(1)
     expect(lines.join('\n')).toMatch(/\[FAIL\] Database/)
+    fs.writeFileSync(
+      path.join(path.dirname(globalDbPath()), 'hook-broken.json'),
+      JSON.stringify({ schema: 1, first: 'unknown', last: 'unknown', count: 1, events: [] }),
+    )
     lines.length = 0
     const repaired = await runDoctorAndExit({ dataDir: path.dirname(globalDbPath()), rootDir: root, processes: [], repair: true })
     expect(typeof repaired).toBe('number')
     expect(lines.join('\n')).toContain('Moved the malformed global.db aside')
     expect(lines.join('\n')).not.toMatch(/\[FAIL\] Database/)
+    expect(fs.existsSync(path.join(path.dirname(globalDbPath()), 'hook-broken.json'))).toBe(false)
+    expect(lines.join('\n')).toContain('Cleared stale hook-broken.json notice')
     const moved = fs.readdirSync(path.dirname(globalDbPath())).filter((f) => f.startsWith('global.db.') && f.endsWith('.malformed'))
     expect(moved).toHaveLength(1)
     expect(fs.readFileSync(path.join(path.dirname(globalDbPath()), moved[0] as string), 'utf8')).toBe(GARBAGE)
