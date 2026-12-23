@@ -333,10 +333,9 @@ async function expectTreeEnded(tree: Tree): Promise<void> {
   await waitUntil(
     'the leftover lookup to read zero',
     () => track(tree.tag).length === 0 && track(tree.needle).length === 0,
-    2000,
   );
-  // conhost.exe joins the job for console children, so the snapshot holds it and it must end with the job.
-  for (const pid of snapshot) expect(isAlive(pid), `pid ${pid} outlived its job`).toBe(false);
+  // conhost.exe joins the job for console children, so the snapshot holds it and it must end with the job. TerminateJobObject returns before its processes are gone, so wait for each; a leaked leg would run far past the wait.
+  for (const pid of snapshot) await waitUntil(`pid ${pid} to end with its job`, () => !isAlive(pid));
 }
 
 /** Message text for an error of unknown type. */
