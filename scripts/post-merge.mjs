@@ -21,6 +21,7 @@ const npmInvocation = isWin
 const nodeCmd = process.execPath
 const bundlePath = path.join(projectRoot, 'dist', 'token-goat.mjs')
 const failedSteps = []
+const incompleteSteps = []
 const rawTimeout = Number(process.env.TG_POST_MERGE_STEP_TIMEOUT_MS)
 const STEP_TIMEOUT_MS =
   Number.isFinite(rawTimeout) && rawTimeout > 0
@@ -527,7 +528,7 @@ function registerLiveStepStop(stop) {
   }
 }
 
-async function runStep(label, cmd, args, options = {}) {
+async function runStep(label, cmd, args, { timeoutIsFailure = true, ...options } = {}) {
   process.stdout.write(`[token-goat post-merge] ${label}... `)
   const start = Date.now()
   const res =
@@ -657,6 +658,16 @@ async function runStep(label, cmd, args, options = {}) {
   const duration = Date.now() - start
   if (res.status === 0 && !res.error) {
     process.stdout.write(`done (${duration}ms)\n`)
+    return true
+  }
+  // The timer ended the wait, not the root: a root that exited nonzero or by signal failed even while a child held its output open.
+  const rootFinished = res.status === 0 || (res.status === null && res.signal === null)
+  if (res.error?.code === 'ETIMEDOUT' && !timeoutIsFailure && rootFinished) {
+    process.stdout.write(`timed out (${duration}ms)\n`)
+    incompleteSteps.push(label)
+    process.stderr.write(
+      `[token-goat post-merge] ${label} did not finish within ${STEP_TIMEOUT_MS}ms, so the sync is not failed. Run \`token-goat index\` to finish it.\n`,
+    )
     return true
   }
   process.stdout.write(`failed (${duration}ms)\n`)
@@ -1212,11 +1223,16 @@ async function main() {
 
   // 6. Prune and index
   await runStep('Pruning stale index entries', nodeCmd, [bundlePath, 'project', 'prune'])
-  await runStep('Reindexing updated files', nodeCmd, [bundlePath, 'index'])
+  // A reindex past its bound is reported, not failed; a real error still fails the sync.
+  await runStep('Reindexing updated files', nodeCmd, [bundlePath, 'index'], { timeoutIsFailure: false })
 
   if (failedSteps.length > 0) {
     console.error(`[token-goat post-merge] Synchronization incomplete; failed steps: ${failedSteps.join(', ')}`)
     process.exitCode = 1
+    return
+  }
+  if (incompleteSteps.length > 0) {
+    console.log(`[token-goat post-merge] Synchronization finished, but ${incompleteSteps.join(', ')} did not finish. Run \`token-goat index\` to finish it.`)
     return
   }
   console.log('[token-goat post-merge] ✔️ Synchronization complete. Token-goat is up to date.')

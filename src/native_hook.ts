@@ -343,10 +343,25 @@ export function nativeHookBinary(entryPath: string | undefined = process.argv[1]
     if (expected !== undefined) why = `the packaged binary ${expected} is missing (a dev checkout builds it with npm run build:native)`
   }
   if (bin === undefined && sync && why !== undefined && why !== COPY_STALE) emitErr(`token-goat: wrote the Node form of the hooks, not the native hook client, because ${why}. Run \`token-goat doctor --repair\` (or install again) to retry.`)
-  if (sync && writeHookPointer(entryPath, bin ?? packagedNativePath(entryPath) ?? path.join(path.dirname(entryPath), 'native', exeName()))) clearHookBroken()
+  if (sync) writeEntryPointer(entryPath, bin)
   _decisions.set(key, bin ?? null)
   if (sync) _decisions.set(`false\0${entryPath}`, bin ?? null)
   return bin
+}
+
+/** Writes the pointer for `entryPath`, naming `bin` or the binary the install would have named; clears the broken marker when it lands. */
+function writeEntryPointer(entryPath: string, bin: string | undefined): boolean {
+  const written = writeHookPointer(entryPath, bin ?? packagedNativePath(entryPath) ?? path.join(path.dirname(entryPath), 'native', exeName()))
+  if (written) clearHookBroken()
+  return written
+}
+
+/** Rewrites the pointer after a harness shim has been written: the pointer's copy in each shim's folder is only made for shims that exist when it is written. A no-op when this run decided no binary for `entryPath`. */
+export function refreshHookPointer(entryPath: string | undefined = process.argv[1]): void {
+  if (entryPath === undefined || entryPath === '') return
+  const decided = _decisions.get(`true\0${entryPath}`)
+  if (decided === undefined) return
+  writeEntryPointer(entryPath, decided ?? undefined)
 }
 
 /** The flags tg-hook takes before `--`, as every installer writes them. `scriptDir` is passed only for Copilot CLI, whose adapter hands the shim's directory to VS Code's duplicate-hook guard; no other adapter reads it. */

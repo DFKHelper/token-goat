@@ -70,7 +70,7 @@ function runProcessTerminateScript(target: { pid: number; createdMs: number }) {
 const STUB_BUILD = [
   "import fs from 'node:fs'",
   "fs.mkdirSync('dist', { recursive: true })",
-  "fs.writeFileSync('dist/token-goat.mjs', \"import fs from 'node:fs'; const args = process.argv.slice(2); const delay = Number(process.env.TG_POST_MERGE_TEST_DELAY_MS); if (args[0] === 'doctor' && args[1] === '--repair' && delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay); fs.appendFileSync(process.env.TG_POST_MERGE_LOG, args.join(' ') + '\\\\n'); fs.appendFileSync(process.env.TG_POST_MERGE_LOG + '.entry', process.argv[1] + ' ' + args.join(' ') + '\\\\n'); if (args[0] === 'install' && !args.includes('--dev') && process.env.TG_POST_MERGE_TEST_REFUSE === '1') { process.stderr.write('refusing to register'); process.exitCode = 1 }\")",
+  "fs.writeFileSync('dist/token-goat.mjs', \"import fs from 'node:fs'; const args = process.argv.slice(2); const delay = Number(process.env.TG_POST_MERGE_TEST_DELAY_MS); const indexDelay = Number(process.env.TG_POST_MERGE_TEST_INDEX_DELAY_MS); if (args[0] === 'index' && indexDelay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, indexDelay); if (args[0] === 'index' && process.env.TG_POST_MERGE_TEST_INDEX_FAIL === '1') { process.stderr.write('index: database is locked'); process.exitCode = 1 } if (args[0] === 'doctor' && args[1] === '--repair' && delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay); fs.appendFileSync(process.env.TG_POST_MERGE_LOG, args.join(' ') + '\\\\n'); fs.appendFileSync(process.env.TG_POST_MERGE_LOG + '.entry', process.argv[1] + ' ' + args.join(' ') + '\\\\n'); if (args[0] === 'install' && !args.includes('--dev') && process.env.TG_POST_MERGE_TEST_REFUSE === '1') { process.stderr.write('refusing to register'); process.exitCode = 1 }\")",
   '',
 ].join('\n')
 
@@ -753,6 +753,12 @@ function fastNpmEnvironment(root: string): NodeJS.ProcessEnv {
       "  const resident = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', marker], { stdio: 'ignore', detached: true })",
       '  resident.unref()',
       '  fs.writeFileSync(process.env.TG_POST_MERGE_TEST_RESIDENT_PID, String(resident.pid))',
+      '}',
+      "const indexDelayMs = Number(process.env.TG_POST_MERGE_TEST_INDEX_DELAY_MS)",
+      "if (args[0] === 'index' && indexDelayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, indexDelayMs)",
+      "if (args[0] === 'index' && process.env.TG_POST_MERGE_TEST_INDEX_FAIL === '1') {",
+      "  if (process.env.TG_POST_MERGE_TEST_INDEX_HOLD === '1') spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit', detached: process.platform === 'win32' }).unref()",
+      '  process.exit(1)',
       '}',
       "fs.appendFileSync(process.env.TG_POST_MERGE_LOG, args.join(' ') + '\\n')",
     ].join('\n'),
@@ -1718,6 +1724,53 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(res.stderr).toContain(tail)
     expect(res.stderr).not.toContain('\ufffd')
     expect(Buffer.byteLength(res.stderr, 'utf8')).toBeLessThan(70 * 1024)
+  })
+
+  it('does not fail the sync when the reindex runs past the step timeout', { timeout: 30_000 }, () => {
+    const { main, hosts, log, globalDir } = stageMain()
+    installRegistryCopy(globalDir)
+    const res = runPostMerge(main, log, hosts, {
+      ...fastNpmEnvironment(main),
+      TG_POST_MERGE_SYNC: '1',
+      TG_POST_MERGE_STEP_TIMEOUT_MS: '1500',
+      TG_POST_MERGE_TEST_INDEX_DELAY_MS: '8000',
+    })
+
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stderr).not.toContain('Synchronization incomplete')
+    expect(res.stderr).toContain('[token-goat post-merge] Reindexing updated files did not finish within 1500ms')
+    const lastLine = res.stdout.trimEnd().split('\n').at(-1) ?? ''
+    expect(lastLine).toContain('Reindexing updated files did not finish')
+    expect(lastLine).toContain('token-goat index')
+    expect(res.stdout).not.toContain('Token-goat is up to date')
+  })
+
+  it('still fails the sync when the reindex exits with an error', () => {
+    const { main, hosts, log, globalDir } = stageMain()
+    installRegistryCopy(globalDir)
+    const res = runPostMerge(main, log, hosts, {
+      ...fastNpmEnvironment(main),
+      TG_POST_MERGE_SYNC: '1',
+      TG_POST_MERGE_TEST_INDEX_FAIL: '1',
+    })
+
+    expect(res.status, res.stderr).toBe(1)
+    expect(res.stderr).toContain('Synchronization incomplete; failed steps: Reindexing updated files')
+  })
+
+  it('still fails the sync when the reindex exits with an error while a child keeps its output open', { timeout: 30_000 }, () => {
+    const { main, hosts, log, globalDir } = stageMain()
+    installRegistryCopy(globalDir)
+    const res = runPostMerge(main, log, hosts, {
+      ...fastNpmEnvironment(main),
+      TG_POST_MERGE_SYNC: '1',
+      TG_POST_MERGE_STEP_TIMEOUT_MS: '1500',
+      TG_POST_MERGE_TEST_INDEX_FAIL: '1',
+      TG_POST_MERGE_TEST_INDEX_HOLD: '1',
+    })
+
+    expect(res.status, res.stderr).toBe(1)
+    expect(res.stderr).toContain('Synchronization incomplete; failed steps: Reindexing updated files')
   })
 
   it.each(['-1', '0', 'NaN', 'Infinity'])('uses a safe timeout for invalid value %s', (timeoutMs) => {

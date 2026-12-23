@@ -19,7 +19,7 @@ import * as os from 'node:os'
 
 import { copilotCliScriptPath, copilotCliUserHooksDir, installCopilotCli, installCopilotHooksFile, releaseCopilotHooksFile, uninstallCopilotCli } from '../src/bridges/copilot_cli_install.js'
 import { withInstallScope } from '../src/bridges/project_scope_guard.js'
-import { removeLegacyShimPointer, writeHookPointer } from '../src/hook_pointer.js'
+import { hookPointerPath, removeLegacyShimPointer, writeHookPointer } from '../src/hook_pointer.js'
 import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
 import { runNodeAsync } from './helpers/copilot_shim_run.js'
 
@@ -87,6 +87,46 @@ describe('Copilot CLI hooks folder holds no hook config but token-goat.json', ()
     installCopilotCli()
     expect(writePointer(BUNDLE)).toBe(true)
     expect(jsonFilesOtherThanConfig()).toEqual([])
+  })
+
+  it('a rolled-back install leaves no home pointer that names the removed shim', () => {
+    // HAND-DERIVED: the self-test refuses the commands, so verifiedInstall rolls the shim back.
+    const argv1 = process.argv[1]
+    const nativeHooks = process.env['TOKEN_GOAT_NATIVE_HOOKS']
+    const pointer = hookPointerPath()
+    fs.rmSync(pointer, { force: true })
+    process.argv[1] = BUNDLE
+    process.env['TOKEN_GOAT_NATIVE_HOOKS'] = '1'
+    setHookSelftestRunnerForTesting(() => ({ status: 3, stdout: '', stderr: 'boom' }))
+    try {
+      expect(() => installCopilotCli()).toThrow()
+    } finally {
+      process.argv[1] = argv1
+      if (nativeHooks === undefined) delete process.env['TOKEN_GOAT_NATIVE_HOOKS']
+      else process.env['TOKEN_GOAT_NATIVE_HOOKS'] = nativeHooks
+    }
+    // The pointer written before the shim existed names no shim; a refresh after the shim names it, and rollback removes it.
+    const text = fs.existsSync(pointer) ? fs.readFileSync(pointer, 'utf8') : ''
+    expect(text).not.toContain(path.basename(copilotCliScriptPath()))
+  })
+
+  // FORMAT-DERIVED: a fresh install runs with the bundle as its entry (process.argv[1]), the way `token-goat install --copilot` does.
+  it('a fresh install with no earlier pointer leaves a pointer copy in the hooks folder that names the bundle', () => {
+    // isolate-home sets TOKEN_GOAT_NATIVE_HOOKS=0, which writes no pointer at all; this run needs the native client on.
+    const argv1 = process.argv[1]
+    const nativeHooks = process.env['TOKEN_GOAT_NATIVE_HOOKS']
+    process.argv[1] = BUNDLE
+    process.env['TOKEN_GOAT_NATIVE_HOOKS'] = '1'
+    try {
+      installCopilotCli()
+    } finally {
+      process.argv[1] = argv1
+      if (nativeHooks === undefined) delete process.env['TOKEN_GOAT_NATIVE_HOOKS']
+      else process.env['TOKEN_GOAT_NATIVE_HOOKS'] = nativeHooks
+    }
+    const copy = path.join(copilotCliUserHooksDir(), SHIM_POINTER_NAME)
+    expect(fs.existsSync(copy)).toBe(true)
+    expect(JSON.parse(fs.readFileSync(copy, 'utf8')).entry).toBe(path.resolve(BUNDLE))
   })
 
   it('reinstall removes a stale pointer-shaped hook-entry.json', () => {

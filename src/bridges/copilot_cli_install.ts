@@ -20,6 +20,7 @@ import { verifiedInstall } from '../hook_selftest.js'
 import {
   nativeHookBinary,
   nativeHookCommandLine,
+  refreshHookPointer,
   splitHookCommand,
   type WiredHookEntry,
 } from '../native_hook.js'
@@ -295,10 +296,13 @@ export interface CopilotHooksFileResult {
 
 /** Write the shared hooks config and shim into `hooksDir` and record `owner` as relying on them. */
 export function installCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwner): CopilotHooksFileResult {
-  return undoCreatedOnFailure(copilotHooksFilePaths(hooksDir), () => verifiedInstall(
+  const result = undoCreatedOnFailure(copilotHooksFilePaths(hooksDir), () => verifiedInstall(
     [path.join(hooksDir, HOOKS_CONFIG_FILE)],
     () => installCopilotHooksFileUnverified(hooksDir, owner),
   ))
+  // Refresh once the shim is kept: pointer copies reach only existing shims, and a rolled-back shim must not be named.
+  refreshHookPointer(process.argv[1])
+  return result
 }
 
 function installCopilotHooksFileUnverified(hooksDir: string, owner: CopilotHooksOwner): CopilotHooksFileResult {
