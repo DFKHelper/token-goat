@@ -1790,21 +1790,28 @@ export function preReadHandler(event: HookEvent): HookOutput {
       : typeof rawGrepPath === 'string' && rawGrepPath !== ''
         ? resolveEventPath(event, rawGrepPath)
         : undefined)
+  // Before any path metadata lookup: declined and host-denied paths pass through untouched.
+  if (preToolPathDeclined(event, target)) return passOutput()
+  if (target !== undefined && hookReadDenied(target, getCwd(event))) return passOutput()
   if (
     (event.toolName === 'Read' || event.toolName === 'view') &&
     target !== undefined &&
     isImagePath(target) &&
     !hasImageProbe(getSessionId(), target)
   ) {
-    const imagePath = displaySafePath(normalizePath(target))
-    return denyOutput(
-      `Image gate: run ${fencedCommand('token-goat image-meta ' + quotedArg(imagePath))} (and ${fencedCommand('token-goat image-text ' + quotedArg(imagePath))} if reading text/OCR) before opening an image with view/Read. Re-run view afterwards only if pixel layout/color inspection is still needed.`,
-    )
+    // Keep successful shrink Reads and the large-image overlap on their existing Read path.
+    const shrinkReadAlreadyRecorded =
+      event.toolName === 'Read' && wasFileReadThisSession(target)
+    const largeImageRead =
+      event.toolName === 'Read' && (statSize(target) ?? 0) >= largeFileDenyBytes()
+    if (!shrinkReadAlreadyRecorded && !largeImageRead) {
+      const imagePath = displaySafePath(normalizePath(target))
+      return denyOutput(
+        `Image gate: run ${fencedCommand('token-goat image-meta ' + quotedArg(imagePath))} (and ${fencedCommand('token-goat image-text ' + quotedArg(imagePath))} if reading text/OCR) before opening an image with view/Read. Re-run view afterwards only if pixel layout/color inspection is still needed.`,
+      )
+    }
   }
-  // Before anything below stats or reads the path: this runs ahead of the user's approval, see preToolPathDeclined.
-  if (preToolPathDeclined(event, target)) return passOutput()
   // A host-denied path gets no diff, hint or snapshot: the call passes through to the host.
-  if (target !== undefined && hookReadDenied(target, getCwd(event))) return passOutput()
   const before = event.toolName === 'Read' && target !== undefined ? getSessionFileEntry(target) : undefined
   // Read before the inner decision records this call's own read, so a re-read is one the file was read for earlier.
   const priorRead = isHermesWholeFileRead(event) && event.toolName === 'Read' && target !== undefined && wasFileReadThisSession(target)
