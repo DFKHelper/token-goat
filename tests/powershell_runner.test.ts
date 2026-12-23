@@ -3,6 +3,7 @@ import { resolvePowerShell, canRunPowerShell } from '../src/shell.js'
 import { spawnSync } from 'node:child_process'
 import { run, spawnTarget } from '../src/bash_runner.js'
 import { stripAnsiEscapes } from '../src/render/ansi.js'
+import { spawnCaptured } from './helpers/spawn_captured.js'
 
 // Names a native (NTSTATUS-style) exit code in an assertion message so that a crash of the PowerShell child, such as an access violation, is diagnosable from the failure alone. Node reports a 32-bit status as a negative number on Windows; normalise before formatting.
 const NATIVE_EXIT_NAMES: Record<number, string> = {
@@ -181,10 +182,12 @@ describe('PowerShell runner integration and resolution', () => {
     ['Write-Output "unterminated', 1, []],
   ])('wrapped exit code and output match direct pwsh for %s', async (cmd, expected, lines) => {
     const target = spawnTarget(cmd, undefined, 'pwsh')
-    const r = spawnSync(target.file, target.args, { encoding: 'utf8', env: { ...process.env, ...target.cmdEnv } })
+    const [r, runCode] = await Promise.all([
+      spawnCaptured(target.file, target.args, { ...process.env, ...target.cmdEnv }),
+      run(cmd, { filterName: 'powershell', shellType: 'pwsh', writeStdout: () => {}, writeStderr: () => {} }),
+    ])
     expect(r.status, nativeExitNote(r.status)).toBe(expected)
     expect(r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)).toEqual(lines)
-    const runCode = await run(cmd, { filterName: 'powershell', shellType: 'pwsh', writeStdout: () => {}, writeStderr: () => {} })
     expect(runCode, nativeExitNote(runCode)).toBe(expected)
   })
 

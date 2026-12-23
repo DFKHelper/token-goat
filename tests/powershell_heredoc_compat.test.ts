@@ -1,5 +1,6 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import { spawnCaptured } from './helpers/spawn_captured.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -377,10 +378,10 @@ describe('PowerShell Heredoc and Inline Script Adaptation', () => {
     afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
 
     const lines = (out: string): string[] => out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-    const direct = (cmd: string) => spawnSync(resolvePowerShell(), ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', env })
+    const direct = (cmd: string) => spawnCaptured(resolvePowerShell(), ['-NoProfile', '-NonInteractive', '-Command', cmd], env)
     const wrapped = (cmd: string) => {
       const t = spawnTarget(cmd, undefined, 'pwsh')
-      return spawnSync(t.file, t.args, { encoding: 'utf8', env: { ...env, ...t.cmdEnv } })
+      return spawnCaptured(t.file, t.args, { ...env, ...t.cmdEnv })
     }
 
     // Provenance: HAND-DERIVED expected lines, from PowerShell's quoting rules (a double-quoted string expands $name, $env:X and $(...), reads a backtick escape and a doubled quote, and keeps backslashes; a single-quoted one keeps everything but a doubled quote) and what Python prints for the resulting script. The direct `pwsh -Command` run of each line is captured live alongside the wrapper, and the two must agree.
@@ -396,9 +397,8 @@ describe('PowerShell Heredoc and Inline Script Adaptation', () => {
       [`python -c "import sys; print(sys.argv[1:])" one 'two;three'; Write-Output after`, [`['one', 'two;three']`, 'after'], 0],
       [`$t = 'cat <<EOF\nline\nEOF'\nWrite-Output $t`, ['cat <<EOF', 'line', 'EOF'], 0],
       [`python -c "print('x')"; Get-Item ./tg-no-such-item-xyz`, ['x'], 1],
-    ])('%s', (cmd, expected, code) => {
-      const d = direct(cmd)
-      const w = wrapped(cmd)
+    ])('%s', async (cmd, expected, code) => {
+      const [d, w] = await Promise.all([direct(cmd), wrapped(cmd)])
       expect(lines(d.stdout)).toEqual(expected)
       expect(d.status).toBe(code)
       expect(lines(w.stdout)).toEqual(lines(d.stdout))
@@ -406,10 +406,9 @@ describe('PowerShell Heredoc and Inline Script Adaptation', () => {
     })
 
     // Provenance: HAND-DERIVED, as above: a here-string is literal text, so the script it holds reaches the file byte for byte; the direct run's file is the reference for the wrapper's.
-    it.runIf(canRunPowerShell())('writes a here-string holding a heredoc to the file unchanged', () => {
+    it.runIf(canRunPowerShell())('writes a here-string holding a heredoc to the file unchanged', async () => {
       const script = (f: string) => `$s = @'\n#!/bin/sh\ncat <<EOF\nhello from heredoc\nEOF\n'@\nSet-Content -Path '${f}' -Value $s\nGet-Content '${f}'`
-      const d = direct(script(`${dir}/direct.sh`))
-      const w = wrapped(script(`${dir}/wrapped.sh`))
+      const [d, w] = await Promise.all([direct(script(`${dir}/direct.sh`)), wrapped(script(`${dir}/wrapped.sh`))])
       expect(lines(d.stdout)).toEqual(['#!/bin/sh', 'cat <<EOF', 'hello from heredoc', 'EOF'])
       expect(w.status).toBe(d.status)
       expect(lines(w.stdout)).toEqual(lines(d.stdout))
@@ -417,24 +416,26 @@ describe('PowerShell Heredoc and Inline Script Adaptation', () => {
     })
 
     // Provenance: HAND-DERIVED from bash semantics: `cat >> f <<EOF` appends the body to f, and `cat <<EOF | cmd` feeds the body to cmd. Direct pwsh cannot parse `<<` at all, so these compare with what bash would do.
-    it.runIf(canRunPowerShell())('runs an appending and a piped cat heredoc the way bash would', () => {
+    it.runIf(canRunPowerShell())('runs an appending and a piped cat heredoc the way bash would', async () => {
       const appendTo = `${dir}/app.txt`
-      const a = wrapped(`Set-Content -Path '${appendTo}' -Value first\ncat >> '${appendTo}' <<'EOF'\nappended\nEOF\nGet-Content '${appendTo}'`)
+      const [a, p, m] = await Promise.all([
+        wrapped(`Set-Content -Path '${appendTo}' -Value first\ncat >> '${appendTo}' <<'EOF'\nappended\nEOF\nGet-Content '${appendTo}'`),
+        wrapped(`cat <<'EOF' | python -\nprint('from heredoc')\nEOF`),
+        wrapped(`cat <<'EOF' | Measure-Object -Line | Select-Object -ExpandProperty Lines\none\ntwo\nEOF`),
+      ])
       expect(a.stderr).toBe('')
       expect(lines(a.stdout)).toEqual(['first', 'appended'])
       expect(a.status).toBe(0)
-      const p = wrapped(`cat <<'EOF' | python -\nprint('from heredoc')\nEOF`)
       expect(lines(p.stdout)).toEqual(['from heredoc'])
       expect(p.status).toBe(0)
-      const m = wrapped(`cat <<'EOF' | Measure-Object -Line | Select-Object -ExpandProperty Lines\none\ntwo\nEOF`)
       expect(lines(m.stdout)).toEqual(['2'])
       expect(m.status).toBe(0)
     })
 
     // Provenance: HAND-DERIVED: bash's `cat >> missing-dir/f <<EOF` fails to open the file and, as the last command, exits 1; the wrapper must exit 1 too and say which write failed, never 0.
-    it.runIf(canRunPowerShell())('exits 1 when the appending heredoc is the failing last statement', () => {
+    it.runIf(canRunPowerShell())('exits 1 when the appending heredoc is the failing last statement', async () => {
       const missing = `${dir}/no-such-dir/f.txt`
-      const w = wrapped(`cat >> '${missing}' <<'EOF'\nx\nEOF`)
+      const w = await wrapped(`cat >> '${missing}' <<'EOF'\nx\nEOF`)
       expect(w.status).toBe(1)
       expect(w.stderr).toContain('AppendAllText')
     })
