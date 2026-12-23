@@ -1,6 +1,7 @@
 /** `token-goat index` on a real repository: once the foreground embeds have used their time budget, the files still waiting are parsed but left for the background worker, which is started, and the user is told how to wait for them instead. Embedding on the bundled WebAssembly runtime runs at about ten chunks a second, so before this a repository of a few thousand files kept `index` running for hours, and the release smoke test that runs `index .` on this repository never finished. Provenance: HAND-DERIVED. The embedder is replaced by one that takes a fixed time per file, so the expected split is computed from that time and the budget, not read off the command's output. */
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +11,7 @@ import { canonicalize } from '../src/project.js'
 import { indexableDir } from './helpers/temp-config.js'
 
 import type * as ParserModule from '../src/parser.js'
+import type * as HooksIndexModule from '../src/hooks_index.js'
 import type * as WorkerLifecycleModule from '../src/worker_lifecycle.js'
 
 const EMBED_MS = 25
@@ -26,6 +28,14 @@ vi.mock('../src/parser.js', async (importOriginal) => {
 vi.mock('../src/worker_lifecycle.js', async (importOriginal) => {
   const actual = await importOriginal<typeof WorkerLifecycleModule>()
   return { ...actual, ensureWorkerAlive }
+})
+
+// The real function returns how many paths reached the queue, so the mock reports every path as queued.
+const enqueueDirtyPathsSafe = vi.fn((filePaths: string[], _opts?: unknown): number => filePaths.length)
+
+vi.mock('../src/hooks_index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof HooksIndexModule>()
+  return { ...actual, enqueueDirtyPathsSafe }
 })
 
 const { cmdIndex } = await import('../src/cli.js')
@@ -64,7 +74,7 @@ function freshProject(): string {
   return dir
 }
 
-async function runIndex(opts: { embed?: boolean; embedBudgetMs?: number }): Promise<{ stdout: string; stderr: string }> {
+async function runIndex(opts: { embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number }): Promise<{ stdout: string; stderr: string }> {
   const outChunks: string[] = []
   const errChunks: string[] = []
   const out = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
@@ -96,6 +106,7 @@ describe('index spends a bounded time embedding in the foreground', () => {
   beforeEach(() => {
     ensureWorkerAlive.mockClear()
     indexFileEmbeddings.mockClear()
+    enqueueDirtyPathsSafe.mockClear()
     tmp = freshProject()
   })
   afterEach(() => {
@@ -129,6 +140,44 @@ describe('index spends a bounded time embedding in the foreground', () => {
   it('embeds every file here with --embed and starts no worker', async () => {
     const { stderr } = await runIndex({ embed: true, embedBudgetMs: 0 })
     expect(indexFileEmbeddings).toHaveBeenCalledTimes(FILE_COUNT)
+    expect(ensureWorkerAlive).not.toHaveBeenCalled()
+    expect(stderr).not.toContain('left for the background worker')
+  })
+
+  it('--defer-embed with a live worker embeds no file inline and queues every file for it', async () => {
+    const { stdout, stderr } = await runIndex({ deferEmbed: true, embedBudgetMs: 0 })
+    expect(stdout).toContain(`Indexed ${FILE_COUNT} files into the symbol index.`)
+    expect(indexFileEmbeddings).not.toHaveBeenCalled()
+    expect(enqueueDirtyPathsSafe).toHaveBeenCalledTimes(1)
+    expect(enqueueDirtyPathsSafe.mock.calls[0]?.[0]).toHaveLength(FILE_COUNT)
+    expect(ensureWorkerAlive).toHaveBeenCalled()
+    expect(stderr).toContain(`${FILE_COUNT} files left for the background worker to embed`)
+  })
+
+  it('--defer-embed says the files were not handed over when the queue takes none of them', async () => {
+    enqueueDirtyPathsSafe.mockReturnValueOnce(0)
+    const { stderr } = await runIndex({ deferEmbed: true, embedBudgetMs: 0 })
+    expect(enqueueDirtyPathsSafe).toHaveBeenCalledTimes(1)
+    expect(stderr).toContain(`${FILE_COUNT} files could not be handed to the background worker`)
+    expect(stderr).toContain('token-goat index --embed')
+    expect(stderr).not.toContain('left for the background worker')
+  })
+
+  it('refuses --embed with --defer-embed before any file is indexed', async () => {
+    await expect(runIndex({ embed: true, deferEmbed: true })).rejects.toThrow('--embed and --defer-embed cannot be combined')
+    expect(indexFileEmbeddings).not.toHaveBeenCalled()
+    expect(enqueueDirtyPathsSafe).not.toHaveBeenCalled()
+  })
+
+  it('--defer-embed with no worker to embed the files behaves as a plain index', async () => {
+    // The worker never embeds a file under the OS temp dir (isUnderSystemTemp), so this index embeds every file here.
+    fs.rmSync(tmp, { recursive: true, force: true })
+    tmp = fs.mkdtempSync(path.join(canonicalize(fs.realpathSync.native(os.tmpdir())), 'embed-defer-'))
+    fs.writeFileSync(path.join(tmp, 'package.json'), '{"name":"embed-defer-fixture"}\n')
+    for (let i = 0; i < SOURCE_FILES; i += 1) fs.writeFileSync(path.join(tmp, `mod${i}.ts`), `export function handler${i}(n: number): number {\n  return n + ${i}\n}\n`)
+    const { stderr } = await runIndex({ deferEmbed: true, embedBudgetMs: 0 })
+    expect(indexFileEmbeddings).toHaveBeenCalledTimes(FILE_COUNT)
+    expect(enqueueDirtyPathsSafe).not.toHaveBeenCalled()
     expect(ensureWorkerAlive).not.toHaveBeenCalled()
     expect(stderr).not.toContain('left for the background worker')
   })

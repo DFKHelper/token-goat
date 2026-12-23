@@ -756,6 +756,10 @@ function fastNpmEnvironment(root: string): NodeJS.ProcessEnv {
       '}',
       "const indexDelayMs = Number(process.env.TG_POST_MERGE_TEST_INDEX_DELAY_MS)",
       "if (args[0] === 'index' && indexDelayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, indexDelayMs)",
+      "if (args[0] === 'worker' && args[1] === 'start' && process.env.TG_POST_MERGE_TEST_WORKER_START_FAIL === '1') {",
+      "  process.stderr.write('worker: cannot start')",
+      '  process.exitCode = 1',
+      '}',
       "if (args[0] === 'index' && process.env.TG_POST_MERGE_TEST_INDEX_FAIL === '1') {",
       "  if (process.env.TG_POST_MERGE_TEST_INDEX_HOLD === '1') spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit', detached: process.platform === 'win32' }).unref()",
       '  process.exit(1)',
@@ -814,7 +818,7 @@ describe('post-merge sync in a linked worktree', () => {
     const fromMain = runPostMerge(main, mainLog, mainHosts)
     expect(fromMain.status, fromMain.stderr).toBe(0)
     expect(fromMain.stdout).not.toContain('Linked worktree')
-    expect(loggedArgs(mainLog)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index'])
+    expect(loggedArgs(mainLog)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index --defer-embed'])
   })
 
   it('TG_POST_MERGE_SYNC=1 does not lift the linked-worktree stop, and the message says so', () => {
@@ -852,7 +856,7 @@ describe('post-merge hook entries that reach this checkout', () => {
     const log = path.join(tempDir(), 'same-install.log')
     const res = runPostMerge(main, log, hosts)
     expect(res.status, res.stderr).toBe(0)
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index --defer-embed'])
     const bundle = path.join(main, 'dist', 'token-goat.mjs')
     const globalEntry = path.join(globalPkg, 'dist', 'token-goat.mjs')
     expect(loggedArgs(`${log}.entry`)).toEqual([
@@ -862,7 +866,7 @@ describe('post-merge hook entries that reach this checkout', () => {
       `${globalEntry} install --dev`,
       `${globalEntry} doctor --repair --dev`,
       `${bundle} project prune`,
-      `${bundle} index`,
+      `${bundle} index --defer-embed`,
     ])
   })
 
@@ -874,7 +878,7 @@ describe('post-merge hook entries that reach this checkout', () => {
     const log = path.join(tempDir(), 'claude-link.log')
     const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
     expect(res.status, res.stderr).toBe(0)
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index --defer-embed'])
   })
 
   it('refreshes Copilot CLI user hooks with --dev when its hooks file reaches this checkout through a junction', () => {
@@ -897,7 +901,7 @@ describe('post-merge hook entries that reach this checkout', () => {
     const log = path.join(tempDir(), 'copilot-link.log')
     const res = runPostMerge(main, log, hosts, { TG_POST_MERGE_TEST_REFUSE: '1' })
     expect(res.status, res.stderr).toBe(0)
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'install --copilot --dev', 'doctor --repair --dev', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'install --copilot --dev', 'doctor --repair --dev', 'project prune', 'index --defer-embed'])
   })
 
   it('builds only when npm root -g gives no answer and the hooks name an install whose entry file exists', () => {
@@ -989,7 +993,7 @@ describe('post-merge changed files and worktree probe that fail', () => {
 
 describe('post-merge refresh of the Codex and Copilot hosts', () => {
   const BASE = ['hook-server stop', 'worker stop', 'worker start', 'install --dev']
-  const TAIL = ['doctor --repair --dev', 'project prune', 'index']
+  const TAIL = ['doctor --repair --dev', 'project prune', 'index --defer-embed']
 
   /** Runs the script in a main checkout after `seed` placed shims where the product's own path functions say they belong, with CODEX_HOME and COPILOT_HOME set to the isolated directories. */
   function run(seed: (root: string) => void): string[] {
@@ -1023,7 +1027,7 @@ describe('post-merge refresh of the Codex and Copilot hosts', () => {
     const res = runPostMerge(main, log, hosts)
     expect(res.status, res.stderr).toBe(0)
     // No entry names this checkout, so the install and doctor steps pass no --dev.
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index --defer-embed'])
     expect(res.stdout).not.toContain('Codex')
     expect(res.stdout).not.toContain('Copilot')
     for (const dir of [hosts.home, hosts.codexHome, hosts.copilotHome]) expect(fs.existsSync(dir), dir).toBe(false)
@@ -1052,8 +1056,8 @@ describe('post-merge refresh of the Codex and Copilot hosts', () => {
 })
 
 describe('post-merge --dev follows the hook entry that names this checkout (stub bundle)', () => {
-  const NO_DEV = ['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index']
-  const HERE_DEV = ['hook-server stop', 'worker stop', 'worker start', 'install --dev', POST_MERGE_DOCTOR_DEV_ARGV.join(' '), 'project prune', 'index']
+  const NO_DEV = ['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index --defer-embed']
+  const HERE_DEV = ['hook-server stop', 'worker stop', 'worker start', 'install --dev', POST_MERGE_DOCTOR_DEV_ARGV.join(' '), 'project prune', 'index --defer-embed']
 
   it('passes no --dev when no entry names this checkout', () => {
     const main = gitRepoWithCommit()
@@ -1117,7 +1121,7 @@ describe('post-merge --dev follows the hook entry that names this checkout (stub
 
 describe('post-merge sync in a checkout that is not the active install', () => {
   // CAPTURE: the global root is what `npm root -g` prints under a throwaway NPM_CONFIG_PREFIX. FORMAT-DERIVED: a registry install is a real directory named token-goat in that root and `npm install -g .` leaves a link to the checkout there, so the two are built here the way npm's documented global folder layout describes them (https://docs.npmjs.com/cli/v10/configuring-npm/folders). The stub npm in the fallback test is HAND-DERIVED from the one thing the script keys on, a non-zero exit from `npm root -g`; it says nothing about npm's wire format.
-  const FULL_SYNC = ['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index']
+  const FULL_SYNC = ['hook-server stop', 'worker stop', 'worker start', 'install --dev', 'doctor --repair --dev', 'project prune', 'index --defer-embed']
 
   function stageMain(activeInstall = true): { main: string; hosts: ReturnType<typeof isolatedHosts>; log: string; globalDir: string } {
     const main = gitRepoWithCommit()
@@ -1289,7 +1293,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     const res = runPostMerge(main, log, hosts)
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('Full sync: no global token-goat package under')
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index --defer-embed'])
   })
 
   it('does a full sync, naming the failure, when `npm root -g` fails', () => {
@@ -1299,7 +1303,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('Full sync: `npm root -g` failed (exit 1)')
     expect(res.stdout).not.toContain('not the active install')
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index --defer-embed'])
   })
 
   it('reports `npm root -g` as unknown when it does not answer, then does a full sync', () => {
@@ -1308,7 +1312,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     const res = runPostMerge(main, log, hosts, { ...failingNpmPath(), TG_STUB_NPM_HANG: '1', TG_POST_MERGE_NPM_ROOT_TIMEOUT_MS: '300' })
     expect(res.status).toBe(0)
     expect(res.stdout).toContain('Full sync: `npm root -g` did not answer within 0.3 s')
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index --defer-embed'])
   })
 
   it('a hook that names only a shim of this checkout is this checkout, so the sync is not reduced to a build', () => {
@@ -1524,7 +1528,7 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     const res = spawnSync(process.execPath, [path.join(main, 'scripts', 'post-merge.mjs'), 'rebase'], { cwd: main, encoding: 'utf8', env: isolatedEnv(hosts, { TG_POST_MERGE_LOG: log, ...failingNpmPath() }) })
     expect(res.status).toBe(0)
     expect(res.stdout).toContain('Full sync: `npm root -g` failed (exit 1)')
-    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index'])
+    expect(loggedArgs(log)).toEqual(['hook-server stop', 'worker stop', 'worker start', 'install', 'doctor --repair', 'project prune', 'index --defer-embed'])
   })
 
   it('TG_POST_MERGE_SYNC=1 forces the full sync past a registry copy, and says why', () => {
@@ -1743,6 +1747,21 @@ describe('post-merge sync in a checkout that is not the active install', () => {
     expect(lastLine).toContain('Reindexing updated files did not finish')
     expect(lastLine).toContain('token-goat index')
     expect(res.stdout).not.toContain('Token-goat is up to date')
+  })
+
+  it('runs a plain reindex, not --defer-embed, when the worker does not start', () => {
+    const { main, hosts, log, globalDir } = stageMain()
+    installRegistryCopy(globalDir)
+    const res = runPostMerge(main, log, hosts, {
+      ...fastNpmEnvironment(main),
+      TG_POST_MERGE_SYNC: '1',
+      TG_POST_MERGE_TEST_WORKER_START_FAIL: '1',
+    })
+
+    expect(res.status, res.stderr).toBe(1)
+    expect(res.stderr).toContain('failed steps: Starting worker daemon')
+    expect(loggedArgs(log)).toContain('index')
+    expect(loggedArgs(log)).not.toContain('index --defer-embed')
   })
 
   it('still fails the sync when the reindex exits with an error', () => {

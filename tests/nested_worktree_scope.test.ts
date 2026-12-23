@@ -20,6 +20,8 @@ import Database from '../src/sqlite_driver.js'
 import { forEachSymbol, projectStructuredFiles, projectSymbolNames } from '../src/symbol_scan.js'
 import { isCaseInsensitiveFs } from '../src/util.js'
 
+import { runBundle } from './helpers/bundle.js'
+
 function vec0Working(): boolean {
   const req = createRequire(import.meta.url)
   try {
@@ -73,6 +75,26 @@ function seedSymbols(): void {
   ins.run(`${nested}/b.ts`, 'onlyInNested', 'function', 1, 3, 'function onlyInNested() {}', null)
   ins.run(`${sibling}/a.ts`, 'dup', 'function', 1, 3, 'function dup() {}', null)
 }
+
+describe('read from a linked worktree', () => {
+  it('answers from the worktree copy of a file, not the main checkout copy', () => {
+    // Provenance: CAPTURE of the shipped bundle run in a real `git worktree add` checkout; the two file bodies are HAND-DERIVED.
+    fs.writeFileSync(path.join(root, 'a.ts'), "export function pick() {\n  return 'main'\n}\n")
+    git(root, 'add', 'a.ts')
+    git(root, 'commit', '-q', '-m', 'main copy')
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+    git(nested, 'checkout', '-q', '--detach', head)
+    fs.writeFileSync(path.join(nested, 'a.ts'), "export function pick() {\n  return 'worktree'\n}\n")
+    git(nested, 'commit', '-q', '-am', 'worktree copy')
+    const env = { ...process.env, TOKEN_GOAT_EMBEDDINGS_ENABLED: 'false' }
+    expect(runBundle(['index'], { cwd: root, env }).status).toBe(0)
+    expect(runBundle(['index'], { cwd: nested, env }).status).toBe(0)
+    const res = runBundle(['read', 'a.ts::pick'], { cwd: nested, env })
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toContain("return 'worktree'")
+    expect(res.stdout).not.toContain("return 'main'")
+  })
+})
 
 describe('nestedWorktreeRoots', () => {
   it('lists a worktree git created under the root, and not one beside it', () => {

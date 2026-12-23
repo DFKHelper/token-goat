@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A pull in a source checkout no longer waits for the embedding model.** The post-merge sync embedded changed files itself for up to 20 seconds after it had already started the worker. It now runs `token-goat index --defer-embed`, a new option that writes the symbols and leaves embedding to the background worker. If the worker did not start, the sync embeds as before.
 - **Cross-bundle worker daemons sharing an install ID retire cleanly.** `judgeDaemonIdentity`, `retireDisplacedWorker`, `stray_residents`, and `doctor --fix` now match `--worker-daemon` processes carrying the same `--install-id` across different bundle paths (such as a local repo `dist/` checkout alongside a global npm install), preventing orphaned duplicate daemons from staying alive.
 - **Persistent indexes skip files under `/dev/shm`.** Dev-shm files remain indexable when the database also lives there; otherwise volatile sources are skipped (upgrading reindexes).
 - **Worker daemons enforce mid-drain RSS, CPU saturation, and SQLite lock-storm limits.** RSS ceilings are now checked mid-batch and mid-walk (durably handing back unreached paths to `dirty.txt` without burning retries and capping persisted handoff/cooldown reads at 64 KiB), sustained CPU saturation yields and retires cleanly, and repeated `SQLITE_BUSY` / `database is locked` failures abort early with exponential backoff and a persisted `worker-cooldown.json` gate.

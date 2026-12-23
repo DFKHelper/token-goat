@@ -1205,7 +1205,7 @@ async function main() {
 
   // 4. Restart worker daemon
   const workerStopped = await runStep('Restarting worker daemon', nodeCmd, [bundlePath, 'worker', 'stop'])
-  if (workerStopped) await runStep('Starting worker daemon', nodeCmd, [bundlePath, 'worker', 'start'])
+  const workerStarted = workerStopped && (await runStep('Starting worker daemon', nodeCmd, [bundlePath, 'worker', 'start']))
 
   // 5. Refresh shims and instructions across harnesses
   await runStep('Refreshing Claude Code hooks & shims', nodeCmd, [installEntry, 'install', ...devFor(hostConfigFiles().claudeUser)])
@@ -1223,8 +1223,9 @@ async function main() {
 
   // 6. Prune and index
   await runStep('Pruning stale index entries', nodeCmd, [bundlePath, 'project', 'prune'])
-  // A reindex past its bound is reported, not failed; a real error still fails the sync.
-  await runStep('Reindexing updated files', nodeCmd, [bundlePath, 'index'], { timeoutIsFailure: false })
+  // A reindex past its bound is reported, not failed; a real error still fails the sync. With the worker just started, the embedding is left to it rather than waited for here.
+  const indexArgs = workerStarted ? [bundlePath, 'index', '--defer-embed'] : [bundlePath, 'index']
+  await runStep('Reindexing updated files', nodeCmd, indexArgs, { timeoutIsFailure: false })
 
   if (failedSteps.length > 0) {
     console.error(`[token-goat post-merge] Synchronization incomplete; failed steps: ${failedSteps.join(', ')}`)

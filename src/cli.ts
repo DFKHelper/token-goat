@@ -318,8 +318,11 @@ function isPersistentDevShmIndexPath(root: string, dbPath: string): boolean {
 
 export async function cmdIndex(
   pathArg?: string,
-  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; embedBudgetMs?: number } = {},
+  opts: { walk?: boolean; dbPath?: string; force?: boolean; forceWalk?: boolean; embed?: boolean; deferEmbed?: boolean; embedBudgetMs?: number } = {},
 ): Promise<void> {
+  if (opts.embed === true && opts.deferEmbed === true) {
+    throw new CliError('--embed and --defer-embed cannot be combined: --embed waits for every file here, --defer-embed leaves them to the worker.')
+  }
   // A typed root can be spelled at a drive mount (`/mnt/c/x` or `/c/x` reaching a Windows process unconverted, `C:\x` under WSL). hostPathOfTypedPath opens it where this host keeps it; used as typed, the mount named a folder that does not exist here and the run reported `Indexed 0 files` as a success.
   const root = pathArg === undefined ? process.cwd() : hostPathOfTypedPath(pathArg)
   if (!fs.existsSync(root)) throw new CliError(`${echoedValue(pathArg ?? root)} does not exist.`)
@@ -498,7 +501,7 @@ export async function cmdIndex(
       } else {
         embedsDeferredNoWorker += 1
       }
-    } else if (workerWillEmbed && embedsInline > 0 && embedSpentMs >= embedBudgetMs) {
+    } else if (workerWillEmbed && (opts.deferEmbed === true || (embedsInline > 0 && embedSpentMs >= embedBudgetMs))) {
       // Left with embed_sha unset and handed to the worker below. Only a file that would really embed is handed over: with embeddings off or their packages absent, the call below writes a terminal marker in no time and must still run.
       embedsBackground += 1
       leftForWorker.push(key)
@@ -534,7 +537,9 @@ export async function cmdIndex(
       `${failed > 0 ? ` Failed to index ${countNoun(failed, 'file')} (see stderr).` : ''}`,
   )
   // The files left without an embed go on the worker's dirty queue, which wakes a worker that is running and starts one that is not; the worker is also the process whose downloads go through the proxy. Leaving them to its backlog sweep was not enough: the sweep walks the index once per worker start, so a worker an earlier hook started had finished that walk before this run began, and the files stayed out of `semantic` until it next restarted.
-  if (leftForWorker.length > 0) enqueueDirtyPathsSafe(leftForWorker, { alreadyResolved: true })
+
+  // Zero for a non-empty list means nothing reached the queue, so the notice below must not say the worker has the files.
+  const handedToWorker = leftForWorker.length > 0 ? enqueueDirtyPathsSafe(leftForWorker, { alreadyResolved: true }) : 0
   if (embedsDeferred > 0) {
     ensureWorkerAlive()
     const offlineNotice = offlineEmbedNotice(countNoun(embedsDeferred, 'file'), root)
@@ -545,8 +550,10 @@ export async function cmdIndex(
     const files = countNoun(embedsDeferredNoWorker, 'file')
     err(offlineEmbedNotice(files, root) ?? `token-goat: index: ${files} not embedded: the embedding model is not downloaded, and the background worker does not embed files under the system temp directory. To embed them, run \`${WARM_COMMAND}\` and then \`token-goat index\` again.`)
   }
-  if (embedsBackground > 0) {
-    ensureWorkerAlive()
+  if (embedsBackground > 0) ensureWorkerAlive()
+  if (leftForWorker.length > 0 && handedToWorker === 0) {
+    err(`token-goat: index: ${countNoun(leftForWorker.length, 'file')} could not be handed to the background worker, so their embeddings are not queued. To embed them here, run \`token-goat index --embed\`.`)
+  } else if (embedsBackground > 0) {
     err(`token-goat: index: ${countNoun(embedsBackground, 'file')} left for the background worker to embed; \`semantic\` uses keyword search for them until it finishes. To embed them here instead, run \`token-goat index --embed\`.`)
   }
   // A run where every file failed and none indexed is a total indexing failure, not a no-op success -- callers scripting on `$?` must be able to detect it.

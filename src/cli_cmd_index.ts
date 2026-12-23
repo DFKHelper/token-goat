@@ -30,6 +30,7 @@ export function registerIndexCommands(
     .option('--force', 'bypass the SHA-freshness cache and reindex every tracked file, even byte-identical ones (e.g. after a parser upgrade changes what gets extracted)')
     .option('--force-walk', `index a non-git folder via --walk and raise its ${limits.maxFilesScanned} source-file refusal to ${limits.maxFilesScannedForced} (slow; produces a large index)`)
     .option('--embed', `embed every file before returning; without it, files still waiting after ${limits.inlineEmbedBudgetMs / 1000} s of embedding are left to the background worker`)
+    .option('--defer-embed', 'write the symbols before returning and queue the embedding for the background worker, starting one if none is running; a file under the system temp folder, which the worker never embeds, is still embedded here')
     .action(guard(handlers.cmdIndex))
 
   program
