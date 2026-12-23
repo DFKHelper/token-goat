@@ -532,6 +532,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
       '  for w in ${STUB_AWAIT_DONE:-}; do until [[ -e "$STUB_DIR/$w.done" ]]; do sleep 1; done; done',
       // The watchdog's pid is read first, so the instant recorded is followed only by builtins up to the signal: a slow fork in the stub is not part of the hook's tail. STUB_FORK_DELAY stands in for a fork that takes that many seconds on an overloaded host.
       '  hard_pid="$(sleep "${STUB_FORK_DELAY:-0}"; cat "$TMPDIR"/token-goat-pre-push.*/hard-stop.pid)"',
+      // Records whether the pid the stop is sent to is a live watchdog: an exited pid there also reads as the stop, so the rows check this.
+      '  if kill -0 "$hard_pid" 2>/dev/null; then echo live >"$STUB_DIR/watchdog.state"; else echo gone >"$STUB_DIR/watchdog.state"; fi',
       '  printf "%s\\n" "$EPOCHREALTIME" >"$STUB_DIR/fired.epoch"',
       '  kill -TERM "$hard_pid"',
       'fi',
@@ -585,6 +587,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
     it.skipIf(!bashAvailable || (onlyWindows && process.platform !== 'win32'))(name, fn, HOOK_ROW_TIMEOUT_MS)
   }
 
+  // What the firing stub saw of the watchdog pid it signalled: live, gone, or absent when the stub never reached that line.
+  const watchdogState = (): string => (existsSync(path.join(stubs, 'watchdog.state')) ? readFileSync(path.join(stubs, 'watchdog.state'), 'utf8').trim() : 'absent')
   const runHook = (extra: Record<string, string>, timeoutMs: number = HOOK_ROW_TIMEOUT_MS): { status: number | null; out: string; elapsedS: number; tailS: number | null; timedOut: boolean } => {
     const env: Record<string, string | undefined> = {}
     for (const [k, v] of Object.entries(process.env)) {
@@ -726,6 +730,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
   hookRow('a stopped typecheck fails the push', () => {
     const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TYPECHECK_S: '60' })
     expect(r.timedOut, r.out).toBe(false)
+    expect(watchdogState(), r.out).toBe('live')
     expect(r.tailS, r.out).not.toBeNull()
     expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
     expect(r.out).toContain(`typecheck was still running at the ${HOOK_STOP_S}s hard stop`)
@@ -744,6 +749,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
   hookRow('a stopped lint fails the push', () => {
     const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TS_CHECKS_S: '60' })
     expect(r.timedOut, r.out).toBe(false)
+    expect(watchdogState(), r.out).toBe('live')
     expect(r.tailS, r.out).not.toBeNull()
     expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
     expect(r.out).toContain(`lint was still running at the ${HOOK_STOP_S}s hard stop`)
