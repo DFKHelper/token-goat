@@ -159,9 +159,12 @@ const SHIM_DEADLINE_AT = Date.now() + SHIM_FALLBACK_TIMEOUT_MS
 // Read by the hook's own bounded loops (the Read pre-hook's permission snapshot) so they give up in time.
 process.env.TOKEN_GOAT_HOOK_DEADLINE_AT = String(SHIM_DEADLINE_AT)
 function shimBudgetLeft() { return Math.max(1, SHIM_DEADLINE_AT - Date.now()) }
-// Set when the deadline cut a route off: its socket may hold the event loop open, so the shim exits itself. On Windows, a cancelled hedged named-pipe net.connect cannot be released by socket.destroy() or unref() until libuv's connect finishes (~30s), so always exit after stdout flushes once main() completes.
+// Set when the deadline cut a route off: its socket may hold the event loop open, so the shim exits itself.
 let shimAbandoned = false
-function shimReleaseAbandoned() { if (shimAbandoned || process.platform === 'win32') process.stdout.write('', () => process.exit()) }
+// Set by tryServer when a hedged route's named-pipe connect was cancelled before it completed (win32 only): libuv cannot release that socket until the connect finishes (measured: 30 s on Node 26.13.1).
+let shimPendingConnect = false
+// Stdout's queued writes (the answer) flush before the exit callback runs, and the 'exit' listeners (the after-answer stat) run inside process.exit().
+function shimReleaseAbandoned() { if (shimAbandoned || shimPendingConnect) process.stdout.write('', () => process.exit()) }
 // Reads stdin to its end, or rejects when the deadline passes first; the caller's catch is its safe answer.
 function shimReadInput() {
   return new Promise((resolve, reject) => {

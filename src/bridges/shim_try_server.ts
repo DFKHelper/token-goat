@@ -17,7 +17,10 @@ async function tryServer(entryPath, eventName, input, harnessWaitMs) {
     const mjsPath = path.join(path.dirname(entryPath), 'token-goat-hook-client.mjs')
     const client = fs.existsSync(cjsPath) ? require(cjsPath) : fs.existsSync(mjsPath) ? await import(pathToFileURL(mjsPath).href) : undefined
     if (client === undefined) return undefined
-    return await client.relayViaServer(eventName, input, harnessWaitMs)
+    const reply = await client.relayViaServer(eventName, input, harnessWaitMs)
+    // Not shimAbandoned: that flag also skips the in-process fallback, and a pending connect is not a timed-out route.
+    if (typeof client.hasLeftPendingConnect === 'function' && client.hasLeftPendingConnect()) shimPendingConnect = true
+    return reply
   } catch {
     return undefined
   }

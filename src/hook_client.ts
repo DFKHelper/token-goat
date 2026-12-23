@@ -64,6 +64,9 @@ export function responseTimeoutFor(request: ServerRequest): number {
   )
 }
 
+// Set when a slot's connect was abandoned (by the handshake timer or a cancel) before it completed on Windows: libuv holds that socket until the connect finishes, so a shim must exit itself after answering.
+let leftPendingConnect = false
+
 /** One attempt against one slot. Resolves exactly once. With `race`, an attempt that loses the claim, or is cancelled before its challenge arrives, hangs up without dispatching and resolves `busy`. */
 function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs: number, dir?: string, race?: Race): Promise<Outcome> {
   return new Promise((resolve) => {
@@ -71,16 +74,20 @@ function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs:
     const nc = nonce()
     let dispatched = false
     let settled = false
+    let connected = false
     const finish = (outcome: Outcome): void => {
       if (settled) return
       settled = true
+      // A busy finish before the connect completes abandons a pending named-pipe connect (the handshake timer and a cancel both do), which keeps the process open for up to 30 s.
+      if (outcome.kind === 'busy' && !connected && process.platform === 'win32') leftPendingConnect = true
       clearTimeout(timer)
       socket.destroy()
       resolve(outcome)
     }
     let timer = setTimeout(() => finish({ kind: 'busy' }), handshakeMs)
     const cancel = (): void => {
-      if (!dispatched) finish({ kind: 'busy' })
+      if (dispatched || settled) return
+      finish({ kind: 'busy' })
     }
     race?.onCancel(cancel)
     socket.on('error', (e: NodeJS.ErrnoException) => {
@@ -90,7 +97,10 @@ function attempt(slot: number, key: Buffer, request: ServerRequest, handshakeMs:
     socket.on('close', () => finish({ kind: dispatched ? 'lost' : 'refused' }))
     // A status or stop request says so up front, so a server in the middle of another caller's request still takes it rather than answering busy.
     const control = request.kind === 'status' || request.kind === 'stop'
-    socket.on('connect', () => writeFrame(socket, { t: 'hello', v: PROTOCOL_VERSION, nc, ...(control ? { ctl: true } : {}) }))
+    socket.on('connect', () => {
+      connected = true
+      writeFrame(socket, { t: 'hello', v: PROTOCOL_VERSION, nc, ...(control ? { ctl: true } : {}) })
+    })
     let ns = ''
     readFrames(
       socket,
@@ -249,6 +259,11 @@ export async function relayViaServer(event: string, input: string | object, harn
   } catch {
     return undefined
   }
+}
+
+/** Whether this process cancelled a named-pipe connect that had not completed (Windows only), so the socket may hold the process open. */
+export function hasLeftPendingConnect(): boolean {
+  return leftPendingConnect
 }
 
 /** Read-only commands a server may answer on the CLI's behalf. Each reads its arguments and the index, writes to stdout, and never reads stdin, so running one in a warm process is indistinguishable from running it in a fresh one, and re-running one after a lost reply is harmless. A reply is lost only when the server fails (the connection drops, or the answer does not authenticate), never because the command is slow: the client waits for a slow one rather than start it again beside the server's run. Left out on purpose: `ask`, which can run an external model backend, and `search`, whose output carries its own duration, so a warm and a cold run can never print the same bytes. */

@@ -401,7 +401,8 @@ async function main() {
   if (sessionStartDeadline !== undefined && process.env.TOKEN_GOAT_HOOK_PROBE === '1') {
     process.stdin.resume()
     process.stdin.on('error', () => {})
-    process.stdin.on('end', () => process.stdout.write('{}'))
+    // main() settles only after the answer is written: the release that follows it may end the process.
+    await new Promise((resolve) => process.stdin.on('end', () => process.stdout.write('{}', resolve)))
     return
   }
   let raw = ''
