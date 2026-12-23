@@ -21,6 +21,7 @@ import * as os from 'node:os'
 import { installCodex, codexHookScriptPath, uninstallCodex } from '../src/bridges/codex_install.js'
 import { installGrok, grokHookScriptPath, uninstallGrok } from '../src/bridges/grok_install.js'
 import { installKimi, kimiHookScriptPath, uninstallKimi } from '../src/bridges/kimi_install.js'
+import { hermesHookScriptPath, installHermes, refreshHermesFiles, uninstallHermes } from '../src/bridges/hermes_install.js'
 import { copilotCliScriptPath, installCopilotCli, uninstallCopilotCli } from '../src/bridges/copilot_cli_install.js'
 import { recordHookConfig } from '../src/bridges/created_configs.js'
 import { claudeHookScriptPath, installHooks, uninstallHooks } from '../src/install.js'
@@ -35,6 +36,7 @@ const SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 let TMP = ''
 let origCwd = ''
 let origCodexHome: string | undefined
+let origHermesHome: string | undefined
 let argv1Before = ''
 let nativeHooksBefore: string | undefined
 
@@ -44,6 +46,9 @@ beforeEach(() => {
   homedirMock.mockReturnValue(path.join(TMP, 'home'))
   origCodexHome = process.env['CODEX_HOME']
   delete process.env['CODEX_HOME']
+  // Hermes reads its home from HERMES_HOME (or LOCALAPPDATA on Windows, which the homedir mock does not reach).
+  origHermesHome = process.env['HERMES_HOME']
+  process.env['HERMES_HOME'] = path.join(TMP, 'hermes-home')
   origCwd = process.cwd()
   fs.mkdirSync(path.join(TMP, 'project'), { recursive: true })
   process.chdir(path.join(TMP, 'project'))
@@ -66,6 +71,8 @@ afterEach(() => {
   process.chdir(origCwd)
   if (origCodexHome === undefined) delete process.env['CODEX_HOME']
   else process.env['CODEX_HOME'] = origCodexHome
+  if (origHermesHome === undefined) delete process.env['HERMES_HOME']
+  else process.env['HERMES_HOME'] = origHermesHome
   fs.rmSync(TMP, { recursive: true, force: true })
 })
 
@@ -81,7 +88,7 @@ function pointerWithoutStamp(file: string): unknown {
 }
 
 /** Each row: a host, its first install, and the shim that install writes. The claude checkout is a dev entry, so it installs with `dev`. */
-const HOSTS: Array<{ host: string; install: () => unknown; uninstall: () => boolean; shim: () => string }> = [
+const HOSTS: Array<{ host: string; install: () => unknown; uninstall: () => boolean; shim: () => string; refuse?: () => void }> = [
   { host: 'codex', install: () => installCodex(), uninstall: () => uninstallCodex(), shim: () => codexHookScriptPath() },
   { host: 'grok', install: () => installGrok(), uninstall: () => uninstallGrok(), shim: () => grokHookScriptPath() },
   { host: 'kimi', install: () => installKimi(), uninstall: () => uninstallKimi(), shim: () => kimiHookScriptPath() },
@@ -92,20 +99,31 @@ const HOSTS: Array<{ host: string; install: () => unknown; uninstall: () => bool
     shim: () => claudeHookScriptPath(),
   },
   { host: 'copilot_cli', install: () => installCopilotCli(), uninstall: () => uninstallCopilotCli(), shim: () => copilotCliScriptPath() },
+  {
+    host: 'hermes',
+    install: () => installHermes(),
+    uninstall: () => uninstallHermes(),
+    shim: () => hermesHookScriptPath(),
+    // Hermes runs no self-test, so its install fails only before any write: a config.yaml that cannot be read.
+    refuse: () => fs.mkdirSync(path.join(TMP, 'hermes-home', 'config.yaml'), { recursive: true }),
+  },
 ]
 
 /** The `registerHookShim` calls under src/: the harness each names as a string literal, and the file:line of any call whose first argument is not one. */
-function registeredShimHarnesses(): { names: string[]; unnamed: string[] } {
+function registeredShimHarnesses(dir: string = SRC_DIR): { names: string[]; unnamed: string[] } {
   const names: string[] = []
   const unnamed: string[] = []
-  for (const rel of fs.readdirSync(SRC_DIR, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))) {
-    const file = path.join(SRC_DIR, rel)
+  for (const rel of fs.readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))) {
+    const file = path.join(dir, rel)
     const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+    const at = (node: ts.Node): string => `${rel.split(path.sep).join('/')}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`
     const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'registerHookShim') {
+      // An alias hides its calls from the name scan, so the aliased import is reported as unnamed.
+      if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === 'registerHookShim' && node.name.text !== 'registerHookShim') unnamed.push(at(node))
+      if (ts.isCallExpression(node) && calleeName(node.expression) === 'registerHookShim') {
         const [first] = node.arguments
         if (first !== undefined && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) names.push(first.text)
-        else unnamed.push(`${rel.split(path.sep).join('/')}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`)
+        else unnamed.push(at(node))
       }
       ts.forEachChild(node, visit)
     }
@@ -114,8 +132,28 @@ function registeredShimHarnesses(): { names: string[]; unnamed: string[] } {
   return { names, unnamed }
 }
 
+/** The name a call's callee names: `f(...)` and `obj.f(...)` both name `f`. */
+function calleeName(callee: ts.Expression): string | undefined {
+  if (ts.isIdentifier(callee)) return callee.text
+  if (ts.isPropertyAccessExpression(callee)) return callee.name.text
+  return undefined
+}
+
+/** The bridge files under src/bridges that import SHIM_RESOLVE_ENTRY, each named for its host (claudecode.ts is the claudecode bridge). */
+function shimEmbeddingBridges(): string[] {
+  const dir = path.join(SRC_DIR, 'bridges')
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.ts')).filter((f) => {
+    const sf = ts.createSourceFile(f, fs.readFileSync(path.join(dir, f), 'utf8'), ts.ScriptTarget.Latest, true)
+    return sf.statements.some((s) => {
+      const bindings = ts.isImportDeclaration(s) ? s.importClause?.namedBindings : undefined
+      return bindings !== undefined && ts.isNamedImports(bindings)
+        && bindings.elements.some((e) => (e.propertyName ?? e.name).text === 'SHIM_RESOLVE_ENTRY')
+    })
+  }).map((f) => f.slice(0, -'.ts'.length))
+}
+
 describe('a first install leaves the pointer copy beside the host shim', () => {
-  for (const { host, install, shim } of HOSTS) {
+  for (const { host, install, shim, refuse } of HOSTS) {
     it(`${host}: a first install into an empty home writes the copy beside the shim and it names the bundle`, () => {
       install()
       const copy = copyBeside(shim())
@@ -131,7 +169,8 @@ describe('a first install leaves the pointer copy beside the host shim', () => {
     })
 
     it(`${host}: a rolled-back install leaves no pointer that names the removed shim`, () => {
-      setHookSelftestRunnerForTesting(() => ({ status: 3, stdout: '', stderr: 'boom' }))
+      if (refuse) refuse()
+      else setHookSelftestRunnerForTesting(() => ({ status: 3, stdout: '', stderr: 'boom' }))
       expect(() => install()).toThrow()
       // Every shim the home pointer names must still exist: a rollback that removed a shim leaves no pointer naming it.
       const home = hookPointerPath()
@@ -142,6 +181,13 @@ describe('a first install leaves the pointer copy beside the host shim', () => {
       expect(fs.existsSync(copyBeside(shim()))).toBe(false)
     })
   }
+  it('hermes: a repair that rewrites a removed shim writes the copy beside it', () => {
+    installHermes()
+    fs.rmSync(copyBeside(hermesHookScriptPath()), { force: true })
+    fs.rmSync(hermesHookScriptPath(), { force: true })
+    refreshHermesFiles()
+    expect(fs.existsSync(copyBeside(hermesHookScriptPath()))).toBe(true)
+  })
 })
 
 describe('an uninstall takes the pointer copy away with the shim it sits beside', () => {
@@ -194,5 +240,28 @@ describe('every harness that registers a shim is covered by the uninstall rows',
     const { names, unnamed } = registeredShimHarnesses()
     expect(unnamed, 'a registerHookShim call whose first argument is not a string literal').toEqual([])
     expect([...new Set(names)].sort()).toEqual(HOSTS.map((h) => h.host).sort())
+  })
+
+  it('the registerHookShim scan sees a property-access call and reports an aliased import as unnamed', () => {
+    // PROVENANCE: HAND-DERIVED: a synthetic module written by this test, covering the two call shapes the scan must not miss.
+    fs.mkdirSync(path.join(TMP, 'scan'), { recursive: true })
+    fs.writeFileSync(path.join(TMP, 'scan', 'a.ts'), [
+      "import * as hp from './hook_pointer.js'",
+      "import { registerHookShim as reg } from './hook_pointer.js'",
+      "hp.registerHookShim('named', () => '')",
+      "reg('aliased', () => '')",
+    ].join('\n'))
+    const { names, unnamed } = registeredShimHarnesses(path.join(TMP, 'scan'))
+    expect(names).toEqual(['named'])
+    expect(unnamed).toEqual(['a.ts:2'])
+  })
+
+  it('every src/bridges file that embeds SHIM_RESOLVE_ENTRY is a HOSTS row whose shim registers', () => {
+    const { names } = registeredShimHarnesses()
+    const embedding = shimEmbeddingBridges()
+    expect(embedding.length, 'premise: some bridge embeds the resolver').toBeGreaterThan(0)
+    const hosts = HOSTS.map((h) => h.host)
+    expect(embedding.filter((host) => !hosts.includes(host)), 'a bridge that embeds the resolver but has no HOSTS row').toEqual([])
+    expect(embedding.filter((host) => !names.includes(host)), 'a bridge whose shim never calls registerHookShim').toEqual([])
   })
 })

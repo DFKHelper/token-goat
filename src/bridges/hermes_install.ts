@@ -5,7 +5,8 @@ import * as path from 'node:path'
 
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
-import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, splitHookCommand } from '../native_hook.js'
+import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, refreshHookPointer, splitHookCommand } from '../native_hook.js'
+import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
 import { UnquotablePathError } from '../process_util.js'
 import {
   atomicWriteBytes,
@@ -94,6 +95,12 @@ export function hermesHomeDir(): string {
 export function hermesConfigPath(): string {
   return path.join(hermesHomeDir(), 'config.yaml')
 }
+
+/** Absolute path the Hermes hook shim script is installed to. */
+export function hermesHookScriptPath(): string {
+  return hermesPaths().shimPath
+}
+registerHookShim('hermes', hermesHookScriptPath)
 
 function hermesPaths(): HermesPaths {
   const home = hermesHomeDir()
@@ -339,14 +346,20 @@ function writeHermesFiles(paths: HermesPaths): boolean {
 
 /** Rewrites the shim and plugin files, not config.yaml: a repair cannot re-add an entry the user removed. */
 export function refreshHermesFiles(): boolean {
-  return writeHermesFiles(hermesPaths())
+  const changed = writeHermesFiles(hermesPaths())
+  // The shim is written by now, so the copy beside it is named as a shim the pointer can resolve through.
+  refreshHookPointer(process.argv[1])
+  return changed
 }
 
 /** Install the Hermes integration: the shim, the plugin files, and token-goat's entries in config.yaml. */
 export function installHermes(): HermesInstallResult {
   const paths = hermesPaths()
   const targets = [paths.configPath, paths.shimPath, paths.pluginYamlPath, paths.pluginInitPath]
-  return recordCreatedBy(targets, () => undoCreatedOnFailure(targets, () => installHermesFiles(paths)))
+  const result = recordCreatedBy(targets, () => undoCreatedOnFailure(targets, () => installHermesFiles(paths)))
+  // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
+  refreshHookPointer(process.argv[1])
+  return result
 }
 
 /** Delete a file the install created, whatever it holds now, and forget its ledger entry. */
@@ -397,6 +410,7 @@ export function uninstallHermes(): boolean {
     }
   }
   removeCreatedFile(paths.shimPath)
+  removeHookShimPointer([paths.shimPath])
   removeCreatedFile(paths.pluginYamlPath)
   removeCreatedFile(paths.pluginInitPath)
   removeCreatedBackups(paths.configPath)

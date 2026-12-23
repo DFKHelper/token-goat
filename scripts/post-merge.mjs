@@ -660,9 +660,9 @@ async function runStep(label, cmd, args, { timeoutIsFailure = true, ...options }
     process.stdout.write(`done (${duration}ms)\n`)
     return true
   }
-  // The timer ended the wait, not the root: a root that exited nonzero or by signal failed even while a child held its output open.
-  const rootFinished = res.status === 0 || (res.status === null && res.signal === null)
-  if (res.error?.code === 'ETIMEDOUT' && !timeoutIsFailure && rootFinished) {
+  // The timer ended the wait, not the root: a running root has not failed; a nonzero exit or a signal has.
+  const rootDidNotFail = res.status === 0 || (res.status === null && res.signal === null)
+  if (res.error?.code === 'ETIMEDOUT' && !timeoutIsFailure && rootDidNotFail) {
     process.stdout.write(`timed out (${duration}ms)\n`)
     incompleteSteps.push(label)
     process.stderr.write(
