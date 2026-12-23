@@ -315,6 +315,8 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
+      # GitHub runs at most 5 macOS jobs at once for this account and cancels a job that has waited about 24 minutes for a runner. A shard held back here is not waiting for a runner yet, so it keeps its full time.
+      max-parallel: 5
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:

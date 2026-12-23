@@ -148,14 +148,14 @@ describe('cross-OS and polyglot static checks', () => {
   })
 
   it('parses every repository Node script', () => {
-    const scripts = pinnedFiles(path.join(ROOT, 'scripts'), '.mjs', 45, 45)
+    const scripts = pinnedFiles(path.join(ROOT, 'scripts'), '.mjs', 46, 46)
     expect(nodeScriptParseErrors('broken.mjs', 'const = ;')).not.toEqual([])
     const errors = scripts.flatMap((file) => nodeScriptParseErrors(path.relative(ROOT, file), fs.readFileSync(file, 'utf8')))
     expect(errors, 'repository Node scripts must be syntactically valid').toEqual([])
   })
 
   it('parses every workflow and JSON schema', () => {
-    const workflows = pinnedFiles(path.join(ROOT, '.github', 'workflows'), '.yml', 7, 7)
+    const workflows = pinnedFiles(path.join(ROOT, '.github', 'workflows'), '.yml', 8, 8)
     const schemas = pinnedFiles(path.join(ROOT, 'schemas'), '.json', 1, 1)
     for (const file of workflows) loadYaml(fs.readFileSync(file, 'utf8'), { filename: file })
     for (const file of schemas) JSON.parse(fs.readFileSync(file, 'utf8'))
