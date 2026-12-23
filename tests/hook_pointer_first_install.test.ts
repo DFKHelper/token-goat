@@ -181,6 +181,15 @@ describe('a first install leaves the pointer copy beside the host shim', () => {
       expect(fs.existsSync(copyBeside(shim()))).toBe(false)
     })
   }
+  it('hermes: an install that fails after the shim was written removes the shim and names it nowhere', () => {
+    // A folder where plugin.yaml belongs stops the install one write after the shim; the refused config.yaml of the row above stops it before any write.
+    fs.mkdirSync(path.join(TMP, 'hermes-home', 'plugins', 'token-goat', 'plugin.yaml'), { recursive: true })
+    expect(() => installHermes()).toThrow(/plugin\.yaml/)
+    expect(fs.existsSync(hermesHookScriptPath())).toBe(false)
+    expect(fs.existsSync(copyBeside(hermesHookScriptPath()))).toBe(false)
+    const home = hookPointerPath()
+    if (fs.existsSync(home)) expect(fs.readFileSync(home, 'utf8')).not.toContain(path.basename(hermesHookScriptPath()))
+  })
   it('hermes: a repair that rewrites a removed shim writes the copy beside it', () => {
     installHermes()
     fs.rmSync(copyBeside(hermesHookScriptPath()), { force: true })
