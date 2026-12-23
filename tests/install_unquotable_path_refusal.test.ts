@@ -60,7 +60,9 @@ function readAllText(dir: string): string {
 // Provenance: HAND-DERIVED: each refused home holds a character quoteShellPath refuses on win32.
 describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a hook command cannot carry', () => {
   let scratch: string
+  let cwdDir: string
   let home: string
+  let savedCwd: string
   let savedEnv: Record<string, string | undefined>
   let savedExitCode: typeof process.exitCode
   let restoreEntry: (() => void) | undefined
@@ -68,6 +70,10 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
 
   beforeEach(() => {
     scratch = mkdtempSync(path.join(os.tmpdir(), 'fx3b-home-'))
+    cwdDir = path.join(scratch, 'cwd')
+    mkdirSync(cwdDir)
+    savedCwd = process.cwd()
+    process.chdir(cwdDir)
     savedEnv = Object.fromEntries(HOME_VARS.map((name) => [name, process.env[name]]))
     savedExitCode = process.exitCode
     output = ''
@@ -81,6 +87,7 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     vi.restoreAllMocks()
     restoreEntry?.()
     restoreEntry = undefined
+    process.chdir(savedCwd)
     for (const name of HOME_VARS) {
       const value = savedEnv[name]
       if (value === undefined) delete process.env[name]

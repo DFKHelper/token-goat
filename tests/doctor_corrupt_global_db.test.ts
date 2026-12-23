@@ -15,10 +15,13 @@ const GARBAGE = 'this is not sqlite at all, it is just text standing where a dat
 describe('doctor with a corrupt global.db', () => {
   let home: string
   let root: string
+  let savedCwd: string
 
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-corrupt-home-'))
     root = fs.mkdtempSync(path.join(os.tmpdir(), '.tg-doctor-corrupt-root-'))
+    savedCwd = process.cwd()
+    process.chdir(root)
     vi.stubEnv('TOKEN_GOAT_HOME', home)
     vi.stubEnv('LOCALAPPDATA', home)
     vi.stubEnv('XDG_DATA_HOME', home)
@@ -37,10 +40,11 @@ describe('doctor with a corrupt global.db', () => {
     vi.restoreAllMocks()
     closeAllDbs()
     clearUpdateCheck()
+    process.chdir(savedCwd)
     vi.unstubAllEnvs()
     _resetDataDirCacheForTesting()
-    fs.rmSync(home, { recursive: true, force: true })
-    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
   it('checkNativeHooks and checkSavingsReceipt degrade instead of throwing', () => {
