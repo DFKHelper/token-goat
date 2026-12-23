@@ -85,6 +85,7 @@ wait_legs() {
     wait -n -p fin "${pid_of[@]}" || rc=$?
     if [[ -n "$HARD_PID" && "$fin" == "$HARD_PID" ]]; then
       wait "$HARD_PID" 2>/dev/null || true
+      HARD_PID=""
       # Only a fired watchdog writes the flag; an exit without it is an early death, restarted once.
       if [[ ! -e "$HARD_FLAG" && "$HARD_EARLY" -eq 0 ]]; then
         HARD_EARLY=1
@@ -93,7 +94,6 @@ wait_legs() {
         pid_of[hardstop]=$HARD_PID
         continue
       fi
-      HARD_PID=""
       HARD_FIRED=1
       stop_all_legs
       cap_stop_time
