@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Lints each PATH argument as its own eslint shard and fails when any shard fails. One eslint over the whole tree is the slow lane; the shards run the same rules, typed ones included, side by side.
 import { spawn } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ESLINT = path.join(ROOT, 'node_modules', 'eslint', 'bin', 'eslint.js')
+const CACHE_DIR = path.join(ROOT, 'node_modules', '.cache', 'eslint')
 // limit: max 3 eslint processes at once (each holds a TS program); revisit-when: shard peak memory < 500 MB
 const MAX_SHARDS = 3
 const live = new Set()
@@ -28,8 +30,10 @@ function runShard(target) {
       live.delete(child)
       resolve({ target, code, output: output + extra })
     }
+    mkdirSync(CACHE_DIR, { recursive: true })
+    const cacheFile = path.join(CACHE_DIR, `${target.replaceAll(/[^a-zA-Z0-9._-]+/g, '_')}.eslintcache`)
     // owner: runShard; dies when eslint exits, or when SIGINT or SIGTERM ends it through live.
-    const child = spawn(process.execPath, [ESLINT, target], { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [ESLINT, '--cache', '--cache-strategy', 'content', '--cache-location', cacheFile, target], { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     live.add(child)
     child.stdout.on('data', (chunk) => { output += chunk })
     child.stderr.on('data', (chunk) => { output += chunk })

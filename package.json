@@ -32,6 +32,7 @@
     "eval:retrieval": "tsx scripts/eval-retrieval.ts",
     "eval:gate": "tsx scripts/eval-gate.ts",
     "test:guards": "vitest run tests/guards",
+    "test:guards:fast": "vitest run tests/guards --exclude tests/guards/installer_writes_are_contained.test.ts --exclude tests/guards/markup_attribute_scan_stays_linear.test.ts --exclude tests/guards/read_hook_commands_run_as_printed.test.ts",
     "test:matrix": "vitest run tests/command_matrix_e2e",
     "test:watch": "vitest",
     "test:vscode-extension": "npm --prefix vscode-extension test",

@@ -28,7 +28,7 @@ describe('resolveMaxWorkers', () => {
   // The exact shapes CI runs on. Each must resolve to the value the suite was last green on.
   it.each([
     ['windows-latest', 'win32', 4, 16, 4],
-    ['ubuntu-latest', 'linux', 4, 16, 6],
+    ['ubuntu-latest', 'linux', 4, 16, 4],
     ['macos-latest', 'darwin', 4, 16, 4],
     ['macos-latest (3-vCPU)', 'darwin', 3, 7, 3],
   ])('%s keeps its known-stable worker count', (_label, platform, cpus, gb, expected) => {
@@ -56,7 +56,7 @@ describe('resolveMaxWorkers', () => {
   it('never returns fewer workers than the platform base', () => {
     for (const platform of ['win32', 'linux', 'darwin']) {
       for (const cpus of [1, 2, 4, 8, 16, 17, 26, 128]) {
-        const expectedMin = platform === 'win32' ? 4 : platform === 'darwin' ? Math.min(6, Math.max(2, cpus)) : 6
+        const expectedMin = platform === 'win32' ? 4 : Math.min(6, Math.max(2, cpus))
         expect(resolveMaxWorkers(platform, cpus, 128)).toBeGreaterThanOrEqual(expectedMin)
       }
     }
@@ -133,7 +133,7 @@ describe('idleForRun', () => {
   it('does not narrow a CI run, where a sample taken during the job setup reads busy', () => {
     expect(idleForRun({ CI: 'true' }, 1)).toBeUndefined()
     // the 4-vCPU linux shape with a 1-core sample: narrowed to 1 locally, the width 6 on CI
-    expect(resolveMaxWorkers('linux', 4, 16, idleForRun({ CI: 'true' }, 1))).toBe(6)
+    expect(resolveMaxWorkers('linux', 4, 16, idleForRun({ CI: 'true' }, 1))).toBe(4)
   })
 
   it('keeps the idle narrowing on a local run, with or without an empty CI variable', () => {

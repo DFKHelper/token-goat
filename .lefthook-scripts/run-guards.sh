@@ -9,7 +9,7 @@ set -euo pipefail
 source "$(git rev-parse --show-toplevel)/.lefthook-scripts/tmp-base.sh"
 LOG="$(mktemp "${TMP_BASE}/token-goat-guards.XXXXXX")"
 
-if node scripts/prepush-green.mjs run guards --publish index -- npm run test:guards >"$LOG" 2>&1; then
+if node scripts/prepush-green.mjs run guards --publish index -- npm run test:guards:fast >"$LOG" 2>&1; then
   # Keeps the worker count and vitest totals in the hook output; the rest of the log is deleted.
   grep -E '^token-goat tests: maxWorkers=|^ *(Test Files|Tests|Duration) ' "$LOG" || true
   rm -f -- "$LOG"

@@ -22,8 +22,8 @@ export function resolveMaxWorkers(platform: string, cpus: number, memoryGb: numb
     if (!Number.isNaN(parsed) && parsed > 0) return parsed
   }
   const base = platform === 'win32' ? WORKER_CEILING_WIN32 : cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB ? 6 : WORKER_CEILING
-  // macOS CI runners have 3-4 vCPUs and 7 GB RAM; 6 forks oversubscribe them and stall shards.
-  const width = platform === 'darwin' ? Math.min(base, Math.max(2, cpus)) : base
+  // Hosted Linux and macOS CI runners have 3-4 vCPUs; 6 forks oversubscribe them and stall shards.
+  const width = platform === 'darwin' || platform === 'linux' ? Math.min(base, Math.max(2, cpus)) : base
   return narrowToIdle(width, idleCpus)
 }
 
