@@ -1,6 +1,6 @@
 /** Install / uninstall token-goat's hooks in Claude Code settings. Ports the `patch_settings_json` / `unpatch_settings_json` slice of `install.py` to TypeScript. Claude Code reads hook wiring from `~/.claude/settings.json` (user scope) or `<project>/.claude/settings.json` (project scope). Each token-goat hook is a `{ type: "command", command: ... }` entry under the matching event key, where the command invokes the generated shim at {@link claudeHookScriptPath} via {@link hookCommandFor} — `"<node>" "<shim>" <event> "<entry>"`. Going through the shim rather than the bare `token-goat hook <event>` PATH lookup buys two things: the shim's in-process fast path imports `dist/token-goat-hook.mjs` and calls `relayInProcess` directly instead of spawning a second process, and naming the node binary explicitly skips the npm bin wrapper (on Windows, a `cmd.exe` layer) that a PATH lookup would pay for on every single hook. Measured at ~480ms → ~324ms per invocation. Writes go through {@link atomicWriteText}; an absent settings file is created with only the hooks section. Installation is idempotent — re-running never duplicates an entry — and uninstall removes only token-goat's own entries plus the generated shim, leaving any user-authored hooks intact. */
 
-import { registerHookShim } from './hook_pointer.js'
+import { registerHookShim, removeHookShimPointer } from './hook_pointer.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -20,6 +20,7 @@ import {
   nativeHookBinary,
   nativeHookCommandLine,
   parseNativeInvocation,
+  refreshHookPointer,
   splitHookCommand,
   type WiredHookEntry,
 } from './native_hook.js'
@@ -359,7 +360,12 @@ function groupHasTokenGoat(
 /** Install token-goat hooks into the `scope` settings file. Reads the existing settings (creating an empty doc when absent), adds any missing current-format token-goat hook entries under each mapped event key, and writes the result atomically. A legacy-only entry for an event key (see {@link LEGACY_COMMAND_MARKERS}) does not count as already installed -- it is stripped and replaced with the current command, so an upgrade from a tokenwise/token_goat-era install ends up with exactly one, working, entry per event key rather than a dead leftover sitting next to a new one. `alreadyInstalled` is true when nothing had to change. */
 export function installHooks(scope: HookScope = 'user', opts: { dev?: boolean } = {}): InstallResult {
   assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
-  return withInstallScope(hookScopeRoot(scope), () => installHooksScoped(scope))
+  // Decide before the shim exists: the decision writes the pointer, so a rolled-back shim is never named.
+  nativeHookBinary(process.argv[1])
+  const result = withInstallScope(hookScopeRoot(scope), () => installHooksScoped(scope))
+  // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
+  refreshHookPointer(process.argv[1])
+  return result
 }
 
 /** The confinement root for a hook scope. `'project'` writes `<cwd>/.claude/settings.json`, so the cwd is the root; `'user'` writes under the home directory and is deliberately unconfined, for the dotfiles-symlink reason bridges/project_scope_guard.ts spells out. */
@@ -561,6 +567,7 @@ function uninstallHooksScoped(scope: HookScope): boolean {
     // Declared USER scope explicitly, exactly as the matching write in installHooksScoped is: the shim lives at `~/.claude/hooks/token-goat-shim.cjs` and is shared by both scopes, so under a project-scope uninstall the ambient confinement would refuse to remove it. Removal has to be symmetric with the write or `uninstall --project` leaves the file it installed behind -- which is what the built-bundle matrix caught the first time this was routed through the scope-checked helper without the wrapper. Already-absent is not an error, which is exactly removeFileInScope's contract.
     removedScript = withInstallScope(undefined, () => {
       const removedAny = [scriptPath, claudeLegacyHookScriptPath()].map((p) => removeHookTargetFile(p, { skipConfigs: [settingsPath(scope)] })).some(Boolean)
+      removeHookShimPointer([scriptPath, claudeLegacyHookScriptPath()])
       removeCreatedIfEmpty(path.dirname(scriptPath))
       return removedAny
     })

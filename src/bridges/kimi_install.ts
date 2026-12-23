@@ -1,6 +1,6 @@
 /** Kimi Code CLI (MoonshotAI/kimi-code) install / uninstall writer. `token-goat install --kimi` patches Kimi Code in addition to the base Claude Code install, exactly like `--codex`. This module only ever touches paths under Kimi's own data root, which is `$KIMI_CODE_HOME` when set and `~/.kimi-code` otherwise (`docs/en/configuration/data-locations.md`: "The default data root is `~/.kimi-code/`" and "If you need to move the data directory elsewhere ... set `KIMI_CODE_HOME`"). Four artifacts are installed: - `<root>/hooks/token-goat-shim.cjs` -- {@link KIMI_HOOK_SCRIPT} written to disk. `<root>/hooks/` is Kimi's own documented location for hook scripts (`docs/en/customization/hooks.md` wires its worked example as `node ~/.kimi-code/hooks/block-dangerous-bash.mjs`). The shim is invoked with the absolute Node binary and a baked token-goat entry path rather than a bare `node`/`token-goat` on PATH, same rationale as the Codex and Copilot CLI bridges. Rewritten unconditionally on every install so an upgraded token-goat's shim logic always reaches disk. - `<root>/config.toml` -- `[[hooks]]` entries, one per wired event. That is Kimi's real hook config shape: an array of tables whose schema accepts exactly `event`, `matcher`, `command`, and `timeout` and rejects anything else (`HookDefSchema` is `.strict()` in `packages/agent-core-v2/src/agent/externalHooks/configSection.ts`), which is why nothing else is written into those tables. `matcher` is omitted so each hook matches every target -- Kimi documents an omitted matcher as "matches all", and token-goat's own handlers already filter by tool name. Parsed and serialized with `smol-toml`, the same library `config.ts` uses for token-goat's own config, so no TOML is hand-rolled. Every other key in the file is preserved verbatim, and a timestamped `.bak` is written before any in-place edit. - `<root>/AGENTS.md` -- the shared routing-guidance block between `<!-- token-goat-kimi-begin -->` / `<!-- token-goat-kimi-end -->` markers. Kimi reads global instructions from `$KIMI_CODE_HOME/AGENTS.md` (`docs/en/customization/agents.md`: "Global Kimi-specific instructions can live at `$KIMI_CODE_HOME/AGENTS.md`"). Content outside the markers is always preserved. - `<root>/skills/token-goat/SKILL.md` -- the same gate body as Claude Code's skill, under frontmatter Kimi actually parses. Kimi loads user skills from `$KIMI_CODE_HOME/skills/` (`docs/en/customization/skills.md`), and a directory-form `SKILL.md` **must** declare both `name` and `description` or parsing fails -- so those two fields are written and nothing else. A corrupt-but-recoverable `config.toml` (exists but fails to parse) is never silently clobbered: {@link installKimi} throws {@link KimiConfigParseError} before any write, mirroring `codex_install.ts`'s strict-mode guard. */
 
-import { registerHookShim } from '../hook_pointer.js'
+import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -17,7 +17,7 @@ import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCo
 import { anchoredMarkerPattern } from '../install.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
-import { nativeHookBinary, nativeHookCommandLine, HookCommandRewriteError, hookCommandRewrittenSpan, splitHookCommand, type WiredHookEntry } from '../native_hook.js'
+import { nativeHookBinary, nativeHookCommandLine, HookCommandRewriteError, hookCommandRewrittenSpan, refreshHookPointer, splitHookCommand, type WiredHookEntry } from '../native_hook.js'
 import { KIMI_HOOK_SCRIPT } from './kimi.js'
 import { LEGACY_SHIM_FILE, SHIM_FILE, legacyShimForwarder } from './shim_common.js'
 import { buildGuidanceBlock, buildGuidanceBody, skillDescriptionLine } from './guidance_block.js'
@@ -174,8 +174,11 @@ function kimiArtifactPaths(): string[] {
 /** Install the Kimi Code CLI integration. */
 export function installKimi(): KimiInstallResult {
   const paths = kimiArtifactPaths()
-  return recordCreatedBy(paths, () =>
+  const result = recordCreatedBy(paths, () =>
     undoCreatedOnFailure(paths, () => verifiedInstall([kimiConfigPath()], installKimiFiles)))
+  // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
+  refreshHookPointer(process.argv[1])
+  return result
 }
 
 function kimiRewriteRefusal(span: string, command: string): HookCommandRewriteError {
@@ -286,6 +289,7 @@ export function uninstallKimi(): boolean {
       // best-effort, same rationale as the skill directory above
     }
   }
+  removeHookShimPointer([kimiHookScriptPath(), kimiLegacyHookScriptPath()])
 
   // The timestamped backups of this config are token-goat's own litter, so they leave with it.
   removeCreatedBackups(configPath)

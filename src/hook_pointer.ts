@@ -245,6 +245,13 @@ export function removeLegacyShimPointer(dir: string, home: string = dataDir()): 
   }
 }
 
+/** Removes the pointer copy beside a host shim once none of `shims` (all in one folder) is still on disk. Returns nothing: the copy is repair data, so its removal never makes an uninstall report a removal. */
+export function removeHookShimPointer(shims: readonly string[]): void {
+  const [first] = shims
+  if (first === undefined || shims.some((shim) => fs.existsSync(shim))) return
+  removeFileInScope(path.join(path.dirname(first), HOOK_SHIM_POINTER_FILE))
+}
+
 export interface HookBrokenEvent {
   readonly time: string
   readonly route: string
