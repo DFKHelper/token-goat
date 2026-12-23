@@ -111,7 +111,7 @@ describe('busy servers', () => {
     }
   })
 
-  // CI caught the back-to-back test above turning away 3 to 5 of 25 calls on Windows: the server stayed busy until its answer had drained, and a caller that had already read it could reconnect first. A caller that stops reading stretches that window without limit, so it makes the case deterministic.
+  // CI's request loop started after dispatch, so slow CLI execution could consume its full retry window before the reply began. Pause the reader after reply bytes arrive, then try the next call once.
   it('serves the next call while an earlier caller is still reading its answer', async () => {
     const sb = sandbox()
     startServer(sb, 0)
@@ -122,8 +122,16 @@ describe('busy servers', () => {
     const big: Record<string, string> = {}
     for (let i = 0; i < keys; i++) big[`k${i}`] = `${'v'.repeat(60)}${i}`
     fs.writeFileSync(path.join(sb.proj, 'big.json'), JSON.stringify({ big }))
-    const slow = rawRequest(distEndpoint(sb, 0), readServerKey(sb.dataDir) as Buffer, { kind: 'cli', argv: ['json-query', 'big.json', 'big'], env: sb.env, cwd: sb.proj }, { stall: true })
+    let markStalled: () => void = () => undefined
+    const stalled = new Promise<void>((resolve) => (markStalled = resolve))
+    const slow = rawRequest(
+      distEndpoint(sb, 0),
+      readServerKey(sb.dataDir) as Buffer,
+      { kind: 'cli', argv: ['json-query', 'big.json', 'big'], env: sb.env, cwd: sb.proj },
+      { stallAfterBytes: 64 * 1024, onStalled: markStalled },
+    )
     await slow.dispatched
+    await stalled
     const driver = path.join(sb.base, 'until-served.mjs')
     fs.writeFileSync(
       driver,
@@ -132,23 +140,10 @@ describe('busy servers', () => {
         'const [clientPath, input] = process.argv.slice(2)',
         'const { callServer } = await import(pathToFileURL(clientPath).href)',
         'const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined))',
-        // The slow request's command takes a moment to run, and the slot is rightly busy until it has, so the call is retried until it is served or the deadline passes. Matching the sibling test above, handshakeMs is raised past its 150ms fallback default so a loaded CI runner does not fail a test that is about whether a stalled reader blocks the next caller, not handshake latency tuning.
-        'const started = Date.now()',
-        'const deadline = started + 25000',
-        'const tally = {}',
-        'let served = false',
-        'let firstServedMs = null',
-        'while (!served && Date.now() < deadline) {',
-        "  const reply = await callServer({ kind: 'hook', event: 'pre_tool_use', input, elapsedMs: performance.now(), env, cwd: process.cwd() }, { handshakeMs: 10000 })",
-        "  const kind = reply === undefined ? 'undefined' : typeof reply === 'string' ? reply : 'served'",
-        '  tally[kind] = (tally[kind] ?? 0) + 1',
-        '  served = reply !== undefined',
-        '  if (served) firstServedMs = Date.now() - started',
-        '  if (!served) await new Promise((r) => setTimeout(r, 200))',
-        '}',
-        // Diagnostic for the next CI run: how the window was spent (attempts by outcome, and when the first served answer arrived), so a miss names whether the slot stayed busy or never answered.
-        "process.stderr.write(JSON.stringify({ served, firstServedMs, elapsedMs: Date.now() - started, tally }) + '\\n')",
-        'process.stdout.write(String(served))',
+        // The higher handshake allowance isolates response-drain behavior from handshake latency tuning.
+        "const reply = await callServer({ kind: 'hook', event: 'pre_tool_use', input, elapsedMs: performance.now(), env, cwd: process.cwd() }, { handshakeMs: 10000 })",
+        "process.stderr.write(JSON.stringify({ served: reply !== undefined }) + '\\n')",
+        'process.stdout.write(String(reply !== undefined))',
         '',
       ].join('\n'),
     )

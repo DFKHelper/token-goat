@@ -918,7 +918,6 @@ export function getTelemetryDb(dbPath: string, busyTimeoutMs: number): SqliteDat
     conn.pragma(WAL_SIZE_LIMIT_PRAGMA)
     if (String(conn.pragma('journal_mode', { simple: true })).toLowerCase() === 'wal') {
       conn.pragma('synchronous = NORMAL')
-      conn.pragma('wal_autocheckpoint = 0')
     }
   } catch (e) {
     try {

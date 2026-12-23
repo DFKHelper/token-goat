@@ -66,7 +66,15 @@ describe('Indexed File >80% Read Nudge & bash-output --verify-last-write', () =>
         expect(getFileEntry(imagePath)).not.toBeNull()
 
         const imageOutput = preReadHandler({ ...event1, toolInput: { file_path: imagePath } })
-        expect({ imagePath, hookType: imageOutput.hookType }).toEqual({ imagePath, hookType: 'pass' })
+        const imageText = JSON.stringify(imageOutput)
+        if (imageExt === 'ico') {
+          expect(imageOutput.hookType, imagePath).toBe('pass')
+          expect(imageText, imagePath).not.toContain('Image gate:')
+        } else {
+          expect(imageOutput.hookType, imagePath).toBe('deny')
+          expect(imageText, imagePath).toContain('Image gate:')
+        }
+        expect(imageText, imagePath).not.toContain('token-goat has this file indexed')
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })

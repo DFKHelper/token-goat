@@ -171,6 +171,7 @@ describe('applyIndexingPriority', () => {
       expect(setPriority).toHaveBeenCalledWith(424242, os.constants.priority.PRIORITY_BELOW_NORMAL)
       expect(execFileSync).toHaveBeenCalledWith('ionice', ['-c', '3', '-p', '424242'], {
         timeout: 250,
+        killSignal: 'SIGKILL',
         stdio: 'ignore',
       })
     } finally {
