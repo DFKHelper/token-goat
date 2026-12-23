@@ -478,8 +478,8 @@ afterAll(() => {
 
 // The hook's own stop path, run for real: a temp copy of .lefthook-scripts and scripts, with the four leg scripts replaced by stubs that sleep for a set time and record their pid. The seam is the copy; nothing in the hook is stubbed but the legs.
 describe('the hard stop ends the legs of a real hook run', () => {
-  // The stub rows start a sleep tagged with RUN_TAG, so this sweep ends a stub a hook left running even when the row's own checks miss it.
-  afterEach(() => endTreesCarryingTag(RUN_TAG))
+  // The stub rows start a sleep tagged with RUN_TAG, so this sweep ends a stub a hook left running even when the row's own checks miss it. It runs once after the describe, not after each row: each run lists every process on the host through PowerShell, which costs seconds per row. A stub a row leaves unrecorded runs until then; the row's own afterEach ends the legs it records.
+  afterAll(() => endTreesCarryingTag(RUN_TAG))
 
   // The rows below are gated on HOOK_BASH_HAS_ASSOC: the hook cannot start on a bash without associative arrays.
   const bashAvailable = (process.platform !== 'win32' || existsSync(GIT_BASH)) && HOOK_BASH_HAS_ASSOC
