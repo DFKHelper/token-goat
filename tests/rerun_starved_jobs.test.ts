@@ -36,6 +36,19 @@ describe('rerun-starved-jobs', () => {
     expect(decideRerun(RUN, [{ name: 'test-macos (5)', conclusion: 'cancelled' }, SUMMARY], RUN.head_sha).rerun).toBe(false)
   })
 
+  it('does not take a job that failed without steps for one that never got a runner', () => {
+    const out = decideRerun(RUN, [{ name: 'test-linux (1)', conclusion: 'failure', steps: [] }, SUMMARY], RUN.head_sha)
+    expect(out).toEqual({ rerun: false, reason: 'no job was left without a runner' })
+  })
+
+  it('leaves a run alone when only its summary failed', () => {
+    expect(decideRerun(RUN, [PASSED, SUMMARY], RUN.head_sha)).toEqual({ rerun: false, reason: 'no job was left without a runner' })
+  })
+
+  it('does not count a skipped job as a failure of its own', () => {
+    expect(decideRerun(RUN, [STARVED, { name: 'lint', conclusion: 'skipped', steps: [] }, SUMMARY], RUN.head_sha).rerun).toBe(true)
+  })
+
   it('never revives a superseded run, a cancelled run, or one out of attempts', () => {
     const jobs = [STARVED, SUMMARY]
     expect(decideRerun(RUN, jobs, 'newer').reason).toBe('a newer commit is on the branch')
@@ -46,9 +59,11 @@ describe('rerun-starved-jobs', () => {
 
   it('follows the CI workflow by its real name and its real summary job', () => {
     const ci = loadYaml(fs.readFileSync(path.join(workflows, 'ci.yml'), 'utf8')) as { name: string; jobs: Record<string, { if?: string; needs?: string[] }> }
-    const rerun = loadYaml(fs.readFileSync(path.join(workflows, 'rerun-starved-jobs.yml'), 'utf8')) as { on: { workflow_run: { workflows: string[]; branches: string[] } } }
+    const rerun = loadYaml(fs.readFileSync(path.join(workflows, 'rerun-starved-jobs.yml'), 'utf8')) as { on: { workflow_run: { workflows: string[]; branches: string[] } }; concurrency: { group: string; 'cancel-in-progress': boolean }; jobs: { rerun: { if: string } } }
     expect(rerun.on.workflow_run.workflows).toEqual([ci.name])
     expect(rerun.on.workflow_run.branches).toEqual(['main'])
+    expect(rerun.jobs.rerun.if).toBe("github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event == 'push'")
+    expect(rerun.concurrency).toEqual({ group: 'rerun-starved-${{ github.event.workflow_run.id }}', 'cancel-in-progress': false })
     expect(ci.jobs['test']?.needs).toContain('test-macos')
   })
 

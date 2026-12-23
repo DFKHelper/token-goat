@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# One decision at a time per CI run, so a repeated event cannot ask for the same re-run twice.
+concurrency:
+  group: rerun-starved-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
 jobs:
   rerun:
     # Only a push run: a pull request from a fork can also carry a branch named main.
