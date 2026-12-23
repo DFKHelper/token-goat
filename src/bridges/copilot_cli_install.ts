@@ -1,5 +1,5 @@
 /** Copilot CLI install/uninstall wiring. Copilot's hook config is a standalone JSON file, one file per hook registration (not a shared/merge-heavy config like Codex's config.toml), confirmed against https://docs.github.com/en/copilot/reference/hooks-reference and https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks. Token-goat writes `{ "type": "command", "exec": "...", "args": [...] }` when a verified native client is available, and the shell-command fields `command`, `bash`, and `powershell` otherwise. The file is written to `.github/hooks/token-goat.json` (project scope) or `~/.copilot/hooks/token-goat.json` (user scope). Because the file is entirely token-goat's own (no other tool writes to a file named exactly `token-goat.json` in that directory), this follows pi_install.ts's simpler whole-file overwrite-on-diff pattern rather than Codex's parse/merge pattern -- there is nothing to merge into. It does, however, still `.bak` the config before overwriting it (like Codex/Gemini/OpenClaw), because Copilot's hooks schema supports per-entry fields token-goat writes only some of (`timeoutSec` and `allowedEnvVars` -- see HOOK_TIMEOUT_SEC and ALLOWED_ENV_VARS below) and never touches others of (`cwd`, `env`, `matcher` -- https://docs.github.com/en/copilot/reference/hooks-reference) that a user could plausibly hand-tune; since install always regenerates the whole file from scratch, a hand-edit would otherwise be silently destroyed with no recovery path. */
-import { HOOK_SHIM_POINTER_FILE, registerHookShim, removeLegacyShimPointer } from '../hook_pointer.js'
+import { registerHookShim, removeHookShimPointer, removeLegacyShimPointer } from '../hook_pointer.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -362,11 +362,12 @@ export function releaseCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
   takeCreatedConfig(path.join(hooksDir, HOOKS_CONFIG_FILE))
   const scriptRemoved = removeHookTargetFile(path.join(hooksDir, HOOKS_SCRIPT_FILE))
   const legacyScriptRemoved = removeHookTargetFile(path.join(hooksDir, LEGACY_HOOKS_SCRIPT_FILE))
-  const pointerRemoved = removeFileInScope(path.join(hooksDir, HOOK_SHIM_POINTER_FILE))
+  // The copy beside a shim goes only once no shim is left: a shim another config still names keeps its copy.
+  removeHookShimPointer([path.join(hooksDir, HOOKS_SCRIPT_FILE), path.join(hooksDir, LEGACY_HOOKS_SCRIPT_FILE)])
   const legacyPointer = removeLegacyShimPointer(hooksDir)
   const ownersRemoved = removeFileInScope(ownersPath)
   removeCreatedIfEmpty(hooksDir)
-  return configRemoved || scriptRemoved || legacyScriptRemoved || pointerRemoved || legacyPointer || ownersRemoved
+  return configRemoved || scriptRemoved || legacyScriptRemoved || legacyPointer || ownersRemoved
 }
 
 export function installCopilotCli(opts: CopilotCliScopeOptions = {}): CopilotCliInstallResult {

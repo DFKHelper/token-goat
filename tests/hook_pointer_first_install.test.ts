@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import type * as NodeOs from 'node:os'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ts from 'typescript'
 
 // vi.mock is hoisted: points `~` at a temp dir so no test touches the real home, ~/.codex, ~/.grok or ~/.kimi.
 vi.mock('node:os', async (importOriginal) => {
@@ -20,6 +21,8 @@ import * as os from 'node:os'
 import { installCodex, codexHookScriptPath, uninstallCodex } from '../src/bridges/codex_install.js'
 import { installGrok, grokHookScriptPath, uninstallGrok } from '../src/bridges/grok_install.js'
 import { installKimi, kimiHookScriptPath, uninstallKimi } from '../src/bridges/kimi_install.js'
+import { copilotCliScriptPath, installCopilotCli, uninstallCopilotCli } from '../src/bridges/copilot_cli_install.js'
+import { recordHookConfig } from '../src/bridges/created_configs.js'
 import { claudeHookScriptPath, installHooks, uninstallHooks } from '../src/install.js'
 import { HOOK_SHIM_POINTER_FILE, hookPointerPath } from '../src/hook_pointer.js'
 import { setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
@@ -27,6 +30,7 @@ import { clearModuleCaches } from '../src/reset.js'
 
 // PROVENANCE: FORMAT-DERIVED: the built bundle is the entry an install run from `token-goat install` names (process.argv[1]); globalSetup builds it.
 const BUNDLE = fileURLToPath(new URL('../dist/token-goat.mjs', import.meta.url))
+const SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 
 let TMP = ''
 let origCwd = ''
@@ -87,7 +91,28 @@ const HOSTS: Array<{ host: string; install: () => unknown; uninstall: () => bool
     uninstall: () => uninstallHooks('user'),
     shim: () => claudeHookScriptPath(),
   },
+  { host: 'copilot_cli', install: () => installCopilotCli(), uninstall: () => uninstallCopilotCli(), shim: () => copilotCliScriptPath() },
 ]
+
+/** The `registerHookShim` calls under src/: the harness each names as a string literal, and the file:line of any call whose first argument is not one. */
+function registeredShimHarnesses(): { names: string[]; unnamed: string[] } {
+  const names: string[] = []
+  const unnamed: string[] = []
+  for (const rel of fs.readdirSync(SRC_DIR, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))) {
+    const file = path.join(SRC_DIR, rel)
+    const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'registerHookShim') {
+        const [first] = node.arguments
+        if (first !== undefined && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) names.push(first.text)
+        else unnamed.push(`${rel.split(path.sep).join('/')}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+  }
+  return { names, unnamed }
+}
 
 describe('a first install leaves the pointer copy beside the host shim', () => {
   for (const { host, install, shim } of HOSTS) {
@@ -145,5 +170,29 @@ describe('a project-scope install the scope guard refuses writes no pointer', ()
     fs.symlinkSync(outside, path.join(TMP, 'project', '.claude'), 'junction')
     expect(() => installHooks('project', { dev: true })).toThrow()
     expect(fs.existsSync(copyBeside(claudeHookScriptPath()))).toBe(false)
+  })
+})
+
+describe('the Copilot pointer copy follows the shim it sits beside', () => {
+  it('copilot_cli: a second config that still names the shim keeps the shim and the copy beside it', () => {
+    installCopilotCli()
+    const shim = copilotCliScriptPath()
+    const other = path.join(TMP, 'other', 'settings.json')
+    fs.mkdirSync(path.dirname(other), { recursive: true })
+    // Forward slashes: the reference scan matches the path as it is spelled in the file.
+    fs.writeFileSync(other, JSON.stringify({ hooks: { sessionStart: [{ type: 'command', bash: `node ${shim.split(path.sep).join('/')}` }] } }))
+    recordHookConfig(other)
+    expect(fs.existsSync(copyBeside(shim)), 'premise: the install wrote the copy beside the shim').toBe(true)
+    uninstallCopilotCli()
+    expect(fs.existsSync(shim), 'premise: the other config keeps the shim').toBe(true)
+    expect(fs.existsSync(copyBeside(shim)), 'the copy went while the shim it sits beside is still on disk').toBe(true)
+  })
+})
+
+describe('every harness that registers a shim is covered by the uninstall rows', () => {
+  it('the registerHookShim calls under src/ name exactly the hosts in HOSTS', () => {
+    const { names, unnamed } = registeredShimHarnesses()
+    expect(unnamed, 'a registerHookShim call whose first argument is not a string literal').toEqual([])
+    expect([...new Set(names)].sort()).toEqual(HOSTS.map((h) => h.host).sort())
   })
 })
