@@ -29,7 +29,8 @@ describe('resolveMaxWorkers', () => {
   it.each([
     ['windows-latest', 'win32', 4, 16, 4],
     ['ubuntu-latest', 'linux', 4, 16, 6],
-    ['macos-latest', 'darwin', 4, 16, 6],
+    ['macos-latest', 'darwin', 4, 16, 4],
+    ['macos-latest (3-vCPU)', 'darwin', 3, 7, 3],
   ])('%s keeps its known-stable worker count', (_label, platform, cpus, gb, expected) => {
     expect(resolveMaxWorkers(platform, cpus, gb)).toBe(expected)
   })
@@ -55,7 +56,8 @@ describe('resolveMaxWorkers', () => {
   it('never returns fewer workers than the platform base', () => {
     for (const platform of ['win32', 'linux', 'darwin']) {
       for (const cpus of [1, 2, 4, 8, 16, 17, 26, 128]) {
-        expect(resolveMaxWorkers(platform, cpus, 128)).toBeGreaterThanOrEqual(platform === 'win32' ? 4 : 6)
+        const expectedMin = platform === 'win32' ? 4 : platform === 'darwin' ? Math.min(6, Math.max(2, cpus)) : 6
+        expect(resolveMaxWorkers(platform, cpus, 128)).toBeGreaterThanOrEqual(expectedMin)
       }
     }
   })
