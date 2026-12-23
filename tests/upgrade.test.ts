@@ -383,11 +383,37 @@ describe('performUpgrade', () => {
   const calls = (): unknown[][] => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as unknown[]) : []
   const npm = (): { file: string; prefix: string[] } => ({ file: process.execPath, prefix: [fakeNpm] })
 
-  it('installs, then runs install from the NEW copy rather than the old in-process code', async () => {
+  it('installs, then runs install and doctor --repair from the NEW copy with recursion guard', async () => {
     const onSync = vi.fn(async () => undefined)
     expect(await performUpgrade(onSync, npm())).toEqual({ ok: true })
-    expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install']])
+    expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install'], ['launcher', 'doctor', '--repair']])
+    const repairCall = spawnSyncCalls.list.find((a) => Array.isArray(a[1]) && (a[1] as string[]).includes('doctor'))
+    expect(repairCall, 'doctor --repair was not spawned').toBeDefined()
+    const repairOpts = (repairCall![2] ?? {}) as { env?: Record<string, string | undefined> }
+    expect(repairOpts.env?.['TG_SKIP_UPGRADE_IN_REPAIR'], 'recursion guard env was not passed').toBe('1')
     expect(onSync).not.toHaveBeenCalled()
+  })
+
+  it('keeps upgrade ok and warns when doctor --repair exits non-zero', async () => {
+    const repairOnlyLauncher = [
+      "import fs from 'node:fs'",
+      "const a = process.argv.slice(2)",
+      "fs.appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify(['launcher', ...a]) + '\\n')",
+      "process.exit(a[0] === 'doctor' ? 2 : 0)",
+    ].join('\n')
+    fs.writeFileSync(path.join(globalRoot, 'token-goat', 'dist', 'token-goat.mjs'), repairOnlyLauncher)
+    const stderrLines: string[] = []
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      stderrLines.push(args.map(String).join(' '))
+    })
+    try {
+      expect(await performUpgrade(undefined, npm())).toEqual({ ok: true })
+      expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install'], ['launcher', 'doctor', '--repair']])
+      expect(stderrLines.join('\n')).toContain('doctor --repair')
+      expect(stderrLines.join('\n')).toContain('exited 2')
+    } finally {
+      errSpy.mockRestore()
+    }
   })
 
   it('reports a failed install and syncs nothing', async () => {

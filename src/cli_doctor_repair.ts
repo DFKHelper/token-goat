@@ -344,26 +344,28 @@ export async function runDoctorRepair(opts?: {
     // Non-fatal if queue or db unavailable
   }
 
-  // 7. Check for pending updates and upgrade if available; a dev checkout is reported, never replaced.
+  // 7. Check for pending updates and upgrade if available; a dev checkout is reported, never replaced. Skipped when invoked by performUpgrade() itself so upgrade -> doctor --repair cannot recurse.
   let upgradeRan = false
-  try {
-    const upgrade = await import('./cli_upgrade.js')
-    // Offline or an unreachable registry installs nothing, not an error: the rest of the repair still ran.
-    const update = await upgrade.checkUpdateStatus(2500)
-    const decision = upgrade.currentUpgradeDecision(update)
-    if (decision === 'dev-checkout') {
-      repairs.push(`Update available (v${update.current} -> v${update.latest}). This token-goat runs from a development checkout, so it was not replaced; run: ${upgrade.DEV_CHECKOUT_ADVICE}`)
-    } else if (decision === 'install') {
-      // performUpgrade retires strays itself, so retirement here runs only when no upgrade ran: never twice.
-      upgradeRan = true
-      const outcome = await upgrade.performUpgrade()
-      // Without npm, performUpgrade returns before its own retirement, so the repair below retires instead.
-      if (outcome.ok === false && outcome.noNpm === true) upgradeRan = false
-      if (outcome.ok) repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
-      else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
+  if (process.env['TG_SKIP_UPGRADE_IN_REPAIR'] !== '1') {
+    try {
+      const upgrade = await import('./cli_upgrade.js')
+      // Offline or an unreachable registry installs nothing, not an error: the rest of the repair still ran.
+      const update = await upgrade.checkUpdateStatus(2500)
+      const decision = upgrade.currentUpgradeDecision(update)
+      if (decision === 'dev-checkout') {
+        repairs.push(`Update available (v${update.current} -> v${update.latest}). This token-goat runs from a development checkout, so it was not replaced; run: ${upgrade.DEV_CHECKOUT_ADVICE}`)
+      } else if (decision === 'install') {
+        // performUpgrade retires strays itself, so retirement here runs only when no upgrade ran: never twice.
+        upgradeRan = true
+        const outcome = await upgrade.performUpgrade()
+        // Without npm, performUpgrade returns before its own retirement, so the repair below retires instead.
+        if (outcome.ok === false && outcome.noNpm === true) upgradeRan = false
+        if (outcome.ok) repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
+        else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
+      }
+    } catch (e) {
+      errors.push(`Upgrade check failed: ${e instanceof Error ? e.message : String(e)}`)
     }
-  } catch (e) {
-    errors.push(`Upgrade check failed: ${e instanceof Error ? e.message : String(e)}`)
   }
 
   if (!upgradeRan) {

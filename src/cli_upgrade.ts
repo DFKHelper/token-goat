@@ -412,6 +412,15 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
   if (launcher) {
     const sync = spawnSync(process.execPath, [launcher, 'install'], { stdio: 'inherit', windowsHide: true })
     if (sync.status !== 0) return { ok: false, message: `the new version installed, but \`token-goat install\` failed (exit code ${sync.status ?? 'unknown'}). Run \`token-goat install\` to finish.` }
+    console.log(`Running doctor repairs across configured harnesses and stray processes...`)
+    const repair = spawnSync(process.execPath, [launcher, 'doctor', '--repair'], {
+      stdio: 'inherit',
+      windowsHide: true,
+      env: { ...process.env, TG_SKIP_UPGRADE_IN_REPAIR: '1' },
+    })
+    if (repair.status !== 0) {
+      console.error(`token-goat: the new version installed and synced hooks, but \`token-goat doctor --repair\` exited ${repair.status ?? 'unknown'}. Run \`token-goat doctor --repair\` to finish.`)
+    }
     return { ok: true }
   }
   try {
