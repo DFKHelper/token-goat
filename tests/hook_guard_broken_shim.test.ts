@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { buildGuardedCommand, type GuardShell } from '../src/hook_guard.js'
+import { spawnOwned } from '../src/process_tree.js'
 import { powerShellCommandArgs, resolvePowerShell, resolveWindowsBash } from '../src/shell.js'
 import { killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
 
@@ -96,7 +97,31 @@ afterAll(() => {
   if (root !== '') fs.rmSync(root, { recursive: true, force: true })
 })
 
-function run(
+interface RunResult {
+  status: number | null
+  stdout: string
+  stderr: string
+  bytes: Buffer
+  marker: string
+}
+
+// Caps the children this file runs at once: the rows run concurrently, and each spawn takes a slot before it starts.
+const SLOT_LIMIT = 4
+let slotsFree = SLOT_LIMIT
+const slotWaiters: Array<() => void> = []
+async function withSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (slotsFree > 0) slotsFree -= 1
+  else await new Promise<void>((resume) => slotWaiters.push(resume))
+  try {
+    return await task()
+  } finally {
+    const next = slotWaiters.shift()
+    if (next !== undefined) next()
+    else slotsFree += 1
+  }
+}
+
+async function run(
   shell: GuardShell,
   shimText: string | undefined,
   exeText?: string,
@@ -104,7 +129,7 @@ function run(
   psProgram?: string,
   input = '{}',
   extra: { env?: Record<string, string>; pathFirst?: string } = {},
-) {
+): Promise<RunResult> {
   const dir = path.join(root, `c${String(n++)}`)
   fs.mkdirSync(dir)
   const shim = path.join(dir, 'shim.cjs')
@@ -131,17 +156,38 @@ function run(
     psDir,
   ]
   const pathDirs = extra.pathFirst === undefined ? shellDirs : [extra.pathFirst, ...shellDirs]
-  const r = spawnSync(p.program, p.args(shell === 'powershell' ? psPrefix + command : command), {
-    env: { ...process.env, ...extra.env, PATH: pathDirs.join(path.delimiter) },
-    encoding: 'buffer',
-    timeout: 60_000,
-    windowsHide: true,
-    cwd: dir,
-    input: Buffer.from(input),
-    windowsVerbatimArguments: p.verbatim === true,
-  })
-  const [stdout, stderr] = [r.stdout.toString('utf8'), r.stderr.toString('utf8')]
-  return { status: r.status, stdout, stderr, bytes: r.stdout, marker }
+  return withSlot(
+    () =>
+      new Promise<RunResult>((resolve, reject) => {
+        const owned = spawnOwned(p.program, p.args(shell === 'powershell' ? psPrefix + command : command), {
+          env: { ...process.env, ...extra.env, PATH: pathDirs.join(path.delimiter) },
+          windowsHide: true,
+          cwd: dir,
+          windowsVerbatimArguments: p.verbatim === true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+        const { child } = owned
+        // Ends the shell with everything it started, as the row's own time limit; the exit of this process does the same.
+        const limit = setTimeout(() => owned.kill(), 60_000)
+        const out: Buffer[] = []
+        const err: Buffer[] = []
+        child.stdout?.on('data', (c: Buffer) => out.push(c))
+        child.stderr?.on('data', (c: Buffer) => err.push(c))
+        // A shell that ends before reading its payload closes the pipe early; that is not a failure of the row.
+        child.stdin?.on('error', () => undefined)
+        child.stdin?.end(input)
+        child.on('error', (error) => {
+          clearTimeout(limit)
+          reject(error)
+        })
+        child.on('close', (status: number | null) => {
+          clearTimeout(limit)
+          owned.endLeftovers()
+          const bytes = Buffer.concat(out)
+          resolve({ status, stdout: bytes.toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), bytes, marker })
+        })
+      }),
+  )
 }
 
 describe('a broken Node shim falls through to the safe answer', () => {
@@ -154,8 +200,8 @@ describe('a broken Node shim falls through to the safe answer', () => {
     broken.push('exit 0 null', 'exit 0 number', 'exit 0 bare word', 'exit 0 broken object')
     broken.push('exit 2 null', 'exit 2 number', 'exit 2 bare word', 'exit 2 broken object')
     for (const name of broken) {
-      it(`${name} through ${shell}: safe answer, exit 0, empty stderr`, () => {
-        const o = run(shell, SHIMS[name])
+      it.concurrent(`${name} through ${shell}: safe answer, exit 0, empty stderr`, async () => {
+        const o = await run(shell, SHIMS[name])
         expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
           status: 0,
           stdout: SAFE,
@@ -164,27 +210,27 @@ describe('a broken Node shim falls through to the safe answer', () => {
         expect(fs.existsSync(o.marker), 'the guard leaves its notice').toBe(true)
       })
     }
-    it(`a deliberate exit 2 passes its stderr and stdout through ${shell}`, () => {
-      const o = run(shell, SHIMS['exit 2 block'])
+    it.concurrent(`a deliberate exit 2 passes its stderr and stdout through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['exit 2 block'])
       expect(o.status).toBe(2)
       expect(o.stdout).toBe('{"d":"block"}')
       expect(o.stderr).toContain('blocked: use the other command')
     })
-    it(`an exit 2 with only a message still blocks through ${shell}`, () => {
-      const o = run(shell, SHIMS['exit 2 message only'])
+    it.concurrent(`an exit 2 with only a message still blocks through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['exit 2 message only'])
       expect({ status: o.status, stdout: o.stdout }).toEqual({ status: 2, stdout: '' })
       expect(o.stderr).toContain('blocked: message only')
     })
-    it(`an exit 2 with only a decision on stdout still blocks through ${shell}`, () => {
-      const o = run(shell, SHIMS['exit 2 decision only'])
+    it.concurrent(`an exit 2 with only a decision on stdout still blocks through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['exit 2 decision only'])
       expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
         status: 2,
         stdout: '{"d":"decision only"}',
         stderr: '',
       })
     })
-    it(`an exit 2 whose stdout opens with a space then { still blocks through ${shell}`, () => {
-      const o = run(shell, SHIMS['exit 2 decision after a space'])
+    it.concurrent(`an exit 2 whose stdout opens with a space then { still blocks through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['exit 2 decision after a space'])
       expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
         status: 2,
         stdout: ' {"decision":"block"}',
@@ -196,62 +242,62 @@ describe('a broken Node shim falls through to the safe answer', () => {
       ['exit 0 decision object', 0, '{"decision":"approve"}'],
       ['exit 2 empty object', 2, '{}'],
     ] as const) {
-      it(`${name} is served as it came through ${shell}`, () => {
-        const o = run(shell, SHIMS[name])
+      it.concurrent(`${name} is served as it came through ${shell}`, async () => {
+        const o = await run(shell, SHIMS[name])
         expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({ status, stdout, stderr: '' })
       })
     }
-    it(`an exit 0 with no output is served as an empty answer through ${shell}`, () => {
-      const o = run(shell, SHIMS['exit 0 no output'])
+    it.concurrent(`an exit 0 with no output is served as an empty answer through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['exit 0 no output'])
       expect({ status: o.status, stdout: o.stdout, stderr: o.stderr })
         .toEqual({ status: 0, stdout: '', stderr: '' })
     })
-    it(`a non-ascii answer reaches the host byte for byte through ${shell}`, () => {
-      const o = run(shell, SHIMS['non-ascii answer, exit 0'])
+    it.concurrent(`a non-ascii answer reaches the host byte for byte through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['non-ascii answer, exit 0'])
       expect({ status: o.status, hex: o.bytes.toString('hex') }).toEqual({
         status: 0,
         hex: Buffer.from(NON_ASCII, 'utf8').toString('hex'),
       })
     })
-    it(`a non-ascii multi-line block keeps its bytes and lines through ${shell}`, () => {
-      const o = run(shell, SHIMS['non-ascii multi-line answer, exit 2'])
+    it.concurrent(`a non-ascii multi-line block keeps its bytes and lines through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['non-ascii multi-line answer, exit 2'])
       expect({ status: o.status, hex: o.bytes.toString('hex') }).toEqual({
         status: 2,
         hex: Buffer.from(NON_ASCII_LINES, 'utf8').toString('hex'),
       })
     })
-    it(`a healthy shim answers through ${shell}`, () => {
-      const o = run(shell, SHIMS['healthy'])
+    it.concurrent(`a healthy shim answers through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['healthy'])
       expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
         status: 0,
         stdout: '{"route":"node"}',
         stderr: '',
       })
     })
-    it(`an answer of several lines reaches the host whole through ${shell}`, () => {
-      const o = run(shell, SHIMS['multi-line answer'])
+    it.concurrent(`an answer of several lines reaches the host whole through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['multi-line answer'])
       expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
         status: 0,
         stdout: '{"lines":[\n"one",\n"two"\n]}',
         stderr: '',
       })
     })
-    it(`a native route that fails unread hands the node route its payload through ${shell}`, () => {
-      const o = run(shell, SHIMS['echo the payload it read'], 'process.exit(1)\n', '', undefined, PAYLOAD)
+    it.concurrent(`a native route that fails unread hands the node route its payload through ${shell}`, async () => {
+      const o = await run(shell, SHIMS['echo the payload it read'], 'process.exit(1)\n', '', undefined, PAYLOAD)
       expect({ status: o.status, stderr: o.stderr }).toEqual({ status: 0, stderr: '' })
       expect(JSON.parse(o.stdout)).toEqual({ route: 'node', got: PAYLOAD })
     })
-    it(`limit: a route that drains stdin then fails leaves the next route the safe answer, ${shell}`, () => {
+    it.concurrent(`limit: a route that drains stdin then fails leaves the next route the safe answer, ${shell}`, async () => {
       const reads = "require('fs').readFileSync(0); process.exit(1)\n"
-      const o = run(shell, SHIMS['echo the payload it read'], reads, '', undefined, PAYLOAD)
+      const o = await run(shell, SHIMS['echo the payload it read'], reads, '', undefined, PAYLOAD)
       expect({ status: o.status, stdout: o.stdout, stderr: o.stderr })
         .toEqual({ status: 0, stdout: SAFE, stderr: '' })
     })
   }
   // A console code page that cannot carry the bytes (here 7-bit ASCII) must not alter the route's answer.
-  it.runIf(SHELLS.includes('powershell'))('a non-ascii answer survives a 7-bit console code page', () => {
+  it.runIf(SHELLS.includes('powershell'))('a non-ascii answer survives a 7-bit console code page', async () => {
     const ascii = '[Console]::OutputEncoding = [Text.Encoding]::ASCII; '
-    const o = run('powershell', SHIMS['non-ascii answer, exit 0'], undefined, ascii)
+    const o = await run('powershell', SHIMS['non-ascii answer, exit 0'], undefined, ascii)
     expect({ status: o.status, hex: o.bytes.toString('hex') }).toEqual({
       status: 0,
       hex: Buffer.from(NON_ASCII, 'utf8').toString('hex'),
@@ -274,8 +320,8 @@ describe('a broken Node shim falls through to the safe answer', () => {
     const claim = answer === SAFE ? 'the safe answer, no route starts there' : 'the node route answer'
     it.runIf(WIN && exe !== undefined && fs.existsSync(exe))(
       `with no console attached ${label} gives ${claim}`,
-      () => {
-        const o = run('powershell', SHIMS['healthy'], undefined, NO_CONSOLE, exe)
+      async () => {
+        const o = await run('powershell', SHIMS['healthy'], undefined, NO_CONSOLE, exe)
         expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
           status: 0,
           stdout: answer,
@@ -337,7 +383,7 @@ describe('a broken Node shim falls through to the safe answer', () => {
       ['pre_tool_use', undefined, false],
     ] as const) {
       const who = harness ?? 'a Node-only command'
-      it(`${shell}: plain text on ${event} for ${who} is ${served ? '' : 'not '}served`, () => {
+      it.concurrent(`${shell}: plain text on ${event} for ${who} is ${served ? '' : 'not '}served`, async () => {
         const dir = path.join(root, `pc${String(n++)}`)
         fs.mkdirSync(dir)
         const shim = path.join(dir, 'shim.cjs')
@@ -360,14 +406,14 @@ describe('a broken Node shim falls through to the safe answer', () => {
       })
     }
   }
-  it('runs on at least the sh form', () => {
+  it.concurrent('runs on at least the sh form', async () => {
     expect(SHELLS).toContain('sh')
   })
 })
 
 describe('the sh guard with no hold files runs no route', () => {
   const sh = it.runIf(SHELLS.includes('sh'))
-  sh('a mktemp that always fails gives the safe answer, exit 0, and the route never ran', () => {
+  sh('a mktemp that always fails gives the safe answer, exit 0, and the route never ran', async () => {
     const dir = path.join(root, `nm${String(n++)}`)
     fs.mkdirSync(dir)
     const invoked = path.join(dir, 'mktemp.called')
@@ -376,7 +422,7 @@ describe('the sh guard with no hold files runs no route', () => {
     const route =
       `require('fs').writeFileSync(${JSON.stringify(ran)}, 'ran'); ` +
       `process.stdout.write('not json'); process.exit(2)\n`
-    const o = run('sh', route, undefined, '', undefined, '{}', { pathFirst: dir })
+    const o = await run('sh', route, undefined, '', undefined, '{}', { pathFirst: dir })
     const mktempCalled = fs.existsSync(invoked)
     expect({
       status: o.status,
@@ -392,17 +438,17 @@ describe('the sh guard with no hold files runs no route', () => {
       mktempCalled: true,
     })
   })
-  sh('a TMPDIR naming a missing directory still serves the route answer', () => {
+  sh('a TMPDIR naming a missing directory still serves the route answer', async () => {
     const env = { TMPDIR: path.join(root, 'no-such-dir') }
-    const o = run('sh', SHIMS['healthy'], undefined, '', undefined, '{}', { env })
+    const o = await run('sh', SHIMS['healthy'], undefined, '', undefined, '{}', { env })
     expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
       status: 0,
       stdout: '{"route":"node"}',
       stderr: '',
     })
   })
-  sh('a TMPDIR naming a missing directory still judges a broken route', () => {
-    const o = run('sh', SHIMS['exit 13 and stdout noise'], undefined, '', undefined, '{}', {
+  sh('a TMPDIR naming a missing directory still judges a broken route', async () => {
+    const o = await run('sh', SHIMS['exit 13 and stdout noise'], undefined, '', undefined, '{}', {
       env: { TMPDIR: path.join(root, 'no-such-dir') },
     })
     expect({ status: o.status, stdout: o.stdout, stderr: o.stderr }).toEqual({
@@ -455,7 +501,11 @@ interface MarkerOptions {
 }
 
 // Runs the guard round a route written by `body`; releases the route on reading the marker line on stdout.
-async function runMarkerShim(shell: GuardShell, body: string, opts: MarkerOptions = {}): Promise<MarkerRun> {
+function runMarkerShim(shell: GuardShell, body: string, opts: MarkerOptions = {}): Promise<MarkerRun> {
+  return withSlot(() => runMarkerRound(shell, body, opts))
+}
+
+async function runMarkerRound(shell: GuardShell, body: string, opts: MarkerOptions): Promise<MarkerRun> {
   const dir = path.join(root, `m${String(n++)}`)
   fs.mkdirSync(dir)
   const tmp = path.join(dir, 'tmp')
@@ -512,7 +562,7 @@ const ANSWER = "out('{}')\n"
 
 describe('the async marker through the guard is forwarded at once', () => {
   for (const shell of SHELLS) {
-    it(`${shell}: a leading marker is on the guard's stdout while the route still runs`, async () => {
+    it.concurrent(`${shell}: a leading marker is on the guard's stdout while the route still runs`, async () => {
       const o = await runMarkerShim(shell, `out(${JSON.stringify(MARKER_LINE)}); hold(); ${ANSWER}`)
       const seen = { state: o.state, status: o.status, stdout: o.stdout, stderr: o.stderr, tmpLeft: o.tmpLeft }
       expect(seen).toEqual({
@@ -524,7 +574,7 @@ describe('the async marker through the guard is forwarded at once', () => {
       })
     })
 
-    it(`${shell}: a marker written in two parts is forwarded as one whole line`, async () => {
+    it.concurrent(`${shell}: a marker written in two parts is forwarded as one whole line`, async () => {
       const o = await runMarkerShim(
         shell,
         `out('{"async":'); wait(100); out('true}\\n'); hold(); ${ANSWER}`,
@@ -536,7 +586,7 @@ describe('the async marker through the guard is forwarded at once', () => {
       })
     })
 
-    it(`${shell}: a route failing after the marker gives the marker alone, exit 0, no next route`, async () => {
+    it.concurrent(`${shell}: a route failing after the marker gives the marker alone, exit 0, no next route`, async () => {
       const body =
         `out(${JSON.stringify(MARKER_LINE)}); out('part'); process.stderr.write('noise\\n'); process.exit(13)\n`
       const o = await runMarkerShim(shell, body)
@@ -550,7 +600,7 @@ describe('the async marker through the guard is forwarded at once', () => {
       })
     })
 
-    it(`${shell}: a route that fails before any marker falls through to the next route`, async () => {
+    it.concurrent(`${shell}: a route that fails before any marker falls through to the next route`, async () => {
       const body = `if (run === 1) process.exit(1)\nout(${JSON.stringify(MARKER_LINE)}); hold(); ${ANSWER}`
       const o = await runMarkerShim(shell, body)
       expect({ state: o.state, status: o.status, stdout: o.stdout, runs: o.runs }).toEqual({
@@ -561,7 +611,7 @@ describe('the async marker through the guard is forwarded at once', () => {
       })
     })
 
-    it(`${shell}: two routes that would both print a marker give one marker`, async () => {
+    it.concurrent(`${shell}: two routes that would both print a marker give one marker`, async () => {
       const body =
         `if (run === 1) { out('{"first":1}\\n'); out(${JSON.stringify(MARKER_LINE)}); process.exit(1) }\n` +
         `out(${JSON.stringify(MARKER_LINE)}); ${ANSWER}`
@@ -573,13 +623,13 @@ describe('the async marker through the guard is forwarded at once', () => {
       })
     })
 
-    it(`${shell}: a route whose first line is not the marker is held and replayed whole`, async () => {
+    it.concurrent(`${shell}: a route whose first line is not the marker is held and replayed whole`, async () => {
       const text = `{"a":1}\n${MARKER_LINE}{}`
       const o = await runMarkerShim(shell, `out(${JSON.stringify(text)})\n`)
       expect({ status: o.status, stdout: o.stdout }).toEqual({ status: 0, stdout: text })
     })
 
-    it(`${shell}: the payload on stdin still reaches a route that forwards the marker`, async () => {
+    it.concurrent(`${shell}: the payload on stdin still reaches a route that forwards the marker`, async () => {
       const body =
         `out(${JSON.stringify(MARKER_LINE)}); let d = ''; process.stdin.on('data', (c) => { d += c })\n` +
         "process.stdin.on('end', () => out(JSON.stringify({ got: d })))\n"
@@ -590,7 +640,7 @@ describe('the async marker through the guard is forwarded at once', () => {
       })
     })
 
-    it(`${shell}: an event that is never eligible holds the marker as ordinary output`, async () => {
+    it.concurrent(`${shell}: an event that is never eligible holds the marker as ordinary output`, async () => {
       const body = `out(${JSON.stringify(MARKER_LINE)}); hold(); ${ANSWER}`
       const o = await runMarkerShim(shell, body, { event: 'pre_tool_use', boundMs: HELD_BOUND_MS })
       expect({ state: o.state, status: o.status, stdout: o.stdout }).toEqual({

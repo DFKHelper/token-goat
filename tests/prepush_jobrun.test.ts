@@ -199,7 +199,8 @@ function isAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    // Only ESRCH proves the pid is gone; any other refusal leaves it unknown, which counts as alive.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }
 
@@ -242,23 +243,23 @@ function legScript(pingCount: number): string {
     'READY="$1"',
     `/usr/bin/bash -c 'sleep 300; echo done' "$TAG" >/dev/null 2>&1 &`,
     `ping -n ${pingCount} 127.0.0.1 >/dev/null 2>&1 &`,
-    'sleep 1',
     ': > "$READY"',
     'wait',
     '',
   ].join('\n');
 }
 
+// Exits 7 only once the test writes the release file, so the stragglers stay up for as long as the test needs to observe them.
 function stragglerScript(pingCount: number): string {
   return [
     '#!/usr/bin/env bash',
     'TAG="$PREPUSH_TEST_TAG"',
     'READY="$1"',
+    'RELEASE="$2"',
     `/usr/bin/bash -c 'sleep 300; echo done' "$TAG" >/dev/null 2>&1 &`,
     `ping -n ${pingCount} 127.0.0.1 >/dev/null 2>&1 &`,
-    'sleep 1',
     ': > "$READY"',
-    'sleep 6',
+    'while [ ! -e "$RELEASE" ]; do sleep 0.1; done',
     'exit 7',
     '',
   ].join('\n');
@@ -273,6 +274,7 @@ interface Tree {
   closed: Promise<number | null>;
   stderr: () => string;
   ready: string;
+  release: string;
   stop: string;
   pidsFile: string;
   result: string;
@@ -288,12 +290,13 @@ function startTree(kind: 'leg' | 'straggle', deadlineS: number, extraEnv: Record
   const owner = spawnTracked(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   if (owner.pid === undefined) throw new Error('owner process did not start');
   const ready = toPosix(join(dir, 'ready'));
+  const release = toPosix(join(dir, 'release'));
   const stop = toPosix(join(dir, 'stop'));
   const pidsFile = toPosix(join(dir, 'pids.txt'));
   const result = toPosix(join(dir, 'result.txt'));
   const leg = spawnTracked(
     GIT_BASH,
-    [LEG_RUN, '--owner-winpid', String(owner.pid), '--stop-file', stop, '--deadline-s', String(deadlineS), '--result-file', result, '--', '/usr/bin/bash', toPosix(script), ready],
+    [LEG_RUN, '--owner-winpid', String(owner.pid), '--stop-file', stop, '--deadline-s', String(deadlineS), '--result-file', result, '--', '/usr/bin/bash', toPosix(script), ready, release],
     {
       env: { ...process.env, PREPUSH_JOB_PIDS_FILE: pidsFile, PREPUSH_TEST_TAG: tag, ...extraEnv },
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -312,6 +315,7 @@ function startTree(kind: 'leg' | 'straggle', deadlineS: number, extraEnv: Record
     closed: ended(leg, 'close'),
     stderr: () => stderr,
     ready,
+    release,
     stop,
     pidsFile,
     result,
@@ -427,6 +431,7 @@ describe.skipIf(!RUNNABLE)(SUITE, () => {
   it('leg exit ends its stragglers and returns the leg code 7', async () => {
     const tree = startTree('straggle', 60);
     await awaitTree(tree);
+    writeFileSync(tree.release, '');
     expect(await tree.exit).toBe(7);
     expect(readOutcome(tree.result)).toBe('leg');
     await expectTreeEnded(tree);
