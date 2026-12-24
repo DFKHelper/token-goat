@@ -10,12 +10,18 @@ vi.mock('../src/constants.js', async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>()
   return { ...original, configPath: () => _testConfigPath }
 })
+// A passthrough spy: the real recordStat runs, and the test can see which kinds the hook booked.
+vi.mock('../src/stats.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>()
+  return { ...original, recordStat: vi.fn(original['recordStat'] as (...args: unknown[]) => unknown) }
+})
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { runAdapter } from '../src/hook_adapters.js'
 import { relayInProcess } from '../src/relay.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { storeBashOutput } from '../src/bash_output_cache.js'
+import { recordStat } from '../src/stats.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { makeHookEvent } from './helpers/hook-event.js'
@@ -28,12 +34,17 @@ function rows(count: number, width: number): string {
 const BODY = rows(300, 80)
 const RECALL_ID = /bash-output\s+\S+/
 
-function postEvent(command: string, output: string): HookEvent {
+/** The text a hook result carries to the model, whichever channel it used: a context note or a rewritten output. */
+function hintText(out: { hookType: string; context?: string; updatedOutput?: string }): string {
+  return (out.hookType === 'context' ? out.context : out.updatedOutput) ?? ''
+}
+
+function postEvent(command: string, output: string, sessionId = 's'): HookEvent {
   return makeHookEvent({
     eventName: 'post_tool_use',
     toolName: 'Bash',
     toolInput: { command },
-    sessionId: 's',
+    sessionId,
     raw: { tool_name: 'Bash', tool_input: { command }, tool_response: output },
   })
 }
@@ -97,6 +108,22 @@ describe('a refused full copy is never named by a recall id', () => {
     expect(await storeBashOutput('some-cmd | sort', BODY, 0, null)).toBeNull()
     // Positive control: a copy under the cap is stored, so the null above is the refusal and not a dead store.
     expect(await storeBashOutput('some-cmd | sort', 'short body', 0, null)).toEqual(expect.any(String))
+  })
+
+  // Provenance: HAND-DERIVED. The command and body are built here; the hint is read off the hook's own context field, not a captured payload.
+  it('a refused copy books no session_hint and leaves the hint unmarked, so a later run with a working store gets it', async () => {
+    const command = 'some-cmd && echo done'
+    // A session of its own: a hint marked by an earlier run of this file must not read as this run's.
+    const session = `refused-${Math.random().toString(36).slice(2)}`
+    vi.mocked(recordStat).mockClear()
+    // Sixty distinct rows, over 4 KB but under the generic filter's line limit: nothing is worth folding, so the run reaches the uncompressed-output hint.
+    const line = rows(60, 80)
+    const refused = await postBashHandler(postEvent(command, line, session))
+    expect(hintText(refused)).not.toContain('[tg] Output was')
+    expect(vi.mocked(recordStat).mock.calls.filter((c) => c[0] === 'session_hint')).toEqual([])
+    setPerOutputCap(null)
+    const stored = await postBashHandler(postEvent(command, line, session))
+    expect(hintText(stored)).toContain('[tg] Output was')
   })
 
   describe.each([

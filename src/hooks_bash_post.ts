@@ -686,11 +686,12 @@ async function maybeEmitLargeUncompressedHint(
   }
   const key = `bash-uncompressed-4k:${event.sessionId ?? ''}:${shortFingerprint(cmd)}`
   if (wasHintShown(key)) return null
-  markHintShown(key)
-  recordStat('session_hint', 0, 0)
   // Under the directory the command ran in, as the cache branch stores the same output: under the hook's cwd instead, a later run of the same command there would find this copy and read it as its own prior run.
   const id = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
   if (id === null) return null
+  // Marked and booked only once the copy is stored: a refused copy names no id, so a hint nobody saw must not be counted or silence the next run.
+  markHintShown(key)
+  recordStat('session_hint', 0, 0)
   const kb = Math.round(outputBytes / 1024)
   // The recall pointer leads and each suggestion sits in its own backticks: the suggestion scrubber cuts from an unsafe suggestion to the last backtick on the line, so a compress suggestion ahead of it took the pointer down with it. A command holding a quote, backtick, `$` or line break cannot be wrapped in the double quotes below at all, so it gets no compress suggestion. The suggestion is a command to run, so it keeps the leading assignments `cmd` dropped: `FOO=1 build` suggested back as `build` would run without FOO. It keeps a `cd DIR &&` prefix for the same reason, as the directory the prefix resolved to rather than as written: without it the next run happens wherever the shell is, and a relative DIR names the wrong place once the shell is in it, which is where Claude Code's main thread leaves it after this call. That directory sits in single quotes, which keep a space in it whole and cannot hold a single quote, so a directory containing one gets no compress suggestion either. Nor does one that is not there as resolved: the directory is resolved as a path with no `~` expanded, so `cd ~/pkg` names a `~` under the start directory, and a suggestion naming it fails at its cd before the command runs. The resolved directory is an index key, which spells a WSL drive mount `/mnt/c/x` as `c:/x`, a path the shell there cannot cd to, so the suggestion names the directory where the host finds it.
   const bare = stripCdPrefix(rawCmd)
