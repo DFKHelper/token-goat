@@ -9,7 +9,7 @@ import type { SqliteDatabase } from './sqlite_driver.js'
 
 import { dataDir, globalDbPath, MAX_FULL_SCAN_BYTES, SYMBOL_BODY_CHAR_CAP } from './constants.js'
 import { isDotenvPath } from './dotenv_redact.js'
-import { withDbWriteMark } from './db_write_marks.js'
+import { isLockContention, withDbWriteMark } from './db_write_marks.js'
 import { mtimeProvesUnchanged } from './fingerprint.js'
 import { safeJoin } from './paths.js'
 import { projectScopeClause } from './sql_path.js'
@@ -435,7 +435,9 @@ function rebuildFtsAtCurrentTokenizer(conn: SqliteDatabase): void {
       conn.exec("INSERT INTO symbols_fts(symbols_fts) VALUES('rebuild');")
       conn.exec("INSERT INTO cache_recall_fts(cache_recall_fts) VALUES('rebuild');")
     }).immediate()
-  } catch {
+  } catch (err) {
+    // A lock held by another connection is not a missing FTS5: rethrow so this open fails at the old version and the next open repeats the rebuild.
+    if (isLockContention(err)) throw err
     // FTS5 unavailable in this SQLite build -- search is already on the LIKE fallback path.
   }
 }

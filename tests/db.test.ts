@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import Database from '../src/sqlite_driver.js'
 
-import { closeAllDbs, closeDb, getDb, optimizeDbPlanner, SCHEMA_VERSION, WAL_SIZE_LIMIT_BYTES } from '../src/db.js'
+import { closeAllDbs, closeDb, FTS_TOKENIZER, getDb, optimizeDbPlanner, SCHEMA_VERSION, WAL_SIZE_LIMIT_BYTES } from '../src/db.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 const tmpDirs: string[] = []
@@ -443,6 +443,73 @@ describe('getDb schema version', () => {
     raw2.close()
     const recovered = getDb(p)
     expect((recovered.prepare('SELECT 1 AS one').get() as { one: number }).one).toBe(1)
+  })
+})
+
+describe('FTS tokenizer rebuild (migration step 13) under a failed open', () => {
+  // HAND-DERIVED: stamped 12, both mirrors at the pre-step tokenizer, so step 13 has real work to do.
+  function seedPreStepDb(p: string): void {
+    getDb(p)
+    closeDb(p)
+    const raw = new Database(p)
+    raw.exec('DROP TABLE symbols_fts; DROP TABLE cache_recall_fts;')
+    raw.exec(
+      "CREATE VIRTUAL TABLE symbols_fts USING fts5(name, body, docstring, content='symbols', content_rowid='id', tokenize='unicode61');" +
+        "CREATE VIRTUAL TABLE cache_recall_fts USING fts5(label, content, content='cache_recall', content_rowid='row_id', tokenize='unicode61');",
+    )
+    raw.pragma('user_version = 12')
+    raw.close()
+  }
+
+  function storedTokenizers(p: string): string[] {
+    const raw = new Database(p)
+    try {
+      const rows = raw.prepare("SELECT sql FROM sqlite_master WHERE name IN ('symbols_fts','cache_recall_fts')").all() as Array<{ sql: string }>
+      return rows.map((r) => /tokenize\s*=\s*'([^']*)'/.exec(r.sql)?.[1] ?? '')
+    } finally {
+      raw.close()
+    }
+  }
+
+  it('rethrows SQLITE_BUSY so the open fails at version 12, and the next open rebuilds both mirrors', () => {
+    const p = tmpDbPath()
+    seedPreStepDb(p)
+    const realExec = Database.prototype.exec
+    const spy = vi.spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
+      if (sql.startsWith('DROP TABLE IF EXISTS symbols_fts')) {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
+      }
+      return realExec.call(this, sql)
+    })
+    try {
+      expect(() => getDb(p)).toThrow('database is locked')
+    } finally {
+      spy.mockRestore()
+    }
+    expect(storedTokenizers(p)).toEqual(['unicode61', 'unicode61'])
+    const raw = new Database(p)
+    expect(Number(raw.pragma('user_version', { simple: true }))).toBe(12)
+    raw.close()
+
+    const db = getDb(p)
+    expect(Number(db.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION)
+    expect(storedTokenizers(p)).toEqual([FTS_TOKENIZER, FTS_TOKENIZER])
+  })
+
+  it('still opens when the FTS rebuild fails for a reason other than lock contention', () => {
+    const p = tmpDbPath()
+    seedPreStepDb(p)
+    const realExec = Database.prototype.exec
+    const spy = vi.spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
+      if (sql.startsWith('DROP TABLE IF EXISTS symbols_fts')) throw new Error('no such module: fts5')
+      return realExec.call(this, sql)
+    })
+    try {
+      const db = getDb(p)
+      expect(Number(db.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 
