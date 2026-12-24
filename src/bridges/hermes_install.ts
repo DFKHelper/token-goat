@@ -393,7 +393,8 @@ export function installHermes(): HermesInstallResult {
 function removeCreatedFile(file: string): boolean {
   if (!hasCreatedConfig(file)) return false
   const removed = fs.existsSync(file) && removeFileInScope(file)
-  takeCreatedConfig(file)
+  // The created record stays while the file is there, so a retry after a refused delete still removes it.
+  if (!fs.existsSync(file)) takeCreatedConfig(file)
   return removed
 }
 
