@@ -137,9 +137,10 @@ Subtitle
 })
 
 describe('formatHeadingTree', () => {
-  it('formats a repeated heading hint as one section command', () => {
-    const result = formatRepeatedHeadingHint('/project/README.md', 'Installation')
-    expect(result).toBe('token-goat section "/project/README.md::Installation"')
+  it('formats a repeated heading hint as one line that says why the Read was refused and names one section command', () => {
+    const result = formatRepeatedHeadingHint('token-goat section "/project/README.md::Installation"')
+    // HAND-DERIVED: the expected sentence is written from the hook's documented refusal wording, not from formatRepeatedHeadingHint's body.
+    expect(result).toBe('Refused: the heading tree for this file was already shown. Read the one section you need: token-goat section "/project/README.md::Installation"')
     expect(result.split(/\r?\n/)).toHaveLength(1)
   })
 

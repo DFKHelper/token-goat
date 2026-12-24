@@ -1053,7 +1053,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           wasMarkdownHeadingHintShown(normalized, markdownSize, markdownMtimeMs)
         const repeatedHint = headingHintAlreadyShown
           ? headingTarget.real
-            ? addSectionReadReceipt(formatRepeatedHeadingHint(shown, headingTarget.name))
+            ? formatRepeatedHeadingHint(addSectionReadReceipt(`token-goat section ${quotedArg(`${shown}::${headingTarget.name}`)}`))
             : `token-goat outline ${quotedArg(shown)}`
           : null
         let message = repeatedHint ?? (treeLead + treeGuidance + '\n' + fenceUntrustedFileContent(sectionsList + changelogExtra) + wellKnownText)

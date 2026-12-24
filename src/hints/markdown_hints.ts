@@ -137,8 +137,9 @@ export function formatHeadingTreeParts(headings: MarkdownHeading[], filePath: st
   return { guidance: guidanceLines.join('\n'), sectionsList: sectionLines.join('\n') }
 }
 
-export function formatRepeatedHeadingHint(filePath: string, heading: string): string {
-  return `token-goat section ${quotedArg(`${filePath}::${heading}`)}`
+/** The refusal for a repeated Read whose heading tree was already shown: the reason, then the one runnable section command the caller built. */
+export function formatRepeatedHeadingHint(sectionCommand: string): string {
+  return `Refused: the heading tree for this file was already shown. Read the one section you need: ${sectionCommand}`
 }
 
 /** Format headings as a compact hint block for user display. Handles duplicate headings by appending #2, #3 etc. Caps output at MAX_OUTPUT_LINES. Returns token-goat's own instructions and the file-derived heading list concatenated into one string. Callers that must fence untrusted content separately from trusted instructions (see CLAUDE.arch.md::Security Boundaries) should use `formatHeadingTreeParts` instead. */
