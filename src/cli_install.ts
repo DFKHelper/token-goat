@@ -757,7 +757,11 @@ export async function cmdUninstall(opts: {
     out(`NOTE: token-goat is still registered in Visual Studio ${otherScope} scope. Run ${fencedCommand('token-goat uninstall --visualstudio' + (otherScope === 'project' ? ' --project' : ''))} to remove it too.`)
   }
 
-  if (opts.purge === true) process.exitCode = await runPurge()
+  // A clean purge keeps an exit code a failed removal above already set; only a purge that itself failed overwrites it.
+  if (opts.purge === true) {
+    const purgeExit = await runPurge()
+    if (purgeExit !== 0) process.exitCode = purgeExit
+  }
   // Each undeletable file was already named on stderr when it failed; the exit code is what tells a script the uninstall left something behind.
   if (takeFailedRemovals().length > 0) process.exitCode = 1
 }
