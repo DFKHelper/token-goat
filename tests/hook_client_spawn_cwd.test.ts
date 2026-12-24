@@ -99,4 +99,11 @@ describe('hook server autostart working directory', () => {
       else process.env['TOKEN_GOAT_OWNED_BY'] = saved
     }
   })
+
+  it('hands the server the data folder this process resolved', async () => {
+    expect(await callServer({ kind: 'status' })).toBeUndefined()
+    expect(spawn).toHaveBeenCalledTimes(1)
+    const [, , opts] = vi.mocked(spawn).mock.calls[0] as unknown as [string, string[], { env?: NodeJS.ProcessEnv }]
+    expect(opts.env?.['TOKEN_GOAT_DATA_DIR']).toBe(dataDir())
+  })
 })

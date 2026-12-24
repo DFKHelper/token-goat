@@ -921,6 +921,7 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
         ...withoutOwnerToken(withEnvProxyEnabled(process.env)),
         TG_WORKER_POLL_MS: String(pollIntervalMs),
         TG_WORKER_DATA_DIR: dir,
+        TOKEN_GOAT_DATA_DIR: dir,
       }),
     },
   )
