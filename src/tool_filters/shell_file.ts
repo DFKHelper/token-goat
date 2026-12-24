@@ -26,6 +26,8 @@ const _GREP_COMPRESS_THRESHOLD = 30
 const _GREP_MAX_FILE_LINES = 20
 // limit: diagnostic lines shown per search. revisit-when: a needed error line is elided
 const _GREP_MAX_DIAGNOSTIC_LINES = 10
+// Failure diagnostics (denied, cannot open, fatal) that are listed ahead of routine notices under the cap.
+const _GREP_ERROR_LINE_RE = /\b(?:error|fatal|cannot|denied|no such|failed|invalid|unmatched)\b/i
 // grep 3.0 and ripgrep print binary-file notices on stdout; newer grep sends its notice to stderr.
 const _GREP_BINARY_NOTICE_RE = /^(?:Binary file .+ matches|binary file matches \(found )/
 
@@ -111,9 +113,14 @@ export class GrepFilter extends ToolFilter {
     if (nonEmpty.length <= _GREP_COMPRESS_THRESHOLD) return clipGrepLines(text, argv)
 
     // Stderr holds only the tool's diagnostics, and a binary-file notice names no match count: both are shown verbatim and kept out of the totals. A notice used to count as one match in the file it named.
-    const diagnostics = [
+    const diagnosticLines = [
       ...stdout.split('\n').filter(l => _GREP_BINARY_NOTICE_RE.test(l)),
       ...stderr.split('\n').filter(l => l.trim()),
+    ]
+    // Failure lines come first, so the cap below elides a routine notice before it elides the error.
+    const diagnostics = [
+      ...diagnosticLines.filter(l => _GREP_ERROR_LINE_RE.test(l)),
+      ...diagnosticLines.filter(l => !_GREP_ERROR_LINE_RE.test(l)),
     ]
     const matchLines = stdout.split('\n').filter(l => l.trim() && !_GREP_BINARY_NOTICE_RE.test(l))
     const fileCounts = new Map<string, number>()
@@ -329,11 +336,10 @@ export class LsFilter extends ToolFilter {
     _exitCode: number,
     _argv: string[],
   ): string {
-    const merged = this.combineOutput(stdout, stderr)
-    const lines = merged.split(/\r?\n/)
-    if (lines.length <= _LS_PASSTHROUGH) return merged
-    if (LsFilter._isDirExeOutput(lines)) return this._compressDirExe(lines)
-    return this._splitAndCompress(lines)
+    const lines = stdout.replace(/\s+$/, '').split(/\r?\n/)
+    if (lines.length <= _LS_PASSTHROUGH) return this.combineOutput(stdout, stderr)
+    const listing = LsFilter._isDirExeOutput(lines) ? this._compressDirExe(lines) : this._splitAndCompress(lines)
+    return this.combineOutput(listing, stderr)
   }
 
   private static _isDirExeOutput(lines: string[]): boolean {
@@ -1363,16 +1369,15 @@ export class BinaryInspectFilter extends ToolFilter {
     _exitCode: number,
     _argv: string[],
   ): string {
-    const merged = this.combineOutput(stdout, stderr)
-    const lines = merged.split(/\r?\n/)
-    if (lines.length <= _BIN_INSPECT_PASSTHROUGH) return merged
+    const lines = stdout.replace(/\s+$/, '').split(/\r?\n/)
+    if (lines.length <= _BIN_INSPECT_PASSTHROUGH) return this.combineOutput(stdout, stderr)
     const total = lines.length
     const [magicHex, description] = _identifyHexMagic((lines[0] ?? '').replace(/\r?\n$/, ''))
     const summary = magicHex
       ? `[token-goat: hex dump of ${total} lines — detected: ${description} (magic: ${magicHex})]`
       : `[token-goat: hex dump of ${total} lines — ${description}]`
     const kept = [...lines.slice(0, 2), summary + '\n']
-    return this.finalize(kept)
+    return this.combineOutput(this.finalize(kept), stderr)
   }
 }
 
@@ -1390,12 +1395,11 @@ export class FileTypeFilter extends ToolFilter {
     _exitCode: number,
     _argv: string[],
   ): string {
-    const merged = this.combineOutput(stdout, stderr)
-    const lines = merged.split(/\r?\n/)
-    if (lines.length <= _FILE_BATCH_LIMIT) return merged
+    const lines = stdout.replace(/\s+$/, '').split(/\r?\n/)
+    if (lines.length <= _FILE_BATCH_LIMIT) return this.combineOutput(stdout, stderr)
     const remaining = lines.length - _FILE_BATCH_LIMIT
     const kept = [...lines.slice(0, _FILE_BATCH_LIMIT), `[token-goat: ${countNoun(remaining, 'more file entry', 'more file entries')} truncated]\n`]
-    return this.finalize(kept)
+    return this.combineOutput(this.finalize(kept), stderr)
   }
 }
 
@@ -1461,10 +1465,15 @@ export class PsFilter extends ToolFilter {
 
   protected override compressBody(
     stdout: string,
-    _stderr: string,
+    stderr: string,
     _exitCode: number,
     _argv: string[],
   ): string {
+    return this.combineOutput(this.keepProcessLines(stdout), stderr)
+  }
+
+  // Trims process rows from stdout only; stderr is appended by compressBody, so it survives.
+  private keepProcessLines(stdout: string): string {
     const lines = stdout.split(/\r?\n/)
     if (lines.length <= _PS_MIN_LINES) return stdout
 

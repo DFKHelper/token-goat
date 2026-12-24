@@ -374,7 +374,7 @@ export class GitLogFilter extends GitBaseFilter {
   override readonly subcommands = new Set(['log'])
 
   override compress(stdout: string, stderr: string, _exitCode: number, argv: string[], ctx: CompressContext = {}): string {
-    return _compressGitLogEnhanced(stdout, stderr, argv, ctx.inputTruncated === true, ctx.maxLines)
+    return this.combineOutput(_compressGitLogEnhanced(stdout, '', argv, ctx.inputTruncated === true, ctx.maxLines), stderr)
   }
 }
 
