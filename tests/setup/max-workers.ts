@@ -12,6 +12,7 @@ import { isCiRun } from './ci-run.js'
 export const WORKER_CEILING = 12
 export const WORKER_CEILING_WIN32 = 4
 export const ROOMY_CPUS = 16
+export const BUSY_FLOOR_CPUS = 8
 export const ROOMY_MEMORY_GB = 32
 
 // The ceiling rather than something like `cpus - 2` because the bar is already above the ceiling: at the smallest machine that clears it, `cpus - 2` is 14, so a per-core term could never bind and would only read as if it did. 12 is the largest arm measured green here, not an extrapolation. On Windows, process spawning carries high OS overhead and each worker spawns subprocesses, creating process storms and V8 heap exhaustion if scaled to 12. Capped at WORKER_CEILING_WIN32 (4).
@@ -24,13 +25,13 @@ export function resolveMaxWorkers(platform: string, cpus: number, memoryGb: numb
   const base = platform === 'win32' ? WORKER_CEILING_WIN32 : cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB ? 6 : WORKER_CEILING
   // Hosted Linux and macOS CI runners have 3-4 vCPUs; 6 forks oversubscribe them and stall shards.
   const width = platform === 'darwin' || platform === 'linux' ? Math.min(base, Math.max(2, cpus)) : base
-  return narrowToIdle(width, idleCpus)
+  return narrowToIdle(width, idleCpus, cpus >= BUSY_FLOOR_CPUS ? 2 : 1)
 }
 
-// The width above is what an otherwise idle machine of that shape can carry. What starves the pool is fewer free cores than workers, not a low idle percentage: a full Windows run on a 26-core machine held at about 68% CPU by other sessions (about 8 cores free) logged 40 "Failed to start forks worker ... Timeout waiting for worker to respond" and a 60s setup-hook timeout, yet 8 free cores carry 4 workers. So the pool is capped at the whole free cores, one worker per free core with no headroom term and no new tunable; the floor is one worker and the result is never above `width`. No sample (undefined) leaves the width alone. A quiet machine with fewer cores than the width (a 4-vCPU Linux runner, width 6) now gets its core count.
-export function narrowToIdle(width: number, idleCpus: number | undefined): number {
+// The width above is what an otherwise idle machine of that shape can carry. What starves the pool is fewer free cores than workers, not a low idle percentage: a full Windows run on a 26-core machine held at about 68% CPU by other sessions (about 8 cores free) logged 40 "Failed to start forks worker ... Timeout waiting for worker to respond" and a 60s setup-hook timeout, yet 8 free cores carry 4 workers. So the pool is capped at the whole free cores, one worker per free core with no headroom term; the floor is one worker, or two from BUSY_FLOOR_CPUS cores up, and the result is never above `width`. Two, because a 26-core machine kept busy by other sessions samples 0 idle cores, and one worker then ran about 400s of commit guards one after another until their 650s limit killed them; not the full width, which is what failed to start above. No sample (undefined) leaves the width alone. A quiet machine with fewer cores than the width (a 4-vCPU Linux runner, width 6) now gets its core count.
+export function narrowToIdle(width: number, idleCpus: number | undefined, floor = 1): number {
   if (idleCpus === undefined || !Number.isFinite(idleCpus)) return width
-  return Math.max(1, Math.min(width, Math.floor(idleCpus)))
+  return Math.min(width, Math.max(floor, Math.floor(idleCpus)))
 }
 
 export interface CpuTimes {
