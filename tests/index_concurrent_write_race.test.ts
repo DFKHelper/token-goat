@@ -5,8 +5,10 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { closeDb, getDb } from '../src/db.js'
+import { indexFileSync } from '../src/parser.js'
 import { ROOT } from './helpers/bundle.js'
 import { tsxProcessArgs } from './helpers/tsx_process.js'
 
@@ -116,4 +118,26 @@ describe('several processes indexing into one database that does not exist yet',
     }
     expect(missing).toEqual([])
   }, 120_000)
+})
+
+describe('writeParseResult reads the prior files row inside its write transaction', () => {
+  it('runs the prior-row read while the connection is already in a transaction', () => {
+    // HAND-DERIVED: a one-line TypeScript source written inline; the test depends only on the write path's statement order.
+    const file = path.join(srcDir, 'prior.ts')
+    fs.writeFileSync(file, 'export const prior = 1\n')
+    const db = getDb(dbPath)
+    const realPrepare = db.prepare.bind(db)
+    const seenInTransaction: boolean[] = []
+    const spy = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
+      if (sql.includes('SELECT sha, embed_sha FROM files')) seenInTransaction.push(db.inTransaction)
+      return realPrepare(sql)
+    })
+    try {
+      indexFileSync(file, dbPath)
+    } finally {
+      spy.mockRestore()
+      closeDb(dbPath)
+    }
+    expect(seenInTransaction).toEqual([true])
+  })
 })

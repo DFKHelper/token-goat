@@ -631,21 +631,23 @@ function writeParseResult(
   const now = stamp.clockSec
 
   // embed_sha is the OTHER freshness key this same row carries (see files.embed_sha / makeIndexer in worker.ts): it answers "were the current chunks/vectors embedded from this exact content", independent of files.parser_sha answering "did this extractor version write the symbol/ref rows below". A parser-only reparse -- this write happening because parser_sha was stale while the bytes on disk never moved -- must not silently reset that independent answer to unknown. Read the prior row BEFORE deleteFileRows below removes it: once the DELETE runs there is nothing left to read this from, and the whole point is to carry it across that delete.
-  const priorRow = db
-    .prepare(`SELECT sha, embed_sha FROM files WHERE ${pathEqClause('path')}`)
-    .get(foldPath(filePath)) as { sha: string | null; embed_sha: string | null } | undefined
-  // Preserve only when the CONTENT this row describes is unchanged (sha match): a content change means the old embed_sha was computed from bytes that no longer exist, and carrying it forward would make makeIndexer's `isEmbedFresh` check believe stale vectors are still valid for the new content. When sha matches, the chunks embeddings.ts wrote for it are untouched by this reparse (deleteFileRows never touches chunks/chunk_vectors), so the stamp describing them is still true and re-embedding identical content for a parser-only bump would be pure waste.
-  const carriedEmbedSha = priorRow !== undefined && priorRow.sha === sha ? priorRow.embed_sha : null
-  // ...unless this reparse MOVED the boundaries those chunks were cut on. buildEmbeddingBoundaries draws a non-markdown file's chunk cuts straight from its symbol rows, and this write is about to replace them, so a reparse that extracts a different symbol set leaves the stored chunks (and their vectors) drawn on cuts that no longer exist. That is what a language adapter edit produces: it moves the language's PARSER_FINGERPRINT and reparses the file, while EMBED_FINGERPRINT deliberately stays put -- the global digest cannot be the answer here, because moving it re-embeds every already-embedded file on the machine for what is a per-language, often per-file change. Comparing the file's own boundary list across the reparse is that per-file answer, and it is exact in both directions: identical boundaries still carry the stamp, moved boundaries drop it so the file is re-embedded exactly once. Markdown is excluded because its boundaries come from headings in the content, which the sha match above has already established is unchanged. Only a bare-sha stamp is examined: every marker stamp (disabled:/unavailable:/oversize:/asset:/...) describes a file that has no boundary-cut chunks at all, so a boundary move says nothing about it, and dropping it would only re-enter indexFileEmbeddings to re-derive the same marker.
-  const embedShaToCarry =
-    carriedEmbedSha !== null &&
-    carriedEmbedSha === sha &&
-    detectLanguage(filePath) !== 'markdown' &&
-    embeddingBoundariesMoved(db, filePath, result)
-      ? null
-      : carriedEmbedSha
 
+  // Preserve only when the CONTENT this row describes is unchanged (sha match): a content change means the old embed_sha was computed from bytes that no longer exist, and carrying it forward would make makeIndexer's `isEmbedFresh` check believe stale vectors are still valid for the new content. When sha matches, the chunks embeddings.ts wrote for it are untouched by this reparse (deleteFileRows never touches chunks/chunk_vectors), so the stamp describing them is still true and re-embedding identical content for a parser-only bump would be pure waste.
+
+  // ...unless this reparse MOVED the boundaries those chunks were cut on. buildEmbeddingBoundaries draws a non-markdown file's chunk cuts straight from its symbol rows, and this write is about to replace them, so a reparse that extracts a different symbol set leaves the stored chunks (and their vectors) drawn on cuts that no longer exist. That is what a language adapter edit produces: it moves the language's PARSER_FINGERPRINT and reparses the file, while EMBED_FINGERPRINT deliberately stays put -- the global digest cannot be the answer here, because moving it re-embeds every already-embedded file on the machine for what is a per-language, often per-file change. Comparing the file's own boundary list across the reparse is that per-file answer, and it is exact in both directions: identical boundaries still carry the stamp, moved boundaries drop it so the file is re-embedded exactly once. Markdown is excluded because its boundaries come from headings in the content, which the sha match above has already established is unchanged. Only a bare-sha stamp is examined: every marker stamp (disabled:/unavailable:/oversize:/asset:/...) describes a file that has no boundary-cut chunks at all, so a boundary move says nothing about it, and dropping it would only re-enter indexFileEmbeddings to re-derive the same marker.
   const writeAll = db.transaction(() => {
+    const priorRow = db
+      .prepare(`SELECT sha, embed_sha FROM files WHERE ${pathEqClause('path')}`)
+      .get(foldPath(filePath)) as { sha: string | null; embed_sha: string | null } | undefined
+    const carriedEmbedSha = priorRow !== undefined && priorRow.sha === sha ? priorRow.embed_sha : null
+    const embedShaToCarry =
+      carriedEmbedSha !== null &&
+      carriedEmbedSha === sha &&
+      detectLanguage(filePath) !== 'markdown' &&
+      embeddingBoundariesMoved(db, filePath, result)
+        ? null
+        : carriedEmbedSha
+
     deleteFileRows(db, filePath)
 
     // parser_sha records WHICH extraction logic produced the symbol and ref rows written just below, so a later parser change can tell that these rows are stale even though the content sha still matches. Without it, files.sha was the only freshness key and answered only "has the content changed", which left an unedited file pinned to the symbol set an older parser gave it for as long as nobody touched it. Stamped here rather than in the gates so it is written by exactly the transaction that writes the rows it describes -- and derived from the same result.language that goes into the row beside it, so the gates, which look the expected stamp up by that stored column, can never be asking about a different language than the one that actually parsed the file.
