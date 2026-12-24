@@ -50,7 +50,7 @@ describe.skipIf(!canExerciseVec0)('project-scoped semantic search past the candi
   /** Comfortably past MAX_OVER_FETCH, so the first scan cannot reach the answer and only a retry can, and comfortably under VEC_MAX_K, so the retry is allowed to grow that far. */
   const OUTSIDE_CHUNKS = MAX_OVER_FETCH + 50
 
-  /** 26 in-project chunks (25 filler and the answer) against 176 total: 26 / 176 is above EXACT_FIRST_MAX_SHARE (1/8), so the ANN scan path runs. */
+  /** 26 in-project chunks (25 filler and the answer) against 176 total, so the ANN scan path runs. */
   const FILLER_CHUNKS = 25
 
   it('finds the in-project chunk even when more than MAX_OVER_FETCH closer chunks belong to other projects', async () => {
@@ -72,7 +72,7 @@ describe.skipIf(!canExerciseVec0)('project-scoped semantic search past the candi
     perturbed[0] = 0.02
     const target = chunkStmt.run('c:/rootA/only.ts', 1, 1, 'THE ONE ROOTA CHUNK', 'code')
     insertChunkVector(vecStmt, target.lastInsertRowid, perturbed)
-    // Filler chunks of the same project, farther than the answer (0.49 against 0.01), so the project's share of the index is above 1/8 and the scan path -- the one under test -- is taken rather than the exact project query.
+    // Filler chunks of this project, farther than the answer (0.49 against 0.01), so the ANN scan answers.
     const far = Array.from(queryVec)
     far[0] = 0.5
     for (let i = 0; i < FILLER_CHUNKS; i++) {

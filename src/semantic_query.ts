@@ -183,19 +183,6 @@ export function fetchScopedExactHits(
   return hits
 }
 
-// A project holding at most this share of the shared index is ranked by the exact project query alone. The exact query costs about its own rows; the ANN path rescans the whole index in 3 to 5 passes.
-export const EXACT_FIRST_MAX_SHARE = 1 / 8
-
-/** Whether `rootDir` holds at most EXACT_FIRST_MAX_SHARE of the shared index, counted without a full scan. */
-function projectIsSmallShare(db: SqliteDatabase, rootDir: string): boolean {
-  const scope = ownProjectScope('file_path', rootDir)
-  const projectRows = (db.prepare(`SELECT count(*) AS n FROM chunks WHERE ${scope.clause}`).get(...scope.params) as { n: number }).n
-  // The index is counted only up to the number that would make the share hold, never in full.
-  const needed = Math.ceil(projectRows / EXACT_FIRST_MAX_SHARE)
-  const indexRows = (db.prepare('SELECT count(*) AS n FROM (SELECT 1 FROM chunks LIMIT ?)').get(needed) as { n: number }).n
-  return indexRows >= needed
-}
-
 /** Search for semantically similar chunks using vector similarity. Embeds the query, over-fetches candidates from chunk_vectors, and re-ranks with verbatim boosting and generated-path penalties before truncating to topK. @param db - SQLite database connection. @param query - Search query string. @param topK - Number of results to return (default: 8). @param modelName - Model to use for embedding (default: bge-small-en-v1.5). @param maxDistance - Distance threshold; results above this are dropped (default: 1.2). @param rootDir - When provided, scope results to chunks whose file_path lives under this project root (see {@link BACKFILL_MULTIPLIER} for how this is enforced against sqlite-vec's partition-less `chunk_vectors` table). `global.db` is a single machine-wide index shared across every project ever indexed (constants.ts), so callers that mean "search the current project" MUST pass this. @returns Array of SearchHit objects, sorted by distance (best first). */
 export async function searchSemantic(
   db: SqliteDatabase,
@@ -238,11 +225,6 @@ export async function searchSemantic(
     MAX_OVER_FETCH,
     Math.ceil(topK * OVER_FETCH_FACTOR),
   )
-
-  // A small share of the index is answered by the exact project query alone, with no ANN pass to backfill.
-  if (rootDir !== undefined && projectIsSmallShare(db, rootDir)) {
-    return rerankHits(fetchScopedExactHits(db, queryVec, Math.max(topK, overFetchK), maxDistance, rootDir), query, topK)
-  }
 
   let k = Math.min(overFetchK, VEC_MAX_K)
   let pass = fetchScopedHits(db, queryVec, k, maxDistance, rootDir)

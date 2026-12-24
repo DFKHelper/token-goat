@@ -39,7 +39,7 @@ const ANN_K_CEILING = 4096
 /** Past the ANN ceiling, so the retry schedule both overruns what sqlite-vec accepts and cannot reach the answer even at the largest scan it does accept. */
 const OUTSIDE_CHUNKS = ANN_K_CEILING + 104
 
-/** Filler rows of the answer's own project, farther than the answer. With OUTSIDE_CHUNKS out of project, the project must exceed OUTSIDE_CHUNKS / 7 (600) rows to hold more than EXACT_FIRST_MAX_SHARE of the index, so the ANN scan under test is taken rather than the exact project query. */
+/** Filler rows of the answer's project, farther than the answer, so the ANN scan under test ranks it. */
 const FILLER_CHUNKS = 620
 
 /** The one component the in-project vector differs by, which is therefore its exact L2 distance from the query. */
