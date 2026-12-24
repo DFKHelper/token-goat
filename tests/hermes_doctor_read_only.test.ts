@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '../src/bridges/hermes.js'
 import * as hermes from '../src/bridges/hermes.js'
-import { installHermes, wiredHermesHookWords } from '../src/bridges/hermes_install.js'
+import { installHermes, uninstallHermes, wiredHermesHookWords } from '../src/bridges/hermes_install.js'
 import type * as HookPointerModule from '../src/hook_pointer.js'
 
 vi.mock('../src/bridges/hermes.js', async (importOriginal) => {
@@ -44,6 +44,19 @@ describe('a read-only doctor run writes nothing', () => {
     const calls = vi.mocked(hermes.hermesHookCommandFor).mock.calls
     expect(calls.length).toBeGreaterThan(0)
     expect(calls.map((call) => call[2])).toEqual(calls.map(() => ({ sync: false })))
+  })
+
+  it('an uninstall that restores the pre-install config builds its comparison with sync false', () => {
+    const config = path.join(tmp, 'hermes', 'config.yaml')
+    fs.mkdirSync(path.dirname(config), { recursive: true })
+    fs.writeFileSync(config, 'model: example\n')
+    installHermes()
+    vi.mocked(hermes.hermesHookCommandFor).mockClear()
+    expect(uninstallHermes()).toBe(true)
+    const calls = vi.mocked(hermes.hermesHookCommandFor).mock.calls
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.map((call) => call[2])).toEqual(calls.map(() => ({ sync: false })))
+    expect(fs.readFileSync(config, 'utf8')).toBe('model: example\n')
   })
 
   it('a doctor run on a fresh module registry writes no hook pointer and clears no broken marker', async () => {

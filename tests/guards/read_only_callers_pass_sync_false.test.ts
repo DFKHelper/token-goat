@@ -20,7 +20,6 @@ const WRITE_PATHS: Record<string, string> = {
   'install.ts::installHooks': 'install; decides the native copy before the install scope, called by cmdInstall and doctor repair',
   'install.ts::installHooksScoped': 'install; called inside withInstallScope at install.ts:362',
   'bridges/hermes_install.ts::installHermesFiles': 'install; called by installHermes',
-  'bridges/hermes_install.ts::installedConfigText': 'uninstall comparison; sole caller uninstallHermes',
 }
 
 /** Callees that take a sync option whatever their declared parameter type says. */
@@ -111,6 +110,17 @@ function callee(expr: ts.Expression): string | undefined {
   return undefined
 }
 
+/** The sync-taking function a node hands on under another name: an import or export alias, or a bare reference passed as an argument. */
+function handedOn(node: ts.Node, isSync: (name: string) => boolean): string | undefined {
+  if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && node.propertyName !== undefined) {
+    return isSync(node.propertyName.text) ? node.propertyName.text : undefined
+  }
+  if (ts.isIdentifier(node) && ts.isCallExpression(node.parent) && node.parent.expression !== node) {
+    return isSync(node.text) ? node.text : undefined
+  }
+  return undefined
+}
+
 /** True when a sync:false literal or one of the enclosing function's own sync parameters is passed. */
 function passesSync(call: ts.CallExpression, syncParams: Set<string>): boolean {
   return call.arguments.some((arg) => {
@@ -144,12 +154,18 @@ function enclosing(node: ts.Node, syncTypes: Set<string>): { where: string; sync
 function scan(sources: Source[]): Site[] {
   const syncTypes = syncTypeNames(sources)
   const syncFns = syncFunctionNames(sources, syncTypes)
+  const isSync = (name: string): boolean => syncFns.has(name) || takesSyncByName(name)
   const sites: Site[] = []
   for (const { rel, sf } of sources) {
     const visit = (node: ts.Node): void => {
+      const reference = handedOn(node, isSync)
+      if (reference !== undefined) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+        sites.push({ where: `${rel}::${enclosing(node, syncTypes).where}`, line, callee: reference, ok: false })
+      }
       if (ts.isCallExpression(node)) {
         const name = callee(node.expression)
-        if (name !== undefined && (syncFns.has(name) || takesSyncByName(name))) {
+        if (name !== undefined && isSync(name)) {
           const { where, syncParams } = enclosing(node, syncTypes)
           const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
           sites.push({ where: `${rel}::${where}`, line, callee: name, ok: passesSync(node, syncParams) })
@@ -230,6 +246,12 @@ describe('every caller of a sync-taking function passes sync false or is a write
     [
       'a non-sync parameter forwarded',
       "export function readOnly(shimPath: string): unknown { return hermesHookCommandFor(shimPath, 'e') }",
+      true,
+    ],
+    ['an import under another name', "import { nativeHookBinary as bin } from './x.js'\nbin('x')", true],
+    [
+      'a reference passed to another function',
+      'export function readOnly(a: string[]): unknown { return a.map(nativeHookBinary) }',
       true,
     ],
     [

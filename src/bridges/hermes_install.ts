@@ -399,7 +399,7 @@ function removeCreatedFile(file: string): boolean {
 /** The config text install wrote over the pre-install backup, or undefined when desiredHooks refuses the shim path. */
 function installedConfigText(paths: HermesPaths, backup: string): string | undefined {
   try {
-    const desired = desiredHooks(paths.shimPath)
+    const desired = desiredHooks(paths.shimPath, { sync: false })
     const config = readConfig(backup)
     return installConfigText(backup, rebuildConfig(backup, config, paths.shimPath, desired), desired, installBase(backup, config, paths.shimPath))
   } catch {
