@@ -41,6 +41,29 @@ describe('helpers: encoding + normalisation', () => {
     expect(safeDecode('clean')).toBe('clean')
   })
 
+  // CAPTURE: git 2.53.0 status/ls-files/diff -z, rg 15.2.0 --null/-0, GNU grep -Z, GNU find -print0 (temp repo).
+  it.each([
+    { cmd: 'git status -z', argv: ['git', 'status', '-z'], stdout: `?? alpha.txt${NUL}?? beta.txt${NUL}`, expected: '?? alpha.txt\n?? beta.txt' },
+    { cmd: 'git ls-files -z', argv: ['git', 'ls-files', '-z'], stdout: `alpha.txt${NUL}beta.txt${NUL}`, expected: 'alpha.txt\nbeta.txt' },
+    { cmd: 'git diff --name-only -z', argv: ['git', 'diff', '--name-only', '-z'], stdout: `alpha.txt${NUL}beta.txt${NUL}`, expected: 'alpha.txt\nbeta.txt' },
+    { cmd: 'rg -l --null', argv: ['rg', '-l', '--null', 'needle', 'alpha.txt', 'beta.txt'], stdout: `beta.txt${NUL}alpha.txt${NUL}`, expected: 'beta.txt\nalpha.txt' },
+    { cmd: 'rg -0 -n', argv: ['rg', '-0', '-n', 'needle', 'alpha.txt', 'beta.txt'], stdout: `beta.txt${NUL}2:needle two\nalpha.txt${NUL}1:needle one\n`, expected: 'beta.txt\n2:needle two' },
+    { cmd: 'grep -Z -n', argv: ['grep', '-Z', '-n', 'needle', 'alpha.txt', 'beta.txt'], stdout: `alpha.txt${NUL}1:needle one\nbeta.txt${NUL}2:needle two\n`, expected: 'alpha.txt\n1:needle one' },
+    { cmd: 'find -print0', argv: ['find', 'alpha.txt', 'beta.txt', '-print0'], stdout: `alpha.txt${NUL}beta.txt${NUL}`, expected: 'alpha.txt\nbeta.txt' },
+  ])('$cmd keeps each NUL-separated record on its own line', ({ argv, stdout, expected }) => {
+    expect(new GenericFilter().apply(stdout, '', 0, argv).text).toContain(expected)
+  })
+
+  it.each([
+    { cmd: 'git status', argv: ['git', 'status'] },
+    { cmd: 'rg', argv: ['rg', 'needle', 'alpha.txt'] },
+    { cmd: 'grep -n', argv: ['grep', '-n', 'needle', 'alpha.txt'] },
+    { cmd: 'find', argv: ['find', 'alpha.txt'] },
+    { cmd: 'cat', argv: ['cat', 'alpha.txt'] },
+  ])('$cmd without a NUL-output flag still drops NUL bytes', ({ argv }) => {
+    expect(new GenericFilter().apply(`ab${NUL}cd${NUL}`, '', 0, argv).text).toContain('abcd')
+  })
+
   it('sanitizeControlChars removes C0/C1 controls but keeps tab/newline', () => {
     const input = `keep\ttab\nnewline${String.fromCharCode(7)}${String.fromCharCode(1)}drop`
     expect(sanitizeControlChars(input)).toBe('keep\ttab\nnewlinedrop')

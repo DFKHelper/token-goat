@@ -271,6 +271,22 @@ export function safeDecode(text: string): string {
   return text.indexOf('\x00') === -1 ? text : text.split('\x00').join('')
 }
 
+/** True when argv's command separates records with NUL: git -z, rg -0/--null, grep -Z/--null, find -print0. */
+export function asksForNulOutput(argv: string[]): boolean {
+  const stem = pathStem(argv[0] ?? '').toLowerCase()
+  const args = argv.slice(1)
+  if (stem === 'git') return args.includes('-z')
+  if (stem === 'rg') return args.some((a) => a === '-0' || a === '--null')
+  if (stem === 'grep') return args.some((a) => a === '--null' || (/^-[a-zA-Z]+$/.test(a) && a.includes('Z')))
+  if (stem === 'find') return args.includes('-print0')
+  return false
+}
+
+/** Turn each NUL into a newline so the records a NUL-separated command wrote stay on separate lines. */
+export function nulSeparatorsToNewlines(text: string): string {
+  return text.split('\x00').join('\n')
+}
+
 /** Remove non-printable C0/C1 control chars, preserving tab/newline. */
 export function sanitizeControlChars(text: string): string {
   return text.replace(CONTROL_CHAR_RE, '')
