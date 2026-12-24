@@ -11,38 +11,28 @@ import { resolveIndexPath } from './paths.js'
 import { isUnderSystemTemp } from './project.js'
 import { ensureDirSync, atomicWriteBytes } from './util.js'
 import type { HookOutput } from './types.js'
-import { appendDirtyQueuePaths, appendReconcileRequest, dirtyQueuePathFor, getDirtyPathsFor } from './dirty_queue.js'
+import { appendDirtyQueuePaths, appendReconcileRequest, dirtyQueuePathFor, getDirtyPathsFor, isDroppedFromQueue } from './dirty_queue.js'
 import { ensureWorkerAlive } from './worker_lifecycle.js'
-
-function isUnderDevShm(value: string): boolean {
-  if (process.platform !== 'linux') return false
-  const absolute = path.resolve(value)
-  let resolved = absolute
-  try {
-    resolved = fs.realpathSync(absolute)
-  } catch {
-    try {
-      resolved = path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute))
-    } catch {
-      // Keep the resolved spelling when the target and its parent do not exist yet.
-    }
-  }
-  return resolved === '/dev/shm' || resolved.startsWith('/dev/shm/')
-}
 
 /** Absolute path to the dirty queue file (`{dataDir}/queue/dirty.txt`). */
 export function dirtyQueuePath(): string {
   return dirtyQueuePathFor(dataDir())
 }
 
-/** Append every path in `normalizedPaths` to the dirty queue under {@link dataDir}, one newline-terminated path per line, in one filesystem append, through dirty_queue.ts::appendDirtyQueuePaths, which holds the torn-line guard and the recheck against a claim renaming the queue mid-write. Throws when the queue cannot be written, which the edit hook records as a failed append. */
-export function appendDirtyPaths(normalizedPaths: string[]): void {
-  appendDirtyQueuePaths(dataDir(), normalizedPaths)
+/** Append every path in `normalizedPaths` to the dirty queue under {@link dataDir}, one newline-terminated path per line, in one filesystem append, through dirty_queue.ts::appendDirtyQueuePaths, which holds the torn-line guard and the recheck against a claim renaming the queue mid-write. Paths that {@link isDroppedFromQueue} rejects are skipped. Returns how many were written; throws when the queue cannot be written, which the edit hook records as a failed append. */
+export function appendDirtyPaths(normalizedPaths: string[]): number {
+  const queueDir = dataDir()
+  // Paths isDroppedFromQueue rejects are skipped, and the count returned is what was written.
+  const kept = normalizedPaths.filter((p) => !isDroppedFromQueue(p, queueDir))
+  if (kept.length === 0) return 0
+  appendDirtyQueuePaths(queueDir, kept)
+  return kept.length
 }
 
 /** Append `normalizedPath` to the dirty queue, one path per line. The single-path form of {@link appendDirtyPaths}, for its one caller, `hooks_edit.ts`, which needs the throw to record a failed append; every other producer goes through {@link enqueueDirtyPathSafe}, which swallows it. */
-export function appendDirtyPath(normalizedPath: string): void {
-  appendDirtyPaths([normalizedPath])
+export function appendDirtyPath(normalizedPath: string): boolean {
+  // Returns true only when the path was queued, so the caller wakes the worker for work that exists.
+  return appendDirtyPaths([normalizedPath]) === 1
   // Deliberately NOT calling worker.ts's clearRetryCount here anymore: doing so unconditionally opened a full DB connection (WAL pragma, schema exec, FTS triggers, sqlite-vec extension load attempt) via getDb() on every single edit hook invocation -- and could even create global.db from scratch if it did not exist yet -- just to run a retry-counter reset that is a no-op for virtually every file. The daemon's own dequeue logic already covers this: every path whose fingerprintFile read succeeds during a drain has its retry_count cleared right there (see processDirtyBatch's clearRetryCount call in worker.ts), so a freshly-edited file gets its retry budget restored automatically the next time it is read successfully -- no separate reset needed on the hot hook path. The only case this trades away is a file whose retry budget was already exhausted from an earlier transient-lock episode AND that fails to fingerprint again on the very first drain immediately following this edit: it will not be requeued that one cycle, but the next edit re-enqueues it and the cycle repeats -- it is never permanently lost, only occasionally slower to recover a mid-collision retry.
 }
 
@@ -54,11 +44,11 @@ export function enqueueDirtyPathSafe(filePath: string, opts?: { alreadyResolved?
 /** Batch form of {@link enqueueDirtyPathSafe}: resolve and filter all paths before one queue append and one `ensureWorkerAlive()` call. `opts.dir` names the data directory whose queue is appended to, for the worker sweeping on behalf of the directory it drains; omitted, it is {@link dataDir}. Returns how many paths reached the queue, which is fewer than were passed when temp or persistent-storage /dev/shm paths were dropped, and zero when the append failed. */
 export function enqueueDirtyPathsSafe(filePaths: string[], opts?: { alreadyResolved?: boolean; dir?: string }): number {
   const resolved: string[] = []
-  const queueUsesEphemeralStorage = isUnderDevShm(opts?.dir ?? dataDir())
+  const queueDir = opts?.dir ?? dataDir()
   try {
     for (const filePath of filePaths) {
       const r = opts?.alreadyResolved === true ? filePath : resolveIndexPath(filePath)
-      if (isUnderDevShm(r) && !queueUsesEphemeralStorage) continue
+      if (isDroppedFromQueue(r, queueDir)) continue
       // A path under the OS temp dir is dropped without disqualifying the rest of the batch, and an all-temp batch takes the same early return the single-path form always has: nothing was queued, so there is nothing to wake a worker for.
       if (isUnderSystemTemp(r)) continue
       resolved.push(r)

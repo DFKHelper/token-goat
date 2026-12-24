@@ -17,7 +17,7 @@ export const DAEMON_EMBED_THREADS = 1
 import { configProjectRootFor, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots } from './disk_cache.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { modelDownloadHeld } from './embed_preflight.js'
@@ -1041,7 +1041,7 @@ function requeueStaleEmbeddings(dir: string, cursor: string): string | null {
       break
     }
     resumeAfter = row.path
-    if (isUnderSystemTemp(row.path) || isEmbedFresh(row.embed_sha ?? undefined, row.sha, true, true, symbolOnlyKb, maxChunks)) continue
+    if (isDroppedFromQueue(row.path, dir) || isUnderSystemTemp(row.path) || isEmbedFresh(row.embed_sha ?? undefined, row.sha, true, true, symbolOnlyKb, maxChunks)) continue
     // A project whose `.token-goat.toml` turns embeddings off owes none, for the reason this sweep does not run while they are off everywhere: queuing its files would only stamp them `disabled:`, which answers `semantic` as the stamp it replaces does. Reading the setting from the daemon's working directory instead re-embedded every file `token-goat index` had just stamped disabled in that project.
     if (!embedPolicy(row.path).embeddingsEnabled) continue
     // The drain prunes a queued path that is not on disk, and a file on a drive that is only unmounted is not on disk either; deciding that a root is gone is sweepKnownRoots' job, behind its grace period.

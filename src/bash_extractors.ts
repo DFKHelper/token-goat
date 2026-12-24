@@ -899,7 +899,7 @@ export function extractGetContentTail(cmd: string): { filePath: string; isDoc: b
 export function extractGetContentSelectFirst(cmd: string): { filePath: string; isDoc: boolean; isConfig: boolean; isSql: boolean; isXml: boolean; n: number } | null {
   const pipeIndex = cmd.indexOf('|')
   if (pipeIndex < 0) return null
-  const source = /^(Get-Content|gc)\s+(.+)$/i.exec(cmd.slice(0, pipeIndex))
+  const source = /^(Get-Content|gc)\s+(.+)$/i.exec(cmd.slice(0, pipeIndex).trimEnd())
   const selector = /^\s*(Select-Object|select)\s+(-First\s+(\d+))/i.exec(cmd.slice(pipeIndex + 1))
   if (!source || !selector) return null
   // A `-Path` flag names the very positional argument that follows it (e.g. `Get-Content -Path src/auth.ts | ...`); left unstripped it became a permanent prefix of the extracted path, matching the same fix in extractGetContentTail.
@@ -1344,6 +1344,23 @@ export function extractCurlUrl(cmd: string): string | null {
   return null
 }
 
+/** The text before its first unquoted shell operator (; & | ) < >), honouring quotes and backslashes. */
+function cutAtUnquotedOperator(text: string): string {
+  let quote: string | null = null
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string
+    if (quote !== null) {
+      if (ch === '\\' && quote === '"') i++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '\\') i++
+    else if (ch === '"' || ch === "'") quote = ch
+    else if (';&|)<>'.includes(ch)) return text.slice(0, i)
+  }
+  return text
+}
+
 /** Match a token-goat image inspection and resolve its file path against cwd. */
 export function extractTgImageProbe(
   cmd: string,
@@ -1351,7 +1368,7 @@ export function extractTgImageProbe(
 ): { kind: 'image-meta' | 'image-text'; filePath: string } | null {
   const match = /^(?:token-goat|tg)\s+(image-meta|image-text)(?=\s|$)/.exec(cmd)
   if (match === null) return null
-  const words = splitCommandWords(cmd.slice(match[0].length).trim())
+  const words = splitCommandWords(cutAtUnquotedOperator(cmd.slice(match[0].length).trim()))
   let rawPath: string | undefined
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!

@@ -11,6 +11,28 @@ export function dirtyQueuePathFor(dir: string): string {
   return path.join(dir, 'queue', 'dirty.txt')
 }
 
+/** True when `value` resolves under /dev/shm on Linux, following links where the path exists. */
+function isUnderDevShm(value: string): boolean {
+  if (process.platform !== 'linux') return false
+  const absolute = path.resolve(value)
+  let resolved = absolute
+  try {
+    resolved = fs.realpathSync(absolute)
+  } catch {
+    try {
+      resolved = path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute))
+    } catch {
+      // Keep the resolved spelling when the target and its parent do not exist yet.
+    }
+  }
+  return resolved === '/dev/shm' || resolved.startsWith('/dev/shm/')
+}
+
+/** True when a /dev/shm path would join a persistent queue, where the worker can never index it. Shared by the producers and the worker's stale-embed walk, so both drop the same rows. */
+export function isDroppedFromQueue(filePath: string, queueDir: string): boolean {
+  return isUnderDevShm(filePath) && !isUnderDevShm(queueDir)
+}
+
 /** Marks a queue line whose path could not survive the plain one-path-per-line format. A raw line is an absolute normalized path, which always begins with a slash or a drive letter, so a leading `!` cannot collide with one. The decoder also requires what follows to parse as a JSON string, so a hand-written or legacy line that happens to start with `!` is left alone rather than discarded. */
 const ENCODED_LINE_MARKER = '!'
 

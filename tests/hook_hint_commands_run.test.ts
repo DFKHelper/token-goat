@@ -557,6 +557,29 @@ describe('section receipt command parsing', () => {
   })
 
   describe('image probe command parsing', () => {
+    it.each([
+      ['a semicolon', 'shots/a.png; rm x'],
+      ['an ampersand', 'shots/a.png&rm x'],
+      ['a pipe', 'shots/a.png|cat'],
+      ['a closing parenthesis', 'shots/a.png) rm x'],
+      ['an input redirect', 'shots/a.png<x'],
+      ['an output redirect', 'shots/a.png>x'],
+    ])('ends the probed path at an unquoted %s', (_label, args) => {
+      const dir = path.join(os.tmpdir(), 'tg-probe-cut')
+      expect(extractTgImageProbe(`token-goat image-meta ${args}`, dir)).toEqual({
+        kind: 'image-meta',
+        filePath: normalizePath(path.join(dir, 'shots', 'a.png')),
+      })
+    })
+
+    it('keeps a quoted name that contains an operator whole', () => {
+      const dir = path.join(os.tmpdir(), 'tg-probe-cut')
+      expect(extractTgImageProbe('token-goat image-meta "shots/a;b.png"; rm x', dir)).toEqual({
+        kind: 'image-meta',
+        filePath: normalizePath(path.join(dir, 'shots', 'a;b.png')),
+      })
+    })
+
     it('records successful image-meta and image-text commands in the session ledger', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-image-probe-'))
       tmpDirs.push(dir)

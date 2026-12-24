@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { cmdIndex } from '../src/cli.js'
 import { closeDb, getDb } from '../src/db.js'
-import { enqueueDirtyPathsSafe } from '../src/hooks_index.js'
+import { appendDirtyPath, dirtyQueuePath, enqueueDirtyPathsSafe } from '../src/hooks_index.js'
 import { indexFileSync } from '../src/parser.js'
 
 let testRoot: string | undefined
@@ -49,6 +49,13 @@ describe('persistent indexing of /dev/shm paths', () => {
     expect(enqueueDirtyPathsSafe(['/dev/shm/token-goat-ephemeral.ts'], { alreadyResolved: true, dir: queueDir })).toBe(0)
     expect(fs.existsSync(path.join(queueDir, 'queue', 'dirty.txt'))).toBe(false)
     expect(fs.existsSync(dbPath)).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'linux')('the edit hook append leaves a /dev/shm path out of a persistent queue', () => {
+    // HAND-DERIVED: the queue line an edit to a /dev/shm file would leave, read back from the queue file itself.
+    expect(appendDirtyPath('/dev/shm/token-goat-ephemeral.ts')).toBe(false)
+    const queue = fs.existsSync(dirtyQueuePath()) ? fs.readFileSync(dirtyQueuePath(), 'utf8') : ''
+    expect(queue).not.toContain('/dev/shm/token-goat-ephemeral.ts')
   })
 
   it.skipIf(process.platform !== 'linux')('refuses a /dev/shm index root before opening persistent storage', async () => {

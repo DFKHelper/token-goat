@@ -1773,6 +1773,16 @@ describe('preBashHandler — PowerShell read commands', () => {
     expect(preBashHandler(makeBashEvent('Get-Content -Path src/auth.ts | Select-Object -First 50')).hookType).toBe('pass')
   })
 
+  it('a pipeline wrapped onto the next line before the pipe still gets its selector, for LF and CRLF', () => {
+    expect(extractGetContentSelectFirst('Get-Content src/auth.ts\n| Select-Object -First 50')).toMatchObject({ filePath: 'src/auth.ts', n: 50 })
+    expect(extractGetContentSelectFirst('Get-Content src/auth.ts\r\n| Select-Object -First 50')).toMatchObject({ filePath: 'src/auth.ts', n: 50 })
+  })
+
+  it('a second statement on its own line before the pipe does not match, for LF and CRLF', () => {
+    expect(extractGetContentSelectFirst('Get-Content src/auth.ts\nWrite-Output x | Select-Object -First 50')).toBeNull()
+    expect(extractGetContentSelectFirst('Get-Content src/auth.ts\r\nWrite-Output x | Select-Object -First 50')).toBeNull()
+  })
+
   it('Get-Content C:/Windows/Temp/x.log (temp path) → passes through', () => {
     const event = makeBashEvent('Get-Content C:/Windows/Temp/x.log')
     const result = preBashHandler(event)
