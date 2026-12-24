@@ -451,6 +451,7 @@ function resolveHeaderPos(
   // No exact match. Fall back to an unambiguous normalized-prefix match so a slash/ampersand subtitle (which the strip-normalizer doesn't cover) still resolves. An ordinal implies the caller already knows the exact text, so skip the fallback there.
   if (ordinal !== null || normalizedTarget.length === 0) return null
   let prefixPos = -1
+  let prefixCount = 0
   const distinct = new Set<string>()
   for (let i = 0; i < headers.length; i++) {
     const h = headers[i]
@@ -458,10 +459,12 @@ function resolveHeaderPos(
     const norm = normalizedHeadingAt(i, h)
     if (norm.startsWith(normalizedTarget)) {
       distinct.add(norm)
+      prefixCount++
       if (prefixPos === -1) prefixPos = i
     }
   }
-  if (distinct.size === 1 && prefixPos !== -1) {
+  // Identical headings matched by prefix are refused like the wider tier refuses them: taking the first would hide the others.
+  if (distinct.size === 1 && prefixCount === 1) {
     const chosen = headers[prefixPos]
     if (chosen === undefined) return null
     return { headerPos: prefixPos, redirectedFrom: base, occurrences: null }

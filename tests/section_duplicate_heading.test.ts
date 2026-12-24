@@ -80,6 +80,14 @@ describe('section with a heading that occurs more than once', () => {
     expect(text).toContain('has 3 occurrences')
     expect(text).toContain('#1 to #3')
   })
+
+  it('refuses a prefix that matches identical headings instead of answering the first one silently', () => {
+    // HAND-DERIVED: "Fix" is a prefix of the three identical "### Fixed" headings and of no other heading, so only the prefix tier can match it.
+    const { text, code } = runSection({ spec: `${mdFile}::Fix`, suppressStat: true })
+    expect(code, text).toBe(1)
+    expect(text, 'the first of several identical headings was returned silently').not.toContain('two point oh')
+    expect(text).toContain('Fixed')
+  })
 })
 
 describe('section --list with repeated names', () => {
