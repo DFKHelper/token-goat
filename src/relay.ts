@@ -154,6 +154,7 @@ registerReset(resetDroppedLateSaves)
 
 /** One {@link relayInProcess} call's place in the queue. `expired` is set once the call has run {@link RELAY_QUEUE_WAIT_MS} since it started, or once a call queued after it started over it; from then on it no longer holds up the calls queued behind it, though it still resolves to its own result. */
 interface QueuedCall {
+  seq: number
   expired: boolean
 }
 
@@ -171,6 +172,9 @@ let overlapBelow = 0
 
 /** Calls that have run out their own wait so far. A queued call compares this with its value at enqueue to tell whether a call ahead of it has hung since. */
 let expiredCount = 0
+
+/** Highest enqueue seq that has begun. An expired call skips its save only when a call queued after it has begun, since the state in the maps is then that later call's. */
+let lastBegunSeq = 0
 
 /** Calls whose wait ended while no call ahead had run out its own. The next call to run out starts them. */
 const waitingPastDeadline = new Set<() => void>()
@@ -231,6 +235,7 @@ export function relayInProcess(eventName: string, rawPayload: unknown, harnessWa
     fail = reject
   })
   const self: QueuedCall = {
+    seq,
     get expired() {
       return ownExpired || seq < overlapBelow
     },
@@ -250,6 +255,7 @@ export function relayInProcess(eventName: string, rawPayload: unknown, harnessWa
   const begin = (): void => {
     if (begun) return
     begun = true
+    lastBegunSeq = Math.max(lastBegunSeq, seq)
     clearTimeout(deadline)
     waitingPastDeadline.delete(startOverRunning)
     queueWork += 1
@@ -286,8 +292,12 @@ function hookToolName(rawPayload: unknown): string | undefined {
   return undefined
 }
 
+// The W3C trace variables relay sets for a call; relayWrittenTrace holds the value relay last wrote to each, so an inherited value is never touched.
+const RELAY_TRACE_VARS = ['TRACEPARENT', 'TRACESTATE'] as const
+const relayWrittenTrace: Partial<Record<(typeof RELAY_TRACE_VARS)[number], string>> = {}
+
 /** One {@link relayInProcess} call, run once the queue lets it start. */
-async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: number | undefined, receivedAt: number, elapsedMs: () => number, turn: Pick<QueuedCall, 'expired'>, afterReply?: (work: () => void) => void, detail?: string, probe = false): Promise<string> {
+async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: number | undefined, receivedAt: number, elapsedMs: () => number, turn: Pick<QueuedCall, 'expired' | 'seq'>, afterReply?: (work: () => void) => void, detail?: string, probe = false): Promise<string> {
   if (!isHookEventName(eventName)) {
     return '{}'
   }
@@ -304,6 +314,12 @@ async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: n
       eventName === 'pre_tool_use' || eventName === 'post_tool_use'
         ? normalizePayload(rawPayload, harnessForNormalization())
         : rawPayload
+    // buildEvent reads the trace variables from the environment, so a value this relay wrote on an earlier call is cleared first.
+    for (const name of RELAY_TRACE_VARS) {
+      if (relayWrittenTrace[name] === undefined) continue
+      if (process.env[name] === relayWrittenTrace[name]) delete process.env[name]
+      delete relayWrittenTrace[name]
+    }
     const event = buildEvent(eventName, payload)
     spentEvent = event
     // VS Code runs every hooks file it discovers, so one event can arrive here two or more times (user scope alongside project scope, or once per workspace folder). Stand down when another copy is already handling this exact event; see vscode_duplicate.ts for which cases are elected here and which the path gate already settles. Fails open by construction.
@@ -325,12 +341,13 @@ async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: n
     if (typeof rawTranscriptPath === 'string' && rawTranscriptPath !== '') {
       setTranscriptPath(rawTranscriptPath, event.sessionId ?? '')
     }
-    // Propagate W3C trace context to environment if delivered on the payload wire, so child subprocesses/tools can correlate spans.
-    if (!process.env['TRACEPARENT'] && event.traceparent) {
-      process.env['TRACEPARENT'] = event.traceparent
-    }
-    if (!process.env['TRACESTATE'] && event.tracestate) {
-      process.env['TRACESTATE'] = event.tracestate
+    // Propagate W3C trace context to environment if delivered on the payload wire, so child subprocesses/tools can correlate spans. Only a value relay wrote is replaced or cleared.
+    const wireTrace = { TRACEPARENT: event.traceparent, TRACESTATE: event.tracestate }
+    for (const name of RELAY_TRACE_VARS) {
+      const value = wireTrace[name]
+      if (process.env[name] || value === undefined) continue
+      process.env[name] = value
+      relayWrittenTrace[name] = value
     }
     // Load persisted session state before handlers run; save the mutated state after. Each is isolated in its own try/catch so a persistence failure can never suppress the handler's real output (the cardinal rule above).
     const stateKey = sessionStateKey(event)
@@ -346,8 +363,8 @@ async function relayOne(eventName: string, rawPayload: unknown, harnessWaitMs: n
       commitPendingContext(stateKey, delivered)
       requeueUndeliveredOwedSessionStart(event, delivered)
     }
-    // Expired: a later call took this turn, so this state is not its own. Skip the save and count it.
-    if (turn.expired) {
+    // Expired and a later call has begun: this state is not its own. Skip the save and count it.
+    if (turn.expired && lastBegunSeq > turn.seq) {
       droppedLateSaves++
     } else {
       try {

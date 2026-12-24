@@ -301,6 +301,66 @@ describe('relayInProcess per-request session state', () => {
     expect(droppedLateSaveCount() - droppedBefore).toBe(1)
   })
 
+  it('saves an expired request when no later request has started', async () => {
+    let markOwn: () => void = () => undefined
+    const ownStarted = new Promise<void>((resolve) => {
+      markOwn = resolve
+    })
+    let releaseOwn: () => void = () => undefined
+    registerHook('pre_tool_use', async (event) => {
+      recordFileRead(String(event.toolInput['file']))
+      await new Promise<void>((resolve) => {
+        releaseOwn = resolve
+        markOwn()
+      })
+      return { hookType: 'pass' }
+    }, { toolName: 'TgOwnExpiryProbe' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const droppedBefore = droppedLateSaveCount()
+    const own = relayInProcess('pre_tool_use', { session_id: 'late-own', tool_name: 'TgOwnExpiryProbe', tool_input: { file: 'probe-own-file.txt' } })
+    await ownStarted
+    await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS)
+    releaseOwn()
+    await own
+    expect(JSON.stringify(readSessionStateFile('late-own'))).toContain('probe-own-file.txt')
+    expect(droppedLateSaveCount() - droppedBefore).toBe(0)
+  })
+
+  it('does not save an expired request while a later request is still running', async () => {
+    const hangingHook = (toolName: string): { started: Promise<void>; release: () => void } => {
+      let markStarted: () => void = () => undefined
+      let releaseHang: () => void = () => undefined
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve
+      })
+      registerHook('pre_tool_use', async (event) => {
+        recordFileRead(String(event.toolInput['file']))
+        await new Promise<void>((resolve) => {
+          releaseHang = resolve
+          markStarted()
+        })
+        return { hookType: 'pass' }
+      }, { toolName })
+      return { started, release: () => releaseHang() }
+    }
+    const expiredRun = hangingHook('TgExpiredRunProbe')
+    const laterRun = hangingHook('TgRunningLaterProbe')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const droppedBefore = droppedLateSaveCount()
+    const expired = relayInProcess('pre_tool_use', { session_id: 'late-running-a', tool_name: 'TgExpiredRunProbe', tool_input: { file: 'probe-running-a.txt' } })
+    await expiredRun.started
+    await vi.advanceTimersByTimeAsync(RELAY_QUEUE_WAIT_MS)
+    const later = relayInProcess('pre_tool_use', { session_id: 'late-running-b', tool_name: 'TgRunningLaterProbe', tool_input: { file: 'probe-running-b.txt' } })
+    await laterRun.started
+    expiredRun.release()
+    await expired
+    expect(readSessionStateFile('late-running-a')).toBeNull()
+    laterRun.release()
+    await later
+    expect(JSON.stringify(readSessionStateFile('late-running-b'))).toContain('probe-running-b.txt')
+    expect(droppedLateSaveCount() - droppedBefore).toBe(1)
+  })
+
   it('saves the state of a single request that did not expire', async () => {
     registerHook('pre_tool_use', async (event) => {
       recordFileRead(String(event.toolInput['file']))
@@ -891,6 +951,47 @@ describe('relay seeds CLAUDE_CODE_SESSION_ID from the wire session id on non-Cla
 
     expect(process.env['TRACEPARENT']).toBe('00-abcdef0123456789abcdef0123456789-0123456789abcdef-01')
     expect(process.env['TRACESTATE']).toBe('vendor1=val1')
+  })
+
+  // FORMAT-DERIVED: the two W3C Trace Context spec example traceparent values.
+  const TRACE_FIRST = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'
+  const TRACE_SECOND = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
+  const callWithTrace = async (extra: Record<string, string>): Promise<void> => {
+    io.restore()
+    io = withFakeIo()
+    io.emit(JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/tmp/trace-row.ts' }, session_id: 'trace-rows', ...extra }))
+    await relay('pre_tool_use')
+  }
+
+  it('replaces the traceparent a previous call wrote with the next call id', async () => {
+    delete process.env['TRACEPARENT']
+    delete process.env['TRACESTATE']
+    await callWithTrace({ traceparent: TRACE_FIRST, tracestate: 'vendor1=first' })
+    await callWithTrace({ traceparent: TRACE_SECOND })
+    expect(process.env['TRACEPARENT']).toBe(TRACE_SECOND)
+    expect(process.env['TRACESTATE']).toBeUndefined()
+    delete process.env['TRACEPARENT']
+  })
+
+  it('clears the traceparent and tracestate a previous call wrote when the next call carries none', async () => {
+    delete process.env['TRACEPARENT']
+    delete process.env['TRACESTATE']
+    await callWithTrace({ traceparent: TRACE_FIRST, tracestate: 'vendor1=first' })
+    await callWithTrace({})
+    expect(process.env['TRACEPARENT']).toBeUndefined()
+    expect(process.env['TRACESTATE']).toBeUndefined()
+  })
+
+  it('keeps a traceparent inherited from the environment across calls that carry none or another id', async () => {
+    process.env['TRACEPARENT'] = TRACE_SECOND
+    try {
+      await callWithTrace({})
+      expect(process.env['TRACEPARENT']).toBe(TRACE_SECOND)
+      await callWithTrace({ traceparent: TRACE_FIRST })
+      expect(process.env['TRACEPARENT']).toBe(TRACE_SECOND)
+    } finally {
+      delete process.env['TRACEPARENT']
+    }
   })
 })
 
