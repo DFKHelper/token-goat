@@ -1,7 +1,4 @@
-/** Image slicing, difference calculation, and compact visual layout inspection.
- * Zero external dependencies: pure TypeScript/JS using the internal decoders in `image_engine.ts`
- * and `image_shrink.ts`.
- */
+/** Image slicing, difference calculation, and compact visual layout inspection. Zero external dependencies: pure TypeScript/JS using the internal decoders in `image_engine.ts` and `image_shrink.ts`. */
 
 import * as fs from 'node:fs'
 import { isImagePath } from './asset_extensions.js'
@@ -12,7 +9,13 @@ import {
   encodeJpeg,
   encodePng,
 } from './image_engine.js'
-import { canShrinkFormat, probeImageMeta, SINGLE_FRAME_DECODERS } from './image_shrink.js'
+import {
+  canShrinkFormat,
+  IMAGE_MAX_INPUT_BYTES,
+  probeImageMeta,
+  readImageBounded,
+  SINGLE_FRAME_DECODERS,
+} from './image_shrink.js'
 
 export interface ImageSliceOptions {
   /** X offset in pixels (0-based) */
@@ -71,6 +74,13 @@ function decodeImageRgba(data: Buffer, format: string | null, orientation?: numb
   return applyExifOrientation(decoded.data, decoded.width, decoded.height, orientation)
 }
 
+/** Reads an image up to IMAGE_MAX_INPUT_BYTES; a bigger file is refused by name, size and limit, the same unusable-input error the other refusals throw. */
+function readBoundedImage(filePath: string): Buffer {
+  const bytes = readImageBounded(filePath)
+  if (bytes !== null) return bytes
+  throw new Error(`${filePath} is ${fs.statSync(filePath).size} bytes, over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
+}
+
 /** Crop/slice an image to a specific bounding sub-rectangle without full image token overhead. */
 export async function sliceImage(filePath: string, opts: ImageSliceOptions = {}): Promise<ImageSliceResult> {
   if (!fs.existsSync(filePath)) {
@@ -80,7 +90,7 @@ export async function sliceImage(filePath: string, opts: ImageSliceOptions = {})
     throw new Error(`Not an image file: ${filePath}`)
   }
 
-  const rawBytes = fs.readFileSync(filePath)
+  const rawBytes = readBoundedImage(filePath)
   const probe = await probeImageMeta(rawBytes)
   if (!probe || probe.width <= 0 || probe.height <= 0) {
     throw new Error(`${filePath} is not a readable image`)
@@ -147,8 +157,8 @@ export async function diffImages(
   if (!isImagePath(fileA)) throw new Error(`Not an image file: ${fileA}`)
   if (!isImagePath(fileB)) throw new Error(`Not an image file: ${fileB}`)
 
-  const bytesA = fs.readFileSync(fileA)
-  const bytesB = fs.readFileSync(fileB)
+  const bytesA = readBoundedImage(fileA)
+  const bytesB = readBoundedImage(fileB)
 
   const probeA = await probeImageMeta(bytesA)
   const probeB = await probeImageMeta(bytesB)

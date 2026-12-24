@@ -335,7 +335,7 @@ function statInfo(absPath: string): { size: number; mtimeMs: number; ctimeMs: nu
 }
 
 /** Reads the image in chunks and gives up past IMAGE_MAX_INPUT_BYTES, so a file that grows after its stat still cannot load more than the bound. Null when over it. */
-function readImageBounded(absPath: string): Buffer | null {
+export function readImageBounded(absPath: string): Buffer | null {
   const fd = fs.openSync(absPath, 'r')
   try {
     const chunks: Buffer[] = []

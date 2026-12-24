@@ -534,11 +534,6 @@
     "accessors": 0,
     "reason": "guarded at image_shrink.ts:preReadImageHandler: readDenial runs before the shrunk copy"
   },
-  "image_slice.ts": {
-    "reads": 3,
-    "accessors": 0,
-    "reason": "guarded at cli_cmd_formats.ts:cmdImageSlice: assertReadAllowed runs before the slice"
-  },
   "import_graph.ts": {
     "reads": 1,
     "accessors": 0,

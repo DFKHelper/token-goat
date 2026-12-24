@@ -7,6 +7,7 @@ import sharp from 'sharp'
 
 import { sliceImage, diffImages, runImageMeta } from '../src/read_commands.js'
 import { run } from '../src/cli.js'
+import { IMAGE_MAX_INPUT_BYTES } from '../src/image_shrink.js'
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-image-slice-test-'))
 
@@ -181,5 +182,17 @@ describe('diffImages and image-diff CLI', () => {
 
     const diffTolerant = await diffImages(fileA, fileB, { tolerance: 10 })
     expect(diffTolerant.identical).toBe(true)
+  })
+
+  // HAND-DERIVED: a sparse file one byte past IMAGE_MAX_INPUT_BYTES, so the limit is never allocated.
+  it('refuses an image over the input limit by name, size and limit before reading it', async () => {
+    const big = path.join(TMP, 'over_limit.png')
+    fs.writeFileSync(big, '')
+    fs.truncateSync(big, IMAGE_MAX_INPUT_BYTES + 1)
+    const size = String(IMAGE_MAX_INPUT_BYTES + 1)
+    const limit = String(IMAGE_MAX_INPUT_BYTES)
+
+    await expect(sliceImage(big, { width: 1, height: 1 })).rejects.toThrow(`${big} is ${size} bytes, over the ${limit}-byte limit`)
+    await expect(diffImages(big, big)).rejects.toThrow(`${big} is ${size} bytes, over the ${limit}-byte limit`)
   })
 })
