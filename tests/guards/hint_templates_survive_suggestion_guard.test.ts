@@ -379,7 +379,7 @@ const SAFE_BARE: ReadonlyArray<{ key: string; reason: string }> = [
   { key: 'answer_router.ts::ANSWER_DELEGATE_LIMIT', reason: 'a numeric constant' },
   { key: 'answer_router.ts::ANSWER_SEARCH_LIMIT', reason: 'a numeric constant' },
   { key: "answer_router.ts::ANSWER_SEARCH_CHANNELS.join(',')", reason: 'the fixed ANSWER_SEARCH_CHANNELS array of channel names (symbol, heading, text), comma-joined, never user text' },
-  { key: 'cli_install.ts::displaySafeText(err instanceof Error ? err.message : String(err))', reason: 'an error message in an out() sentence, not a runnable command: displaySafeText-sanitised prose after a colon that no shell parses' },
+  { key: 'cli_install.ts::displaySafeText(error instanceof Error ? error.message : String(error))', reason: 'an error message in an err() sentence, not a runnable command: displaySafeText-sanitised prose after a colon that no shell parses' },
   { key: 'read_git.ts::suggestedRef', reason: '`HEAD~n` for a number n, or the fixed empty-tree hash' },
   { key: 'hooks_bash.ts::monitoringHint', reason: 'a flag string from the fixed MONITORING_COMMAND_PATTERNS table (src/hints/lang_patterns.ts)' },
   ...['answer_router.ts::command', 'answer_router.ts::cls.intent', 'bash_extractors.ts::fmt', 'hint_target.ts::format', 'hooks_read.ts::fmt', 'read_spec.ts::command', 'read_spec.ts::commandName', 'read_suggest.ts::command', 'read_symbol.ts::hit.command', 'cli_recall.ts::RECALL_COMMAND[hit.cacheType]', 'hooks_bash.ts::tgRead.sub'].map((key) => ({ key, reason: 'a command name (or `json`/`yaml` prefix) from a fixed set in the source, never user text' })),

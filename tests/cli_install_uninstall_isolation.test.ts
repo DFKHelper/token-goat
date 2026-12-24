@@ -52,9 +52,14 @@ describe('cmdUninstall when a removal cannot delete its file', () => {
       written.push(String(chunk))
       return true
     })
+    const errWritten: string[] = []
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      errWritten.push(String(chunk))
+      return true
+    })
     await expect(cmdUninstall({ grok: true, aider: true })).resolves.toBeUndefined()
     expect(process.exitCode).toBe(1)
-    expect(written.join('')).toContain('Could not remove the token-goat Grok CLI integration:')
+    expect(errWritten.join('')).toContain('Could not remove the token-goat Grok CLI integration:')
     expect(written.join('')).toContain('Removed token-goat Aider coding conventions.')
   })
 })
@@ -71,13 +76,14 @@ describe('cmdUninstall when one integration removal throws', () => {
   })
 
   it('a Hermes removal that throws is reported by name, sets a non-zero exit, and does not abort', async () => {
-    const written: string[] = []
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
-      written.push(String(chunk))
+    const errWritten: string[] = []
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      errWritten.push(String(chunk))
       return true
     })
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
     await expect(cmdUninstall({ hermes: true })).resolves.toBeUndefined()
     expect(process.exitCode).toBe(1)
-    expect(written.join('')).toContain('Could not remove the token-goat Hermes Agent integration: hermes config refused')
+    expect(errWritten.join('')).toContain('Could not remove the token-goat Hermes Agent integration: hermes config refused')
   })
 })

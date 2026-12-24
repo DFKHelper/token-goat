@@ -14,6 +14,7 @@ describe('cmdUninstall when a file it must remove cannot be deleted', () => {
   let home: string
   let cwd: string
   let stderr: string[]
+  let stdout: string[]
 
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-uninstall-undeletable-'))
@@ -23,11 +24,15 @@ describe('cmdUninstall when a file it must remove cannot be deleted', () => {
     cwd = process.cwd()
     process.chdir(home)
     stderr = []
+    stdout = []
     vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
       stderr.push(String(chunk))
       return true
     })
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      stdout.push(String(chunk))
+      return true
+    })
   })
 
   afterEach(() => {
@@ -53,6 +58,10 @@ describe('cmdUninstall when a file it must remove cannot be deleted', () => {
     await expect(cmdUninstall({ copilot: true })).resolves.toBeUndefined()
     expect(process.exitCode).toBe(1)
     expect(stderr.join('')).toContain(`token-goat: could not remove ${stuck}:`)
+    // The removal reports the undeletable file, so the "Removed" and "No token-goat ... to remove" lines must not print.
+    expect(stderr.join('')).toContain('Could not remove all of the token-goat Copilot CLI integration.')
+    expect(stdout.join('')).not.toContain('Removed token-goat Copilot CLI integration.')
+    expect(stdout.join('')).not.toContain('No token-goat Copilot CLI integration to remove.')
   })
 
   it('Codex: a hook script that cannot be deleted is named on stderr and sets exit 1', async () => {
@@ -61,5 +70,8 @@ describe('cmdUninstall when a file it must remove cannot be deleted', () => {
     await expect(cmdUninstall({ codex: true })).resolves.toBeUndefined()
     expect(process.exitCode).toBe(1)
     expect(stderr.join('')).toContain(`token-goat: could not remove ${stuck}:`)
+    expect(stderr.join('')).toContain('Could not remove all of the token-goat Codex CLI integration.')
+    expect(stdout.join('')).not.toContain('Removed token-goat Codex CLI integration.')
+    expect(stdout.join('')).not.toContain('No token-goat Codex CLI integration to remove.')
   })
 })

@@ -709,18 +709,26 @@ export async function cmdUninstall(opts: {
     { flag: opts.neovim === true, run: () => uninstallNeovim({ project: opts.project === true }), label: 'Neovim Lua integration' },
     { flag: opts.aider === true, run: () => uninstallAider({ project: opts.project === true }), label: 'Aider coding conventions' },
   ]
-  // Hermes is reported, not aborted: its refused rewrite must not stop the rest of the uninstall. Other removals still throw.
+  // Hermes, OpenClaw and Grok are reported, not aborted: a refused rewrite must not stop the rest of the uninstall. Other removals still throw.
+  let removalFailed = false
   for (const removal of removals) {
     if (!removal.flag) continue
+    let removed = false
+    let refused: string | undefined
     try {
-      const removed = removal.run()
-      out(removed ? `Removed token-goat ${removal.label}.` : `No token-goat ${removal.label} to remove.`)
-    } catch (err) {
-      if (removal.failure !== 'report') throw err
-      out(`Could not remove the token-goat ${removal.label}: ${displaySafeText(err instanceof Error ? err.message : String(err))}`)
-      process.exitCode = 1
+      removed = removal.run()
+    } catch (error) {
+      if (removal.failure !== 'report') throw error
+      refused = `Could not remove the token-goat ${removal.label}: ${displaySafeText(error instanceof Error ? error.message : String(error))}`
     }
+    // removeFileInScope names an undeletable file on stderr and records it, so a success line for this host would be false.
+    const leftBehind = takeFailedRemovals().length > 0
+    if (refused !== undefined || leftBehind) {
+      err(formatCommandError(refused ?? `Could not remove all of the token-goat ${removal.label}.`))
+      removalFailed = true
+    } else out(removed ? `Removed token-goat ${removal.label}.` : `No token-goat ${removal.label} to remove.`)
   }
+  if (removalFailed) process.exitCode = 1
   // Only a user-scope install turns chat.useClaudeHooks off, so it comes back once no user-scope VS Code hooks are left to duplicate; a project-scope uninstall with the user-scope hooks still in place keeps it off.
   if (opts.vscode === true && !vscodeHooksInstalled() && restoreVscodeClaudeHooks()) out(VSCODE_CLAUDE_HOOKS_RESTORED_NOTE)
   if (skippedUserOnly.length > 0) {
