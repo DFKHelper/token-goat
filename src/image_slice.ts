@@ -78,7 +78,10 @@ function decodeImageRgba(data: Buffer, format: string | null, orientation?: numb
 export function readBoundedImage(filePath: string): Buffer {
   const bytes = readImageBounded(filePath)
   if (bytes !== null) return bytes
-  throw new Error(`${filePath} is ${fs.statSync(filePath).size} bytes, over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
+  // Stat without throwing: the file may be gone since readImageBounded looked, and then the size is left out.
+  const size = fs.statSync(filePath, { throwIfNoEntry: false })?.size
+  const sized = size === undefined ? '' : ` is ${size} bytes,`
+  throw new Error(`${filePath}${sized} over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
 }
 
 /** Crop/slice an image to a specific bounding sub-rectangle without full image token overhead. */

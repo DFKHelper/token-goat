@@ -106,7 +106,7 @@ describe.skipIf(!canExerciseVec0)('fetchScopedHits (project scoping SQL)', () =>
   })
 })
 
-// searchSemantic's own internal call to embedTexts (for the query) cannot be mocked from outside the module -- vi.mock only intercepts external imports, not a module's calls to its own other exports -- so this suite needs a real model load. Gated the same way tests/semantic_embeddings_e2e.test.ts gates its real-inference assertions: sqlite-vec must load AND isAvailable() (the onnxruntime-node runtime) must be true. To stay deterministic without depending on the model's actual semantic judgment, the test embeds a fixed seed string once itself (via the real, exported embedTexts) and reuses that literal vector to seed every test chunk -- so every chunk is at (near-)zero distance from the query embedded inside searchSemantic for the identical string, and the only thing under test is the project-scope filtering/backfill, not embedding quality.
+// Gated on sqlite-vec and the real model: the seed vector comes from the real embedTexts.
 //
 // searchSemantic prefixes the query text with QUERY_INSTRUCTION_PREFIX before embedding it (BGE's asymmetric retrieval convention -- see embeddings.ts), so the seed vectors below must be embedded from the *prefixed* string too, or they'd sit at a nonzero distance from what searchSemantic actually embeds internally and the maxDistance assertion below would flake.
 const canExerciseRealEmbeddings = canExerciseVec0 && isAvailable() && modelFilesPresent()
