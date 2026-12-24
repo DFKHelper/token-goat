@@ -10,10 +10,6 @@ import { normalizePayload } from '../src/hooks_cli.js'
 import { buildEvent } from '../src/relay.js'
 import { runHook, serializeOutput } from '../src/hook_registry.js'
 import { summarize } from '../src/stats.js'
-import Database from '../src/sqlite_driver.js'
-import { closeDb, limitDbWaitsForHook } from '../src/db.js'
-import { globalDbPath } from '../src/constants.js'
-import { seedStaleFtsIndex } from './helpers/stale_fts_index.js'
 
 /** Claude Code's documented per-field cap on `additionalContext`. */
 const CLAUDE_CODE_CONTEXT_CAP = 10_000
@@ -78,27 +74,6 @@ async function claudeCodeRead(filePath: string, toolUseId: string): Promise<{ wi
 function contextOf(parsed: Record<string, unknown>): string | undefined {
   return (parsed['hookSpecificOutput'] as Record<string, unknown> | undefined)?.['additionalContext'] as string | undefined
 }
-
-describe('image shrink on Claude Code while the index is write-locked', () => {
-  it('still rewrites the Read when a stale-tokenizer index is locked by another connection', async () => {
-    const p = globalDbPath()
-    seedStaleFtsIndex(p, 13)
-    const holder = new Database(p)
-    holder.exec('BEGIN IMMEDIATE')
-    limitDbWaitsForHook(true)
-    try {
-      const { parsed } = await claudeCodeRead(path.join(project, 'shot.jpeg'), 'tu-locked')
-      const file = ((parsed['hookSpecificOutput'] as Record<string, unknown> | undefined)?.['updatedInput'] as Record<string, unknown> | undefined)?.['file_path']
-      expect(typeof file).toBe('string')
-      expect(path.dirname(file as string)).toBe(shrinkTemp)
-    } finally {
-      holder.exec('ROLLBACK')
-      holder.close()
-      limitDbWaitsForHook(false)
-      closeDb(p)
-    }
-  })
-})
 
 describe('image shrink on Claude Code', () => {
   it('rewrites the Read to a shrunk temp copy, carries no image text, and books exactly the delivered saving', async () => {

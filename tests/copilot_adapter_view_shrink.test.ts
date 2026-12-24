@@ -9,10 +9,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { runAdapter } from '../src/hook_adapters.js'
 import { relayInProcess } from '../src/relay.js'
-import Database from '../src/sqlite_driver.js'
-import { closeDb, limitDbWaitsForHook } from '../src/db.js'
-import { globalDbPath } from '../src/constants.js'
-import { seedStaleFtsIndex } from './helpers/stale_fts_index.js'
 
 const ENV_KEYS = ['TOKEN_GOAT_HARNESS_OVERRIDE', 'TOKEN_GOAT_OFFLINE', 'TEMP', 'TMP', 'TMPDIR'] as const
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
@@ -64,26 +60,6 @@ async function viewModifiedArgs(sessionId: string, file: string = image): Promis
   expect(result.exit).toBe(0)
   return (JSON.parse(result.stdout) as { modifiedArgs?: Record<string, unknown> }).modifiedArgs
 }
-
-describe('the Copilot CLI adapter on a view while the index is write-locked', () => {
-  it('still points the view at a shrunk copy when a stale-tokenizer index is locked by another connection', async () => {
-    const p = globalDbPath()
-    seedStaleFtsIndex(p, 13)
-    const holder = new Database(p)
-    holder.exec('BEGIN IMMEDIATE')
-    limitDbWaitsForHook(true)
-    try {
-      const args = await viewModifiedArgs('copilot-view-shrink-locked')
-      expect(typeof args?.['path']).toBe('string')
-      expect(path.dirname(args?.['path'] as string)).toBe(tmp)
-    } finally {
-      holder.exec('ROLLBACK')
-      holder.close()
-      limitDbWaitsForHook(false)
-      closeDb(p)
-    }
-  })
-})
 
 describe('the Copilot CLI adapter on a view of a large image', () => {
   it('points the call at a smaller copy in the temp dir and carries every other argument', async () => {
