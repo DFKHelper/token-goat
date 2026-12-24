@@ -1054,11 +1054,18 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           markdownSize !== null &&
           markdownMtimeMs !== null &&
           wasMarkdownHeadingHintShown(normalized, markdownSize, markdownMtimeMs)
+        const repeatedSection = headingHintAlreadyShown && headingTarget.real
+          ? addSectionReadReceipt(`token-goat section ${quotedArg(`${shown}::${headingTarget.name}`)}`)
+          : null
         const repeatedHint = headingHintAlreadyShown
-          ? headingTarget.real
-            ? formatRepeatedHeadingHint(addSectionReadReceipt(`token-goat section ${quotedArg(`${shown}::${headingTarget.name}`)}`))
+          ? repeatedSection !== null
+            ? formatRepeatedHeadingHint(repeatedSection)
             : `token-goat outline ${quotedArg(shown)}`
           : null
+        // Refusal wording is for denied reads; an allowed read gets the pointer as a plain note.
+        const repeatedNote = repeatedSection !== null
+          ? `The heading tree for this file was already shown. Read the one section you need: ${repeatedSection}`
+          : repeatedHint
         let message = repeatedHint ?? (treeLead + treeGuidance + '\n' + fenceUntrustedFileContent(sectionsList + changelogExtra) + wellKnownText)
         // A re-read is always hard-denied. A first read is also hard-denied when the file is at or above the generic large-file deny threshold: this branch returns before the size-based deny further below ever runs, so it must enforce that gate itself. A genuine, bounded offset/limit request gates on the requested slice's size instead of the whole file's, same as the generic large-file gate and the file-type dispatcher further below — a small window into a huge markdown file should be let through rather than hard-denied.
         const slice = estimateRequestedSlice(event, normalized)
@@ -1144,7 +1151,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           )
         }
         recordActualRead(event, normalized)
-        const headingOutput = quietContextOutput(message, [normalized])
+        const headingOutput = quietContextOutput(repeatedNote ?? message, [normalized])
         if (headingOutput.hookType === 'context' && markdownSize !== null && markdownMtimeMs !== null) {
           const headingSize = markdownSize
           const headingMtimeMs = markdownMtimeMs

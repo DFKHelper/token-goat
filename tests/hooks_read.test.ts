@@ -1828,6 +1828,31 @@ Examples here`
     expect(JSON.stringify(again)).not.toContain('already shown')
   })
 
+  // HAND-DERIVED: a five-heading markdown tree written for this test, independent of the hint code.
+  it('an allowed second partial read gets a note, not a "Refused:" hint', () => {
+    const tree = `# Title
+Some content here
+
+## Installation
+Instructions here
+
+### Quick Start
+More details
+
+## Usage
+How to use this
+
+### Examples
+Examples here`
+    const p = _makeTmpMdFile(tree + 'x'.repeat(10000))
+    // Lines 1-5 show the heading tree; the second read covers lines 6-10 and is allowed.
+    expect(preReadHandler(readEventWithRange(p, 1, 5)).hookType).toBe('context')
+    const second = preReadHandler(readEventWithRange(p, 6, 5))
+    expect(second.hookType).toBe('context')
+    expect(JSON.stringify(second)).not.toContain('Refused:')
+    expect(JSON.stringify(second)).toContain('The heading tree for this file was already shown')
+  })
+
   it('an unchanged large markdown re-read gets the short "unchanged" deny, not the heading tree (regression: the heading-tree intercept used to return before isDocDiffable/loadSnapshotDiff ever ran, so a snapshot was never consulted for large markdown)', () => {
     pinProtectRecentReadsToZero()
     const mdContent = `# Title
