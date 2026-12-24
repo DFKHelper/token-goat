@@ -964,6 +964,19 @@ export function closeDb(dbPath: string): void {
   }
 }
 
+/** Close only the telemetry connection for `dbPath`, leaving the main and read-only handles that other callers may hold open. */
+export function closeTelemetryDb(dbPath: string): void {
+  const { key } = connectionKey(dbPath)
+  const conn = _telemetryConnections.get(key)
+  if (conn === undefined) return
+  try {
+    conn.close()
+  } catch {
+    // Already closed or close raced with another caller — the handle is gone either way, so dropping it from the map is the only thing that matters.
+  }
+  _telemetryConnections.delete(key)
+}
+
 /** Close every open connection and clear the cache. Registered with {@link registerReset} so tests start from a clean slate, and usable directly for process shutdown. */
 export function closeAllDbs(): void {
   closeAllDbsCollect()

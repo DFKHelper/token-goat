@@ -1187,6 +1187,20 @@ describe('telemetry writes reuse one connection, and lock-holder samples are thr
     expect(seen[2]).not.toBe(seen[1])
   })
 
+  it('a busy telemetry write leaves the global handle a caller holds open', () => {
+    const held = getGlobalDb()
+    // HAND-DERIVED: another connection holds the write lock, so the telemetry write is refused as busy after its 200 ms wait.
+    const blocker = new Database(globalDbPath())
+    blocker.exec('BEGIN IMMEDIATE')
+    try {
+      expect(() => withTelemetryWriteDb((db) => { db.exec('CREATE TABLE tg_lock_probe (x INTEGER)') })).toThrow()
+    } finally {
+      blocker.exec('ROLLBACK')
+      blocker.close()
+    }
+    expect((held.prepare('SELECT 1 AS one').get() as { one: number }).one).toBe(1)
+  })
+
   it('lock-holder samples are taken at most one per kind per second', () => {
     const t0 = Date.now()
     const tag = `lock-sample-${randomUUID().slice(0, 8)}`

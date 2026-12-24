@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
-import { closeDb } from './db.js'
+import { closeTelemetryDb } from './db.js'
 import { getDb, getTelemetryDb, isReadOnlyDb, withHookDbWaits, writeMarkDirFor } from './db.js'
 import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
@@ -929,7 +929,7 @@ export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void 
   try {
     write(db)
   } catch (error) {
-    closeDb(dbPath)
+    closeTelemetryDb(dbPath)
     throw error
   }
 }
