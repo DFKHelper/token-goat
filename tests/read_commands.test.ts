@@ -241,6 +241,12 @@ beforeEach(() => {
   vi.mocked(runGit).mockReturnValue({ unfinished: false, exitCode: 1, stdout: '', stderr: 'not a git repo' })
 })
 
+// Wraps statSync so a test can report a regular file as a FIFO; the passthrough keeps every other caller unchanged.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>()
+  return { ...actual, statSync: vi.fn(actual.statSync) }
+})
+
 describe('read_commands', () => {
   let tempDir: string
 
@@ -4156,6 +4162,49 @@ describe('read_commands', () => {
       expect(stderr).toContain('No matches for "ZZZNOMATCH"')
       expect(stderr).toContain('Try case-insensitive search')
       expect(stderr).toContain('token-goat outline')
+    })
+
+    // HAND-DERIVED: a regular file whose stat is reported as a FIFO, so the non-regular refusal is checked on every platform, Windows included, where mkfifo does not exist.
+    const reportAsFifo = async (target: string): Promise<void> => {
+      const realFs = await vi.importActual<typeof fs>('node:fs')
+      vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike, o?: fs.StatOptions) => {
+        const real = realFs.statSync(p, o) as fs.Stats
+        if (String(p) !== target) return real
+        return Object.assign(real, { isFile: () => false, isDirectory: () => false, isFIFO: () => true })
+      }) as typeof fs.statSync)
+    }
+    const restoreStat = async (): Promise<void> => {
+      const realFs = await vi.importActual<typeof fs>('node:fs')
+      vi.mocked(fs.statSync).mockImplementation(realFs.statSync as typeof fs.statSync)
+    }
+
+    it('refuses a named path that is not a regular file, without reading it', async () => {
+      const f = path.join(tempDir, 'named-pipe.txt')
+      fs.writeFileSync(f, 'needle here')
+      const errSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+      await reportAsFifo(f)
+      try {
+        const code = runGrep({ pattern: 'needle', path: f })
+        expect(code).toBe(1)
+        expect(errSpy.mock.calls.map((c) => String(c[0])).join('')).toMatch(/not a regular file/i)
+      } finally {
+        errSpy.mockRestore()
+        await restoreStat()
+      }
+    })
+
+    it('skips a non-regular entry met while walking a directory', async () => {
+      const dir = path.join(tempDir, 'walk-named-pipe')
+      fs.mkdirSync(dir, { recursive: true })
+      const entry = path.join(dir, 'pipe-entry.txt')
+      fs.writeFileSync(entry, 'needle here')
+      await reportAsFifo(entry)
+      try {
+        const { stdout } = capture(() => { runGrep({ pattern: 'needle', path: dir }) })
+        expect(stdout).not.toContain('pipe-entry.txt')
+      } finally {
+        await restoreStat()
+      }
     })
 
     it('returns 1 when path does not exist', () => {

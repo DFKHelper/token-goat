@@ -1319,7 +1319,8 @@ export function runGrep(opts: GrepOptions): number {
         if (stat.isDirectory()) {
           if (SKIP_DIRS.has(entry)) continue
           if (opts.recursive !== false) searchDir(target, boundaryReal)
-        } else {
+        } else if (stat.isFile()) {
+          // A FIFO or device is skipped here: opening it blocks the walk, and the MCP server with it.
           try {
             searchFile(target)
           } catch (err) {
@@ -1363,8 +1364,11 @@ export function runGrep(opts: GrepOptions): number {
       if (pinned !== undefined) verifyPin(searchPath, pinned)
       visitedRealDirs = new Set<string>()
       searchDir(searchPath, boundaryReal)
-    } else {
+    } else if (stat.isFile()) {
       searchFile(searchPath)
+    } else {
+      emitErr(formatCommandError(`Not a regular file: ${echoedValue(searchPath)}`))
+      return 1
     }
   }
 

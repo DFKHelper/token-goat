@@ -388,6 +388,19 @@ describe('token-goat CLI', () => {
     }
   }, 30000)
 
+  it.skipIf(process.platform === 'win32')('grep on a FIFO exits 1 with a named error instead of blocking', async () => {
+    const tmpDir = os.tmpdir()
+    const fifo = path.join(tmpDir, `tg-grep-fifo-${Date.now()}`)
+    execSync(`mkfifo ${JSON.stringify(fifo)}`)
+    try {
+      const r = await run(['grep', 'needle', fifo])
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('not a regular file')
+    } finally {
+      fs.rmSync(fifo, { force: true })
+    }
+  }, 30000)
+
   it('bash-output --head and --tail together applies elision', async () => {
     const tmpFile = path.join(os.tmpdir(), `tg-test-${Date.now()}.txt`)
     const lines = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`)
