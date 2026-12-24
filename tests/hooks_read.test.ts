@@ -19,6 +19,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 const _testConfigPath = tempConfigPath('tg-hooks-read-config-test.toml')
 
 import type { HookEvent } from '../src/hook_registry.js'
+import { logHintEmission, resolvePendingHintsForEvent } from '../src/hint_stats.js'
 import type { HookOutput } from '../src/types.js'
 import { preReadHandler, witnessedFact } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
@@ -1794,6 +1795,39 @@ Examples here`
   })
 
   // Unchanged/diffable re-read of a large markdown file (the file is large enough, and has enough headings, to trip the heading-tree intercept above -- these three tests assert that when the intercept's alreadyRead branch has a usable snapshot, it serves the same short unchanged/diff response the isDocDiffable block further below would give a smaller file, instead of re-emitting the full heading tree. Content is CAPTURE-equivalent: it's the exact fixture bytes the test itself writes to disk and later reads back through postReadHandler's real snapshot path, not a string derived from the matcher under test.
+  it('a heading hint the suppression gate turned into a pass leaves the tree unmarked, so a later Read still gets it (regression: the shown-mark was taken before applyHintTracking, so the next Read was refused on a tree the model never saw)', () => {
+    const tree = `# Title
+Some content here
+
+## Installation
+Instructions here
+
+### Quick Start
+More details
+
+## Usage
+How to use this
+
+### Examples
+Examples here`
+    // A re-read of the named file is the defiance that books acted_on=0; 30 of them put the 95% upper bound on that rate under the 15% suppression bar.
+    for (let i = 0; i < 30; i++) {
+      const sid = `hsnav${i}${Math.random().toString(36).slice(2)}`
+      logHintEmission('read_structural_nav', sid, 'C:/repo/src/big.ts')
+      resolvePendingHintsForEvent({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: 'C:/repo/src/big.ts' }, sessionId: sid, agentId: undefined, raw: {} })
+    }
+    // Occasion 1 is a probe: this shown hint spends it, so the next heading hint is suppressed.
+    expect(preReadHandler(readEvent(_makeTmpMdFile(tree + 'x'.repeat(10000)))).hookType).toBe('context')
+    const p = _makeTmpMdFile(tree + 'x'.repeat(10000))
+    const suppressed = preReadHandler(readEvent(p))
+    expect(suppressed.hookType).toBe('pass')
+    // A repeat Read of the same file takes the heading-tree deny; the tree must reach the model, not the "already shown" refusal.
+    const again = preReadHandler(readEvent(p))
+    expect(again.hookType).not.toBe('pass')
+    expect(JSON.stringify(again)).toContain('Large markdown file (5 headings)')
+    expect(JSON.stringify(again)).not.toContain('already shown')
+  })
+
   it('an unchanged large markdown re-read gets the short "unchanged" deny, not the heading tree (regression: the heading-tree intercept used to return before isDocDiffable/loadSnapshotDiff ever ran, so a snapshot was never consulted for large markdown)', () => {
     pinProtectRecentReadsToZero()
     const mdContent = `# Title

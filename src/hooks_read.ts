@@ -769,6 +769,8 @@ function hasHighIouOverlap(span: readonly [number, number], priorRanges: Readonl
 /** What preReadHandlerInner hands the public wrapper besides its own answer: advisories that may only be delivered when no gate answered. */
 interface PreReadDeferred {
   evidenceAdvisory?: () => HookOutput | null
+  /** Marks the heading tree shown; the wrapper calls it only when the tree reaches the model, not when hint tracking swaps it for a pass. */
+  markdownHeadingHint?: () => void
 }
 
 function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookOutput {
@@ -1143,7 +1145,9 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         recordActualRead(event, normalized)
         const headingOutput = quietContextOutput(message, [normalized])
         if (headingOutput.hookType === 'context' && markdownSize !== null && markdownMtimeMs !== null) {
-          recordMarkdownHeadingHint(normalized, markdownSize, markdownMtimeMs)
+          const headingSize = markdownSize
+          const headingMtimeMs = markdownMtimeMs
+          deferred.markdownHeadingHint = () => recordMarkdownHeadingHint(normalized, headingSize, headingMtimeMs)
         }
         return headingOutput
       }
@@ -1834,7 +1838,10 @@ export function preReadHandler(event: HookEvent): HookOutput {
     unrecordRefusedRead(target, before)
   }
   if (advisory !== null && output === advisory) recordStat('evidence_cache_hit', 0)
-  return applyHintTracking(event, output, classifyReadHint)
+  const tracked = applyHintTracking(event, output, classifyReadHint)
+  // A heading tree that hint tracking replaced with a pass never reached the model, so it does not count as shown.
+  if (tracked.hookType === 'context') deferred.markdownHeadingHint?.()
+  return tracked
 }
 
 registerHook('pre_tool_use', preReadHandler, { toolName: 'Read' })
