@@ -1157,6 +1157,51 @@ describe('lockdeps command', () => {
     fs.rmSync(v1Dir, { recursive: true, force: true })
   })
 
+  it('reads npm v1 dependency edges from each entry requires list at every nesting level (regression: buildNpmEdges took edges only from nested dependencies, so a hoisted bar showed no dependents and foo showed no depends-on)', async () => {
+    // FORMAT-DERIVED: npm docs, package-lock.json "requires" (docs.npmjs.com/cli/v10/configuring-npm/package-lock-json): a v1 entry lists its own dependencies there.
+    const v1Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-v1-edges-'))
+    const lockPath = path.join(v1Dir, 'package-lock.json')
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        name: 'v1-edges',
+        version: '1.0.0',
+        lockfileVersion: 1,
+        requires: true,
+        dependencies: {
+          foo: { version: '1.0.0', requires: { bar: '^2.0.0', qux: '^1.0.0' }, dependencies: { qux: { version: '1.0.0', requires: { bar: '^2.0.0' } } } },
+          bar: { version: '2.0.0' },
+          baz: { version: '3.0.0', dev: true, requires: { bar: '^2.0.0' } },
+        },
+      }),
+      'utf8',
+    )
+    const edges = async (name: string): Promise<{ dependsOn: string[]; dependedOnBy: string[] }> => {
+      const r = await run(['lockdeps', lockPath, '--package', name, '--json'])
+      expect(r.status, r.stderr).toBe(0)
+      const parsed = JSON.parse(r.stdout) as { dependsOn: string[]; dependedOnBy: string[] }
+      return { dependsOn: parsed.dependsOn, dependedOnBy: parsed.dependedOnBy }
+    }
+    expect(await edges('foo')).toEqual({ dependsOn: ['bar', 'qux'], dependedOnBy: [] })
+    expect(await edges('bar')).toEqual({ dependsOn: [], dependedOnBy: ['baz', 'foo'] })
+    expect(await edges('qux')).toEqual({ dependsOn: ['bar'], dependedOnBy: ['foo'] })
+    fs.rmSync(v1Dir, { recursive: true, force: true })
+  })
+
+  it('picks requirements.txt first and orders the other requirements*.txt files by name, not by directory listing (regression: findLockfile took requirements*.txt files in readdir order, so on NTFS requirements-a.txt was chosen ahead of requirements.txt)', async () => {
+    // HAND-DERIVED: one pinned requirement per file, in pip's requirements-file line format; the file names are the input under test.
+    const reqDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-req-order-'))
+    fs.writeFileSync(path.join(reqDir, 'requirements.txt'), 'requests==2.31.0\n', 'utf8')
+    fs.writeFileSync(path.join(reqDir, 'requirements-dev.txt'), 'pytest==7.4.0\n', 'utf8')
+    fs.writeFileSync(path.join(reqDir, 'requirements-a.txt'), 'six==1.16.0\n', 'utf8')
+    const r = await run(['lockdeps', reqDir, '--json'])
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { file: string; others: string[] }
+    expect(path.basename(parsed.file)).toBe('requirements.txt')
+    expect(parsed.others.map((p) => path.basename(p))).toEqual(['requirements-a.txt', 'requirements-dev.txt'])
+    fs.rmSync(reqDir, { recursive: true, force: true })
+  })
+
   it('parses npm v2/v3 lockfile with nested dependencies (regression: nested node_modules paths like node_modules/parent/node_modules/child were incorrectly parsed as parent/node_modules/child instead of child)', async () => {
     const v2Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-v2-lock-'))
     const lockPath = path.join(v2Dir, 'package-lock.json')

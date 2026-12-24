@@ -58,14 +58,13 @@ export function findLockfile(startPath: string): { file: string; others: string[
     const candidate = path.join(dir, name)
     if (fs.existsSync(candidate)) found.push(candidate)
   }
-  // also look for requirements*.txt
+  // also look for requirements*.txt; requirements.txt leads, the rest follow in code-unit order, never in directory listing order
   try {
-    const entries = fs.readdirSync(dir)
+    const entries = fs.readdirSync(dir).filter((e) => /^requirements.*\.txt$/.test(e))
+    entries.sort((a, b) => (a === 'requirements.txt' ? -1 : b === 'requirements.txt' ? 1 : a < b ? -1 : a > b ? 1 : 0))
     for (const e of entries) {
-      if (/^requirements.*\.txt$/.test(e)) {
-        const p = path.join(dir, e)
-        if (!found.includes(p)) found.push(p)
-      }
+      const p = path.join(dir, e)
+      if (!found.includes(p)) found.push(p)
     }
   } catch {
     // ignore
@@ -80,6 +79,7 @@ interface V1PackageLockDependency {
   version?: string
   dev?: boolean
   optional?: boolean
+  requires?: Record<string, string>
   dependencies?: Record<string, V1PackageLockDependency>
 }
 
@@ -348,7 +348,7 @@ function buildNpmEdges(content: string): { edges: Map<string, string[]>; directN
     const walk = (deps: Record<string, V1PackageLockDependency>): void => {
       for (const [name, val] of Object.entries(deps)) {
         // First occurrence wins: a name can recur at deeper nesting with a different resolved version (diamond dependency); this query reports one declared edge set per name, not per lockfile path.
-        if (!edges.has(name)) edges.set(name, val.dependencies !== undefined ? Object.keys(val.dependencies) : [])
+        if (!edges.has(name)) edges.set(name, val.requires !== undefined ? Object.keys(val.requires) : [])
         if (val.dependencies !== undefined) walk(val.dependencies)
       }
     }
