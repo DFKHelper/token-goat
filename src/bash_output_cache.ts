@@ -491,10 +491,11 @@ export function storeBashOutputResultSync(command: string, output: string, exitC
     sizeBytes: Buffer.byteLength(redactedOutput, 'utf-8'),
     ...(fingerprints ? { fingerprints } : {}),
   }
+  // Persist first, as storeWebOutput does: a refused write leaves no in-memory or recall-index entry behind.
+  const persisted = storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
+  if (!persisted) return { id, persisted }
   _byId.set(id, entry)
   _byId.set(commandKey, entry)
-  // Persist so a later, separate hook process (and the CLI) can recall it.
-  const persisted = storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
   // The redirect carries no body of its own, so refreshing it costs a few dozen bytes and never displaces a cached output under the subdir's byte budget.
   if (commandKey !== id) storeBlob(BASH_OUTPUT_SUBDIR, commandKey, { latestId: id } satisfies BashOutputRedirect)
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts.

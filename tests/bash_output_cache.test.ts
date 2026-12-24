@@ -5,17 +5,39 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { getBashOutput, type BashOutputEntry, isGitMutableCommand, isDirListingCommand, isEnvProbeCommand, isDepListCommand, isNpxCommand, isScopedGitStatusOrDiffStatCommand, isGitPushCommand, isLintCommand, isNpmRunScriptCommand, isCatCommand, normalizeCommandForCacheKey, commandHash, commandHashSync, bashOutputIdSync, depLockfileFingerprint, computeBashFingerprints, isBashEntryStale, summarizeOutputDelta } from '../src/bash_output_cache.js'
+import { getBashOutput, storeBashOutputResultSync, type BashOutputEntry,isGitMutableCommand, isDirListingCommand, isEnvProbeCommand, isDepListCommand, isNpxCommand, isScopedGitStatusOrDiffStatCommand, isGitPushCommand, isLintCommand, isNpmRunScriptCommand, isCatCommand, normalizeCommandForCacheKey, commandHash, commandHashSync, bashOutputIdSync, depLockfileFingerprint, computeBashFingerprints, isBashEntryStale, summarizeOutputDelta } from '../src/bash_output_cache.js'
 import { getMonitoringRecallHint, isDevServerCommand, isTestRunnerCommand } from '../src/hints/lang_patterns.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { DEFAULT_MAX_AGE_MS, tokenGoatHome } from '../src/disk_cache.js'
 import { likeSearchForTesting } from '../src/recall_index.js'
+import type * as DiskCacheModule from '../src/disk_cache.js'
 import type * as UtilModule from '../src/util.js'
 import { KILLED_GIT, STATUS_A_MODIFIED, cannedFingerprintAnswer, cannedGit, cannedNoRepository } from './helpers/canned_git.js'
 import type { CannedGit } from './helpers/canned_git.js'
 
 // Seam over the git calls that fingerprint a repository (src/bash_output_cache.ts::gitStateFingerprintSync): while `canned` holds a state, those two calls are answered from it (tests/helpers/canned_git.ts), so a row about what the cache does with a known repository state never waits on a real git finishing inside GIT_STATE_TIMEOUT_MS, which a killed git reads as 'unknown' and so as stale. `killed` answers every other git call as killed at its bound, so a canned row that still reached for a real git would fail at once instead of only on a loaded machine. With both unset every call runs for real.
 const seam = vi.hoisted(() => ({ canned: null as CannedGit | null, killed: false }))
+
+// Returns the boolean storeBlob returns when it refuses a write, so only the refusal is simulated (HAND-DERIVED).
+const refusal = vi.hoisted(() => ({ blob: false }))
+
+vi.mock('../src/disk_cache.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof DiskCacheModule>()
+  return { ...actual, storeBlob: (...args: Parameters<typeof actual.storeBlob>) => (refusal.blob ? false : actual.storeBlob(...args)) }
+})
+
+describe('storeBashOutputResultSync when the store refuses the copy', () => {
+  it('leaves no in-memory entry under an id that cannot recall', () => {
+    refusal.blob = true
+    try {
+      const { id, persisted } = storeBashOutputResultSync('echo refused-copy-w96', 'refused body', 0, null)
+      expect(persisted).toBe(false)
+      expect(getBashOutput(id)).toBeNull()
+    } finally {
+      refusal.blob = false
+    }
+  })
+})
 
 vi.mock('../src/util.js', async (importOriginal) => {
   const actual = await importOriginal<typeof UtilModule>()
