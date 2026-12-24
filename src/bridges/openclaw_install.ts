@@ -170,14 +170,15 @@ export function uninstallOpenclaw(): boolean {
   try {
     fs.unlinkSync(pluginPath)
     removed = true
-  } catch {
-    // nothing to remove
+  } catch (err) {
+    // ENOENT is already gone; any other failure (EACCES) leaves the plugin in place, so it is raised, not hidden.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
   }
 
   try {
     fs.unlinkSync(openclawEntrySidecarPath())
-  } catch {
-    // nothing to remove
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
   }
 
   const plugins = settings.plugins

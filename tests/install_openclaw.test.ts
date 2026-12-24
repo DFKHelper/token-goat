@@ -1,4 +1,6 @@
 import * as fs from 'node:fs'
+import nodeFs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import * as path from 'node:path'
 
 import type * as NodeOs from 'node:os'
@@ -273,6 +275,27 @@ describe('isOpenclawInstalled / uninstallOpenclaw', () => {
 
     expect(backups()).toEqual(['openclaw.json.bak.keep-this'])
     expect(fs.readFileSync(decoy, 'utf8')).toBe('user copy')
+  })
+})
+
+describe('uninstallOpenclaw unlink failures', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    syncBuiltinESMExports()
+  })
+
+  it('throws on EACCES from the plugin unlink and leaves openclaw.json unchanged (only ENOENT means already gone)', () => {
+    const { pluginPath } = installOpenclaw()
+    const before = fs.readFileSync(openclawConfigPath(), 'utf8')
+    const realUnlink = nodeFs.unlinkSync
+    vi.spyOn(nodeFs, 'unlinkSync').mockImplementation((p) => {
+      if (String(p) === pluginPath) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      return realUnlink(p)
+    })
+    syncBuiltinESMExports()
+
+    expect(() => uninstallOpenclaw()).toThrow('EACCES')
+    expect(fs.readFileSync(openclawConfigPath(), 'utf8')).toBe(before)
   })
 })
 

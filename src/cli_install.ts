@@ -696,7 +696,7 @@ export async function cmdUninstall(opts: {
     { flag: opts.kimi === true, run: uninstallKimi, label: 'Kimi Code integration' },
     { flag: opts.hermes === true, run: uninstallHermes, label: 'Hermes Agent integration', failure: 'report' },
     { flag: opts.pi === true, run: () => (localScope ? uninstallPi({ local: true }) : uninstallPi()), label: 'pi extension' },
-    { flag: opts.openclaw === true, run: uninstallOpenclaw, label: 'OpenClaw integration' },
+    { flag: opts.openclaw === true, run: uninstallOpenclaw, label: 'OpenClaw integration', failure: 'report' },
     { flag: opts.copilot === true, run: () => (localScope ? uninstallCopilotCli({ local: true }) : uninstallCopilotCli()), label: 'Copilot CLI integration' },
     { flag: opts.opencode === true, run: uninstallOpencode, label: 'opencode plugin' },
     { flag: opts.grok === true, run: uninstallGrok, label: 'Grok CLI integration' },
