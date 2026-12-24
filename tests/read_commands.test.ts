@@ -1130,6 +1130,17 @@ describe('read_commands', () => {
       expect(leadIdx).toBeLessThan(sameFileIdx)
     })
 
+    it('--json keeps an item named __proto__ in the multi-symbol envelope instead of dropping it', () => {
+      // HAND-DERIVED: a row shaped like the querySymbols rows the neighbouring tests mock; the name is the one a plain object drops on assignment.
+      const row = { name: '__proto__', kind: 'function', filePath: 'src/proto.ts', lineStart: 1, lineEnd: 2, body: 'function __proto__() {}', docstring: '', parent: '' }
+      mockQuerySymbols.mockImplementation((opts?: QuerySymbolsOpts) => (opts?.name === '__proto__' ? [row] : []))
+
+      const { text, code } = runRead({ spec: 'src/proto.ts::__proto__,missingSym', json: true })
+
+      expect(code).toBe(0)
+      expect(Object.keys(JSON.parse(text) as object)).toEqual(['__proto__', 'missingSym'])
+    })
+
     it('a symbol name that exists nowhere still gets the plain not-found message plus the unchanged same-file list only', () => {
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

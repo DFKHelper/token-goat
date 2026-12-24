@@ -225,7 +225,8 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
     const { queryOpts, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal } = collectRefs(symbol, file, opts)
     if (results.length > 0) anyFound = true
     else if (opts.grep !== undefined && preGrepCount > 0) anyFilteredByGrep = true
-    refRows.push(...results)
+    // A loop, not a spread: spreading a row-count-sized array into push throws past ~140k rows.
+    for (const ref of results) refRows.push(ref)
     if (opts.json === true) {
       // Same omit-when-zero `hiddenByGrep` the single-spec JSON path emits, per target here: a symbol whose entry is `items: []` because --grep matched none of its references must not be indistinguishable from one that genuinely has none.
       const hiddenByGrep = opts.grep !== undefined ? preGrepCount - (filteredTotal ?? results.length) : 0
@@ -255,7 +256,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       lines.push(...renderTopFilesSummary(results, opts.top, suppressed))
     } else if (opts.callers === true) {
       if (opts.excludeTests === true && suppressed > 0) lines.push(`  ${countNoun(results.length, 'reference')} (${excludeTestsHiddenNote(suppressed)})`)
-      lines.push(...renderCallerGroups(results, opts.context ?? 0))
+      for (const line of renderCallerGroups(results, opts.context ?? 0)) lines.push(line)
     } else {
       if (opts.excludeTests === true && suppressed > 0) lines.push(`  ${countNoun(results.length, 'reference')} (${excludeTestsHiddenNote(suppressed)})`)
       for (const ref of results) lines.push(...renderRefLines(ref, opts.context ?? 0))

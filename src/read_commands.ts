@@ -800,7 +800,8 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
 /** Handle ``token-goat read "file::a,b,c"`` -- fetch several symbol bodies from one file in a single call, mirroring `refs`'s comma-separated multi-symbol grammar (see `read_refs.ts::parseMultiRefsSpec`). Delegates each symbol to a recursive {@link runRead} call (`suppressStat: true`) rather than reimplementing resolution, so ambiguity handling, not-found + did-you-mean, and JSON shape all come from the exact same code path the single-symbol form already exercises -- a failure to resolve one symbol is reported inline instead of aborting the whole call, same as `runRefs`'s per-symbol handling. */
 function runReadMulti(pairs: { file: string; symbol: string }[], opts: ReadOptions): { text: string; code: number } {
   let anyFound = false
-  const jsonOut: Record<string, unknown> = {}
+  // Null-prototype map so an item named __proto__ is an own key, not a prototype assignment that JSON drops.
+  const jsonOut: Record<string, unknown> = Object.create(null) as Record<string, unknown>
   const textBlocks: string[] = []
 
   // A bare symbol name is only a safe output key when every pair shares one file -- that is the pre-existing single-file `file::a,b` shape, so keying/prefixing by bare name there keeps output byte-for-byte identical to before cross-file specs existed. Once more than one distinct file is involved, two files can legitimately contribute the same symbol name, so the key must be the full `file::symbol` pair or one entry would silently overwrite the other.

@@ -16,6 +16,8 @@ const FILLER_ROWS = 20_001
 /** More than the one reference each filler file holds, so counting ranks the target first. */
 const TARGET_REFS = 4
 const SYMBOL = 'quokkaFanout'
+/** More than the 143,666 rows at which `push(...rows)` threw "Maximum call stack size exceeded" on Node 26. */
+const SPREAD_ROWS = 200_000
 
 function capture(fn: () => void): { stdout: string; stderr: string } {
   let stdout = ''
@@ -102,6 +104,24 @@ describe('refs filters see every matching row, not a capped prefix', () => {
       expect(stdout).toContain('src/a.ts')
     } finally {
       cwdSpy.mockReturnValue(root)
+      db.prepare('DELETE FROM refs WHERE name = ?').run(name)
+    }
+  })
+
+  it('a multi-symbol call whose target holds more rows than one argument spread accepts still prints it', () => {
+    // HAND-DERIVED: the row count is past the 143,666 at which a spread of the rows threw on Node 26, chosen as a round margin above that measurement, not read back from output.
+    const name = 'quokkaSpreadFanout'
+    const file = `${normalizePath(root)}/zzz_spread.ts`
+    const db = getDb(globalDbPath())
+    const insertRef = db.prepare('INSERT INTO refs (file_path, name, line, col, context) VALUES (?, ?, ?, ?, ?)')
+    db.transaction(() => {
+      for (let line = 1; line <= SPREAD_ROWS; line++) insertRef.run(file, name, line, 0, '')
+    })()
+    try {
+      const { stdout } = capture(() => { runRefs({ spec: `${name},${SYMBOL}`, top: 1 }) })
+
+      expect(stdout).toContain('zzz_spread.ts')
+    } finally {
       db.prepare('DELETE FROM refs WHERE name = ?').run(name)
     }
   })
