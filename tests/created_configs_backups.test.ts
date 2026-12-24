@@ -92,6 +92,23 @@ describe('removeCreatedBackups', () => {
     expect(removeCreatedBackups(p)).toBe(0)
   })
 
+  it('keeps the record of a backup it could not delete, so a later uninstall still removes it', () => {
+    const p = configAt('settings.json')
+    backupFile(p)
+    const backup = createdBackupsFor(p)[0] as string
+    // HAND-DERIVED: a directory at the backup's path makes unlink fail on every platform.
+    fs.unlinkSync(backup)
+    fs.mkdirSync(backup)
+
+    expect(removeCreatedBackups(p)).toBe(0)
+    expect(createdBackupsFor(p)).toEqual([backup])
+
+    fs.rmdirSync(backup)
+    fs.writeFileSync(backup, 'old')
+    expect(removeCreatedBackups(p)).toBe(1)
+    expect(createdBackupsFor(p)).toEqual([])
+  })
+
   it('drops a pruned backup from the ledger instead of leaving an entry pointing at nothing', () => {
     const p = configAt('settings.json')
     // backupFile keeps the 5 newest and prunes the rest, lowest stamp first. Six real calls would race the millisecond clock and could land on one name twice, so the first five are written and recorded by hand and only the sixth is a real one.
