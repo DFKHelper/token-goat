@@ -130,6 +130,18 @@ describe('postBashHandler: identical file-read collapse', () => {
     expect(body).not.toContain('prefix-line 10: ')
   })
 
+  it('does not re-ship a secret that arrives in an overlapping read', async () => {
+    // FORMAT-DERIVED: AWS's documented example access key id, the shape src/secret_redact.ts aws_access_key matches.
+    const secret = 'AKIAIOSFODNN7EXAMPLE'
+    const cmd = "sed -n '1,40p' README.md"
+    await postBashHandler(postEvent(cmd, BODY))
+    // Every line but line 7 is already served, so elision would withhold those stretches and ship the one new line whole.
+    const changed = BODY.replace('line 7:', `line 7: ${secret}`)
+    const second = await postBashHandler(postEvent(cmd, changed))
+    const shipped = second.hookType === 'rewriteOutput' ? second.updatedOutput : ''
+    expect(shipped).not.toContain(secret)
+  })
+
   it('does no cache work at all for a body below the size floor', async () => {
     // Two independent gates keep a tiny body from collapsing: IDENTICAL_READ_MIN_BODY_BYTES, and the shared isRewriteWorthwhile net-benefit check (a ~150-byte pointer can never be smaller than a 7-byte body). Asserting only "did not collapse" therefore proves nothing about the floor -- deleting the floor leaves that assertion green, which a mutation run confirmed.
     //

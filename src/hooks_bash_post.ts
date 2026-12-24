@@ -243,7 +243,8 @@ async function maybeCollapseIdenticalRead(
   const sessionKey = bashRecallKey(cmd, runDir)
   if (containerId === null) {
     // Nothing served this session contains these lines whole. That is not the same as nothing having been served: a read overlapping an earlier one without nesting inside it lands here too, and used to ship every already-seen line again. Withhold just those stretches, then cache what was actually delivered so a later read is matched against what the model saw rather than what the command printed.
-    const elided = elideServedShellLines(cmd, output, priorIds)
+    const elided = redactSecrets(output).count > 0 ? null : elideServedShellLines(cmd, output, priorIds)
+    // Elision would re-ship this output's new lines raw, so a secret in them declines it like the folds do.
     const priced = (text: string): boolean => isRewriteWorthwhile({ originalBytes, rewrittenBytes: Buffer.byteLength(text, 'utf-8'), noticeBytes: 0, minNetSavingsBytes: resolveMinNetSavingsBytes() })
 
     // Elision first, because withholding lines the model has already been shown always beats folding lines it has not. The fold is what is left for a first read, which is where this branch spends most of its time: there is nothing served to withhold and, until now, nothing else to do either.
