@@ -179,6 +179,42 @@ export function powershellHookLine(call: string): string {
   return `& ${call}${POWERSHELL_EXIT_SUFFIX}`
 }
 
+/** Which words a direct gate checks before it runs: the program, and for `program-and-shim` also argv[0], the script it runs. */
+export type DirectHookChecks = 'program' | 'program-and-shim'
+
+/** Characters cmd.exe reads as syntax, or a line break: a word holding one takes the guarded shell pair, not a gate. */
+const GATE_UNSAFE_WORD = /[\r\n\0%!&|<>()@^",;=]/
+
+/** The POSIX gate for one program: runs it only when executable, passes exit 2 through, and exits 0 otherwise. */
+const POSIX_GATE_PROGRAM = '[ -x "$1" ] || exit 0; "$@"; rc=$?; [ "$rc" -eq 2 ] && exit 2; exit 0'
+/** The POSIX gate for a program and the script it runs first: both must exist before the program runs. */
+const POSIX_GATE_SHIM = '[ -x "$1" ] && [ -f "$2" ] || exit 0; "$@"; rc=$?; [ "$rc" -eq 2 ] && exit 2; exit 0'
+
+/** Direct hook entry: runs `program` with `argv` if it exists; exit 2 passes through, other failures exit 0 silently. */
+export function directHookGate(
+  program: string,
+  argv: readonly string[],
+  checks: DirectHookChecks,
+): { exec: string; args: string[] } | undefined {
+  if ([program, ...argv].some((word) => GATE_UNSAFE_WORD.test(word))) return undefined
+  const shim = checks === 'program-and-shim' ? argv[0] : undefined
+  if (process.platform !== 'win32') {
+    const script = shim === undefined ? POSIX_GATE_PROGRAM : POSIX_GATE_SHIM
+    return { exec: '/bin/sh', args: ['-c', script, 'token-goat-hook', program, ...argv] }
+  }
+  const cmd = `${process.env['SystemRoot'] ?? 'C:\\Windows'}\\System32\\cmd.exe`
+  const shimCheck = shim === undefined ? [] : ['if', 'exist', shim]
+  // Exit 2 passes through; any other program exit, or a missing program or shim, exits 0.
+  return {
+    exec: cmd,
+    args: [
+      '/d', '/c', '(', 'if', 'exist', program, ...shimCheck, program, ...argv, ')',
+      '&', '(', 'if', 'errorlevel', '2', 'if', 'not', 'errorlevel', '3', 'exit', '2', ')',
+      '&', 'exit', '0',
+    ],
+  }
+}
+
 // limit: 30 s per gh or ffprobe call (git's one-shot bound). revisit-when: a gh or ffprobe call runs past 30 s
 export const EXTERNAL_TOOL_TIMEOUT_MS = 30_000
 

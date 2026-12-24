@@ -177,15 +177,14 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
         hooks: Record<string, Array<{ type?: string; exec?: string; args?: string[]; bash?: string; powershell?: string }>>
       }
       const entries = Object.values(config.hooks).flat()
-      expect(entries.length, 'Copilot writes direct exec entries').toBeGreaterThan(0)
-      expect(entries.every((entry) =>
-        entry.type === 'command' &&
-        typeof entry.exec === 'string' &&
-        Array.isArray(entry.args) &&
-        entry.args.includes(copilotCliScriptPath()) &&
-        entry.bash === undefined &&
-        entry.powershell === undefined,
-      )).toBe(true)
+      expect(entries.length, 'Copilot writes hook entries').toBeGreaterThan(0)
+      // A home path holding % cannot pass the cmd gate, so its entries take the shell pair, which quotes the path.
+      const direct = !homeName.includes('%')
+      const shapeOk = (entry: (typeof entries)[number]) => direct
+        ? entry.type === 'command' && typeof entry.exec === 'string' && Array.isArray(entry.args) &&
+          entry.args.includes(copilotCliScriptPath()) && entry.bash === undefined && entry.powershell === undefined
+        : entry.exec === undefined && typeof entry.bash === 'string' && typeof entry.powershell === 'string'
+      expect(entries.every(shapeOk)).toBe(true)
       expect(readAllText(home), 'the JSON carries the path without shell quoting').toContain(
         JSON.stringify(copilotCliScriptPath()).slice(1, -1),
       )

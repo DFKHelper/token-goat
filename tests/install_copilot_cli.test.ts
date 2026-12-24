@@ -174,7 +174,7 @@ describe('installCopilotCli (user scope)', () => {
     expect(entry).not.toHaveProperty('powershell')
   })
 
-  it('uses direct Node exec/args when the native hook binary is unavailable', async () => {
+  it('wraps direct Node exec/args in the gate when the native hook binary is unavailable', async () => {
     const entryPath = process.argv[1]
     if (entryPath === undefined || entryPath === '') throw new Error('the test runner must provide its entry path')
     const nativeHookBinaryMock = vi.fn<typeof NativeHook.nativeHookBinary>(() => undefined)
@@ -192,11 +192,11 @@ describe('installCopilotCli (user scope)', () => {
         hooks: Record<string, GeneratedCopilotHookEntry[]>
       }
       const entry = config.hooks['preToolUse']?.[0]
-      expect(entry).toMatchObject({
-        type: 'command',
-        exec: process.execPath,
-        args: [result.scriptPath, 'preToolUse', entryPath],
-      })
+      expect(entry).toMatchObject({ type: 'command' })
+      expect(entry?.exec).toMatch(process.platform === 'win32' ? /cmd\.exe$/i : /\/bin\/sh$/)
+      const gateArgs = entry?.args as string[] | undefined
+      const gateRunAt = gateArgs?.lastIndexOf(process.execPath) ?? -1
+      expect(gateArgs?.slice(gateRunAt, gateRunAt + 4)).toEqual([process.execPath, result.scriptPath, 'preToolUse', entryPath])
       expect(entry).not.toHaveProperty('bash')
       expect(entry).not.toHaveProperty('powershell')
       expect(nativeHookBinaryMock).toHaveBeenCalledWith(entryPath, {})
@@ -246,15 +246,20 @@ describe('installCopilotCli (user scope)', () => {
         timeoutSec: 60,
         allowedEnvVars: expect.arrayContaining(['COPILOT_HOME']),
       })
-      expect(entry).toMatchObject({ exec: nativeBin, args: expectedArgs })
+      expect(entry?.exec).toMatch(process.platform === 'win32' ? /cmd\.exe$/i : /\/bin\/sh$/)
+      const entryArgs = entry?.args as string[] | undefined
+      const runAt = entryArgs?.lastIndexOf(nativeBin) ?? -1
+      expect(entryArgs?.slice(runAt, runAt + 1 + expectedArgs.length)).toEqual([nativeBin, ...expectedArgs])
       expect(entry).not.toHaveProperty('bash')
       expect(entry).not.toHaveProperty('powershell')
 
-      expect(
-        wiredCopilotHookWords().some(
-          (w) => w.current && w.words[0] === nativeBin && expectedArgs.every((x) => w.words.includes(x)),
-        ),
-      ).toBe(true)
+      const currentRuns = wiredCopilotHookWords()
+        .filter((w) => w.current)
+        .map((w) => {
+          const at = w.words.lastIndexOf(nativeBin)
+          return w.words.slice(at, at + 1 + expectedArgs.length)
+        })
+      expect(currentRuns).toContainEqual([nativeBin, ...expectedArgs])
       expect(nativeHookBinaryMock).toHaveBeenCalledWith(entryPath, { sync: false })
 
       const legacyEntry: GeneratedCopilotHookEntry = {

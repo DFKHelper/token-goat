@@ -12,13 +12,14 @@ import {
   undoCreatedOnFailure,
 } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
-import { removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
-import { plainWindowsPath } from '../process_util.js'
+import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
+import { directHookGate, plainWindowsPath, powershellHookLine } from '../process_util.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './copilot_cli.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { directExecEntriesInText, verifiedInstall } from '../hook_selftest.js'
 import {
   nativeHookBinary,
+  nativeHookCommandLine,
   nativeHookExecParts,
   refreshHookPointer,
   splitHookCommand,
@@ -85,6 +86,9 @@ interface CopilotDirectExecHookEntry {
 }
 
 type CopilotHookEntry = CopilotCommandHookEntry | CopilotDirectExecHookEntry
+
+/** The command fields one hook entry carries: the guarded shell pair, or a direct gate's exec and args. */
+type CopilotHookFields = Pick<CopilotCommandHookEntry, 'bash' | 'powershell'> | Pick<CopilotDirectExecHookEntry, 'exec' | 'args'>
 
 interface CopilotCliConfig {
   version: 1
@@ -176,23 +180,34 @@ const ALLOWED_ENV_VARS = [
   'TOKEN_GOAT_LOG',
 ]
 
-/** Direct process arguments for the hook: use the native client when available, otherwise Node with the shim, event, and optional installer entry path. */
-export function copilotHookCommandsFor(
+/** One entry's command fields: a direct gate when only Copilot CLI reads the file, else the shell pair. */
+function copilotHookFieldsFor(
   scriptPath: string,
   event: CopilotCliHookEvent,
+  owners: ReadonlySet<CopilotHooksOwner>,
   opts: { sync?: boolean } = {},
-): { exec: string; args: string[] } {
+): CopilotHookFields {
+  return (owners.has('vscode') ? undefined : copilotDirectGateFor(scriptPath, event, opts)) ?? copilotShellPairFor(scriptPath, event, opts)
+}
+
+/** The gate for one event: the native client, else Node and its shim; undefined when a word is unsafe. */
+function copilotDirectGateFor(scriptPath: string, event: CopilotCliHookEvent, opts: { sync?: boolean }): { exec: string; args: string[] } | undefined {
   const entryPath = process.argv[1]
   const bin = nativeHookBinary(entryPath, opts)
   const native = bin === undefined ? undefined : nativeHookExecParts(bin, 'copilot_cli', scriptPath, event, entryPath)
-  if (native !== undefined) return { exec: native.command, args: native.args }
-  const exec = plainWindowsPath(process.execPath)
+  if (native !== undefined) return directHookGate(native.command, native.args, 'program')
   const script = plainWindowsPath(scriptPath)
   const entry = entryPath ? plainWindowsPath(entryPath) : undefined
-  return {
-    exec,
-    args: entry ? [script, event, entry] : [script, event],
-  }
+  return directHookGate(plainWindowsPath(process.execPath), entry ? [script, event, entry] : [script, event], 'program-and-shim')
+}
+
+/** The guarded shell pair for one event, with the native client when it is wired, else the Node form. */
+function copilotShellPairFor(scriptPath: string, event: CopilotCliHookEvent, opts: { sync?: boolean }): { bash: string; powershell: string } {
+  const bin = nativeHookBinary(process.argv[1], opts)
+  const sh = nativeHookCommandLine('sh', bin, 'copilot_cli', scriptPath, event)
+  const ps = nativeHookCommandLine('powershell', bin, 'copilot_cli', scriptPath, event)
+  if (sh !== undefined && ps !== undefined) return { bash: sh, powershell: ps }
+  return { bash: hookCommandFor(scriptPath, event), powershell: powershellHookLine(hookPowershellCommand(scriptPath, event)) }
 }
 
 /** Every entry in the Copilot CLI hook config token-goat owns at `opts`'s scope: direct `exec`/`args` words, or a `command` field split as that platform's default shell would (cmd.exe on Windows, sh elsewhere), plus whether the entry matches what this build writes for its event. Empty when the file is absent or does not parse. */
@@ -204,28 +219,32 @@ export function wiredCopilotHookWords(opts: CopilotCliScopeOptions = {}): WiredH
     return []
   }
   const scriptPath = copilotCliScriptPath(opts)
+  const owners = readCopilotHooksOwners(copilotCliHooksDir(opts))
   const out: WiredHookEntry[] = []
   for (const [event, entries] of Object.entries(config?.hooks ?? {})) {
     const known = (COPILOT_CLI_HOOK_EVENTS as readonly string[]).includes(event) || (VSCODE_ONLY_HOOK_EVENTS as readonly string[]).includes(event)
     const hookEvent = known ? event as CopilotCliHookEvent : undefined
-    const expected = hookEvent === undefined ? undefined : copilotHookCommandsFor(scriptPath, hookEvent, { sync: false })
+    const expected = hookEvent === undefined ? undefined : copilotHookFieldsFor(scriptPath, hookEvent, owners, { sync: false })
+    const expectedDirect = expected !== undefined && 'exec' in expected ? expected : undefined
+    const expectedShell = expected !== undefined && 'bash' in expected ? expected : undefined
     for (const h of Array.isArray(entries) ? entries : []) {
       if (typeof h?.exec === 'string') {
         const args = Array.isArray(h.args) && h.args.every((arg: unknown) => typeof arg === 'string') ? h.args : undefined
         const current =
-          expected !== undefined &&
+          expectedDirect !== undefined &&
           h.type === 'command' &&
-          h.exec === expected.exec &&
+          h.exec === expectedDirect.exec &&
           args !== undefined &&
-          args.length === expected.args.length &&
-          args.every((arg, index) => arg === expected.args[index])
+          args.length === expectedDirect.args.length &&
+          args.every((arg, index) => arg === expectedDirect.args[index])
         out.push({ words: [h.exec, ...(args ?? [])], current, guarded: false })
         continue
       }
       const own =
         typeof h?.command === 'string' ? h.command : process.platform === 'win32' ? h?.powershell : h?.bash
       if (typeof own !== 'string') continue
-      const current = false
+      // A legacy `command` field is never current: this build no longer writes that form.
+      const current = expectedShell !== undefined && typeof h?.command !== 'string' && h.bash === expectedShell.bash && h.powershell === expectedShell.powershell
       const shell = typeof h?.command === 'string'
         ? (process.platform === 'win32' ? 'cmd' : 'sh')
         : (process.platform === 'win32' ? 'powershell' : 'sh')
@@ -246,7 +265,7 @@ function buildConfig(scriptPath: string, owners: ReadonlySet<CopilotHooksOwner>)
     hooks[event] = [
       {
         type: 'command',
-        ...copilotHookCommandsFor(scriptPath, event),
+        ...copilotHookFieldsFor(scriptPath, event, owners),
         timeoutSec: HOOK_TIMEOUT_SEC,
         allowedEnvVars: [...ALLOWED_ENV_VARS],
       },
