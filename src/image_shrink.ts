@@ -115,6 +115,10 @@ export function visionTokensSavedByText(width: number | null, height: number | n
 
 /** Below this byte count an image is left untouched (encode CPU > savings). */
 const DEFAULT_SIZE_THRESHOLD_BYTES = 512 * 1024
+/** limit: largest user image the shrink hook reads into memory; a bigger file passes through unshrunk. 64 MiB covers camera and screenshot originals. revisit-when: a real image above 64 MiB needs shrinking. */
+export const IMAGE_MAX_INPUT_BYTES = 64 * 1024 * 1024
+// Chunk size for readImageBounded; a bounded read never holds more than one chunk beyond the bytes it has kept.
+const IMAGE_READ_CHUNK_BYTES = 256 * 1024
 
 /** Every format the engine can decode to RGBA, and how. `probeImageMeta` reads headers for more formats than this -- webp, tiff and friends -- so the two lists must be asked separately: a probe that succeeds says only that the dimensions are known, never that a re-encode is possible. Callers derive {@link canShrinkFormat} from these keys rather than listing the formats again. When the dispatch was an if/else chain, `image-meta` answered "Shrink: no benefit (already small/optimal)" for a 3000x3000 webp, reporting a missing decoder as a measured verdict. */
 export const SINGLE_FRAME_DECODERS = new Map<string, (input: Buffer) => DecodedImage | null>([
@@ -321,12 +325,32 @@ export async function shrinkImage(
 }
 
 /** Best-effort file size and mtime in one stat call, or null when the path cannot be stat'd or isn't a regular file. */
-function statInfo(absPath: string): { size: number; mtimeMs: number } | null {
+function statInfo(absPath: string): { size: number; mtimeMs: number; ctimeMs: number } | null {
   try {
     const st = fs.statSync(absPath)
-    return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : null
+    return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs } : null
   } catch {
     return null
+  }
+}
+
+/** Reads the image in chunks and gives up past IMAGE_MAX_INPUT_BYTES, so a file that grows after its stat still cannot load more than the bound. Null when over it. */
+function readImageBounded(absPath: string): Buffer | null {
+  const fd = fs.openSync(absPath, 'r')
+  try {
+    const chunks: Buffer[] = []
+    let total = 0
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(IMAGE_READ_CHUNK_BYTES)
+      const n = fs.readSync(fd, chunk, 0, chunk.length, null)
+      if (n === 0) break
+      total += n
+      if (total > IMAGE_MAX_INPUT_BYTES) return null
+      chunks.push(chunk.subarray(0, n))
+    }
+    return Buffer.concat(chunks, total)
+  } finally {
+    fs.closeSync(fd)
   }
 }
 
@@ -335,17 +359,17 @@ function imageShrinkCacheDir(): string {
   return path.join(tokenGoatHome(), 'image_shrink_cache')
 }
 
-/** Cache key for a shrunk re-encode: sha256 of `path:size:mtimeMs:quality`, truncated to 16 hex chars (64 bits). mtime is part of the key -- not just path + size -- so a content change that happens to preserve the exact byte length (e.g. regenerating a same-dimension screenshot) still busts the cache instead of silently serving a stale shrink. The encode quality is part of it for the same reason from the other direction: it is the one input that changes the bytes without changing the source file at all, so a key without it made `image_shrink.jpeg_quality` dead config for every image already in the cache -- measured at a 23x spread (64 KB at quality 10 against 1.5 MB at quality 95 for the same screenshot) that a warm cache flattened to a single stale encode. Entries written under the old key are simply never found again and age out on the existing prune. 64 bits of hash keeps collisions negligible for this cache's realistic working set: entries are pruned after DEFAULT_MAX_AGE_MS, so the live set at any moment is bounded by how many distinct images get read in that window, not by the process's lifetime total -- nowhere close to the ~2^32 items a 64-bit hash would need before collisions become likely by the birthday bound. The key already domain-separates by full source path, so a collision would additionally require two different paths to also match on size+mtime. */
+/** Cache key for a shrunk re-encode: sha256 of `path:size:mtimeMs:ctimeMs:quality`, truncated to 16 hex chars (64 bits). mtime and ctime are part of the key -- not just path + size -- so a content change that happens to preserve the exact byte length (e.g. regenerating a same-dimension screenshot) still busts the cache instead of silently serving a stale shrink; ctime moves on every write even when cp -p or touch -r puts the mtime back. The encode quality is part of it for the same reason from the other direction: it is the one input that changes the bytes without changing the source file at all, so a key without it made `image_shrink.jpeg_quality` dead config for every image already in the cache -- measured at a 23x spread (64 KB at quality 10 against 1.5 MB at quality 95 for the same screenshot) that a warm cache flattened to a single stale encode. Entries written under the old key are simply never found again and age out on the existing prune. 64 bits of hash keeps collisions negligible for this cache's realistic working set: entries are pruned after DEFAULT_MAX_AGE_MS, so the live set at any moment is bounded by how many distinct images get read in that window, not by the process's lifetime total -- nowhere close to the ~2^32 items a 64-bit hash would need before collisions become likely by the birthday bound. The key already domain-separates by full source path, so a collision would additionally require two different paths to also match on size+mtime. */
 /** Bump whenever the engine starts producing different pixels for an unchanged input file. Nothing else in the key moves when the code does, so without this an entry garbled by a shipped defect keeps being served from disk until DEFAULT_MAX_AGE_MS retires it -- the fix reaches new files only. Revision 2: EXIF orientation is now baked into the pixels. Revision 3: animated GIFs re-encode as delta frames against one global palette. */
 export const SHRINK_ENGINE_REVISION = 3
 
 /** Exported so a test can hold every other input fixed and vary only the revision, which is the one property the salt has to have. */
-export function shrinkCacheKeyForRevision(revision: number, originalPath: string, size: number, mtimeMs: number, quality: number): string {
-  return createHash('sha256').update(`r${revision}:${originalPath}:${size}:${mtimeMs}:${quality}`).digest('hex').slice(0, 16)
+export function shrinkCacheKeyForRevision(revision: number, originalPath: string, size: number, mtimeMs: number, ctimeMs: number, quality: number): string {
+  return createHash('sha256').update(`r${revision}:${originalPath}:${size}:${mtimeMs}:${ctimeMs}:${quality}`).digest('hex').slice(0, 16)
 }
 
-function shrinkCacheKey(originalPath: string, size: number, mtimeMs: number, quality: number): string {
-  return shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION, originalPath, size, mtimeMs, quality)
+function shrinkCacheKey(originalPath: string, size: number, mtimeMs: number, ctimeMs: number, quality: number): string {
+  return shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION, originalPath, size, mtimeMs, ctimeMs, quality)
 }
 
 /** Output format to the extension its cache entry is stored under, and back again. The cache used to know two formats because sharp only ever produced two. The pure-TypeScript engine emits `png` and `gif` as well and produces `webp` never, so an entry written under the old rule -- jpeg gets `.jpg`, everything else gets `.webp` -- came back claiming to be a WebP while holding PNG or GIF bytes. That label is not cosmetic: it becomes the `data:image/...` MIME type the model is handed, and the extension `screenshot.ts` saves the file under. `.webp` stays readable and is no longer written. Entries from before this change are on disk and really are WebP, so recognising them is correct; producing a new one is not possible. */
@@ -363,8 +387,8 @@ const SHRINK_CACHE_FORMAT: ReadonlyMap<string, string> = new Map([
 ])
 
 /** Look for an already-cached re-encode of this exact (path, size, mtime, quality). Checked BEFORE running the shrink so a repeat Read of an unchanged image can skip the re-encode entirely instead of always re-running it. A directory scan rather than two `existsSync` probes, because the entry's name now carries the ORIGINAL image's dimensions as well as the output format, and neither is known ahead of the lookup. Those dimensions are what lets a cache hit price its saving in the unit an image is actually billed in: this path never decodes the original, so without them the branch could only report a zero visual-token saving on every hit -- an entire mechanism reading as worthless in `token-goat stats` while doing exactly the same work as the miss path beside it. The scan costs nothing measurable next to the readdir `pruneShrinkCache` already performs on the same directory one line earlier in the same handler. Entries written by an older version carry no dimensions, so they no longer match and are treated as a miss. That is a single re-encode per image, after which the sweep in `pruneShrinkCache` collects the stale file on age like any other. */
-function findCachedShrink(originalPath: string, size: number, mtimeMs: number, quality: number): { filePath: string; format: string; originalWidth: number; originalHeight: number } | null {
-  const prefix = `token-goat-shrink-${shrinkCacheKey(originalPath, size, mtimeMs, quality)}-`
+function findCachedShrink(originalPath: string, size: number, mtimeMs: number, ctimeMs: number, quality: number): { filePath: string; format: string; originalWidth: number; originalHeight: number } | null {
+  const prefix = `token-goat-shrink-${shrinkCacheKey(originalPath, size, mtimeMs, ctimeMs, quality)}-`
   const dir = imageShrinkCacheDir()
   let entries: string[]
   try {
@@ -389,11 +413,11 @@ function findCachedShrink(originalPath: string, size: number, mtimeMs: number, q
 }
 
 /** Write a shrink result's bytes to the cache, keyed by the source (path, size, mtime). Atomic (temp file + rename), so a reader never observes a partially-written cache entry. Best-effort: a write failure (permissions, disk full, ...) must never block returning the shrink result the caller already computed. */
-function writeCachedShrink(originalPath: string, result: ShrinkResult, mtimeMs: number, quality: number): void {
+function writeCachedShrink(originalPath: string, result: ShrinkResult, mtimeMs: number, ctimeMs: number, quality: number): void {
   try {
     const dir = imageShrinkCacheDir()
     ensureDirSync(dir)
-    const key = shrinkCacheKey(originalPath, result.originalBytes, mtimeMs, quality)
+    const key = shrinkCacheKey(originalPath, result.originalBytes, mtimeMs, ctimeMs, quality)
     // No entry at all beats one that will be read back under the wrong format. A miss costs a re-encode; a mislabelled hit is served to the model as a different image type than it is.
     const ext = SHRINK_CACHE_EXTENSION.get(result.format)
     if (ext === undefined) return
@@ -517,10 +541,12 @@ export async function preReadImageHandler(event: HookEvent): Promise<HookOutput>
 
   const stat = statInfo(filePath)
   if (stat === null) return passOutput()
+  // Over the bound passes unshrunk before any read, the same as an image that does not qualify.
+  if (stat.size > IMAGE_MAX_INPUT_BYTES) return passOutput()
 
   // Checked before any read/decode of the original: a cache hit skips the re-encode (and, for small-but-oversized-dimension files, the metadata probe below) entirely. A corrupt or truncated cache entry (unexpected external interference; atomicWriteBytes itself never leaves a partial file) is detected by re-probing it -- an undecodable cached file is deleted and treated as a miss, never served. The quality the shrink would be produced at right now, read once and then threaded through the lookup, the encode and the write alike. Reading it here rather than letting each of those three reload the config independently is what stops them disagreeing if the config changed partway through -- bytes encoded at one quality stored under another quality's key would be a permanently stale entry, the same defect this key change fixes.
   const quality = loadConfig().image_shrink.jpeg_quality
-  const cached = findCachedShrink(filePath, stat.size, stat.mtimeMs, quality)
+  const cached = findCachedShrink(filePath, stat.size, stat.mtimeMs, stat.ctimeMs, quality)
   if (cached !== null) {
     let cachedData: Buffer | null
     try {
@@ -558,12 +584,13 @@ export async function preReadImageHandler(event: HookEvent): Promise<HookOutput>
   }
 
   // Read once and let imageQualifiesForShrink judge the bytes it already holds. A file that qualifies on size alone never reaches the dimension probe, and one that does not qualify at all is read exactly as often as it was before -- the probe always needed the bytes anyway.
-  let input: Buffer
+  let input: Buffer | null
   try {
-    input = fs.readFileSync(filePath)
+    input = readImageBounded(filePath)
   } catch {
     return passOutput()
   }
+  if (input === null) return passOutput()
 
   // A pass here is a file that was never a candidate, which is not the same event as a candidate the re-encode declined below, so it deliberately records nothing -- except when the reason it never became a candidate is the pixel-limit check inside probeImageMeta throwing, which is otherwise invisible to the stats surface and to anyone debugging "why didn't this shrink": an image over the configured ceiling is recorded distinctly, the same way image_shrink_skipped is recorded below for a candidate the re-encode declined.
   if (!(await imageQualifiesForShrink(input))) {
@@ -578,7 +605,7 @@ export async function preReadImageHandler(event: HookEvent): Promise<HookOutput>
     return passOutput()
   }
 
-  writeCachedShrink(filePath, result, stat.mtimeMs, quality)
+  writeCachedShrink(filePath, result, stat.mtimeMs, stat.ctimeMs, quality)
 
   return finalizeShrinkResult(result, filePath, event)
 }

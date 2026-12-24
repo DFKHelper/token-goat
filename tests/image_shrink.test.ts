@@ -1,5 +1,8 @@
 import { tempConfigPath } from './helpers/temp-config.js'
 import * as fs from 'node:fs'
+// The default export is the mutable module object; spies go on it, then syncBuiltinESMExports makes the namespace the source reads see them.
+import nodeFs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +18,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 })
 
 import {
+  IMAGE_MAX_INPUT_BYTES,
   isImagePath,
   preReadImageHandler,
   probeImageMeta,
@@ -626,6 +630,41 @@ describe('preReadImageHandler shrink cache', () => {
     expect(entriesAfter.length).toBe(2)
   })
 
+  it('misses the cache for a same-length replacement restored to the old mtime (regression: ctime must be part of the key)', async () => {
+    // A different picture of the same byte length, then the old mtime put back as cp -p or touch -r would do. Trailing zero bytes after the JPEG end marker are ignored by decoders, which is how the length is matched.
+    const target = largeJpeg.length
+    let replacement: Buffer | null = null
+    for (let quality = 95; quality >= 20 && replacement === null; quality -= 5) {
+      const noise = Buffer.alloc(320 * 240 * 3)
+      for (let i = 0; i < noise.length; i++) noise[i] = (i * 2654435761 + 977) % 251
+      const encoded = await sharp(noise, { raw: { width: 320, height: 240, channels: 3 } }).jpeg({ quality }).toBuffer()
+      if (encoded.length <= target) replacement = Buffer.concat([encoded, Buffer.alloc(target - encoded.length)])
+    }
+    expect(replacement).not.toBeNull()
+    const sameLength = replacement as Buffer
+
+    await preReadImageHandler(makeEvent(filePath))
+    expect(fs.readdirSync(cacheDir).filter((f) => f.startsWith('token-goat-shrink-')).length).toBe(1)
+    const before = fs.statSync(filePath)
+
+    fs.writeFileSync(filePath, sameLength)
+    // utimes keeps only part of the sub-millisecond mtime on this filesystem, so the stat the hook reads is held at the old mtime, as cp -p would leave it; ctime is the real one.
+    const realStat = nodeFs.statSync
+    vi.spyOn(nodeFs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: fs.StatOptions) => {
+      const st = realStat(p, opts as fs.StatOptions)
+      return p === filePath && st !== undefined ? Object.assign(st, { mtimeMs: before.mtimeMs }) : st
+    }) as typeof fs.statSync)
+    syncBuiltinESMExports()
+    try {
+      expect(realStat(filePath).size).toBe(before.size)
+      await preReadImageHandler(makeEvent(filePath))
+    } finally {
+      vi.restoreAllMocks()
+      syncBuiltinESMExports()
+    }
+    expect(fs.readdirSync(cacheDir).filter((f) => f.startsWith('token-goat-shrink-')).length).toBe(2)
+  })
+
   it('invalidates the cache when image_shrink.jpeg_quality changes, so the setting still reaches an already-cached image (regression: quality, not just path+size+mtime, must be part of the key)', async () => {
     const shrunkPayload = (out: Awaited<ReturnType<typeof preReadImageHandler>>): string => {
       expect(out.hookType).toBe('context')
@@ -876,5 +915,71 @@ describe('a delivered shrink is recorded as a read of the original image (real r
     const out = await runHook(readOf(largePngPath, 'shrink-read-codex'))
     expect(out.hookType).toBe('pass')
     expect(getSessionFileEntry(largePngPath)).toMatchObject({ readCount: 1, fullReadCount: 1 })
+  })
+})
+
+// HAND-DERIVED: a sparse file made with ftruncate reports the size stat sees without holding those bytes on disk, so the bound is tested without writing megabytes.
+describe('preReadImageHandler input bound', () => {
+  let prevHome: string | undefined
+  let tmpHome: string
+  let dir: string
+  let sparsePath: string
+
+  beforeEach(() => {
+    prevHome = process.env['TOKEN_GOAT_HOME']
+    tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shrink-bound-home-'))
+    process.env['TOKEN_GOAT_HOME'] = tmpHome
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shrink-bound-src-'))
+    sparsePath = path.join(dir, 'large.png')
+    const fd = fs.openSync(sparsePath, 'w')
+    try {
+      fs.ftruncateSync(fd, IMAGE_MAX_INPUT_BYTES + 1)
+    } finally {
+      fs.closeSync(fd)
+    }
+    resetShrinkCachePruneThrottleForTests()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    syncBuiltinESMExports()
+    if (prevHome === undefined) delete process.env['TOKEN_GOAT_HOME']
+    else process.env['TOKEN_GOAT_HOME'] = prevHome
+    fs.rmSync(tmpHome, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('passes an oversized image on a Claude Code Read without reading it whole', async () => {
+    deliverOnClaudeCode()
+    const wholeReads = vi.spyOn(nodeFs, 'readFileSync')
+    syncBuiltinESMExports()
+    const out = await preReadImageHandler(makeClaudeCodeEvent(sparsePath))
+    expect(out.hookType).toBe('pass')
+    expect(wholeReads.mock.calls.some(([p]) => p === sparsePath)).toBe(false)
+  })
+
+  it('passes an oversized image on a Copilot CLI view without reading it whole', async () => {
+    // Copilot's view reaches the handler as Read after the shim's COPILOT_CLI_TOOL_NAME_MAP remap (hooks_cli.ts), so the normalized event is what is passed.
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    const wholeReads = vi.spyOn(nodeFs, 'readFileSync')
+    syncBuiltinESMExports()
+    const out = await preReadImageHandler(makeHookEvent({ toolName: 'Read', toolInput: { path: sparsePath, file_path: sparsePath }, raw: { cwd: dir, permission_mode: 'default' } }))
+    expect(out.hookType).toBe('pass')
+    expect(wholeReads.mock.calls.some(([p]) => p === sparsePath)).toBe(false)
+  })
+
+  it('passes a file that grows after its stat, because the read itself is bounded', async () => {
+    deliverOnClaudeCode()
+    const realStat = nodeFs.statSync
+    vi.spyOn(nodeFs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: fs.StatOptions) => {
+      const st = realStat(p, opts as fs.StatOptions)
+      return p === sparsePath && st !== undefined ? Object.assign(st, { size: 1024 }) : st
+    }) as typeof fs.statSync)
+    syncBuiltinESMExports()
+    const wholeReads = vi.spyOn(nodeFs, 'readFileSync')
+    syncBuiltinESMExports()
+    const out = await preReadImageHandler(makeClaudeCodeEvent(sparsePath))
+    expect(out.hookType).toBe('pass')
+    expect(wholeReads.mock.calls.some(([p]) => p === sparsePath)).toBe(false)
   })
 })

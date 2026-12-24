@@ -530,7 +530,7 @@
     "reason": "count only: the OCR model asset files are hashed and nothing from them is shown"
   },
   "image_shrink.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
     "reason": "guarded at image_shrink.ts:preReadImageHandler: readDenial runs before the shrunk copy"
   },

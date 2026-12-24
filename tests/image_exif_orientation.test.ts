@@ -116,10 +116,10 @@ describe('probeBufferMeta reports display geometry for a transposing orientation
 
 describe('shrink cache key is salted by the engine revision', () => {
   it('produces a different key for the same file under a different revision', () => {
-    const a = shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION, '/x/photo.jpg', 1234, 99, 80)
-    const b = shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION + 1, '/x/photo.jpg', 1234, 99, 80)
+    const a = shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION, '/x/photo.jpg', 1234, 99, 99, 80)
+    const b = shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION + 1, '/x/photo.jpg', 1234, 99, 99, 80)
     expect(a).not.toBe(b)
-    expect(shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION, '/x/photo.jpg', 1234, 99, 80)).toBe(a)
+    expect(shrinkCacheKeyForRevision(SHRINK_ENGINE_REVISION, '/x/photo.jpg', 1234, 99, 99, 80)).toBe(a)
   })
 })
 
