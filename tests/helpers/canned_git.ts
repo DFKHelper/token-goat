@@ -1,3 +1,4 @@
+import { storeBashOutput, storeBashOutputSync } from '../../src/bash_output_cache.js'
 import type { GitResult } from '../../src/types.js'
 
 // Canned answers for the two git calls that fingerprint a repository (src/bash_output_cache.ts::gitStateFingerprintSync) and for the three file listings the nested-skill scan reads (src/claude_hidden_rules.ts::scanGitCheckout), so a row that asserts what the hook does with a known repository state never waits on a real git finishing inside its time bound. Any other git call is left to the real runGit under its default bound, untouched.
@@ -62,4 +63,18 @@ export function cannedSkillListing(args: readonly string[]): GitResult | null {
   if (argv === 'ls-files -z -s') return { stdout: LISTING_TRACKED, stderr: '', unfinished: false, exitCode: 0 }
   if (argv === 'ls-files -z -o --exclude-standard' || argv === 'ls-files -z -o -i --exclude-standard --directory') return { stdout: '', stderr: '', unfinished: false, exitCode: 0 }
   return null
+}
+
+/** Async store that throws when the copy was not stored, so a test never reads a null id (a null id names nothing to recall). */
+export async function storedBashOutput(command: string, output: string, exitCode: number, cwd: string | null = null): Promise<string> {
+  const id = await storeBashOutput(command, output, exitCode, cwd)
+  if (id === null) throw new Error(`bash output for "${command}" was not stored`)
+  return id
+}
+
+/** Synchronous store that throws when the copy was not stored. */
+export function storedBashOutputSync(command: string, output: string, exitCode: number, cwd: string | null = null): string {
+  const id = storeBashOutputSync(command, output, exitCode, cwd)
+  if (id === null) throw new Error(`bash output for "${command}" was not stored`)
+  return id
 }

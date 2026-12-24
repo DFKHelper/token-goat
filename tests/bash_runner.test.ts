@@ -438,3 +438,29 @@ describe('unknownFilterNotice', () => {
     expect(resolveFilter('node -e 1', 'az', undefined).unknownFilter).toBe('az')
   })
 })
+
+// --------------------------------------------------------------------------- A cut whose full copy was refused must not name a recall id. Provenance: HAND-DERIVED (300 rows of 80 bytes, cap 1024 bytes).
+describe('bash_runner.run — unstored full copy names no recall id', () => {
+  fs.mkdirSync(path.dirname(configPath()), { recursive: true })
+
+  afterEach(() => {
+    try {
+      fs.unlinkSync(configPath())
+    } catch {
+      // ok — may not exist
+    }
+    invalidateConfigCache()
+  })
+
+  it('prints the full output as it came, with no bash-output id, when the copy exceeds the per-output cap', async () => {
+    const cfg = defaultConfig()
+    cfg.bash_compress.cache_max_bytes_per_output = 1024 // config.ts's validated floor for this field
+    saveConfig(cfg)
+
+    const s = script('unstored-rows.js', "for (let i = 0; i < 300; i++) console.log('row ' + String(i).padStart(4, '0') + ' ' + 'x'.repeat(70))\n")
+    let out = ''
+    await run(nodeCmd(s), { filterName: 'generic', writeStdout: (x) => (out += x) })
+    expect(out).not.toMatch(/bash-output\s+\S+/)
+    expect(out).toContain('row 0150 ')
+  })
+})

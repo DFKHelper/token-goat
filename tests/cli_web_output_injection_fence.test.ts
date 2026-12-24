@@ -1,4 +1,5 @@
 // Regression: a fetched page whose body matched a prompt-injection pattern was wrapped in an untrusted-content fence by the WebFetch post-hook, but the cached copy of that same page came back bare from `web-output <id>` -- the recall path this CLI's own hint text pushes the model toward. The scan is documented as unconditional for fetched pages, and a recall puts the same attacker text in front of the model, so it has to be fenced there too.
+import { storedBashOutput } from './helpers/canned_git.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { run } from '../src/cli.js'
@@ -90,8 +91,7 @@ ${PAYLOAD}
 
   // Rewritten on purpose: this used to assert that `bash-output` recall is NOT fenced, on the rationale that it caches local command output rather than a fetched page. Provenance is not trust -- the output of `npm test` in a project with a hostile dependency is written by a third party just as much as a fetched page is, and this recall channel handed it to the model unmarked. It is fenced now, under a tag naming tool output rather than web content. The old assertion still passed after the change (it only checked for the web tag), which is why the replacement below asserts the tag that should be there rather than one that should not.
   it('fences recalled bash output that matches an injection pattern, under the tool-output tag', async () => {
-    const { storeBashOutput } = await import('../src/bash_output_cache.js')
-    const id = await storeBashOutput('npm test', `local output\n${PAYLOAD}\n`, 0, null)
+    const id = await storedBashOutput('npm test', `local output\n${PAYLOAD}\n`, 0, null)
 
     await runCli(['bash-output', id, '--full'])
 
@@ -105,8 +105,7 @@ ${PAYLOAD}
   })
 
   it("fences ordinary bash output too: a dependency's build output is still somebody else's text", async () => {
-    const { storeBashOutput } = await import('../src/bash_output_cache.js')
-    const id = await storeBashOutput('npm test', 'all 42 tests passed\n', 0, null)
+    const id = await storedBashOutput('npm test', 'all 42 tests passed\n', 0, null)
 
     await runCli(['bash-output', id, '--full'])
 

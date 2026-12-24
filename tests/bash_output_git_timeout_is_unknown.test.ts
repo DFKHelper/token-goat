@@ -1,5 +1,6 @@
 // Provenance: HAND-DERIVED. A killed git is `{ exitCode: -1, timedOut: true }` (src/types.ts::GitResult, the Node ETIMEDOUT CAPTURE documented at src/util.ts::runGit); the repository is a real one from tests/helpers/git-repo.ts, and only the call named by `killed` is replaced by the killed answer. Staleness expected here is derived from the requirement: a state git could not read is never equal to another state.
 /** A killed `git status` or `git rev-parse` is an unknown repository state: a cached test, lint or diff result stored under it is never served as fresh, not even when the next fingerprint is killed too. */
+import { storedBashOutputSync } from './helpers/canned_git.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as UtilModule from '../src/util.js'
@@ -27,7 +28,7 @@ vi.mock('../src/util.js', async (importOriginal) => {
   }
 })
 
-import { getBashOutput, isBashEntryStale, storeBashOutputSync } from '../src/bash_output_cache.js'
+import { getBashOutput, isBashEntryStale } from '../src/bash_output_cache.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { gitRepoWithCommit } from './helpers/git-repo.js'
 import { cannedNoRepository } from './helpers/canned_git.js'
@@ -50,7 +51,7 @@ function cannedRepo(): CannedGit {
 
 async function storedUnder(killed: string | null, cmd: string, dir: string) {
   seam.killed = killed
-  const id = storeBashOutputSync(cmd, 'ok\n'.repeat(40), 0, dir)
+  const id = storedBashOutputSync(cmd, 'ok\n'.repeat(40), 0, dir)
   seam.killed = null
   const entry = await getBashOutput(id)
   if (entry === null) throw new Error('the entry just stored did not come back')

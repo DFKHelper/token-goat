@@ -1,5 +1,6 @@
 /** A detection the agent never saw -- auto-suppressed, or declined by a hint's own net-benefit gate -- gets a zero-byte row, so the ledger can answer how often a hint fired at all. Before this, a suppressed detection left no trace: a category muted into silence and a category whose trigger had stopped firing printed identically, and those call for opposite actions (review the throttle vs. retire the hint). The same hole swallowed the range hints' priced gate -- it declines on essentially every real file (see src/bash_range_savings.ts), and nothing anywhere recorded that it had. FIXTURE PROVENANCE `RETENTION_DAYS` is FORMAT-DERIVED from the exported constant it must match, imported here rather than restated so the two cannot drift. Everything else is HAND-DERIVED: every count is computed from the emissions the test itself makes, independently of how the implementation aggregates them. The hook-level cases drive preBashHandler against real files in a temp dir and read the ledger back. */
 
+import { storedBashOutputSync } from './helpers/canned_git.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -11,7 +12,7 @@ import { getHintStatsSummary } from '../src/hint_stats_read.js'
 import { preBashHandler } from '../src/hooks_bash.js'
 import { postEditHandler } from '../src/hooks_edit.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
-import { storeBashOutputSync } from '../src/bash_output_cache.js'
+
 import { recordBashOutput } from '../src/session.js'
 import { bashRecallKey } from '../src/hooks_bash_commands.js'
 import { pruneHintEmissions, STATS_RETENTION_DAYS } from '../src/stats.js'
@@ -309,7 +310,7 @@ describe('the other net-benefit gates record their declines too', () => {
   it('names the cached output id a recall hint was refused over', () => {
     const cmd = 'npm test'
     // Between hints.bash_dedup_min_bytes (200) and the 512-byte floor: big enough for the dedup branch to take an interest, too small for the recall to pay for the context it would cost.
-    const id = storeBashOutputSync(cmd, 'x'.repeat(300), 0, dir)
+    const id = storedBashOutputSync(cmd, 'x'.repeat(300), 0, dir)
     recordBashOutput(bashRecallKey(cmd, dir), id, 300)
     expect(git.served).toBeGreaterThan(0)
 
@@ -327,7 +328,7 @@ describe('the other net-benefit gates record their declines too', () => {
 
   it('positive control: the same recall above the floor is shown instead of declined', () => {
     const cmd = 'npm test'
-    const id = storeBashOutputSync(cmd, 'x'.repeat(4000), 0, dir)
+    const id = storedBashOutputSync(cmd, 'x'.repeat(4000), 0, dir)
     recordBashOutput(bashRecallKey(cmd, dir), id, 4000)
     expect(git.served).toBeGreaterThan(0)
 

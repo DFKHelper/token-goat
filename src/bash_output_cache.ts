@@ -464,9 +464,10 @@ export function summarizeOutputDelta(oldOutput: string, newOutput: string): stri
   return `[token-goat: delta] output changed: ${oldLines.length} -> ${newLines.length} lines`
 }
 
-/** Store a command's `output` and `exitCode`, returning its id. The id is {@link bashOutputIdSync}, which folds the output into the command hash, so re-running the same command with different output stores a new entry beside the old one rather than overwriting it -- a recall pointer already handed to the model keeps resolving to the body it described. A redirect blob at the plain {@link commandHash} is refreshed to point at the newest entry, so callers that know only the command (cross-run delta folding, `token-goat waste`) still resolve the latest through {@link getBashOutput}. */
-export function storeBashOutputSync(command: string, output: string, exitCode: number, cwd: string | null = null): string {
-  return storeBashOutputResultSync(command, output, exitCode, cwd).id
+/** Store a command's `output` and `exitCode`, returning its id, or null when the copy was not stored. The id is {@link bashOutputIdSync}, which folds the output into the command hash, so re-running the same command with different output stores a new entry beside the old one rather than overwriting it -- a recall pointer already handed to the model keeps resolving to the body it described. A redirect blob at the plain {@link commandHash} is refreshed to point at the newest entry, so callers that know only the command (cross-run delta folding, `token-goat waste`) still resolve the latest through {@link getBashOutput}. */
+export function storeBashOutputSync(command: string, output: string, exitCode: number, cwd: string | null = null): string | null {
+  const { id, persisted } = storeBashOutputResultSync(command, output, exitCode, cwd)
+  return persisted ? id : null
 }
 
 /** The storeBashOutputSync body; `persisted` is false when storeBlob refused it, so `id` cannot recall. */
@@ -513,8 +514,8 @@ function coerceBashRedirect(raw: unknown): string | null {
   return typeof latest === 'string' && latest.length > 0 ? latest : null
 }
 
-/** Promise-returning alias for {@link storeBashOutputSync}, kept for existing callers. */
-export function storeBashOutput(command: string, output: string, exitCode: number, cwd: string | null = null): Promise<string> {
+/** Promise-returning alias for {@link storeBashOutputSync}, kept for existing callers. Resolves to null when the copy was not stored, so no caller can print an id recall would not find. */
+export function storeBashOutput(command: string, output: string, exitCode: number, cwd: string | null = null): Promise<string | null> {
   return Promise.resolve(storeBashOutputSync(command, output, exitCode, cwd))
 }
 

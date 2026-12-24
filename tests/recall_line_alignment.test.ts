@@ -1,4 +1,5 @@
 // Cached-output recall (`bash-output`/`mcp-output --file`, `bash-output <id>`, `web-output`) must keep its line numbers and slices aligned with the text it reads: a genuine blank line ending a --lines/--grep slice was dropped as if it were the phantom "" a final newline splits into, and a multi-line PEM private-key block was redacted into one line, shifting every -n number and --lines range after it.
+import { storedBashOutputSync } from './helpers/canned_git.js'
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -6,7 +7,6 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { storeBashOutputSync } from '../src/bash_output_cache.js'
 import { _applyFiltersAndPrint, cmdBashOutput } from '../src/cli_cached_output.js'
 import { dataDirForHome, _resetDataDirCacheForTesting } from '../src/constants.js'
 import { UNTRUSTED_TOOL_TAG } from '../src/injection_scan.js'
@@ -101,7 +101,7 @@ describe('a real blank line at the end of a slice survives', () => {
   })
 
   it('applies to a cached `bash-output <id>` recall too', () => {
-    const id = storeBashOutputSync('echo recall-align', BLANK_SECOND, 0)
+    const id = storedBashOutputSync('echo recall-align', BLANK_SECOND, 0)
     cmdBashOutput(id, { lines: '1-2', lineNumbers: true })
     expect(unfence(stdout.join('').replace(/\n$/, ''))).toBe('1:alpha\n2:')
   })

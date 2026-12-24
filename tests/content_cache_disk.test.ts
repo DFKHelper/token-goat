@@ -1,3 +1,4 @@
+import { storedBashOutput } from './helpers/canned_git.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -5,7 +6,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { clearModuleCaches } from '../src/reset.js'
-import { storeBashOutput, getBashOutput } from '../src/bash_output_cache.js'
+import { getBashOutput } from '../src/bash_output_cache.js'
 import { storeWebOutput, getWebOutput, getWebOutputByUrl, getWebOutputByUrlFromDisk } from '../src/web_cache.js'
 
 let tmpHome: string
@@ -30,7 +31,7 @@ afterEach(() => {
 
 describe('bash-output disk read-through (simulated cross-process)', () => {
   it('resolves a stored entry after the in-memory map is cleared', async () => {
-    const id = await storeBashOutput('npm run build', 'BUILD OK\n', 0, tmpHome)
+    const id = await storedBashOutput('npm run build', 'BUILD OK\n', 0, tmpHome)
     expect(fs.existsSync(path.join(tmpHome, 'bash_outputs', `${id}.json`))).toBe(true)
 
     // Simulate a fresh hook process: drop every in-memory cache.

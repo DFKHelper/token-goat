@@ -272,9 +272,9 @@ async function maybeCollapseIdenticalRead(
 
     // Exactly what the model was shown, never what the command printed. A later read of this file is matched against this copy, so storing a rewrite the net-benefit gate went on to decline would record lines as withheld that the reader actually received.
     const storedId = await storeBashOutput(cmd, rewrite?.text ?? output, exitCode ?? 0, runDir)
-    recordBashOutput(sessionKey, storedId, originalBytes)
+    if (storedId !== null) recordBashOutput(sessionKey, storedId, originalBytes)
     // A persisted result reached the model as a 2 KB preview, so none of it counts as served: a later overlapping read withheld against it would point at lines the model never saw, and a recall of a body this size is persisted and previewed all over again.
-    if (!persisted) recordFileServedOutput(fileKey, storedId)
+    if (!persisted && storedId !== null) recordFileServedOutput(fileKey, storedId)
     if (rewrite === null) return null
     // Priced against the delivered size for the same reason the containment pointer below is: the harness truncates a Bash result before the model sees it, so collapsing an oversized body spares at most the delivered slice.
     return emitRewrite(rewrite.text, rewrite.reason, { kind: rewrite.kind, originalBytes: deliveredOutputBytes(originalBytes), ...(rewrite.detail === undefined ? {} : { detail: rewrite.detail }) })
@@ -312,7 +312,8 @@ async function maybeElideServedGenericOutput(
   // Excludes a prior run of this SAME command: an identical rerun of, say, `npm test` is the finding, not redundancy -- collapsing it away deletes the one piece of information a rerun carries, that the result did not change. bash_identical_read_collapse.test.ts pins exactly this for maybeCollapseIdenticalRead's own file-read case; a same-command rerun reaching this generic path must not quietly reintroduce the same collapse through a different door. A stretch shared with a DIFFERENT command's earlier output carries no such signal, so it is still fair game.
   const allOutputs = getFileServedOutputs(GENERIC_SERVED_OUTPUT_KEY)
   if (allOutputs.some((id) => getBashOutput(id)?.command === cmd)) {
-    if (!persisted) recordFileServedOutput(GENERIC_SERVED_OUTPUT_KEY, await storeBashOutput(cmd, output, exitCode ?? 0, runDir))
+    const repeatId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
+    if (!persisted && repeatId !== null) recordFileServedOutput(GENERIC_SERVED_OUTPUT_KEY, repeatId)
     return null
   }
   const priorIds = allOutputs.filter((id) => getBashOutput(id)?.command !== cmd)
@@ -326,7 +327,8 @@ async function maybeElideServedGenericOutput(
     }
   }
   // Nothing to record when the harness persisted the result, for the reason maybeCollapseIdenticalRead gives. Stored under the directory the command ran in, as every other store in this file is, which is where the waste report and a later run's delta look for it.
-  if (!persisted) recordFileServedOutput(GENERIC_SERVED_OUTPUT_KEY, await storeBashOutput(cmd, rewrittenText ?? output, exitCode ?? 0, runDir))
+  const storedId = await storeBashOutput(cmd, rewrittenText ?? output, exitCode ?? 0, runDir)
+  if (!persisted && storedId !== null) recordFileServedOutput(GENERIC_SERVED_OUTPUT_KEY, storedId)
   if (rewrittenText === null) return null
   return emitRewrite(rewrittenText, 'already-served shell output collapsed', { kind: 'bash_compress:generic-served-elision', originalBytes: deliveredOutputBytes(originalBytes) })
 }
@@ -423,7 +425,8 @@ async function maybeCompressCompoundOutput(
   ) {
     return null
   }
-  await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
+  // The pointer names `id`, so a copy that was not stored leaves the output as it came.
+  if ((await storeBashOutput(cmd, output, exitCode ?? 0, runDir)) === null) return null
   // emitRewrite prices the saving from the string it returns, which is this same `body`, converts it with the one savedTokensFromBytes every other saving uses, and books the placeholders the filter's own redaction pass left in that body. Nothing booked those before: the cache copy is redacted by bash_output_cache before disk_cache sees it, so disk_cache's count comes back zero and this path's redactions were protecting the model while reporting nothing. originalBytes is capped at the harness delivery cap (src/delivery_cap.ts): the model never receives more than that inline, so a larger counterfactual would book output it could not see. The kind names the filter that actually ran, not the one this path used to hardcode. A stat key fixed to `generic` while the filter varies makes every family selection invisible to the ledger and to any test asserting on it, which is the shape commit 6645b3f3 removed from the byte-crediting stats for the same reason.
   return emitRewrite(body, 'bash', { kind: `bash_compress:${filter.name}`, originalBytes: deliveredOutputBytes(compressed.originalBytes) })
 }
@@ -686,6 +689,7 @@ async function maybeEmitLargeUncompressedHint(
   recordStat('session_hint', 0, 0)
   // Under the directory the command ran in, as the cache branch stores the same output: under the hook's cwd instead, a later run of the same command there would find this copy and read it as its own prior run.
   const id = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
+  if (id === null) return null
   const kb = Math.round(outputBytes / 1024)
   // The recall pointer leads and each suggestion sits in its own backticks: the suggestion scrubber cuts from an unsafe suggestion to the last backtick on the line, so a compress suggestion ahead of it took the pointer down with it. A command holding a quote, backtick, `$` or line break cannot be wrapped in the double quotes below at all, so it gets no compress suggestion. The suggestion is a command to run, so it keeps the leading assignments `cmd` dropped: `FOO=1 build` suggested back as `build` would run without FOO. It keeps a `cd DIR &&` prefix for the same reason, as the directory the prefix resolved to rather than as written: without it the next run happens wherever the shell is, and a relative DIR names the wrong place once the shell is in it, which is where Claude Code's main thread leaves it after this call. That directory sits in single quotes, which keep a space in it whole and cannot hold a single quote, so a directory containing one gets no compress suggestion either. Nor does one that is not there as resolved: the directory is resolved as a path with no `~` expanded, so `cd ~/pkg` names a `~` under the start directory, and a suggestion naming it fails at its cd before the command runs. The resolved directory is an index key, which spells a WSL drive mount `/mnt/c/x` as `c:/x`, a path the shell there cannot cd to, so the suggestion names the directory where the host finds it.
   const bare = stripCdPrefix(rawCmd)
@@ -891,7 +895,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (isReadOnlyGhApi(cmd) && (exitCode === null || exitCode === 0) && Buffer.byteLength(output, 'utf-8') >= cacheMinBytes) {
       const ghCacheHash = bashRecallKey(cmd, runDir)
       const ghCacheId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
-      recordBashOutput(ghCacheHash, ghCacheId, Buffer.byteLength(output, 'utf-8'))
+      if (ghCacheId !== null) recordBashOutput(ghCacheHash, ghCacheId, Buffer.byteLength(output, 'utf-8'))
     }
 
     const ghHint = buildGhApiHint(cmd, output, exitCode)
@@ -906,7 +910,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       markHintShown(GH_VIEW_BATCH_HINT_KEY)
       if (Buffer.byteLength(output, 'utf-8') >= cacheMinBytes) {
         const ghViewId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
-        recordBashOutput(bashRecallKey(cmd, runDir), ghViewId, Buffer.byteLength(output, 'utf-8'))
+        if (ghViewId !== null) recordBashOutput(bashRecallKey(cmd, runDir), ghViewId, Buffer.byteLength(output, 'utf-8'))
       }
       recordStat('session_hint', 0, 0)
       return contextOutput(buildGhViewBatchAdvisory(ghView.sub, ghView.ref))
@@ -933,16 +937,18 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     ) {
       const testFailHash = bashRecallKey(cmd, runDir)
       const testFailId = await storeBashOutput(cmd, output, exitCode, runDir)
-      recordBashOutput(testFailHash, testFailId, Buffer.byteLength(output, 'utf-8'))
-      recordStat('session_hint', 0, 0)
-      return contextOutput(`[token-goat] Tests failed. Run \`token-goat bash-output ${testFailId} --full | token-goat failures\` to see just the failing blocks instead of the full output.`)
+      if (testFailId !== null) {
+        recordBashOutput(testFailHash, testFailId, Buffer.byteLength(output, 'utf-8'))
+        recordStat('session_hint', 0, 0)
+        return contextOutput(`[token-goat] Tests failed. Run \`token-goat bash-output ${testFailId} --full | token-goat failures\` to see just the failing blocks instead of the full output.`)
+      }
     }
 
     // Cache a successful scoped `git status`/`git diff --stat -- <path>` so a later identical call recalls it instead of re-running (see isScopedGitStatusOrDiffStatCommand above). Gated on exit 0 and the shared size floor, same as the gh-api cache above; staleness is enforced entirely by the `gitMutable` fingerprint recorded via computeBashFingerprints (HEAD sha, `git status --porcelain`, and the stat of each path it lists), not a separate mechanism.
     if (isScopedGitStatusOrDiffStatCommand(cmd) && (exitCode === null || exitCode === 0) && Buffer.byteLength(output, 'utf-8') >= cacheMinBytes) {
       const gitScopedCacheHash = bashRecallKey(cmd, runDir)
       const gitScopedCacheId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
-      recordBashOutput(gitScopedCacheHash, gitScopedCacheId, Buffer.byteLength(output, 'utf-8'))
+      if (gitScopedCacheId !== null) recordBashOutput(gitScopedCacheHash, gitScopedCacheId, Buffer.byteLength(output, 'utf-8'))
     }
 
     // Only cache monitoring, build, and curl GET commands — not generic shell commands.
@@ -979,6 +985,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const priorId = await commandHash(cmd, runDir)
     const priorEntry = getBashOutput(priorId)
     const id = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
+    if (id === null) return passOutput()
     recordBashOutput(simpleHash, id, Buffer.byteLength(output, 'utf-8'))
     if (priorEntry !== null) {
       // Item G: a store call just overwrote an already-present cached entry under this exact key -- record it so hooks_compact.ts's SAFE_TO_DISCARD manifest section can name the now-superseded prior run as provably safe to drop from context.

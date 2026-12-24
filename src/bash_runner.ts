@@ -457,9 +457,12 @@ async function wrapAndCompress(
     const duration = ((Date.now() - startTime) / 1000).toFixed(1) + 's'
     const fullRaw = (stdoutText + (stderrText ? '\n' + stderrText : '')).trim()
     const id = storeBashOutputSync(command, fullRaw, 0, opts.cwd ?? null)
-    const summary = `[tg: ok] ${command} (${duration}, recall: token-goat bash-output ${id})\n`
-    writeStdout(summary)
-    return 0
+    // A copy that was not stored has no recall id to name, so the success falls through and prints as it would without quiet mode.
+    if (id !== null) {
+      const summary = `[tg: ok] ${command} (${duration}, recall: token-goat bash-output ${id})\n`
+      writeStdout(summary)
+      return 0
+    }
   }
 
   const limits = resolveCompressLimits()
@@ -480,6 +483,11 @@ async function wrapAndCompress(
     // The marker's own notice names TOKEN_GOAT_BASH_COMPRESS as the way to disable compression, and a rerun carrying it as a prefix is left unwrapped by the pre-hook, but that costs the command a second run. A recall of the untruncated bytes is the cheaper follow-up, so store them the same way the compound post-hook path already does and point at it.
     const fullRaw = (stdoutText + (stderrText ? '\n' + stderrText : '')).trim()
     const recallId = storeBashOutputSync(command, fullRaw, exitCode, opts.cwd ?? null)
+    // Without a stored copy nothing can be recalled, so the cut would be lost: the full output goes out as it came, and no saving is booked.
+    if (recallId === null) {
+      writeStdout(fullRaw.endsWith('\n') ? fullRaw : fullRaw + '\n')
+      return exitCode
+    }
     body += '\n[token-goat] full output: token-goat bash-output ' + recallId + ' --full'
     body += fullRecallSizeNote(fullRaw)
     // A cut that removed one run of lines is recalled as exactly that run, checked against the copy bash-output reads, so the follow-up costs those lines and not the whole output again.

@@ -1,3 +1,4 @@
+import { storedBashOutput } from './helpers/canned_git.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -7,7 +8,7 @@ import { buildEvent, relayInProcess } from '../src/relay.js'
 import { runAdapter } from '../src/hook_adapters.js'
 import { runHook } from '../src/hook_registry.js'
 import { recordBashOutput, MAX_OUTSTANDING_AGENT_SPAWNS, getOutstandingAgentSpawns, importSessionState } from '../src/session.js'
-import { storeBashOutput, getBashOutput } from '../src/bash_output_cache.js'
+import { getBashOutput } from '../src/bash_output_cache.js'
 import { getMcpOutput, mcpHash, mcpOutputId } from '../src/mcp_cache.js'
 import { summarize } from '../src/stats.js'
 import { _resetDataDirCacheForTesting, dataDirForHome } from '../src/constants.js'
@@ -184,7 +185,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
 
   it('includes cached bash output ids in the briefing when available', async () => {
     // Store a bash output in this session
-    const outputId = await storeBashOutput('echo test', 'test output', 0)
+    const outputId = await storedBashOutput('echo test', 'test output', 0)
     // Record it in the session state
     recordBashOutput('hash1', outputId, Buffer.byteLength('test output', 'utf-8'))
 
@@ -206,7 +207,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
   it('includes the cache-ids block against a realistic mid-size project map, independent of the host repo\'s own index state (regression test for cycle 121: BRIEFING_TARGET_TOKENS left near-zero headroom once the reminder grew, so a modest map + 1 cached id silently dropped the cache-ids block on essentially every real spawn)', async () => {
     _realisticProjectMapOverride = true
     try {
-      const outputId = await storeBashOutput('echo test', 'test output', 0)
+      const outputId = await storedBashOutput('echo test', 'test output', 0)
       recordBashOutput('hash1', outputId, Buffer.byteLength('test output', 'utf-8'))
 
       const prompt = 'Check the previous build output.'
@@ -234,7 +235,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
     // HAND-DERIVED: the dead id is a 16-hex string recorded in the session with no blob behind it, the shape a session holds after its output aged out or was evicted; the live id is a real stored entry. The expected text follows from those two facts, not from the briefing code.
     _realisticProjectMapOverride = true
     try {
-      const liveId = await storeBashOutput('echo live-marker', 'live output', 0)
+      const liveId = await storedBashOutput('echo live-marker', 'live output', 0)
       recordBashOutput('hash-live', liveId, Buffer.byteLength('live output', 'utf-8'))
       const deadId = '0123456789abcdef'
       recordBashOutput('hash-dead', deadId, 100)
@@ -256,7 +257,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
     // FORMAT-DERIVED: Copilot CLI's preToolUse payload (sessionId, workingDirectory, toolName, toolArgs as a JSON string) per GitHub's hooks reference, cited in src/bridges/copilot_cli.ts; 'task' is a built-in tool name that shim forwards unmapped. The prompt argument name is HAND-DERIVED from the briefing reading `prompt`. Ids are as in the test above.
     _realisticProjectMapOverride = true
     try {
-      const liveId = await storeBashOutput('echo copilot-marker', 'live output', 0)
+      const liveId = await storedBashOutput('echo copilot-marker', 'live output', 0)
       recordBashOutput('hash-live', liveId, 11)
       recordBashOutput('hash-dead', '0123456789abcdef', 100)
       // relayInProcess reloads the named session from disk, so the records have to be persisted first.
@@ -277,7 +278,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
   it('briefs a Codex spawn_agent through its message field, with the live cached ids', async () => {
     _realisticProjectMapOverride = true
     try {
-      const liveId = await storeBashOutput('echo codex-marker', 'live output', 0)
+      const liveId = await storedBashOutput('echo codex-marker', 'live output', 0)
       recordBashOutput('hash-live', liveId, 11)
       recordBashOutput('hash-dead', '0123456789abcdef', 100)
 
@@ -299,7 +300,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
   it('briefs a Codex spawn_agent that sends text items instead of a message, leaving the items it was given alone', async () => {
     _realisticProjectMapOverride = true
     try {
-      const liveId = await storeBashOutput('echo codex-items', 'live output', 0)
+      const liveId = await storedBashOutput('echo codex-items', 'live output', 0)
       recordBashOutput('hash-live', liveId, 11)
       const items = [{ type: 'text', text: 'Look at the build.' }, { type: 'mention', name: 'docs', path: 'app://docs' }]
 
@@ -400,7 +401,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
   it('keeps the surgical-read reminder (and drops the cache-ids block first) when the briefing as a whole exceeds budget', async () => {
     _hugeProjectMapOverride = true
     try {
-      const outputId = await storeBashOutput('echo test', 'test output', 0)
+      const outputId = await storedBashOutput('echo test', 'test output', 0)
       recordBashOutput('hash1', outputId, Buffer.byteLength('test output', 'utf-8'))
 
       const prompt = 'Investigate the large refactor.'

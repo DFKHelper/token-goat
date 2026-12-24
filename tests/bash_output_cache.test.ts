@@ -1,32 +1,11 @@
+import { storedBashOutput } from './helpers/canned_git.js'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import {
-  getBashOutput,
-  storeBashOutput,
-  isGitMutableCommand,
-  isDirListingCommand,
-  isEnvProbeCommand,
-  isDepListCommand,
-  isNpxCommand,
-  isScopedGitStatusOrDiffStatCommand,
-  isGitPushCommand,
-  isLintCommand,
-  isNpmRunScriptCommand,
-  isCatCommand,
-  normalizeCommandForCacheKey,
-  commandHash,
-  commandHashSync,
-  bashOutputIdSync,
-  depLockfileFingerprint,
-  computeBashFingerprints,
-  isBashEntryStale,
-  summarizeOutputDelta,
-  type BashOutputEntry,
-} from '../src/bash_output_cache.js'
+import { getBashOutput, type BashOutputEntry, isGitMutableCommand, isDirListingCommand, isEnvProbeCommand, isDepListCommand, isNpxCommand, isScopedGitStatusOrDiffStatCommand, isGitPushCommand, isLintCommand, isNpmRunScriptCommand, isCatCommand, normalizeCommandForCacheKey, commandHash, commandHashSync, bashOutputIdSync, depLockfileFingerprint, computeBashFingerprints, isBashEntryStale, summarizeOutputDelta } from '../src/bash_output_cache.js'
 import { getMonitoringRecallHint, isDevServerCommand, isTestRunnerCommand } from '../src/hints/lang_patterns.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { DEFAULT_MAX_AGE_MS, tokenGoatHome } from '../src/disk_cache.js'
@@ -280,15 +259,15 @@ describe('commandHash', () => {
 describe('storeBashOutput', () => {
   // The id was the command hash alone until a rerun with different output was shown to overwrite the body an already-emitted recall pointer described (tests/bash_recall_pointer_survives_rerun.test.ts). It is now bashOutputIdSync -- the command hash folded with the output -- and the command hash keeps resolving, through a redirect, to the newest entry for callers that know only the command.
   it('returns the content-addressed id, and leaves the command hash resolving to the same entry', async () => {
-    const id = await storeBashOutput('echo hi', 'hi\n', 0)
+    const id = await storedBashOutput('echo hi', 'hi\n', 0)
     expect(id).toBe(bashOutputIdSync('echo hi', 'hi\n', null))
     expect(id).not.toBe(await commandHash('echo hi', null))
     expect(getBashOutput(await commandHash('echo hi', null))?.id).toBe(id)
   })
 
   it('gives a rerun with different output its own id, leaving the earlier entry recallable', async () => {
-    const first = await storeBashOutput('echo hi', 'first\n', 0)
-    const second = await storeBashOutput('echo hi', 'second\n', 0)
+    const first = await storedBashOutput('echo hi', 'first\n', 0)
+    const second = await storedBashOutput('echo hi', 'second\n', 0)
     expect(second).not.toBe(first)
     expect(getBashOutput(first)?.output).toBe('first\n')
     expect(getBashOutput(second)?.output).toBe('second\n')
@@ -298,7 +277,7 @@ describe('storeBashOutput', () => {
   // Regression (secret-redaction bypass): storeBashOutput indexed the raw, pre-redaction output into both the in-memory _byId cache and the cache_recall table even though storeBlob() redacted the same text before writing it to disk -- a same-process getBashOutput() read, or `token-goat recall`/FTS search, could surface a secret the blob-store redaction was specifically built to strip.
   it('never surfaces a raw secret via in-memory getBashOutput or the recall table', async () => {
     const secret = 'AKIAIOSFODNN7EXAMPLE'
-    const id = await storeBashOutput('deploy', `before ${secret} after`, 0)
+    const id = await storedBashOutput('deploy', `before ${secret} after`, 0)
     expect(getBashOutput(id)?.output).not.toContain(secret)
     const hits = likeSearchForTesting(secret, 'bash')
     expect(hits).toHaveLength(0)
@@ -307,7 +286,7 @@ describe('storeBashOutput', () => {
   // Regression: the command line itself can carry a secret too (e.g. a curl -H "Authorization: Bearer sk-ant-..." header), not just its output. storeBlob()'s whole-JSON redaction strips it from the on-disk blob, but entry.command (in-memory) and the recall index's label/content both bypassed that pass entirely for the command text specifically -- only the output half of this fix was ever applied.
   it('never surfaces a raw secret embedded in the command itself', async () => {
     const secret = 'AKIAIOSFODNN7EXAMPLE'
-    const id = await storeBashOutput(`curl -H "Authorization: Bearer ${secret}" https://example.com`, 'ok', 0)
+    const id = await storedBashOutput(`curl -H "Authorization: Bearer ${secret}" https://example.com`, 'ok', 0)
     expect(getBashOutput(id)?.command).not.toContain(secret)
     const hits = likeSearchForTesting(secret, 'bash')
     expect(hits).toHaveLength(0)
@@ -316,7 +295,7 @@ describe('storeBashOutput', () => {
 
 describe('retrieval', () => {
   it('getBashOutput retrieves the full entry by id', async () => {
-    const id = await storeBashOutput('pytest', 'all passed', 0)
+    const id = await storedBashOutput('pytest', 'all passed', 0)
     const entry = getBashOutput(id)
     expect(entry).not.toBeNull()
     expect(entry?.command).toBe('pytest')
@@ -331,14 +310,14 @@ describe('retrieval', () => {
   })
 
   it('captures a non-zero exit code', async () => {
-    const id = await storeBashOutput('false', '', 1)
+    const id = await storedBashOutput('false', '', 1)
     expect(getBashOutput(id)?.exitCode).toBe(1)
   })
 })
 
 describe('TTL expiry (regression: getBashOutput had no read-time staleness check, unlike getWebOutput)', () => {
   it('getBashOutput returns null for stale disk entries beyond DEFAULT_MAX_AGE_MS', async () => {
-    const id = await storeBashOutput('echo stale-check', 'stale-content', 0)
+    const id = await storedBashOutput('echo stale-check', 'stale-content', 0)
 
     const blobPath = path.join(tokenGoatHome(), 'bash_outputs', `${id}.json`)
     const expiredTime = (Date.now() - DEFAULT_MAX_AGE_MS - 1000) / 1000
@@ -354,7 +333,7 @@ describe('TTL expiry (regression: getBashOutput had no read-time staleness check
 describe('coerceBashEntry disk-blob validation (mutation-testing gap)', () => {
   // Regression: loadBlob's own docstring says "the caller validates the parsed shape" -- coerceBashEntry is that validator, gating every field the disk blob must carry (id/command/output/exitCode/storedAt/sizeBytes) behind a typeof check before trusting it. No test exercised a blob missing one of those required fields (e.g. written by a stale on-disk format, or hand- corrupted), so a mutation dropping one field's check from the guard still passed the full suite. A blob missing a required field must be rejected (getBashOutput -> null), not silently coerced with an undefined field.
   it('getBashOutput returns null when the persisted blob is missing a required field', async () => {
-    const id = await storeBashOutput('echo placeholder', 'placeholder', 0)
+    const id = await storedBashOutput('echo placeholder', 'placeholder', 0)
     const blobPath = path.join(tokenGoatHome(), 'bash_outputs', `${id}.json`)
     const malformed = JSON.parse(fs.readFileSync(blobPath, 'utf8')) as Record<string, unknown>
     delete malformed['sizeBytes']
@@ -403,7 +382,7 @@ describe('depLockfileFingerprint', () => {
 
 describe('reset', () => {
   it('clearModuleCaches drops in-memory entries; getBashOutput reads through to the persisted blob', async () => {
-    const id = await storeBashOutput('echo gone', 'gone', 0)
+    const id = await storedBashOutput('echo gone', 'gone', 0)
     clearModuleCaches()
     // The in-memory map was cleared, but the content is intentionally persisted so a later (separate) process can recall it — getBashOutput reads through.
     expect(getBashOutput(id)?.output).toBe('gone')
@@ -513,7 +492,7 @@ describe('computeBashFingerprints / isBashEntryStale (M44 regression)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-fp-lock-'))
     try {
       fs.writeFileSync(path.join(tmpDir, 'requirements.txt'), 'requests==2.0.0\n')
-      const id = await storeBashOutput('pip freeze', 'requests==2.0.0\n', 0, tmpDir)
+      const id = await storedBashOutput('pip freeze', 'requests==2.0.0\n', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.lockfile).toBeDefined()
       expect(git.served).toBeGreaterThan(0)
@@ -534,7 +513,7 @@ describe('computeBashFingerprints / isBashEntryStale (M44 regression)', () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-fp-npmaudit-'))
       try {
         fs.writeFileSync(path.join(tmpDir, 'package-lock.json'), '{"lockfileVersion": 1}\n')
-        const id = await storeBashOutput(cmd, 'no issues found', 0, tmpDir)
+        const id = await storedBashOutput(cmd, 'no issues found', 0, tmpDir)
         const entry = getBashOutput(id)
         expect(entry?.fingerprints?.lockfile).toBeDefined()
         expect(git.served).toBeGreaterThan(0)
@@ -579,7 +558,7 @@ describe('gitStateFingerprintSync — uncommitted working-tree changes (M45 regr
     const git = installCanned(cannedGit())
     const tmpDir = initGitRepoWithFile('tg-fp-gitwt-')
     try {
-      const id = await storeBashOutput('git diff', '', 0, tmpDir)
+      const id = await storedBashOutput('git diff', '', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.git).toBeDefined()
       expect(git.served).toBeGreaterThan(0)
@@ -599,7 +578,7 @@ describe('gitStateFingerprintSync — uncommitted working-tree changes (M45 regr
     const git = installCanned(cannedGit())
     const tmpDir = initGitRepoWithFile('tg-fp-gitwt-untracked-')
     try {
-      const id = await storeBashOutput('git status', 'clean', 0, tmpDir)
+      const id = await storedBashOutput('git status', 'clean', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(git.served).toBeGreaterThan(0)
       expect(isBashEntryStale(entry!, 'git status', tmpDir)).toBe(false)
@@ -627,7 +606,7 @@ describe('gitStateFingerprintSync — uncommitted working-tree changes (M45 regr
       before(tmpDir)
       git.status = status
       const cwd = path.join(tmpDir, runIn)
-      const id = await storeBashOutput('npm test', 'ok', 0, cwd)
+      const id = await storedBashOutput('npm test', 'ok', 0, cwd)
       const entry = getBashOutput(id)
       expect(git.served, 'the canned git was never asked, so the row ran a real git').toBeGreaterThan(0)
       expect(isBashEntryStale(entry!, 'npm test', cwd)).toBe(false)
@@ -650,7 +629,7 @@ describe('computeBashFingerprints coverage for common monitored commands (M46 re
       const git = installCanned(cannedGit())
       const tmpDir = initGitRepoWithFile('tg-fp-cov-')
       try {
-        const id = await storeBashOutput(cmd, 'output', 0, tmpDir)
+        const id = await storedBashOutput(cmd, 'output', 0, tmpDir)
         const entry = getBashOutput(id)
         expect(entry?.fingerprints?.git).toBeDefined()
         expect(git.served).toBeGreaterThan(0)
@@ -671,7 +650,7 @@ describe('computeBashFingerprints coverage for common monitored commands (M46 re
     try {
       const target = path.join(tmpDir, 'notes.txt')
       fs.writeFileSync(target, 'v1\n')
-      const id = await storeBashOutput('cat notes.txt', 'v1\n', 0, tmpDir)
+      const id = await storedBashOutput('cat notes.txt', 'v1\n', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.file).toBeDefined()
       expect(isBashEntryStale(entry!, 'cat notes.txt', tmpDir)).toBe(false)
@@ -690,7 +669,7 @@ describe('computeBashFingerprints coverage for common monitored commands (M46 re
     try {
       const target = path.join(tmpDir, 'release notes.txt')
       fs.writeFileSync(target, 'v1\n')
-      const id = await storeBashOutput('cat "release notes.txt"', 'v1\n', 0, tmpDir)
+      const id = await storedBashOutput('cat "release notes.txt"', 'v1\n', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.file).toBeDefined()
       expect(isBashEntryStale(entry!, 'cat "release notes.txt"', tmpDir)).toBe(false)
@@ -709,7 +688,7 @@ describe('computeBashFingerprints coverage for common monitored commands (M46 re
     try {
       const target = path.join(tmpDir, 'release notes.txt')
       fs.writeFileSync(target, 'v1\n')
-      const id = await storeBashOutput("cat 'release notes.txt'", 'v1\n', 0, tmpDir)
+      const id = await storedBashOutput("cat 'release notes.txt'", 'v1\n', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.file).toBeDefined()
       expect(isBashEntryStale(entry!, "cat 'release notes.txt'", tmpDir)).toBe(false)
@@ -727,7 +706,7 @@ describe('computeBashFingerprints coverage for common monitored commands (M46 re
     try {
       const target = path.join(tmpDir, 'my stuff')
       fs.mkdirSync(target)
-      const id = await storeBashOutput('ls "my stuff"', '', 0, tmpDir)
+      const id = await storedBashOutput('ls "my stuff"', '', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.dir).toBeDefined()
       expect(isBashEntryStale(entry!, 'ls "my stuff"', tmpDir)).toBe(false)
@@ -748,7 +727,7 @@ describe('computeBashFingerprints coverage for common monitored commands (M46 re
       const pinnedMtime = new Date('2026-01-01T00:00:00.000Z')
       fs.utimesSync(target, pinnedMtime, pinnedMtime)
 
-      const id = await storeBashOutput('ls watched', '', 0, tmpDir)
+      const id = await storedBashOutput('ls watched', '', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.dir).toBeDefined()
       expect(isBashEntryStale(entry!, 'ls watched', tmpDir)).toBe(false)
@@ -806,7 +785,7 @@ describe('a monitored dev-server run goes stale once the code changes (BE-17)', 
     const git = installCanned(cannedGit())
     const tmpDir = initGitRepoWithFile('tg-fp-devserver-')
     try {
-      const id = await storeBashOutput(cmd, 'ready in 312 ms', 0, tmpDir)
+      const id = await storedBashOutput(cmd, 'ready in 312 ms', 0, tmpDir)
       const entry = getBashOutput(id)
       expect(entry?.fingerprints?.git).toBeDefined()
       expect(git.served).toBeGreaterThan(0)

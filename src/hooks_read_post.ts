@@ -209,7 +209,7 @@ function recordReadAsServedOutput(event: HookEvent, deliveredRaw: string | null 
       if (window.limit !== undefined) syntheticCommand += ' --limit ' + window.limit
     }
     const id = storeBashOutputSync(syntheticCommand, served, 0, getCwd(event) ?? process.cwd())
-    recordFileServedOutput(normalized, id)
+    if (id !== null) recordFileServedOutput(normalized, id)
   } catch {
     // best-effort; never affect the completed Read
   }
