@@ -134,4 +134,49 @@ describe('stale-index warning reaches multi-file answer commands', () => {
     const resolved = normalizePath(modFile)
     expect(getFileEntry(resolved)?.sha).toBe(fingerprintFile(resolved))
   })
+
+  // Thirty caller files, so the scanned set is wider than the 25-file staleness budget. Caller 27 sorts past it: only a check over the rows actually printed reaches that file.
+  function seedCallersBeyondBudget(tag: string): string {
+    const sym = `capStale${tag}`
+    const defFile = join(root, `${tag}_def.ts`)
+    writeFileSync(defFile, `export function ${sym}(): number {\n  return 1\n}\n`)
+    indexFileSync(normalizePath(defFile))
+    for (let i = 0; i < 30; i++) {
+      const caller = join(root, `${tag}_caller_${String(i).padStart(2, '0')}.ts`)
+      writeFileSync(caller, `import { ${sym} } from './${tag}_def.js'\n${sym}()\n`)
+      indexFileSync(normalizePath(caller))
+    }
+    writeFileSync(join(root, `${tag}_caller_27.ts`), `import { ${sym} } from './${tag}_def.js'\n// touched\n${sym}()\n`)
+    return `${defFile}::${sym}`
+  }
+
+  it('runRefs checks and heals a stale row in a printed file past the staleness budget', () => {
+    const spec = seedCallersBeyondBudget('plainbudget')
+    let code = -1
+    const out = captureStdout(() => {
+      code = runRefs({ spec })
+    })
+    expect(code).toBe(0)
+    expect(out).toMatch(/plainbudget_caller_27\.ts:3:/)
+    expect(out).not.toMatch(/plainbudget_caller_27\.ts:2:/)
+    expect(capturedWarnings()).not.toMatch(/changed on disk/)
+  })
+
+  it('runRefs --exclude-tests checks and heals a stale row in a printed file past the staleness budget', () => {
+    const spec = seedCallersBeyondBudget('exbudget')
+    const out = captureStdout(() => {
+      runRefs({ spec, excludeTests: true })
+    })
+    expect(out).toMatch(/exbudget_caller_27\.ts:3:/)
+    expect(out).not.toMatch(/exbudget_caller_27\.ts:2:/)
+  })
+
+  it('runRefs --grep checks and heals a stale row in a printed file past the staleness budget', () => {
+    const spec = seedCallersBeyondBudget('grepbudget')
+    const out = captureStdout(() => {
+      runRefs({ spec, grep: 'grepbudget_caller' })
+    })
+    expect(out).toMatch(/grepbudget_caller_27\.ts:3:/)
+    expect(out).not.toMatch(/grepbudget_caller_27\.ts:2:/)
+  })
 })

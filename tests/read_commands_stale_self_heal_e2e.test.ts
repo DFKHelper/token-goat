@@ -13,6 +13,7 @@ import { fingerprintFile } from '../src/fingerprint.js'
 import { runRead } from '../src/read_commands.js'
 import { runSymbol } from '../src/read_symbol.js'
 import { runSkeleton, runOutline } from '../src/read_outline.js'
+import { runRefs } from '../src/read_refs.js'
 
 describe('stale-index self-heal (real pipeline, no injected callbacks)', () => {
   afterEach(() => {
@@ -192,6 +193,41 @@ describe('stale-index self-heal (real pipeline, no injected callbacks)', () => {
       const entry = getFileEntry(resolved)
       expect(entry?.sha).not.toBe(fingerprintFile(resolved))
     } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  // A changed result file whose reparse throws stays stale, so the multi-file note must say the reindex did not take rather than that a reindex just ran.
+  it('refs does not say a reindex just ran when the reparse of a changed result file failed', () => {
+    const root = mkdtempSync(join(tmpdir(), 'tg-selfheal-refs-failed-'))
+    const origCwd = process.cwd()
+    process.chdir(root)
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const def = join(root, 'f_def.ts')
+      const caller = join(root, 'f_caller.ts')
+      writeFileSync(def, 'export function failRefsSelfHealSym5w(): number {\n  return 1\n}\n')
+      writeFileSync(caller, "import { failRefsSelfHealSym5w } from './f_def.js'\nfailRefsSelfHealSym5w()\n")
+      indexFileSync(normalizePath(def))
+      indexFileSync(normalizePath(caller))
+      writeFileSync(caller, "import { failRefsSelfHealSym5w } from './f_def.js'\n// touched\nfailRefsSelfHealSym5w()\n")
+
+      const resolvedCaller = normalizePath(caller)
+      const realIndexFileSync = parserModule.indexFileSync
+      vi.spyOn(parserModule, 'indexFileSync').mockImplementation((filePath, dbPath) => {
+        if (filePath === resolvedCaller) throw new Error('simulated reparse failure')
+        return realIndexFileSync(filePath, dbPath)
+      })
+
+      const code = runRefs({ spec: `${normalizePath(def)}::failRefsSelfHealSym5w` })
+      expect(code).toBe(0)
+      const warnings = warnSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(warnings).toMatch(/changed on disk/)
+      expect(warnings).toMatch(/the reindex did not take/)
+      expect(warnings).not.toMatch(/a reindex just ran/)
+    } finally {
+      warnSpy.mockRestore()
+      process.chdir(origCwd)
       rmSync(root, { recursive: true, force: true })
     }
   })

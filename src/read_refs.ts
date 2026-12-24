@@ -12,7 +12,7 @@ import { redactReadJson } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
-import { DELETED_TAG, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
+import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
 import { confinedProjectRoot, confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import { isRefIndexedFile, refBlindLanguageNotice, refBlindKindNotice, refBlindKindPartialNote, REF_BLIND_DEF_PROBE_LIMIT } from './ref_blindness.js'
@@ -143,6 +143,13 @@ interface CollectedRefs {
   filteredTotal: number | undefined
 }
 
+// The scanned set's heal stops at its file budget, so a printed row can sit in a file never checked: heal the printed files and run the pass again when any changed.
+function settledRefs(pass: () => CollectedRefs, opts: RefsOptions): CollectedRefs {
+  const first = pass()
+  if (opts.top === undefined && healStaleResultFiles(first.results.map((r) => r.filePath), first.results.length).healed) return pass()
+  return first
+}
+
 /** Query and filter one name's references the same way for every spec form -- single symbol, same-file multi-symbol, cross-file pairs: the query window, the typed tier, `--exclude-tests`, `--grep`, then the requested-limit slice when a client-side filter ran. These steps were written out twice, once in runRefsSingle and once in the multi-target loop, and the copies had drifted: only the single form resolved the defining file before the typed tier looked it up. */
 function collectRefs(requestedName: string, defFile: string | undefined, opts: RefsOptions, resolvedDef?: SymbolEntry): CollectedRefs {
   // The multi-symbol paths pass `Parent.method` through unresolved; the single path has already resolved it.
@@ -222,7 +229,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   const lines: string[] = []
   const refRows: RefEntry[] = []
   for (const { file, symbol, key } of targets) {
-    const { queryOpts, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal } = collectRefs(symbol, file, opts)
+    const { queryOpts, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal } = settledRefs(() => collectRefs(symbol, file, opts), opts)
     if (results.length > 0) anyFound = true
     else if (opts.grep !== undefined && preGrepCount > 0) anyFilteredByGrep = true
     // A loop, not a spread: spreading a row-count-sized array into push throws past ~140k rows.
@@ -273,7 +280,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       if (notice !== null) lines.push(`  token-goat: ${notice}`)
     }
   }
-  warnIfFilesStale(refRows.map((r) => r.filePath), 'refs')
+  warnIfFilesStale(refRows.map((r) => r.filePath), 'refs', opts.top === undefined ? refRows.length : STALE_CHECK_FILE_CAP)
   const fullSourceBytes = refsSearchBaselineBytes(refRows)
   if (opts.json === true) {
     const text = redactReadJson(jsonOut)
@@ -357,7 +364,7 @@ function runRefsSingle(opts: RefsOptions): number {
   const qualifiedDef = qualified?.kind === 'ok' ? qualified.entry : undefined
   const symName = qualifiedDef?.name ?? symbol ?? file
   // A bare-name spec parses as a file with no symbol, and names no defining file at all.
-  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal } = collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef)
+  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal } = settledRefs(() => collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef), opts)
 
   if (results.length === 0) {
     // Distinguish "--grep matched none of the N references that do exist" from a symbol that genuinely has no references (or none outside tests) -- same "filtered store renders as populated" trap already fixed for dead/deps/types. Checked first so it takes priority over the --exclude-tests message below when both filters are active and --grep is what zeroed the remaining set.
@@ -411,7 +418,7 @@ function runRefsSingle(opts: RefsOptions): number {
     return 1
   }
 
-  warnIfFilesStale(results.map((r) => r.filePath), 'refs')
+  warnIfFilesStale(results.map((r) => r.filePath), 'refs', opts.top === undefined ? results.length : STALE_CHECK_FILE_CAP)
   const fullSourceBytes = refsSearchBaselineBytes(results)
 
   if (opts.json === true) {

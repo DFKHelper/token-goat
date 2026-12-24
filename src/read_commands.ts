@@ -461,15 +461,15 @@ export function healStaleIndex(resolvedPath: string): void {
 }
 
 // Bound on how many of a multi-file command's own result files get a staleness check. `refs`, `ask`, `semantic`, and a Python `trace --bodies` all answer from several rows at once (one per file, not one file the caller named), unlike `symbol`/`read`/`skeleton`/`outline`'s single `staleWarning`/`healStaleIndex` call against the one file the caller asked about. A command returning a hundred hits across a hundred files would otherwise pay a hundred fingerprints (and synchronous reparses) purely for this check; capped here at a number well above what any of these commands' own result limits render in practice, so a normal call never bumps the cap.
-const STALE_CHECK_FILE_CAP = 25
+export const STALE_CHECK_FILE_CAP = 25
 
 /** Heals the index rows behind a result set whose files the caller never named, and reports whether anything was reindexed so the caller can re-run its query and answer from the fresh rows. This is the self-healing half of what {@link healStaleIndex} gives a command that resolves one named file up front: heal, then query. A command that finds its files only by querying has to do it the other way round, so it has to ask again. A file that is gone from disk is skipped rather than healed. Its rows are what the index last saw, every surface here tags them DELETED per row, and reindexing would delete them -- turning a labelled answer into no answer at all. */
-export function healStaleResultFiles(filePaths: readonly string[]): { healed: boolean; stillStale: ReadonlySet<string> } {
+export function healStaleResultFiles(filePaths: readonly string[], cap = STALE_CHECK_FILE_CAP): { healed: boolean; stillStale: ReadonlySet<string> } {
   const checked = new Set<string>()
   const stillStale = new Set<string>()
   let healed = false
   for (const raw of filePaths) {
-    if (checked.size >= STALE_CHECK_FILE_CAP) break
+    if (checked.size >= cap) break
     if (checked.has(raw) || fileIsGone(raw)) continue
     checked.add(raw)
     if (staleWarning(raw) === '') continue
@@ -482,12 +482,13 @@ export function healStaleResultFiles(filePaths: readonly string[]): { healed: bo
 }
 
 /** Self-heal AND warn for a multi-file command's own result set, the sibling of the `healStaleIndex`+`staleWarning` pair every single-file surgical-read command already runs, for the shape `refs`/`ask`/`semantic`/`trace --bodies`/`locate` have instead: several distinct result files from one query, none of which the caller named directly, so there is no one file to check before the query the way `runSymbol` checks the file in its spec. This answers stale rows exactly as loudly as those commands do -- console.warn rather than folded into the JSON body, so JSON consumers get an unambiguous stdout payload while still seeing the warning on stderr -- rather than the silent behavior these commands had before: a wrong answer with no warning is worse than a slow one, and warning-then-still-answering is what every single-file command here already does. MUST be called with the files a query's results actually came from, AFTER that query already ran (mirrors `healStaleIndex`'s own contract: it does not re-fetch anything, so healing here only benefits the *next* call to this command, same as the single-file commands above). `servedBy` names the command, which books the answer through {@link recordStaleServed}. */
-export function warnIfFilesStale(filePaths: readonly string[], servedBy: string): void {
+export function warnIfFilesStale(filePaths: readonly string[], servedBy: string, cap = STALE_CHECK_FILE_CAP): void {
   const checked = new Set<string>()
   let staleCount = 0
+  let stillStaleCount = 0
   let goneCount = 0
   for (const raw of filePaths) {
-    if (checked.size >= STALE_CHECK_FILE_CAP) break
+    if (checked.size >= cap) break
     if (checked.has(raw)) continue
     checked.add(raw)
     // A gone file is not "changed on disk", and no reindex can make a repeat current: it would only delete the rows. Counted apart so the note below says what is true of it.
@@ -499,13 +500,19 @@ export function warnIfFilesStale(filePaths: readonly string[], servedBy: string)
     staleCount++
     // healStaleIndex is best-effort for ordinary parse/I/O failures already; only a detected between-check-and-use path swap (ConfinementIdentityError) is meant to escape it, and that is a real security-relevant condition this wrapper must not paper over either.
     healStaleIndex(raw)
+    if (staleWarning(raw) !== '') stillStaleCount++
   }
   if (staleCount > 0) recordStaleServed(servedBy, 'stale')
   if (goneCount > 0) recordStaleServed(servedBy, 'deleted')
   if (staleCount > 0) {
+    const reindexed = staleCount - stillStaleCount
     const after = isReadOnlyDb(globalDbPath())
       ? 'the index is read-only this run, so these results are from the older version.'
-      : 'a reindex just ran, so a repeat of this command will reflect the current version.'
+      : reindexed === staleCount
+        ? 'a reindex just ran, so a repeat of this command will reflect the current version.'
+        : reindexed === 0
+          ? 'the reindex did not take, so these results are from the older version.'
+          : 'a reindex ran for only some of them, so part of these results is from the older version.'
     console.warn(`token-goat: ${countNoun(staleCount, 'file')} behind these results changed on disk since the index last saw ${staleCount === 1 ? 'it' : 'them'} -- ${after}`)
   }
   if (goneCount > 0) {
