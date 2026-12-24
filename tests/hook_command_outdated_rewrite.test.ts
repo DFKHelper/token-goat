@@ -52,8 +52,6 @@ function eventArgOf(command: string): string {
 const entry = (): string => process.argv[1] ?? ''
 const oldCodexCommand = (ev: string): string => `& "${process.execPath}" "${codexHookScriptPath()}" ${ev} "${entry()}"`
 const oldGrokCommand = (ev: string): string => `"${process.execPath}" "${grokHookScriptPath()}" ${ev} "${entry()}"`
-const oldCopilotPowershell = (ev: string): string => `& '${process.execPath}' '${copilotCliScriptPath()}' ${ev} '${entry()}'`
-
 function doctorRow(label: string): { status: string; message: string } {
   const row = checkNativeHooks(path.join(TMP, 'no-stats.db')).find((r) => r.name === `Native hooks (${label})`)
   if (row === undefined) throw new Error(`no Native hooks (${label}) row`)
@@ -185,16 +183,22 @@ describe('hook entries an older build wrote are rewritten by a reinstall', () =>
     expect(doctorRow('Grok CLI').status).toBe('ok')
   })
 
-  it("Copilot CLI: a powershell field without the exit suffix reads as outdated, and a reinstall rewrites it, one entry per event", () => {
-    // projectRoot pins the project-instructions sync to the temp dir: a user-scope install rewrites an existing <cwd>/.github/copilot-instructions.md, which under vitest is this checkout tracked file.
-    // The Copilot SessionStart shim reports a missing native owner on stderr under this runner's entry path.
+  it('Copilot CLI: stale direct exec entries read as outdated, and reinstall rewrites them, one entry per event', () => {
+    // projectRoot pins the project-instructions sync to the temp dir: a user-scope install rewrites an existing <cwd>/.github/copilot-instructions.md, which under vitest is this checkout tracked file. The Copilot SessionStart shim reports a missing native owner on stderr under this runner's entry path.
     setHookSelftestRunnerForTesting(() => ({ status: 0, stdout: '{}', stderr: '' }))
     onTestFinished(() => setHookSelftestRunnerForTesting(undefined))
     installCopilotCli({ projectRoot: TMP })
     const configPath = copilotCliConfigPath()
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { hooks: Record<string, Array<{ command: string; powershell: string }>> }
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+      hooks: Record<string, Array<{ type: string; exec: string; args: string[]; bash?: string; powershell?: string }>>
+    }
     const events = Object.keys(config.hooks)
-    for (const [event, entries] of Object.entries(config.hooks)) for (const h of entries) h.powershell = oldCopilotPowershell(event)
+    for (const [index, [event, entries]] of Object.entries(config.hooks).entries()) {
+      for (const h of entries) {
+        if (index % 2 === 0) h.exec = `${h.exec}.outdated`
+        else h.args = [...h.args, `${event}-outdated`]
+      }
+    }
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2))
     expect(wiredCopilotHookWords().map((e) => e.current)).toEqual(Array(events.length).fill(false))
     const before = doctorRow('Copilot CLI (user)')
@@ -203,12 +207,17 @@ describe('hook entries an older build wrote are rewritten by a reinstall', () =>
 
     expect(installCopilotCli({ projectRoot: TMP }).alreadyInstalled).toBe(false)
 
-    const after = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { hooks: Record<string, Array<{ powershell: string }>> }
+    const after = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+      hooks: Record<string, Array<{ type: string; exec: string; args: string[]; bash?: string; powershell?: string }>>
+    }
     expect(Object.keys(after.hooks)).toEqual(events)
     for (const [event, entries] of Object.entries(after.hooks)) {
       expect(entries).toHaveLength(1)
-      const words = [process.execPath, copilotCliScriptPath(), event, entry()]
-      expect(nativeWordsOf(entries[0]!.powershell)).toEqual(words)
+      expect(entries[0]!.type).toBe('command')
+      expect(entries[0]!.exec).toBe(process.execPath)
+      expect(entries[0]!.args).toEqual([copilotCliScriptPath(), event, entry()])
+      expect(entries[0]!.bash).toBeUndefined()
+      expect(entries[0]!.powershell).toBeUndefined()
     }
     expect(wiredCopilotHookWords().every((e) => e.current === true)).toBe(true)
     expect(doctorRow('Copilot CLI (user)').status).toBe('ok')
