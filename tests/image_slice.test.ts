@@ -2,12 +2,19 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 
 import { sliceImage, diffImages, runImageMeta } from '../src/read_commands.js'
+import { readBoundedImage } from '../src/image_slice.js'
 import { run } from '../src/cli.js'
-import { IMAGE_MAX_INPUT_BYTES } from '../src/image_shrink.js'
+import { IMAGE_MAX_INPUT_BYTES, readImageBounded } from '../src/image_shrink.js'
+
+// A passthrough spy: the real reader runs unless a test queues a return value for it.
+vi.mock('../src/image_shrink.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>()
+  return { ...original, readImageBounded: vi.fn(original['readImageBounded'] as (...args: unknown[]) => unknown) }
+})
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-image-slice-test-'))
 
@@ -194,5 +201,12 @@ describe('diffImages and image-diff CLI', () => {
 
     await expect(sliceImage(big, { width: 1, height: 1 })).rejects.toThrow(`${big} is ${size} bytes, over the ${limit}-byte limit`)
     await expect(diffImages(big, big)).rejects.toThrow(`${big} is ${size} bytes, over the ${limit}-byte limit`)
+  })
+
+  // HAND-DERIVED: the over-limit signal is queued as null and the path never exists, so the size cannot be read.
+  it('names an over-limit file whose size is unknown as "is over", not a bare "over"', () => {
+    const gone = path.join(TMP, 'vanished_over_limit.png')
+    vi.mocked(readImageBounded).mockReturnValueOnce(null)
+    expect(() => readBoundedImage(gone)).toThrow(`${gone} is over the ${String(IMAGE_MAX_INPUT_BYTES)}-byte limit`)
   })
 })

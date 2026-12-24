@@ -80,7 +80,7 @@ export function readBoundedImage(filePath: string): Buffer {
   if (bytes !== null) return bytes
   // Stat without throwing: the file may be gone since readImageBounded looked, and then the size is left out.
   const size = fs.statSync(filePath, { throwIfNoEntry: false })?.size
-  const sized = size === undefined ? '' : ` is ${size} bytes,`
+  const sized = size === undefined ? ' is' : ` is ${size} bytes,`
   throw new Error(`${filePath}${sized} over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
 }
 
