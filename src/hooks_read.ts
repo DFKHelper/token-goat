@@ -81,7 +81,7 @@ import { getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
 import { dataDir } from './constants.js'
 import { detectLanguage } from './parser_types.js'
 import { languageHasFlag } from './language_specs.js'
-import { hasImageProbe } from './session_store.js'
+import { hasImageProbe, imageProbeLedgerAcceptsWrites } from './session_store.js'
 
 /** True when `basename` is a tsconfig or jsconfig file. */
 function isTsConfigFile(basename: string): boolean {
@@ -1804,7 +1804,11 @@ export function preReadHandler(event: HookEvent): HookOutput {
       event.toolName === 'Read' && wasFileReadThisSession(target)
     const largeImageRead =
       event.toolName === 'Read' && (statSize(target) ?? 0) >= largeFileDenyBytes()
-    if (!shrinkReadAlreadyRecorded && !largeImageRead) {
+    // A missing image, one a permission rule covers, or one whose ledger cannot take a write passes: the host reports or asks, and a deny that cannot lift never fires.
+    const gateDenies = !shrinkReadAlreadyRecorded && !largeImageRead && statSize(target) !== null &&
+      !readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target]) &&
+      imageProbeLedgerAcceptsWrites(getSessionId())
+    if (gateDenies) {
       const imagePath = displaySafePath(normalizePath(target))
       return denyOutput(
         `Image gate: run ${fencedCommand('token-goat image-meta ' + quotedArg(imagePath))} (and ${fencedCommand('token-goat image-text ' + quotedArg(imagePath))} if reading text/OCR) before opening an image with view/Read. Re-run view afterwards only if pixel layout/color inspection is still needed.`,

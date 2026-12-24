@@ -121,6 +121,13 @@ function readImageProbeLedger(filePath: string): Map<string, Set<ImageProbeKind>
   }
 }
 
+function writeImageProbeLedger(ledgerPath: string, probes: Map<string, Set<ImageProbeKind>>): void {
+  const serialized = Object.fromEntries(
+    [...probes.entries()].map(([imagePath, values]) => [imagePath, [...values].sort()]),
+  )
+  atomicWriteText(ledgerPath, JSON.stringify(serialized))
+}
+
 /** Record a successful image-meta/image-text run for this session and path. */
 export function recordImageProbe(sessionId: string, filePath: string, kind: ImageProbeKind): boolean {
   const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
@@ -133,10 +140,7 @@ export function recordImageProbe(sessionId: string, filePath: string, kind: Imag
       const kinds = probes.get(key) ?? new Set<ImageProbeKind>()
       kinds.add(kind)
       probes.set(key, kinds)
-      const serialized = Object.fromEntries(
-        [...probes.entries()].map(([imagePath, values]) => [imagePath, [...values].sort()]),
-      )
-      atomicWriteText(ledgerPath, JSON.stringify(serialized))
+      writeImageProbeLedger(ledgerPath, probes)
       return true
     }
     return withFileLock(`${ledgerPath}.lock`, write, { waitMs: IMAGE_PROBE_LOCK_WAIT_MS }) === true
@@ -151,6 +155,22 @@ export function hasImageProbe(sessionId: string, filePath: string): boolean {
   if (ledgerPath === null) return false
   const probes = readImageProbeLedger(ledgerPath)
   return (probes.get(normalizeImageProbePath(filePath))?.size ?? 0) > 0
+}
+
+/** Whether this session's probe ledger accepts a write now: it rewrites the current contents under a lock that is not waited for, so a held lock answers no and no read waits on it. */
+export function imageProbeLedgerAcceptsWrites(sessionId: string): boolean {
+  const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
+  if (ledgerPath === null) return false
+  try {
+    ensureSessionDirectory(sessionId)
+    const write = (): boolean => {
+      writeImageProbeLedger(ledgerPath, readImageProbeLedger(ledgerPath))
+      return true
+    }
+    return withFileLock(`${ledgerPath}.lock`, write, { waitMs: 0 }) === true
+  } catch {
+    return false
+  }
 }
 
 function asStringPairs(raw: unknown): Array<[string, string]> {

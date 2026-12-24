@@ -2361,6 +2361,51 @@ Some content that makes the file large enough`
     expect(preReadHandler(readEvent(opaqueBinary)).hookType).not.toBe('deny')
   })
 
+  it('passes a Read or view of an image that does not exist, so the host reports the missing file (the gate used to deny with a probe that can only fail)', () => {
+    // HAND-DERIVED: a path inside a fresh directory that is never created, so no stat can find the file on any host.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-read-missing-'))
+    tmpDirs.push(dir)
+    const missing = path.join(dir, 'never-created.png')
+    expect(preReadHandler(readEvent(missing)).hookType).toBe('pass')
+    expect(preReadHandler(makeHookEvent({ toolName: 'view', toolInput: { path: missing }, sessionId: 'test' })).hookType).toBe('pass')
+  })
+
+  it('passes an image Read or view when the session probe ledger cannot be written, instead of denying on a probe that can never be recorded', () => {
+    const imagePath = makeTmpFileNamed('image-ledger-blocked.png', 'pixels')
+    const ledgerPath = sessionSidecarPath(getSessionId(), '.image-probes')
+    if (ledgerPath === null) throw new Error('no session sidecar path for the test session')
+    // HAND-DERIVED: a directory where the ledger file belongs makes every read and write of the ledger fail, on any host.
+    fs.mkdirSync(ledgerPath, { recursive: true })
+    try {
+      expect(preReadHandler(readEvent(imagePath)).hookType).toBe('pass')
+      expect(preReadHandler(makeHookEvent({ toolName: 'view', toolInput: { path: imagePath }, sessionId: 'test' })).hookType).toBe('pass')
+    } finally {
+      fs.rmSync(ledgerPath, { recursive: true, force: true })
+    }
+  })
+
+  it('passes an image Read that a permission rule covers, so the gate never advises a token-goat command around the rule', () => {
+    const savedTermProgram = process.env['TERM_PROGRAM']
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-read-rule-'))
+    tmpDirs.push(proj)
+    fs.mkdirSync(path.join(proj, '.claude'))
+    const imagePath = path.join(proj, 'image-rule.png')
+    fs.writeFileSync(imagePath, 'pixels')
+    // HAND-DERIVED: Claude Code's settings.json shape, with a bare-filename Read rule for the project root.
+    const rules = (kind: 'ask' | 'deny'): string => JSON.stringify({ permissions: { [kind]: ['Read(image-rule.png)'] } })
+    process.env['TERM_PROGRAM'] = 'claude-code'
+    try {
+      for (const kind of ['ask', 'deny'] as const) {
+        fs.writeFileSync(path.join(proj, '.claude', 'settings.json'), rules(kind))
+        const event = makeHookEvent({ toolName: 'Read', toolInput: { file_path: imagePath }, sessionId: 'test', raw: { cwd: proj } })
+        expect(preReadHandler(event).hookType, `${kind} rule`).toBe('pass')
+      }
+    } finally {
+      if (savedTermProgram === undefined) delete process.env['TERM_PROGRAM']
+      else process.env['TERM_PROGRAM'] = savedTermProgram
+    }
+  })
+
   it('recognizes .cs as a source extension for the count-based re-read deny (regression: SOURCE_EXT_RE used to hand-maintain a duplicate of parser_types.ts\'s extension list and omitted .cs, .mjs/.cjs/.mts/.cts, .cc/.cxx/.hpp/.hxx, .kts, and .pyi despite each having a real tree-sitter adapter)', () => {
     pinProtectRecentReadsToZero()
     const p = path.join(
