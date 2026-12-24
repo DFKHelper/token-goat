@@ -2,8 +2,9 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
-import { dump as dumpYaml, load as loadYaml } from 'js-yaml'
+import { YAML11_SCHEMA, dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
 import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, refreshHookPointer, splitHookCommand } from '../native_hook.js'
 import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
@@ -64,17 +65,15 @@ export class HermesConfigParseError extends Error {
   }
 }
 
-/** Thrown before any write when config.yaml has comments a rewrite would drop; `snippet` is what to paste. */
+/** Thrown before any write when a config.yaml rewrite would lose something; `snippet` is what to paste. */
 export class HermesConfigRefusedError extends Error {
   readonly snippet: string
-  constructor(configPath: string, snippet: string, action: 'merge' | 'remove') {
+  constructor(configPath: string, snippet: string, action: 'merge' | 'remove', reason: string) {
     const instruction =
       action === 'merge'
         ? 'Merge these hook entries and the plugin name into it by hand:'
         : 'Remove these token-goat hook entries and the plugin name from it by hand:'
-    super(
-      `Hermes config ${configPath} has comments a rewrite would drop; nothing was written. ` + `${instruction}\n${snippet}`,
-    )
+    super(`Hermes config ${configPath} ${reason}; nothing was written. ` + `${instruction}\n${snippet}`)
     this.name = 'HermesConfigRefusedError'
     this.snippet = snippet
   }
@@ -119,9 +118,10 @@ function asMap(value: unknown): YamlMap | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as YamlMap) : undefined
 }
 
-/** True when a hook command is the one install wrote for this shim: the resolved shim path appears in it. */
+/** True when a hook command is the one install wrote for this shim: the shim path appears in it whole. */
 function isOurCommand(command: unknown, shimPath: string): boolean {
-  return typeof command === 'string' && command.includes(shimPath)
+  if (typeof command !== 'string') return false
+  return command.split(shimPath).slice(1).some((after) => after === '' || /^[\s'"]/.test(after))
 }
 
 /** What a refused rewrite tells the user to do with `entries`: merge them in, or remove them. */
@@ -152,15 +152,23 @@ function mapAt(config: YamlMap, key: string, configPath: string): YamlMap {
 
 /** The config.yaml text: the one read of the file, shared by parsing, the comment and date check, and uninstall's byte comparison. */
 function readConfigText(configPath: string): string {
+  if (!fs.statSync(configPath).isFile()) throw new HermesConfigParseError(configPath, 'not a regular file')
   return fs.readFileSync(configPath, 'utf8')
 }
 
-/** Parse config.yaml. A missing file is an empty mapping; one that exists but does not parse is an error. */
+/** True when every line is blank or a comment: js-yaml refuses such a text as empty input, and Hermes reads it as no settings. */
+function holdsNoYaml(text: string): boolean {
+  return text.split(/\r?\n/).every((line) => /^\s*(#|$)/.test(line))
+}
+
+/** Parse config.yaml. A missing, blank or comment-only file is an empty mapping; one that does not parse is an error. */
 function readConfig(configPath: string): YamlMap {
   if (!fs.existsSync(configPath)) return {}
   let parsed: unknown
   try {
-    parsed = loadYaml(readConfigText(configPath))
+    const text = readConfigText(configPath)
+    if (holdsNoYaml(text)) return {}
+    parsed = loadYaml(text)
   } catch (err) {
     throw new HermesConfigParseError(configPath, extractErrorMessage(err))
   }
@@ -263,17 +271,30 @@ function quoteOpens(prefix: string, inFlow: boolean): boolean {
   return inFlow && /[[{,]\s*$/.test(prefix)
 }
 
-/** Refuse before any write when the rewrite would drop a comment, change any value on reparse, or re-quote a date-like scalar (js-yaml quotes it on dump, which Hermes's YAML reads back as a string, not a date). */
+/** True when a parse and dump of `text` gives Hermes other values: Python's YAML 1.1 reads a plain date, yes, no, on or 1:30 as typed, and the dump writes each as a quoted string. A text YAML 1.1 cannot parse here, such as one with a date as a key, counts as re-typed. */
+function rewriteRetypes(text: string): boolean {
+  if (holdsNoYaml(text)) return false
+  try {
+    const dumped = dumpYaml(loadYaml(text), { lineWidth: -1 })
+    return !isDeepStrictEqual(loadYaml(text, { schema: YAML11_SCHEMA }), loadYaml(dumped, { schema: YAML11_SCHEMA }))
+  } catch {
+    return true
+  }
+}
+
+/** Refuse before a rewrite that would drop a comment, change a value, or change a value's type. */
 function assertRewriteKeepsComments(configPath: string, next: YamlMap, refusal: Refusal): void {
   const dumped = dumpYaml(next, { lineWidth: -1 })
   const reparsed = asMap(loadYaml(dumped))
   const valuesKept = reparsed !== undefined && JSON.stringify(reparsed) === JSON.stringify(next)
   const original = fs.existsSync(configPath) ? readConfigText(configPath) : ''
-  const hasDateScalar = /:\s*['"]?\d{4}-\d{2}-\d{2}/.test(original)
-  if (hasComment(original) || !valuesKept || hasDateScalar) {
-    const snippet = dumpYaml(refusal.entries, { lineWidth: -1 })
-    throw new HermesConfigRefusedError(configPath, snippet, refusal.action)
-  }
+  let reason: string | undefined
+  if (hasComment(original)) reason = 'has comments a rewrite would drop'
+  else if (!valuesKept) reason = 'has values a rewrite would change'
+  else if (rewriteRetypes(original)) reason = 'has an unquoted value, such as a date, yes or no, that a rewrite would re-type'
+  if (reason === undefined) return
+  const snippet = dumpYaml(refusal.entries, { lineWidth: -1 })
+  throw new HermesConfigRefusedError(configPath, snippet, refusal.action, reason)
 }
 
 /** The config without token-goat's rows, and those rows: what an install strips before it places `desired`. */
@@ -294,7 +315,12 @@ function installConfigText(configPath: string, next: YamlMap, desired: HookTable
       : original
     const placed = cleared === undefined ? undefined : placeHermesEntries(cleared, next, desired, PLUGIN_NAME)
     if (placed !== undefined) return placed
-    throw new HermesConfigRefusedError(configPath, dumpYaml({ plugins: { enabled: [PLUGIN_NAME] }, hooks: desired }, { lineWidth: -1 }), 'merge')
+    throw new HermesConfigRefusedError(
+      configPath,
+      dumpYaml({ plugins: { enabled: [PLUGIN_NAME] }, hooks: desired }, { lineWidth: -1 }),
+      'merge',
+      'has comments a rewrite would drop',
+    )
   }
   assertRewriteKeepsComments(configPath, next, { action: 'merge', entries: { plugins: { enabled: [PLUGIN_NAME] }, hooks: desired } })
   return dumpYaml(next, { lineWidth: -1 })
@@ -306,7 +332,7 @@ function uninstallConfigText(configPath: string, stripped: YamlMap, ours: YamlMa
   if (hasComment(original)) {
     const removed = removeHermesEntries(original, stripped, asMap(ours['hooks']) ?? {}, 'plugins' in ours ? PLUGIN_NAME : undefined)
     if (removed !== undefined) return removed
-    throw new HermesConfigRefusedError(configPath, dumpYaml(ours, { lineWidth: -1 }), 'remove')
+    throw new HermesConfigRefusedError(configPath, dumpYaml(ours, { lineWidth: -1 }), 'remove', 'has comments a rewrite would drop')
   }
   assertRewriteKeepsComments(configPath, stripped, { action: 'remove', entries: ours })
   return dumpYaml(stripped, { lineWidth: -1 })
@@ -362,11 +388,12 @@ export function installHermes(): HermesInstallResult {
   return result
 }
 
-/** Delete a file the install created, whatever it holds now, and forget its ledger entry. */
-function removeCreatedFile(file: string): void {
-  if (!hasCreatedConfig(file)) return
-  if (fs.existsSync(file)) removeFileInScope(file)
+/** Delete a file the install created, whatever it holds now, and forget it; true when removed. */
+function removeCreatedFile(file: string): boolean {
+  if (!hasCreatedConfig(file)) return false
+  const removed = fs.existsSync(file) && removeFileInScope(file)
   takeCreatedConfig(file)
+  return removed
 }
 
 /** The config text install wrote over the pre-install backup, or undefined when desiredHooks refuses the shim path. */
@@ -380,43 +407,53 @@ function installedConfigText(paths: HermesPaths, backup: string): string | undef
   }
 }
 
-/** Hermes writes __pycache__ beside the plugin it loads; the plugin directory is install-created, so its cache goes with it. */
-function removePluginCache(pluginDir: string): void {
+// Python's bytecode name for a module: <module>.cpython-<version>[.opt-<level>].pyc
+const PYTHON_BYTECODE = /^[\w-]+\.cpython-\d+(\.opt-\d+)?\.pyc$/
+
+/** Remove only Python's bytecode from __pycache__, so a user file there stays; true when one went. */
+function removePluginCache(pluginDir: string): boolean {
   const cache = path.join(pluginDir, '__pycache__')
-  if (!fs.existsSync(cache)) return
-  for (const name of fs.readdirSync(cache)) removeFileInScope(path.join(cache, name))
-  fs.rmdirSync(cache)
+  if (!fs.existsSync(cache)) return false
+  let removed = false
+  for (const name of fs.readdirSync(cache)) {
+    if (PYTHON_BYTECODE.test(name) && removeFileInScope(path.join(cache, name))) removed = true
+  }
+  if (fs.readdirSync(cache).length === 0) fs.rmdirSync(cache)
+  return removed
 }
 
 /** Remove the Hermes integration. config.yaml returns to its pre-install bytes only when it still holds exactly what install wrote; otherwise only token-goat's entries are stripped, so keys the user added after install stay. */
 export function uninstallHermes(): boolean {
   const paths = hermesPaths()
-  const existed = [paths.configPath, paths.shimPath, paths.pluginYamlPath, paths.pluginInitPath].some((p) =>
-    fs.existsSync(p),
-  )
   const backup = hasCreatedConfig(paths.configPath)
     ? undefined
     : createdBackupsFor(paths.configPath).find((b) => fs.existsSync(b))
   const current = fs.existsSync(paths.configPath) ? readConfigText(paths.configPath) : undefined
+  let configChanged = false
   if (backup !== undefined && current !== undefined && current === installedConfigText(paths, backup)) {
-    atomicWriteBytes(paths.configPath, fs.readFileSync(backup))
+    const restored = fs.readFileSync(backup)
+    configChanged = !restored.equals(Buffer.from(current, 'utf8'))
+    atomicWriteBytes(paths.configPath, restored)
   } else if (fs.existsSync(paths.configPath)) {
     const config = readConfig(paths.configPath)
-    const stripped = rebuildConfig(paths.configPath, config, paths.shimPath)
-    if (JSON.stringify(stripped) !== JSON.stringify(config)) {
-      const text = uninstallConfigText(paths.configPath, stripped, tokenGoatEntries(paths.configPath, config, paths.shimPath))
+    const ours = tokenGoatEntries(paths.configPath, config, paths.shimPath)
+    // Only a config holding a token-goat row is rewritten, so one without keeps its bytes.
+    if (Object.keys(ours).length > 0) {
+      const stripped = rebuildConfig(paths.configPath, config, paths.shimPath)
+      const text = uninstallConfigText(paths.configPath, stripped, ours)
       backupFile(paths.configPath)
       atomicWriteText(paths.configPath, text)
+      configChanged = true
     }
   }
-  removeCreatedFile(paths.shimPath)
+  const shimRemoved = removeCreatedFile(paths.shimPath)
   removeHookShimPointer([paths.shimPath])
-  removeCreatedFile(paths.pluginYamlPath)
-  removeCreatedFile(paths.pluginInitPath)
+  const yamlRemoved = removeCreatedFile(paths.pluginYamlPath)
+  const initRemoved = removeCreatedFile(paths.pluginInitPath)
   removeCreatedBackups(paths.configPath)
-  removePluginCache(paths.pluginDir)
+  const cacheRemoved = removePluginCache(paths.pluginDir)
   removeCreatedTree([paths.configPath, paths.pluginDir, path.dirname(paths.shimPath)])
-  return existed
+  return configChanged || shimRemoved || yamlRemoved || initRemoved || cacheRemoved
 }
 
 /** The plugin's `__init__.py` as this process writes it: pinned to the Node binary and token-goat entry running it. */
@@ -520,7 +557,7 @@ export function wiredHermesHookWords(): { entries: WiredHookEntry[]; refusal?: s
   const shell: HookShell = process.platform === 'win32' ? 'cmd' : 'sh'
   let expected: Set<string>
   try {
-    expected = new Set([...HERMES_EVENT_TO_TG.values()].map((tgEvent) => hermesHookCommandFor(shimPath, tgEvent)))
+    expected = new Set([...HERMES_EVENT_TO_TG.values()].map((tgEvent) => hermesHookCommandFor(shimPath, tgEvent, { sync: false })))
   } catch (err) {
     // A home path the command cannot hold leaves nothing to compare; doctor reports it instead of throwing.
     if (err instanceof HookCommandRewriteError || err instanceof UnquotablePathError) {
