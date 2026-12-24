@@ -11,6 +11,12 @@ export function seedStaleFtsIndex(p: string, stamp: number): void {
     "CREATE VIRTUAL TABLE symbols_fts USING fts5(name, body, docstring, content='symbols', content_rowid='id', tokenize='unicode61');" +
       "CREATE VIRTUAL TABLE cache_recall_fts USING fts5(label, content, content='cache_recall', content_rowid='row_id', tokenize='unicode61');",
   )
+  // Steps 14-17 add these hint_emissions columns, so a database stamped 13 has none of them.
+  if (stamp <= 13) {
+    raw.exec(
+      'ALTER TABLE hint_emissions DROP COLUMN observable; ALTER TABLE hint_emissions DROP COLUMN displayed; ALTER TABLE hint_emissions DROP COLUMN text_revision;',
+    )
+  }
   raw.pragma(`user_version = ${stamp}`)
   raw.close()
 }
