@@ -79,7 +79,7 @@ describe('resolveMaxWorkers', () => {
   })
 })
 
-// Provenance: HAND-DERIVED. Every expected width is min(width, max(1, floor(idle cores))) worked out on paper from the row's own numbers; the 26-core row with 8 idle cores is the shape of the rejected pre-push run (log C:/tgwt/push_fail2_7f42686d9.tests.log: 40 forks workers failed to start), where 8 free cores still carry the full 4 workers.
+// Provenance: HAND-DERIVED. Every expected width is min(width, max(floor, floor(idle cores))), with floor 2 from 8 cores up and 1 below, worked out on paper from the row's own numbers; the 26-core row with 8 idle cores is the shape of the rejected pre-push run (log C:/tgwt/push_fail2_7f42686d9.tests.log: 40 forks workers failed to start), where 8 free cores still carry the full 4 workers.
 describe('resolveMaxWorkers follows the idle CPU', () => {
   it('keeps the full width on a big busy machine that still has free cores', () => {
     // 26 cores, 8 idle, win32 width 4: min(4, floor(8)) = 4
@@ -102,9 +102,15 @@ describe('resolveMaxWorkers follows the idle CPU', () => {
     expect(resolveMaxWorkers('linux', 16, 32, 16)).toBe(WORKER_CEILING)
   })
 
-  it('never goes below one worker', () => {
-    expect(resolveMaxWorkers('win32', 26, 128, 0)).toBe(1)
-    expect(resolveMaxWorkers('linux', 26, 128, -3)).toBe(1)
+  it('never goes below two workers on a machine with 8 or more cores', () => {
+    expect(resolveMaxWorkers('win32', 26, 128, 0)).toBe(2)
+    expect(resolveMaxWorkers('linux', 26, 128, -3)).toBe(2)
+    expect(resolveMaxWorkers('win32', 8, 16, 0)).toBe(2)
+  })
+
+  it('never goes below one worker on a smaller machine', () => {
+    expect(resolveMaxWorkers('win32', 7, 16, 0)).toBe(1)
+    expect(resolveMaxWorkers('linux', 4, 16, -3)).toBe(1)
   })
 
   it('never goes above the width the machine shape gives', () => {
