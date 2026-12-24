@@ -759,6 +759,18 @@ describe('symbols_read (surgical-read tokens) persistence', () => {
     const entry = readSessionStateFile('sid-symbols-merge')?.files.find((f) => f.path.endsWith('foo.ts'))
     expect(entry?.symbols_read?.sort()).toEqual(['a', 'b'])
   })
+
+  it('keeps the newest 25 symbols per file across save rounds, dropping the first at 26', () => {
+    for (let i = 0; i < 26; i++) {
+      importSessionState(empty())
+      recordSymbolRead('/proj/src/foo.ts', `sym${i}`)
+      saveSessionState('sid-symbol-cap')
+    }
+    const entry = readSessionStateFile('sid-symbol-cap')?.files.find((f) => f.path.endsWith('foo.ts'))
+    expect(entry?.symbols_read).toHaveLength(25)
+    expect(entry?.symbols_read).not.toContain('sym0')
+    expect(entry?.symbols_read).toContain('sym25')
+  })
 })
 
 // HAND-DERIVED: found while dogfooding the built bundle for finding 4 (hooks_read.ts's no-snapshot repeated-range deny) -- asFileEntry whitelists fields by name when loading disk JSON, the same defect class symbols_read had above, and rangeFileIdentity was never added to that whitelist, so it survived within one process but was silently dropped on every save -> load round-trip, which every real hook invocation is (a fresh process each time). The bug was invisible to an in-memory-only unit test and only surfaced by actually spawning the built bundle twice against the same TOKEN_GOAT_HOME.

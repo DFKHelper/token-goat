@@ -266,7 +266,7 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
 }
 
 /** Upper bound on distinct symbol tokens tracked per file, so a session that reads many symbols of one file can't grow its entry unboundedly. */
-const MAX_SYMBOLS_PER_FILE = 25
+export const MAX_SYMBOLS_PER_FILE = 25
 
 /** Record that `filePath` was read *surgically* (by symbol/section/range) this session, e.g. via `token-goat read "file::symbol"`. This is deliberately separate from {@link recordFileRead}: a surgical CLI read is not a whole-file Read tool fire, so it must NOT bump `readCount` (that field means Read-tool hits). It records the narrowing token on the file's entry so the compaction manifest can reward files that were engaged with narrowly. If the file has no entry yet (surgically read but never Read-tooled), a `readCount: 0` entry is created so the read is still represented; otherwise the existing entry is annotated in place, leaving its read/edit state untouched. */
 export function recordSymbolRead(filePath: string, symbol: string): void {

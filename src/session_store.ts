@@ -11,6 +11,7 @@ import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
 import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type SerializedSession, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
+import { MAX_SYMBOLS_PER_FILE } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
 import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from './shared_memory_db.js'
 
@@ -210,7 +211,7 @@ function asFileEntry(raw: unknown): FileEntry | null {
   if (typeof o['lastEditedAt'] === 'number') entry = { ...entry, lastEditedAt: o['lastEditedAt'] }
   // Preserve the surgical-read tokens so compact.ts's symbolsBonus survives a save -> load round-trip; without this the field is silently dropped and the bonus is always zero.
   if (Array.isArray(o['symbols_read'])) {
-    const symbols = (o['symbols_read'] as unknown[]).filter((s): s is string => typeof s === 'string')
+    const symbols = (o['symbols_read'] as unknown[]).filter((s): s is string => typeof s === 'string').slice(-MAX_SYMBOLS_PER_FILE)
     if (symbols.length > 0) entry = { ...entry, symbols_read: symbols }
   }
   // Preserve the range-identity stamp so hooks_read.ts's no-snapshot repeated-range deny survives a save -> load round-trip; without this every hook process (a fresh process per invocation) sees it as never-recorded and falls back to denying unconditionally, defeating the external-edit check it exists for.
@@ -451,7 +452,7 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const epochBase = mergeEpochBase(a.epochBase, b.epochBase)
   if (epochBase !== undefined) merged = { ...merged, epochBase }
   // Union the surgical-read tokens from both views so a concurrent process's symbol reads are not clobbered by whichever save lands last.
-  const symbols = Array.from(new Set([...(a.symbols_read ?? []), ...(b.symbols_read ?? [])]))
+  const symbols = Array.from(new Set([...(a.symbols_read ?? []), ...(b.symbols_read ?? [])])).slice(-MAX_SYMBOLS_PER_FILE)
   if (symbols.length > 0) merged = { ...merged, symbols_read: symbols }
   return merged
 }
