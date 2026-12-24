@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import Database from '../src/sqlite_driver.js'
 
-import { closeAllDbs, closeDb, FTS_TOKENIZER, getDb, optimizeDbPlanner, SCHEMA_VERSION, WAL_SIZE_LIMIT_BYTES } from '../src/db.js'
+import { closeAllDbs, closeDb, FTS_TOKENIZER, getDb, optimizeDbPlanner, SCHEMA_VERSION, WAL_SIZE_LIMIT_BYTES, withHookDbWaits } from '../src/db.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { seedStaleFtsIndex, storedFtsTokenizers } from './helpers/stale_fts_index.js'
 
 const tmpDirs: string[] = []
 
@@ -447,58 +448,36 @@ describe('getDb schema version', () => {
 })
 
 describe('FTS tokenizer rebuild (migration step 13) under a failed open', () => {
-  // HAND-DERIVED: stamped 12, both mirrors at the pre-step tokenizer, so step 13 has real work to do.
-  function seedPreStepDb(p: string): void {
-    getDb(p)
-    closeDb(p)
-    const raw = new Database(p)
-    raw.exec('DROP TABLE symbols_fts; DROP TABLE cache_recall_fts;')
-    raw.exec(
-      "CREATE VIRTUAL TABLE symbols_fts USING fts5(name, body, docstring, content='symbols', content_rowid='id', tokenize='unicode61');" +
-        "CREATE VIRTUAL TABLE cache_recall_fts USING fts5(label, content, content='cache_recall', content_rowid='row_id', tokenize='unicode61');",
-    )
-    raw.pragma('user_version = 12')
-    raw.close()
-  }
-
-  function storedTokenizers(p: string): string[] {
-    const raw = new Database(p)
-    try {
-      const rows = raw.prepare("SELECT sql FROM sqlite_master WHERE name IN ('symbols_fts','cache_recall_fts')").all() as Array<{ sql: string }>
-      return rows.map((r) => /tokenize\s*=\s*'([^']*)'/.exec(r.sql)?.[1] ?? '')
-    } finally {
-      raw.close()
-    }
-  }
-
-  it('rethrows SQLITE_BUSY so the open fails at version 12, and the next open rebuilds both mirrors', () => {
+  it('opens on the old table while another connection holds the write lock, and the next open rebuilds it', () => {
     const p = tmpDbPath()
-    seedPreStepDb(p)
-    const realExec = Database.prototype.exec
-    const spy = vi.spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
-      if (sql.startsWith('DROP TABLE IF EXISTS symbols_fts')) {
-        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
-      }
-      return realExec.call(this, sql)
-    })
+    seedStaleFtsIndex(p, 13)
+    const holder = new Database(p)
+    holder.exec('BEGIN IMMEDIATE')
+    let db: ReturnType<typeof getDb>
     try {
-      expect(() => getDb(p)).toThrow('database is locked')
+      // The holder keeps its lock until the open has returned: the open is driven by an event, not a sleep.
+      db = withHookDbWaits(() => getDb(p))
+      expect(() => db.prepare("SELECT rowid FROM symbols_fts WHERE symbols_fts MATCH 'nothing'").all()).not.toThrow()
+      expect(Number(db.pragma('user_version', { simple: true }))).toBe(13)
     } finally {
-      spy.mockRestore()
+      holder.exec('ROLLBACK')
+      holder.close()
     }
-    expect(storedTokenizers(p)).toEqual(['unicode61', 'unicode61'])
-    const raw = new Database(p)
-    expect(Number(raw.pragma('user_version', { simple: true }))).toBe(12)
-    raw.close()
+    expect(storedFtsTokenizers(p)).toEqual(['unicode61', 'unicode61'])
+    db = getDb(p)
+    db.prepare("INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES ('a.ts', 'zebrafish', 'function', 1, 1, '', '')").run()
+    expect(db.prepare("SELECT COUNT(*) AS n FROM symbols_fts WHERE symbols_fts MATCH 'zebrafish'").get()).toEqual({ n: 1 })
+    closeDb(p)
 
-    const db = getDb(p)
-    expect(Number(db.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION)
-    expect(storedTokenizers(p)).toEqual([FTS_TOKENIZER, FTS_TOKENIZER])
+    const reopened = getDb(p)
+    expect(Number(reopened.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION)
+    expect(storedFtsTokenizers(p)).toEqual([FTS_TOKENIZER, FTS_TOKENIZER])
+    expect(reopened.prepare("SELECT COUNT(*) AS n FROM symbols_fts WHERE symbols_fts MATCH 'zebrafish'").get()).toEqual({ n: 1 })
   })
 
   it('still opens when the FTS rebuild fails for a reason other than lock contention', () => {
     const p = tmpDbPath()
-    seedPreStepDb(p)
+    seedStaleFtsIndex(p, 12)
     const realExec = Database.prototype.exec
     const spy = vi.spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
       if (sql.startsWith('DROP TABLE IF EXISTS symbols_fts')) throw new Error('no such module: fts5')

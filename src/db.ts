@@ -380,7 +380,8 @@ END;
 // Bump this the day SCHEMA_SQL changes in a way `CREATE TABLE IF NOT EXISTS` can't express on an already-populated table -- a column add/rename/drop, a type change, a data backfill -- and add the matching step to MIGRATIONS below. It represents the schema as it exists today. v3 -> v4: added cache_recall / cache_recall_fts (token-goat recall). Purely additive -- `CREATE TABLE/VIRTUAL TABLE IF NOT EXISTS` in SCHEMA_SQL/FTS_SQL already handles a pre-existing v3 database, so no MIGRATIONS[3] step is needed (same reasoning as the comment on MIGRATIONS below for a bump with no registered step). v4 -> v5: added hint_emissions / hint_manual_marks (token-goat hint-stats). Purely additive -- `CREATE TABLE IF NOT EXISTS` in SCHEMA_SQL already handles a pre-existing v4 database, so no MIGRATIONS[4] step is needed (same reasoning as v3 -> v4 above). v5 -> v6: added hint_suppression_probes (backoff-threshold probe-recovery counter for hint_stats.ts). Purely additive -- `CREATE TABLE IF NOT EXISTS` in SCHEMA_SQL already handles a pre-existing v5 database, so no MIGRATIONS[5] step is needed (same reasoning as v4 -> v5 above). v6 -> v7: added skill_version_snapshots (skill_version_drift.ts's one-shot "token-goat was upgraded since you loaded this skill" nudge). Purely additive -- `CREATE TABLE IF NOT EXISTS` in SCHEMA_SQL already handles a pre-existing v6 database, so no MIGRATIONS[6] step is needed (same reasoning as v5 -> v6 above). v7 -> v8: added notes (token-goat note-add/note-get/note-list -- file/symbol-attached architecture notes with a staleness fingerprint, see notes.ts). Purely additive -- `CREATE TABLE IF NOT EXISTS` in SCHEMA_SQL already handles a pre-existing v7 database, so no MIGRATIONS[7] step is needed (same reasoning as v6 -> v7 above). v8 -> v9: added symbols.parent, separating the "parent container name" the regex adapters used to overload into symbols.docstring from the symbol's real doc comment (see precedingDocComment in parser.ts and makeLineSymbol/makeSpanSymbol/makeSymbolEmitter in languages/common.ts). A pre-existing v8 database's `symbols` table predates the column, so it needs an explicit ALTER TABLE in MIGRATIONS -- not purely additive like v3 -> v8 above. v9 -> v10: added hint_emissions.bytes_emitted, the per-emission spend (byte length of the hint text actually injected into context) recorded alongside the pre-existing bytes-saved figures already tracked in the `stats` table, so `token-goat hint-stats` can answer "are hints net-positive" instead of only measuring their benefit (see applyHintTracking/logHintEmission in hint_stats.ts). Left nullable with no default rather than defaulted to 0, so a pre-existing v9 database's rows -- which predate spend tracking entirely -- read as genuinely unknown spend, not a fake measured zero. A pre-existing v9 database's `hint_emissions` table predates the column, so it needs an explicit ALTER TABLE in MIGRATIONS -- not purely additive like v3 -> v8 above. v11 -> v12: added embedding_provenance (which embedding stack produced the stored vectors, see the table's own comment and ensureEmbeddingProvenance in embeddings.ts). Purely additive -- `CREATE TABLE IF NOT EXISTS` in SCHEMA_SQL already handles a pre-existing v11 database, so no MIGRATIONS[11] step is needed. Deliberately no migration step even though existing vectors ARE invalidated by this change: a migration would have to run the invalidation on every database at open time, including ones whose embedding stack is absent and which therefore have nothing to re-embed with. The check belongs where embedding actually happens, and an empty provenance table on a populated index is the signal it keys on. v12 -> v13: added files.parser_sha, the digest of the extraction logic (src/parser.ts plus src/languages/**) that produced a file's rows, so a parser change invalidates already-indexed files whose content never moved. A pre-existing v12 database's `files` table predates the column, so it needs an explicit ALTER TABLE in MIGRATIONS -- not purely additive. v14 -> v15: added hint_emissions.observable, distinguishing a row whose verdict was actually observed from one that carried no pointer any later command could match, and backfilling it from `correlator IS NULL`. Not purely additive twice over: a pre-existing v14 table predates the column, and the backfill is a data change `CREATE TABLE IF NOT EXISTS` cannot express at all. v15 -> v16: added hint_emissions.displayed, so a detection that was suppressed before the agent ever saw it gets a row instead of vanishing -- the denominator of "how often did this fire" was previously unknowable from the ledger. A pre-existing v15 table predates the column, so it needs an explicit ALTER TABLE in MIGRATIONS; the DEFAULT covers every existing row without a backfill, since until v16 a row only existed when a hint was shown. v16 -> v17: added indexed_roots (projects indexed on purpose, see indexed_roots.ts), backfilled from every known_roots root that already has symbols, so a project indexed before the table existed keeps its indexed reminder and drift sweep. The table alone is additive; the backfill is the data change `CREATE TABLE IF NOT EXISTS` cannot express.
 export const SCHEMA_VERSION = 18 as const
 
-type Migration = (conn: SqliteDatabase) => void
+// Returning false means the step did not finish: the walk stops there and the next open runs it again.
+type Migration = (conn: SqliteDatabase) => boolean | void
 
 /** Runs `sql` (expected to be an idempotent-in-intent `ALTER TABLE ... ADD COLUMN`), swallowing exactly a "duplicate column" failure -- the column already existing on a fresh database whose CREATE TABLE already includes it -- and rethrowing anything else, so a genuine ALTER TABLE failure is never silently lost. */
 function alterTableIdempotent(conn: SqliteDatabase, sql: string): void {
@@ -420,14 +421,14 @@ function purgeDotenvEmbeddings(conn: SqliteDatabase): void {
 }
 
 /** Drop both FTS5 mirrors, re-create them from {@link FTS_SQL}, and repopulate each from its content table. Every other migration step here exists because `CREATE TABLE IF NOT EXISTS` cannot alter a populated table. This one exists because `CREATE VIRTUAL TABLE IF NOT EXISTS` cannot alter an EMPTY one either: against an existing table of that name it is a silent no-op, so a changed `tokenize=` argument would otherwise reach new databases only. Both tables are external-content (`content='symbols'` / `content='cache_recall'`), so the rows are not lost by the drop and `'rebuild'` re-derives the whole index from the base table. The triggers are left alone: they name the tables rather than depending on their declaration, and FTS_SQL's `CREATE TRIGGER IF NOT EXISTS` keeps them in place. A SQLite build without FTS5 has neither table, and every statement here throws at prepare time. That is not a migration failure -- higher layers already fall back to LIKE when the mirrors are absent (see the FTS_SQL call site in ensureSchema), and the same build could not have created them in the first place. Runs as one immediate transaction, which every previous step could do without. They add columns; this one drops a table that the `symbols` triggers write to, so between the DROP and the CREATE there is a window where an ordinary insert by another process fails with "no such table: main.symbols_fts" -- observed, not theorised: tests/index_concurrent_write_race.test.ts caught exactly that on the first run of this step, with one of eleven concurrently indexed files lost. Measured across six runs each way, that test fails 5 times in 6 without the transaction and 0 in 6 with it, so a single green run of it is not evidence this step is safe -- repeat it if this function changes. Taking the write lock up front instead makes that process wait out the rebuild under the 15s busy_timeout set in initConnection. `.immediate()` rather than the deferred default for the reason given on Database.transaction: a deferred transaction takes the lock at its first write, which here is already past the DROP. */
-function rebuildFtsAtCurrentTokenizer(conn: SqliteDatabase): void {
+function rebuildFtsAtCurrentTokenizer(conn: SqliteDatabase): boolean {
   try {
     // Every migration step runs on a brand-new database too, which is stamped 0 and so walks the whole ladder. FTS_SQL created both tables at the current tokenizer moments earlier, so without this check a first-ever open would drop and re-create them for nothing -- and, less obviously, so would every test that opens a fresh index. Ask the database what it has rather than inferring it from the stamped version, which is also the honest check for a database whose tables were created by a build where FTS5 was missing and later restored.
     const declarations = conn
       .prepare("SELECT sql FROM sqlite_master WHERE name IN ('symbols_fts','cache_recall_fts')")
       .all() as Array<{ sql: string | null }>
     const current = declarations.map((d) => /tokenize\s*=\s*'([^']*)'/.exec(d.sql ?? '')?.[1] ?? '')
-    if (current.length === 2 && current.every((t) => t === FTS_TOKENIZER)) return
+    if (current.length === 2 && current.every((t) => t === FTS_TOKENIZER)) return true
 
     conn.transaction(() => {
       conn.exec('DROP TABLE IF EXISTS symbols_fts; DROP TABLE IF EXISTS cache_recall_fts;')
@@ -435,10 +436,12 @@ function rebuildFtsAtCurrentTokenizer(conn: SqliteDatabase): void {
       conn.exec("INSERT INTO symbols_fts(symbols_fts) VALUES('rebuild');")
       conn.exec("INSERT INTO cache_recall_fts(cache_recall_fts) VALUES('rebuild');")
     }).immediate()
+    return true
   } catch (err) {
-    // A lock held by another connection is not a missing FTS5: rethrow so this open fails at the old version and the next open repeats the rebuild.
-    if (isLockContention(err)) throw err
+    // A lock held by another connection is not a missing FTS5: return false so this open keeps the old tables and the next open retries.
+    if (isLockContention(err)) return false
     // FTS5 unavailable in this SQLite build -- search is already on the LIKE fallback path.
+    return true
   }
 }
 
@@ -482,11 +485,12 @@ function backfillIndexedRoots(conn: SqliteDatabase): void {
   }
 }
 
-// Walks a database from its stamped version up to (but not including) `toVersion`, applying each registered migration step in order. Does not itself touch PRAGMA user_version -- the caller stamps that once every step has run.
-function runMigrations(conn: SqliteDatabase, fromVersion: number, toVersion: number): void {
+// Walks a database from its stamped version up to (but not including) `toVersion`, applying each registered migration step in order. Does not itself touch PRAGMA user_version -- the caller stamps the version returned, which is `toVersion` unless a step stopped the walk.
+function runMigrations(conn: SqliteDatabase, fromVersion: number, toVersion: number): number {
   for (let v = fromVersion; v < toVersion; v++) {
-    MIGRATIONS[v]?.(conn)
+    if (MIGRATIONS[v]?.(conn) === false) return v
   }
+  return toVersion
 }
 
 /** Apply pragmas + schema to a freshly opened connection. WAL journal mode allows a reader to proceed while a writer holds the file; NORMAL synchronous trades a small durability window for far fewer fsyncs, which matters on the hot hook path. FTS5 and the optional sqlite-vec table are best-effort: a SQLite build lacking either still yields a working DB. */
@@ -607,8 +611,9 @@ function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolea
     }
 
     // BELOW SCHEMA_VERSION covers two cases identically: a brand-new DB (storedVersion 0, tables just created above) and an old DB from a pre-migration-mechanism release (also storedVersion 0, since older code never stamped it, but already schema-shape-compatible with version 1 -- that constant IS today's schema). Both are stamped current with no real migration step to run. A genuine future gap -- SCHEMA_VERSION bumped for a change `CREATE TABLE IF NOT EXISTS` can't express, e.g. an ALTER TABLE on an existing table -- runs through MIGRATIONS above.
-    runMigrations(conn, storedVersion, SCHEMA_VERSION)
-    conn.pragma(`user_version = ${SCHEMA_VERSION}`)
+    const reached = runMigrations(conn, storedVersion, SCHEMA_VERSION)
+    // Stamping is a write, which a held lock refuses: an open that made no progress must not attempt it.
+    if (reached !== storedVersion) conn.pragma(`user_version = ${reached}`)
   }
 
 }
