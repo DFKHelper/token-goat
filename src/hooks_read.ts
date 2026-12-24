@@ -202,13 +202,16 @@ const HINT_MEMO_RACY_MS = 2000
 const HINT_MEMO_MAX_ENTRIES = 256
 const surgicalHintMemo = new Map<string, string>()
 const surgicalLineCountMemo = new Map<string, number>()
+// The index lookups the surgical-hint compute in progress made: whether one ran, and whether one found a row for the file.
+const hintIndexLookup = { attempted: false, rowFound: false }
 
-// Memoizes compute per file identity (path, mtime, size, extra); a cache hit makes no lookup.
+// Memoizes compute per file identity (path, mtime, size, extra); a cache hit makes no lookup. mayRemember is asked after a compute: a result it refuses is not stored.
 function memoByFileIdentity<T>(
   memo: Map<string, T>,
   filePath: string,
   extra: string,
   compute: () => T,
+  mayRemember: () => boolean = () => true,
   now: () => number = Date.now,
 ): T {
   const observedAt = now()
@@ -224,7 +227,7 @@ function memoByFileIdentity<T>(
   const cached = memo.get(key)
   if (cached !== undefined) return cached
   const value = compute()
-  if (observedAt - mtimeMs > HINT_MEMO_RACY_MS) {
+  if (observedAt - mtimeMs > HINT_MEMO_RACY_MS && mayRemember()) {
     if (memo.size >= HINT_MEMO_MAX_ENTRIES) {
       const oldest = memo.keys().next()
       if (!oldest.done) memo.delete(oldest.value)
@@ -330,7 +333,10 @@ const HINT_NAME_COUNT = 3
 
 /** Index-backed names for a surgical-read hint: over-fetch, drop what escapeHintName refuses, then take three. Filtering after a `limit: 3` query put the cap before the predicate, so three unusable names hid every usable one behind them and collapsed the hint to its generic placeholder. This mirrors the in-memory sibling below, which filters the whole heading list before slicing. */
 function indexedHintNames(opts: Parameters<typeof querySymbols>[0]): string[] {
-  return querySymbols({ ...opts, limit: HINT_NAME_SCAN_LIMIT })
+  hintIndexLookup.attempted = true
+  const rows = querySymbols({ ...opts, limit: HINT_NAME_SCAN_LIMIT })
+  if (rows.length > 0) hintIndexLookup.rowFound = true
+  return rows
     .map((symbol) => escapeHintName(symbol.name))
     .filter((name) => name !== '')
     .slice(0, HINT_NAME_COUNT)
@@ -339,10 +345,15 @@ function indexedHintNames(opts: Parameters<typeof querySymbols>[0]): string[] {
 /** Generate extension-aware surgical-read hint for a file, gated on hints.min_file_lines_for_hint — files below the threshold return '' since a surgical-read suggestion isn't worth the noise for a file that's already small enough to read whole. */
 function surgicalHint(filePath: string, basename: string, lineCount: number, fileContent?: string): string {
   if (fileContent !== undefined) return surgicalHintUncached(filePath, basename, lineCount, fileContent)
-  const compute = (): string => surgicalHintUncached(filePath, basename, lineCount)
+  const compute = (): string => {
+    hintIndexLookup.attempted = false
+    hintIndexLookup.rowFound = false
+    return surgicalHintUncached(filePath, basename, lineCount)
+  }
   const threshold = loadConfig().hints.min_file_lines_for_hint
   const extra = JSON.stringify([basename, lineCount, threshold])
-  return memoByFileIdentity(surgicalHintMemo, filePath, extra, compute)
+  // A hint that read the index and found no row for the file is recomputed next time, so it picks up the row once indexed.
+  return memoByFileIdentity(surgicalHintMemo, filePath, extra, compute, () => !hintIndexLookup.attempted || hintIndexLookup.rowFound)
 }
 
 function surgicalHintUncached(filePath: string, basename: string, lineCount: number, fileContent?: string): string {

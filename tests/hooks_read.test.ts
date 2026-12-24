@@ -16,6 +16,15 @@ vi.mock('../src/constants.js', async (importOriginal) => {
   }
 })
 
+// Pass-through spy: lets a test count the index queries a hint makes, without changing what they return.
+vi.mock('../src/index_reader.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>()
+  return {
+    ...original,
+    querySymbols: vi.fn(original['querySymbols'] as (...args: unknown[]) => unknown),
+  }
+})
+
 const _testConfigPath = tempConfigPath('tg-hooks-read-config-test.toml')
 
 import type { HookEvent } from '../src/hook_registry.js'
@@ -41,6 +50,7 @@ import { normalizePayload } from '../src/hooks_cli.js'
 import { buildEvent } from '../src/relay.js'
 import { getDb } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
+import { querySymbols } from '../src/index_reader.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
 const tmpFiles: string[] = []
@@ -4327,6 +4337,32 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       if (result.hookType === 'deny') {
         expect(result.message).toContain(`token-goat read "${normalizePath(p)}::indexedHintTarget"`)
       }
+    })
+
+    it('does not remember a surgical hint computed before the file has an index row', () => {
+      // HAND-DERIVED: a hand-written TypeScript file, over the large-file size gate, whose one named function is the only symbol; the large-file denial names it only once it is indexed. Every read is a denial (no already-read state), so the hint comes from the surgical-hint memo each time.
+      const p = path.join(os.tmpdir(), `tg-hint-memo-${process.pid}-${Math.random().toString(36).slice(2)}.ts`)
+      // The function sits past the head a text scan reads, so only the index can name it before the file is indexed.
+      const content = ['// ' + 'x'.repeat(600 * 1024), 'export function memoRaceTarget(): number {', '  return 7', '}'].join('\n')
+      fs.writeFileSync(p, content)
+      tmpFiles.push(p)
+
+      const beforeIndex = preReadHandler(readEvent(p))
+      expect(beforeIndex.hookType).toBe('deny')
+      if (beforeIndex.hookType === 'deny') expect(beforeIndex.message).not.toContain('memoRaceTarget')
+
+      indexFileSync(normalizePath(p), globalDbPath())
+      indexedFiles.push(p)
+      vi.mocked(querySymbols).mockClear()
+
+      const afterIndex = preReadHandler(readEvent(p))
+      expect(afterIndex.hookType).toBe('deny')
+      if (afterIndex.hookType === 'deny') expect(afterIndex.message).toContain('memoRaceTarget')
+
+      // The row-exists compute is remembered: a repeat read of the unchanged file makes no index query.
+      vi.mocked(querySymbols).mockClear()
+      preReadHandler(readEvent(p))
+      expect(vi.mocked(querySymbols).mock.calls.length).toBe(0)
     })
 
     it('uses an indexed document heading in a large-file denial without in-memory file content', () => {
