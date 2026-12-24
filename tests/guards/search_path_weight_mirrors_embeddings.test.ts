@@ -1,6 +1,6 @@
-// src/search/path_weight.ts copies the path rules of embeddings.ts::_pathPriorityPenalty (embeddings.ts is off limits to edit and its constants are unexported), so this reads embeddings.ts as text and fails when the two drift: a path `semantic` treats as archival must be archival for `search` too.
+// src/search/path_weight.ts copies the path rules of semantic_query.ts::_pathPriorityPenalty (its constants are unexported), so this reads semantic_query.ts as text and fails when the two drift: a path `semantic` treats as archival must be archival for `search` too.
 //
-// Provenance: FORMAT-DERIVED. The constant names and shapes are read off src/embeddings.ts itself (the const declarations near the "Path-segment fragments" comment); this proves agreement with that source, not with any shipped build.
+// Provenance: FORMAT-DERIVED. The constant names and shapes are read off src/semantic_query.ts itself (the const declarations near the "Path-segment fragments" comment); this proves agreement with that source, not with any shipped build.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -8,11 +8,11 @@ import { describe, expect, it } from 'vitest'
 
 import { ARCHIVE_FILE_RE, ARCHIVE_PATH_SEGMENTS, DOCS_DIR_SEGMENT, DOCS_FILE_RE } from '../../src/search/path_weight.js'
 
-const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'embeddings.ts'), 'utf8')
+const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'semantic_query.ts'), 'utf8')
 
 function grab(re: RegExp, what: string): string {
   const m = re.exec(source)
-  if (!m) throw new Error(`embeddings.ts no longer declares ${what} in the expected shape; update this guard and path_weight.ts together`)
+  if (!m) throw new Error(`semantic_query.ts no longer declares ${what} in the expected shape; update this guard and path_weight.ts together`)
   return m[1]!
 }
 

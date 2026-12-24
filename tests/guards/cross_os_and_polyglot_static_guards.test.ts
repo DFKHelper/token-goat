@@ -162,8 +162,8 @@ describe('cross-OS and polyglot static checks', () => {
   })
 
   it('does not use substring matching for home-tilde checks', () => {
-    // 600 -> 601: src/db_write_marks.ts (the lock-holder write marks) was added (measured: 601 files).
-    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 580, 601, true)
+    // 600 -> 601: db_write_marks.ts added (601 files); 601 -> 602: semantic_query.ts added (602 files).
+    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 580, 602, true)
     const offenders = sources.flatMap((file) => tildeMatcherCalls(file))
     expect(offenders, 'use equality or a path-boundary prefix for a leading tilde').toEqual([])
   })

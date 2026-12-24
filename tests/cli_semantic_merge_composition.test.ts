@@ -5,13 +5,13 @@
 // searchSemantic itself needs a real sqlite-vec-backed DB plus the embedding model to exercise end-to-end (expensive to fixture), so this test mocks searchSemantic to return a fixed candidate set while using the real mergeNearbyHits/OVER_FETCH_FACTOR/MAX_OVER_FETCH and the real cli.ts::cmdSemantic (via the exported run()) -- verifying the actual call-order fix, not just mergeNearbyHits in isolation.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
 
 const searchSemanticMock = vi.fn()
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return {
     ...actual,
     searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args),

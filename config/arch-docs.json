@@ -57,6 +57,7 @@
     ["src/embed_stamp.ts","Embeddings and Semantic Search"],
     ["src/embed_tokenizer.ts","Embeddings and Semantic Search"],
     ["src/embeddings.ts","Embeddings and Semantic Search"],
+    ["src/semantic_query.ts","Embeddings and Semantic Search"],
     ["src/semantic_distances.ts","Embeddings and Semantic Search"],
     ["src/semantic_merge.ts","Embeddings and Semantic Search"],
     ["src/semantic_relevance.ts","Embeddings and Semantic Search"],

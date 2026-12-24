@@ -9,6 +9,7 @@ import { canonicalize } from '../src/project.js'
 import { stripUnsafeSuggestions } from '../src/hint_suggestion_guard.js'
 
 import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 
 let modelAvailable = true
 /** What `embeddingBackendLoadError` reports while `modelAvailable` is false. */
@@ -23,10 +24,6 @@ vi.mock('../src/embeddings.js', async (importOriginal) => {
     isAvailable: () => modelAvailable,
     embeddingBackendLoadError: () => (modelAvailable ? null : loadError),
     // What the real function does when the model is absent: returns nothing, says nothing. Mocked rather than called, because the real one would try to load the package that is present in this repository -- the state under test is the one this repository can never be in.
-    searchSemantic: async () => {
-      if (searchFailure !== null) throw searchFailure
-      return []
-    },
     checkEmbeddingPreflight: async () => {
       if (searchFailure !== null) {
         return {
@@ -50,6 +47,17 @@ vi.mock('../src/embeddings.js', async (importOriginal) => {
         }
       }
       return actual.checkEmbeddingPreflight()
+    },
+  }
+})
+
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
+  return {
+    ...actual,
+    searchSemantic: async () => {
+      if (searchFailure !== null) throw searchFailure
+      return []
     },
   }
 })

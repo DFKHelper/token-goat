@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as EmbedPreflightModule from '../src/embed_preflight.js'
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type { EmbeddingPreflightResult } from '../src/embed_model.js'
 
 const readinessMock = vi.fn()
@@ -13,8 +13,8 @@ vi.mock('../src/embed_preflight.js', async (importOriginal) => {
   return { ...actual, checkSemanticReadiness: (...args: Parameters<typeof actual.checkSemanticReadiness>) => readinessMock(...args) }
 })
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return { ...actual, searchSemantic: (...args: unknown[]) => searchSemanticMock(...args) }
 })
 

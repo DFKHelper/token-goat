@@ -6,19 +6,8 @@ import path from 'node:path'
 import { globalDbPath } from '../src/constants.js'
 import { buildEmbeddingBoundaries } from '../src/embedding_boundaries.js'
 import { DEFAULT_MODEL, EmbeddingModel } from '../src/embed_model.js'
-import {
-  chunkFile,
-  DEFAULT_DISTANCE_THRESHOLD,
-  embedTexts,
-  MAX_CHUNK_CHARS,
-  MAX_CHUNK_TOKENS,
-  MAX_OVER_FETCH,
-  OVER_FETCH_FACTOR,
-  QUERY_INSTRUCTION_PREFIX,
-  rerankHits,
-  type Chunk,
-  type SearchHit,
-} from '../src/embeddings.js'
+import { chunkFile, DEFAULT_DISTANCE_THRESHOLD, embedTexts, MAX_CHUNK_CHARS, MAX_CHUNK_TOKENS, QUERY_INSTRUCTION_PREFIX, type Chunk, type SearchHit } from '../src/embeddings.js'
+import { MAX_OVER_FETCH, OVER_FETCH_FACTOR, rerankHits } from '../src/semantic_query.js'
 import { mergeNearbyHits } from '../src/semantic_merge.js'
 import { canonicalizeIndexPath } from '../src/parser.js'
 import { resolveLabel, type GoldenLabel } from '../evals/retrieval/labels.js'

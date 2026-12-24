@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
 
 import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
 import type { indexFileSync as IndexFileSync } from '../src/parser.js'
 import type { normalizePath as NormalizePath } from '../src/paths.js'
@@ -21,8 +22,15 @@ vi.mock('../src/embeddings.js', async (importOriginal) => {
   const actual = await importOriginal<typeof EmbeddingsModule>()
   return {
     ...actual,
-    searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args),
     isAvailable: () => true,
+  }
+})
+
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
+  return {
+    ...actual,
+    searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args),
   }
 })
 

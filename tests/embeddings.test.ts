@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import * as embeddings from '../src/embeddings.js'
+import * as semanticQuery from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
 import { mergeNearbyHits } from '../src/semantic_merge.js'
 import { defaultConfig, saveConfig, invalidateConfigCache } from '../src/config.js'
@@ -727,7 +728,7 @@ describe('embeddings module', () => {
     it('demotes hits under generated/build directories below source hits', () => {
       // 'authenticate' appears in neither text, so boost is 0 on both — pure penalty test.
       const hits = [mk('dist/bundle.js', 0.4, 'some code'), mk('src/auth.ts', 0.5, 'other code')]
-      const out = embeddings.rerankHits(hits, 'authenticate', 8)
+      const out = semanticQuery.rerankHits(hits, 'authenticate', 8)
       // dist/ hit has the lower raw distance but is demoted by the generated-path penalty.
       expect(out[0].filePath).toBe('src/auth.ts')
       expect(out.map((h) => h.distance)).toContain(0.4) // hit is reordered, not dropped; raw distance preserved
@@ -736,7 +737,7 @@ describe('embeddings module', () => {
     it('demotes hits under capitalized generated/build directories the same as lowercase', () => {
       // 'authenticate' appears in neither text, so boost is 0 on both — pure penalty test.
       const hits = [mk('Dist/bundle.js', 0.4, 'some code'), mk('src/auth.ts', 0.5, 'other code')]
-      const out = embeddings.rerankHits(hits, 'authenticate', 8)
+      const out = semanticQuery.rerankHits(hits, 'authenticate', 8)
       // Dist/ (capitalized) hit has the lower raw distance but must still be demoted, matching the lowercase dist/ case above — segment matching against _GENERATED_PATH_SEGMENTS is case-insensitive.
       expect(out[0].filePath).toBe('src/auth.ts')
       expect(out.map((h) => h.distance)).toContain(0.4)
@@ -748,7 +749,7 @@ describe('embeddings module', () => {
         mk('src/a.ts', 0.6, 'function login() { return handler() }'),
       ]
       // query has two tokens both present in a.ts: boost 2 * 0.05 = 0.10 -> 0.60 - 0.10 = 0.50 < 0.55
-      const out = embeddings.rerankHits(hits, 'login handler', 8)
+      const out = semanticQuery.rerankHits(hits, 'login handler', 8)
       expect(out[0].filePath).toBe('src/a.ts')
     })
 
@@ -758,13 +759,13 @@ describe('embeddings module', () => {
         mk('src/b.ts', 0.5, 'totally unrelated content'),
       ]
       // 'log' is exactly _MIN_TOKEN_LEN (3) chars; with the boost applied, a.ts's adjusted distance (0.53 - 0.05 = 0.48) beats b.ts's raw 0.5. Without it, b.ts (lower raw distance, no boost either way) would win instead.
-      const out = embeddings.rerankHits(hits, 'log', 8)
+      const out = semanticQuery.rerankHits(hits, 'log', 8)
       expect(out[0].filePath).toBe('src/a.ts')
     })
 
     it('truncates to topK after re-ranking', () => {
       const hits = [mk('src/a.ts', 0.3, 'x'), mk('src/b.ts', 0.4, 'y'), mk('src/c.ts', 0.5, 'z')]
-      const out = embeddings.rerankHits(hits, 'irrelevant', 2)
+      const out = semanticQuery.rerankHits(hits, 'irrelevant', 2)
       expect(out.length).toBe(2)
     })
 
@@ -781,7 +782,7 @@ describe('embeddings module', () => {
           mk('archive/old-design.md', 0.40, 'legacy notes about the thing'),
           mk('src/thing.ts', 0.45, 'export function thing() {}'),
         ]
-        const out = embeddings.rerankHits(hits, 'design', 8)
+        const out = semanticQuery.rerankHits(hits, 'design', 8)
         expect(out.map((h) => h.filePath)).toEqual(['src/thing.ts', 'archive/old-design.md'])
         // Reordered, not dropped: the archival hit's raw distance survives untouched.
         expect(out.map((h) => h.distance)).toEqual([0.45, 0.40])
@@ -793,7 +794,7 @@ describe('embeddings module', () => {
           mk('archive/old-design.md', 0.10, 'legacy notes about the thing'),
           mk('src/thing.ts', 0.45, 'export function thing() {}'),
         ]
-        const out = embeddings.rerankHits(hits, 'design', 8)
+        const out = semanticQuery.rerankHits(hits, 'design', 8)
         expect(out.map((h) => h.filePath)).toEqual(['archive/old-design.md', 'src/thing.ts'])
       })
 
@@ -804,7 +805,7 @@ describe('embeddings module', () => {
           mk('archive/old-design.md', 0.20, text),
           mk('src/thing.ts', 0.22, text),
         ]
-        const out = embeddings.rerankHits(hits, text, 8)
+        const out = semanticQuery.rerankHits(hits, text, 8)
         expect(out.map((h) => h.filePath)).toEqual(['src/thing.ts', 'archive/old-design.md'])
       })
 
@@ -819,7 +820,7 @@ describe('embeddings module', () => {
           mk('archive/old-design.md', 0.40, 'legacy notes about the thing'),
           mk('src/thing.ts', 0.45, 'export function thing() {}'),
         ]
-        const out = embeddings.rerankHits(hits, 'design', 8)
+        const out = semanticQuery.rerankHits(hits, 'design', 8)
         expect(out.map((h) => h.filePath)).toEqual(['archive/old-design.md', 'src/thing.ts'])
       })
     })
@@ -852,11 +853,11 @@ describe('embeddings module', () => {
     })
 
     it('should export OVER_FETCH_FACTOR as 4', () => {
-      expect(embeddings.OVER_FETCH_FACTOR).toBe(4)
+      expect(semanticQuery.OVER_FETCH_FACTOR).toBe(4)
     })
 
     it('should export MAX_OVER_FETCH as 100', () => {
-      expect(embeddings.MAX_OVER_FETCH).toBe(100)
+      expect(semanticQuery.MAX_OVER_FETCH).toBe(100)
     })
   })
 
@@ -882,7 +883,7 @@ describe('embeddings module', () => {
       if (!embeddings.isAvailable()) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const db = {} as any
-        const result = await embeddings.searchSemantic(db, 'test query')
+        const result = await semanticQuery.searchSemantic(db, 'test query')
         expect(Array.isArray(result)).toBe(true)
         expect(result.length).toBe(0)
       } else {
@@ -894,7 +895,7 @@ describe('embeddings module', () => {
       // Unconditional: searchSemantic's blank-query guard (`query.trim().length === 0`) sits after the isAvailable() check and touches neither the model nor the database, so it answers the same on a machine with the transformer present. Guarding this body on `!isAvailable()` made it assert nothing at all wherever the deps resolve, which is every machine that has run the model warm step.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const db = {} as any
-      const result = await embeddings.searchSemantic(db, '   ')
+      const result = await semanticQuery.searchSemantic(db, '   ')
       expect(result).toEqual([])
     })
   })
@@ -921,7 +922,7 @@ describe('embeddings module', () => {
           }
         },
       }
-      await embeddings.searchSemantic(mockDb, 'find auth functions')
+      await semanticQuery.searchSemantic(mockDb, 'find auth functions')
       const sql = preparedStatements.join('\n')
       expect(sql).toContain('WHERE embedding MATCH')
       expect(sql).toContain('embedding')

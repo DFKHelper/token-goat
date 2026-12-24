@@ -6,15 +6,15 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 
 import { globalDbPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { clearModuleCaches } from '../src/reset.js'
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return { ...actual, searchSemantic: async () => [], isAvailable: () => true }
 })
 

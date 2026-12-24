@@ -13,7 +13,7 @@ import { canonicalize } from '../src/project.js'
 import { indexableDir } from './helpers/temp-config.js'
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
 
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type * as ParserModule from '../src/parser.js'
 import type * as WorkerLifecycleModule from '../src/worker_lifecycle.js'
 
@@ -21,8 +21,8 @@ const searchSemantic = vi.fn(async () => [])
 const ensureWorkerAlive = vi.fn(() => true)
 const indexFileEmbeddings = vi.fn(async () => undefined)
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   // The real one would start the download this test is about; a call at all is the failure.
   return { ...actual, searchSemantic }
 })

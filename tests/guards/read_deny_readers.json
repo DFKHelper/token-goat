@@ -379,11 +379,6 @@
     "accessors": 1,
     "reason": "in-process: the text is parsed, hashed or listed in memory and never printed"
   },
-  "embeddings.ts": {
-    "reads": 0,
-    "accessors": 1,
-    "reason": "names only: index rows; callers filter them with read_deny.ts:dropDeniedRows"
-  },
   "evidence_cache.ts": {
     "reads": 4,
     "accessors": 0,
@@ -763,6 +758,11 @@
     "reads": 1,
     "accessors": 0,
     "reason": "guarded at read_commands.ts:readFileText: the section commands read through it"
+  },
+  "semantic_query.ts": {
+    "reads": 0,
+    "accessors": 1,
+    "reason": "names only: index rows; callers filter them with read_deny.ts:dropDeniedRows"
   },
   "served_extent.ts": {
     "reads": 1,

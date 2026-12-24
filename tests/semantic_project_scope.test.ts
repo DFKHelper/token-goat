@@ -7,17 +7,8 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { closeAllDbs, getDb } from '../src/db.js'
-import {
-  embedTexts,
-  ensureEmbeddingProvenance,
-  fetchScopedHits,
-  insertChunkVector,
-  isAvailable,
-  searchSemantic,
-  setPipelineFnForTesting,
-  DEFAULT_DIM,
-  QUERY_INSTRUCTION_PREFIX,
-} from '../src/embeddings.js'
+import { embedTexts, ensureEmbeddingProvenance, insertChunkVector, isAvailable, setPipelineFnForTesting, DEFAULT_DIM, QUERY_INSTRUCTION_PREFIX } from '../src/embeddings.js'
+import { fetchScopedHits, searchSemantic } from '../src/semantic_query.js'
 import { modelFilesPresent } from '../src/embed_model.js'
 import { clearModuleCaches } from '../src/reset.js'
 import Database from '../src/sqlite_driver.js'

@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type * as IndexReaderModule from '../src/index_reader.js'
 
 const searchSemanticMock = vi.fn()
 const searchSymbolsFtsMock = vi.fn()
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return { ...actual, searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args) }
 })
 

@@ -3,7 +3,7 @@
 // searchSemantic itself needs a real sqlite-vec-backed DB plus the embedding model to exercise end-to-end (expensive to fixture), so this test mocks searchSemantic to return a large candidate set while using the real runSemantic/guardText/mergeNearbyHits — exercising the actual overflow-guard wiring, not an isolated unit test of guardText alone.
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
 import { loadConfig } from '../src/config.js'
 import { resolveProjectRoot } from '../src/project.js'
@@ -14,8 +14,8 @@ vi.mock('../src/config.js', () => ({
 
 const searchSemanticMock = vi.fn()
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return {
     ...actual,
     searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args),

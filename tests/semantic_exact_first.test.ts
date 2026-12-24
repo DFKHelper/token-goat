@@ -8,7 +8,8 @@ import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { closeAllDbs, getDb } from '../src/db.js'
-import { DEFAULT_DIM, ensureEmbeddingProvenance, EXACT_FIRST_MAX_SHARE, insertChunkVector, searchSemantic, setPipelineFnForTesting } from '../src/embeddings.js'
+import { DEFAULT_DIM, ensureEmbeddingProvenance, insertChunkVector, setPipelineFnForTesting } from '../src/embeddings.js'
+import { EXACT_FIRST_MAX_SHARE, searchSemantic } from '../src/semantic_query.js'
 import { clearModuleCaches } from '../src/reset.js'
 import Database from '../src/sqlite_driver.js'
 

@@ -7,7 +7,8 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { closeAllDbs, getDb } from '../src/db.js'
-import { DEFAULT_DIM, embedTexts, fetchScopedHits, insertChunkVector, packVec, setPipelineFnForTesting } from '../src/embeddings.js'
+import { DEFAULT_DIM, embedTexts, insertChunkVector, packVec, setPipelineFnForTesting } from '../src/embeddings.js'
+import { fetchScopedHits } from '../src/semantic_query.js'
 import { clearModuleCaches } from '../src/reset.js'
 import Database from '../src/sqlite_driver.js'
 

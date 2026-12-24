@@ -5,7 +5,8 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { closeAllDbs, getDb } from '../src/db.js'
-import { searchSemantic, upsertChunks } from '../src/embeddings.js'
+import { upsertChunks } from '../src/embeddings.js'
+import { searchSemantic } from '../src/semantic_query.js'
 import type { Chunk } from '../src/embeddings.js'
 
 let TMP: string

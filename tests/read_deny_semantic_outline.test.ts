@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
 import { normalizePath } from '../src/paths.js'
 import { resetReadDenyCache } from '../src/read_deny.js'
@@ -17,8 +17,8 @@ import { resetPermissionSourceCache } from '../src/rewrite_permission.js'
 
 const searchSemanticMock = vi.fn()
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return {
     ...actual,
     searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args),

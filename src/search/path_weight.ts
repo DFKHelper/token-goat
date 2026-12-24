@@ -1,6 +1,6 @@
 import type { SemanticConfig } from '../config_types.js'
 
-// These mirror the private constants in embeddings.ts::_pathPriorityPenalty (which this slice may not edit); tests/guards/search_path_weight_mirrors_embeddings.test.ts fails if they drift.
+// These mirror the private constants in semantic_query.ts::_pathPriorityPenalty; tests/guards/search_path_weight_mirrors_embeddings.test.ts fails if they drift.
 export const ARCHIVE_PATH_SEGMENTS: ReadonlySet<string> = new Set(['archive', 'archived', 'old', 'deprecated', 'plans', 'drafts'])
 export const ARCHIVE_FILE_RE = /(^changelog|\.bak$|\.orig$)/i
 export const DOCS_FILE_RE = /\.md$/i

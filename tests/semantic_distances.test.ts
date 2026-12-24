@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
 import { loadConfig } from '../src/config.js'
 import { globalDbPath } from '../src/constants.js'
@@ -16,8 +16,8 @@ import { formatDistanceReport, summarizeDistances } from '../src/semantic_distan
 
 const searchSemanticMock = vi.fn()
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return {
     ...actual,
     searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args),

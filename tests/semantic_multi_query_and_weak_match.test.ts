@@ -5,13 +5,13 @@
 // PROVENANCE: HAND-DERIVED for the hits and distances (0.300 is inside, 0.950 outside, the weak band chosen in read_semantic.ts from a capture of this repo's index: real questions 0.565-0.800, nonsense 0.863-1.043). FORMAT-DERIVED for the single-query block pinned below, read off runSemantic's dense-row render line (`# N. path:start-end (distance D.DDD)` then the preview) in src/read_commands.ts at HEAD 55796265, since moved unchanged to src/read_semantic.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type * as EmbeddingsModule from '../src/embeddings.js'
+import type * as SemanticQueryModule from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
 
 const searchSemanticMock = vi.fn()
 
-vi.mock('../src/embeddings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof EmbeddingsModule>()
+vi.mock('../src/semantic_query.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof SemanticQueryModule>()
   return {
     ...actual,
     searchSemantic: (...args: Parameters<typeof actual.searchSemantic>) => searchSemanticMock(...args),
