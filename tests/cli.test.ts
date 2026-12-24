@@ -395,7 +395,7 @@ describe('token-goat CLI', () => {
     try {
       const r = await run(['grep', 'needle', fifo])
       expect(r.status).toBe(1)
-      expect(r.stderr).toContain('not a regular file')
+      expect(r.stderr).toContain('Not a regular file')
     } finally {
       fs.rmSync(fifo, { force: true })
     }
