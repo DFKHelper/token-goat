@@ -41,6 +41,7 @@ import {
   isAntigravityInstalled,
   uninstallAntigravity,
 } from '../src/bridges/antigravity_install.js'
+import { takeFailedRemovals } from '../src/util.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
 
 type HooksFile = Record<string, Record<string, { matcher: string; hooks: { type: string; command: string; timeout: number }[] }[]>>
@@ -201,6 +202,31 @@ describe('installAntigravity', () => {
 })
 
 describe('uninstallAntigravity', () => {
+  // A delete the OS refuses is named by removeFileInScope and recorded for uninstall's exit code; it must not throw out of the uninstall, which would skip every host after this one.
+  it('reports a hooks.json it created that cannot be deleted, and returns instead of throwing', () => {
+    installAntigravity()
+    failUnlink.path = antigravityHooksPath()
+    try {
+      expect(() => uninstallAntigravity()).not.toThrow()
+      expect(takeFailedRemovals()).toContain(antigravityHooksPath())
+    } finally {
+      failUnlink.path = ''
+      takeFailedRemovals()
+    }
+  })
+
+  it('reports a plugin.json it created that cannot be deleted, and returns instead of throwing', () => {
+    installAntigravity()
+    failUnlink.path = manifestPath()
+    try {
+      expect(() => uninstallAntigravity()).not.toThrow()
+      expect(takeFailedRemovals()).toContain(manifestPath())
+    } finally {
+      failUnlink.path = ''
+      takeFailedRemovals()
+    }
+  })
+
   it('takes back everything a fresh install created, down to the ~/.gemini it had to make', () => {
     installAntigravity()
 

@@ -4,9 +4,9 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { removeHookTargetFile } from '../purge.js'
-import { recordCreatedBy, removeCreatedBackups, removeCreatedTree, takeCreatedConfig } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedBy, removeCreatedBackups, removeCreatedTree, takeCreatedConfig } from './created_configs.js'
 import { bundledCliPath, dropEmptyServers, hasManagedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
-import { atomicWriteBytes, backupFile, writeConfigText, writeIfDifferent } from '../util.js'
+import { atomicWriteBytes, backupFile, removeFileInScope, writeConfigText, writeIfDifferent } from '../util.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 import { installNodePath } from '../process_util.js'
 
@@ -155,8 +155,10 @@ export function uninstallZed(): boolean {
       const config = readServersJson(settingsPath, 'Zed')
       if (isZedManagedServer(serversOf(config, settingsPath, 'Zed', CONTEXT_SERVERS_KEY)[TOKEN_GOAT_ENTRY_KEY])) {
         const next = dropEmptyServers(setTokenGoatServer(config.text, undefined, CONTEXT_SERVERS_KEY), settingsPath, CONTEXT_SERVERS_KEY)
-        if (/^\s*\{\s*\}\s*$/.test(next) && takeCreatedConfig(settingsPath)) {
-          fs.rmSync(settingsPath, { force: true })
+        if (/^\s*\{\s*\}\s*$/.test(next) && hasCreatedConfig(settingsPath)) {
+          // A refused delete is named and recorded by removeFileInScope; the created record stays until the file is gone, so a retry still deletes it.
+          removeFileInScope(settingsPath)
+          if (!fs.existsSync(settingsPath)) takeCreatedConfig(settingsPath)
         } else {
           backupFile(settingsPath)
           writeConfigText(settingsPath, next)

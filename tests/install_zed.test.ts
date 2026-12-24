@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installZed, isZedInstalled, uninstallZed, zedSettingsPath, zedShimPath } from '../src/bridges/zed_install.js'
 import { checkZed } from '../src/cli_doctor_platforms.js'
+import { takeFailedRemovals } from '../src/util.js'
 
 const failUnlink = vi.hoisted(() => ({ path: '' }))
 
@@ -142,6 +143,20 @@ describe('Zed uninstall leaves no residue when token-goat created the file', () 
 
   it('uninstall on a clean system does nothing and returns false', () => {
     expect(uninstallZed()).toBe(false)
+  })
+
+  // The settings file is removed through removeFileInScope, so a refused delete is named and recorded for uninstall's exit code instead of passing as a clean removal.
+  it('reports a settings.json it created that cannot be deleted, rather than removing it silently', () => {
+    const { settingsPath } = installZed()
+    failUnlink.path = settingsPath
+    try {
+      expect(() => uninstallZed()).not.toThrow()
+      expect(fs.existsSync(settingsPath)).toBe(true)
+      expect(takeFailedRemovals()).toContain(settingsPath)
+    } finally {
+      failUnlink.path = ''
+      takeFailedRemovals()
+    }
   })
 })
 

@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { atomicWriteText, extractErrorMessage, quoteShellPath, writeJsonSettings } from '../util.js'
+import { atomicWriteText, extractErrorMessage, quoteShellPath, removeFileInScope, writeJsonSettings } from '../util.js'
 
 import { ensureDirRecordingCreation, hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedIfEmpty, takeCreatedConfig } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
@@ -181,8 +181,10 @@ export function uninstallAntigravity(): boolean {
     delete rest[HOOK_NAME]
     removed = true
     // Deleted only when nothing else is left in it AND token-goat created it; a hooks.json that was already there keeps its remaining (possibly empty) object.
-    if (Object.keys(rest).length === 0 && takeCreatedConfig(hooksPath)) {
-      fs.unlinkSync(hooksPath)
+    if (Object.keys(rest).length === 0 && hasCreatedConfig(hooksPath)) {
+      // A refused delete is named and recorded by removeFileInScope; the created record stays until the file is gone, so a retry still deletes it.
+      removeFileInScope(hooksPath)
+      if (!fs.existsSync(hooksPath)) takeCreatedConfig(hooksPath)
     } else {
       writeJsonSettings(hooksPath, rest)
     }
@@ -198,9 +200,11 @@ export function uninstallAntigravity(): boolean {
   // plugin.json goes only when token-goat wrote it and it still says exactly what token-goat wrote: once hooks.json is gone a leftover manifest names a plugin with nothing in it, but a user's own manifest in this directory is theirs.
   const manifest = readJsonObject(manifestPath, 'plugin manifest')
   if (manifest !== undefined && hasCreatedConfig(manifestPath) && JSON.stringify(manifest) === JSON.stringify({ name: PLUGIN_DIR_NAME }) && !fs.existsSync(hooksPath)) {
-    fs.unlinkSync(manifestPath)
-    takeCreatedConfig(manifestPath)
-    removed = true
+    removeFileInScope(manifestPath)
+    if (!fs.existsSync(manifestPath)) {
+      takeCreatedConfig(manifestPath)
+      removed = true
+    }
   }
   removeCreatedBackups(manifestPath)
 
