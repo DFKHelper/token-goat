@@ -19,10 +19,19 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 
 const _testConfigPath = tempConfigPath('tg-hooks-fetch-config-test.toml');
 
+// Flip `on` to make storeWebOutput refuse its write (return null); off, it calls through to the real store.
+const refuseStore = vi.hoisted(() => ({ on: false }));
+vi.mock('../src/web_cache.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>();
+  const real = original['storeWebOutput'] as (...args: unknown[]) => string | null;
+  return { ...original, storeWebOutput: (...args: unknown[]) => (refuseStore.on ? null : real(...args)) };
+});
+
 import { postFetchHandler, preFetchHandler } from '../src/hooks_fetch.js';
 import { getWebOutput, getWebOutputRaw } from '../src/web_cache.js';
 import { clearModuleCaches } from '../src/reset.js';
 import { recordStat } from '../src/stats.js';
+import { getWebFetchCacheId } from '../src/session.js';
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js';
 
 beforeEach(() => {
@@ -420,6 +429,31 @@ describe('preFetchHandler', () => {
 });
 
 describe('postFetchHandler', () => {
+  it('ships a refused store fenced, with no recall id and no fetch recorded', async () => {
+    // Long enough to reach the cache floor, so the store is actually attempted.
+    const url = 'https://example.com/refused-store';
+    const body = 'Plain page text that the store refuses to keep.\n'.repeat(40);
+    refuseStore.on = true;
+    try {
+      const result = await postFetchHandler({
+        eventName: 'post_tool_use',
+        toolName: 'WebFetch',
+        toolInput: { url },
+        sessionId: 'test-session',
+        agentId: undefined,
+        raw: { tool_response: body },
+      });
+      expect(result.hookType).toBe('rewriteOutput');
+      const shipped = result.hookType === 'rewriteOutput' ? result.updatedOutput : '';
+      expect(shipped).toMatch(/<untrusted-[a-z-]+>\n/);
+      expect(unfence(shipped)).toBe(body);
+      expect(shipped).not.toContain('token-goat web-output');
+      expect(getWebFetchCacheId(url)).toBeNull();
+    } finally {
+      refuseStore.on = false;
+    }
+  });
+
   it('passes through non-WebFetch tools', async () => {
     const event: HookEvent = {
       eventName: 'post_tool_use',

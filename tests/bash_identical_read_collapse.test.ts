@@ -8,6 +8,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { commandHash, getBashOutput } from '../src/bash_output_cache.js'
+import { runAdapter } from '../src/hook_adapters.js'
+import { registerHook } from '../src/hook_registry.js'
+import { relayInProcess } from '../src/relay.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 import { BUNDLE } from './helpers/bundle.js'
@@ -140,6 +143,38 @@ describe('postBashHandler: identical file-read collapse', () => {
     const second = await postBashHandler(postEvent(cmd, changed))
     const shipped = second.hookType === 'rewriteOutput' ? second.updatedOutput : ''
     expect(shipped).not.toContain(secret)
+  })
+
+  it('does not re-ship a secret in an overlapping read on the Copilot CLI payload', async () => {
+    // FORMAT-DERIVED: the Copilot postToolUse input src/hook_adapters.ts canonicalizes (toolResult.textResultForLlm), built as tests/bash_head_bounded_output.test.ts builds it; AWS's documented example key id.
+    const secret = 'AKIAIOSFODNN7EXAMPLE'
+    const cmd = "sed -n '1,40p' README.md"
+    const priorHarness = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+    registerHook('post_tool_use', postBashHandler, { toolName: 'Bash' })
+    const copilot = async (output: string): Promise<string> => {
+      const input = JSON.stringify({
+        toolName: 'bash',
+        toolArgs: JSON.stringify({ command: cmd }),
+        toolResult: { resultType: 'success', textResultForLlm: output },
+        cwd: REPO,
+      })
+      const result = await runAdapter(
+        'copilot_cli',
+        { event: 'postToolUse', input },
+        { early: () => 0, relay: (event, payload, harnessWaitMs) => relayInProcess(event, payload, harnessWaitMs) },
+      )
+      if (result.stdout.trim() === '') return ''
+      const modified = (JSON.parse(result.stdout) as { modifiedResult?: { textResultForLlm?: unknown } }).modifiedResult
+      return typeof modified?.textResultForLlm === 'string' ? modified.textResultForLlm : ''
+    }
+    try {
+      await copilot(BODY)
+      const changed = BODY.replace('line 7:', `line 7: ${secret}`)
+      expect(await copilot(changed)).not.toContain(secret)
+    } finally {
+      if (priorHarness === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+      else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = priorHarness
+    }
   })
 
   it('does no cache work at all for a body below the size floor', async () => {
