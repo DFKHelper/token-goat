@@ -103,18 +103,21 @@ export function normalizeImageProbePath(filePath: string): string {
   }
 }
 
-function readImageProbeLedger(filePath: string): Map<string, Set<ImageProbeKind>> {
+/** Ledger tokens per path: a probe kind, or refused:<stateKey>:<identity> (see recordImageRefusal). */
+const IMAGE_REFUSAL_PREFIX = 'refused:'
+
+function readImageProbeLedger(filePath: string): Map<string, Set<string>> {
   try {
     const raw: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'))
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return new Map()
-    const probes = new Map<string, Set<ImageProbeKind>>()
+    const probes = new Map<string, Set<string>>()
     for (const [imagePath, value] of Object.entries(raw)) {
       if (!Array.isArray(value)) continue
-      const kinds = new Set<ImageProbeKind>()
+      const tokens = new Set<string>()
       for (const item of value) {
-        if (item === 'image-meta' || item === 'image-text') kinds.add(item)
+        if (typeof item === 'string') tokens.add(item)
       }
-      if (kinds.size > 0) probes.set(imagePath, kinds)
+      if (tokens.size > 0) probes.set(imagePath, tokens)
     }
     return probes
   } catch {
@@ -122,15 +125,15 @@ function readImageProbeLedger(filePath: string): Map<string, Set<ImageProbeKind>
   }
 }
 
-function writeImageProbeLedger(ledgerPath: string, probes: Map<string, Set<ImageProbeKind>>): void {
+function writeImageProbeLedger(ledgerPath: string, probes: Map<string, Set<string>>): void {
   const serialized = Object.fromEntries(
     [...probes.entries()].map(([imagePath, values]) => [imagePath, [...values].sort()]),
   )
   atomicWriteText(ledgerPath, JSON.stringify(serialized))
 }
 
-/** Record a successful image-meta/image-text run for this session and path. */
-export function recordImageProbe(sessionId: string, filePath: string, kind: ImageProbeKind): boolean {
+/** Adds one token under the ledger lock; false when the ledger cannot take the write. */
+function addImageLedgerToken(sessionId: string, filePath: string, token: string): boolean {
   const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
   if (ledgerPath === null) return false
   try {
@@ -138,9 +141,9 @@ export function recordImageProbe(sessionId: string, filePath: string, kind: Imag
     const write = (): boolean => {
       const probes = readImageProbeLedger(ledgerPath)
       const key = normalizeImageProbePath(filePath)
-      const kinds = probes.get(key) ?? new Set<ImageProbeKind>()
-      kinds.add(kind)
-      probes.set(key, kinds)
+      const tokens = probes.get(key) ?? new Set<string>()
+      tokens.add(token)
+      probes.set(key, tokens)
       writeImageProbeLedger(ledgerPath, probes)
       return true
     }
@@ -150,12 +153,30 @@ export function recordImageProbe(sessionId: string, filePath: string, kind: Imag
   }
 }
 
+/** Record a successful image-meta/image-text run for this session and path. */
+export function recordImageProbe(sessionId: string, filePath: string, kind: ImageProbeKind): boolean {
+  return addImageLedgerToken(sessionId, filePath, kind)
+}
+
+/** Record that a state key was refused this file identity at path, so its next Read passes. */
+export function recordImageRefusal(sessionId: string, stateKey: string, filePath: string, identity: string): boolean {
+  return addImageLedgerToken(sessionId, filePath, `${IMAGE_REFUSAL_PREFIX}${stateKey}:${identity}`)
+}
+
+/** Whether a state key was already refused this file identity at path. */
+export function hasImageRefusal(sessionId: string, stateKey: string, filePath: string, identity: string): boolean {
+  const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
+  if (ledgerPath === null) return false
+  const tokens = readImageProbeLedger(ledgerPath).get(normalizeImageProbePath(filePath))
+  return tokens?.has(`${IMAGE_REFUSAL_PREFIX}${stateKey}:${identity}`) === true
+}
+
 /** Whether this session recorded either supported image inspection for path. */
 export function hasImageProbe(sessionId: string, filePath: string): boolean {
   const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
   if (ledgerPath === null) return false
-  const probes = readImageProbeLedger(ledgerPath)
-  return (probes.get(normalizeImageProbePath(filePath))?.size ?? 0) > 0
+  const tokens = readImageProbeLedger(ledgerPath).get(normalizeImageProbePath(filePath))
+  return tokens?.has('image-meta') === true || tokens?.has('image-text') === true
 }
 
 /** Whether this session's probe ledger accepts a write now: it rewrites the current contents under a lock that is not waited for, so a held lock answers no and no read waits on it. */

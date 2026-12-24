@@ -2359,20 +2359,22 @@ Some content that makes the file large enough`
 
   it('denies the first Read/view of an image and allows it after image-meta or image-text is recorded', () => {
     const imagePath = makeTmpFileNamed('image-gate.png', 'pixels')
-    const viewEvent = () => makeHookEvent({
+    const viewPath = makeTmpFileNamed('image-gate-view.png', 'pixels')
+    const viewEvent = (filePath: string) => makeHookEvent({
       toolName: 'view',
-      toolInput: { path: imagePath },
+      toolInput: { path: filePath },
       sessionId: 'test',
     })
 
-    for (const result of [preReadHandler(readEvent(imagePath)), preReadHandler(viewEvent())]) {
+    for (const result of [preReadHandler(readEvent(imagePath)), preReadHandler(viewEvent(viewPath))]) {
       expect(result.hookType).toBe('deny')
       if (result.hookType === 'deny') expect(result.message).toContain('[tg] Image gate')
     }
 
     expect(recordTestImageProbe(imagePath, 'image-meta')).toBe(true)
     expect(preReadHandler(readEvent(imagePath)).hookType).not.toBe('deny')
-    expect(preReadHandler(viewEvent()).hookType).not.toBe('deny')
+    expect(recordTestImageProbe(viewPath, 'image-meta')).toBe(true)
+    expect(preReadHandler(viewEvent(viewPath)).hookType).not.toBe('deny')
 
     const ocrPath = makeTmpFileNamed('image-gate-ocr.png', 'pixels')
     expect(recordTestImageProbe(ocrPath, 'image-text')).toBe(true)

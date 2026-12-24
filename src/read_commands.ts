@@ -15,6 +15,7 @@ import { indexFileSync, precedingDocComment, readParseStamp, storedDocstringBoun
 import { parserStampCurrent } from './stamp_authority.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { scanGrepText } from './grep_scan.js'
+import { fileIdentity } from './handle_stat.js'
 import { enqueueDirtyPathSafe } from './hooks_index.js'
 import { dataDir, globalDbPath } from './constants.js'
 import { recordKnownRootThrottled } from './known_roots.js'
@@ -139,10 +140,7 @@ export function pinKey(absPath: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
-/** `dev:ino` identity string for a bigint stat result. Bigint, not number: a Windows NTFS file index exceeds 2^53, so the ordinary numeric stat would truncate it and could collapse two distinct files onto one identity. */
-export function fileIdentity(st: { readonly dev: bigint; readonly ino: bigint }): string {
-  return `${st.dev}:${st.ino}`
-}
+export { fileIdentity }
 
 /** Runs `fn` with `pins` installed as the active identity pins, restoring the PREVIOUS pins (not null) in a finally so nesting is safe. Every MCP tool handler is synchronous, so a module-scoped variable is sound here; do not make this async. */
 export function withPinnedReads<T>(pins: ReadonlyMap<string, string> | null, fn: () => T): T {

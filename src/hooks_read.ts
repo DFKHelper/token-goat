@@ -81,7 +81,8 @@ import { getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
 import { dataDir } from './constants.js'
 import { detectLanguage } from './parser_types.js'
 import { languageHasFlag } from './language_specs.js'
-import { hasImageProbe, imageProbeLedgerAcceptsWrites } from './session_store.js'
+import { fileIdentity } from './handle_stat.js'
+import { hasImageProbe, hasImageRefusal, imageProbeLedgerAcceptsWrites, recordImageRefusal } from './session_store.js'
 
 /** True when `basename` is a tsconfig or jsconfig file. */
 function isTsConfigFile(basename: string): boolean {
@@ -1784,6 +1785,21 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   return passOutput()
 }
 
+/** Records the one refusal a state key gets per image identity; false lets the Read pass. */
+function takeImageRefusal(event: HookEvent, target: string): boolean {
+  let identity: string
+  try {
+    identity = fileIdentity(fs.statSync(target, { bigint: true }))
+  } catch {
+    // The file vanished since the size check: pass it so the host reports the missing file.
+    return false
+  }
+  const sessionId = getSessionId()
+  const stateKey = sessionStateKey(event)
+  if (hasImageRefusal(sessionId, stateKey, target, identity)) return false
+  return recordImageRefusal(sessionId, stateKey, target, identity)
+}
+
 /** Public wrapper: intercepts every `context` (hint) output from {@link preReadHandlerInner} for efficacy tracking/suppression — see hint_stats.ts's module doc comment. */
 export function preReadHandler(event: HookEvent): HookOutput {
   const rawViewPath = event.toolName === 'view' ? event.toolInput['path'] : undefined
@@ -1812,10 +1828,10 @@ export function preReadHandler(event: HookEvent): HookOutput {
     const gateDenies = !shrinkReadAlreadyRecorded && !largeImageRead && statSize(target) !== null &&
       !readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target]) &&
       imageProbeLedgerAcceptsWrites(getSessionId())
-    if (gateDenies) {
+    if (gateDenies && takeImageRefusal(event, target)) {
       const imagePath = displaySafePath(normalizePath(target))
       return denyOutput(
-        `Image gate: run ${fencedCommand('token-goat image-meta ' + quotedArg(imagePath))} (and ${fencedCommand('token-goat image-text ' + quotedArg(imagePath))} if reading text/OCR) before opening an image with view/Read. Re-run view afterwards only if pixel layout/color inspection is still needed.`,
+        `Image gate: run ${fencedCommand('token-goat image-meta ' + quotedArg(imagePath))} (and ${fencedCommand('token-goat image-text ' + quotedArg(imagePath))} if reading text/OCR) before opening an image with view/Read. Re-run view afterwards only if pixel layout/color inspection is still needed. This refusal happens once per image; a second Read is allowed.`,
       )
     }
   }
