@@ -14,7 +14,6 @@ const ALLOWED_RAW_READ_FUNCTIONS = new Set([
   'indexFileSyncPinned', // verifies the pin, then either reads itself (unpinned/ENOENT fallback) or forwards pre-verified bytes to indexFileSync.
   // pdf/image thin async wrappers: these read whole binary files for pdfjs-dist/sharp/OCR, a format this module's MCP surface does not route through activePins today (no `read`/`grep` tool resolves a spec to these). Pre-existing, out of scope for this guard's class -- listed explicitly rather than silently excluded, so a future confinement pass covering these formats has to touch this allowlist and notice it.
   'runImageMeta',
-  'runImageText',
 ])
 
 // read_semantic.ts, read_refs.ts and read_symbol.ts were split out of read_commands.ts and serve the MCP `semantic`, `refs` and `symbol` tools, so a raw read added to any of them bypasses the same pin.

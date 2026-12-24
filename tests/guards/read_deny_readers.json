@@ -650,7 +650,7 @@
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
   },
   "read_commands.ts": {
-    "reads": 9,
+    "reads": 8,
     "accessors": 2,
     "reason": "guarded at read_commands.ts:readFileText, read_commands.ts:indexFileSyncPinned: assert first"
   },

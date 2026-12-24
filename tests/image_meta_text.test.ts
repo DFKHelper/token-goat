@@ -8,6 +8,7 @@ import sharp, { type CreateRaw } from 'sharp'
 import { runImageMeta, runImageText } from '../src/read_commands.js'
 import { run } from '../src/cli.js'
 import { resetOcrStateForTesting, setTesseractEntryForTesting } from '../src/image_ocr.js'
+import { IMAGE_MAX_INPUT_BYTES } from '../src/image_shrink.js'
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-image-meta-text-'))
@@ -192,6 +193,16 @@ describe('runImageMeta', () => {
     expect(parsed.height).toBe(50)
     expect(parsed.format).toBe('png')
     expect(parsed.decodable).toBe(true)
+  })
+})
+
+describe('runImageText input bound', () => {
+  // HAND-DERIVED: a sparse file one byte past IMAGE_MAX_INPUT_BYTES, so the limit is never allocated; refused before any OCR runs.
+  it('refuses an image over the input limit by name, size and limit before reading it', async () => {
+    const big = path.join(TMP, 'over_limit_text.png')
+    fs.writeFileSync(big, '')
+    fs.truncateSync(big, IMAGE_MAX_INPUT_BYTES + 1)
+    await expect(runImageText(big)).rejects.toThrow(`${big} is ${IMAGE_MAX_INPUT_BYTES + 1} bytes, over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
   })
 })
 

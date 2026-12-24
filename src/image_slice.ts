@@ -75,7 +75,7 @@ function decodeImageRgba(data: Buffer, format: string | null, orientation?: numb
 }
 
 /** Reads an image up to IMAGE_MAX_INPUT_BYTES; a bigger file is refused by name, size and limit, the same unusable-input error the other refusals throw. */
-function readBoundedImage(filePath: string): Buffer {
+export function readBoundedImage(filePath: string): Buffer {
   const bytes = readImageBounded(filePath)
   if (bytes !== null) return bytes
   throw new Error(`${filePath} is ${fs.statSync(filePath).size} bytes, over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
