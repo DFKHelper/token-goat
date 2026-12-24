@@ -697,7 +697,7 @@ describe.runIf(NATIVE_TARGET)('the registered command of every host and event', 
 
   it('covers every host that runs hooks through a shell this platform can guard', () => {
     const hosts = new Set(rows.map((r) => r.host))
-    expect([...hosts].sort()).toEqual(['claude', 'codex', 'copilot', 'grok', 'kimi'])
+    expect([...hosts].sort()).toEqual(['claude', 'codex', 'grok', 'kimi'])
     expect(rows.length).toBeGreaterThan(20)
   })
 

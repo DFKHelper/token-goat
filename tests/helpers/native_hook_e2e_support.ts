@@ -276,9 +276,12 @@ export function waysFor(harness: PayloadHarness, entries: readonly Entry[]): Way
       return [{ label: WIN ? 'spawn shell: true (cmd.exe)' : 'spawn shell: true (/bin/sh)', field: 'command', split: WIN ? 'cmd' : 'sh', run: nodeShell }]
     case 'copilot_cli':
       return [
-        WIN
-          ? { label: 'powershell field via VS Code', field: 'powershell', split: 'powershell', run: powershell('powershell.exe', ['-ExecutionPolicy', 'Bypass', '-NoProfile', '-NoLogo', '-Command']) }
-          : { label: 'bash field via bash -c', field: 'bash', split: 'sh', run: (c) => ({ file: fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh', args: ['-c', c] }) },
+        {
+          label: 'exec and args, spawned directly',
+          field: 'directExec',
+          split: 'sh',
+          run: (cmd, e) => ({ file: cmd, args: e.args ?? [] }),
+        },
       ]
   }
 }

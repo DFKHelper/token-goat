@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { copilotCliConfigPath, copilotCliScriptPath } from '../src/bridges/copilot_cli_install.js'
 import { cmdInstall } from '../src/cli_install.js'
 import { quoteShellPath } from '../src/process_util.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
@@ -166,11 +167,30 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     { host: 'hermes', homeName: 'home$1', options: { hermes: true } },
   ]
 
-  it.each(safe)('installs $host under $homeName with the hook command path in single quotes', async ({ homeName, options }) => {
+  it.each(safe)('installs $host under $homeName with its hook command path preserved', async ({ host, homeName, options }) => {
     pinHome(homeName)
     await cmdInstall(options)
     expect(output, 'no refusal is printed').not.toContain('cannot be quoted')
     expect(process.exitCode, 'the install succeeds').not.toBe(1)
+    if (host === 'copilot') {
+      const config = JSON.parse(readFileSync(copilotCliConfigPath(), 'utf8')) as {
+        hooks: Record<string, Array<{ type?: string; exec?: string; args?: string[]; bash?: string; powershell?: string }>>
+      }
+      const entries = Object.values(config.hooks).flat()
+      expect(entries.length, 'Copilot writes direct exec entries').toBeGreaterThan(0)
+      expect(entries.every((entry) =>
+        entry.type === 'command' &&
+        typeof entry.exec === 'string' &&
+        Array.isArray(entry.args) &&
+        entry.args.includes(copilotCliScriptPath()) &&
+        entry.bash === undefined &&
+        entry.powershell === undefined,
+      )).toBe(true)
+      expect(readAllText(home), 'the JSON carries the path without shell quoting').toContain(
+        JSON.stringify(copilotCliScriptPath()).slice(1, -1),
+      )
+      return
+    }
     expect(readAllText(home), 'the written hook command carries the path in single quotes').toMatch(singleQuotedPath(homeName))
   })
 

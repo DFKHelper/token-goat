@@ -220,8 +220,13 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
         const countsBeforeDoctor = detailCounts(sb)
         const live = row(execEnv)
         expect(detailCounts(sb), 'doctor recorded a hook call of its own').toEqual(countsBeforeDoctor)
-        expect(live.status, live.message).toBe('ok')
-        expect(live.message).toMatch(/^native, .*tg-hook(\.exe)?, self-test passed; last 7 days: \d+ served natively, \d+ fell back \(server-off \d+\), \d+ through Node$/)
+        expect(live.status, live.message).toBe(harness === 'copilot_cli' ? 'warn' : 'ok')
+        expect(live.message).toMatch(/^native, .*tg-hook(\.exe)?, self-test passed/)
+        expect(live.message).toMatch(/; last 7 days: \d+ served natively, \d+ fell back \(server-off \d+\), \d+ through Node$/)
+        if (harness === 'copilot_cli') {
+          expect(live.message).toContain('hook entries are not the guarded form')
+          expect(live.message).toContain('a missing native client breaks them instead of falling back to Node')
+        }
         // Copilot's own doctor check (checkCopilotCli) runs the wired preToolUse command for real, and under this sandbox's TOKEN_GOAT_HOOK_SERVER=0 that call falls back to Node; it marks the call as its own (HOOK_PROBE_ENV), so the counts are the harness's calls alone.
         const fellBack = expected.fallback
         expect(live.message).toContain(`${expected.native} served natively, ${fellBack} fell back (server-off ${fellBack})`)
@@ -307,7 +312,7 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
         }
         install(sb, INSTALL_FLAG[harness], execEnv)
         const reinstalled = row(execEnv)
-        expect(reinstalled.status, reinstalled.message).toBe('ok')
+        expect(reinstalled.status, reinstalled.message).toBe(harness === 'copilot_cli' ? 'warn' : 'ok')
         if (WIN) {
           // doctor only reads: with the data-dir copy gone it reports the entries broken and leaves the copy for install to write, rather than writing it while it computes what install would write. Moved rather than deleted: an unlink returns at once but leaves the name in place while anything (a scanner, just after the self-test ran it) still holds the file open, and a rename takes effect regardless.
           fs.renameSync(bin, `${bin}.moved`)
@@ -318,7 +323,7 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
           install(sb, INSTALL_FLAG[harness], execEnv)
           expect(fs.existsSync(bin)).toBe(true)
           const rewritten = row(execEnv)
-          expect(rewritten.status, rewritten.message).toBe('ok')
+          expect(rewritten.status, rewritten.message).toBe(harness === 'copilot_cli' ? 'warn' : 'ok')
         }
 
         const un = cli(sb, ['uninstall', ...INSTALL_FLAG[harness]])

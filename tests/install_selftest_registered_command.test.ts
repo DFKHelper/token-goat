@@ -5,7 +5,7 @@ import * as path from 'node:path'
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { copilotCliHooksDir, installCopilotHooksFile } from '../src/bridges/copilot_cli_install.js'
+import { installCopilotHooksFile } from '../src/bridges/copilot_cli_install.js'
 import { HOOKS_CONFIG_FILE } from '../src/bridges/copilot_hooks_owners.js'
 import { installCodex } from '../src/bridges/codex_install.js'
 import { installGrok } from '../src/bridges/grok_install.js'
@@ -68,6 +68,7 @@ afterEach(() => {
 interface Hook {
   type?: string
   command?: string
+  exec?: string
   args?: string[]
 }
 interface Settings {
@@ -86,6 +87,32 @@ function tokenGoatCommands(settings: Settings): string[] {
         (h.command !== undefined && parseGuardedCommand(h.command) !== undefined ? [h.command] : []),
       ),
     ),
+  )
+}
+
+interface DirectExecEntry {
+  type?: string
+  exec: string
+  args: string[]
+  command?: string
+  bash?: string
+  powershell?: string
+}
+
+function directExecEntriesInText(text: string): DirectExecEntry[] {
+  const config = JSON.parse(text) as { hooks?: Record<string, unknown> }
+  return Object.values(config.hooks ?? {}).flatMap((value) =>
+    Array.isArray(value)
+      ? value.filter((entry): entry is DirectExecEntry =>
+          typeof entry === 'object' &&
+          entry !== null &&
+          'exec' in entry &&
+          typeof entry.exec === 'string' &&
+          'args' in entry &&
+          Array.isArray(entry.args) &&
+          entry.args.every((arg: unknown) => typeof arg === 'string'),
+        )
+      : [],
   )
 }
 
@@ -247,11 +274,6 @@ const HOSTS: HostRow[] = [
   { name: 'grok', install: installGrok, config: grokConfigPath },
   // Kimi Code runs hooks through cmd.exe on Windows, which has no guard (residual risk, doctor reports it).
   { name: 'kimi', install: installKimi, config: kimiConfigPath },
-  {
-    name: 'copilot',
-    install: () => installCopilotHooksFile(copilotCliHooksDir({}), 'copilot'),
-    config: () => path.join(copilotCliHooksDir({}), HOOKS_CONFIG_FILE),
-  },
 ]
 
 describe.runIf(NATIVE)('the other hosts: self-test, migration and rollback', () => {
@@ -289,13 +311,33 @@ describe.runIf(NATIVE)('the other hosts: self-test, migration and rollback', () 
     })
   }
 
-  it.runIf(WIN)('copilot: installs and self-tests through a Win32 \\\\?\\X:\\ extended-length drive path', () => {
+  it('copilot: installs native direct-exec entries without shell fields and is byte-stable on rerun', () => {
+    const hooksDir = path.join(root, 'copilot-hooks')
+    const configPath = path.join(hooksDir, HOOKS_CONFIG_FILE)
+    installCopilotHooksFile(hooksDir, 'copilot')
+    const first = fs.readFileSync(configPath, 'utf8')
+    const entries = directExecEntriesInText(first)
+    expect(entries.length).toBeGreaterThan(0)
+    expect(entries.every((entry) =>
+      entry.type === 'command' &&
+      path.basename(entry.exec) === (WIN ? 'tg-hook.exe' : 'tg-hook') &&
+      entry.args.length > 0 &&
+      entry.command === undefined &&
+      entry.bash === undefined &&
+      entry.powershell === undefined,
+    )).toBe(true)
+    installCopilotHooksFile(hooksDir, 'copilot')
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(first)
+  })
+
+  it.runIf(WIN)('copilot: writes direct-exec entries under a Win32 \\\\?\\X:\\ extended-length drive path', () => {
     const plainDir = path.join(root, 'ext-drive-ws', '.github', 'hooks')
     fs.mkdirSync(plainDir, { recursive: true })
     const extendedDir = `\\\\?\\${plainDir}`
     installCopilotHooksFile(extendedDir, 'vscode')
     const written = fs.readFileSync(path.join(extendedDir, HOOKS_CONFIG_FILE), 'utf8')
-    const commands = guardedCommandsInText(written)
-    expect(commands.length).toBeGreaterThan(0)
+    const entries = directExecEntriesInText(written)
+    expect(entries.length).toBeGreaterThan(0)
+    expect(entries.every((entry) => entry.type === 'command' && entry.args.length > 0)).toBe(true)
   })
 })

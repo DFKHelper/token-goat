@@ -2,7 +2,6 @@ import { spawn, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
-import { GUARD_VERSION, parseGuardedCommand } from '../src/hook_guard.js'
 import { HookSelftestError, setHookSelftestRunnerForTesting } from '../src/hook_selftest.js'
 
 import type * as NodeOs from 'node:os'
@@ -125,23 +124,29 @@ describe('installCopilotCli (user scope)', () => {
       expect(config.hooks[event]).toBeDefined()
       const entry = config.hooks[event]?.[0]
       expect(entry?.type).toBe('command')
-      const shell = [entry?.bash ?? '', entry?.powershell ?? '']
-      const words = entry?.exec === undefined ? shell : [entry.exec, ...(entry.args ?? [])]
-      expect(words.join(' ')).toContain(result.scriptPath)
+      expect(entry?.exec).toBeDefined()
+      expect(entry?.args).toContain(result.scriptPath)
+      expect(entry).not.toHaveProperty('bash')
+      expect(entry).not.toHaveProperty('powershell')
     }
 
     expect(isCopilotCliInstalled()).toBe(true)
   })
 
-  it('refuses hook commands that fail their self-test, in both shell forms, and writes no config', () => {
+  it('refuses direct exec hook entries that fail their self-test and writes no config', () => {
     const seen: string[] = []
     setHookSelftestRunnerForTesting((shell) => {
       seen.push(shell)
       return { status: 3, stdout: '', stderr: 'boom' }
     })
     expect(() => installCopilotCli()).toThrow(HookSelftestError)
-    expect(new Set(seen)).toEqual(new Set(['sh', 'powershell']))
+    expect(new Set(seen)).toEqual(new Set(['exec']))
     expect(fs.existsSync(copilotCliConfigPath())).toBe(false)
+  })
+
+  it('accepts empty output from successful Copilot direct exec hooks', () => {
+    setHookSelftestRunnerForTesting(() => ({ status: 0, stdout: '', stderr: '' }))
+    expect(installCopilotCli().alreadyInstalled).toBe(false)
   })
 
   it('uses the absolute Node binary path (process.execPath), not bare node, in every generated hook form (github/copilot-cli#4001 regression)', () => {
@@ -150,18 +155,10 @@ describe('installCopilotCli (user scope)', () => {
       hooks: Record<string, GeneratedCopilotHookEntry[]>
     }
     const entry = config.hooks['preToolUse']?.[0]
-    if (entry?.exec !== undefined) {
-      expect(entry.args).toContain(process.execPath)
-    } else {
-      // The shell form is a guarded bash and powershell pair, no command field, naming the absolute Node path.
-      expect(entry).not.toHaveProperty('command')
-      for (const command of [entry?.bash, entry?.powershell]) {
-        expect(command).toBeDefined()
-        expect(command).toContain(process.execPath)
-        expect(command).toContain(`tg-guard-v${String(GUARD_VERSION)}`)
-      }
-      expect(entry?.bash?.startsWith('node ')).toBe(false)
-    }
+    expect(entry?.exec).toBeDefined()
+    expect([entry?.exec, ...(entry?.args ?? [])].join('\0')).toContain(process.execPath)
+    expect(entry).not.toHaveProperty('bash')
+    expect(entry).not.toHaveProperty('powershell')
   })
 
   it("bakes the running token-goat entry's absolute path (process.argv[1]) into the generated hook argv, so the shim's own inner call can bypass PATH resolution too", () => {
@@ -171,46 +168,45 @@ describe('installCopilotCli (user scope)', () => {
     }
     const entry = config.hooks['preToolUse']?.[0]
     expect(process.argv[1]).toBeDefined()
-    if (entry?.exec !== undefined) {
-      expect(entry.args).toContain(process.argv[1])
-    } else {
-      for (const [field, command] of [['bash', entry?.bash], ['powershell', entry?.powershell]] as const) {
-        expect(command, field).toBeDefined()
-        // The guard's first route reads back as an argv: a native client's words, then `--`, then the Node command; or the Node command alone. The Node command is execPath, scriptPath, event, entryPath, in that order.
-        const parsed = parseGuardedCommand(String(command))
-        expect(parsed?.kind, field).toBe('v1')
-        const argv = parsed?.kind === 'v1' ? parsed.native : []
-        const node = argv.includes('--') ? argv.slice(argv.indexOf('--') + 1) : argv
-        expect(node, field).toEqual([process.execPath, result.scriptPath, 'preToolUse', process.argv[1]])
-      }
-    }
+    expect(entry?.exec).toBeDefined()
+    expect(entry?.args).toContain(process.argv[1])
+    expect(entry).not.toHaveProperty('bash')
+    expect(entry).not.toHaveProperty('powershell')
   })
 
-  it('uses a native exec entry or emits the shell fields correctly for the command fallback', () => {
-    const result = installCopilotCli()
-    const config = JSON.parse(fs.readFileSync(result.configPath, 'utf8')) as {
-      hooks: Record<string, GeneratedCopilotHookEntry[]>
-    }
-    const entry = config.hooks['preToolUse']?.[0]
-    expect(entry).toBeDefined()
-    if (entry?.exec !== undefined) {
-      expect(entry.args).toContain(result.scriptPath)
-      expect(entry).not.toHaveProperty('command')
+  it('uses direct Node exec/args when the native hook binary is unavailable', async () => {
+    const entryPath = process.argv[1]
+    if (entryPath === undefined || entryPath === '') throw new Error('the test runner must provide its entry path')
+    const nativeHookBinaryMock = vi.fn<typeof NativeHook.nativeHookBinary>(() => undefined)
+    vi.resetModules()
+    vi.doMock('../src/native_hook.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof NativeHook>()),
+      nativeHookBinary: nativeHookBinaryMock,
+    }))
+    try {
+      const { installCopilotCli: installWithoutNative } = await import('../src/bridges/copilot_cli_install.js')
+      const fresh = await import('../src/hook_selftest.js')
+      fresh.setHookSelftestRunnerForTesting(() => ({ status: 0, stdout: '{}', stderr: '' }))
+      const result = installWithoutNative()
+      const config = JSON.parse(fs.readFileSync(result.configPath, 'utf8')) as {
+        hooks: Record<string, GeneratedCopilotHookEntry[]>
+      }
+      const entry = config.hooks['preToolUse']?.[0]
+      expect(entry).toMatchObject({
+        type: 'command',
+        exec: process.execPath,
+        args: [result.scriptPath, 'preToolUse', entryPath],
+      })
       expect(entry).not.toHaveProperty('bash')
       expect(entry).not.toHaveProperty('powershell')
-      return
+      expect(nativeHookBinaryMock).toHaveBeenCalledWith(entryPath, {})
+    } finally {
+      vi.doUnmock('../src/native_hook.js')
+      vi.resetModules()
     }
-    // A bare quoted-exe-then-quoted-args string (valid cmd.exe syntax) is a PowerShell parse error without a leading call operator -- two adjacent quoted string literals are not a valid expression/statement in PowerShell. Confirmed live via Copilot CLI's own logged ParserError: "Unexpected token '"...\token-goat-shim.js"' in expression or statement." Single-quoted, not double. PowerShell expands `$` inside double quotes, so a profile path holding one was rewritten before the hook ran, and a path holding a single quote closed the argument early. The `command` field keeps cmd.exe's double quotes, so the two now differ on purpose and this no longer asserts that powershell is command with a prefix.
-    expect(entry?.powershell).toContain(`'tg-guard-v${String(GUARD_VERSION)}' | Out-Null;`)
-    expect(entry?.bash?.startsWith(`: tg-guard-v${String(GUARD_VERSION)};`)).toBe(true)
-    expect(entry).not.toHaveProperty('command')
-    // Named independently of the builder: the same two paths the command field runs.
-    expect(entry?.powershell).toContain(result.scriptPath)
-    expect(entry?.powershell).toContain(process.execPath)
-    expect(entry?.bash).toContain(process.execPath)
   })
 
-  it('writes guarded command strings, recognizes their argv, syncs nothing on a wiring check', async () => {
+  it('writes a native exec entry and recognizes stale inline wrapper entries', async () => {
     const nativeBin = path.join(TMP, 'tg-hook.exe')
     const entryPath = process.argv[1]
     if (entryPath === undefined || entryPath === '') throw new Error('the test runner must provide its entry path')
@@ -226,7 +222,21 @@ describe('installCopilotCli (user scope)', () => {
       const fresh = await import('../src/hook_selftest.js')
       fresh.setHookSelftestRunnerForTesting(() => ({ status: 0, stdout: '{}', stderr: '' }))
       const result = installWithNative()
-      const expectedArgs = ['--harness', 'copilot_cli', '--', process.execPath, result.scriptPath, 'preToolUse', entryPath]
+      const expectedArgs = [
+        '--harness',
+        'copilot_cli',
+        '--event',
+        'preToolUse',
+        '--entry',
+        entryPath,
+        '--script-dir',
+        path.dirname(result.scriptPath),
+        '--',
+        process.execPath,
+        result.scriptPath,
+        'preToolUse',
+        entryPath,
+      ]
       const config = JSON.parse(fs.readFileSync(result.configPath, 'utf8')) as {
         hooks: Record<string, GeneratedCopilotHookEntry[]>
       }
@@ -236,15 +246,9 @@ describe('installCopilotCli (user scope)', () => {
         timeoutSec: 60,
         allowedEnvVars: expect.arrayContaining(['COPILOT_HOME']),
       })
-      expect(entry).not.toHaveProperty('exec')
-      expect(entry).not.toHaveProperty('args')
-      for (const field of ['bash', 'powershell']) {
-        const parsed = parseGuardedCommand(String(entry?.[field]))
-        expect(parsed?.kind, field).toBe('v1')
-        expect(parsed?.kind === 'v1' ? parsed.native.slice(1) : [], field).toEqual(
-          expect.arrayContaining(expectedArgs.slice(0, 4)),
-        )
-      }
+      expect(entry).toMatchObject({ exec: nativeBin, args: expectedArgs })
+      expect(entry).not.toHaveProperty('bash')
+      expect(entry).not.toHaveProperty('powershell')
 
       expect(
         wiredCopilotHookWords().some(
@@ -252,6 +256,16 @@ describe('installCopilotCli (user scope)', () => {
         ),
       ).toBe(true)
       expect(nativeHookBinaryMock).toHaveBeenCalledWith(entryPath, { sync: false })
+
+      const legacyEntry: GeneratedCopilotHookEntry = {
+        type: 'command',
+        bash: ': tg-guard-v5; stale-wrapper',
+        powershell: "'tg-guard-v5' | Out-Null; stale-wrapper",
+        timeoutSec: 60,
+      }
+      for (const entries of Object.values(config.hooks)) entries[0] = legacyEntry
+      fs.writeFileSync(result.configPath, JSON.stringify(config, null, 2) + '\n')
+      expect(wiredCopilotHookWords().some((w) => w.current)).toBe(false)
     } finally {
       vi.doUnmock('../src/native_hook.js')
       vi.resetModules()

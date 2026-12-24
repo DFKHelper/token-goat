@@ -95,6 +95,15 @@ function rememberProjectMapBriefing(root: string, entry: { createdAt: number; te
   }
 }
 
+// limit: omit the project map above 64 root entries; revisit-when a measured map walk for an oversized root completes under 1s.
+function hasFastProjectMapRoot(projectRoot: string): boolean {
+  try {
+    return fs.readdirSync(projectRoot).length <= 64
+  } catch {
+    return false
+  }
+}
+
 function cachedProjectMapBriefing(projectRoot: string): string {
   const root = path.resolve(projectRoot)
   const now = Date.now()
@@ -153,9 +162,9 @@ function buildSubagentBriefing(projectRoot: string | null): string {
 
     // 1. Project map summary
     try {
-      if (projectRoot === null) throw new Error('no project root')
-      const mapText = cachedProjectMapBriefing(projectRoot)
-      head.push(mapText)
+      if (projectRoot !== null && hasFastProjectMapRoot(projectRoot)) {
+        head.push(cachedProjectMapBriefing(projectRoot))
+      }
     } catch {
       // Project map unavailable — skip it and continue with cached ids/reminder
     }
