@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import type * as cp from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -99,7 +99,7 @@ vi.mock('node:fs', async (importOriginal) => {
 import type * as fs from 'node:fs'
 import * as childProcess from 'node:child_process'
 
-import { GIT_DEFAULT_TIMEOUT_MS, GIT_UNBOUNDED, atomicWriteBytes, atomicWriteText, backupFile, ensureDirSync, escapeRegExp, gitInvocation, hookCommandFor, isCodeFenceDelimiter, isWithinQuietHours, normalizePathForwardSlash, quoteShellPath, requireNonNegativeStrictInt, requirePositiveStrictInt, requireStrictInt, runGit, sanitizeIdForFilename, sleepSync, noWindowCreationFlags, safeSlice, stripDelimitedBlock, stripLower, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, windowsCmdQuoteArg, withFileLock } from '../src/util.js'
+import { GIT_DEFAULT_TIMEOUT_MS, GIT_UNBOUNDED, atomicWriteBytes, atomicWriteText, backupFile, ensureDirSync, escapeRegExp, gitInvocation, hookCommandFor, isCodeFenceDelimiter, isWithinQuietHours, normalizePathForwardSlash, quoteShellPath, removeFileInScope, requireNonNegativeStrictInt, requirePositiveStrictInt, requireStrictInt, runGit, sanitizeIdForFilename, sleepSync, noWindowCreationFlags, safeSlice, stripDelimitedBlock, stripLower, stripOwnHooksFromMap, stripStaleGroupHooks, takeFailedRemovals, upsertDelimitedBlock, windowsCmdQuoteArg, withFileLock } from '../src/util.js'
 import { commandHookFields, type HookEntryLike, isOwnHookEntry } from '../src/util_config.js'
 import { levenshteinDistance } from '../src/util_suggest.js'
 import { ROOT } from './helpers/bundle.js'
@@ -851,6 +851,43 @@ describe('backupFile', () => {
     // Keeps the newest ones (i=3..7), not the oldest (i=0..2).
     expect(backups[0]).toContain('2026-01-01T00-00-03')
     expect(backups[4]).toContain('2026-01-01T00-00-07')
+  })
+})
+
+describe('removeFileInScope', () => {
+  let testDir: string
+  let stderr: string[]
+
+  beforeEach(() => {
+    testDir = mkdtempSync(path.join(tmpdir(), 'tg-remove-'))
+    stderr = []
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      stderr.push(String(chunk))
+      return true
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    takeFailedRemovals()
+    rmSync(testDir, { recursive: true, force: true })
+  })
+
+  it('names a path it could not delete on stderr and records it for uninstall, instead of returning false silently', () => {
+    // HAND-DERIVED: a non-empty directory at the path makes unlink fail with a non-ENOENT error (EISDIR or EPERM) on every platform.
+    const stuck = path.join(testDir, 'token-goat.json')
+    mkdirSync(stuck)
+    writeFileSync(path.join(stuck, 'occupant'), 'x')
+    expect(removeFileInScope(stuck)).toBe(false)
+    expect(stderr.join('')).toContain(`token-goat: could not remove ${stuck}:`)
+    expect(takeFailedRemovals()).toEqual([stuck])
+    expect(takeFailedRemovals()).toEqual([])
+  })
+
+  it('stays silent and records nothing when the file is already gone', () => {
+    expect(removeFileInScope(path.join(testDir, 'absent.json'))).toBe(false)
+    expect(stderr.join('')).toBe('')
+    expect(takeFailedRemovals()).toEqual([])
   })
 })
 

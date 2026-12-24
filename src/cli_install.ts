@@ -31,7 +31,7 @@ import { isWorkerRunning } from './worker_lifecycle.js'
 import { queryServers } from './hook_client.js'
 import { installVerificationNotice } from './bridges_status.js'
 import type { HarnessName } from './bridges/types.js'
-import { atomicWriteText, ensureDirSync } from './util.js'
+import { atomicWriteText, ensureDirSync, takeFailedRemovals } from './util.js'
 import { contentHash, extractCompactFromMarker, storeCompact, skillOutputsDir } from './skill_cache.js'
 import { formatBytes, purgeDataDirectories } from './purge.js'
 import { recordStat } from './stats.js'
@@ -745,6 +745,8 @@ export async function cmdUninstall(opts: {
   }
 
   if (opts.purge === true) process.exitCode = await runPurge()
+  // Each undeletable file was already named on stderr when it failed; the exit code is what tells a script the uninstall left something behind.
+  if (takeFailedRemovals().length > 0) process.exitCode = 1
 }
 
 /** An integration still on disk whose removal flag the caller did not pass, so uninstall can name it rather than leave it wired in silence. */

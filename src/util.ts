@@ -8,7 +8,7 @@ import { assertWriteInScope } from './bridges/project_scope_guard.js'
 import { ensureStorageRootPrivate } from './constants.js'
 import { spawnSync } from 'node:child_process'
 
-import { normalizePath } from './paths.js'
+import { displaySafePath, normalizePath } from './paths.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { GIT_DEFAULT_TIMEOUT_MS, GIT_UNBOUNDED } from './types.js'
 import type { GitResult, RunGitAsyncOptions, RunGitOptions } from './types.js'
@@ -474,15 +474,27 @@ export function installSingleFilePlugin(filePath: string, sidecarPath: string, t
   return { filePath, alreadyInstalled: false }
 }
 
-/** Delete one file, refusing it if the running install declared a project scope this path leaves. The write half of containment was made a property of the helpers (`backupFile`, `ensureDirSync`, `atomicWriteCore`, `upsertDelimitedBlock`); the DESTRUCTIVE half was not, and "the write helpers themselves refuse a write the declared root does not contain" reads as a completed boundary while an unlink walks straight through it. `unlinkSync` removes the LINK rather than its target, so a leaf symlink is harmless here -- but a DIRECTORY symlink above the leaf is not: `uninstall --pi --local` on a clone that checked `.pi/extensions` in as a junction deletes the real file at the junction target, outside the tree entirely. Fixed leaf names bound the harm to files token-goat chose the names of; they do not bound WHERE those names resolve, which is the whole point of resolving through links before deciding. Returns true when a file was actually removed, so callers keep the `unlinkSync`-in-a-try semantics they had. A refusal THROWS rather than returning false: a caller that cannot tell "there was nothing to delete" from "I was refused" would report a clean uninstall of a file still sitting outside the tree. */
+/** Delete one file, refusing it if the running install declared a project scope this path leaves. The write half of containment was made a property of the helpers (`backupFile`, `ensureDirSync`, `atomicWriteCore`, `upsertDelimitedBlock`); the DESTRUCTIVE half was not, and "the write helpers themselves refuse a write the declared root does not contain" reads as a completed boundary while an unlink walks straight through it. `unlinkSync` removes the LINK rather than its target, so a leaf symlink is harmless here -- but a DIRECTORY symlink above the leaf is not: `uninstall --pi --local` on a clone that checked `.pi/extensions` in as a junction deletes the real file at the junction target, outside the tree entirely. Fixed leaf names bound the harm to files token-goat chose the names of; they do not bound WHERE those names resolve, which is the whole point of resolving through links before deciding. Returns true when a file was actually removed, so callers keep the `unlinkSync`-in-a-try semantics they had. A refusal THROWS rather than returning false: a caller that cannot tell "there was nothing to delete" from "I was refused" would report a clean uninstall of a file still sitting outside the tree. A delete that fails for any reason other than "already gone" (EPERM, EBUSY, EACCES, EISDIR) still returns false, but names the path on stderr and records it for {@link takeFailedRemovals}, so a caller that reports success on false cannot leave the file on disk unnoticed. */
 export function removeFileInScope(p: string): boolean {
   assertWriteInScope(p)
   try {
     unlinkSync(p)
     return true
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return false
+    failedRemovals.push(p)
+    process.stderr.write(`token-goat: could not remove ${displaySafePath(p)}: ${code ?? 'unknown error'}\n`)
     return false
   }
+}
+
+/** Paths {@link removeFileInScope} could not delete since the last call. Uninstall drains this at the end and exits 1 when any remain. */
+const failedRemovals: string[] = []
+
+/** Return the paths {@link removeFileInScope} could not delete and clear the record, so the next call reports only new failures. */
+export function takeFailedRemovals(): string[] {
+  return failedRemovals.splice(0)
 }
 
 /** Remove an empty directory within the project or user scope, e.g. an empty `.vscode` folder left behind after removing a configuration file. */
