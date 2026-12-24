@@ -38,8 +38,8 @@ describe('run() — --worker-daemon flag sniffing', () => {
     expect(runDetachedWorkerDaemon).not.toHaveBeenCalled()
   })
 
-  it('still enters daemon mode for the exact form startDetachedWorker spawns (argv[2])', async () => {
+  it('claims the singleton slot for the exact spawned daemon form without --claim-worker', async () => {
     await runCli(['--worker-daemon'])
-    expect(runDetachedWorkerDaemon).toHaveBeenCalledTimes(1)
+    expect(runDetachedWorkerDaemon).toHaveBeenCalledWith({ claimSlot: true })
   })
 })

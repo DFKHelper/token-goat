@@ -22,7 +22,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...wrapped, default: wrapped }
 })
 
-const { claimWorkerPidFile, readDisplacedPids, readPidFile, retireDisplacedWorker, workerPidPath } = await import('../src/worker_lifecycle.js')
+const { claimCurrentWorker, claimWorkerPidFile, readDisplacedPids, readPidFile, retireDisplacedWorker, workerPidPath } = await import('../src/worker_lifecycle.js')
 
 let dir: string
 let decoy: ChildProcessModule.ChildProcess | null = null
@@ -45,6 +45,12 @@ afterEach(() => {
 })
 
 describe('claiming a lease-less pid-file slot', () => {
+  it('treats a repeated claim by the same pid as idempotent', () => {
+    expect(claimWorkerPidFile(dir, process.pid)).toBe(true)
+    expect(claimWorkerPidFile(dir, process.pid)).toBe(true)
+    expect(readPidFile(dir)).toBe(process.pid)
+  })
+
   it('starts no process, takes the slot, and leaves the old holder alive for the new daemon to retire', () => {
     const holder = decoy!.pid!
     fs.writeFileSync(workerPidPath(dir), `${holder}\n`)
@@ -58,6 +64,20 @@ describe('claiming a lease-less pid-file slot', () => {
     expect(readPidFile(dir)).toBe(process.pid)
     expect(readDisplacedPids(dir)).toEqual([holder])
     expect(decoy!.exitCode === null && decoy!.signalCode === null, 'the claim itself must not signal the old holder').toBe(true)
+  })
+})
+
+describe('claimCurrentWorker', () => {
+  it('claims the daemon slot despite auto-heal suppression', () => {
+    const previous = process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
+    process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = '1'
+    try {
+      expect(claimCurrentWorker(dir)).toBe(true)
+      expect(readPidFile(dir)).toBe(process.pid)
+    } finally {
+      if (previous === undefined) delete process.env['TOKEN_GOAT_NO_WORKER_SPAWN']
+      else process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] = previous
+    }
   })
 })
 

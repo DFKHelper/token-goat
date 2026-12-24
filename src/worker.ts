@@ -1661,8 +1661,8 @@ export function sigtermDrainDeadline(timeoutMs: number = SIGTERM_DRAIN_TIMEOUT_M
 
 export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void {
   restoreCallerNodeOptions()
-  // Resolved against the directory this process was started in, before leaving it, so a relative TG_WORKER_DATA_DIR keeps meaning what its author meant.
-  const dir = options?.claimSlot === true ? dataDir() : path.resolve(process.env['TG_WORKER_DATA_DIR'] ?? dataDir())
+  // Claimed workers use the resolved global.db directory, not TG_WORKER_DATA_DIR.
+  const dir = options?.claimSlot === true ? path.resolve(dataDir()) : path.resolve(process.env['TG_WORKER_DATA_DIR'] ?? dataDir())
   // First act: leave the inherited working directory, which startDetachedWorker already avoids but an older client or a hand-run `--worker-daemon` does not. On Windows a working directory is an open handle, and this process lives for hours, so staying put would keep the caller's directory undeletable for all of them. The daemon finds no project through its working directory: every queued path is absolute. The one reader it reaches is loadConfig()'s per-project `.token-goat.toml` lookup, and from an inherited directory that lookup applied whichever project happened to start the daemon to every project it indexed. The temp directory first, as startDetachedWorker chooses it and for its reason; the data directory when TEMP names a directory that is gone.
   for (const neutral of [os.tmpdir(), dir]) {
     try {

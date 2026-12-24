@@ -20,7 +20,10 @@ function runBundle(args: string[], env: NodeJS.ProcessEnv, cwd: string): RunResu
 
 /** `pollMs` is forwarded to the daemon as TG_WORKER_POLL_MS, so the drain assertions below do not have to wait out the 2000ms production default. */
 function tgEnv(base: string, pollMs?: number): NodeJS.ProcessEnv {
-  return tgIsolatedEnv(base, pollMs === undefined ? undefined : { TG_WORKER_POLL_MS: String(pollMs) })
+  const env = tgIsolatedEnv(base, pollMs === undefined ? undefined : { TG_WORKER_POLL_MS: String(pollMs) })
+  // These cases must exercise a real daemon; inheriting the harness's suppression flag makes claimCurrentWorker exit before its heartbeat.
+  delete env['TOKEN_GOAT_NO_WORKER_SPAWN']
+  return env
 }
 
 /** Mirrors src/constants.ts's private defaultDataDir() platform join, so this test can locate the same queue/dirty.txt and global.db the daemon uses without importing constants.ts -- that module caches its DATA_DIR once at first import from whatever LOCALAPPDATA/XDG_DATA_HOME the test worker process happened to start with, not the per-test temp base this file passes to the spawned bundle. darwin now also honors an XDG_DATA_HOME override (same env this helper's caller already sets) before falling back to the Library/Application Support path -- matching defaultDataDir()'s darwin branch fix (was previously HOME-only, always ignoring the override this file already passed). */
