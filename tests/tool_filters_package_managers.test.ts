@@ -1119,6 +1119,28 @@ describe('NodePackageFilter', () => {
     expect(result.text).not.toMatch(/collapsed \d+ deprecation warnings/)
   })
 
+  // FORMAT-DERIVED: npm 11.6.2 lib/utils/reify-output.js:9 (comment) and npm-audit-report lib/reporters/install.js:15,36, read from the installed package this run: only the zero count is `found 0 vulnerabilities`; a non-zero count is `N vulnerabilities (...)`.
+  it('keeps a non-zero npm vulnerability count and drops only the zero one', () => {
+    const stdout = [
+      'changed 3 packages in 2s',
+      'found 3 vulnerabilities (1 moderate, 2 high)',
+      '3 vulnerabilities (1 moderate, 2 high)',
+      'found 0 vulnerabilities',
+    ].join('\n')
+    const lines = npmFilter.apply(stdout, '', 0, ['npm', 'update']).text.split('\n')
+    expect(lines).toContain('found 3 vulnerabilities (1 moderate, 2 high)')
+    expect(lines).toContain('3 vulnerabilities (1 moderate, 2 high)')
+    expect(lines).not.toContain('found 0 vulnerabilities')
+  })
+
+  // HAND-DERIVED: the audit-count match is case-insensitive, so a capitalised count line follows the same keep-or-drop rule as the lowercase one.
+  it('applies the vulnerability-count rule regardless of letter case', () => {
+    const stdout = ['Found 2 vulnerabilities (1 high, 1 low)', 'Found 0 vulnerabilities'].join('\n')
+    const lines = npmFilter.apply(stdout, '', 0, ['npm', 'update']).text.split('\n')
+    expect(lines).toContain('Found 2 vulnerabilities (1 high, 1 low)')
+    expect(lines).not.toContain('Found 0 vulnerabilities')
+  })
+
   // CAPTURE: real npm 11.6.2, captured 2026-09-17 by running `npm update --no-audit --no-fund` against a scratch project depending on inflight@1.0.6, a package npm itself flags deprecated.
   it('still collapses a real npm deprecation warning line', () => {
     const stdout = [
