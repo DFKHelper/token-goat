@@ -17,6 +17,25 @@ describe('TOKEN_GOAT_DATA_DIR', () => {
     _resetDataDirCacheForTesting()
   })
 
+  it('uses the ordinary data directory when the working directory was deleted', () => {
+    // HAND-DERIVED: a deleted working directory makes process.cwd() throw ENOENT on Linux; the Linux branch is forced by spoofing the platform, restored in finally.
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    const cwdSpy = vi.spyOn(process, 'cwd').mockImplementation(() => {
+      throw Object.assign(new Error('ENOENT: no such file or directory, uv_cwd'), { code: 'ENOENT' })
+    })
+    try {
+      vi.stubEnv('TOKEN_GOAT_DATA_DIR', '')
+      vi.stubEnv('XDG_DATA_HOME', path.join(os.tmpdir(), 'xdg-deleted-cwd'))
+      _resetDataDirCacheForTesting()
+      expect(() => dataDir()).not.toThrow()
+      expect(dataDir()).toBe(path.join(os.tmpdir(), 'xdg-deleted-cwd', 'token-goat'))
+    } finally {
+      cwdSpy.mockRestore()
+      if (realPlatform !== undefined) Object.defineProperty(process, 'platform', realPlatform)
+    }
+  })
+
   it('uses the trimmed explicit path before platform-specific defaults', () => {
     const explicit = path.join(os.tmpdir(), 'token-goat explicit data')
     vi.stubEnv('TOKEN_GOAT_DATA_DIR', `  ${explicit}  `)

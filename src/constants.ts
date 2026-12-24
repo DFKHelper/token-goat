@@ -63,7 +63,8 @@ function devShmCwdDataDir(): string | undefined {
   try {
     cwd = fs.realpathSync(process.cwd())
   } catch {
-    cwd = process.cwd()
+    // A deleted working directory makes process.cwd() throw too, so this runs at import with no cwd to fall back on.
+    return undefined
   }
   if (!isUnderDevShm(cwd)) return undefined
 
