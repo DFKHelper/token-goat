@@ -38,12 +38,15 @@ const ANN_K_CEILING = 4096
 /** Past the ANN ceiling, so the retry schedule both overruns what sqlite-vec accepts and cannot reach the answer even at the largest scan it does accept. */
 const OUTSIDE_CHUNKS = ANN_K_CEILING + 104
 
+/** Filler rows of the answer's own project, farther than the answer. With OUTSIDE_CHUNKS out of project, the project must exceed OUTSIDE_CHUNKS / 7 (600) rows to hold more than EXACT_FIRST_MAX_SHARE of the index, so the ANN scan under test is taken rather than the exact project query. */
+const FILLER_CHUNKS = 620
+
 /** The one component the in-project vector differs by, which is therefore its exact L2 distance from the query. */
 const PERTURBATION = 0.01
 
 let TMP: string
 
-function seed(dbFile: string, opts: { withTarget: boolean }): ReturnType<typeof getDb> {
+function seed(dbFile: string, opts: { withTarget: boolean; filler?: boolean }): ReturnType<typeof getDb> {
   const db = getDb(path.join(TMP, dbFile))
   ensureEmbeddingProvenance(db)
   const chunkStmt = db.prepare('INSERT INTO chunks (file_path, start_line, end_line, text, kind) VALUES (?, ?, ?, ?, ?)')
@@ -60,6 +63,15 @@ function seed(dbFile: string, opts: { withTarget: boolean }): ReturnType<typeof 
       perturbed[0] = exact[0]! + PERTURBATION
       const target = chunkStmt.run('c:/rootA/only.ts', 1, 1, 'THE ONE ROOTA CHUNK', 'code')
       insertChunkVector(vecStmt, target.lastInsertRowid, perturbed)
+    }
+    if (opts.withTarget || opts.filler === true) {
+      // 2.0 from the query, beyond the 1.2 threshold the tests pass: counted toward the project's share, never a hit.
+      const far = [...exact]
+      far[0] = exact[0]! + 2
+      for (let i = 0; i < FILLER_CHUNKS; i++) {
+        const row = chunkStmt.run(`c:/rootA/filler${String(i)}.ts`, 1, 1, `rootA filler ${String(i)}`, 'code')
+        insertChunkVector(vecStmt, row.lastInsertRowid, far)
+      }
     }
   })()
 
@@ -143,7 +155,7 @@ describe.skipIf(!canExerciseVec0)('semantic search on an index past the ANN ceil
     // Re-ranking is not distance-only: it scores verbatim overlap and path priority, so which rows it is shown decides which row wins. A scan at full width can show it as many as VEC_MAX_K scoped rows, and a fallback that showed it MAX_OVER_FETCH would answer the same query differently for a reason unrelated to why the fallback was taken. Arithmetic rather than a judgement call about re-ranking's strength: ask for more results than the over-fetch can hold, and count what comes back.
     const wanted = MAX_OVER_FETCH + 20
     stubQueryVector()
-    const db = seed('pool-width.db', { withTarget: false })
+    const db = seed('pool-width.db', { withTarget: false, filler: true })
     const chunkStmt = db.prepare('INSERT INTO chunks (file_path, start_line, end_line, text, kind) VALUES (?, ?, ?, ?, ?)')
     const vecStmt = db.prepare('INSERT INTO chunk_vectors (rowid, embedding) VALUES (?, ?)')
     const perturbed = Array.from<number>({ length: DEFAULT_DIM }).fill(0.01)
