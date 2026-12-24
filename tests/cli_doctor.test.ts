@@ -1455,6 +1455,27 @@ describe('cli_doctor', () => {
       fs.writeFileSync(configPath, JSON.stringify({ version: 1, hooks }))
     }
 
+    it('warns about legacy inline tg-guard wrappers and recommends repair', () => {
+      const scriptPath = path.join(tempDir, 'token-goat-shim.js')
+      fs.writeFileSync(scriptPath, COPILOT_CLI_HOOK_SCRIPT)
+      const configPath = path.join(tempDir, 'token-goat.json')
+      writeConfig(configPath, {
+        preToolUse: [{
+          type: 'command',
+          powershell: "& 'node.exe' 'token-goat-shim.cjs' preToolUse 2>&1 | Tee-Object -Variable tgo | Out-Null; tg-guard-v5",
+          timeoutSec: 60,
+        }],
+      })
+
+      const result = checkCopilotCli(configPath, scriptPath)
+
+      expect(result?.status).toBe('warn')
+      expect(result?.message).toContain('tg-guard-*')
+      expect(result?.message).toContain('Tee-Object')
+      expect(result?.message).toContain('60s')
+      expect(result?.message).toContain('token-goat doctor --repair')
+    })
+
     describe.skipIf(process.platform !== 'win32')('PATHEXT PATH resolution', () => {
       function withWindowsPath<T>(binDir: string, run: () => T): T {
         const savedPath = process.env['PATH']

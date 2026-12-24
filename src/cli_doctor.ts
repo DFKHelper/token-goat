@@ -432,6 +432,25 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     }
   }
 
+  const inlineGuardEvents = Object.entries(config.hooks ?? {})
+    .filter(([, entries]) => Array.isArray(entries) && entries.some((entry) =>
+      [entry?.bash, entry?.powershell].some(
+        (command) => typeof command === 'string' && /\btg-guard-v\d+\b/i.test(command),
+      ),
+    ))
+    .map(([event]) => event)
+  if (inlineGuardEvents.length > 0) {
+    const configuredSec = config.hooks?.['preToolUse']?.[0]?.timeoutSec
+    const timeout = typeof configuredSec === 'number' && Number.isFinite(configuredSec) && configuredSec > 0
+      ? `${configuredSec}s`
+      : 'the configured'
+    return {
+      name,
+      status: 'warn',
+      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')}. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
+    }
+  }
+
   const preToolUseEntry = config.hooks?.['preToolUse']?.[0]
   const hasDirectExec =
     preToolUseEntry !== undefined &&

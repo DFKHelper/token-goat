@@ -19,11 +19,13 @@ import { rmInSandbox } from './helpers/sandbox-rm.js'
 // Lets one test force buildProjectMap()'s formatted output to be huge, so the briefing's over-budget truncation path (see the "keeps the surgical-read reminder ... when the briefing as a whole exceeds budget" test below) is actually exercised -- this real repo's own compact project map is far too small to trip BRIEFING_TARGET_TOKENS on its own. Fixed-size project maps (not derived from this repo's own live index) so both the over-budget path and the cache-ids-block regression path are exercised deterministically, regardless of the host machine's index state or repo size -- see cycle 121: a test that reads buildProjectMap()'s live output for this repo passes or fails depending on ambient index staleness, not on the actual budget-vs-reminder-size coupling being tested.
 let _hugeProjectMapOverride = false
 let _realisticProjectMapOverride = false
+let _formatProjectMapCalls = 0
 vi.mock('../src/baseline.js', async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>()
   return {
     ...original,
     formatProjectMap: (...args: unknown[]) => {
+      _formatProjectMapCalls++
       if (_hugeProjectMapOverride) {
         // Sized so map+reminder+report-contract alone fits BRIEFING_TARGET_TOKENS but map+cache-ids+reminder+report-contract does not -- exercises the "drop cache-ids first, keep the reminder and report contract" path specifically, not the further last-resort tail-trim fallback for a still-oversized map alone.
         return 'huge-project-map-line '.repeat(40)
@@ -423,6 +425,21 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
       }
     } finally {
       _hugeProjectMapOverride = false
+    }
+  })
+
+  it('skips project-map building for subagent_start roots with over 64 immediate entries', async () => {
+    const projectRoot = path.join(cwdSandbox, 'wide-parent')
+    fs.mkdirSync(projectRoot)
+    for (let index = 0; index < 65; index++) fs.mkdirSync(path.join(projectRoot, `child-${index}`))
+
+    _formatProjectMapCalls = 0
+    try {
+      const result = await runHook(buildEvent('subagent_start', { session_id: sessionId, cwd: projectRoot }))
+      expect(result.hookType).toBe('context')
+      expect(_formatProjectMapCalls).toBe(0)
+    } finally {
+      _formatProjectMapCalls = 0
     }
   })
 })

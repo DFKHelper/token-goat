@@ -297,8 +297,24 @@ describe('doctor auto-repair and embedding model checks', () => {
 
       const outdateEntry = (opts: { local?: boolean; projectRoot?: string } = {}): void => {
         const file = copilotCliConfigPath(opts)
-        const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { hooks: Record<string, Array<{ command: string }>> }
-        config.hooks['preToolUse'][0].command = STALE_COMMAND
+        const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { hooks: Record<string, Array<{ args?: string[] }>> }
+        const entry = config.hooks['preToolUse']?.[0]
+        if (entry === undefined) throw new Error('test fixture has no preToolUse entry')
+        entry.args = [...(entry.args ?? []), STALE_COMMAND]
+        fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
+      }
+
+      const outdateInlineGuardEntry = (opts: { local?: boolean; projectRoot?: string } = {}): void => {
+        const file = copilotCliConfigPath(opts)
+        const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { hooks: Record<string, Array<Record<string, unknown>>> }
+        const preToolUseEntries = config.hooks['preToolUse']
+        if (preToolUseEntries?.[0] === undefined) throw new Error('test fixture has no preToolUse entry')
+        preToolUseEntries[0] = {
+          type: 'command',
+          timeoutSec: 60,
+          bash: ': tg-guard-v5; stale-wrapper',
+          powershell: "'tg-guard-v5' | Out-Null; stale-wrapper",
+        }
         fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
       }
 
@@ -328,6 +344,27 @@ describe('doctor auto-repair and embedding model checks', () => {
         expect(wired.length).toBeGreaterThan(0)
         expect(wired.every((e) => e.current)).toBe(true)
         expect(fs.readFileSync(copilotCliConfigPath(), 'utf8')).not.toContain(STALE_COMMAND)
+      })
+
+      it('repairs legacy inline tg-guard wrappers with direct exec and args', async () => {
+        seedInstall()
+        outdateInlineGuardEntry()
+        expect(wiredCopilotHookWords().some((e) => !e.current)).toBe(true)
+
+        const result = await runDoctorRepair({ rootDir: projectRoot })
+
+        expect(result.errors).toEqual([])
+        expect(copilotRepairs(result.repairs)).toEqual(['Repaired Copilot CLI (user) hooks and shim'])
+        const repaired = JSON.parse(fs.readFileSync(copilotCliConfigPath(), 'utf8')) as {
+          hooks: Record<string, Array<Record<string, unknown>>>
+        }
+        const entry = repaired.hooks['preToolUse']?.[0]
+        if (entry === undefined) throw new Error('doctor repair removed the preToolUse entry')
+        expect(entry['exec']).toBeDefined()
+        expect(Array.isArray(entry['args'])).toBe(true)
+        expect(entry).not.toHaveProperty('bash')
+        expect(entry).not.toHaveProperty('powershell')
+        expect(wiredCopilotHookWords().every((e) => e.current)).toBe(true)
       })
 
       it('rewrites a stale project-scope shim and outdated entries and names the project repair', async () => {

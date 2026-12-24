@@ -1,4 +1,4 @@
-/** Copilot CLI install/uninstall wiring. Copilot's hook config is a standalone JSON file, one file per hook registration (not a shared/merge-heavy config like Codex's config.toml), confirmed against https://docs.github.com/en/copilot/reference/hooks-reference and https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks. Token-goat writes `{ "type": "command", "exec": "...", "args": [...] }` when a verified native client is available, and the shell-command fields `command`, `bash`, and `powershell` otherwise. The file is written to `.github/hooks/token-goat.json` (project scope) or `~/.copilot/hooks/token-goat.json` (user scope). Because the file is entirely token-goat's own (no other tool writes to a file named exactly `token-goat.json` in that directory), this follows pi_install.ts's simpler whole-file overwrite-on-diff pattern rather than Codex's parse/merge pattern -- there is nothing to merge into. It does, however, still `.bak` the config before overwriting it (like Codex/Gemini/OpenClaw), because Copilot's hooks schema supports per-entry fields token-goat writes only some of (`timeoutSec` and `allowedEnvVars` -- see HOOK_TIMEOUT_SEC and ALLOWED_ENV_VARS below) and never touches others of (`cwd`, `env`, `matcher` -- https://docs.github.com/en/copilot/reference/hooks-reference) that a user could plausibly hand-tune; since install always regenerates the whole file from scratch, a hand-edit would otherwise be silently destroyed with no recovery path. */
+/** Copilot CLI install/uninstall wiring. Hook configuration lives at `.github/hooks/token-goat.json` (project scope) or `~/.copilot/hooks/token-goat.json` (user scope). Hooks use direct `exec` and `args`: the verified native client when available, otherwise the absolute Node executable, shim, event, and optional entry path. The config is backed up before replacement to preserve user-edited fields. */
 import { registerHookShim, removeHookShimPointer, removeLegacyShimPointer } from '../hook_pointer.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -12,14 +12,14 @@ import {
   undoCreatedOnFailure,
 } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
-import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
-import { powershellHookLine } from '../process_util.js'
+import { removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
+import { plainWindowsPath } from '../process_util.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './copilot_cli.js'
 import { guardVersionOf } from '../hook_guard.js'
-import { verifiedInstall } from '../hook_selftest.js'
+import { directExecEntriesInText, verifiedInstall } from '../hook_selftest.js'
 import {
   nativeHookBinary,
-  nativeHookCommandLine,
+  nativeHookExecParts,
   refreshHookPointer,
   splitHookCommand,
   type WiredHookEntry,
@@ -162,16 +162,9 @@ function stripCopilotInstructionsBlock(p: string): boolean {
   return removed
 }
 
-// Cross-platform 'command' field (vs the also-supported bash/powershell-specific fields) -- confirmed as a valid entry shape in the hooks reference doc. The event name is passed as an explicit CLI arg (argv[2] on the shim's side), exactly like Codex's hookCommandFor(scriptPath, eventArg) -- the same shim script is registered under every event key, and nothing in Copilot's documented preToolUse/postToolUse input schema (sessionId/timestamp/cwd/ toolName/toolArgs) identifies which event fired, so the command line is the only place this bridge can encode it. Caught by dogfooding a real install + invocation before this was tested any other way.
 //
-// The interpreter is invoked via the absolute path to the Node binary that ran this installer (`process.execPath`, baked in at install time), not a bare `node` relying on PATH resolution -- confirmed live-production root cause of every tool call being denied with "(hook errored)" on Copilot CLI 1.0.68 (github/copilot-cli#4001): Copilot's `command`-type hooks fail closed, so if the environment it spawns them in doesn't resolve `node` on PATH, the hook process never launches, Copilot sees a failed process, and denies unconditionally. Quoted the same way as scriptPath below since the Node install path can also contain spaces (e.g. `C:\Program Files\nodejs\node.exe`). hookCommandFor is shared with codex_install.ts -- see util.ts.
 
-// The hooks reference doc (https://docs.github.com/en/copilot/reference/hooks-reference) confirms 'command' is only a cross-platform *fallback*: it's copied verbatim to 'bash' and 'powershell' when those fields are absent, and Copilot CLI runs 'powershell' by feeding the string directly to PowerShell as a script -- not via cmd.exe. hookCommandFor()'s output (a bare quoted-exe-then-quoted-args string, e.g. `"C:\...\node.exe" "...\shim.js" preToolUse ...`) is valid cmd.exe command-line syntax but is NOT valid PowerShell: two adjacent quoted string literals with no call operator is a parse error in PowerShell ("Unexpected token '"...\token-goat-shim.js"' in expression or statement"), confirmed live via Copilot CLI's own logged ParserError. Relying on 'command' alone meant every Windows install was silently broken -- the hook process never even started, Copilot's preToolUse fails *closed*, and every tool call got denied with "(hook errored)" regardless of PATH/absolute-path correctness (a distinct bug from the PATH-resolution class github/copilot-cli#4001 already fixed). Emitting an explicit 'powershell' entry built by powershellHookLine, prefixed with '&' (PowerShell's call operator, required to invoke a quoted path as a command rather than evaluate it as a string expression) and ending in the suffix that hands back the hook's own exit code, fixes this; 'bash' gets the same command text since POSIX shells don't need a call operator for a quoted path. 'command' is kept for older Copilot CLI builds that might not read 'bash'/'powershell'. Single-quoted via hookPowershellCommand rather than reusing hookCommandFor's double-quoted text: PowerShell expands `$name` and `$(...)` inside double quotes, and a dollar sign is legal in a Windows directory name, so an install run from such a directory would have that text evaluated on every hook invocation.
-function hookPowershellCommandFor(scriptPath: string, event: CopilotCliHookEvent): string {
-  return powershellHookLine(hookPowershellCommand(scriptPath, event))
-}
-
-// Copilot's own default (per its hooks reference doc) is 30s, and a killed-on-timeout preToolUse hook fails *open* (proceeds to normal permission flow), not closed -- so this is not itself a fix for the "(hook errored)" deny-all class (that's exclusively hookCommandFor's PATH hardening above). It exists for a narrower reason: a cold first invocation (bundle load + DB open, or a symlinked dev-clone mid `npm install`/`npm run build`) can plausibly exceed a 30s default, and every non-preToolUse event here (unlike preToolUse) has no documented fail-open timeout carve-out -- so a slow cold start on those still risks a "Killed after timeoutSec" error being logged for no real reason. Double Copilot's own default as cheap, harmless headroom.
+// limit: hook execution is capped at 60s; revisit if measured cold-start failures exceed that budget.
 const HOOK_TIMEOUT_SEC = 60
 
 /** Environment variables forwarded to hook processes by Copilot CLI. **VS Code ignores this field entirely** -- measured, not inferred. A probe hook run by VS Code 1.137.0 (2026-09-12) dumped its own `process.env` with the field set to exactly this list and again with the field absent: 122 keys both times, zero difference, and variables not on this list were present in both runs. So nothing in the VS Code path may assume the child environment is confined to these names; anything a VS Code hook needs from the environment has to be set by the shim itself (see `TOKEN_GOAT_VSCODE_HOOKS_DIR` in copilot_cli.ts, which is set that way for exactly this reason). Scope limit: this was measured for VS Code only. The field was written for the standalone Copilot CLI, which is untested here -- do not read the VS Code result as evidence about Copilot CLI. */
@@ -183,17 +176,23 @@ const ALLOWED_ENV_VARS = [
   'TOKEN_GOAT_LOG',
 ]
 
-/** The three command fields of one entry. With the native client wired, `bash` is quoted for the POSIX shell Copilot CLI and VS Code run it in off Windows, `powershell` for the PowerShell both run on Windows (VS Code: `powershell.exe -ExecutionPolicy Bypass -NoProfile -NoLogo -Command`), and `command`, the fallback older builds read and the string `doctor` launches with Node's `shell: true`, for that platform's default shell (cmd.exe on Windows), as the Node form's `command` already is. */
+/** Direct process arguments for the hook: use the native client when available, otherwise Node with the shim, event, and optional installer entry path. */
 export function copilotHookCommandsFor(
   scriptPath: string,
   event: CopilotCliHookEvent,
   opts: { sync?: boolean } = {},
-): { bash: string; powershell: string } {
-  const bin = nativeHookBinary(process.argv[1], opts)
-  const sh = nativeHookCommandLine('sh', bin, 'copilot_cli', scriptPath, event)
-  const ps = nativeHookCommandLine('powershell', bin, 'copilot_cli', scriptPath, event)
-  if (sh !== undefined && ps !== undefined) return { bash: sh, powershell: ps }
-  return { bash: hookCommandFor(scriptPath, event), powershell: hookPowershellCommandFor(scriptPath, event) }
+): { exec: string; args: string[] } {
+  const entryPath = process.argv[1]
+  const bin = nativeHookBinary(entryPath, opts)
+  const native = bin === undefined ? undefined : nativeHookExecParts(bin, 'copilot_cli', scriptPath, event, entryPath)
+  if (native !== undefined) return { exec: native.command, args: native.args }
+  const exec = plainWindowsPath(process.execPath)
+  const script = plainWindowsPath(scriptPath)
+  const entry = entryPath ? plainWindowsPath(entryPath) : undefined
+  return {
+    exec,
+    args: entry ? [script, event, entry] : [script, event],
+  }
 }
 
 /** Every entry in the Copilot CLI hook config token-goat owns at `opts`'s scope: direct `exec`/`args` words, or a `command` field split as that platform's default shell would (cmd.exe on Windows, sh elsewhere), plus whether the entry matches what this build writes for its event. Empty when the file is absent or does not parse. */
@@ -213,16 +212,20 @@ export function wiredCopilotHookWords(opts: CopilotCliScopeOptions = {}): WiredH
     for (const h of Array.isArray(entries) ? entries : []) {
       if (typeof h?.exec === 'string') {
         const args = Array.isArray(h.args) && h.args.every((arg: unknown) => typeof arg === 'string') ? h.args : undefined
-        // The direct exec form dies with its binary, so it is never what this build writes.
-        out.push({ words: [h.exec, ...(args ?? [])], current: false, guarded: false })
+        const current =
+          expected !== undefined &&
+          h.type === 'command' &&
+          h.exec === expected.exec &&
+          args !== undefined &&
+          args.length === expected.args.length &&
+          args.every((arg, index) => arg === expected.args[index])
+        out.push({ words: [h.exec, ...(args ?? [])], current, guarded: false })
         continue
       }
       const own =
         typeof h?.command === 'string' ? h.command : process.platform === 'win32' ? h?.powershell : h?.bash
       if (typeof own !== 'string') continue
-      const current =
-        expected !== undefined && h.command === undefined && h.bash === expected.bash &&
-        h.powershell === expected.powershell
+      const current = false
       const shell = typeof h?.command === 'string'
         ? (process.platform === 'win32' ? 'cmd' : 'sh')
         : (process.platform === 'win32' ? 'powershell' : 'sh')
@@ -299,6 +302,7 @@ export function installCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
   const result = undoCreatedOnFailure(copilotHooksFilePaths(hooksDir), () => verifiedInstall(
     [path.join(hooksDir, HOOKS_CONFIG_FILE)],
     () => installCopilotHooksFileUnverified(hooksDir, owner),
+    { directExecEntriesInText },
   ))
   // Refresh once the shim is kept: pointer copies reach only existing shims, and a rolled-back shim must not be named.
   refreshHookPointer(process.argv[1])
