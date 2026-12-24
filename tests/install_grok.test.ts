@@ -180,6 +180,22 @@ describe('isGrokInstalled / uninstallGrok', () => {
     expect(fs.existsSync(unrelatedPath)).toBe(true)
     expect(fs.readFileSync(unrelatedPath, 'utf8')).toBe('{"hooks":{}}\n')
   })
+
+  it('uninstallGrok throws when the config cannot be deleted instead of reporting nothing installed', () => {
+    // HAND-DERIVED: a directory at the config path makes unlink fail with a non-ENOENT error on every platform.
+    const result = installGrok()
+    fs.unlinkSync(result.configPath)
+    fs.mkdirSync(result.configPath)
+    expect(() => uninstallGrok()).toThrow()
+  })
+
+  it('uninstallGrok throws when the shim script cannot be deleted instead of reporting nothing installed', () => {
+    // HAND-DERIVED: a directory where the shim script belongs makes unlink fail with a non-ENOENT error on every platform.
+    const result = installGrok()
+    fs.unlinkSync(result.hookScriptPath)
+    fs.mkdirSync(result.hookScriptPath)
+    expect(() => uninstallGrok()).toThrow()
+  })
 })
 
 // --- shim script (GROK_HOOK_SCRIPT) behavior --- Mirrors tests/install_copilot_cli.test.ts's approach: run the embedded script as a standalone Node process exactly as Grok would (argv[2] = internal event arg, stdin = the raw hook payload JSON), and inspect what it writes to stdout / its exit code.

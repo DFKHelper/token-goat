@@ -699,7 +699,7 @@ export async function cmdUninstall(opts: {
     { flag: opts.openclaw === true, run: uninstallOpenclaw, label: 'OpenClaw integration', failure: 'report' },
     { flag: opts.copilot === true, run: () => (localScope ? uninstallCopilotCli({ local: true }) : uninstallCopilotCli()), label: 'Copilot CLI integration' },
     { flag: opts.opencode === true, run: uninstallOpencode, label: 'opencode plugin' },
-    { flag: opts.grok === true, run: uninstallGrok, label: 'Grok CLI integration' },
+    { flag: opts.grok === true, run: uninstallGrok, label: 'Grok CLI integration', failure: 'report' },
     { flag: opts.antigravity === true, run: uninstallAntigravity, label: 'Antigravity CLI integration' },
     { flag: opts.vscode === true, run: () => uninstallVscode(vscodeScopeFromFlags(opts)), label: 'VS Code MCP integration' },
     { flag: opts.visualstudio === true, run: () => uninstallVisualStudio({ project: opts.project === true }), label: 'Visual Studio MCP integration' },

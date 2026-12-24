@@ -7,8 +7,9 @@ import * as path from 'node:path'
 import {
   recordCreatedBy, removeCreatedBackups, removeCreatedTree, undoCreatedOnFailure,
 } from './created_configs.js'
-import { grokHooksDir, grokConfigPath, removeHookTargetFile } from '../purge.js'
+import { grokHooksDir, grokConfigPath, referenceReason, removeHookTargetFile } from '../purge.js'
 import { hookCommandFor, hookPowershellCommand, writeIfDifferent } from '../util.js'
+import { assertWriteInScope } from './project_scope_guard.js'
 import { powershellHookLine } from '../process_util.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
@@ -154,6 +155,21 @@ function installGrokFiles(): GrokInstallResult {
   return { configPath, hookScriptPath: scriptPath, alreadyInstalled: !scriptChanged && !forwarderChanged && !configChanged }
 }
 
+/** Remove one shim script: a config that still names it keeps it (removeHookTargetFile reports that); any other delete failure throws. */
+function removeGrokScript(p: string): boolean {
+  if (!fs.existsSync(p)) return false
+  if (referenceReason(p) !== undefined) return removeHookTargetFile(p)
+  assertWriteInScope(p)
+  try {
+    fs.unlinkSync(p)
+    return true
+  } catch (err) {
+    // ENOENT is already gone; any other failure leaves the script in place, so it is raised, not hidden.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw err
+  }
+}
+
 /** Remove the Grok CLI integration: deletes `token-goat.json` and the shim script. Returns true when at least one of the two was present and removed; false when nothing was installed (no writes occur in that case). */
 export function uninstallGrok(): boolean {
   const configPath = grokConfigPath()
@@ -163,11 +179,12 @@ export function uninstallGrok(): boolean {
   try {
     fs.unlinkSync(configPath)
     removedAny = true
-  } catch {
-    // Already absent; nothing to remove.
+  } catch (err) {
+    // ENOENT is already gone; any other failure leaves the config in place, so it is raised, not hidden.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
   }
   for (const p of [scriptPath, grokLegacyHookScriptPath()]) {
-    if (removeHookTargetFile(p)) removedAny = true
+    if (removeGrokScript(p)) removedAny = true
   }
   removeHookShimPointer([scriptPath, grokLegacyHookScriptPath()])
   // The timestamped backups of this config are token-goat's own litter, so they leave with it.
