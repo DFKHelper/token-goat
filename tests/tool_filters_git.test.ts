@@ -1558,6 +1558,50 @@ describe('GitPushFilter remote progress', () => {
   })
 })
 
+// Fixture provenance: HAND-DERIVED (dot and summary lines written by hand; rejection wording copied from the error-line test above; no real push capture on this host).
+describe('GitPushFilter dots then a push that did not land', () => {
+  const dots = '....  [ 50%]\n4 passed in 0.12s\n'
+  const rejected =
+    'To github.com:owner/repo.git\n' +
+    ' ! [rejected]  main -> main (non-fast-forward)\n' +
+    "error: failed to push some refs to 'github.com:owner/repo.git'\n" +
+    'hint: Updates were rejected because the remote contains work that you do not have locally.'
+
+  it('rejected push is not framed as pushed when the exit code is non-zero', () => {
+    const result = apply(gitPushFilter, dots + rejected, ['git', 'push'], { exitCode: 1 })
+    expect(result).not.toMatch(/^pushed /m)
+    expect(result).toContain(' ! [rejected]  main -> main (non-fast-forward)')
+    expect(result).toContain("error: failed to push some refs to 'github.com:owner/repo.git'")
+  })
+
+  it('rejected push is not framed as pushed when the exit code is unknown', () => {
+    const result = apply(gitPushFilter, dots + rejected, ['git', 'push'])
+    expect(result).not.toMatch(/^pushed /m)
+    expect(result).toContain(' ! [rejected]  main -> main (non-fast-forward)')
+    expect(result).toContain("error: failed to push some refs to 'github.com:owner/repo.git'")
+  })
+
+  it('blank-only hook line does not turn a good push into a dot summary', () => {
+    const good = '   \nTo github.com:owner/repo.git\n   7f3a1b2..9c4d5e6  main -> main'
+    const result = apply(gitPushFilter, good, ['git', 'push'])
+    expect(result).not.toMatch(/^pushed /m)
+    expect(result).toContain('   7f3a1b2..9c4d5e6  main -> main')
+  })
+
+  it('remote pull request link survives a good push that also has dots', () => {
+    const good =
+      '..........  [100%]\n' +
+      '10 passed in 1.02s\n' +
+      'To github.com:owner/repo.git\n' +
+      '   7f3a1b2..9c4d5e6  feat/new -> feat/new\n' +
+      "remote: Create a pull request for 'feat/new' on GitHub by visiting:\n" +
+      'remote:      https://github.com/owner/repo/pull/new/feat/new'
+    const result = apply(gitPushFilter, good, ['git', 'push'])
+    expect(result).toContain('https://github.com/owner/repo/pull/new/feat/new')
+    expect(result).toContain('7f3a1b2..9c4d5e6  feat/new -> feat/new')
+  })
+})
+
 // --------------------------------------------------------------------------- GitCommitFilter — CRLF warning stripping (postNormalise) ---------------------------------------------------------------------------
 
 describe('GitCommitFilter CRLF warning stripping', () => {

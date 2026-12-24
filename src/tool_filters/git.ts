@@ -1043,6 +1043,9 @@ export class GitCommitFilter extends GitBaseFilter {
 // --------------------------------------------------------------------------- GitPushFilter — "git push" ---------------------------------------------------------------------------
 
 const _GIT_PUSH_REF_RE = /^\s*(?:To\s|->|\+|\*|!|\s+[0-9a-f]+\.\.[0-9a-f]+)/
+// Text cues for a push that did not land: error:/fatal:, a remote error, or a rejected ref.
+const _GIT_PUSH_FAILURE_RE = /^\s*(?:error:|fatal:|remote:\s*error|!\s)|\[(?:remote )?rejected\]/i
+const _GIT_PUSH_REMOTE_INFO_RE = /^\s*remote:\s*\S/
 const _GIT_PUSH_TRACK_RE = /^Branch\s+'[^']+'\s+set\s+up\s+to\s+track/
 const _GIT_REMOTE_PROGRESS_RE =
   /^remote:\s+(?:Resolving deltas|Enumerating objects|Counting objects|Compressing objects|Writing objects):\s+\d+%/
@@ -1094,7 +1097,8 @@ const _BUNDLER_DONE_RE = new RegExp(
   'i',
 )
 
-const _PYTEST_DOT_LINE_RE = /^[.sF ]+(?:\[\s*\d+%\])?$/
+// At least one progress character, so a blank or space-only line is not a dot line.
+const _PYTEST_DOT_LINE_RE = /^ *[.sF][.sF ]*(?:\[\s*\d+%\])?$/
 const _PYTEST_SUMMARY_RE =
   /(\d+\s+(?:failed|passed|error(?:ed)?|warning)[,\s].*?(?:in\s+[\d:]+[smh.]+)?)/i
 
@@ -1182,7 +1186,7 @@ function _compressGitPushBundler(lines: string[]): string[] {
   return result
 }
 
-function _compressGitPush(stdout: string, stderr: string): string {
+function _compressGitPush(stdout: string, stderr: string, exitCode: number): string {
   const merged = stderr.trim() ? stdout.replace(/\s+$/, '') + '\n' + stderr.replace(/\s+$/, '') : stdout
   // splitlines() behaviour: handles both CRLF and LF
   let lines = merged.split(/\r?\n/)
@@ -1225,6 +1229,7 @@ function _compressGitPush(stdout: string, stderr: string): string {
     .map((ln) => ln.trim())
 
   const failed = pytestSummary ? pytestSummary.toLowerCase().includes('failed') : false
+  const pushFailed = exitCode !== 0 || lines.some((ln) => _GIT_PUSH_FAILURE_RE.test(ln))
 
   if (failed) {
     const kept: string[] = []
@@ -1270,10 +1275,19 @@ function _compressGitPush(stdout: string, stderr: string): string {
     return prefix + '\n' + kept.join('\n')
   }
 
+  if (pushFailed) {
+    // The push did not land: keep its error and rejection lines verbatim, never framed as pushed.
+    const body = lines.filter(
+      (ln) => ln.trim() !== '' && !_PYTEST_DOT_LINE_RE.test(ln) && ln.trim() !== pytestSummary,
+    )
+    return (pytestSummary ? [`pre-push ✔ ${pytestSummary}`] : []).concat(body).join('\n')
+  }
+
   // All tests passed — build 1-2 line summary.
   const parts: string[] = []
   if (pytestSummary) parts.push(`pre-push ✔ ${pytestSummary}`)
   if (pushLines.length) parts.push('pushed ' + pushLines.join(' | '))
+  parts.push(...lines.filter((ln) => _GIT_PUSH_REMOTE_INFO_RE.test(ln)).map((ln) => ln.trim()))
   return parts.length ? parts.join('\n') : lines.join('\n')
 }
 
@@ -1281,8 +1295,8 @@ export class GitPushFilter extends GitBaseFilter {
   readonly name = 'git-push'
   override readonly subcommands = new Set(['push'])
 
-  override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
-    return _compressGitPush(stdout, stderr)
+  override compress(stdout: string, stderr: string, exitCode: number, _argv: string[]): string {
+    return _compressGitPush(stdout, stderr, exitCode)
   }
 }
 
