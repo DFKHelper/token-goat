@@ -26,6 +26,7 @@ import { skillOutputsDir } from './skill_cache.js'
 import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
+import { GUARD_VERSION } from './hook_guard.js'
 import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, wiredClaudeHookWords } from './install.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { resolvePowerShell } from './shell.js'
@@ -372,6 +373,11 @@ export function checkCopilotHooksDirVersion(
   return notes.length > 0 ? { name, status: 'warn', message: notes.join('; ') } : null
 }
 
+/** True when a wrapper names a tg-guard-vN marker below GUARD_VERSION (a current one is not a finding). */
+function namesOlderGuardMarker(command: string): boolean {
+  return [...command.matchAll(/\btg-guard-v(\d+)\b/gi)].some((match) => Number(match[1]) < GUARD_VERSION)
+}
+
 /** Checks the installed Copilot CLI hook end-to-end: config is valid JSON with a preToolUse entry, the node binary baked into that entry's command still exists on disk (it goes stale after an nvm/fnm/volta node upgrade removes the old version -- a silent deny-all trigger, since Copilot's command hooks fail closed on a process that never launches), and running the exact command Copilot itself would run -- through a shell, the same win32 cmd.exe path Copilot uses -- against a synthetic preToolUse payload returns exit 0 and parseable JSON. Returns null (not a result) when Copilot CLI integration isn't installed: this is an opt-in feature, not a core component, so silence rather than a permanent 'warn' entry is correct for users who have never touched `--copilot`. The project scope is `<cwd>/.github/hooks`, which a cloned repository controls, so its command runs only when the created-configs ledger, kept outside the clone, records that an install on this machine wrote that config. */
 
 export function checkCopilotCli(configPath: string, scriptPath: string, scope: 'user' | 'project' = 'user', ctx?: ReadDenyContext): DoctorResult | null {
@@ -461,7 +467,7 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
   const inlineGuardEvents = Object.entries(config.hooks ?? {})
     .filter(([, entries]) => Array.isArray(entries) && entries.some((entry) =>
       [entry?.bash, entry?.powershell].some(
-        (command) => typeof command === 'string' && /\btg-guard-v\d+\b/i.test(command),
+        (command) => typeof command === 'string' && namesOlderGuardMarker(command),
       ),
     ))
     .map(([event]) => event)
@@ -473,7 +479,7 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     return {
       name,
       status: 'warn',
-      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')}. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
+      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')} from an older token-goat build. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
     }
   }
   const hasNulDirectEntry = hasDirectExec && (

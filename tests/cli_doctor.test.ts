@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import { checkConfigValid, checkInstall, checkDiskSpace, checkCopilotCli, checkHookShim, checkCompactionChannel, checkHookLatency, checkTsCompiler, checkTreeSitter, runDoctor, runDoctorAndExit } from '../src/cli_doctor.js'
+import { GUARD_VERSION } from '../src/hook_guard.js'
 import { checkDbExists, checkSymbolCount, checkEmbeddingCoverage, checkParserFreshness, checkDirtyQueueHealth, dbCategoryBreakdown } from '../src/cli_doctor_index.js'
 import { checkMcpProcessHealth, isTokenGoatResidentProcess, processListOutput, readWindowsProcesses, type ProcessInfo } from '../src/cli_doctor_process.js'
 import { checkGlobalMcpConfig } from '../src/cli_doctor_platforms.js'
@@ -1463,7 +1464,7 @@ describe('cli_doctor', () => {
       writeConfig(configPath, {
         preToolUse: [{
           type: 'command',
-          powershell: "& 'node.exe' 'token-goat-shim.cjs' preToolUse 2>&1 | Tee-Object -Variable tgo | Out-Null; tg-guard-v5",
+          powershell: `& 'node.exe' 'token-goat-shim.cjs' preToolUse 2>&1 | Tee-Object -Variable tgo | Out-Null; tg-guard-v${GUARD_VERSION - 1}`,
           timeoutSec: 60,
         }],
       })
@@ -1471,6 +1472,7 @@ describe('cli_doctor', () => {
       const result = checkCopilotCli(configPath, scriptPath)
 
       expect(result?.status).toBe('warn')
+      expect(result?.message).toContain('older token-goat')
       expect(result?.message).toContain('tg-guard-*')
       expect(result?.message).toContain('Tee-Object')
       expect(result?.message).toContain('60s')
