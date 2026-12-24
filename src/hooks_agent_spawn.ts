@@ -116,6 +116,8 @@ function cachedProjectMapBriefing(projectRoot: string): string {
 
   const map = buildProjectMap(root, { compact: true })
   const text = formatProjectMap(map, map.compact)
+  // A failed symbol read is shown to this spawn but never stored, so the next spawn builds the map again.
+  if (map.topSymbolsFailed === true) return text
   const entry = { createdAt: Date.now(), text }
   rememberProjectMapBriefing(root, entry)
   writeDiskProjectMapBriefing(root, entry)

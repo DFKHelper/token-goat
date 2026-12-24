@@ -286,7 +286,7 @@ export interface HintStatsConfig {
   min_sample_size: number
 }
 
-/** Config for semantic search's path-priority reranking (rerankHits in embeddings.ts): a multiplier applied to a hit's distance so live source wins ties/near-ties against stale or archival prose (a design doc in docs/, an old plan under plans/, an archive/ folder, a CHANGELOG entry, a *.bak file), which otherwise frequently outranks the actual implementing code purely on vector similarity. Multiplier only, never a hard filter -- a genuinely much better archival match can still surface. Set a weight to 1.0 to disable its penalty entirely, e.g. for a project with a genuinely live `plans/` directory. */
+/** Config for semantic search's path-priority reranking (rerankHits in semantic_query.ts): a multiplier applied to a hit's distance so live source wins ties/near-ties against stale or archival prose (a design doc in docs/, an old plan under plans/, an archive/ folder, a CHANGELOG entry, a *.bak file), which otherwise frequently outranks the actual implementing code purely on vector similarity. Multiplier only, never a hard filter -- a genuinely much better archival match can still surface. Set a weight to 1.0 to disable its penalty entirely, e.g. for a project with a genuinely live `plans/` directory. */
 export interface SemanticConfig {
   archive_weight: number
   docs_weight: number

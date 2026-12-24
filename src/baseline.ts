@@ -29,6 +29,8 @@ export interface ProjectMap {
   // True when {@link walkProject} hit a traversal ceiling, making `fileCount` and `languages` lower bounds rather than totals. Optional so existing hand-built ProjectMap literals need no change, and absent means the walk completed, which is what every producer other than a capped walk means.
   readonly fileCountTruncated?: boolean
   readonly languages: Record<string, number>
+  // True when the top-symbols read failed: an empty topSymbols is then a fault, not an unindexed project.
+  readonly topSymbolsFailed?: boolean
   readonly topSymbols: SymbolEntry[]
   // Empty when the map is compact and the caller only renders it as text: the compact rendering never shows recent files, so {@link buildProjectMap} skips the per-file stat that would rank them.
   readonly recentFiles: string[]
@@ -238,14 +240,14 @@ export function buildTopSymbolsSql(excluded: readonly ExcludedSymbol[] = []): st
                   top.body_len DESC`
 }
 
-function fetchTopSymbols(limit: number, dbPath: string, rootDir: string): SymbolEntry[] {
+function fetchTopSymbols(limit: number, dbPath: string, rootDir: string): { symbols: SymbolEntry[]; failed: boolean } {
   try {
     const db = getDb(dbPath)
     // Bind order follows the SQL text: the symbols filter's bounds, then the refs aggregate's.
     const bounds = projectScopeClause('file_path').params(rootDir)
     const excluded = filePrivateExclusions(db, rootDir)
     const rows = db.prepare(buildTopSymbolsSql(excluded)).all(...bounds, ...bounds, limit) as TopSymbolRow[]
-    return rows.map((r) => ({
+    const symbols = rows.map((r) => ({
       filePath: r.file_path,
       name: r.name,
       kind: r.kind,
@@ -255,8 +257,11 @@ function fetchTopSymbols(limit: number, dbPath: string, rootDir: string): Symbol
       docstring: r.docstring ?? '',
       parent: r.parent ?? '',
     }))
-  } catch {
-    return []
+    return { symbols, failed: false }
+  } catch (e) {
+    // No symbols table means never indexed (an empty map, as before); any other error is a failed read.
+    const message = e instanceof Error ? e.message : ''
+    return { symbols: [], failed: !/no such table:/i.test(message) }
   }
 }
 
@@ -411,7 +416,7 @@ export function buildProjectMap(
   // Auto-switch to the compact rendering once a project's file count crosses repomap.compact_file_threshold, even when the caller didn't pass --compact -- keeps the default `map`/`baseline` output within a sane token budget on large repos without requiring every large-project user to remember the flag.
   const compact = opts.compact === true || files.length > config.repomap.compact_file_threshold
   const symbolLimit = compact ? 10 : 30
-  const topSymbols = fetchTopSymbols(symbolLimit, globalDbPath(), root)
+  const topSymbolsRead = fetchTopSymbols(symbolLimit, globalDbPath(), root)
 
   // Recent files: most-recently-modified source files, capped for the summary.
   const recentFiles = compact && opts.emitsJson !== true ? [] : files
@@ -433,7 +438,8 @@ export function buildProjectMap(
     fileCount: files.length,
     fileCountTruncated: truncated,
     languages,
-    topSymbols,
+    topSymbols: topSymbolsRead.symbols,
+    topSymbolsFailed: topSymbolsRead.failed,
     recentFiles,
     compact,
   }

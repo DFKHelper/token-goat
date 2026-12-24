@@ -11,7 +11,9 @@ import { recordBashOutput, MAX_OUTSTANDING_AGENT_SPAWNS, getOutstandingAgentSpaw
 import { getBashOutput } from '../src/bash_output_cache.js'
 import { getMcpOutput, mcpHash, mcpOutputId } from '../src/mcp_cache.js'
 import { summarize } from '../src/stats.js'
-import { _resetDataDirCacheForTesting, dataDirForHome } from '../src/constants.js'
+import { _resetDataDirCacheForTesting, dataDir, dataDirForHome, globalDbPath } from '../src/constants.js'
+import { getDb } from '../src/db.js'
+import { normalizePath } from '../src/paths.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import { collapseFencedBlocks, dedupeFencedBlocks, collapseBlankRunsInFences, parseAgentDefinition, findRestrictedAgentNames } from '../src/hooks_agent_spawn.js'
 import { CAN_JUNCTION } from './helpers/can-symlink.js'
@@ -50,6 +52,35 @@ vi.mock('../src/baseline.js', async (importOriginal) => {
         ].join('\n')
       }
       return (original['formatProjectMap'] as (...a: unknown[]) => string)(...args)
+    },
+  }
+})
+
+// Lets one test make the next top-symbols query fail with a locked-database error, through the real query path in fetchTopSymbols.
+let _failSymbolQueryOnce = false
+vi.mock('../src/db.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>()
+  const realGetDb = original['getDb'] as (dbPath: string, opts?: unknown) => object
+  return {
+    ...original,
+    getDb: (dbPath: string, opts?: unknown) => {
+      const db = realGetDb(dbPath, opts)
+      if (!_failSymbolQueryOnce) return db
+      return new Proxy(db, {
+        get: (target: object, prop: string | symbol): unknown => {
+          if (prop === 'prepare') {
+            return (sql: string): unknown => {
+              if (_failSymbolQueryOnce && /\bsymbols\b/.test(sql)) {
+                _failSymbolQueryOnce = false
+                throw new Error('database is locked')
+              }
+              return (target as { prepare: (s: string) => unknown }).prepare(sql)
+            }
+          }
+          const value = Reflect.get(target, prop, target) as unknown
+          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+        },
+      })
     },
   }
 })
@@ -425,6 +456,74 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
     } finally {
       _hugeProjectMapOverride = false
     }
+  })
+})
+
+// Provenance: the payload shapes are the ones used by the Claude Code and Copilot CLI tests in this file (tool_name 'Agent' and 'task'); the seeded symbol row is HAND-DERIVED.
+describe('Project map briefing when the top-symbols query fails', () => {
+  // dataDir() is cached per worker, so point it at this test's own root and restore it after.
+  let prevLocal: string | undefined
+  let prevXdg: string | undefined
+  beforeEach(() => {
+    prevLocal = process.env['LOCALAPPDATA']
+    prevXdg = process.env['XDG_DATA_HOME']
+    const dataRoot = dataDirForHome(tmpHome)
+    const envRoot = process.platform === 'win32' ? path.dirname(path.dirname(dataRoot)) : path.dirname(dataRoot)
+    process.env['LOCALAPPDATA'] = envRoot
+    process.env['XDG_DATA_HOME'] = envRoot
+    _resetDataDirCacheForTesting()
+  })
+  afterEach(() => {
+    if (prevLocal === undefined) delete process.env['LOCALAPPDATA']
+    else process.env['LOCALAPPDATA'] = prevLocal
+    if (prevXdg === undefined) delete process.env['XDG_DATA_HOME']
+    else process.env['XDG_DATA_HOME'] = prevXdg
+    _resetDataDirCacheForTesting()
+  })
+  const diskEntries = (): string[] => {
+    const dir = path.join(dataDir(), 'cache', 'project-map-briefing')
+    return fs.existsSync(dir) ? fs.readdirSync(dir) : []
+  }
+  const seedHotFn = (root: string): void => {
+    getDb(globalDbPath())
+      .prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(`${normalizePath(root)}/a.ts`, 'hotFn', 'function', 1, 1, 'export function hotFn() { return 1 }', '')
+  }
+  const spawnPrompt = async (toolName: string, prompt: string): Promise<string> => {
+    const result = await runHook(buildEvent('pre_tool_use', { tool_name: toolName, tool_input: { prompt, description: 'Briefing' }, session_id: sessionId }))
+    expect(result.hookType).toBe('rewriteInput')
+    return result.hookType === 'rewriteInput' ? String(result.updatedInput['prompt']) : ''
+  }
+
+  it.each([
+    ['Claude Code', 'Agent'],
+    ['Copilot CLI', 'task'],
+  ])('%s spawn: a failed symbol query is shown once, not cached, so the next spawn holds the symbols', async (_shape, toolName) => {
+    seedHotFn(process.cwd())
+    _failSymbolQueryOnce = true
+    try {
+      const first = await spawnPrompt(toolName, 'Map the repo.')
+      expect(first).toContain('## Session briefing')
+      expect(first).not.toContain('- hotFn (function)')
+      expect(diskEntries()).toEqual([])
+      const second = await spawnPrompt(toolName, 'Map the repo again.')
+      expect(second).toContain('- hotFn (function)')
+    } finally {
+      _failSymbolQueryOnce = false
+    }
+  })
+
+  it.each([
+    ['Claude Code', 'Agent'],
+    ['Copilot CLI', 'task'],
+  ])('%s spawn: an unindexed project (query succeeds with no rows) keeps its briefing cached in memory and on disk', async (_shape, toolName) => {
+    const first = await spawnPrompt(toolName, 'Map the repo.')
+    expect(first).toContain('none — no files indexed')
+    expect(diskEntries()).toHaveLength(1)
+    seedHotFn(process.cwd())
+    const second = await spawnPrompt(toolName, 'Map the repo again.')
+    expect(second).not.toContain('- hotFn (function)')
+    expect(diskEntries()).toHaveLength(1)
   })
 })
 
