@@ -8,9 +8,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { commandHashSync } from '../src/bash_output_cache.js'
 import { runBundle, tgIsolatedEnv } from './helpers/bundle.js'
 
-// CAPTURE: the literal `additionalContext` emitted by `node dist/token-goat.mjs hook post_tool_use` for tool_name Bash, command `npm test`, tool_response `{stdout, exitCode: 1}` with a 16KB body, run 2026-09-20 against an isolated TOKEN_GOAT_HOME. Only the id varies between runs.
+// CAPTURE: the literal `additionalContext` emitted by `node dist/token-goat.mjs hook post_tool_use` for tool_name Bash, command `npm test`, tool_response `{stdout, exitCode: 1}` with a 16KB body, run 2026-12-24 against an isolated TOKEN_GOAT_HOME (the suffix below is the `--full` form it printed). Only the id varies between runs.
 const NOTICE_PREFIX = '[token-goat] Tests failed. Run `token-goat bash-output '
-const NOTICE_SUFFIX = ' | token-goat failures` to see just the failing blocks instead of the full output.'
+const NOTICE_SUFFIX = ' --full | token-goat failures` to see just the failing blocks instead of the full output.'
 
 // HAND-DERIVED: two distinct bodies for the same command, each comfortably past bash_compress.cache_min_bytes (512) so the store floor is never what this test is measuring. The marker line is what tells the two apart on recall.
 function body(tag: string): string {
