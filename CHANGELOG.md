@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **`session-audit` no longer hangs on a named pipe whose name ends in `.jsonl`.** Before, a FIFO or socket with that name in the transcript folder blocked the audit forever on its first open. Now the audit leaves such an entry out. A broken link with that name is left out too, without an error, and a link to a regular transcript is still counted.
 - **Upgrading re-parses and re-embeds each indexed file once, in the background.** This release changes the parser and embedding fingerprints, so after upgrading the background worker parses each indexed file again and rebuilds its embeddings. No command is needed.
 - **Files the worker cannot read keep their queued paths.** Before, a queue file that stayed unreadable through every retry was set aside with no log line, and the files it named kept stale symbols. Now the worker logs the file by name, retries it on later drain cycles, and requeues its paths once it is readable. When a project root is known, it also queues a reconcile sweep of that root.
 - **Concurrent index runs no longer leave a file's stored vectors stale.** Another run could commit a file between one run reading that file's prior row and writing the file, leaving the stored vectors stale. The prior row is now read inside the same write transaction, so the stored vectors match the rows written beside them.

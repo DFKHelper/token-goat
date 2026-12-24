@@ -569,6 +569,19 @@ interface PerCallUsage {
   output: number
 }
 
+/** Whether a `*.jsonl` entry is safe to open: a file, a directory (kept as before), or a link to a file. */
+function isListableTranscript(full: string, entry: fs.Dirent): boolean {
+  if (entry.isFile() || entry.isDirectory()) return true
+  // A FIFO, socket or device would block the audit's open, so it is left out.
+  if (!entry.isSymbolicLink()) return false
+  try {
+    return fs.statSync(full).isFile()
+  } catch {
+    // A broken link has nothing to read.
+    return false
+  }
+}
+
 /** List every `*.jsonl` transcript under `corpusDir` (one level of project dirs, plus loose files, or a single file). */
 export function listCorpusTranscripts(corpusDir: string): string[] {
   if (!fs.existsSync(corpusDir)) return []
@@ -586,7 +599,7 @@ export function listCorpusTranscripts(corpusDir: string): string[] {
     for (const entry of entries) {
       const full = path.join(dir, entry.name)
       if (entry.name.endsWith('.jsonl')) {
-        found.push(full)
+        if (isListableTranscript(full, entry)) found.push(full)
       } else if (entry.isDirectory()) {
         let inner: fs.Dirent[]
         try {

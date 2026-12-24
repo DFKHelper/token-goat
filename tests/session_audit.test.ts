@@ -1,14 +1,21 @@
 /** Coverage for `token-goat session-audit` (src/session_audit.ts): corpus-wide token attribution over Claude Code JSONL transcripts. The fixture below is hand-written JSONL literals and every expected number is derived by hand from those literals, independently of the implementation: usage totals are the arithmetic sums of the usage objects written into the fixture, byte counts are counted off the literal strings, and est-token values are chars/3+1 computed on paper (12 bytes -> 5, 16 -> 6, 35 -> 12, 3 -> 2, 5 -> 2). The load-bearing case is usage deduplication: Claude Code writes one JSONL line per streamed content block, and every line of one API response repeats the same message.id and usage (confirmed empirically: 24,610 assistant lines, 13,263 unique ids in one real transcript). The fixture carries two lines sharing msg_A: summed per line the input total would be 1,200; counted per response it is 600. The distinct-id control (msg_A + msg_B => apiCalls 2) guards the over-fix direction: dedup keyed on anything coarser than message.id would collapse them. */
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { EstimatedAttribution, MeasuredUsage } from '../src/session_audit.js'
 import { auditSessionCorpus, computeCalibration, listCorpusTranscripts } from '../src/session_audit.js'
 import { formatSessionAudit } from '../src/session_audit_report.js'
 import { runBatched, stopBatchCli } from './helpers/batch-cli.js'
+
+// Passthrough readdirSync so one row can script the next listing; every other call reads the real disk.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>()
+  return { ...actual, readdirSync: vi.fn(actual.readdirSync) }
+})
 
 const L1 = '{"type":"assistant","message":{"id":"msg_A","role":"assistant","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":40},"content":[{"type":"text","text":"Hello world!"}]}}'
 const L2 = '{"type":"assistant","message":{"id":"msg_A","role":"assistant","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":40},"content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}]}}'
@@ -47,6 +54,70 @@ describe('listCorpusTranscripts', () => {
   it('finds transcripts at every depth, including <session>/subagents ones, and treats a directory named *.jsonl as a candidate', () => {
     const files = listCorpusTranscripts(corpusDir)
     expect(files).toEqual([path.join(corpusDir, 'C--Projects-example', 'session-1.jsonl'), path.join(corpusDir, 'C--Projects-example', 'aaaa-session-uuid', 'subagents', 'agent-1.jsonl'), path.join(corpusDir, 'bad.jsonl')].sort())
+  })
+})
+
+function withScratchDir(prefix: string, body: (dir: string) => void): void {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  try {
+    body(dir)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** Whether this process may create symlinks: Windows needs developer mode or the symlink privilege, and the rows that need one skip without it. */
+function symlinksAllowed(): boolean {
+  let allowed = true
+  withScratchDir('tg-session-audit-probe-', (dir) => {
+    try {
+      fs.symlinkSync(path.join(dir, 'target.txt'), path.join(dir, 'link.txt'))
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EPERM') throw err
+      allowed = false
+    }
+  })
+  return allowed
+}
+
+const SYMLINKS_ALLOWED = symlinksAllowed()
+
+describe('listCorpusTranscripts entry types', () => {
+  afterEach(() => {
+    vi.mocked(fs.readdirSync).mockRestore()
+  })
+
+  // HAND-DERIVED: a FIFO Dirent built from Node's Dirent contract (isFIFO true; file, directory and link predicates false).
+  it('leaves a FIFO named *.jsonl out of the listing (stubbed Dirent, nothing opened)', () => {
+    withScratchDir('tg-session-audit-stub-', (dir) => {
+      const fifo = { name: 'pipe.jsonl', isFile: () => false, isDirectory: () => false, isSymbolicLink: () => false, isFIFO: () => true }
+      vi.mocked(fs.readdirSync).mockImplementationOnce((() => [fifo]) as unknown as typeof fs.readdirSync)
+      expect(listCorpusTranscripts(dir)).toEqual([])
+    })
+  })
+
+  it.skipIf(process.platform === 'win32')('leaves a real FIFO named *.jsonl out of the listing, never opened', () => {
+    withScratchDir('tg-session-audit-fifo-', (dir) => {
+      // HAND-DERIVED: mkfifo creates a named pipe; the test lists the directory and never opens the pipe.
+      execFileSync('mkfifo', [path.join(dir, 'pipe.jsonl')])
+      expect(listCorpusTranscripts(dir)).toEqual([])
+    })
+  })
+
+  it.skipIf(!SYMLINKS_ALLOWED)('keeps a symlink to a regular transcript in the listing', () => {
+    withScratchDir('tg-session-audit-link-', (dir) => {
+      fs.writeFileSync(path.join(dir, 'target.txt'), 'target\n')
+      fs.symlinkSync(path.join(dir, 'target.txt'), path.join(dir, 'linked.jsonl'))
+      expect(listCorpusTranscripts(dir)).toEqual([path.join(dir, 'linked.jsonl')])
+    })
+  })
+
+  // HAND-DERIVED: a link whose target was never created; statSync on it throws ENOENT.
+  it.skipIf(!SYMLINKS_ALLOWED)('leaves a broken link named *.jsonl out of the listing without throwing', () => {
+    withScratchDir('tg-session-audit-broken-', (dir) => {
+      fs.symlinkSync(path.join(dir, 'missing.txt'), path.join(dir, 'broken.jsonl'))
+      expect(listCorpusTranscripts(dir)).toEqual([])
+    })
   })
 })
 
