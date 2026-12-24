@@ -505,6 +505,8 @@ describe('Project map briefing when the top-symbols query fails', () => {
       const first = await spawnPrompt(toolName, 'Map the repo.')
       expect(first).toContain('## Session briefing')
       expect(first).not.toContain('- hotFn (function)')
+      expect(first).toContain('## Top symbols: unavailable')
+      expect(first).not.toContain('no files indexed')
       expect(diskEntries()).toEqual([])
       const second = await spawnPrompt(toolName, 'Map the repo again.')
       expect(second).toContain('- hotFn (function)')

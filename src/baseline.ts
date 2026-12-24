@@ -470,6 +470,10 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
       const loc = formatSymbolLocation(displaySafeText(toDisplayPath(map.rootDir, s.filePath)), s.lineStart, s.lineEnd)
       lines.push(redactReadText(`- ${displaySafeText(s.name)} (${displaySafeText(s.kind)}) — ${loc}`))
     }
+  } else if (map.topSymbolsFailed === true) {
+    // A failed read says nothing about the index, so it must not send the reader off to reindex.
+    lines.push('')
+    lines.push('## Top symbols: unavailable — the index could not be read just now; retry with `token-goat map --compact`')
   } else {
     // Reuses checkSymbolCount's wording (cli_doctor_index.ts) for the same empty-index condition, so a `map` against an unindexed project says so instead of silently omitting the whole section -- otherwise the missing heading reads as "this project has no notable symbols" rather than "this project has never been indexed". The command is built by suggestedIndexCommand rather than hardcoded: a bare `token-goat index .` refuses outright in a non-git folder, which is exactly the case this branch fires in most, so the hardcoded form printed a command that could not run as shown.
     lines.push('')
