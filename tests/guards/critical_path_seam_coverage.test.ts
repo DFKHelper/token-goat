@@ -85,6 +85,12 @@ const DECISIONS: Record<string, Decision> = {
   'src/parser.ts::indexFileEmbeddings::onError': {
     coveredBy: { test: 'tests/embed_sha_gate.test.ts', marker: 'indexFileEmbeddings(file, dbPath, sha ?? undefined)' },
   },
+  'src/worker.ts::staleShmPathsToRemove::dropped': {
+    coveredBy: {
+      test: 'tests/dev_shm_indexing.test.ts',
+      marker: 'removes an indexed /dev/shm row with its symbols and queues nothing for it',
+    },
+  },
   'src/parser.ts::setTreeSitterCoreForTesting': {
     coveredBy: {
       test: 'tests/worker.test.ts',

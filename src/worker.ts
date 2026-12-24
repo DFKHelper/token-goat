@@ -1024,12 +1024,13 @@ const EMBED_BACKLOG_BATCH = 50
 const EMBED_BACKLOG_SCAN = 1000
 
 /** Put up to {@link EMBED_BACKLOG_BATCH} files whose embedding is not current back on the dirty queue, reading from after `cursor` in path order, and return where the next cycle resumes, or null once the walk is done. Embedding is queued in this process's memory while the drain moves on (see makeIndexer), so a worker that stops with a backlog loses it: a SIGTERM waits five seconds for embeds in flight and no longer, and on Windows, where `worker stop` terminates the process outright, nothing waits at all. Every file it drops keeps a NULL `embed_sha`, which no later drain revisits, because a drain only sees files something touches again. That left 25,840 of one project's 27,051 files out of 'semantic' after a single large reindex. A stamp that the configuration has since overtaken is the same backlog by another route: turning embeddings back on leaves every `disabled:` stamp stale, and raising indexing.large_file_symbol_only_kb leaves every `oversize:` stamp taken under the old value stale, and neither is revisited either. So the test is makeIndexer's own freshness gate, {@link isEmbedFresh} under the current configuration, and each file it rejects takes makeIndexer's ordinary path, where an unchanged file skips the reparse and goes straight to the embed. The worker loop does not call it while embeddings are off or their dependencies are missing: every file would only be stamped `disabled:` or `unavailable:`, which reads each one for no result, and the stamp it replaces already answers `semantic` the same way. Switching them back on starts the walk again from the top, because every file indexed in between owes an embed wherever the walk had got to. The cursor only moves forward, so a file whose embed fails every time is tried once per worker start rather than on every idle cycle. */
-function requeueStaleEmbeddings(dir: string, cursor: string): string | null {
+export function requeueStaleEmbeddings(dir: string, cursor: string): string | null {
   const indexing = loadConfig().indexing
   const db = getDb(path.join(dir, 'global.db'))
   const symbolOnlyKb = indexing?.large_file_symbol_only_kb ?? 0
   const maxChunks = indexing?.max_chunks_per_file ?? 0
   const rows = db.prepare('SELECT path, sha, embed_sha FROM files WHERE path > ? ORDER BY path LIMIT ?').all(cursor, EMBED_BACKLOG_SCAN) as Array<{ path: string; sha: string; embed_sha: string | null }>
+  const shmDropped = new Set(staleShmPathsToRemove(rows.map((row) => row.path), dir))
   const owed: string[] = []
   // One per cycle, so a project with every file stamped `disabled:` costs one config read per cycle rather than one per row.
   const embedPolicy = embedPolicyResolver()
@@ -1041,7 +1042,12 @@ function requeueStaleEmbeddings(dir: string, cursor: string): string | null {
       break
     }
     resumeAfter = row.path
-    if (isDroppedFromQueue(row.path, dir) || isUnderSystemTemp(row.path) || isEmbedFresh(row.embed_sha ?? undefined, row.sha, true, true, symbolOnlyKb, maxChunks)) continue
+    // A /dev/shm row no drain can index would keep serving its old content, so it goes with its symbols, chunks and embeddings.
+    if (shmDropped.has(row.path)) {
+      removeFileFromIndex(db, row.path)
+      continue
+    }
+    if (isUnderSystemTemp(row.path) || isEmbedFresh(row.embed_sha ?? undefined, row.sha, true, true, symbolOnlyKb, maxChunks)) continue
     // A project whose `.token-goat.toml` turns embeddings off owes none, for the reason this sweep does not run while they are off everywhere: queuing its files would only stamp them `disabled:`, which answers `semantic` as the stamp it replaces does. Reading the setting from the daemon's working directory instead re-embedded every file `token-goat index` had just stamped disabled in that project.
     if (!embedPolicy(row.path).embeddingsEnabled) continue
     // The drain prunes a queued path that is not on disk, and a file on a drive that is only unmounted is not on disk either; deciding that a root is gone is sweepKnownRoots' job, behind its grace period.
@@ -1053,6 +1059,11 @@ function requeueStaleEmbeddings(dir: string, cursor: string): string | null {
   if (!appendToDirtyQueue(dir, ...owed)) return cursor
   if (handedBack) return resumeAfter ?? cursor
   return owed.length === EMBED_BACKLOG_BATCH || rows.length === EMBED_BACKLOG_SCAN ? resumeAfter : null
+}
+
+/** The indexed paths the stale-embed walk removes: those the queue filter drops, which no drain can index. Pure over its inputs, so the choice is testable on every platform. */
+export function staleShmPathsToRemove(paths: readonly string[], dir: string, dropped: (filePath: string, queueDir: string) => boolean = isDroppedFromQueue): string[] {
+  return paths.filter((filePath) => dropped(filePath, dir))
 }
 
 /** Whether an embed could be written now: the index exists, the configuration has not turned embeddings off, their dependencies load, and the model is on disk or may be downloaded. Both probes behind the dependency check are cached, so asking on every idle cycle costs two small config reads and a stat of the model files. */

@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { cmdIndex } from '../src/cli.js'
 import { closeDb, getDb } from '../src/db.js'
+import { dirtyQueuePathFor } from '../src/dirty_queue.js'
 import { appendDirtyPath, dirtyQueuePath, enqueueDirtyPathsSafe } from '../src/hooks_index.js'
 import { indexFileSync } from '../src/parser.js'
+import { requeueStaleEmbeddings, staleShmPathsToRemove } from '../src/worker.js'
 
 let testRoot: string | undefined
 let testDbPath: string | undefined
@@ -63,5 +65,30 @@ describe('persistent indexing of /dev/shm paths', () => {
 
     await expect(cmdIndex('/dev/shm', { dbPath })).rejects.toThrow('/dev/shm root')
     expect(fs.existsSync(dbPath)).toBe(false)
+  })
+})
+
+describe('the stale-embed walk drops indexed /dev/shm rows the queue can never index', () => {
+  it('selects exactly the paths the queue filter drops, on every platform', () => {
+    // HAND-DERIVED: stub filter; the real one is isDroppedFromQueue, exercised by the Linux test below.
+    const dropped = (filePath: string): boolean => filePath.startsWith('/dev/shm/')
+    expect(staleShmPathsToRemove(['/dev/shm/a.ts', '/home/u/project/b.ts'], '/home/u/.token-goat', dropped)).toEqual(['/dev/shm/a.ts'])
+  })
+
+  it.skipIf(process.platform !== 'linux')('removes an indexed /dev/shm row with its symbols and queues nothing for it', () => {
+    // A data directory under the temp dir is persistent, so the /dev/shm path is one no queue drain can index.
+    testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shm-walk-'))
+    testDbPath = path.join(testRoot, 'global.db')
+    const db = getDb(testDbPath)
+    const shmPath = `/dev/shm/tg-walk-${process.pid}.ts`
+    db.prepare('INSERT INTO files (path, sha, indexed_at) VALUES (?, ?, ?)').run(shmPath, 'stale-sha', 1)
+    db.prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end) VALUES (?, ?, ?, ?, ?)').run(shmPath, 'ephemeral', 'function', 1, 1)
+
+    requeueStaleEmbeddings(testRoot, '')
+
+    expect(db.prepare('SELECT COUNT(*) AS count FROM files WHERE path = ?').get(shmPath)).toMatchObject({ count: 0 })
+    expect(db.prepare('SELECT COUNT(*) AS count FROM symbols WHERE file_path = ?').get(shmPath)).toMatchObject({ count: 0 })
+    const queued = fs.existsSync(dirtyQueuePathFor(testRoot)) ? fs.readFileSync(dirtyQueuePathFor(testRoot), 'utf8') : ''
+    expect(queued).not.toContain(shmPath)
   })
 })
