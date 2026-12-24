@@ -53,6 +53,19 @@ function gitPositionalArgs(args: string[]): string[] {
   return out
 }
 
+/** Git subcommand and the args after it, stepping over git's global options and their values. */
+export function gitSubcommandSplit(args: string[]): { sub: string; rest: string[] } | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (a.startsWith('-')) {
+      if (!a.includes('=') && _GIT_VALUE_FLAGS.has(a)) i++
+      continue
+    }
+    return { sub: a, rest: args.slice(i + 1) }
+  }
+  return undefined
+}
+
 // --------------------------------------------------------------------------- CRLF warning stripping (git.postNormalise) ---------------------------------------------------------------------------
 
 // Modern git 2.37+: self-contained single-line warning

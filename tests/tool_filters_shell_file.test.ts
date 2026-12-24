@@ -237,6 +237,81 @@ const GREP_SHORT_CAPTURE = fs.readFileSync(
 const LATE_PATTERN = 'written against invented output shipped broken'
 const EARLY_PATTERN = 'Legacy-only by decision'
 
+describe('GrepFilter git grep and error lines', () => {
+  const f = new GrepFilter()
+  // CAPTURE: `git grep -C2 TODO` in a scratch repo with a.txt and b.txt, this session (2026-12-24). The block repeats those shapes past the summary threshold.
+  const gitContextBlock = ['a.txt:alpha TODO', '--', 'b.txt-x', 'b.txt-y', 'b.txt:TODO in b']
+  const gitContext = Array.from({ length: 8 }, () => gitContextBlock).flat().join('\n')
+
+  it('claims git grep when git options come before the grep subcommand', () => {
+    expect(f.matches(['git', '-C', 'dir', 'grep', 'TODO'])).toBe(true)
+    expect(f.matches(['git', '-C', 'dir', 'status'])).toBe(false)
+    expect(selectFilter(['git', '-C', 'dir', 'grep', 'TODO'])).toBeInstanceOf(GrepFilter)
+  })
+
+  it('never attributes git grep context lines to a file named after the pattern', () => {
+    // regression: the subcommand was read as the pattern, and TODO as the one file searched, so each `b.txt-x` context line counted as a match in a file called TODO
+    const got = compress(f, gitContext, ['git', 'grep', '-C2', 'TODO'])
+    expect(got).not.toMatch(/^\s+TODO: /m)
+    expect(got).toMatch(/^\s+b\.txt: 8 matches/m)
+  })
+
+  it('attributes the bare lines of git grep -h to the one file it names', () => {
+    // CAPTURE: `git grep -h TODO b.txt` in a scratch repo, this session (2026-12-24), printed `TODO in b`. HAND-DERIVED: the 40 lines below repeat that shape past the summary threshold.
+    const bare = Array.from({ length: 40 }, (_, i) => `TODO in b ${i}`).join('\n')
+    for (const argv of [
+      ['git', '-C', 'dir', 'grep', '-h', 'TODO', 'b.txt'],
+      ['git', 'grep', '-h', 'TODO', 'b.txt'],
+      ['git', 'grep', '-F', 'TODO', 'b.txt'],
+    ]) {
+      const got = compress(f, bare, argv)
+      expect(got).toMatch(/^\s+b\.txt: 40 matches/m)
+      expect(got).not.toContain('unattributed')
+    }
+  })
+
+  it('keeps grep error lines verbatim and leaves them out of the match total', () => {
+    // CAPTURE: GNU grep 3.0 on this host, this session. stderr: `grep: missing.txt: No such file or directory` and `grep: sub: Is a directory`; stdout: `Binary file bin.dat matches`.
+    const matches = Array.from({ length: 35 }, (_, i) => `a.txt:${i + 1}:alpha TODO`)
+    const stdout = [...matches, 'Binary file bin.dat matches'].join('\n')
+    const stderr = 'grep: missing.txt: No such file or directory\ngrep: sub: Is a directory'
+    const got = compress(f, stdout, ['grep', '-rn', 'TODO', '.'], { stderr })
+    expect(got).toMatch(/grep: 35 matches across 1 file/)
+    expect(got).toContain('grep: missing.txt: No such file or directory')
+    expect(got).toContain('grep: sub: Is a directory')
+    expect(got).toContain('Binary file bin.dat matches')
+    expect(got).not.toContain('unattributed')
+    expect(got).not.toMatch(/^\s+bin\.dat: /m)
+  })
+
+  it('keeps rg error and binary-match lines verbatim and leaves them out of the match total', () => {
+    // CAPTURE: ripgrep 15.2.0 on this host, this session. stderr: `rg: missing.txt: IO error for operation on missing.txt: ... (os error 2)`; stdout: `binary file matches (found "\0" byte around offset 0)`.
+    const matches = Array.from({ length: 35 }, (_, i) => `a.txt:${i + 1}:alpha TODO`)
+    const stdout = [...matches, 'binary file matches (found "\\0" byte around offset 0)'].join('\n')
+    const stderr = 'rg: missing.txt: IO error for operation on missing.txt: The system cannot find the file specified. (os error 2)'
+    const got = compress(f, stdout, ['rg', '-n', 'TODO', '.'], { stderr })
+    expect(got).toMatch(/grep: 35 matches across 1 file/)
+    expect(got).toContain(stderr)
+    expect(got).toContain('binary file matches (found "\\0" byte around offset 0)')
+  })
+
+  it('still counts a matched line whose text contains Permission denied', () => {
+    const matches = Array.from({ length: 34 }, (_, i) => `notes.txt:${i + 1}:alpha TODO`)
+    const stdout = [...matches, 'notes.txt:40:Permission denied is the error text in this note'].join('\n')
+    const got = compress(f, stdout, ['grep', '-rn', 'TODO', '.'])
+    expect(got).toMatch(/grep: 35 matches across 1 file/)
+    expect(got).toMatch(/^\s+notes\.txt: 35 matches/m)
+  })
+
+  it('keeps attributing a plain grep single-file search to its file', () => {
+    // HAND-DERIVED: `grep -n` on one file prints bare `N:text` lines with no filename prefix.
+    const lines = Array.from({ length: 40 }, (_, i) => `${i + 1}:TODO ${i}`)
+    const got = compress(f, lines.join('\n'), ['grep', '-n', 'TODO', 'b.txt'])
+    expect(got).toMatch(/^\s+b\.txt: 40 matches/m)
+    expect(got).not.toContain('unattributed')
+  })
+})
+
 describe('GrepFilter over-long line clipping', () => {
   const f = new GrepFilter()
 
@@ -418,6 +493,35 @@ describe('LsFilter compression', () => {
 
   it('returns empty output for empty stdout', () => {
     expect(compress(f, '', argv)).toBe('')
+  })
+
+  it('keeps an ls error line verbatim when the listing runs past the entry cap', () => {
+    const listing = Array.from({ length: 30 }, (_, i) => `file${i}.ts`)
+    // CAPTURE: GNU ls 8.32 on this host, `ls -l missing.txt` (2026-12-24)
+    const stderr = "ls: cannot access 'missing.txt': No such file or directory"
+    const out = compress(f, listing.join('\n'), ['ls', '-1', 'sub', 'missing.txt'], { stderr })
+    expect(out.split('\n')).toContain(stderr)
+    expect(out).toContain('more entries')
+  })
+
+  it('keeps permission and missing-operand errors verbatim past the cap', () => {
+    const listing = Array.from({ length: 30 }, (_, i) => `file${i}.ts`)
+    // HAND-DERIVED: GNU prints "cannot open directory"; BSD and busybox print "<name>: Permission denied"
+    const errors = [
+      "ls: cannot open directory 'locked': Permission denied",
+      'ls: locked2: Permission denied',
+      'ls: gone: No such file or directory',
+    ]
+    const out = compress(f, listing.join('\n'), ['ls', 'locked', 'locked2', 'gone'], { stderr: errors.join('\n') })
+    for (const line of errors) expect(out.split('\n')).toContain(line)
+  })
+
+  it('counts a listing row whose file name contains error text as an entry', () => {
+    // HAND-DERIVED: a long-format row whose file name reads like an error
+    const rows = Array.from({ length: 30 }, (_, i) => `-rw-r--r-- 1 u g 100 Jan 1 Permission denied ${i}`)
+    const out = compress(f, rows.join('\n'), argv)
+    expect(out).toContain('20 more entries')
+    expect(out).not.toContain('Permission denied 29')
   })
 })
 
@@ -949,6 +1053,43 @@ describe('RsyncFilter compression', () => {
     // Suppression note added
     expect(out).toMatch(/collapsed \d+ per-file/)
   })
+
+  // Fixture provenance: HAND-DERIVED (dry-run, itemize and deleting lines written by hand from rsync's documented output shape; no rsync capture on this host).
+  it('dry run keeps the path list and deleting lines', () => {
+    const out = [
+      'sending incremental file list',
+      'src/path/to/file0.dat',
+      'src/path/to/file1.dat',
+      'deleting old/stale.dat',
+      '',
+      'sent 120 bytes  received 12 bytes  264.00 bytes/sec',
+      'total size is 0  speedup is 0.00 (DRY RUN)',
+    ].join('\n')
+    const result = compress(f, out, ['rsync', '-avn', 'src/', 'dst/'])
+    expect(result).toContain('src/path/to/file0.dat')
+    expect(result).toContain('deleting old/stale.dat')
+    expect(result).toContain('(DRY RUN)')
+    expect(compress(f, out, ['rsync', '--dry-run', 'src/', 'dst/'])).toContain('src/path/to/file0.dat')
+  })
+
+  it('itemize keeps the path list', () => {
+    const out = '>f+++++++++ src/path/to/new.dat\n.d..t...... src/path/to/\n\nsent 10 bytes'
+    expect(compress(f, out, ['rsync', '-avi', 'src/', 'dst/'])).toContain('>f+++++++++ src/path/to/new.dat')
+  })
+
+  it('a value option letter in a cluster does not make a later n look like dry run', () => {
+    // -vTn: the n is the value of -T, so this is a real run and its path line collapses
+    const out = 'src/path/to/file0.dat\nsent 10 bytes'
+    expect(compress(f, out, ['rsync', '-vTn', 'src/', 'dst/'])).toMatch(/collapsed 1 per-file/)
+  })
+
+  it('deleting lines in a real run are kept up to a cap, then counted', () => {
+    const lines = Array.from({ length: 60 }, (_, i) => `deleting old/file${i}.dat`)
+    const out = compress(f, lines.join('\n'), argv)
+    expect(out).toContain('deleting old/file49.dat')
+    expect(out).not.toContain('deleting old/file50.dat')
+    expect(out).toMatch(/collapsed 10 more deleting lines/)
+  })
 })
 
 // --------------------------------------------------------------------------- DiffFilter ---------------------------------------------------------------------------
@@ -1133,6 +1274,52 @@ describe('DiffFilter honors [bash_diff].max_hunks_per_file for the density cap (
 })
 
 // --------------------------------------------------------------------------- FfmpegFilter ---------------------------------------------------------------------------
+
+describe('FfmpegFilter stdout and stderr together', () => {
+  const f = new FfmpegFilter()
+  const argv = ['ffmpeg', '-i', 'input.mp4', 'output.mp3']
+
+  // Fixture provenance: HAND-DERIVED (ffprobe JSON and warning line written by hand from ffprobe's -of option; no ffprobe capture on this host).
+  it('ffprobe JSON on stdout survives a warning on stderr', () => {
+    const report = '{\n    "format": {\n        "filename": "input.mp4"\n    }\n}\n'
+    const warn = '[mp3 @ 0x55d0] Estimating duration from bitrate, this may be inaccurate'
+    const out = compress(f, report, ['ffprobe', '-of', 'json', 'input.mp4'], { stderr: warn })
+    expect(out).toContain(warn)
+    expect(out).toContain(report.trimEnd())
+  })
+
+  // Fixture provenance: HAND-DERIVED (ffprobe default-format section and stderr error written by hand; no ffprobe capture on this host).
+  it('ffprobe default-format stdout is kept alongside a stderr error', () => {
+    const report = '[FORMAT]\nfilename=input.mp4\n[/FORMAT]'
+    const err = '[mov,mp4,m4a @ 0x1] error reading header'
+    const out = compress(f, report, ['ffprobe', 'input.mp4'], { stderr: err })
+    expect(out).toContain('filename=input.mp4')
+    expect(out).toContain('error reading header')
+  })
+
+  // Fixture provenance: HAND-DERIVED (ffmpeg progress lines written by hand from the frame= layout; control row for the existing collapse).
+  it('ffmpeg progress on stderr still collapses to the last frame line', () => {
+    const err = [
+      'frame=    0 fps=0.0 q=-0.0 size=       0kB time=00:00:00.50 bitrate=   0.0kbits/s',
+      'frame=  120 fps=60 q=-0.0 size=     512kB time=00:00:02.00 bitrate=2097.2kbits/s',
+      'frame= 2500 fps= 25 q=-0.0 Lsize=   12345kB time=00:01:23.45 bitrate=1234.5kbits/s',
+      'video:0kB audio:12345kB subtitle:0kB other streams:0kB global headers:0kB muxing overhead: 0.04%',
+    ].join('\n')
+    const out = compress(f, '', argv, { stderr: err })
+    expect(out).not.toContain('frame=    0')
+    expect(out).not.toContain('frame=  120')
+    expect(out).toContain('frame= 2500')
+  })
+
+  // Fixture provenance: HAND-DERIVED (a muxed-MP4 header piped to "-" written by hand; ffmpeg writes media to stdout only for a pipe output).
+  it('binary stdout is not shown when stderr has text', () => {
+    const argvPipe = ['ffmpeg', '-i', 'input.mp4', '-f', 'mp4', '-']
+    const stderr = 'frame= 2500 fps= 25 q=-0.0 Lsize=   12345kB'
+    const out = f.apply('ftypmp42\u0001\u0002\u0018isom', stderr, 0, argvPipe).text
+    expect(out).not.toContain('ftypmp42')
+    expect(out).toContain('frame= 2500')
+  })
+})
 
 describe('FfmpegFilter dispatch', () => {
   const f = new FfmpegFilter()
