@@ -71,6 +71,21 @@ describe('filter input cap keeps both ends', () => {
     expect(capped).toContain('[token-goat: output capped at ~2000 tokens]')
   })
 
+  it('appends its own cap notice when the body already quotes the same words', () => {
+    // Only a notice in the trailing run counts as already capped; the same words in the body's head are its own text.
+    const quoted = '[token-goat: output capped at ~2000 tokens] is the notice token-goat prints when a body is cut'
+    const body = [quoted, ...Array.from({ length: 9000 }, (_, i) => `commit ${String(i).padStart(40, '0')}  routine noise`), 'FINAL-ANSWER-SENTINEL'].join('\n')
+    const capped = capTokens(body, 2000)
+    expect(capped).toContain('FINAL-ANSWER-SENTINEL')
+    expect(capped.endsWith('\n[token-goat: output capped at ~2000 tokens]')).toBe(true)
+  })
+
+  it('does not stack a second cap notice onto a body that is already capped', () => {
+    const body = Array.from({ length: 9000 }, (_, i) => `commit ${String(i).padStart(40, '0')}  routine noise`).join('\n')
+    const twice = capTokens(capTokens(body, 2000), 2000)
+    expect(twice.match(/\[token-goat: output capped at/g)).toHaveLength(1)
+  })
+
   it('leaves under-budget ANSI output unchanged', () => {
     const body = '\u001b[31mshort output\u001b[0m'
     expect(capTokens(body, 2000)).toBe(body)

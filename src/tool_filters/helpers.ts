@@ -536,7 +536,9 @@ export function capTokens(text: string, maxTokens: number): string {
   const maxBytes = Math.floor(maxTokens * 3.5)
   // Both ends, not the first `maxBytes`: every caller passes command output, whose verdict sits at the end. `bash_runner` applies this to the delivered body of any filter once context pressure sets a budget, so a head-only cut here threw away the very tail the pre-filter clamp preserves, and a 1,071,063-byte run capped to 2,000 tokens came back holding its first 57 lines and nothing else. See {@link clampKeepingEnds}.
   let truncated = clampKeepingEnds(clean, maxBytes) ?? clean
-  if (!truncated.includes('[token-goat: output capped at')) {
+  // Only a notice in the trailing run means already capped; the same words earlier are the body's own text.
+  const trailingNotices = splitOwnTrailingNotices(truncated).notices
+  if (!trailingNotices.split('\n').some((line) => TOKEN_CAP_NOTICE_LINE_RE.test(line))) {
     truncated = truncated.replace(BYTES_ELIDED_MARKER_RE, '')
     truncated += `\n[token-goat: output capped at ~${maxTokens} tokens]`
   }
@@ -689,6 +691,13 @@ export function positionalArgs(args: string[], valueFlags?: ReadonlySet<string>)
 
 // `-i` is deliberately absent: for the passthrough wrappers this set gates (sudo, env, ...), `-i` takes no value (`sudo -i`, `env -i`), so treating it as value-taking would consume the real binary token as its "value".
 const SHORT_FLAGS_WITH_VALUE = new Set(['-n', '-c', '-u', '-e'])
+// sudo(8) reads -n without a value (nice does not); sudo.ws/docs/man/sudo.man, 2026-12-24.
+const SUDO_SHORT_FLAGS_WITH_VALUE = new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'])
+// env(1) also takes a value for -C DIR, which the shared set does not know (env 8.32 --help).
+const WRAPPER_SHORT_FLAGS_WITH_VALUE = new Map<string, Set<string>>([
+  ['sudo', SUDO_SHORT_FLAGS_WITH_VALUE],
+  ['env', new Set([...SHORT_FLAGS_WITH_VALUE, '-C'])],
+])
 
 /** Strip pass-through wrappers (sudo/env/nice/...) and resolve multi-token launchers (`python -m pytest`, `uv run pytest`, `npx jest`) to the real binary. Returns a new argv whose first element is the resolved binary. */
 export function stripPrefixes(argv: string[]): string[] {
@@ -705,11 +714,13 @@ export function stripPrefixes(argv: string[]): string[] {
     }
     // Strip pass-through prefixes plus their short flags.
     while (out.length) {
-      if (!PASSTHROUGH_PREFIXES.has(pathStem(out[0]!).toLowerCase())) break
+      const wrapper = pathStem(out[0]!).toLowerCase()
+      if (!PASSTHROUGH_PREFIXES.has(wrapper)) break
       out.shift()
+      const valueFlags = WRAPPER_SHORT_FLAGS_WITH_VALUE.get(wrapper) ?? SHORT_FLAGS_WITH_VALUE
       while (out.length && out[0]!.startsWith('-')) {
         const flag = out.shift() as string
-        if (SHORT_FLAGS_WITH_VALUE.has(flag) && out.length) out.shift()
+        if (valueFlags.has(flag) && out.length) out.shift()
       }
     }
     if (out.length === before) break

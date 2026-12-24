@@ -236,6 +236,21 @@ describe('helpers: command parsing', () => {
     expect(stripPrefixes(['sudo', '-i', 'docker', 'ps'])).toEqual(['docker', 'ps'])
     expect(stripPrefixes(['env', '-i', 'cargo', 'build'])).toEqual(['cargo', 'build'])
   })
+
+  // FORMAT-DERIVED: sudo's value flags, read off sudo.ws/docs/man/sudo.man on 2026-12-24; -n takes none.
+  it('stripPrefixes reads sudo and env value flags from their own manuals, not the nice set', () => {
+    expect(stripPrefixes(['sudo', '-n', 'docker', 'ps'])).toEqual(['docker', 'ps'])
+    expect(stripPrefixes(['sudo', '-g', 'docker', 'docker', 'ps'])).toEqual(['docker', 'ps'])
+    expect(stripPrefixes(['sudo', '-C', '5', 'docker', 'ps'])).toEqual(['docker', 'ps'])
+    expect(stripPrefixes(['sudo', '-h', 'build.internal', 'docker', 'ps'])).toEqual(['docker', 'ps'])
+    expect(stripPrefixes(['env', '-C', '/srv/app', 'pytest', '-q'])).toEqual(['pytest', '-q'])
+  })
+
+  it('stripPrefixes keeps consuming the value of flags that already took one', () => {
+    expect(stripPrefixes(['sudo', '-u', 'root', 'docker', 'ps'])).toEqual(['docker', 'ps'])
+    expect(stripPrefixes(['env', '-u', 'PATH', 'pytest', '-q'])).toEqual(['pytest', '-q'])
+    expect(stripPrefixes(['nice', '-n', '10', 'pytest'])).toEqual(['pytest'])
+  })
 })
 
 describe('CompressedOutput', () => {
