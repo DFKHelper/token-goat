@@ -24,18 +24,19 @@ function cacheIdForUrl(url: string): string {
   return shortFingerprint(url)
 }
 
-/** Store `content` for `url` and return its cache id. Re-storing the same URL overwrites the body and keeps the same id, so the URL index always points at the latest content. `dedupKey` (default: `url`) is what the cache id is derived from. A caller whose identity for "is this the same request" is broader than the bare URL (e.g. hooks_fetch.ts, where a WebFetch answer is specific to the `prompt` asked, not just the URL) can pass a composite key so two requests for the same URL with different keys get distinct ids - while the blob's stored `url` field (and `_urlIndex`, used by getWebOutputByUrl / wasUrlFetchedThisSession) stay keyed on the real URL for display and URL-only lookups. `rawContent`, if given and different from `content`, is the body as actually fetched, before hooks_fetch.ts's extractCleanText cleaning pass. Stored alongside the cleaned `content` so the cache stays lossless (recoverable via {@link getWebOutputRaw} / `web-output --raw`) even though the default read path still returns the cleaned text. */
-export function storeWebOutput(url: string, content: string, dedupKey: string = url, rawContent?: string): string {
+/** Store `content` for `url` and return its cache id, or null when the copy was not stored. Re-storing the same URL overwrites the body and keeps the same id, so the URL index always points at the latest content. `dedupKey` (default: `url`) is what the cache id is derived from. A caller whose identity for "is this the same request" is broader than the bare URL (e.g. hooks_fetch.ts, where a WebFetch answer is specific to the `prompt` asked, not just the URL) can pass a composite key so two requests for the same URL with different keys get distinct ids - while the blob's stored `url` field (and `_urlIndex`, used by getWebOutputByUrl / wasUrlFetchedThisSession) stay keyed on the real URL for display and URL-only lookups. `rawContent`, if given and different from `content`, is the body as actually fetched, before hooks_fetch.ts's extractCleanText cleaning pass. Stored alongside the cleaned `content` so the cache stays lossless (recoverable via {@link getWebOutputRaw} / `web-output --raw`) even though the default read path still returns the cleaned text. */
+export function storeWebOutput(url: string, content: string, dedupKey: string = url, rawContent?: string): string | null {
   const cacheId = cacheIdForUrl(dedupKey)
   // Redact once and reuse everywhere -- storeBlob() applies its own defense-in-depth redaction pass to the JSON it writes to disk, but the in-memory _byId cache and the recall index write below both bypassed that pass entirely (served/indexed raw content), leaking secrets via same-process reads and `token-goat recall`/FTS search. Redacting here keeps disk, in-memory, and the recall index all consistent.
   const redactedContent = redactSecrets(content).text
+  const redactedRaw = rawContent !== undefined && rawContent !== content ? redactSecrets(rawContent).text : undefined
+  // Persist first so a later process can recall it; a refused write leaves no in-memory or URL entry behind.
+  const stored = storeBlob(WEB_OUTPUT_SUBDIR, cacheId, redactedRaw !== undefined ? { url, content: redactedContent, raw: redactedRaw } : { url, content: redactedContent })
+  if (!stored) return null
   _byId.set(cacheId, redactedContent)
   _urlIndex.set(url, cacheId)
-  const redactedRaw = rawContent !== undefined && rawContent !== content ? redactSecrets(rawContent).text : undefined
   if (redactedRaw !== undefined) _rawById.set(cacheId, redactedRaw)
   else _rawById.delete(cacheId)
-  // Persist so a later, separate process (and the CLI) can recall the body.
-  storeBlob(WEB_OUTPUT_SUBDIR, cacheId, redactedRaw !== undefined ? { url, content: redactedContent, raw: redactedRaw } : { url, content: redactedContent })
   // The url itself can carry a secret (a signed URL's token query param, an embedded API key) just like content can -- redact ONLY the copy fed to the recall index (label/content), not the `url` used above for _urlIndex/storeBlob: those need the real url intact for exact-match lookups (getWebOutputByUrl) and display, and storeBlob() already applies its own whole-JSON redaction pass to what actually lands on disk there. Without this, the recall index (a separate, directly FTS-searchable table) indexed the raw url unconditionally, bypassing that protection -- the same gap already closed for content/output above.
   const redactedUrl = redactSecrets(url).text
   // Keep the cross-cache recall index (`token-goat recall`) current -- see recall_index.ts. Web blobs carry no storedAt field of their own; Date.now() at write time is the closest available signal, same as bash-history/web-history's own mtime-based ordering fallback.

@@ -10,7 +10,7 @@ import { WEB_FETCH_KEY_SEP, exportSessionState, recordWebFetch } from '../src/se
 import { clearModuleCaches } from '../src/reset.js'
 import type * as gitAsyncModule from '../src/git_async.js'
 import type { GitResult } from '../src/types.js'
-import { storeWebOutput } from '../src/web_cache.js'
+import { storeWebOutputOrThrow } from './helpers/web_output_store.js';
 
 // Only runGitAsync (used for the "## Uncommitted changes (git diff --stat)" section) is mocked -- resolveProjectRoot resolves the real project root normally, but every git subprocess call resume.ts makes goes through this mock so no test depends on the real repo's working-tree state. Default: no diff output, matching the pre-existing tests' expectations (that section absent) unless a test overrides the mock.
 const runGitAsyncMock = vi.fn(async (..._args: unknown[]): Promise<GitResult> => ({ unfinished: false, exitCode: 1, stdout: '', stderr: '' }))
@@ -305,8 +305,8 @@ describe('buildResumePacket — Skills section', () => {
   it('names the pages this session fetched, with the cacheId that recalls each one', async () => {
     const sessionId = 'sid-web-fetches'
     clearModuleCaches()
-    const id1 = storeWebOutput('https://example.com/docs/api', 'body one', 'k1')
-    const id2 = storeWebOutput('https://example.com/pricing', 'body two', 'k2')
+    const id1 = storeWebOutputOrThrow('https://example.com/docs/api', 'body one', 'k1')
+    const id2 = storeWebOutputOrThrow('https://example.com/pricing', 'body two', 'k2')
     recordWebFetch('https://example.com/docs/api', 'what are the rate limits', id1)
     recordWebFetch('https://example.com/pricing', '', id2)
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, exportSessionState() as unknown as Record<string, unknown>)).toBe(true)
@@ -325,7 +325,7 @@ describe('buildResumePacket — Skills section', () => {
   it('prints an expired fetch as its url alone and keeps the live one actionable', async () => {
     const sessionId = 'sid-web-live-dead'
     clearModuleCaches()
-    const live = storeWebOutput('https://example.com/live', 'live body', 'live-key')
+    const live = storeWebOutputOrThrow('https://example.com/live', 'live body', 'live-key')
     recordWebFetch('https://example.com/live', 'live prompt', live)
     recordWebFetch('https://example.com/gone', 'a long prompt that points at nothing', 'deadbeef00000001')
     expect(storeBlob(SESSIONS_SUBDIR, sessionId, exportSessionState() as unknown as Record<string, unknown>)).toBe(true)

@@ -178,7 +178,7 @@ describe('cross-OS and polyglot static checks', () => {
   })
 
   it('keeps shell helper literals compatible with Bash 3.2 case parsing', () => {
-    const helpers = pinnedFiles(path.join(ROOT, 'tests', 'helpers'), '.ts', 80, 95)
+    const helpers = pinnedFiles(path.join(ROOT, 'tests', 'helpers'), '.ts', 90, 110)
     const offenders = helpers.flatMap((file) =>
       staticStrings(file)
         .filter(hasUnparenthesizedCaseInCommandSubstitution)

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runCliExitCode } from './helpers/run-cli.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { resolveWindowsBash } from '../src/shell.js'
-import { storeWebOutput } from '../src/web_cache.js'
+import { storeWebOutputOrThrow } from './helpers/web_output_store.js';
 import { unfence } from './helpers/unfence.js'
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
 
@@ -45,7 +45,7 @@ const BODY = ['# Doc', '', `## ${HEADING}`, 'first body', '', `## ${HEADING}`, '
 
 describe('the retry form for an ambiguous heading holding $', () => {
   it('single-quotes the --section value of a cached output, and the shell hands it back as written', async () => {
-    const id = storeWebOutput('https://example.com/dollar-dup', BODY)
+    const id = storeWebOutputOrThrow('https://example.com/dollar-dup', BODY)
     expect(await runCliExitCode(['web-output', id, '--section', HEADING])).toBe(1)
     const err = stderr.join('')
     expect(err).toContain(`--section '${HEADING}#1'`)
@@ -60,7 +60,7 @@ describe('the retry form for an ambiguous heading holding $', () => {
   })
 
   it('keeps double quotes for a heading without $', async () => {
-    const id = storeWebOutput('https://example.com/plain-dup', BODY.replaceAll(HEADING, 'Install'))
+    const id = storeWebOutputOrThrow('https://example.com/plain-dup', BODY.replaceAll(HEADING, 'Install'))
     expect(await runCliExitCode(['web-output', id, '--section', 'Install'])).toBe(1)
     expect(stderr.join('')).toContain('--section "Install#2"')
   })

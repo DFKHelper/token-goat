@@ -181,7 +181,7 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
     let cacheId: string | null = null;
     try {
       cacheId = storeWebOutput(url, storedBody, `${url}\x00${prompt}`, storedBody !== body ? body : undefined);
-      recordWebFetch(url, prompt, cacheId);
+      if (cacheId !== null) recordWebFetch(url, prompt, cacheId);
     } catch {
       // The cache is an optimisation and the fence is not: a store that throws (it redacts through loadConfig too) must not send the outer catch's raw page, so the fenced copy below ships with no recall id.
       cacheId = null;

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { run } from '../src/cli.js'
 import { summarize } from '../src/stats.js'
-import { storeWebOutput } from '../src/web_cache.js'
+import { storeWebOutputOrThrow } from './helpers/web_output_store.js';
 
 const DOC_TEXT = '# Overview\nThis is the overview section.\n\n# Details\nThis is the details section.\n'
 
@@ -11,7 +11,7 @@ describe('gdrive-sections stat recording', () => {
   it('`token-goat gdrive-sections` (outline mode) records a gdrive_sections stat row through the real global stats DB', async () => {
     const fileId = 'statrec-outline-doc'
     const url = `https://docs.google.com/document/d/${fileId}/export?format=markdown`
-    storeWebOutput(url, DOC_TEXT)
+    storeWebOutputOrThrow(url, DOC_TEXT)
 
     const before = summarize(30).by_kind['gdrive_sections']
     const beforeEvents = before?.events ?? 0
@@ -26,7 +26,7 @@ describe('gdrive-sections stat recording', () => {
   it('`token-goat gdrive-sections --heading` records a gdrive_sections stat row through the real global stats DB', async () => {
     const fileId = 'statrec-heading-doc'
     const url = `https://docs.google.com/document/d/${fileId}/export?format=markdown`
-    storeWebOutput(url, DOC_TEXT)
+    storeWebOutputOrThrow(url, DOC_TEXT)
 
     const before = summarize(30).by_kind['gdrive_sections']
     const beforeEvents = before?.events ?? 0

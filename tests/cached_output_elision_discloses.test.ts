@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { storeWebOutput } from '../src/web_cache.js'
+import { storeWebOutputOrThrow } from './helpers/web_output_store.js';
 
 const BUNDLE = join(__dirname, '..', 'dist', 'token-goat.mjs')
 
@@ -17,7 +17,7 @@ function run(args: string[]): string {
 describe('cached-output commands disclose the lines they elide', () => {
   it('web-output --head says how much of the body it dropped', () => {
     const body = Array.from({ length: 60 }, (_, i) => `line ${i + 1} of the cached body`).join('\n')
-    const id = storeWebOutput('https://example.com/elision-probe', body)
+    const id = storeWebOutputOrThrow('https://example.com/elision-probe', body)
 
     const out = run(['web-output', id, '--head', '3'])
 
@@ -32,7 +32,7 @@ describe('cached-output commands disclose the lines they elide', () => {
   it('web-output --tail says how much of the body it dropped', () => {
     // The other direction. A disclosure wired into only one of two symmetric branches is a failure shape this repo has shipped before, and checking only --head would not see it.
     const body = Array.from({ length: 60 }, (_, i) => `tail line ${i + 1}`).join('\n')
-    const id = storeWebOutput('https://example.com/elision-tail', body)
+    const id = storeWebOutputOrThrow('https://example.com/elision-tail', body)
 
     const out = run(['web-output', id, '--tail', '3'])
 
@@ -43,7 +43,7 @@ describe('cached-output commands disclose the lines they elide', () => {
 
   it('leaves a short body alone, and says nothing about eliding it', () => {
     // The other half: a marker emitted unconditionally would be a false claim on a complete result, which is the failure an "always disclose" fix introduces.
-    const id = storeWebOutput('https://example.com/short-probe', 'only line\n')
+    const id = storeWebOutputOrThrow('https://example.com/short-probe', 'only line\n')
 
     const out = run(['web-output', id, '--head', '3'])
 

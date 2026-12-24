@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { buildManifest } from '../src/manifest.js'
 import { exportSessionState, importSessionState, recordWebFetch, recordFileRead } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
-import { storeWebOutput } from '../src/web_cache.js'
+import { storeWebOutputOrThrow } from './helpers/web_output_store.js';
 
 // Captured before any test has touched the module-level session maps, so each `fetchAs` below can stand in for one hook process starting empty.
 const EMPTY_STATE = JSON.parse(JSON.stringify(exportSessionState()))
@@ -50,8 +50,8 @@ describe('compaction manifest web URLs across subagents', () => {
 
   it('lists a URL a subagent fetched, not only the parent thread', () => {
     // Provenance: live ids are PRODUCER output (storeWebOutput); a row whose body has expired no longer carries its id, so these must be live to be listed.
-    const idA = storeWebOutput('https://example.com/sub-a', 'body a', 'k-sub-a')
-    const idB = storeWebOutput('https://example.com/sub-b', 'body b', 'k-sub-b')
+    const idA = storeWebOutputOrThrow('https://example.com/sub-a', 'body a', 'k-sub-a')
+    const idB = storeWebOutputOrThrow('https://example.com/sub-b', 'body b', 'k-sub-b')
     fetchAs(agentKey(SESSION, 'agent-one-11111111-1111-1111-1111-111111111111'), 'https://example.com/sub-a', 'what does this say', idA)
     fetchAs(agentKey(SESSION, 'agent-two-22222222-2222-2222-2222-222222222222'), 'https://example.com/sub-b', '', idB)
 
@@ -73,7 +73,7 @@ describe('compaction manifest web URLs across subagents', () => {
 
   // Provenance: the dead id is HAND-DERIVED, an id no blob was written under; the live id is PRODUCER output (storeWebOutput).
   it('shows a subagent fetch whose body expired as its url alone, and the live one with its id', () => {
-    const live = storeWebOutput('https://example.com/sub-live', 'body', 'k-sub-live')
+    const live = storeWebOutputOrThrow('https://example.com/sub-live', 'body', 'k-sub-live')
     fetchAs(agentKey(SESSION, 'agent-one-11111111-1111-1111-1111-111111111111'), 'https://example.com/sub-live', 'p live', live)
     fetchAs(agentKey(SESSION, 'agent-two-22222222-2222-2222-2222-222222222222'), 'https://example.com/sub-gone', 'p gone', 'deadbeef20000001')
 

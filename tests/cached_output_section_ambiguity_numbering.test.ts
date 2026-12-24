@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { runCliExitCode } from './helpers/run-cli.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { storeWebOutput } from '../src/web_cache.js'
+import { storeWebOutputOrThrow } from './helpers/web_output_store.js';
 import { unfence } from './helpers/unfence.js'
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
 
@@ -31,7 +31,7 @@ const BODY = ['# Doc', '', '## Install', 'first install body', '', '## Usage', '
 
 describe('cached-output --section on a duplicated heading', () => {
   it('refuses with the ambiguity list instead of printing the first match', async () => {
-    const id = storeWebOutput('https://example.com/dup', BODY)
+    const id = storeWebOutputOrThrow('https://example.com/dup', BODY)
     const code = await runCliExitCode(['web-output', id, '--section', 'Install'])
     expect(code).toBe(1)
     const err = stderr.join('')
@@ -43,7 +43,7 @@ describe('cached-output --section on a duplicated heading', () => {
   })
 
   it('still serves an occurrence picked with #N', async () => {
-    const id = storeWebOutput('https://example.com/dup-pick', BODY)
+    const id = storeWebOutputOrThrow('https://example.com/dup-pick', BODY)
     const code = await runCliExitCode(['web-output', id, '--section', 'Install#2'])
     expect(code).toBe(0)
     expect(unfence(stdout.join(''))).toContain('second install body')
@@ -53,7 +53,7 @@ describe('cached-output --section on a duplicated heading', () => {
 
 describe('cached-output --section with -n', () => {
   it('numbers the slice in the stored output coordinates, the same ones --lines takes', async () => {
-    const id = storeWebOutput('https://example.com/num', BODY)
+    const id = storeWebOutputOrThrow('https://example.com/num', BODY)
     const code = await runCliExitCode(['web-output', id, '--section', 'Usage', '-n'])
     expect(code).toBe(0)
     const shown = unfence(stdout.join(''))
@@ -70,7 +70,7 @@ describe('cached-output --section with -n', () => {
 
 describe('cached-output --section with --lines', () => {
   it('takes the same line numbers -n printed for the section', async () => {
-    const id = storeWebOutput('https://example.com/abs', BODY)
+    const id = storeWebOutputOrThrow('https://example.com/abs', BODY)
     expect(await runCliExitCode(['web-output', id, '--section', 'Usage', '--lines', '7-8', '-n'])).toBe(0)
     const shown = unfence(stdout.join(''))
     expect(shown).toContain('7:usage one')
@@ -79,7 +79,7 @@ describe('cached-output --section with --lines', () => {
   })
 
   it('refuses a range that falls outside the section', async () => {
-    const id = storeWebOutput('https://example.com/out', BODY)
+    const id = storeWebOutputOrThrow('https://example.com/out', BODY)
     expect(await runCliExitCode(['web-output', id, '--section', 'Usage', '--lines', '1-2'])).toBe(1)
     expect(stderr.join('')).toContain('is outside section "Usage", which covers lines 6-')
     expect(stdout.join('')).not.toContain('# Doc')

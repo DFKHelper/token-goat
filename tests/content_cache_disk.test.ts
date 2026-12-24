@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearModuleCaches } from '../src/reset.js'
 import { getBashOutput } from '../src/bash_output_cache.js'
 import { storeWebOutput, getWebOutput, getWebOutputByUrl, getWebOutputByUrlFromDisk } from '../src/web_cache.js'
+import { storeWebOutputOrThrow } from './helpers/web_output_store.js'
 
 let tmpHome: string
 let prevHome: string | undefined
@@ -51,7 +52,7 @@ describe('bash-output disk read-through (simulated cross-process)', () => {
 
 describe('web-output disk read-through (simulated cross-process)', () => {
   it('resolves a stored body after the in-memory map is cleared', () => {
-    const cacheId = storeWebOutput('https://example.com/doc', '# Title\nbody')
+    const cacheId = storeWebOutputOrThrow('https://example.com/doc', '# Title\nbody')
     expect(fs.existsSync(path.join(tmpHome, 'web_outputs', `${cacheId}.json`))).toBe(true)
 
     clearModuleCaches()
@@ -64,6 +65,15 @@ describe('web-output disk read-through (simulated cross-process)', () => {
     })
   })
 
+  it('returns null and records nothing when the blob write is refused', () => {
+    // HAND-DERIVED: a file where web_outputs belongs makes storeBlob's write fail, a real refusal.
+    fs.writeFileSync(path.join(tmpHome, 'web_outputs'), 'not a directory')
+    const url = 'https://example.com/refused'
+    expect(storeWebOutput(url, '# Refused\nbody')).toBeNull()
+    expect(getWebOutputByUrl(url)).toBeNull()
+    expect(getWebOutputByUrlFromDisk(url)).toBeNull()
+  })
+
   it('returns null for an unknown cacheId with nothing on disk', () => {
     expect(getWebOutput('0000000000000000')).toBeNull()
   })
@@ -73,7 +83,7 @@ describe('getWebOutputByUrlFromDisk cross-process URL lookup (m33 regression)', 
   // gdrive.ts's fetchDoc only ever has a URL (never a previously-known cache id) and each CLI invocation is a fresh process with empty in-memory maps, so it needs a URL-keyed lookup that reads through to disk. getWebOutputByUrl cannot do this (see the "clearModuleCaches clears the in-memory maps" test in web_cache.test.ts -- it's deliberately memory-only), which is why gdrive-sections used to always re-fetch from the network on every fresh CLI invocation even when the doc was already cached on disk from an earlier run.
   it('resolves a URL cached by an earlier process, reading through to disk', () => {
     const url = 'https://docs.google.com/document/d/abc123/export?format=txt'
-    const cacheId = storeWebOutput(url, '# Title\nbody')
+    const cacheId = storeWebOutputOrThrow(url, '# Title\nbody')
 
     clearModuleCaches()
 
@@ -89,7 +99,7 @@ describe('getWebOutputByUrlFromDisk cross-process URL lookup (m33 regression)', 
     const url = 'https://example.com/fetched-with-a-prompt'
     const prompt = 'summarize the pricing section'
     const dedupKey = `${url}\x00${prompt}`
-    const cacheId = storeWebOutput(url, '# Pricing\nsummary', dedupKey)
+    const cacheId = storeWebOutputOrThrow(url, '# Pricing\nsummary', dedupKey)
 
     clearModuleCaches()
 

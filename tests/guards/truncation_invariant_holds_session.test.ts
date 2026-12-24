@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 import { beforeAll, describe, expect, it } from 'vitest'
 
-import { storeWebOutput } from '../../src/web_cache.js'
+import { storeWebOutputOrThrow } from '../helpers/web_output_store.js';
 import { storeBashOutput } from '../../src/bash_output_cache.js'
 import { storeMcpOutput } from '../../src/mcp_cache.js'
 import { getSessionId, recordFileRead } from '../../src/session.js'
@@ -84,7 +84,7 @@ const CASES: readonly Case[] = [
 beforeAll(async () => {
   projectDir = mkdtempSync(join(tmpdir(), 'tg-trunc-sess-'))
   for (let i = 1; i <= SEEDED; i++) {
-    storeWebOutput(`https://example.com/page-${i}`, `# Page ${i}\nbody text for page ${i}\n`)
+    storeWebOutputOrThrow(`https://example.com/page-${i}`, `# Page ${i}\nbody text for page ${i}\n`)
     await storeBashOutput(`echo seeded-command-${i}`, `seeded output ${i}\n`, 0, null)
     storeMcpOutput('trunc-sess-session', `tool_${i}`, { arg: i }, `mcp result ${i}\n`)
     const f = join(projectDir, `read-${i}.ts`)
