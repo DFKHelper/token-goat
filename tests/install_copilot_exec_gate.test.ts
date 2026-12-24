@@ -136,6 +136,31 @@ describe('Copilot CLI hook entries by owner set', () => {
     installCopilotHooksFile(dir, 'copilot')
     expect(preToolUseEntry().exec).toBe(GATE_EXEC)
   })
+
+  it('reads the gate back as the program and argv it runs, so the doctor can find the program', () => {
+    installCopilotHooksFile(copilotCliUserHooksDir(), 'copilot')
+    const [entry] = wiredCopilotHookWords()
+    expect(entry?.words[0]).toBe(plainWindowsPath(process.execPath))
+    expect(path.basename(entry?.words[1] ?? '')).toBe(path.basename(copilotCliScriptPath()))
+  })
+})
+
+describe('the installed entry for each owner set', () => {
+  // One hooks file serves every owner, so the owner set alone decides which form lands in it.
+  it.each<[string, Array<'copilot' | 'vscode'>]>([
+    ['copilot only', ['copilot']],
+    ['vscode only', ['vscode']],
+    ['copilot and vscode', ['copilot', 'vscode']],
+  ])('%s: a direct gate is written only when VS Code does not read the file', (_label, owners) => {
+    for (const owner of owners) installCopilotHooksFile(copilotCliUserHooksDir(), owner)
+    const entry = preToolUseEntry()
+    if (owners.includes('vscode')) {
+      expect(entry.exec).toBeUndefined()
+      expect(entry.bash ?? entry.powershell).toBeTypeOf('string')
+    } else {
+      expect(entry.exec).toBe(GATE_EXEC)
+    }
+  })
 })
 
 describe('the Copilot-only gate, run as the host runs it', () => {

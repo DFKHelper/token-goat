@@ -13,7 +13,7 @@ import {
 } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
 import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
-import { directHookGate, plainWindowsPath, powershellHookLine } from '../process_util.js'
+import { directHookGate, plainWindowsPath, powershellHookLine, unwrapDirectHookGate } from '../process_util.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './copilot_cli.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { directExecEntriesInText, verifiedInstall } from '../hook_selftest.js'
@@ -237,7 +237,9 @@ export function wiredCopilotHookWords(opts: CopilotCliScopeOptions = {}): WiredH
           args !== undefined &&
           args.length === expectedDirect.args.length &&
           args.every((arg, index) => arg === expectedDirect.args[index])
-        out.push({ words: [h.exec, ...(args ?? [])], current, guarded: false })
+        const gate = unwrapDirectHookGate(h.exec, args ?? [])
+        const words = gate === undefined ? [h.exec, ...(args ?? [])] : [gate.program, ...gate.argv]
+        out.push({ words, current, guarded: false })
         continue
       }
       const own =
@@ -318,10 +320,11 @@ export interface CopilotHooksFileResult {
 
 /** Write the shared hooks config and shim into `hooksDir` and record `owner` as relying on them. */
 export function installCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwner): CopilotHooksFileResult {
+  const owners = new Set<CopilotHooksOwner>([...readCopilotHooksOwners(hooksDir), owner])
   const result = undoCreatedOnFailure(copilotHooksFilePaths(hooksDir), () => verifiedInstall(
     [path.join(hooksDir, HOOKS_CONFIG_FILE)],
     () => installCopilotHooksFileUnverified(hooksDir, owner),
-    { directExecEntriesInText },
+    { directExecEntriesInText: (raw) => directExecEntriesInText(raw, owners) },
   ))
   // Refresh once the shim is kept: pointer copies reach only existing shims, and a rolled-back shim must not be named.
   refreshHookPointer(process.argv[1])

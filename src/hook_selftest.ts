@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import type { CopilotHooksOwner } from './bridges/copilot_hooks_owners.js'
 import {
   buildGuardedCommand,
   GUARD_VERSION,
@@ -14,6 +15,7 @@ import {
   type GuardShell,
 } from './hook_guard.js'
 import { killProcessTree, type KillResult } from './process_tree.js'
+import { unwrapDirectHookGate } from './process_util.js'
 import { resolveWindowsBash } from './shell.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import { atomicWriteBytes, withStagedWrites } from './util.js'
@@ -602,8 +604,8 @@ export function guardedCommandsInText(raw: string): string[] {
   return stringLiterals(raw).filter((lit) => guardVersionOf(lit) !== undefined)
 }
 
-/** Direct command hooks in a Copilot hooks config, with the event key supplied as the probe event. */
-export function directExecEntriesInText(raw: string): DirectExecEntry[] {
+/** Direct command hooks in a Copilot hooks config: each must be a gate, and none may be read by VS Code. */
+export function directExecEntriesInText(raw: string, owners: ReadonlySet<CopilotHooksOwner>): DirectExecEntry[] {
   let value: unknown
   try {
     value = JSON.parse(raw)
@@ -626,6 +628,18 @@ export function directExecEntriesInText(raw: string): DirectExecEntry[] {
       const args = stringArray(entry['args'])
       if (typeof exec !== 'string' || args === undefined) {
         throw new HookSelftestError(`the direct exec hook for ${event} is malformed`)
+      }
+      if (unwrapDirectHookGate(exec, args) === undefined) {
+        throw new HookSelftestError(
+          `the direct exec hook for ${event} runs ${exec} directly, not through the gate: ` +
+            'a missing program denies the tool call',
+        )
+      }
+      if (owners.has('vscode')) {
+        throw new HookSelftestError(
+          `VS Code ignores exec, so a direct exec hook for ${event} would leave VS Code with no hook; ` +
+            'write the shell pair instead',
+        )
       }
       out.push({ event, exec, args })
     }

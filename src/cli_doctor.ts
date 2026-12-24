@@ -6,7 +6,7 @@ import { spawnSync } from 'child_process'
 import { parse } from 'smol-toml'
 import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
-import { spawnResolvedSync } from './process_util.js'
+import { spawnResolvedSync, unwrapDirectHookGate } from './process_util.js'
 import { displaySafeText } from './paths.js'
 import { ISSUES_URL, PACKAGE_NAME } from './version.js'
 import { compareSemver } from './cli_upgrade.js'
@@ -487,13 +487,14 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
   }
 
   const directEntry = directExec === undefined ? undefined : { exec: directExec, args: directArgs }
+  const gate = directEntry === undefined ? undefined : unwrapDirectHookGate(directEntry.exec, directEntry.args)
   // A command entry's first word is the baked process.execPath (see hookCommandFor in copilot_cli_install.ts), or with the native client wired, that binary, and the baked node path is the first word after `--`. A direct exec entry already carries the same argv as separate fields.
   const words = directEntry === undefined
     ? splitHookCommand(
       preToolUseCommand ?? '',
       commandRunsInPowershell ? 'powershell' : process.platform === 'win32' ? 'cmd' : 'sh',
     )
-    : [directEntry.exec, ...directEntry.args]
+    : gate === undefined ? [directEntry.exec, ...directEntry.args] : [gate.program, ...gate.argv]
   const native = parseNativeInvocation(words)
   if (native !== undefined && !fs.existsSync(native.bin) && resolveOnPath(native.bin) === null) {
     return {
@@ -507,6 +508,22 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
       name,
       status: 'fail',
       message: `hook points at an executable that no longer exists (${directEntry.exec}). Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
+    }
+  }
+  // A gate whose program or script is gone passes every call with no hook, so the doctor names it.
+  if (gate !== undefined && native === undefined && !fs.existsSync(gate.program) && resolveOnPath(gate.program) === null) {
+    return {
+      name,
+      status: 'fail',
+      message: `hook points at a program that no longer exists (${gate.program}), so no token-goat hook runs. Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
+    }
+  }
+  const gateShim = gate?.checks === 'program-and-shim' ? gate.argv[0] : undefined
+  if (gateShim !== undefined && !fs.existsSync(gateShim)) {
+    return {
+      name,
+      status: 'fail',
+      message: `hook points at a script that no longer exists (${gateShim}), so no token-goat hook runs. Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
     }
   }
   const bakedExecPath = native === undefined ? (directEntry === undefined ? words[0] : undefined) : native.wrapped[0]

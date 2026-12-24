@@ -215,6 +215,42 @@ export function directHookGate(
   }
 }
 
+/** The program and argv a direct hook gate runs, read back from the exec and args `directHookGate` wrote. */
+export interface DirectHookGate {
+  readonly program: string
+  readonly argv: readonly string[]
+  readonly checks: DirectHookChecks
+}
+
+/** The gate behind a direct hook entry, or undefined unless `directHookGate` rebuilds these exact words. */
+export function unwrapDirectHookGate(exec: string, args: readonly string[]): DirectHookGate | undefined {
+  const candidate = gateCandidate(exec, args)
+  if (candidate === undefined) return undefined
+  // Only a matching rebuild proves a gate: a hand-written entry that only looks like one stays unwrapped.
+  const rebuilt = directHookGate(candidate.program, candidate.argv, candidate.checks)
+  if (rebuilt === undefined || rebuilt.exec !== exec || rebuilt.args.length !== args.length) return undefined
+  return rebuilt.args.every((word, i) => word === args[i]) ? candidate : undefined
+}
+
+/** The program, argv and checks at a gate's positions; `unwrapDirectHookGate` verifies them by rebuilding. */
+function gateCandidate(exec: string, args: readonly string[]): DirectHookGate | undefined {
+  const program = args[exec === '/bin/sh' ? 3 : 5]
+  if (program === undefined) return undefined
+  if (exec === '/bin/sh') {
+    const checks = args[1] === POSIX_GATE_SHIM ? 'program-and-shim' : args[1] === POSIX_GATE_PROGRAM ? 'program' : undefined
+    if (checks === undefined || args[0] !== '-c' || args[2] !== 'token-goat-hook') return undefined
+    return { program, argv: args.slice(4), checks }
+  }
+  // cmd.exe: `( if exist P P argv )`, or `( if exist P if exist S P argv )`; a gate's argv holds no `)`.
+  const close = args.indexOf(')')
+  if (!/(^|[\\/])cmd\.exe$/i.test(exec) || args.slice(0, 3).join(' ') !== '/d /c (' || close < 0) return undefined
+  if (args[6] === program) return { program, argv: args.slice(7, close), checks: 'program' }
+  if (args[6] === 'if' && args[7] === 'exist' && args[9] === program) {
+    return { program, argv: args.slice(10, close), checks: 'program-and-shim' }
+  }
+  return undefined
+}
+
 // limit: 30 s per gh or ffprobe call (git's one-shot bound). revisit-when: a gh or ffprobe call runs past 30 s
 export const EXTERNAL_TOOL_TIMEOUT_MS = 30_000
 
