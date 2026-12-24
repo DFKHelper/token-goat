@@ -42,6 +42,9 @@ const realFs = await vi.importActual<typeof fs>('node:fs')
 const { loadConfig } = await import('../src/config.js')
 const { closeDb } = await import('../src/db.js')
 const { drainOnce } = await import('../src/worker.js')
+const { parseReconcileRequests, reconcileRequestPathFor } = await import('../src/dirty_queue.js')
+const { normalizePath } = await import('../src/paths.js')
+const { workerErrorLogPath } = await import('../src/worker_lifecycle.js')
 
 describe('drainOnce stage (a) crash recovery', () => {
   let DIR: string
@@ -112,6 +115,42 @@ describe('drainOnce stage (a) crash recovery', () => {
     expect(indexed).toEqual([])
     expect(quarantineFiles()).toHaveLength(1)
     expect(realFs.existsSync(drainingPath)).toBe(false)
+  })
+
+  it('logs the quarantined draining file to the worker error log', () => {
+    // Regression: a quarantined batch left no trace in the worker log. HAND-DERIVED: the file content is the test's own.
+    const target = path.join(DIR, 'logged.ts')
+    realFs.writeFileSync(target, 'export const c = 3\n')
+    realFs.writeFileSync(drainingPath, `${target}\n`)
+    mockState.readFailTarget = drainingPath
+    mockState.readFailuresRemaining = Number.MAX_SAFE_INTEGER
+
+    drainOnce(DIR, () => undefined)
+
+    const log = realFs.readFileSync(workerErrorLogPath(DIR), 'utf8')
+    expect(log).toContain(`quarantined unreadable draining file ${drainingPath} as ${drainingPath}.corrupt-`)
+    expect(log).toContain('its queued paths are lost')
+  })
+
+  it('queues a reconcile of the last-known project root when a draining file is quarantined', () => {
+    // Regression: lost paths were never reindexed; a reconcile of the last-known root reindexes them. HAND-DERIVED: test-written fixtures.
+    const projectDir = path.join(DIR, 'proj')
+    realFs.mkdirSync(path.join(projectDir, '.git'), { recursive: true })
+    const known = path.join(projectDir, 'known.ts')
+    realFs.writeFileSync(known, 'export const k = 1\n')
+    realFs.writeFileSync(queuePath, `${known}\n`)
+    drainOnce(DIR, () => undefined)
+
+    const target = path.join(projectDir, 'lost.ts')
+    realFs.writeFileSync(target, 'export const c = 3\n')
+    realFs.writeFileSync(drainingPath, `${target}\n`)
+    mockState.readFailTarget = drainingPath
+    mockState.readFailuresRemaining = Number.MAX_SAFE_INTEGER
+
+    drainOnce(DIR, () => undefined)
+
+    const requested = parseReconcileRequests(realFs.readFileSync(reconcileRequestPathFor(DIR), 'utf8'))
+    expect(requested).toEqual([normalizePath(projectDir)])
   })
 
   it('does not skip a different draining file that happens to hold byte-identical content', () => {

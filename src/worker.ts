@@ -17,7 +17,7 @@ export const DAEMON_EMBED_THREADS = 1
 import { configProjectRootFor, loadConfig, withConfigProjectRoot } from './config.js'
 import { getDb, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
-import { appendDirtyQueueFile, appendDirtyQueuePaths, type DirtyQueueReadIo, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
+import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots } from './disk_cache.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { modelDownloadHeld } from './embed_preflight.js'
@@ -387,6 +387,20 @@ function recordIndexingProgress(dir: string): void {
   } catch (err) {
     appendWorkerErrorLog(dir, `${new Date().toISOString()} worker cooldown could not be cleared: ${extractErrorMessage(err)}\n`)
   }
+}
+
+// The lost paths are unreadable, so the last-known project root is swept against the index instead.
+function logQuarantinedDraining(dir: string, drainingFile: string, quarantined: string): void {
+  const root = lastKnownProjectRoots.get(dir)
+  let outcome = 'no project root is known, so no reconcile was requested'
+  if (root !== undefined) {
+    try {
+      outcome = appendReconcileRequest(dir, root) ? `reconcile requested for ${root}` : `reconcile of ${root} was not queued`
+    } catch (err) {
+      outcome = `reconcile of ${root} could not be queued: ${extractErrorMessage(err)}`
+    }
+  }
+  appendWorkerErrorLog(dir, `${new Date().toISOString()} quarantined unreadable draining file ${drainingFile} as ${quarantined}; its queued paths are lost, ${outcome}\n`)
 }
 
 // A dirty path that exists (fs.existsSync true) but whose fingerprintFileWithBytes call returns null is a transient read failure -- a lock held by an AV scanner/editor/OneDrive sync, a permission error, or a race with an external writer -- not a permanent parse/index error. Before this fix, processDirtyBatch silently `continue`d past it: the path was dropped from this batch and, once drainOnce unconditionally clears the .draining marker right after processDirtyBatch returns, it was gone for good with no log entry and no way to retry it short of the file being touched again. Log it distinctly from an indexing failure and requeue it so the next drain cycle gets another chance once the lock clears.
@@ -771,9 +785,11 @@ export function drainOnce(
     if (drainingContent === null) {
       // Still unreadable after every retry: quarantine so it cannot collide with a future claim, then skip it this cycle.
       try {
-        fs.renameSync(drainingFile, `${drainingFile}.corrupt-${Date.now()}`)
+        const quarantined = `${drainingFile}.corrupt-${Date.now()}`
+        fs.renameSync(drainingFile, quarantined)
         // The file is gone under its old name, so any snapshot keyed to it now describes a path that no longer exists.
         unclearedDrainingSnapshots.delete(drainingFile)
+        logQuarantinedDraining(dir, drainingFile, quarantined)
       } catch {
         // best effort
       }
