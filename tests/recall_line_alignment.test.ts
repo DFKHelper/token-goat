@@ -7,8 +7,8 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { _applyFiltersAndPrint, cmdBashOutput } from '../src/cli_cached_output.js'
-import { dataDirForHome, _resetDataDirCacheForTesting } from '../src/constants.js'
+import { _applyFiltersAndPrint, cmdBashOutput, cmdMcpOutput } from '../src/cli_cached_output.js'
+import { MAX_CAPTURE_BYTES, dataDirForHome, _resetDataDirCacheForTesting } from '../src/constants.js'
 import { UNTRUSTED_TOOL_TAG } from '../src/injection_scan.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { redactSecrets } from '../src/secret_redact.js'
@@ -177,5 +177,17 @@ describe('a redacted private-key block keeps the lines it covered', () => {
     const collapsed = redactSecrets(PEM_FILE)
     expect(collapsed.count).toBe(1)
     expect(collapsed.text).toBe('line 1 header\nline 2 config\n[REDACTED:private_key_block]\nline 8 after key\nline 9 after key\nline 10 last\n')
+  })
+})
+
+describe('--file recall refuses a file over the capture limit', () => {
+  it('refuses a sparse file over the limit before reading it, in both recall commands, naming its size and the limit', () => {
+    const file = path.join(home, 'over-limit.log')
+    fs.writeFileSync(file, '')
+    fs.truncateSync(file, MAX_CAPTURE_BYTES + 1)
+    const refusal = new RegExp(`${MAX_CAPTURE_BYTES + 1} bytes.*${MAX_CAPTURE_BYTES}-byte capture limit`)
+    expect(() => cmdBashOutput(undefined, { file })).toThrow(refusal)
+    expect(() => cmdMcpOutput(undefined, { file })).toThrow(refusal)
+    expect(stdout.join('')).toBe('')
   })
 })

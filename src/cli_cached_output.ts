@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import { getBashOutput } from './bash_output_cache.js'
 import { CliError, err, formatCommandError, out } from './cli.js'
 import { requireNonNegativeInt } from './cli_dispatch.js'
+import { MAX_CAPTURE_BYTES } from './constants.js'
 import { redactIfDotenv } from './dotenv_redact.js'
 import { UNTRUSTED_TOOL_TAG, UNTRUSTED_WEB_TAG } from './injection_scan.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -212,6 +213,9 @@ function readRecallFile(file: string): { text: string; mtimeMs: number } {
     const st = fs.statSync(file)
     if (st.isFIFO() || st.isSocket()) {
       throw new CliError(`--file ${echoedValue(file)} is a special file (FIFO or socket) — only regular files are supported`)
+    }
+    if (st.size > MAX_CAPTURE_BYTES) {
+      throw new CliError(`--file ${echoedValue(file)} is ${st.size} bytes, over the ${MAX_CAPTURE_BYTES}-byte capture limit (${MAX_CAPTURE_BYTES / (1024 * 1024)} MiB)`)
     }
     return { text: redactIfDotenv(file, decodeSource(fs.readFileSync(file))), mtimeMs: st.mtimeMs }
   } catch (e) {
