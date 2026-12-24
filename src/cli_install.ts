@@ -667,6 +667,7 @@ export async function cmdUninstall(opts: {
     opts.claudecode = true
   }
   const scope: HookScope = opts.project === true ? 'project' : 'user'
+  let removalFailed = false
 
   // Base uninstall, mirroring the base install's wantsClaudeCodeBase gate: strip the Claude Code hooks, the CLAUDE.md block, and the skill directory only when this invocation actually means Claude Code (bare uninstall, or --hermes, which shares its hook entries). A scoped `uninstall --vscode` must not also silently strip the caller's Claude Code integration.
   if (wantsClaudeCodeBase(opts)) {
@@ -686,6 +687,11 @@ export async function cmdUninstall(opts: {
 
     const skillRemoved = uninstallSkill(scope)
     out(skillRemoved ? 'Removed token-goat skill.' : 'No token-goat skill to remove.')
+    // Drain the base part's undeletable files here, or the first host below would take them as its own failure.
+    if (takeFailedRemovals().length > 0) {
+      err(formatCommandError('Could not remove all of the token-goat Claude Code integration.'))
+      removalFailed = true
+    }
   }
 
   // --codex/--gemini/--pi/--openclaw/--copilot/--opencode are each additive on both install and uninstall (README: "Add --codex ... to also strip those integrations"), so they run on top of the base uninstall above rather than replacing it. --local or -p/--project (pi, copilot) narrows removal to the project-local scope only; without it, the uninstaller cleans up wherever the integration actually is (global and/or local) instead of requiring the caller to remember which scope it was originally installed with.
@@ -710,7 +716,6 @@ export async function cmdUninstall(opts: {
     { flag: opts.aider === true, run: () => uninstallAider({ project: opts.project === true }), label: 'Aider coding conventions' },
   ]
   // Hermes, OpenClaw and Grok are reported, not aborted: a refused rewrite must not stop the rest of the uninstall. Other removals still throw.
-  let removalFailed = false
   for (const removal of removals) {
     if (!removal.flag) continue
     let removed = false
