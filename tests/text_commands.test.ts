@@ -1816,6 +1816,18 @@ describe('note command', () => {
 // ── hot ──────────────────────────────────────────────────────────────────────
 
 describe('hot command', () => {
+  it('refuses --project outside any project with the project-required error, not a global listing (regression: cmdHot printed global read counts with exit 0 when no project root was found)', async () => {
+    // HAND-DERIVED: a fresh temp directory has no git repo or package.json above it, so findProject returns null for --project.
+    const noProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hot-noproject-'))
+    const hotData = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hot-noproject-data-'))
+    const r = await run(['hot', '--project'], { cwd: noProjectDir, env: isolatedEnv(hotData) })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('No project root found from cwd')
+    expect(r.stdout).toBe('')
+    fs.rmSync(noProjectDir, { recursive: true, force: true })
+    fs.rmSync(hotData, { recursive: true, force: true })
+  })
+
   it('returns exit 0 with no session data and prints a notice', async () => {
     const hotData = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-hot-empty-'))
     try {

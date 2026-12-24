@@ -628,12 +628,11 @@ export function cmdHot(opts: { limit?: string; project?: boolean; json?: boolean
   const preProjectCount = entries.length
 
   if (opts.project === true) {
-    const project = findProject(process.cwd())
-    if (project !== null) {
-      // foldPath (not a bare .toLowerCase()) so the case-fold is gated on isCaseInsensitiveFs() and respects the TOKEN_GOAT_CASE_INSENSITIVE_FS test override, matching isProjectFrame's own case handling above -- a raw .toLowerCase() always folds regardless of platform, wrongly treating two differently-cased directories as the same path on a case-sensitive filesystem (e.g. this project's own Linux CI runner).
-      const root = foldPath(project.root)
-      entries = entries.filter((e) => isPathUnderRoot(foldPath(e.path), root))
-    }
+    // --project with no project above cwd is a refusal, as in every other project-scoped command, never a global listing.
+    const project = resolveProject()
+    // foldPath (not a bare .toLowerCase()) so the case-fold is gated on isCaseInsensitiveFs() and respects the TOKEN_GOAT_CASE_INSENSITIVE_FS test override, matching isProjectFrame's own case handling above -- a raw .toLowerCase() always folds regardless of platform, wrongly treating two differently-cased directories as the same path on a case-sensitive filesystem (e.g. this project's own Linux CI runner).
+    const root = foldPath(project.root)
+    entries = entries.filter((e) => isPathUnderRoot(foldPath(e.path), root))
   }
 
   entries.sort((a, b) => b.readCount - a.readCount)
