@@ -40,7 +40,7 @@ vi.mock('../src/config.js', async (importOriginal) => ({ ...(await importOrigina
 
 const realFs = await vi.importActual<typeof fs>('node:fs')
 const { loadConfig } = await import('../src/config.js')
-const { closeDb } = await import('../src/db.js')
+const { closeDb, getDb } = await import('../src/db.js')
 const { drainOnce } = await import('../src/worker.js')
 const { parseReconcileRequests, reconcileRequestPathFor } = await import('../src/dirty_queue.js')
 const { normalizePath } = await import('../src/paths.js')
@@ -202,5 +202,61 @@ describe('drainOnce stage (a) crash recovery', () => {
 
     expect(first).toContain(target)
     expect(second).toEqual([])
+  })
+
+  function quarantinedPath(): string {
+    return path.join(path.dirname(drainingPath), quarantineFiles()[0])
+  }
+
+  function indexedRows(): number {
+    const sql = "SELECT COUNT(*) AS n FROM symbols WHERE name = 'retriedSymbol'"
+    return (getDb(path.join(DIR, 'global.db')).prepare(sql).get() as { n: number }).n
+  }
+
+  it('retries a set-aside unreadable draining file and indexes its paths once it is readable', () => {
+    // Regression: a file quarantined as unreadable was never read again, so its paths were lost even after the lock cleared. HAND-DERIVED: the file content is the test's own.
+    const target = path.join(DIR, 'retried.ts')
+    realFs.writeFileSync(target, 'export function retriedSymbol(): number {\n  return 3\n}\n')
+    realFs.writeFileSync(drainingPath, `${target}\n`)
+    mockState.readFailTarget = drainingPath
+    mockState.readFailuresRemaining = Number.MAX_SAFE_INTEGER
+    drainOnce(DIR)
+    expect(quarantineFiles()).toHaveLength(1)
+
+    // The set-aside file is unreadable on the first two retries, then readable on the third.
+    const failsBeforeRetries = mockState.readFailCount
+    mockState.readFailTarget = quarantinedPath()
+    mockState.readFailuresRemaining = 2
+    drainOnce(DIR)
+    drainOnce(DIR)
+    expect(indexedRows()).toBe(0)
+    drainOnce(DIR)
+
+    expect(mockState.readFailCount - failsBeforeRetries).toBe(2)
+    expect(indexedRows()).toBe(1)
+    expect(quarantineFiles()).toEqual([])
+  })
+
+  it('stops retrying a set-aside draining file that never becomes readable', () => {
+    // The retry budget is finite: a file that stays unreadable is left on disk after the window, and no further reads are spent on it.
+    const target = path.join(DIR, 'never.ts')
+    realFs.writeFileSync(target, 'export const c = 3\n')
+    realFs.writeFileSync(drainingPath, `${target}\n`)
+    mockState.readFailTarget = drainingPath
+    mockState.readFailuresRemaining = Number.MAX_SAFE_INTEGER
+    drainOnce(DIR)
+
+    mockState.readFailTarget = quarantinedPath()
+    mockState.readFailuresRemaining = Number.MAX_SAFE_INTEGER
+    const failsBeforeRetries = mockState.readFailCount
+    for (let cycle = 0; cycle < 200; cycle++) drainOnce(DIR)
+    const retries = mockState.readFailCount - failsBeforeRetries
+    drainOnce(DIR)
+    drainOnce(DIR)
+
+    expect(retries).toBeGreaterThan(0)
+    expect(mockState.readFailCount - failsBeforeRetries).toBe(retries)
+    expect(indexedRows()).toBe(0)
+    expect(quarantineFiles()).toHaveLength(1)
   })
 })

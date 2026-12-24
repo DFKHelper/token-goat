@@ -187,6 +187,62 @@ const DRAINING_READ_ATTEMPTS = 5
 /** Delay between the stage (a) read retries above, in milliseconds. */
 const DRAINING_READ_RETRY_DELAY_MS = 50
 
+/** A draining file quarantined as unreadable, kept so a later cycle can read it again and requeue its paths. */
+interface SetAsideDraining {
+  path: string
+  cyclesLeft: number
+}
+
+/** Set-aside unreadable draining files per data directory, oldest first. */
+const setAsideUnreadableDraining = new Map<string, SetAsideDraining[]>()
+
+/** Most set-aside files remembered per data directory; the oldest is dropped first and stays on disk. */
+const SET_ASIDE_MAX_PER_DIR = 20
+
+// limit: 150 drain cycles (about 5 min at the 2 s poll) per set-aside file revisit-when: a set-aside file is still unreadable after that window in practice
+const SET_ASIDE_RETRY_CYCLES = 150
+
+/** Remember a file quarantined as unreadable for `dir`, so {@link retrySetAsideUnreadableDraining} reads it again on later cycles. */
+function rememberSetAsideUnreadableDraining(dir: string, file: string): void {
+  const entries = setAsideUnreadableDraining.get(dir) ?? []
+  entries.push({ path: file, cyclesLeft: SET_ASIDE_RETRY_CYCLES })
+  if (entries.length > SET_ASIDE_MAX_PER_DIR) entries.shift()
+  setAsideUnreadableDraining.set(dir, entries)
+}
+
+/** Give each remembered set-aside file one plain read per cycle, with no sleep, and forget it once requeued or out of cycles. */
+function retrySetAsideUnreadableDraining(dir: string): void {
+  const entries = setAsideUnreadableDraining.get(dir)
+  if (entries === undefined) return
+  for (const entry of [...entries]) {
+    if (requeueSetAsideDraining(dir, entry.path)) {
+      entries.splice(entries.indexOf(entry), 1)
+      continue
+    }
+    entry.cyclesLeft -= 1
+    if (entry.cyclesLeft <= 0) entries.splice(entries.indexOf(entry), 1)
+  }
+  if (entries.length === 0) setAsideUnreadableDraining.delete(dir)
+}
+
+/** Try one read of a set-aside file: once readable, its paths go back on `dir`'s live queue before the file is deleted; false means try again. */
+function requeueSetAsideDraining(dir: string, file: string): boolean {
+  let content: string
+  try {
+    content = fs.readFileSync(file, 'utf8')
+  } catch {
+    return false
+  }
+  const paths = parseDirtyQueueLines(content)
+  if (paths.length > 0 && !appendToDirtyQueue(dir, ...paths)) return false
+  try {
+    fs.rmSync(file, { force: true })
+  } catch {
+    // Left in place: its paths are already queued, and cleanupWorkerStateFiles removes it after 30 days.
+  }
+  return true
+}
+
 /** Read and increment `index_retries.retry_count` for `absPath` in the index DB at `dbPath`, creating the row if the path has no streak yet. Returns the count AFTER incrementing. The counter lives in its own table rather than in `files` because a path that has never been indexed has no `files` row: minting one here to hold the counter made a `files` row stop meaning "this file is in the index", and `indexMatchesDisk`, `healStaleIndex` and `staleWarning` all read such a row as a legacy pre-fingerprinting entry and accept it as-is. See the `index_retries` comment in db.ts. Persisted in the index DB rather than an in-memory Map so the count survives across the hook-process/daemon-process boundary -- see {@link clearRetryCount}'s doc comment for the cross-process bug this closes. Matched by the same folded-path convention as every other file_path/path comparison in this codebase (see {@link foldPath}, {@link pathEqClause}), so a case-variant reference to the same file on a case-insensitive filesystem shares one counter. Wrapped in a transaction so the read-then-write is atomic against a concurrent writer (the daemon and a CLI hook process both have DB access). */
 function bumpRetryCount(dbPath: string, absPath: string): number {
   const db = getDb(dbPath)
@@ -389,7 +445,7 @@ function recordIndexingProgress(dir: string): void {
   }
 }
 
-// The lost paths are unreadable, so the last-known project root is swept against the index instead.
+// Until the set-aside file is readable its paths are missing, so the last-known project root is swept against the index too.
 function logQuarantinedDraining(dir: string, drainingFile: string, quarantined: string): void {
   const root = lastKnownProjectRoots.get(dir)
   let outcome = 'no project root is known, so no reconcile was requested'
@@ -400,7 +456,7 @@ function logQuarantinedDraining(dir: string, drainingFile: string, quarantined: 
       outcome = `reconcile of ${root} could not be queued: ${extractErrorMessage(err)}`
     }
   }
-  appendWorkerErrorLog(dir, `${new Date().toISOString()} quarantined unreadable draining file ${drainingFile} as ${quarantined}; its queued paths are lost, ${outcome}\n`)
+  appendWorkerErrorLog(dir, `${new Date().toISOString()} quarantined unreadable draining file ${drainingFile} as ${quarantined}; its queued paths are lost unless it becomes readable and is retried for ${SET_ASIDE_RETRY_CYCLES} drain cycles, ${outcome}\n`)
 }
 
 // A dirty path that exists (fs.existsSync true) but whose fingerprintFileWithBytes call returns null is a transient read failure -- a lock held by an AV scanner/editor/OneDrive sync, a permission error, or a race with an external writer -- not a permanent parse/index error. Before this fix, processDirtyBatch silently `continue`d past it: the path was dropped from this batch and, once drainOnce unconditionally clears the .draining marker right after processDirtyBatch returns, it was gone for good with no log entry and no way to retry it short of the file being touched again. Log it distinctly from an indexing failure and requeue it so the next drain cycle gets another chance once the lock clears.
@@ -742,6 +798,7 @@ export function drainOnce(
   }
   retryPendingAfterDrain = false
   handBackPersistenceFailed = false
+  retrySetAsideUnreadableDraining(dir)
 
   // A transient read failure in stage (a) (recovering an abandoned .draining file) must not be requeued straight onto the live dirty.txt: stage (b) below claims that same live queue microseconds later, in this SAME drainOnce call, and would immediately reprocess the path while the lock/condition that caused the original failure has almost certainly not cleared yet -- double-bumping its retry count once per cycle instead of once, roughly halving the effective MAX_TRANSIENT_RETRIES budget. Collect this cycle's requeues here and only write them to the live queue once BOTH stages have finished claiming/processing their batches, so a requeued path is guaranteed to wait for the NEXT drainOnce cycle. bumpAndCheckRetry (which increments the retry counter and enforces MAX_TRANSIENT_RETRIES) still runs immediately, at the point of failure -- only the disk append is deferred.
   const deferredRequeues: string[] = []
@@ -789,6 +846,7 @@ export function drainOnce(
         fs.renameSync(drainingFile, quarantined)
         // The file is gone under its old name, so any snapshot keyed to it now describes a path that no longer exists.
         unclearedDrainingSnapshots.delete(drainingFile)
+        rememberSetAsideUnreadableDraining(dir, quarantined)
         logQuarantinedDraining(dir, drainingFile, quarantined)
       } catch {
         // best effort

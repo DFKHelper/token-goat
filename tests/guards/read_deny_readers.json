@@ -890,9 +890,9 @@
     "reason": "guarded at cli_waste.ts:runWasteCommand: the transcript path asserts before waste.ts reads it"
   },
   "worker.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "guarded at worker.ts:makeIndexer: indexVerdict runs before indexFileSync; rest is queue files and the worker RSS handoff ledger"
+    "reason": "guarded at worker.ts:makeIndexer: indexVerdict runs before indexFileSync; rest is queue files (including set-aside draining files) and the worker RSS handoff ledger"
   },
   "worker_lifecycle.ts": {
     "reads": 6,
