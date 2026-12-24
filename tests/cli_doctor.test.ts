@@ -7,6 +7,7 @@ import { checkDbExists, checkSymbolCount, checkEmbeddingCoverage, checkParserFre
 import { checkMcpProcessHealth, isTokenGoatResidentProcess, processListOutput, readWindowsProcesses, type ProcessInfo } from '../src/cli_doctor_process.js'
 import { checkGlobalMcpConfig } from '../src/cli_doctor_platforms.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from '../src/bridges/copilot_cli.js'
+import { nativeHookCommandLine } from '../src/native_hook.js'
 import { recordCreatedConfig, takeCreatedConfig } from '../src/bridges/created_configs.js'
 import { CLAUDECODE_HOOK_SCRIPT } from '../src/bridges/claudecode.js'
 import { CODEX_HOOK_SCRIPT } from '../src/bridges/codex.js'
@@ -1474,6 +1475,22 @@ describe('cli_doctor', () => {
       expect(result?.message).toContain('Tee-Object')
       expect(result?.message).toContain('60s')
       expect(result?.message).toContain('token-goat doctor --repair')
+    })
+
+    it('reports a missing native client in a shell pair before the wrapper warning', () => {
+      const scriptPath = path.join(tempDir, 'token-goat-shim.cjs')
+      fs.writeFileSync(scriptPath, COPILOT_CLI_HOOK_SCRIPT)
+      const configPath = path.join(tempDir, 'token-goat.json')
+      const bin = path.join(tempDir, 'removed', 'tg-hook')
+      const entryPath = path.join(tempDir, 'token-goat.mjs')
+      const bash = nativeHookCommandLine('sh', bin, 'copilot_cli', scriptPath, 'preToolUse', entryPath)
+      const powershell = nativeHookCommandLine('powershell', bin, 'copilot_cli', scriptPath, 'preToolUse', entryPath)
+      writeConfig(configPath, { preToolUse: [{ type: 'command', bash, powershell, timeoutSec: 60 }] })
+
+      const result = checkCopilotCli(configPath, scriptPath)
+
+      expect(result?.status).toBe('fail')
+      expect(result?.message).toContain('native hook client binary that no longer exists')
     })
 
     describe.skipIf(process.platform !== 'win32')('PATHEXT PATH resolution', () => {

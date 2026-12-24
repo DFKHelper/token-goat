@@ -33,12 +33,13 @@ type HookEntry = {
 let TMP: string
 let origCopilotHome: string | undefined
 
-// HAND-DERIVED: a stand-in shim that echoes stdin, exits 2 on block and 1 on fail: it tests the gate only.
+// HAND-DERIVED: a stand-in shim that echoes stdin, exits 2 on block, 1 on fail and 3 on crash: it tests the gate only.
 const FAKE_SHIM = `let input = ''
 process.stdin.on('data', (chunk) => { input += chunk })
 process.stdin.on('end', () => {
   if (input.includes('block')) process.exit(2)
   if (input.includes('fail')) process.exit(1)
+  if (input.includes('crash')) process.exit(3)
   process.stdout.write('deny:' + input)
 })
 `
@@ -189,6 +190,12 @@ describe('the Copilot-only gate, run as the host runs it', () => {
 
   it('exits 0 with no output when the shim fails with another exit code', () => {
     const result = runAsHost(preToolUseEntry(), PAYLOAD + 'fail')
+    expect(result.status).toBe(0)
+    expect(result.stdout).toBe('')
+  })
+
+  it('exits 0 with no output when the shim exits 3, above the block code', () => {
+    const result = runAsHost(preToolUseEntry(), PAYLOAD + 'crash')
     expect(result.status).toBe(0)
     expect(result.stdout).toBe('')
   })

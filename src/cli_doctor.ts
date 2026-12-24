@@ -432,6 +432,32 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     }
   }
 
+  const preToolUseEntry = config.hooks?.['preToolUse']?.[0]
+  const hasDirectExec =
+    preToolUseEntry !== undefined &&
+    preToolUseEntry !== null &&
+    typeof preToolUseEntry === 'object' &&
+    Object.prototype.hasOwnProperty.call(preToolUseEntry, 'exec')
+  const execValue = preToolUseEntry?.exec
+  const argsValue = preToolUseEntry?.args
+  const directArgs = Array.isArray(argsValue) ? argsValue.filter((arg: unknown): arg is string => typeof arg === 'string') : []
+  const hasValidDirectArgs = Array.isArray(argsValue) && directArgs.length === argsValue.length
+  const directExec = hasDirectExec && typeof execValue === 'string' && execValue !== '' ? execValue : undefined
+  // A build writes `bash` and `powershell` without `command`, so this platform's field stands in for it.
+  const commandValue = preToolUseEntry?.command
+    ?? (process.platform === 'win32' ? preToolUseEntry?.powershell : preToolUseEntry?.bash)
+  const commandRunsInPowershell = preToolUseEntry?.command === undefined && process.platform === 'win32'
+  const preToolUseCommand = !hasDirectExec && typeof commandValue === 'string' && commandValue !== '' ? commandValue : undefined
+  const commandWords = splitHookCommand(
+    preToolUseCommand ?? '',
+    commandRunsInPowershell ? 'powershell' : process.platform === 'win32' ? 'cmd' : 'sh',
+  )
+  // A shell pair whose native client is gone is the worse fault, so it is reported before the wrapper warning below.
+  const commandNative = parseNativeInvocation(commandWords)
+  if (commandNative !== undefined && !fs.existsSync(commandNative.bin) && resolveOnPath(commandNative.bin) === null) {
+    return missingNativeResult(name, commandNative.bin, harness, install)
+  }
+
   const inlineGuardEvents = Object.entries(config.hooks ?? {})
     .filter(([, entries]) => Array.isArray(entries) && entries.some((entry) =>
       [entry?.bash, entry?.powershell].some(
@@ -450,23 +476,6 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
       message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')}. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
     }
   }
-
-  const preToolUseEntry = config.hooks?.['preToolUse']?.[0]
-  const hasDirectExec =
-    preToolUseEntry !== undefined &&
-    preToolUseEntry !== null &&
-    typeof preToolUseEntry === 'object' &&
-    Object.prototype.hasOwnProperty.call(preToolUseEntry, 'exec')
-  const execValue = preToolUseEntry?.exec
-  const argsValue = preToolUseEntry?.args
-  const directArgs = Array.isArray(argsValue) ? argsValue.filter((arg: unknown): arg is string => typeof arg === 'string') : []
-  const hasValidDirectArgs = Array.isArray(argsValue) && directArgs.length === argsValue.length
-  const directExec = hasDirectExec && typeof execValue === 'string' && execValue !== '' ? execValue : undefined
-  // A build writes `bash` and `powershell` without `command`, so this platform's field stands in for it.
-  const commandValue = preToolUseEntry?.command
-    ?? (process.platform === 'win32' ? preToolUseEntry?.powershell : preToolUseEntry?.bash)
-  const commandRunsInPowershell = preToolUseEntry?.command === undefined && process.platform === 'win32'
-  const preToolUseCommand = !hasDirectExec && typeof commandValue === 'string' && commandValue !== '' ? commandValue : undefined
   const hasNulDirectEntry = hasDirectExec && (
     directExec?.includes('\0') === true ||
     directArgs.some((arg) => arg.includes('\0'))
@@ -490,18 +499,11 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
   const gate = directEntry === undefined ? undefined : unwrapDirectHookGate(directEntry.exec, directEntry.args)
   // A command entry's first word is the baked process.execPath (see hookCommandFor in copilot_cli_install.ts), or with the native client wired, that binary, and the baked node path is the first word after `--`. A direct exec entry already carries the same argv as separate fields.
   const words = directEntry === undefined
-    ? splitHookCommand(
-      preToolUseCommand ?? '',
-      commandRunsInPowershell ? 'powershell' : process.platform === 'win32' ? 'cmd' : 'sh',
-    )
+    ? commandWords
     : gate === undefined ? [directEntry.exec, ...directEntry.args] : [gate.program, ...gate.argv]
   const native = parseNativeInvocation(words)
   if (native !== undefined && !fs.existsSync(native.bin) && resolveOnPath(native.bin) === null) {
-    return {
-      name,
-      status: 'fail',
-      message: `hook points at a native hook client binary that no longer exists (${native.bin}), so ${harness} cannot start it. Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
-    }
+    return missingNativeResult(name, native.bin, harness, install)
   }
   if (directEntry !== undefined && native === undefined && !fs.existsSync(directEntry.exec) && resolveOnPath(directEntry.exec) === null) {
     return {
@@ -638,6 +640,11 @@ function hookShimFilesNamed(texts: readonly string[]): { current: boolean; legac
 /** The row for a hook shim that the hooks run but that is not on disk: every hook call dies at launch (Copilot's preToolUse fails closed on it), and nothing but an install puts the file back. */
 function missingShimResult(name: string, shimPath: string, harness: string, reinstall: string): DoctorResult {
   return { name, status: 'fail', message: `hook shim at ${shimPath} is missing, but your hooks still run it, so every hook call fails to start. Recovery: run ${fencedCommand(reinstall)} (or ${fencedCommand('token-goat doctor --repair')}), then fully restart ${harness}.` }
+}
+
+/** The row for a native hook client binary that is gone, so the hook cannot start. */
+function missingNativeResult(name: string, bin: string, harness: string, reinstall: string): DoctorResult {
+  return { name, status: 'fail', message: `hook points at a native hook client binary that no longer exists (${bin}), so ${harness} cannot start it. Recovery: run ${fencedCommand(reinstall)}, then fully restart ${harness}.` }
 }
 
 /** A denied file is reported as a warning: its text is never compared or parsed. */
