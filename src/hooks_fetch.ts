@@ -23,17 +23,30 @@ function extractToolResponse(raw: Record<string, unknown>): string {
   return field !== '' ? field : hermesResultsBody(raw);
 }
 
-/** The page text of a Hermes web_extract result, `{"results":[{url,title,content,error}]}`: the `content` of every entry that has one, joined. An error body (`{"error":...}`) or an unreadable page has no content and yields '', so the host's own text is left as sent. FORMAT-DERIVED from Hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results. */
+/** The page text of a Hermes web_extract result, `{"results":[{url,title,content,error}]}`. One entry yields its `content`, or '' when it has none (an error body or an unreadable page), so the host's own text is left as sent. Several entries are each named: `url - title` above a page's content, or `url failed: error` for a page with none. FORMAT-DERIVED from Hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results. */
 function hermesResultsBody(raw: Record<string, unknown>): string {
   const resp = raw['tool_response'];
   if (resp === null || typeof resp !== 'object') return '';
   const results = (resp as Record<string, unknown>)['results'];
   if (!Array.isArray(results)) return '';
+  const entries = results.filter((e): e is Record<string, unknown> => e !== null && typeof e === 'object');
   const parts: string[] = [];
-  for (const entry of results) {
-    if (entry === null || typeof entry !== 'object') continue;
-    const content = (entry as Record<string, unknown>)['content'];
-    if (typeof content === 'string' && content !== '') parts.push(content);
+  for (const entry of entries) {
+    const content = entry['content'];
+    const hasContent = typeof content === 'string' && content !== '';
+    if (entries.length === 1) {
+      if (hasContent) parts.push(content);
+      continue;
+    }
+    const url = typeof entry['url'] === 'string' ? entry['url'] : '';
+    const title = typeof entry['title'] === 'string' ? entry['title'] : '';
+    const head = [url, title].filter((s) => s !== '').join(' - ') || '(no url)';
+    if (hasContent) {
+      parts.push(`${head}\n${content}`);
+    } else {
+      const error = typeof entry['error'] === 'string' && entry['error'] !== '' ? entry['error'] : 'no content';
+      parts.push(`${head} failed: ${error}`);
+    }
   }
   return parts.join('\n\n');
 }

@@ -1165,6 +1165,29 @@ describe('fetched text reaches the model on every host, or the host text stays',
     expect(unfence(out.updatedOutput)).toContain(page);
   });
 
+  it('names each page of a multi-page Hermes result and reports a failed page by its url and error', async () => {
+    const out = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { urls: ['https://example.com/one', 'https://example.com/two'] },
+      sessionId: 'hermes-multi-session',
+      agentId: undefined,
+      raw: {
+        tool_response: {
+          results: [
+            { url: 'https://example.com/one', title: 'Page One', content: 'First page body.', error: null },
+            { url: 'https://example.com/two', title: '', content: '', error: 'Content was inaccessible or not found' },
+          ],
+        },
+      },
+    });
+    expect(out.hookType).toBe('rewriteOutput');
+    if (out.hookType !== 'rewriteOutput') throw new Error('unreachable');
+    const body = unfence(out.updatedOutput);
+    expect(body).toContain('https://example.com/one - Page One\nFirst page body.');
+    expect(body).toContain('https://example.com/two failed: Content was inaccessible or not found');
+  });
+
   it('passes a 0-byte page through as the host sent it, never as a fenced empty rewrite', async () => {
     const out = await postFetchHandler({
       eventName: 'post_tool_use',
