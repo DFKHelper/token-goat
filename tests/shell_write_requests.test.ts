@@ -541,6 +541,13 @@ describe('a git stash whose -h or --help follows an option, a -m value or -- is 
 describe('a writing command that fails part-way still queues the files it named', () => {
   it.each([
     ['sed -i s/one/two/ a.txt missing.txt', 2, 'a.txt'],
+    // GNU sed 4.9 `sed --help` (captured this run): -e, -f, -l take a value; -i takes an attached suffix only.
+    ['sed -i -es/one/two/ a.txt missing.txt', 2, 'a.txt'],
+    ['sed -i -nes/one/two/ a.txt missing.txt', 2, 'a.txt'],
+    ['sed -i -fscript.sed a.txt missing.txt', 2, 'a.txt'],
+    ['sed -ie.bak s/one/two/ a.txt missing.txt', 2, 'a.txt'],
+    ['sed -i -l5 s/one/two/ a.txt missing.txt', 2, 'a.txt'],
+    ['sed -i -e s/one/two/ a.txt missing.txt', 2, 'a.txt'],
     ['tee out.txt /nonexistent/t2.txt', 1, 'out.txt'],
   ])('%s, exit %i, queues %s', async (command, exitCode, file) => {
     const dir = repo()
@@ -548,6 +555,23 @@ describe('a writing command that fails part-way still queues the files it named'
     await postBashHandler(failedShellCall(command, dir, exitCode))
     expect(getDirtyPaths().map(foldPath), `dirty queue after ${command}`).toContain(foldPath(resolveIndexPath(file, dir)))
     expect(reconcileRequests(), `reconcile requests after ${command}`).toContain(foldPath(normalizePath(dir)))
+  })
+})
+
+describe.each(['claude', 'copilot'] as const)('sed -i queues exactly the files it names, on the %s shape', (shape) => {
+  it.each([
+    ['sed -i -es/one/two/ a.txt b.txt', ['a.txt', 'b.txt']],
+    ['sed -i -l 5 s/one/two/ a.txt b.txt', ['a.txt', 'b.txt']],
+    ['sed -i -e s/one/two/ a.txt b.txt', ['a.txt', 'b.txt']],
+    ['sed --expr=s/one/two/ -i a.txt b.txt', ['a.txt', 'b.txt']],
+    // HAND-DERIVED from GNU sed 4.9 --help: -f takes script.sed as its value, and no -i means no edit.
+    ['sed -fscript.sed a.txt b.txt', []],
+  ])('%s', async (command, files) => {
+    const dir = repo()
+    writeFileSync(join(dir, 'a.txt'), 'x')
+    writeFileSync(join(dir, 'b.txt'), 'x')
+    await postBashHandler(shellCall(command, dir, shape))
+    expect(getDirtyPaths().map(foldPath).sort(), `dirty queue after ${command}`).toEqual(files.map((f) => foldPath(resolveIndexPath(f, dir))).sort())
   })
 })
 

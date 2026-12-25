@@ -764,35 +764,65 @@ function segmentCommandIs(segment: string, name: string): boolean {
   return new RegExp('^\\s*(?:\\S*[/\\\\])?' + name + '(?:\\.exe)?\\b', 'i').test(segment)
 }
 
-/** Files rewritten in place by `sed -i`, or `[]` when this segment is not an in-place sed. Handles the three spellings that actually appear: GNU `sed -i 's/a/b/' f`, GNU with a backup suffix `sed -i.bak ... f`, and BSD/macOS `sed -i '' 's/a/b/' f` where the empty suffix is its own argv entry. The first non-option token is the script unless `-e`/`-f` already supplied one. */
+/** The parts of a `sed` command line that decide which files it edits in place. */
+type SedArgv = { inPlace: boolean; scriptGiven: boolean; operands: string[] }
+
+/** Reads `sed` options as GNU getopt does, so a value is never taken for the script or a file. */
+function parseSedArgv(args: readonly string[]): SedArgv {
+  // 'value' takes the next entry; 'optional' only after `=`; `follow-symlinks` makes `--f` ambiguous.
+  const longs = new Map<string, 'flag' | 'value' | 'optional'>([
+    ['expression', 'value'],
+    ['file', 'value'],
+    ['line-length', 'value'],
+    ['in-place', 'optional'],
+    ['follow-symlinks', 'flag'],
+  ])
+  const out: SedArgv = { inPlace: false, scriptGiven: false, operands: [] }
+  let optionsEnded = false
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i]!
+    if (optionsEnded || t === '-' || !t.startsWith('-')) {
+      out.operands.push(t)
+    } else if (t === '--') {
+      optionsEnded = true
+    } else if (t.startsWith('--')) {
+      const eq = t.indexOf('=')
+      const typed = eq === -1 ? t.slice(2) : t.slice(2, eq)
+      const matches = Array.from(longs.keys()).filter((key) => key.startsWith(typed))
+      const name = longs.has(typed) || matches.length !== 1 ? typed : matches[0]!
+      if (name === 'expression' || name === 'file') out.scriptGiven = true
+      if (name === 'in-place') out.inPlace = true
+      if (longs.get(name) === 'value' && eq === -1) i++
+    } else {
+      for (let j = 1; j < t.length; j++) {
+        const c = t[j]!
+        if (c === 'i') {
+          out.inPlace = true
+          // BSD takes `-i ''` with a separate empty suffix; GNU reads only an attached suffix.
+          if (j === t.length - 1 && args[i + 1] === '') i++
+          break
+        }
+        if (c === 'e' || c === 'f' || c === 'l') {
+          if (c !== 'l') out.scriptGiven = true
+          // The rest of the token is the value, or the next entry when nothing follows the letter.
+          if (j === t.length - 1) i++
+          break
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** Files `sed -i` edits in place; `[]` for any other segment. Listed even if sed exits non-zero. */
 function extractSedInPlaceFiles(segment: string): string[] {
   if (!segmentCommandIs(segment, 'sed')) return []
   const tokens = safeShlexSplit(segment)
   if (tokens === null) return []
-  const rest = tokens.slice(1)
-  const inPlaceIdx = rest.findIndex((t) => t === '--in-place' || t.startsWith('--in-place=') || /^-[a-zA-Z]*i/.test(t))
-  if (inPlaceIdx === -1) return []
-  const files: string[] = []
-  let scriptTaken = rest.some((t) => t === '-e' || t === '-f' || t.startsWith('--expression') || t.startsWith('--file'))
-  for (let i = 0; i < rest.length; i++) {
-    const t = rest[i]!
-    if (i === inPlaceIdx) {
-      // BSD sed spells the no-backup form `-i ''`; the empty suffix is a separate argv entry and must not be mistaken for the script.
-      if (t === '-i' && rest[i + 1] === '') i++
-      continue
-    }
-    if (t === '-e' || t === '-f' || t === '--expression' || t === '--file') {
-      i++
-      continue
-    }
-    if (t.length > 1 && t.startsWith('-')) continue
-    if (!scriptTaken) {
-      scriptTaken = true
-      continue
-    }
-    files.push(t)
-  }
-  return files
+  const argv = parseSedArgv(tokens.slice(1))
+  if (!argv.inPlace) return []
+  // Without -e or -f the first operand is the script; the operands after it are the files.
+  return argv.scriptGiven ? argv.operands : argv.operands.slice(1)
 }
 
 /** Files written by `tee [-a] <file>...`, or `[]` when this segment is not a tee. */
