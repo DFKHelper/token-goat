@@ -7,6 +7,7 @@ import { extractCommonLisp } from '../src/languages/common_lisp.js'
 import { extractEmacsLisp } from '../src/languages/emacs_lisp.js'
 import { extractRacket } from '../src/languages/racket.js'
 import { extractScheme } from '../src/languages/scheme.js'
+import { extractZig } from '../src/languages/zig.js'
 
 // Each sample is HAND-DERIVED from the syntax named in its provenance line, written from that syntax and not from the extractor's output. Assertions pin name, first line and last line of the symbol that follows the odd construct.
 const span = (symbols: { name: string; lineStart: number; lineEnd: number }[], name: string): string => {
@@ -129,6 +130,23 @@ describe('perl m, s, tr, y and non-bracket delimiters do not start a comment', (
     expect(span(symbols, 'after_hy')).toBe('6-8')
     expect(span(symbols, 'after_fat')).toBe('10-11')
     expect(span(symbols, 'after_arrow')).toBe('13-15')
+  })
+})
+
+// Provenance: HAND-DERIVED from the Zig syntax as zig.ts describes it (a multiline string line begins with `\\` and holds only string content; Zig has no /* */ block comment), not checked against the Zig manual this run.
+describe('zig multiline strings and the absence of block comments', () => {
+  it('a multiline string line that opens like a block comment does not swallow the code after it', () => {
+    const content = ['const banner =', '    \\\\/* not a comment', '    \\\\  fn fake() void {}', ';', 'pub fn after() void {}', ''].join('\n')
+    const symbols = extractZig(content, 'a.zig').symbols
+    expect(span(symbols, 'after')).toBe('5-5')
+    expect(span(symbols, 'fake')).toBe('missing')
+  })
+
+  it('a multiline string line holding a closing brace does not end the enclosing container early', () => {
+    const content = ['const Doc = struct {', '    const text =', '        \\\\}', '    ;', '    pub fn method() void {}', '};', 'pub fn after() void {}', ''].join('\n')
+    const symbols = extractZig(content, 'a.zig').symbols
+    expect(span(symbols, 'method')).toBe('5-5')
+    expect(span(symbols, 'after')).toBe('7-7')
   })
 })
 
