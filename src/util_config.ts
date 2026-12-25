@@ -320,7 +320,9 @@ export function writeIfDifferent(p: string, content: string, backup = false): bo
   let existing: string | undefined
   try {
     existing = readFileSync(p, 'utf8')
-  } catch {
+  } catch (err) {
+    // An absent file is a first write; any other read error must not be mistaken for absence and overwritten.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw unreadable(p)
     existing = undefined
   }
   if (existing === content) return false
