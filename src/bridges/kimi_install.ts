@@ -14,6 +14,7 @@ import {
 } from './created_configs.js'
 import { kimiHome, kimiConfigPath, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText, writeIfDifferent } from '../util.js'
+import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { anchoredMarkerPattern } from '../install.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
@@ -90,13 +91,18 @@ function readKimiConfig(p: string, opts: { strict?: boolean; command?: 'install'
         ? `Kimi Code config file ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it untouched, along with the hook shim it may still name, the AGENTS.md block, the skill and the file's backups; fix the file and run uninstall again.`
         : `Kimi Code config file ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let bytes: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    bytes = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case; see install.ts's readSettings.
     if (opts.strict === true && code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(e))
+    return {}
+  }
+  const raw = userConfigText(bytes)
+  if (raw === undefined) {
+    if (opts.strict === true) throw refuse('exists but is not readable as text')
     return {}
   }
   try {
@@ -296,7 +302,7 @@ function installKimiFiles(): KimiInstallResult {
     config.hooks = [...foreign, ...desired]
     ensureDirSync(path.dirname(configPath))
     backupFile(configPath)
-    const original = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : ''
+    const original = readUserConfigFile(configPath)
     writeConfigText(configPath, appendKimiHooksBlock(original, config, desired) ?? stringify(config as Record<string, unknown>))
   }
 
@@ -326,7 +332,7 @@ export function uninstallKimi(): boolean {
       } else {
         config.hooks = kept
       }
-      const original = fs.readFileSync(configPath, 'utf8')
+      const original = readUserConfigFile(configPath)
       const restored = restoreKimiUserText(original, config)
       keepConfigBackups = restored === undefined
       backupFile(configPath)

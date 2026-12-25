@@ -24,6 +24,8 @@ import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwe
 import { installVisualStudio, uninstallVisualStudio, visualStudioMcpPath } from '../src/bridges/visualstudio_install.js'
 import { disableVscodeClaudeHooks } from '../src/bridges/vscode_install.js'
 import { installJetbrains, jetbrainsInstructionsPath, jetbrainsProjectMcpPath, uninstallJetbrains } from '../src/bridges/jetbrains_install.js'
+import { installKimi, kimiConfigPath, uninstallKimi } from '../src/bridges/kimi_install.js'
+import { pinInstalledEntry } from './helpers/installed_entry.js'
 
 // HAND-DERIVED: 0xE9 is "é" in Windows-1252 (cp1252 code table); U+FFFD is the UTF-8 bytes EF BF BD a lossy UTF-8 decode writes in its place.
 const E_ACUTE = Buffer.from([0xe9])
@@ -144,5 +146,48 @@ describe('jetbrains user files keep the encoding of the user bytes', () => {
     const afterUninstall = fs.readFileSync(p)
     expect(afterUninstall.includes(E_ACUTE)).toBe(true)
     expect(afterUninstall.includes(REPLACEMENT_UTF8)).toBe(false)
+  })
+})
+
+describe('kimi config keeps the encoding of the user bytes', () => {
+  let restoreEntry: () => void
+  let originalKimiHome: string | undefined
+  beforeEach(() => {
+    // Kimi resolves its home from KIMI_CODE_HOME first, so clear it to keep the install in TMP.
+    originalKimiHome = process.env['KIMI_CODE_HOME']
+    delete process.env['KIMI_CODE_HOME']
+    restoreEntry = pinInstalledEntry(TMP)
+  })
+  afterEach(() => {
+    restoreEntry()
+    if (originalKimiHome === undefined) delete process.env['KIMI_CODE_HOME']
+    else process.env['KIMI_CODE_HOME'] = originalKimiHome
+  })
+
+  // HAND-DERIVED: a Kimi config.toml whose comment holds a Windows-1252 "é" byte, the TOML text a Windows editor saves.
+  function legacyKimiConfig(): Buffer {
+    return Buffer.concat([Buffer.from('# caf'), E_ACUTE, Buffer.from(' note, keep\nmodel = "local"\n')])
+  }
+
+  it('install, install again, uninstall keeps the Windows-1252 byte of a user comment', () => {
+    const p = kimiConfigPath()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, legacyKimiConfig())
+    installKimi()
+    installKimi()
+    uninstallKimi()
+    const after = fs.readFileSync(p)
+    expect(after.includes(E_ACUTE)).toBe(true)
+    expect(after.includes(REPLACEMENT_UTF8)).toBe(false)
+  })
+
+  it('refuses a config that is not text and writes nothing', () => {
+    const p = kimiConfigPath()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    // HAND-DERIVED: a NUL byte inside the file marks it as binary, not text.
+    const bytes = Buffer.from([0x6d, 0x00, 0x22, 0x0a])
+    fs.writeFileSync(p, bytes)
+    expect(() => installKimi()).toThrow()
+    expect(fs.readFileSync(p).equals(bytes)).toBe(true)
   })
 })
