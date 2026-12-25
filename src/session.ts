@@ -1056,7 +1056,7 @@ function trustedStatIdentity(normalized: string): StatIdentity | undefined {
   return identity !== undefined && Date.now() - identity.mtimeMs >= TIMESTAMP_TICK_SEC * 1000 ? identity : undefined
 }
 
-function sameStatIdentity(saved: StatIdentity | undefined, current: StatIdentity | undefined): boolean {
+export function sameStatIdentity(saved: StatIdentity | undefined, current: StatIdentity | undefined): boolean {
   return saved !== undefined && current !== undefined && saved.size === current.size && saved.mtimeMs === current.mtimeMs
 }
 

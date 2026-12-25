@@ -400,3 +400,81 @@ describe('WebFetch recall survives the process boundary', () => {
     expect(second.stdout).toMatch(/web-output/)
   })
 })
+
+describe('a cut-short whole Read repeat count survives the process boundary', () => {
+  /** A 60-line file whose whole Read the host cut after line 20: the marker and the first 20 numbered lines. */
+  function cutShortFixture(file: string): { cutResponse: { content: string } } {
+    const body = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+    // Backdated: a file rewritten inside the timestamp tick has no trusted stat, so its count is not kept at all.
+    const past = (Date.now() - 60_000) / 1000
+    fs.writeFileSync(file, body)
+    fs.utimesSync(file, past, past)
+    const shown = body.split('\n').slice(0, 20).map((line, i) => `${String(i + 1).padStart(6)}\t${line}`).join('\n')
+    const marker = `[Truncated: PARTIAL view - ${file}: showing lines 1-20 of 60 total (cap 25000). Call Read with offset=21 limit=40 for the next page.]`
+    return { cutResponse: { content: `${marker}\n${shown}` } }
+  }
+
+  it('the third whole read of an unchanged cut-short small file is refused and names the unseen lines', () => {
+    const file = path.join(repo, 'cut-short-repeat.txt')
+    const { cutResponse } = cutShortFixture(file)
+    const readPayload = { session_id: 'e2e-cut-repeat', tool_name: 'Read', tool_input: { file_path: file } }
+
+    // Read 1: cut short. Read 2: the first repeat, served. Each Read is its own pre and post process.
+    expect(runHook('pre_tool_use', readPayload).status).toBe(0)
+    expect(runHook('post_tool_use', { ...readPayload, tool_response: cutResponse }).status).toBe(0)
+    const second = runHook('pre_tool_use', readPayload)
+    expect(second.stdout).not.toMatch(/"decision":"block"/)
+    expect(runHook('post_tool_use', { ...readPayload, tool_response: cutResponse }).status).toBe(0)
+
+    // Read 3: the count from read 2 must have survived its save, so this one is refused.
+    const third = runHook('pre_tool_use', readPayload)
+    expect(third.status).toBe(0)
+    const parsed = JSON.parse(third.stdout) as { decision?: string; reason?: string }
+    expect(parsed.decision).toBe('block')
+    expect(parsed.reason).toMatch(/21/)
+  })
+
+  it('a ranged read of the unseen lines is served across processes after a cut-short whole read', () => {
+    const file = path.join(repo, 'cut-short-ranged.txt')
+    const { cutResponse } = cutShortFixture(file)
+    const readPayload = { session_id: 'e2e-cut-ranged', tool_name: 'Read', tool_input: { file_path: file } }
+
+    expect(runHook('pre_tool_use', readPayload).status).toBe(0)
+    expect(runHook('post_tool_use', { ...readPayload, tool_response: cutResponse }).status).toBe(0)
+    const ranged = runHook('pre_tool_use', { ...readPayload, tool_input: { file_path: file, offset: 21, limit: 40 } })
+    expect(ranged.status).toBe(0)
+    expect(ranged.stdout).not.toMatch(/"decision":"block"/)
+  })
+
+  /** Reads the cut-short file twice (the second is the first repeat, served) and returns the refused third read's payload. */
+  function refusedThird(file: string, sessionId: string): { readPayload: { session_id: string; tool_name: string; tool_input: { file_path: string } }; cutResponse: { content: string } } {
+    const { cutResponse } = cutShortFixture(file)
+    const readPayload = { session_id: sessionId, tool_name: 'Read', tool_input: { file_path: file } }
+    expect(runHook('pre_tool_use', readPayload).status).toBe(0)
+    expect(runHook('post_tool_use', { ...readPayload, tool_response: cutResponse }).status).toBe(0)
+    expect(runHook('pre_tool_use', readPayload).stdout).not.toMatch(/"decision":"block"/)
+    expect(runHook('post_tool_use', { ...readPayload, tool_response: cutResponse }).status).toBe(0)
+    expect(JSON.parse(runHook('pre_tool_use', readPayload).stdout) as { decision?: string }).toMatchObject({ decision: 'block' })
+    return { readPayload, cutResponse }
+  }
+
+  it('a whole read after a compaction is served again, across processes', () => {
+    const file = path.join(repo, 'cut-short-compact.txt')
+    const { readPayload } = refusedThird(file, 'e2e-cut-compact')
+    expect(runHook('pre_compact', { session_id: 'e2e-cut-compact' }).status).toBe(0)
+    const afterCompact = runHook('pre_tool_use', readPayload)
+    expect(afterCompact.status).toBe(0)
+    expect(afterCompact.stdout).not.toMatch(/"decision":"block"/)
+  })
+
+  it('a whole read after the file changed outside the session is served, across processes', () => {
+    const file = path.join(repo, 'cut-short-outside.txt')
+    const { readPayload } = refusedThird(file, 'e2e-cut-outside')
+    const later = (Date.now() - 30_000) / 1000
+    fs.writeFileSync(file, 'changed outside\n')
+    fs.utimesSync(file, later, later)
+    const afterChange = runHook('pre_tool_use', readPayload)
+    expect(afterChange.status).toBe(0)
+    expect(afterChange.stdout).not.toMatch(/"decision":"block"/)
+  })
+})

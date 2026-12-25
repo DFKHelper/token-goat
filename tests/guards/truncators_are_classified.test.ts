@@ -326,6 +326,13 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'mergedTruncatedRepeats',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'Picks one of two saved repeat counters (an epoch, a stat identity and a number) during the session save merge; it returns one of its inputs and shortens nothing, so no free text passes through it.',
+    },
+  ],
+  [
     'previewUnavailable',
     {
       bucket: 'shortens-a-count-or-a-digest-not-free-text',
