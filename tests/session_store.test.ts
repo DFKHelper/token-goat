@@ -19,6 +19,7 @@ import {
   recordFileLineRange,
   recordFileRead,
   recordFileServedOutput,
+  recordGrepQuery,
   recordLargeFileHintPending,
   recordOutstandingAgentSpawn,
   recordSymbolRead,
@@ -193,6 +194,33 @@ describe('grepQueries merge-on-save (concurrent writer not clobbered)', () => {
         ['sig-b', 7],
       ]),
     )
+  })
+})
+
+describe('pair values carried from load (finding 14)', () => {
+  it('keeps the grep count a concurrent process raised after this process loaded it', () => {
+    const sid = 'sid-carried-grep'
+    // Seed disk: an earlier process recorded a Grep count and saved it.
+    importSessionState({ ...empty(), grepQueries: [['sig-a', 3]] })
+    saveSessionState(sid)
+
+    // Process A loads the disk snapshot and carries sig-a along, unchanged.
+    importSessionState(empty())
+    loadSessionState(sid)
+    const aSnapshot = exportSessionState()
+    expect(aSnapshot.grepQueries).toEqual([['sig-a', 3]])
+
+    // Process B loads, raises the count, and saves it.
+    importSessionState(empty())
+    loadSessionState(sid)
+    recordGrepQuery('sig-a', 9)
+    saveSessionState(sid)
+    expect(new Map(readSessionStateFile(sid)?.grepQueries ?? []).get('sig-a')).toBe(9)
+
+    // Process A saves its stale view. Its sig-a is only carried from load, so B's newer 9 must survive; an overlay of A's 3 would lower it.
+    importSessionState(aSnapshot)
+    saveSessionState(sid)
+    expect(new Map(readSessionStateFile(sid)?.grepQueries ?? []).get('sig-a')).toBe(9)
   })
 })
 

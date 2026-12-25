@@ -520,9 +520,17 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   return merged
 }
 
-/** "mem overlays disk" merge: the current process's view is at least as fresh. Shared by every pure-append/overwrite disk/mem pair-list field with no removal path (webFetches, bashOutputs, grepQueries, globQueries). curlDownloads has one (clearCurlDownload) and uses {@link mergeCurlDownloads} instead so a clearing deletion actually sticks. */
-function mergePairs<V>(disk: Array<[string, V]>, mem: Array<[string, V]>): Array<[string, V]> {
-  return Array.from(new Map([...disk, ...mem]).entries())
+/** The pair maps as the last disk read left them. A mem pair whose value still equals this baseline was only carried from load, so a newer disk value for that key wins over it (see {@link mergePairs}). Set only by loadSessionState, never by the merge of unsaved writes, so this process's own unsaved changes never count as carried. */
+let _pairsAtLoad = { webFetches: new Map<string, string>(), bashOutputs: new Map<string, string>(), grepQueries: new Map<string, number>(), globQueries: new Map<string, number>() }
+
+/** "mem overlays disk" merge: the current process's view is at least as fresh. Shared by every pure-append/overwrite disk/mem pair-list field with no removal path. With `atLoad`, a mem pair whose value still equals the load-time value (merely carried) does not overwrite a disk value that changed since, because that other write is newer. curlDownloads has one (clearCurlDownload) and uses {@link mergeCurlDownloads} instead so a clearing deletion actually sticks. */
+function mergePairs<V>(disk: Array<[string, V]>, mem: Array<[string, V]>, atLoad?: ReadonlyMap<string, V>): Array<[string, V]> {
+  const merged = new Map(disk)
+  for (const [key, value] of mem) {
+    if (atLoad && merged.has(key) && atLoad.get(key) === value) continue
+    merged.set(key, value)
+  }
+  return Array.from(merged.entries())
 }
 
 /** Merge monotonically increasing counters so stale hook processes cannot lower an occurrence. */
@@ -688,8 +696,8 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     files: Array.from(byPath.values()),
     hintsShown: Array.from(hintsByScope.values()),
     scheduledPromptCounts: mergeMaxNumberPairs(disk.scheduledPromptCounts ?? [], mem.scheduledPromptCounts ?? []),
-    webFetches: mergePairs(disk.webFetches, mem.webFetches),
-    bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs),
+    webFetches: mergePairs(disk.webFetches, mem.webFetches, _pairsAtLoad.webFetches),
+    bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs, _pairsAtLoad.bashOutputs),
     curlDownloads: mergeCurlDownloads(disk.curlDownloads, mem.curlDownloads),
     fileLineRanges,
     readRangeEvasion: mergeReadRangeEvasion(diskRangeEvasion, memRangeEvasion),
@@ -701,8 +709,8 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     bashReruns: Array.from(new Set([...(disk.bashReruns ?? []), ...(mem.bashReruns ?? [])])),
     pendingLargeFileHints: mergePendingLargeFileHints(disk.pendingLargeFileHints ?? [], mem.pendingLargeFileHints ?? []),
     bashStartCwds: mergeBashStartCwds(disk.bashStartCwds ?? [], mem.bashStartCwds ?? []),
-    grepQueries: mergePairs(disk.grepQueries ?? [], mem.grepQueries ?? []),
-    globQueries: mergePairs(disk.globQueries ?? [], mem.globQueries ?? []),
+    grepQueries: mergePairs(disk.grepQueries ?? [], mem.grepQueries ?? [], _pairsAtLoad.grepQueries),
+    globQueries: mergePairs(disk.globQueries ?? [], mem.globQueries ?? [], _pairsAtLoad.globQueries),
     outstandingAgentSpawns: mergeOutstandingAgentSpawns(disk.outstandingAgentSpawns ?? [], mem.outstandingAgentSpawns ?? []),
     // An accumulating collection, so union rather than pick a winner: two hook processes can each see a screenshot the other never did. Disk first, then mem, so the order stays oldest-to-newest and the cap evicts the oldest -- the same policy recordSeenImage applies in memory, applied again here because a union of two capped lists can exceed the cap.
     seenImageHashes: mergeSeenImageHashes(disk.seenImageHashes ?? [], mem.seenImageHashes ?? []),
@@ -821,6 +829,7 @@ export function loadSessionState(sessionId: string): void {
   const p = sessionPath(sessionId)
   const disk = (p ? readDiskState(p) : null) ?? EMPTY_SESSION
   const pending = sessionId ? _pendingUnsavedBySession.get(sessionId) : undefined
+  _pairsAtLoad = { webFetches: new Map(disk.webFetches), bashOutputs: new Map(disk.bashOutputs), grepQueries: new Map(disk.grepQueries ?? []), globQueries: new Map(disk.globQueries ?? []) }
   importSessionState(pending ? capFiles(mergeSessionState(disk, pending), MAX_FILES) : disk)
   applySessionCompaction(sessionId)
 }
