@@ -22,12 +22,12 @@ import { installGemini, geminiSettingsPath, uninstallGemini } from '../src/bridg
 import { installOpenclaw, openclawConfigPath, uninstallOpenclaw } from '../src/bridges/openclaw_install.js'
 import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwen_install.js'
 import { installVisualStudio, uninstallVisualStudio, visualStudioMcpPath } from '../src/bridges/visualstudio_install.js'
-import { cleanupDeprecatedVscodeProjectMcp, disableVscodeClaudeHooks } from '../src/bridges/vscode_install.js'
+import { cleanupDeprecatedVscodeProjectMcp, disableVscodeClaudeHooks, installVscode, uninstallVscode, vscodeInstructionsPath } from '../src/bridges/vscode_install.js'
 import { recordCreatedConfig } from '../src/bridges/created_configs.js'
 import { installJetbrains, jetbrainsInstructionsPath, jetbrainsProjectMcpPath, uninstallJetbrains } from '../src/bridges/jetbrains_install.js'
 import { aiderUserConventionsPath, buildAiderGuidanceBlock, installAider, uninstallAider } from '../src/bridges/aider_install.js'
 import { buildGuidanceBody, skillDescriptionLine } from '../src/bridges/guidance_block.js'
-import { installKimi, kimiConfigPath, uninstallKimi } from '../src/bridges/kimi_install.js'
+import { installKimi, kimiConfigPath, kimiSkillDir, kimiSkillPath, uninstallKimi } from '../src/bridges/kimi_install.js'
 import { installNeovim, neovimProjectConfigPath, neovimUserConfigPath, uninstallNeovim } from '../src/bridges/neovim_install.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
 
@@ -284,5 +284,42 @@ describe('deprecated .vscode/mcp.json residue keeps the bytes of a user file', (
     writeCreated(bytes)
     expect(() => cleanupDeprecatedVscodeProjectMcp(CWD)).toThrow(path.basename(residuePath()))
     expect(fs.readFileSync(residuePath()).equals(bytes)).toBe(true)
+  })
+})
+
+// FORMAT-DERIVED from commit 449af22cd: the routing gate wrote U+2192 arrows before it switched them to ASCII "->".
+const ARROW = '\u2192'
+// The lookbehind keeps the "->" inside "-->" marker closers, which stay ASCII so the markers still match.
+const withArrows = (text: string): string => text.replace(/(?<!-)->/g, ARROW)
+
+describe('guidance written by an older release, with arrows, is still ours', () => {
+  // aider skips the upsert when its marker is present, so reinstall keeps the arrows; uninstall still removes the file.
+  it('aider conventions: an arrow block is still ours, uninstall removes the file', () => {
+    const p = aiderUserConventionsPath()
+    installAider()
+    fs.writeFileSync(p, withArrows(fs.readFileSync(p, 'utf8')))
+    expect(fs.readFileSync(p, 'utf8')).toContain(ARROW)
+    uninstallAider()
+    expect(fs.existsSync(p)).toBe(false)
+  })
+
+  it('kimi SKILL.md: reinstall rewrites the old skill, uninstall removes its folder', () => {
+    const p = kimiSkillPath()
+    installKimi()
+    fs.writeFileSync(p, withArrows(fs.readFileSync(p, 'utf8')))
+    expect(fs.readFileSync(p, 'utf8')).toContain(ARROW)
+    installKimi()
+    expect(fs.readFileSync(p, 'utf8')).not.toContain(ARROW)
+    uninstallKimi()
+    expect(fs.existsSync(kimiSkillDir())).toBe(false)
+  })
+
+  it('vscode personal instructions: an arrow block beside our frontmatter is stripped and the file removed', () => {
+    const p = vscodeInstructionsPath({})
+    installVscode({})
+    fs.writeFileSync(p, withArrows(fs.readFileSync(p, 'utf8')))
+    expect(fs.readFileSync(p, 'utf8')).toContain(ARROW)
+    uninstallVscode({})
+    expect(fs.existsSync(p)).toBe(false)
   })
 })
