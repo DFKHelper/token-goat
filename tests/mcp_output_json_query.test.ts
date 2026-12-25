@@ -13,6 +13,7 @@ import { buildEvent } from '../src/relay.js'
 import { runHook } from '../src/hook_registry.js'
 import { UNTRUSTED_TOOL_TAG } from '../src/injection_scan.js'
 import { handleJson } from '../src/hints/file_type_handler.js'
+import { writeBackdated } from './helpers/backdated_write.js'
 
 const BUNDLE = path.join(__dirname, '..', 'dist', 'token-goat.mjs')
 
@@ -593,7 +594,7 @@ describe('spilled JSON file read intercepts', () => {
 
   it('denies re-read of content.json with surgical guidance', async () => {
     const spillFile = path.join(tmpDir, 'content.json')
-    fs.writeFileSync(spillFile, JSON.stringify({ a: 1 }), 'utf-8')
+    writeBackdated(spillFile, JSON.stringify({ a: 1 }))
 
     const event = buildEvent('pre_tool_use', {
       tool_name: 'Read',
