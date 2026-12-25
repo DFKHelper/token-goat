@@ -175,21 +175,44 @@ export function stripHashComments(text: string): string {
     .join('\n')
 }
 
-const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g
-const HTML_SCRIPT_BODY_RE = /(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>)/gi
-const HTML_CDATA_RE = /<!\[CDATA\[[\s\S]*?\]\]>/g
+const HTML_COMMENT_OPEN_RE = /<!--/g
+const HTML_COMMENT_CLOSE_RE = /-->/g
+const HTML_SCRIPT_OPEN_RE = /<script\b[^>]*>/gi
+const HTML_SCRIPT_CLOSE_RE = /<\/script\s*>/gi
+const HTML_CDATA_OPEN_RE = /<!\[CDATA\[/g
+const HTML_CDATA_CLOSE_RE = /\]\]>/g
 // Liquid's own comment tag, e.g. `{% comment %}...{% endcomment %}` or the whitespace-control variant `{%- comment -%}...{%- endcomment -%}`. Blanked the same way as HTML `<!-- -->` comments below; applying this mask universally (not just for .liquid files) is harmless since `{% comment %}` syntax never occurs in plain HTML/other file kinds this function is used for.
-const LIQUID_COMMENT_RE = /{%-?\s*comment\s*-?%}[\s\S]*?{%-?\s*endcomment\s*-?%}/gi
+const LIQUID_COMMENT_OPEN_RE = /{%-?\s*comment\s*-?%}/gi
+const LIQUID_COMMENT_CLOSE_RE = /{%-?\s*endcomment\s*-?%}/gi
+
+/** Blanks each open..close span, keeping newlines; keepEdges keeps the tags and blanks only the body. */
+function blankHtmlSpans(text: string, open: RegExp, close: RegExp, keepEdges: boolean): string {
+  let out = ''
+  let pos = 0
+  for (;;) {
+    open.lastIndex = pos
+    const opened = open.exec(text)
+    if (opened === null) break
+    const bodyStart = opened.index + opened[0].length
+    close.lastIndex = bodyStart
+    const closed = close.exec(text)
+    // No closer after this opener means none after any later opener either, so stop rather than search again.
+    if (closed === null) break
+    const from = keepEdges ? bodyStart : opened.index
+    const to = keepEdges ? closed.index : closed.index + closed[0].length
+    out += text.slice(pos, from) + text.slice(from, to).replace(/[^\n]/g, ' ')
+    pos = to
+  }
+  return out + text.slice(pos)
+}
 
 // Blanks HTML comments, Liquid {% comment %} blocks, <script> element bodies (tags kept intact so callers that still need to read the opening tag, e.g. a script `src=` extractor, are unaffected), and CDATA sections - all with spaces, never newlines, so line/offset math against the original text stays valid. Style bodies are handled separately for HTML-only extraction so Liquid code inside them remains visible to the Liquid adapter.
 export function maskHtmlNoise(text: string): string {
-  // Script bodies are masked FIRST, before HTML-comment masking: a literal `<!--` sitting inside a <script> string (with no matching `-->` in that same script tag) would otherwise be treated by HTML_COMMENT_RE as a real comment opener, greedily matching everything up to the NEXT `-->` anywhere later in the document -- including real headings in between. Masking script bodies first blanks any such literal `<!--`/`-->` substrings before HTML_COMMENT_RE ever runs, so it can no longer misfire across a script boundary. An HTML comment that itself contains a `<script>`-shaped substring is unaffected by this reorder: HTML_SCRIPT_BODY_RE would just mask that fake script body too (a no-op either way, since the surrounding HTML_COMMENT_RE pass immediately after blanks that whole span regardless).
-  let out = text.replace(HTML_SCRIPT_BODY_RE, (_m, open: string, body: string, close: string) =>
-    open + body.replace(/[^\n]/g, ' ') + close,
-  )
-  out = out.replace(HTML_COMMENT_RE, (m) => m.replace(/[^\n]/g, ' '))
-  out = out.replace(LIQUID_COMMENT_RE, (m) => m.replace(/[^\n]/g, ' '))
-  out = out.replace(HTML_CDATA_RE, (m) => m.replace(/[^\n]/g, ' '))
+  // Script bodies are blanked first: a literal <!-- inside a script must not open a comment past it.
+  let out = blankHtmlSpans(text, HTML_SCRIPT_OPEN_RE, HTML_SCRIPT_CLOSE_RE, true)
+  out = blankHtmlSpans(out, HTML_COMMENT_OPEN_RE, HTML_COMMENT_CLOSE_RE, false)
+  out = blankHtmlSpans(out, LIQUID_COMMENT_OPEN_RE, LIQUID_COMMENT_CLOSE_RE, false)
+  out = blankHtmlSpans(out, HTML_CDATA_OPEN_RE, HTML_CDATA_CLOSE_RE, false)
   return out
 }
 
