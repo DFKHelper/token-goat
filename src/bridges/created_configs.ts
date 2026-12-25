@@ -115,6 +115,12 @@ export function takeCreatedConfig(filePath: string): boolean {
   })
 }
 
+/** Deletes a file token-goat created. Its record stays while the file is still there, so an uninstall whose delete was refused is retried by the next one. */
+export function removeCreatedFile(filePath: string): void {
+  removeFileInScope(filePath)
+  if (!fs.existsSync(filePath)) takeCreatedConfig(filePath)
+}
+
 /** The ledger key for "this install added the `rootKey` object to `filePath`": the file's own key plus a marker, so it can never equal a real path or a backup entry. */
 function rootKeyMarker(filePath: string, rootKey: string): string {
   return `${filePath}#root-key=${rootKey}`

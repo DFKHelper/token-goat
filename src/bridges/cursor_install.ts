@@ -3,10 +3,10 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { recordCreatedBy, removeCreatedBackups, removeCreatedTree, takeCreatedConfig } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedBy, removeCreatedBackups, removeCreatedFile, removeCreatedTree } from './created_configs.js'
 import { bundledCliPath, dropEmptyServers, hasManagedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
-import { backupFile, ensureDirSync, removeFileInScope, writeConfigText } from '../util.js'
+import { backupFile, ensureDirSync, writeConfigText } from '../util.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 import { installNodePath } from '../process_util.js'
 
@@ -109,8 +109,8 @@ function uninstallCursorScoped(opts: CursorScopeOptions): boolean {
   if (!isCursorManagedServer(serversOf(config, mcpPath, 'Cursor', MCP_SERVERS_KEY)[TOKEN_GOAT_ENTRY_KEY])) return false
 
   const next = dropEmptyServers(setTokenGoatServer(config.text, undefined, MCP_SERVERS_KEY), mcpPath, MCP_SERVERS_KEY)
-  if (/^\s*\{\s*\}\s*$/.test(next) && takeCreatedConfig(mcpPath)) {
-    removeFileInScope(mcpPath)
+  if (/^\s*\{\s*\}\s*$/.test(next) && hasCreatedConfig(mcpPath)) {
+    removeCreatedFile(mcpPath)
   } else {
     backupFile(mcpPath)
     writeConfigText(mcpPath, next)

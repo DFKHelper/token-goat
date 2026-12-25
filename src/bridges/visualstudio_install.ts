@@ -5,7 +5,7 @@ import * as path from 'node:path'
 
 import { backupFile, ensureDirSync, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText } from '../util.js'
 import { userConfigText } from '../util_config.js'
-import { recordCreatedConfig, removeCreatedBackups, takeCreatedConfig } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedFile } from './created_configs.js'
 import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
@@ -204,7 +204,7 @@ function uninstallVisualStudioScoped(opts: VisualStudioScopeOptions): boolean {
     if (isManagedServer(serversOf(config, mcpPath, LABEL)['token-goat'])) {
       const next = dropEmptyServers(setTokenGoatServer(config.text, undefined), mcpPath)
       // Empty is not evidence the file is ours: a user's pre-existing `{"mcpServers": {}}` project stub walks back to exactly the same bytes. Only a file this install created is deleted; anything else is left holding its empty stub.
-      if (/^\s*\{\s*\}\s*$/.test(dropLoneEmptyMcpServers(next)) && takeCreatedConfig(mcpPath)) removeFileInScope(mcpPath)
+      if (/^\s*\{\s*\}\s*$/.test(dropLoneEmptyMcpServers(next)) && hasCreatedConfig(mcpPath)) removeCreatedFile(mcpPath)
       else {
         backupFile(mcpPath)
         writeConfigText(mcpPath, ensureMcpServersKey(next))

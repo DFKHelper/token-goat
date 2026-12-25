@@ -8,7 +8,7 @@ import { buildGuidanceBody } from './guidance_block.js'
 import { loadConfig } from '../config.js'
 import { canonicalProjectRoot, copilotHooksFilePaths, installCopilotHooksFile, readCopilotHooksOwners, releaseCopilotHooksFile } from './copilot_cli_install.js'
 import { assertProjectScopeTarget, projectPathIsConsultable, projectScopeRoot, withInstallScope } from './project_scope_guard.js'
-import { recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedIfEmpty, takeCreatedConfig, takeTurnedOffSetting } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedFile, removeCreatedIfEmpty, takeTurnedOffSetting } from './created_configs.js'
 import { claudeHooksInstalledAnyScope } from '../install.js'
 import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
@@ -320,8 +320,8 @@ function uninstallVscodeScoped(opts: VscodeScopeOptions): boolean {
     if (servers && isManagedServer((servers as Record<string, unknown>)['token-goat'])) {
       // Walking back the entry used to leave an empty `servers` object behind as a residue file. The sibling Visual Studio bridge already dropped the empty key and deleted what it had created; this is the same rule, including the part that matters most: a file left empty is only deleted when this install is the one that made it.
       const next = dropEmptyServers(updateConfig(config.text, undefined), mcpPath)
-      if (/^\s*\{\s*\}\s*$/.test(next) && takeCreatedConfig(mcpPath)) {
-        removeFileInScope(mcpPath)
+      if (/^\s*\{\s*\}\s*$/.test(next) && hasCreatedConfig(mcpPath)) {
+        removeCreatedFile(mcpPath)
         if (opts.project === true) {
           removeEmptyDirInScope(path.dirname(mcpPath))
         }
@@ -370,8 +370,8 @@ export function cleanupDeprecatedVscodeProjectMcp(projectRoot?: string): boolean
     // Read in the file's own encoding, and throw (naming the file) when it is not text, so nothing is deleted unread.
     const text = readUserConfigFile(projectMcp)
     // A comment a user typed is their own bytes, so only a file that is bare JSON residue is deleted.
-    if (isResidueServersJson(text) && isStrictJson(text) && takeCreatedConfig(projectMcp)) {
-      removeFileInScope(projectMcp)
+    if (isResidueServersJson(text) && isStrictJson(text) && hasCreatedConfig(projectMcp)) {
+      removeCreatedFile(projectMcp)
       removeEmptyDirInScope(path.dirname(projectMcp))
       removeCreatedBackups(projectMcp)
       return true
