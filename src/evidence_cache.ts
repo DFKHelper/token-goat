@@ -96,7 +96,7 @@ export function capEntriesToBytes(entries: readonly EvidenceEntry[], maxBytes: n
   return kept
 }
 
-/** Read-modify-write of the cache under a cross-process lock,written through a temp file and rename so a concurrent reader never sees a torn file. Every hook is its own process, so an unlocked rewrite loses a concurrent record. Writes nothing when the file could not be read (it would drop what it holds) or the lock was not won in time: evidence caching is an optimization and must never block the caller. A file that does not parse is kept aside, then replaced. */
+/** Read-modify-write of the cache under a cross-process lock, written through a temp file and rename so a concurrent reader never sees a torn file. Every hook is its own process, so an unlocked rewrite loses a concurrent record. Writes nothing when the file could not be read (it would drop what it holds) or the lock was not won in time: evidence caching is an optimization and must never block the caller. A file that does not parse is kept aside, then replaced. */
 function updateCache(
   change: (entries: EvidenceEntry[]) => EvidenceEntry[],
   opts: { waitMs?: number; onContended?: () => void } = {},
