@@ -75,6 +75,25 @@ export function buildJetbrainsGuidanceBlock(): string {
   ].join('\n');
 }
 
+/** True for an entry token-goat wrote for JetBrains: `args` is exactly `[<...>/token-goat.mjs, 'mcp-serve']` and `env` names the JetBrains harness. A `token-goat` entry the user wrote does not match, so install refuses it and uninstall leaves it alone. */
+function isJetbrainsManagedServer(value: unknown): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const entry = value as Record<string, unknown>;
+  const args = entry['args'];
+  const env = entry['env'];
+  return (
+    Array.isArray(args) &&
+    args.length === 2 &&
+    typeof args[0] === 'string' &&
+    path.basename(args[0]).toLowerCase() === 'token-goat.mjs' &&
+    args[1] === 'mcp-serve' &&
+    typeof env === 'object' &&
+    env !== null &&
+    !Array.isArray(env) &&
+    (env as Record<string, unknown>)['TOKEN_GOAT_HARNESS_OVERRIDE'] === 'jetbrains'
+  );
+}
+
 function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsInstallResult {
   const scope = resolveScope(options);
   const root = options.projectRoot ?? process.cwd();
@@ -85,9 +104,6 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
     assertProjectScopeTarget(mcpPath, root);
     assertProjectScopeTarget(instrPath, root);
   }
-
-  const mcpDir = path.dirname(mcpPath);
-  ensureDirSync(mcpDir);
 
   let alreadyInstalled = false;
   let currentConfig: Record<string, unknown> = {};
@@ -114,7 +130,11 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
       if (typeof existingServers !== 'object' || existingServers === null || Array.isArray(existingServers)) {
         throw new Error(`Cannot modify JetBrains MCP configuration at ${mcpPath}: 'mcpServers' must be a JSON object.`);
       }
-      if ((existingServers as Record<string, unknown>)['token-goat']) {
+      const existingEntry = (existingServers as Record<string, unknown>)['token-goat'];
+      if (existingEntry !== undefined) {
+        if (!isJetbrainsManagedServer(existingEntry)) {
+          throw new Error(`Cannot modify JetBrains MCP configuration at ${mcpPath}: 'mcpServers.token-goat' is an entry token-goat did not write. Rename or remove it, then install again.`);
+        }
         alreadyInstalled = true;
       }
     }
@@ -202,7 +222,7 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw refuse('does not contain a JSON object at the top level');
     const servers = (parsed as Record<string, unknown>)['mcpServers'] as Record<string, unknown> | undefined;
-    if (servers && typeof servers === 'object' && !Array.isArray(servers) && servers['token-goat']) {
+    if (servers && typeof servers === 'object' && !Array.isArray(servers) && isJetbrainsManagedServer(servers['token-goat'])) {
       delete servers['token-goat'];
       writeJsonSettings(mcpPath, parsed);
       uninstalled = true;
