@@ -42,6 +42,14 @@ describe('YAML merge keys', () => {
     expect(doc['two']).toEqual({ x: 1, y: 20 })
     expect(doc['base']).toEqual({ x: 1 })
   })
+
+  // Regression: each alias was re-expanded, so a chain aliasing the level below twice built 2^depth objects.
+  it('resolves a shared alias once, so both references to it are the same object', () => {
+    const yaml = ['l0: &l0', '  k: 1', 'l1: &l1', '  a: *l0', '  b: *l0', 'l2: &l2', '  a: *l1', '  b: *l1'].join('\n')
+    const doc = parseYamlDocument(yaml) as Record<string, Record<string, Record<string, unknown>>>
+    expect(doc['l2']?.['a']).toBe(doc['l2']?.['b'])
+    expect(doc['l1']?.['a']).toBe(doc['l1']?.['b'])
+  })
 })
 
 describe('YAML empty documents', () => {

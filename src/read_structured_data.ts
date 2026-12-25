@@ -349,22 +349,31 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
 }
 
-function resolveYamlMergeKeys(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(resolveYamlMergeKeys)
+// Resolve each aliased node once: js-yaml shares one object per anchor, and re-expanding it grows 2^depth.
+function resolveYamlMergeKeys(node: unknown, resolved = new WeakMap<object, unknown>()): unknown {
+  if (node === null || typeof node !== 'object') return node
+  const done = resolved.get(node)
+  if (done !== undefined) return done
+  if (Array.isArray(node)) {
+    const items = node.map((item) => resolveYamlMergeKeys(item, resolved))
+    resolved.set(node, items)
+    return items
+  }
   if (!isPlainObject(node)) return node
   const merged: Record<string, unknown> = {}
   const mergeVal = node['<<']
   if (mergeVal !== undefined) {
     const sources = Array.isArray(mergeVal) ? mergeVal : [mergeVal]
     for (const src of [...sources].reverse()) {
-      const resolved = resolveYamlMergeKeys(src)
-      if (isPlainObject(resolved)) Object.assign(merged, resolved)
+      const expanded = resolveYamlMergeKeys(src, resolved)
+      if (isPlainObject(expanded)) Object.assign(merged, expanded)
     }
   }
   for (const [key, value] of Object.entries(node)) {
     if (key === '<<') continue
-    merged[key] = resolveYamlMergeKeys(value)
+    merged[key] = resolveYamlMergeKeys(value, resolved)
   }
+  resolved.set(node, merged)
   return merged
 }
 
@@ -378,7 +387,7 @@ export function parseYamlDocumentAsWritten(text: string): unknown {
 }
 
 function loadYamlDocument(text: string, options?: LoadOptions): unknown {
-  const docs = loadAllYaml(text, options).map(resolveYamlMergeKeys)
+  const docs = loadAllYaml(text, options).map((doc) => resolveYamlMergeKeys(doc))
   // A trailing/leading `---` or a comment-only document parses to an empty (null) document; it must not turn a single real document into a stream.
   const real = docs.filter((d) => d !== null && d !== undefined)
   if (real.length === 0) return docs.length === 1 ? docs[0] : null
