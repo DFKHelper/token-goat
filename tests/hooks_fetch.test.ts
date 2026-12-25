@@ -1266,3 +1266,50 @@ describe('a repeat fetch is refused only within the session and compaction epoch
     expect(repeat('scope-format-session', { url, prompt, format: 'markdown' }).hookType).toBe('pass');
   });
 })
+
+// Gemini CLI's web_fetch declares one required string, `prompt` (gemini-cli 0.74.1, bundle/chunk-PG6NRKGF.js: WEB_FETCH_DEFINITION, web_fetch.parametersJsonSchema), and its URLs live only in that text. hooks_cli.ts maps the tool to WebFetch, so the URLs are read from the prompt when the call names no url or urls.
+describe('a WebFetch call whose only URLs are in its prompt (Gemini web_fetch) is judged and fenced on those URLs', () => {
+  it('denies a prompt that names a webfetch.deny URL', () => {
+    const cfg = defaultConfig();
+    cfg.webfetch.deny = ['*denied.example.com*'];
+    saveConfig(cfg);
+    invalidateConfigCache();
+    const out = preFetchHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { prompt: 'Summarise https://ok.example.com/a and https://denied.example.com/b' },
+      sessionId: 'gemini-prompt-deny-session',
+      agentId: undefined,
+      raw: {},
+    });
+    expect(out.hookType).toBe('deny');
+  });
+
+  it('fences the page of a prompt-only call', async () => {
+    const out = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { prompt: 'Summarise https://example.com/gemini-page' },
+      sessionId: 'gemini-prompt-fence-session',
+      agentId: undefined,
+      raw: { tool_response: { result: 'g'.repeat(2000) } },
+    });
+    expect(out.hookType).toBe('rewriteOutput');
+  });
+
+  it('does not read the prompt URLs when the call names its own url', () => {
+    const cfg = defaultConfig();
+    cfg.webfetch.deny = ['*denied.example.com*'];
+    saveConfig(cfg);
+    invalidateConfigCache();
+    const out = preFetchHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { url: 'https://ok.example.com/c', prompt: 'compare with https://denied.example.com/d' },
+      sessionId: 'gemini-prompt-named-url-session',
+      agentId: undefined,
+      raw: {},
+    });
+    expect(out.hookType).toBe('pass');
+  });
+})

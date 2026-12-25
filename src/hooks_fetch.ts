@@ -54,18 +54,32 @@ function resolveWebFetchUrl(event: HookEvent): { toolInput: Record<string, unkno
   return { toolInput, url };
 }
 
-/** The string a WebFetch call is keyed by: its `url`, else its `urls` entries joined in order, so a multi-URL call is keyed by its whole set and a different set sharing a first URL is not taken for a repeat. The join is a space, which a URL cannot carry unescaped. */
+/** The string a WebFetch call is keyed by: its `url`, else its `urls` entries joined in order, else the URLs its prompt names (see promptUrls), so a multi-URL call is keyed by its whole set and a different set sharing a first URL is not taken for a repeat. The join is a space, which a URL cannot carry unescaped. */
 function webFetchCallUrl(toolInput: Record<string, unknown>): string | null {
   const single = toolInput['url'];
   if (typeof single === 'string' && single !== '') {
     return single;
   }
   const list = toolInput['urls'];
-  if (!Array.isArray(list)) {
-    return null;
+  const entries = Array.isArray(list)
+    ? list.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+    : [];
+  if (entries.length > 0) {
+    return entries.join(' ');
   }
-  const entries = list.filter((entry): entry is string => typeof entry === 'string' && entry !== '');
-  return entries.length > 0 ? entries.join(' ') : null;
+  const fromPrompt = promptUrls(toolInput);
+  return fromPrompt.length > 0 ? fromPrompt.join(' ') : null;
+}
+
+const PROMPT_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
+
+/** The URLs a prompt-only WebFetch call names. Gemini CLI's web_fetch takes `prompt` alone and reads up to 20 URLs from that text (gemini-cli 0.74.1, docs/tools/web-fetch.md), and hooks_cli.ts maps the tool to WebFetch, so a call that names no `url` or `urls` is judged on the URLs in its prompt. */
+function promptUrls(toolInput: Record<string, unknown>): string[] {
+  const prompt = toolInput['prompt'];
+  if (typeof prompt !== 'string') {
+    return [];
+  }
+  return [...new Set(prompt.match(PROMPT_URL_RE) ?? [])].slice(0, 20);
 }
 
 /** Shared prologue for the session-scoped caching/dedup paths (preFetchHandler's recall check, postFetchHandler's storeWebOutput): only a WebFetch call with a valid url AND a session id is in scope -- caching is inherently session-keyed, so a call with no session id has nothing to cache against. Everything else passes through untouched. */
@@ -106,7 +120,7 @@ function ageAgo(ms: number): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-/** Every URL a WebFetch call will reach: its `url`, then each string in a `urls` array. VS Code's fetch_webpage takes `urls[]` and names a single `url` only when it asked for one page (see VSCODE_DERIVED_INPUT in hooks_cli.ts), so a policy that read `url` alone let a call pass on its first page, or unjudged when it named several. */
+/** Every URL a WebFetch call will reach: its `url`, then each string in a `urls` array, or when it names neither, the URLs its prompt names (promptUrls). VS Code's fetch_webpage takes `urls[]` and names a single `url` only when it asked for one page (see VSCODE_DERIVED_INPUT in hooks_cli.ts), so a policy that read `url` alone let a call pass on its first page, or unjudged when it named several. */
 function webFetchPolicyUrls(event: HookEvent): string[] {
   if (getToolName(event) !== 'WebFetch') return [];
   const toolInput = getToolInput(event);
@@ -117,7 +131,7 @@ function webFetchPolicyUrls(event: HookEvent): string[] {
   if (Array.isArray(list)) {
     for (const entry of list) if (typeof entry === 'string' && entry !== '' && !out.includes(entry)) out.push(entry);
   }
-  return out;
+  return out.length > 0 ? out : promptUrls(toolInput);
 }
 
 /** The config both fetch handlers run on: the project the hook event names (its `cwd`), else the working directory's, and when that cannot be resolved (a working directory that no longer exists makes `process.cwd()` throw) the user-level config read with the token-goat data directory as the project root, so a user's webfetch deny list and redaction patterns still apply. Throws only when the user config cannot be loaded either; each handler decides what that means for it. */
