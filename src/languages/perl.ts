@@ -20,14 +20,35 @@ const SUB_RE = /^\s*sub\s+([A-Za-z_][\w:']*)/
 const PACKAGE_RE = /^\s*package\s+([A-Za-z_][\w:]*)/
 const HEREDOC_RE = /<<(~?)(?:"([^"\n]*)"|'([^'\n]*)'|([A-Za-z_]\w*))/g
 const Q_OPEN_RE = /(?<![\w$@%&])q[qwrx]?\s*([{([<])/g
+const Q_LITERAL_AT_RE = /(?<![\w$@%&])q[qwrx]?\s*([{([<])/y
 const CLOSER: Readonly<Record<string, string>> = { '{': '}', '(': ')', '[': ']', '<': '>' }
 
-/** `line` up to its `#` comment, ignoring a `#` inside a quote or after `$` (`$#array`). */
+/** Index just past the `q`/`qq`/`qw`/`qr`/`qx` literal opening at `i` (its body may hold `#`), `line.length` if the body runs past this line, or -1 when none opens there. */
+function quoteLikeEnd(line: string, i: number): number {
+  Q_LITERAL_AT_RE.lastIndex = i
+  const m = Q_LITERAL_AT_RE.exec(line)
+  if (m === null) return -1
+  const open = m[1]!
+  const close = CLOSER[open]!
+  let depth = 0
+  for (let j = i + m[0].length - 1; j < line.length; j++) {
+    const c = line[j]!
+    if (c === '\\') j++
+    else if (c === open) depth++
+    else if (c === close && --depth === 0) return j + 1
+  }
+  return line.length
+}
+
+/** `line` up to its `#` comment, ignoring a `#` inside a quote, a quote-like literal body, or after `$` (`$#array`). */
 function stripComment(line: string): string {
   let quote = ''
   for (let i = 0; i < line.length; i++) {
     const c = line[i]!
-    if (quote !== '') {
+    const literalEnd = quote === '' && c === 'q' ? quoteLikeEnd(line, i) : -1
+    if (literalEnd >= 0) {
+      i = literalEnd - 1
+    } else if (quote !== '') {
       if (c === '\\') i++
       else if (c === quote) quote = ''
     } else if (c === '"' || c === "'") {

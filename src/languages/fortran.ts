@@ -355,7 +355,9 @@ export function extractFortran(content: string, filePath: string): StatementAdap
     if (toks.length === 0) continue
     const u0 = toks[0]!.toUpperCase()
     previous = st.endLine
-    const compact = toks.join('').toUpperCase()
+    // `END INTERFACE OPERATOR(+)` names the generic it closes; the keyword alone decides what closes.
+    const genericEnd = toks[0]?.toUpperCase() === 'END' && toks[1]?.toUpperCase() === 'INTERFACE' && /^(?:OPERATOR|ASSIGNMENT)$/i.test(toks[2] ?? '')
+    const compact = (genericEnd ? toks.slice(0, 2) : toks).join('').toUpperCase()
     if (/^END\w*$/.test(compact)) {
       const rest = compact.slice(3)
       if (rest === '') {
