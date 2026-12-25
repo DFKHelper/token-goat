@@ -775,6 +775,16 @@ function knownChangedSinceRead(event: HookEvent, normalized: string): boolean {
   return rereadIdentity(sessionStateKey(event), normalized, getSessionFileEntry(normalized)).identity === 'changed'
 }
 
+/** The exemptions the early refusals of lock, content.json and .env files share: a Grep (its pattern decides its cost), a file shown changed since the last read, or an explicit slice the session has not served. */
+function exemptFromEarlyRefusal(event: HookEvent, normalized: string): boolean {
+  if (event.toolName === 'Grep' || knownChangedSinceRead(event, normalized)) return true
+  const window = readRequestedSliceWindow(event)
+  if (!window.isExplicitSlice) return false
+  const entry = getSessionFileEntry(normalized)
+  const fullReads = entry !== undefined ? epochReadCounts(entry).fullReads : 0
+  return isUnseenWindow(window, getFileLineRanges(normalized), fullReads)
+}
+
 function hasHighIouOverlap(span: readonly [number, number], priorRanges: ReadonlyArray<readonly [number, number]>): boolean {
   const [start, end] = span
   return priorRanges.some(([priorStart, priorEnd]) => {
@@ -888,7 +898,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   // Sanitized at its derivation, the same way `shown` is, because it is interpolated into read hints that leave on the context channel, which unlike the deny channel neither fences its payload nor escapes the markers token-goat speaks in, and a repository names its own files. Everything else it feeds is an extension test or a diff header, and the escaping is the identity function on any name without a marker or a control character.
   const basename = displaySafePath(path.basename(normalized))
 
-  if (isLockFile(basename)) {
+  if (isLockFile(basename) && !exemptFromEarlyRefusal(event, normalized)) {
     return denyOutput(
       'Lock files are rarely useful to read in full. ' + fileQueryHint(shown, 'Or read the relevant manifest instead.', normalized),
     )
@@ -1200,7 +1210,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
 
   // content.json / tool spill re-read: deny after first read
-  if (basename.toLowerCase() === 'content.json' && wasFileReadThisSession(normalized)) {
+  if (basename.toLowerCase() === 'content.json' && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized)) {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
     const arg = queryPathArg(normalized, 'json')
@@ -1214,7 +1224,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
 
   // .env re-read: deny after first read (size thresholds never catch tiny env files)
-  if (/^\.env(\.\w+)?$/.test(basename) && wasFileReadThisSession(normalized)) {
+  if (/^\.env(\.\w+)?$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized)) {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
     return readDedupDeny(leadWithCommand(
