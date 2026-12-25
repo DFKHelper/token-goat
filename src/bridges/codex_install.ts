@@ -328,6 +328,56 @@ function codexArtifactPaths(): string[] {
   return [codexConfigPath(), codexAgentsPath(), codexHookScriptPath(), codexLegacyHookScriptPath()]
 }
 
+/** The event keys whose trust entries are keyed by position, with the arg each one's key uses. */
+const CODEX_TRUST_EVENTS: ReadonlyArray<readonly [string, string]> = [
+  ...CODEX_HOOK_EVENTS.map((event) => [event, CODEX_EVENT_ARG[event]] as const),
+  ...CODEX_GLOBAL_HOOK_EVENTS.map((event) => [event, CODEX_GLOBAL_EVENT_ARG[event]] as const),
+]
+
+/** Each user (non-token-goat) hook's trust key, keyed by the hook object so it can be found again after the install rewrites the groups around it. */
+function userHookTrustKeys(configPath: string, hooks: NonNullable<CodexConfig['hooks']>): Map<object, string> {
+  const keys = new Map<object, string>()
+  for (const [event, eventArg] of CODEX_TRUST_EVENTS) {
+    const groups = hooks[event] as CodexMatcherGroup[] | undefined
+    if (!Array.isArray(groups)) continue
+    groups.forEach((group, gi) => {
+      ;(group?.hooks ?? []).forEach((hook, hi) => {
+        if (hook && typeof hook === 'object' && !isCodexTokenGoatCommand(hook.command)) keys.set(hook, `${configPath}:${eventArg}:${gi}:${hi}`)
+      })
+    })
+  }
+  return keys
+}
+
+/** The trust-key moves for user hooks whose group index changed: a stale token-goat group ahead of them is stripped, so Codex (which keys trust by position) would otherwise find their trust one slot too high. */
+function userTrustKeyMoves(configPath: string, hooks: NonNullable<CodexConfig['hooks']>, before: Map<object, string>): Map<string, string> {
+  const moves = new Map<string, string>()
+  for (const [event, eventArg] of CODEX_TRUST_EVENTS) {
+    const groups = hooks[event] as CodexMatcherGroup[] | undefined
+    if (!Array.isArray(groups)) continue
+    groups.forEach((group, gi) => {
+      ;(group?.hooks ?? []).forEach((hook, hi) => {
+        const oldKey = hook && typeof hook === 'object' ? before.get(hook) : undefined
+        const newKey = `${configPath}:${eventArg}:${gi}:${hi}`
+        if (oldKey !== undefined && oldKey !== newKey) moves.set(oldKey, newKey)
+      })
+    })
+  }
+  return moves
+}
+
+/** Move each trust entry in `moves` to its new key; every old key is removed before any new key is written, so a chain of moves never overwrites an entry it still needs. Returns true when any entry moved. */
+function moveTrustKeys(state: Record<string, { trusted_hash?: string }>, moves: Map<string, string>): boolean {
+  const moved: Array<[string, { trusted_hash?: string }]> = []
+  for (const [oldKey, newKey] of moves) {
+    if (!(oldKey in state)) continue
+    moved.push([newKey, state[oldKey]!])
+    delete state[oldKey]
+  }
+  for (const [newKey, entry] of moved) state[newKey] = entry
+  return moved.length > 0
+}
+
 function installCodexFiles(): CodexInstallResult {
   const configPath = codexConfigPath()
   const agentsPath = codexAgentsPath()
@@ -345,6 +395,8 @@ function installCodexFiles(): CodexInstallResult {
   // strict: true -- a config.toml that exists but fails to parse must abort before any write (see CodexConfigParseError), not silently proceed as if it were empty and get clobbered below.
   const config = readCodexConfig(configPath, { strict: true })
   const hooks: NonNullable<CodexConfig['hooks']> = config.hooks ?? {}
+  // Taken before the groups are rewritten below: a strip moves a user group to a lower index, and Codex keys its trust by that index.
+  const userHookKeysBefore = userHookTrustKeys(configPath, hooks)
 
   let hooksChanged = false
   // State keys carrying a group's own real array position (see the write loop near the end of this function) go stale the moment that position changes; the migration cleanup below records the exact key of every token-goat entry it strips so the stale-key purge further down can drop it instead of leaving orphaned trust hashes behind.
@@ -418,6 +470,8 @@ function installCodexFiles(): CodexInstallResult {
       hooksChanged = true
     }
   }
+  // After the purge above: a moved user entry can land on a stale key's slot, and the purge must not delete it.
+  if (moveTrustKeys(hooksState, userTrustKeyMoves(configPath, hooks, userHookKeysBefore))) hooksChanged = true
   for (const event of CODEX_HOOK_EVENTS) {
     const eventArg = CODEX_EVENT_ARG[event]
     const groups = (hooks[event] as CodexMatcherGroup[] | undefined) ?? []
