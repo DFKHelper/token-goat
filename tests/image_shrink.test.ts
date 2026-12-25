@@ -235,6 +235,52 @@ describe('shrinkImage', () => {
     const outputMeta = await sharp(result.data, { animated: true }).metadata()
     expect(outputMeta.pages).toBeGreaterThan(1)
   })
+
+  // A horizontal gradient with 4-bit deterministic noise: PNG cannot shrink the noise, JPEG can, so the JPEG encode is the smaller one.
+  const texturedChannel = (p: number, c: number, side: number): number =>
+    Math.min(255, Math.floor(((p % side) * 255) / side) + (Math.imul(p * 3 + c + 1, 0x9e3779b1) >>> 28))
+
+  // HAND-DERIVED: a clear pixel is stored as RGB 0,0,0 with alpha 0; over white it must read near white.
+  it('flattens a transparent picture over white before JPEG, so clear pixels read near white (regression: JPEG dropped alpha and kept the stored black)', async () => {
+    const side = 1200
+    const rgba = Buffer.alloc(side * side * 4)
+    for (let p = 0; p < side * side; p++) {
+      const clear = p % side < side / 2
+      for (let c = 0; c < 3; c++) rgba[p * 4 + c] = clear ? 0 : texturedChannel(p, c, side)
+      rgba[p * 4 + 3] = clear ? 0 : 255
+    }
+    const input = await sharp(rgba, { raw: { width: side, height: side, channels: 4 } }).png().toBuffer()
+
+    const result = await shrinkImage(input, { sizeThresholdBytes: 1 })
+    expect(result).not.toBeNull()
+    if (result === null) return
+    expect(result.format).toBe('jpeg')
+
+    const { data, info } = await sharp(result.data).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    // The left quarter is wholly clear, so every sampled pixel there must be near white, not black.
+    for (let y = 0; y < info.height; y += 7) {
+      for (let x = 0; x < info.width / 4; x += 7) {
+        const at = (y * info.width + x) * info.channels
+        for (let c = 0; c < 3; c++) expect(data[at + c]).toBeGreaterThanOrEqual(235)
+      }
+    }
+  })
+
+  it('keeps an opaque picture at its size and type when it is flattened (must-not-flip)', async () => {
+    const side = 1200
+    const rgb = Buffer.alloc(side * side * 3)
+    for (let p = 0; p < side * side; p++) {
+      for (let c = 0; c < 3; c++) rgb[p * 3 + c] = texturedChannel(p, c, side)
+    }
+    const input = await sharp(rgb, { raw: { width: side, height: side, channels: 3 } }).png().toBuffer()
+
+    const result = await shrinkImage(input, { sizeThresholdBytes: 1 })
+    expect(result).not.toBeNull()
+    if (result === null) return
+    expect(result.format).toBe('jpeg')
+    expect(result.width).toBe(side)
+    expect(result.height).toBe(side)
+  })
 })
 
 describe('preReadImageHandler', () => {
