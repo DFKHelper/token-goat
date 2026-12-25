@@ -212,9 +212,16 @@ export function frameFits(frame: Buffer): boolean {
 
 /** Calls `onFrame` with each complete JSON frame read from `socket`, and `onError` once on a malformed or oversized frame (after which the socket is destroyed). */
 export function readFrames(socket: net.Socket, onFrame: (message: Record<string, unknown>) => void, onError: (err: Error) => void): void {
-  let buffered: Buffer = Buffer.alloc(0)
+  // Chunks wait in `pending` until they total `needed` bytes: a frame is joined once, not per chunk.
+  let pending: Buffer[] = []
+  let pendingBytes = 0
+  let needed = 4
   socket.on('data', (chunk: Buffer) => {
-    buffered = buffered.length === 0 ? chunk : Buffer.concat([buffered, chunk])
+    pending.push(chunk)
+    pendingBytes += chunk.length
+    if (pendingBytes < needed) return
+    let buffered: Buffer = pending.length === 1 ? chunk : Buffer.concat(pending, pendingBytes)
+    pending = []
     while (buffered.length >= 4) {
       const len = buffered.readUInt32BE(0)
       if (len > MAX_FRAME_BYTES) {
@@ -222,7 +229,12 @@ export function readFrames(socket: net.Socket, onFrame: (message: Record<string,
         socket.destroy()
         return
       }
-      if (buffered.length < 4 + len) return
+      if (buffered.length < 4 + len) {
+        needed = 4 + len
+        pending = [buffered]
+        pendingBytes = buffered.length
+        return
+      }
       const body = buffered.subarray(4, 4 + len)
       buffered = buffered.subarray(4 + len)
       let message: unknown
@@ -240,6 +252,9 @@ export function readFrames(socket: net.Socket, onFrame: (message: Record<string,
       }
       onFrame(message as Record<string, unknown>)
     }
+    needed = 4
+    pending = [buffered]
+    pendingBytes = buffered.length
   })
 }
 

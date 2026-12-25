@@ -5,7 +5,7 @@ import type * as net from 'node:net'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { _resetDataDirCacheForTesting, configPath, dataDir, dataDirForHome } from '../src/constants.js'
 import {
@@ -143,6 +143,26 @@ describe('frame codec', () => {
     expect(errors).toHaveLength(1)
     expect(errors[0]).toBeInstanceOf(SyntaxError)
     expect(socket.destroyed).toBe(1)
+  })
+
+  it('copies each body byte a bounded number of times while one large frame arrives in small chunks', () => {
+    // HAND-DERIVED: a 256 KiB frame in 1 KiB chunks; joining the whole buffer on each chunk copies about 33 MiB, one join copies about 256 KiB.
+    const body = { t: 'big', body: 'x'.repeat(256 * 1024) }
+    const wire = encode(body)
+    const { socket, frames, errors } = collect()
+    const concat = vi.spyOn(Buffer, 'concat')
+    let copied: number
+    try {
+      for (let at = 0; at < wire.length; at += 1024) {
+        socket.emit('data', wire.subarray(at, at + 1024))
+      }
+      copied = concat.mock.calls.reduce((sum, [parts]) => sum + parts.reduce((n, part) => n + part.length, 0), 0)
+    } finally {
+      concat.mockRestore()
+    }
+    expect(frames).toEqual([body])
+    expect(errors).toEqual([])
+    expect(copied).toBeLessThanOrEqual(2 * wire.length)
   })
 })
 
