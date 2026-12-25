@@ -761,6 +761,11 @@ function findMultilineCloser(line: string, from: number, state: MultilineStringS
           j++
           continue
         }
+        // A doubled brace outside a hole is an escaped literal brace (`{{` in `$@"class {{"`), not a hole opener.
+        if ((c === '{' || c === '}') && line[j + 1] === c) {
+          j += 2
+          continue
+        }
         if (c === '{') {
           holeDepth = 1
           j++
