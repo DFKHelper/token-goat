@@ -7,6 +7,9 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { sealDirectory, unsealDirectory } from './helpers/seal-directory.js'
+import { dataDirForHome } from '../src/constants.js'
+import { KNOWN_DATA_NAMES } from '../src/paths.js'
+import { INSTALL_ID_FILE } from '../src/resident_process.js'
 import { directorySize, formatBytes, purgeDataDirectories, purgeRoots } from '../src/purge.js'
 
 const ENV_KEYS = ['TOKEN_GOAT_HOME', 'XDG_DATA_HOME', 'LOCALAPPDATA'] as const
@@ -90,10 +93,11 @@ describe('purgeRoots', () => {
 describe('purgeDataDirectories', () => {
   it('deletes both roots and reports the bytes each held', () => {
     const home = path.join(root, 'home')
-    seed(home, 'session.json', 40)
+    seed(path.join(home, 'sessions'), 'session.json', 40)
+    seed(home, INSTALL_ID_FILE, 0)
     const data = purgeRoots().find((r) => r !== home)
     expect(data).toBeDefined()
-    seed(data as string, 'index.db', 60)
+    seed(data as string, 'global.db', 60)
 
     const result = purgeDataDirectories()
 
@@ -145,6 +149,111 @@ describe('purgeDataDirectories', () => {
   })
 })
 
+// Ruling 395-V: a root named by a variable is the user's folder too, so only token-goat's own top-level names in it go.
+describe('purgeDataDirectories with a root from a variable', () => {
+  // purgeRoots() is [data directory, home directory]; the variables in beforeEach point both under `root`.
+  function variableRoots(): { data: string; home: string } {
+    const [data, home] = purgeRoots() as [string, string]
+    return { data, home }
+  }
+
+  it('deletes only token-goat names and keeps a file the user put beside them', () => {
+    const { data } = variableRoots()
+    seed(data, 'global.db', 30)
+    seed(data, 'notes.txt', 10)
+
+    const result = purgeDataDirectories()
+
+    expect(fs.existsSync(path.join(data, 'global.db'))).toBe(false)
+    expect(fs.existsSync(path.join(data, 'notes.txt'))).toBe(true)
+    expect(result.kept?.some((k) => k.path === data && k.reason.includes('notes.txt'))).toBe(true)
+  })
+
+  it('names at most five kept entries, then a count of the rest', () => {
+    const { data } = variableRoots()
+    seed(data, 'global.db', 30)
+    for (let i = 0; i < 7; i++) seed(data, `user-${i}.txt`, 1)
+
+    const result = purgeDataDirectories()
+    const reason = result.kept?.find((k) => k.path === data)?.reason ?? ''
+
+    expect(reason).toContain('and 2 more')
+    expect(reason.match(/user-\d\.txt/g)?.length).toBe(5)
+  })
+
+  it('deletes nothing from a root with no token-goat proof file', () => {
+    const { data, home } = variableRoots()
+    seed(data, 'notes.txt', 10)
+    seed(home, 'notes.txt', 10)
+
+    const result = purgeDataDirectories()
+
+    expect(fs.existsSync(path.join(data, 'notes.txt'))).toBe(true)
+    expect(fs.existsSync(path.join(home, 'notes.txt'))).toBe(true)
+    expect(result.kept?.filter((k) => k.reason.includes('proof')).map((k) => k.path)).toEqual(
+      expect.arrayContaining([data, home]),
+    )
+  })
+
+  it('removes the folder itself once only token-goat names were in it', () => {
+    const { data } = variableRoots()
+    seed(data, 'global.db', 30)
+    seed(data, INSTALL_ID_FILE, 5)
+
+    const result = purgeDataDirectories()
+
+    expect(fs.existsSync(data)).toBe(false)
+    expect(result.removed.find((r) => r.path === data)?.bytes).toBe(35)
+  })
+
+  it('still removes a default root whole, with the files in it', async () => {
+    const home = path.join(root, 'userhome')
+    const before = Object.fromEntries([...ENV_KEYS, 'HOME', 'USERPROFILE', 'VITEST_ALLOW_REAL_DATA_DIR'].map((k) => [k, process.env[k]]))
+    const restore = (): void => {
+      for (const [k, v] of Object.entries(before)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+    for (const k of ENV_KEYS) delete process.env[k]
+    process.env['HOME'] = home
+    process.env['USERPROFILE'] = home
+    process.env['VITEST_ALLOW_REAL_DATA_DIR'] = '1'
+    const constants = await import('../src/constants.js')
+    try {
+      constants._resetDataDirCacheForTesting()
+      const data = dataDirForHome(home)
+      seed(data, 'notes.txt', 10)
+      seed(path.join(home, '.token-goat'), 'notes.txt', 10)
+
+      purgeDataDirectories()
+
+      expect(fs.existsSync(data)).toBe(false)
+      expect(fs.existsSync(path.join(home, '.token-goat'))).toBe(false)
+    } finally {
+      restore()
+      constants._resetDataDirCacheForTesting()
+    }
+  })
+
+  it('names only entries that a path helper in src writes under a data root, all on the known list', () => {
+    const written = new Set<string>()
+    const pattern = /\b(?:dataDir(?:\(\))?|tokenGoatHome\(\)|DATA_DIR)\s*,\s*'([^']+)'/g
+    const visit = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) visit(full)
+        else if (entry.name.endsWith('.ts')) for (const m of fs.readFileSync(full, 'utf8').matchAll(pattern)) written.add(m[1] as string)
+      }
+    }
+    visit(path.resolve(process.cwd(), 'src'))
+
+    expect(written.size).toBeGreaterThan(10)
+    expect([...written].filter((name) => !KNOWN_DATA_NAMES.has(name))).toEqual([])
+    expect(KNOWN_DATA_NAMES.has(INSTALL_ID_FILE)).toBe(true)
+  })
+})
+
 describe('formatBytes', () => {
   it('uses the unit the size calls for', () => {
     expect(formatBytes(512)).toBe('512 B')
@@ -168,18 +277,18 @@ describe('uninstall --purge through the built bundle', () => {
 
   it('deletes the data it finds and says how much it reclaimed', () => {
     const roots = purgeRoots()
-    for (const dir of roots) seed(dir, 'payload.bin', 4096)
+    for (const dir of roots) seed(dir, 'global.db', 4096)
 
     const { status, output } = run()
 
     expect(status).toBe(0)
     expect(output).toContain('reclaimed')
-    for (const dir of roots) expect(fs.existsSync(path.join(dir, 'payload.bin'))).toBe(false)
+    for (const dir of roots) expect(fs.existsSync(path.join(dir, 'global.db'))).toBe(false)
   })
 
   it('refuses while the worker is running, naming the command that stops it', () => {
     const dataRoot = purgeRoots()[0] as string
-    seed(dataRoot, 'payload.bin', 4096)
+    seed(dataRoot, 'global.db', 4096)
     fs.writeFileSync(path.join(dataRoot, 'worker.pid'), String(process.pid))
     fs.mkdirSync(path.join(dataRoot, 'queue'), { recursive: true })
     fs.writeFileSync(path.join(dataRoot, 'queue', 'drain-heartbeat'), String(process.pid))
@@ -187,6 +296,6 @@ describe('uninstall --purge through the built bundle', () => {
     const { output } = run()
 
     expect(output).toContain('token-goat worker stop')
-    expect(fs.existsSync(path.join(dataRoot, 'payload.bin'))).toBe(true)
+    expect(fs.existsSync(path.join(dataRoot, 'global.db'))).toBe(true)
   })
 })

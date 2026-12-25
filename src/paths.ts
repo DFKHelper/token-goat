@@ -4,6 +4,33 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { neutralizeOutsideFences, neutralizeSpokenMarkers } from './injection_scan.js'
 
+/** Top-level names token-goat writes under its data root or home root (`dataDir()`, `tokenGoatHome()`), plus the `native` hook targets. `uninstall --purge` deletes only these from a root a variable names. A path helper that writes a new top-level name adds it here: tests/purge.test.ts scans src and fails on one that is missing. */
+export const KNOWN_DATA_NAMES: ReadonlySet<string> = new Set([
+  'projects',
+  'global.db',
+  'models',
+  'update_check.json',
+  'recovery_pairs',
+  'cache',
+  'web_cache',
+  'vscode-dedupe',
+  'shared-memory.sqlite3',
+  'queue',
+  'probe',
+  'created-configs.json',
+  'config.toml',
+  'sessions',
+  'session_snapshots',
+  'ocr-cache',
+  'image_shrink_cache',
+  'bash_repair',
+  'native',
+  'install-id',
+])
+
+/** Files that prove a root is token-goat's: `install-id` (INSTALL_ID_FILE in resident_process.ts) and the global database. A variable-named root holding neither is never touched. */
+export const PROOF_FILE_NAMES: readonly string[] = ['install-id', 'global.db']
+
 /** A UNC or device path (`\\server\share`, `//server/share`, `\\?\`, `\\.\`). Stat'ing one can dial out. Lives here, at the bottom of the import graph, because two layers need it and neither may import the other: `vscode_path_gate.ts` decides whether a pre-approval hook may touch a path at all, and `path_containment.ts` has to refuse a symlink whose target escapes onto a share before its own walk stats the next segment. */
 export function isUncOrDevicePath(p: string): boolean {
   return /^[\\/]{2}/.test(p)
