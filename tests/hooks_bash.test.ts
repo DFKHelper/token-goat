@@ -747,6 +747,25 @@ describe('preBashHandler — unbalanced shell quoting false positives (detectUnb
     }
   })
 
+  // HAND-DERIVED: a heredoc inside a double-quoted command substitution; a quote in its body is literal text.
+  it('does not false-positive on a heredoc body inside a double-quoted command substitution', () => {
+    const result = preBashHandler(makeBashEvent(`git commit -m "$(cat <<'EOF'
+fix the 5" gap
+EOF
+)"`))
+    expect(result.hookType).toBe('pass')
+  })
+
+  it('does not false-positive on a nested quoted string inside a double-quoted substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(echo "inner")"'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  it('does not false-positive on an arithmetic shift inside a double-quoted substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(echo $((1 << 2)))"'))
+    expect(result.hookType).toBe('pass')
+  })
+
   it('still flags a genuinely unclosed single quote', () => {
     const result = preBashHandler(makeBashEvent("echo 'unterminated"))
     expect(result.hookType).toBe('context')

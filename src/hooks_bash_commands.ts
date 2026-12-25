@@ -639,6 +639,8 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
   let inSingle = false
   let inDouble = false
   let i = 0
+  // Open groups: 'dq' is a `$(` begun inside double quotes, which resumes them at its `)`
+  const substStack: Array<'dq' | 'paren'> = []
 
   // State machine: track whether we're inside single or double quotes
   while (i < cmd.length) {
@@ -657,6 +659,13 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
       // Inside double quotes: " toggles unless it's escaped with \
       if (ch === '\\' && i + 1 < cmd.length) {
         // Skip the next character (it's escaped)
+        i += 2
+        continue
+      }
+      // A `$(` inside double quotes starts a substitution whose body is shell text, with its own quotes
+      if (ch === '$' && cmd[i + 1] === '(' && cmd[i + 2] !== '(') {
+        substStack.push('dq')
+        inDouble = false
         i += 2
         continue
       }
@@ -685,6 +694,23 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
         j++
       }
       i = j
+      continue
+    }
+
+    // `$(` and `(` open a group; each `)` closes the innermost, resuming double quotes when it is a 'dq' one
+    if (ch === '$' && cmd[i + 1] === '(') {
+      substStack.push('paren')
+      i += 2
+      continue
+    }
+    if (ch === '(') {
+      substStack.push('paren')
+      i++
+      continue
+    }
+    if (ch === ')') {
+      if (substStack.pop() === 'dq') inDouble = true
+      i++
       continue
     }
 
@@ -813,7 +839,7 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
   if (inSingle) {
     return 'an unclosed single quote'
   }
-  if (inDouble) {
+  if (inDouble || substStack.includes('dq')) {
     return 'an unclosed double quote'
   }
 
