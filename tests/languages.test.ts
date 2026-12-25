@@ -6168,6 +6168,26 @@ locals {
     expect(extractTerraform('', 'empty.tf')).toHaveLength(0)
   })
 
+  it('a # or // comment that holds /* does not hide the blocks after it, and // inside a string is not a comment', () => {
+    // HAND-DERIVED from the HCL spec: `#` and `//` run to the end of their line, so the `/*` in them opens nothing; `//` inside a quoted string is data.
+    const content = [
+      '# Allow arn:aws:s3:::my-bucket/*',
+      'resource "aws_s3_bucket" "logs" {',
+      '  bucket = "logs-bucket"',
+      '}',
+      '// tail /* note',
+      'variable "region" {',
+      '  default = "us-east-1"',
+      '}',
+      'module "net" {',
+      '  source = "git::https://example.com/net.git//modules/vpc"',
+      '}',
+      '',
+    ].join('\n')
+    const names = extractTerraform(content, 'main.tf').map((s) => s.name).sort()
+    expect(names).toEqual(['aws_s3_bucket.logs', 'module.net', 'var.region'])
+  })
+
   it('extracts the unlabeled terraform {} settings block (regression: it was invisible to symbol/outline/skeleton, unlike its locals {} sibling)', () => {
     const content = `terraform {
   required_version = ">= 1.5.0"

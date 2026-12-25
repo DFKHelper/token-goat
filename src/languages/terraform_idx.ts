@@ -9,8 +9,7 @@ import {
   makeSymbolEmitter,
   offsetToLine,
   propagateEndLinesToSymbols,
-  stripCstyleComments,
-  stripLineComment,
+  scanQuotedStringEnd,
 } from './common.js'
 import { findMatchingBraceEndLine } from './brace_spans.js'
 import { countContentLines } from '../util.js'
@@ -48,13 +47,32 @@ function maskHeredocs(text: string): string {
   return lines.join('\n')
 }
 
-// HCL allows three comment styles: `#`, `//`, and `/* ... */`. stripCstyleComments already handles `//` and block comments quote-aware; `#` line comments are stripped in a second, per-line pass the same way proto_idx.ts layers its own comment stripping on top of the shared C-style helper.
+// One left-to-right pass for all three HCL comment styles, so a `/*` inside a `#` or `//` comment opens nothing; quoted strings are copied through so `//` in a URL is data.
 function stripComments(text: string): string {
-  const out = stripCstyleComments(text)
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    const ch = text.charAt(i)
+    if (ch === '"') {
+      const end = scanQuotedStringEnd(text, i)
+      out += text.slice(i, end)
+      i = end
+    } else if (ch === '#' || (ch === '/' && text.charAt(i + 1) === '/')) {
+      const eol = text.indexOf('\n', i)
+      const end = eol === -1 ? text.length : eol
+      out += ' '.repeat(end - i)
+      i = end
+    } else if (ch === '/' && text.charAt(i + 1) === '*') {
+      const close = text.indexOf('*/', i + 2)
+      const end = close === -1 ? text.length : close + 2
+      out += text.slice(i, end).replace(/[^\n]/g, ' ')
+      i = end
+    } else {
+      out += ch
+      i++
+    }
+  }
   return out
-    .split('\n')
-    .map((line) => stripLineComment(line, ['#']))
-    .join('\n')
 }
 
 // Top-level two-labeled blocks: resource "type" "name" { and data "type" "name" {
