@@ -8,10 +8,10 @@ const COMPILE_TIME_DATA_RE = /^\*\*(?:\s|$|CTDATA\b|FTRANS\b|ALTSEQ\b)/i
 const DIRECTIVE_RE = /^\/(?:COPY|INCLUDE)\s+(\S+)/i
 const NAME_RE = /^[A-Za-z@#$_*][\w@#$]*/
 
-/** Blank string contents and drop a `//` comment. */
-function codeOf(text: string): string {
+/** Blank string contents and drop a `//` comment. `continued`: a literal carried over a `+` line end. */
+function codeOf(text: string, continued: boolean): { code: string; open: boolean } {
   let out = ''
-  let quote = false
+  let quote = continued
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!
     if (quote) {
@@ -28,7 +28,7 @@ function codeOf(text: string): string {
     if (ch === "'") quote = true
     out += ch
   }
-  return out
+  return { code: out, open: quote }
 }
 
 interface Open {
@@ -49,6 +49,7 @@ export function extractRpg(content: string, filePath: string): StatementAdapterR
   let text = ''
   let start = 0
   let previous = 0
+  let continued = false
 
   const closeTo = (end: string, line: number): void => {
     const at = stack.map((o) => o.end).lastIndexOf(end)
@@ -134,7 +135,9 @@ export function extractRpg(content: string, filePath: string): StatementAdapterR
       if (d) imports.push({ kind: 'include', target: d[1]!.replace(/^['"]|['"]$/g, ''), line })
       continue
     }
-    const c = codeOf(code)
+    const { code: c, open } = codeOf(code, continued)
+    // A literal left open by a `+` at the line end goes on at the next line's start, with no opening quote of its own.
+    continued = open && code.trimEnd().endsWith('+')
     let from = 0
     for (let k = c.indexOf(';'); k >= 0; k = c.indexOf(';', from)) {
       const part = c.slice(from, k)

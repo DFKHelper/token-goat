@@ -114,6 +114,15 @@ function maskNix(content: string): string {
       i += 4
       continue
     }
+    // `''\n` escapes the character after the backslash, so it does not close the string.
+    if (content[i] === "'" && content[i + 1] === "'" && content[i + 2] === '\\' && i + 3 < n) {
+      out[i] = ' '
+      out[i + 1] = ' '
+      out[i + 2] = ' '
+      out[i + 3] = content[i + 3] === '\n' ? '\n' : ' '
+      i += 4
+      continue
+    }
     if (content[i] === "'" && content[i + 1] === "'") {
       stack.pop()
       out[i] = ' '

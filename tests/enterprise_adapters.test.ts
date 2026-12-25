@@ -195,6 +195,12 @@ describe('RPG adapter', () => {
     expect(shape(extractRpg(src, 'col.sqlrpgle'))).toEqual(['procedure helper 1-3'])
   })
 
+  // HAND-DERIVED: a literal left open with `+` at the line end continues on the next line without its own opening quote, so that line's `;` is the one closing the statement (RPG literal continuation; not checked against IBM docs this run).
+  it('keeps the procedure after a literal continued with + at its line end', () => {
+    const src = ['**FREE', "dcl-s msg char(20) inz('abc +", "  def');", 'dcl-proc after;', '  return 1;', 'end-proc;'].join('\n')
+    expect(shape(extractRpg(src, 'cont.rpgle'))).toContain('procedure after 4-6')
+  })
+
   it('scans a pathological 50 KB line fast', () => {
     for (const line of ['**FREE\n' + 'dcl-s '.repeat(LINE_50K / 6), '**FREE\n' + "'".repeat(LINE_50K), 'x'.repeat(LINE_50K), '**FREE\n' + '//'.repeat(LINE_50K / 2)]) {
       expectFast(() => extractRpg(line, 'p.rpgle'), 'rpg')

@@ -232,3 +232,12 @@ describe('performance on pathological input', () => {
     expect(names(result)).toEqual(['realAfter'])
   })
 })
+
+// HAND-DERIVED from the Nix Reference Manual's indented-string escapes (a `''` followed by `\` escapes the next character); the manual was not re-read this run.
+describe("an indented string's ''\\ escape does not end the string", () => {
+  it("a binding after an indented string holding ''\\n is still found", () => {
+    const src = ['{', "  text = ''", "    line one''\\nline two", "  '';", '  after = 1;', '}'].join('\n')
+
+    expect(names(extractNix(src, 'test.nix'))).toContain('after')
+  })
+})
