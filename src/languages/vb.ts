@@ -8,6 +8,8 @@ import { makeLineSymbol, type AdapterImport } from './common.js'
 const MAX_SYMBOLS = 10_000
 /** Longest run of physical lines one statement may absorb through an unbalanced parenthesis, so a stray `(` cannot swallow the rest of the file. */
 const MAX_PAREN_JOIN_LINES = 50
+// limit: a string literal left open is searched for its closing quote over at most this many lines, so a stray quote cannot join the rest of a file. revisit-when: a real VB literal runs past 200 lines and the Subs inside it are reported missing or the stray-quote case is reported as joined.
+const MAX_STRING_JOIN_LINES = 200
 
 /** One VB statement after comment/string stripping, continuation joining, and `:` splitting. */
 interface Statement {
@@ -69,11 +71,11 @@ function cleanName(raw: string): string {
   return raw.replace(/^\[/, '').replace(/\]$/, '').replace(/[$%&!#@]$/, '')
 }
 
-/** Reduces one physical line to code: string contents are blanked (quotes kept, so a `Lib "x"` clause keeps its shape), and a `'` comment or a `REM` statement ends the line. `""` inside a string is an escaped quote, not a terminator. `open` reports a string still unclosed at the line end: VB has no string literal across lines, so the line cannot continue. */
-function stripLine(line: string): { code: string; open: boolean } {
+/** Reduces one physical line to code: string contents are blanked (quotes kept, so a `Lib "x"` clause keeps its shape), and a `'` comment or a `REM` statement ends the line. `""` inside a string is an escaped quote, not a terminator. `carry` is the string state the previous line ended in: a VB 14 string literal may contain line breaks. `open` reports a string still unclosed at the line end, so the caller must join the lines up to the one that closes it. */
+function stripLine(line: string, carry = false): { code: string; open: boolean } {
   let out = ''
-  let inString = false
-  let atStatementStart = true
+  let inString = carry
+  let atStatementStart = !carry
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!
     if (inString) {
@@ -95,6 +97,15 @@ function stripLine(line: string): { code: string; open: boolean } {
     out += ch
   }
   return { code: out, open: inString }
+}
+
+/** Index of the line that closes a string left open at the end of the line before `from`, or -1 when no line within MAX_STRING_JOIN_LINES closes it. */
+function stringEndLine(lines: readonly string[], from: number): number {
+  const last = Math.min(lines.length, from + MAX_STRING_JOIN_LINES)
+  for (let k = from; k < last; k++) {
+    if (!stripLine(lines[k] ?? '', true).open) return k
+  }
+  return -1
 }
 
 /** Net `(` minus `)` depth of already-stripped code, used to join a parameter list broken across lines without a ` _`. */
@@ -237,8 +248,22 @@ function buildStatements(lines: readonly string[]): Statement[] {
     let open = first.open
     let depth = parenDelta(code)
     let joined = 0
-    // Explicit ` _` continuation (the underscore must follow whitespace and end the line; VB 16 allows a comment after it, already stripped here), then implicit continuation while a parenthesis is open. A line that ends inside a string never joins implicitly: its unclosed quote would blank the closing parenthesis and swallow the next lines.
+    // Explicit ` _` continuation (the underscore must follow whitespace and end the line; VB 16 allows a comment after it, already stripped here), then implicit continuation while a parenthesis is open. A line that ends inside a string joins only through the line that closes that string (see stringEndLine), so a stray quote never blanks the parentheses of the lines after it.
     for (;;) {
+      // A string still open at the line end is a multi-line literal when a later line closes it; joining through that line keeps the literal's inner lines out of the symbol scan. A string nothing closes stays unjoined.
+      if (open && i + 1 < lines.length) {
+        const end = stringEndLine(lines, i + 1)
+        if (end >= 0) {
+          for (let k = i + 1; k <= end; k++) {
+            const piece = stripLine(lines[k] ?? '', true)
+            depth += parenDelta(piece.code)
+            code += ' ' + piece.code.trim()
+          }
+          i = end
+          open = false
+          continue
+        }
+      }
       const trimmed = code.trimEnd()
       const explicit = /(?:^|\s)_$/.test(trimmed)
       const implicit = depth > 0 && !open && joined < MAX_PAREN_JOIN_LINES

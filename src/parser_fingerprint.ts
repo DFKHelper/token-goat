@@ -54,7 +54,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['swift', 'f734709648117053'],
   ['terraform', 'e5d489adf1d7d343'],
   ['thrift', '9ea75e7649958d2a'],
-  ['vb', '5d5382ddcf0e0af4'],
+  ['vb', 'dbe804ce5e51e81b'],
   ['vhdl', '31cd38998193be2f'],
   ['zig', '930f00f1d0c5511c'],
 ])

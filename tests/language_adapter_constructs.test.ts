@@ -153,9 +153,9 @@ describe('zig multiline strings and the absence of block comments', () => {
   })
 })
 
-// Provenance: HAND-DERIVED from vb.ts's own string rule (a string ends on its physical line; `""` is the only escape), not checked against the VB language reference this run.
+// The string in the first row closes on its fourth line, so it is a VB 14 multi-line literal (provenance: see the rows below). The stray-quote row covers a quote nothing closes.
 describe('vb string literal left open at the end of a line', () => {
-  it('an unterminated string does not let an open parenthesis join the following Subs', () => {
+  it('a string literal split across lines does not let an open parenthesis join the following Subs', () => {
     const content = ['Public Class Repo', '    Sub Load(conn As Object)', '        Dim cmd = New SqlCommand("SELECT *', 'FROM T", conn)', '    End Sub', '    Sub After()', '    End Sub', 'End Class', ''].join('\n')
     const symbols = extractVb(content, 'Repo.vb').symbols
     expect(span(symbols, 'Load')).toBe('2-5')
@@ -164,6 +164,22 @@ describe('vb string literal left open at the end of a line', () => {
 
   it('a parameter list broken over lines without a string still joins its continuation line', () => {
     const content = ['Public Class Repo', '    Sub Load(conn As Object, label As String,', '        flag As Boolean)', '    End Sub', '    Sub After()', '    End Sub', 'End Class', ''].join('\n')
+    const symbols = extractVb(content, 'Repo.vb').symbols
+    expect(span(symbols, 'Load')).toBe('2-4')
+    expect(span(symbols, 'After')).toBe('5-6')
+  })
+
+  // FORMAT-DERIVED: VB 14 allows a string literal to contain newlines. Source: Microsoft, "What's new in Visual Basic", Visual Basic 14 section, "Multi-line string literals" (raw.githubusercontent.com/dotnet/docs/main/docs/visual-basic/whats-new/index.md line 235). Grammar: vblang lexical-grammar.md, StringCharacter (line 574).
+  it('a string literal that runs over lines holding Sub and End Class is one literal, not code', () => {
+    const content = ['Public Class Repo', '    Sub Load()', '        Dim text = "first line', '    Sub Fake()', '    End Class', '    End Sub"', '    End Sub', '    Sub After()', '    End Sub', 'End Class', ''].join('\n')
+    const symbols = extractVb(content, 'Repo.vb').symbols
+    expect(span(symbols, 'Load')).toBe('2-7')
+    expect(span(symbols, 'After')).toBe('8-9')
+    expect(symbols.map((s) => s.name)).not.toContain('Fake')
+  })
+
+  it('a quote that no later line closes is stray and does not swallow the Subs after it', () => {
+    const content = ['Public Class Repo', '    Sub Load()', '        Dim text = "unfinished', '    End Sub', '    Sub After()', '    End Sub', 'End Class', ''].join('\n')
     const symbols = extractVb(content, 'Repo.vb').symbols
     expect(span(symbols, 'Load')).toBe('2-4')
     expect(span(symbols, 'After')).toBe('5-6')
