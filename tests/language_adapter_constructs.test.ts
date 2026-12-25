@@ -57,6 +57,81 @@ describe('perl quote-like operators containing hash or braces', () => {
   })
 })
 
+// Provenance: perlop, Quote-Like Operators (https://perldoc.perl.org/perlop#Quote-and-Quote-like-Operators): m, s, tr, y and q-family operators take any punctuation delimiter, and s/tr/y take a second body.
+describe('perl m, s, tr, y and non-bracket delimiters do not start a comment', () => {
+  // The closing brace of the sub sits after the literal, so a `#` read as a comment leaves the sub open.
+  const subAfter = (literal: string): string =>
+    ['sub after_x {', `    my $v = ${literal}; return 1 }`, '', 'sub next_one {', '    1', '}', ''].join('\n')
+
+  it('m{#} keeps the brace after it', () => {
+    const symbols = extractPerl(subAfter('$x =~ m{#}'), 'a.pl').symbols
+    expect(span(symbols, 'after_x')).toBe('1-2')
+    expect(span(symbols, 'next_one')).toBe('4-6')
+  })
+
+  it('s{#}{-} keeps the brace after it', () => {
+    const symbols = extractPerl(subAfter('$x =~ s{#}{-}g'), 'a.pl').symbols
+    expect(span(symbols, 'after_x')).toBe('1-2')
+    expect(span(symbols, 'next_one')).toBe('4-6')
+  })
+
+  it('tr{#}{-} keeps the brace after it', () => {
+    const symbols = extractPerl(subAfter('$x =~ tr{#}{-}'), 'a.pl').symbols
+    expect(span(symbols, 'after_x')).toBe('1-2')
+    expect(span(symbols, 'next_one')).toBe('4-6')
+  })
+
+  it('y/#/-/ keeps the brace after it', () => {
+    const symbols = extractPerl(subAfter('$x =~ y/#/-/'), 'a.pl').symbols
+    expect(span(symbols, 'after_x')).toBe('1-2')
+    expect(span(symbols, 'next_one')).toBe('4-6')
+  })
+
+  it('s/#/-/ keeps the brace after it', () => {
+    const symbols = extractPerl(subAfter('$x =~ s/#/-/'), 'a.pl').symbols
+    expect(span(symbols, 'after_x')).toBe('1-2')
+    expect(span(symbols, 'next_one')).toBe('4-6')
+  })
+
+  it('qw/#a #b/ keeps the brace after it', () => {
+    const symbols = extractPerl(subAfter('qw/#a #b/'), 'a.pl').symbols
+    expect(span(symbols, 'after_x')).toBe('1-2')
+    expect(span(symbols, 'next_one')).toBe('4-6')
+  })
+
+  it('qr!#! keeps the brace after it', () => {
+    const symbols = extractPerl(subAfter('qr!#!'), 'a.pl').symbols
+    expect(span(symbols, 'after_x')).toBe('1-2')
+    expect(span(symbols, 'next_one')).toBe('4-6')
+  })
+
+  it('a hash key s or y, a fat-comma s and a method y stay code, and a real comment still ends the line', () => {
+    const content = [
+      'my $v = $h{s} # keep',
+      'sub after_hs {',
+      '    1',
+      '}',
+      'my $z = $h{y}; # note',
+      'sub after_hy {',
+      '    1',
+      '}',
+      'my %o = (s => 1); # note',
+      'sub after_fat {',
+      '    return 1 }',
+      'my $m = $obj->y(1); # note',
+      'sub after_arrow {',
+      '    1',
+      '}',
+      '',
+    ].join('\n')
+    const symbols = extractPerl(content, 'a.pl').symbols
+    expect(span(symbols, 'after_hs')).toBe('2-4')
+    expect(span(symbols, 'after_hy')).toBe('6-8')
+    expect(span(symbols, 'after_fat')).toBe('10-11')
+    expect(span(symbols, 'after_arrow')).toBe('13-15')
+  })
+})
+
 // Provenance: HAND-DERIVED from each dialect's string syntax (a string literal may hold a newline and ends at its closing quote), not checked against the manual this run.
 describe('lisp-family docstrings over several lines', () => {
   it('clojure: a docstring whose closing quote sits before a paren keeps its form closed', () => {

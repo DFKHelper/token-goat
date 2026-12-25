@@ -20,24 +20,44 @@ const SUB_RE = /^\s*sub\s+([A-Za-z_][\w:']*)/
 const PACKAGE_RE = /^\s*package\s+([A-Za-z_][\w:]*)/
 const HEREDOC_RE = /<<(~?)(?:"([^"\n]*)"|'([^'\n]*)'|([A-Za-z_]\w*))/g
 const Q_OPEN_RE = /(?<![\w$@%&])q[qwrx]?\s*([{([<])/g
-const Q_LITERAL_AT_RE = /(?<![\w$@%&])q[qwrx]?\s*([{([<])/y
+// A `->` or `sub` before the operator makes it a method or a sub name (`$o->y(1)`, `sub s {`), never a literal.
+const QUOTE_OP_AT_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?|m|s|tr|y)\s*(?=[{([</!|])/y
+// limit: 64+ spaces between `sub` and its name read the name as a literal revisit-when: real Perl needs more
 const CLOSER: Readonly<Record<string, string>> = { '{': '}', '(': ')', '[': ']', '<': '>' }
+const BRACKET_OPENERS = '{(<['
+const TWO_BODY_OPS = new Set(['s', 'tr', 'y'])
 
-/** Index just past the `q`/`qq`/`qw`/`qr`/`qx` literal opening at `i` (its body may hold `#`), `line.length` if the body runs past this line, or -1 when none opens there. */
-function quoteLikeEnd(line: string, i: number): number {
-  Q_LITERAL_AT_RE.lastIndex = i
-  const m = Q_LITERAL_AT_RE.exec(line)
-  if (m === null) return -1
-  const open = m[1]!
-  const close = CLOSER[open]!
-  let depth = 0
-  for (let j = i + m[0].length - 1; j < line.length; j++) {
+/** Index just past the body that opens with the delimiter at `start`, `line.length` if it runs past this line. */
+function bodyEnd(line: string, start: number): number {
+  const open = line[start]!
+  const close = CLOSER[open] ?? open
+  let depth = 1
+  for (let j = start + 1; j < line.length; j++) {
     const c = line[j]!
     if (c === '\\') j++
-    else if (c === open) depth++
-    else if (c === close && --depth === 0) return j + 1
+    else if (c === close) {
+      if (--depth === 0) return j + 1
+    } else if (c === open) depth++
   }
   return line.length
+}
+
+/** Index just past the quote-like operator (`q`, `qq`, `qw`, `qr`, `qx`, `m`, `s`, `tr`, `y`) opening at `i` (its body may hold `#`), `line.length` if a body runs past this line, or -1 when none opens there. */
+function quoteLikeEnd(line: string, i: number): number {
+  QUOTE_OP_AT_RE.lastIndex = i
+  const m = QUOTE_OP_AT_RE.exec(line)
+  if (m === null) return -1
+  const start = i + m[0].length
+  const first = bodyEnd(line, start)
+  if (!TWO_BODY_OPS.has(m[1]!) || first >= line.length) return first
+  if (BRACKET_OPENERS.includes(line[start]!)) {
+    // A bracketed first body is followed by a second body with its own opener, after optional whitespace.
+    let k = first
+    while (k < line.length && /\s/.test(line[k]!)) k++
+    return k < line.length && BRACKET_OPENERS.includes(line[k]!) ? bodyEnd(line, k) : first
+  }
+  // A plain delimiter closes the first body and opens the second.
+  return bodyEnd(line, first - 1)
 }
 
 /** `line` up to its `#` comment, ignoring a `#` inside a quote, a quote-like literal body, or after `$` (`$#array`). */
@@ -45,7 +65,7 @@ function stripComment(line: string): string {
   let quote = ''
   for (let i = 0; i < line.length; i++) {
     const c = line[i]!
-    const literalEnd = quote === '' && c === 'q' ? quoteLikeEnd(line, i) : -1
+    const literalEnd = quote === '' && 'qmsty'.includes(c) ? quoteLikeEnd(line, i) : -1
     if (literalEnd >= 0) {
       i = literalEnd - 1
     } else if (quote !== '') {
