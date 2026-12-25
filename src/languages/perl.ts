@@ -26,6 +26,9 @@ const QUOTE_OP_AT_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?|m|s|tr|y)\s*(?=[
 const CLOSER: Readonly<Record<string, string>> = { '{': '}', '(': ')', '[': ']', '<': '>' }
 const BRACKET_OPENERS = '{(<['
 const TWO_BODY_OPS = new Set(['s', 'tr', 'y'])
+// A `q` family operator ending its line, whose opening delimiter comes on a later line (`my $t = q` then `{`). The q family only: a bare `s` or `y` at a line end is often a hash key.
+const QUOTE_OP_TAIL_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?)\s*$/
+const BODY_OPENER_LINE_RE = /^\s*([{([<])/
 
 /** Index just past the body that opens with the delimiter at `start`, `line.length` if it runs past this line. */
 function bodyEnd(line: string, start: number): number {
@@ -103,11 +106,14 @@ function maskStrings(code: string): string {
 }
 
 /** Net open count of `open` in `s` (openers minus closers). */
-function balance(s: string, open: string): number {
+/** Net opener minus closer depth of a quote-like body's text. A backslash escapes the next character, as `bodyEnd` reads it, so `\}` inside `q{...}` is data. */
+function bodyBalance(s: string, open: string): number {
   const close = CLOSER[open]!
   let n = 0
-  for (const c of s) {
-    if (c === open) n++
+  for (let j = 0; j < s.length; j++) {
+    const c = s[j]
+    if (c === '\\') j++
+    else if (c === open) n++
     else if (c === close) n--
   }
   return n
@@ -136,7 +142,7 @@ export function extractPerl(content: string, filePath: string): PerlResult {
       continue
     }
     if (qOpen !== null) {
-      qOpen.depth += balance(line, qOpen.open)
+      qOpen.depth += bodyBalance(line, qOpen.open)
       if (qOpen.depth <= 0) qOpen = null
       continue
     }
@@ -185,11 +191,18 @@ export function extractPerl(content: string, filePath: string): PerlResult {
     for (let m = Q_OPEN_RE.exec(code); m !== null; m = Q_OPEN_RE.exec(code)) {
       if (insideString(m.index)) continue
       const open = m[1]!
-      const depth = balance(scan.slice(m.index + m[0].length - 1), open)
+      const depth = bodyBalance(scan.slice(m.index + m[0].length - 1), open)
       if (depth > 0) {
         qOpen = { open, depth }
         break
       }
+    }
+    // The opener may begin the next non-blank line; the body is then counted from that line, and its zero starting depth is the opener's own.
+    if (qOpen === null && QUOTE_OP_TAIL_RE.test(code)) {
+      let j = i + 1
+      while (j < lines.length && (lines[j] ?? '').trim() === '') j++
+      const opener = BODY_OPENER_LINE_RE.exec(lines[j] ?? '')
+      if (opener !== null) qOpen = { open: opener[1]!, depth: 0 }
     }
   }
 

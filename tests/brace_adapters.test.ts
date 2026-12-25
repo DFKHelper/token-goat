@@ -281,6 +281,23 @@ describe('Perl adapter', () => {
     expect(names).toContain('second')
   })
 
+  // HAND-DERIVED from perlop's quote-like operator rules as the adapter's comments state them (whitespace, newlines included, may sit between `q` and its delimiter; `\` escapes the delimiter inside the body); not checked against perlop this run.
+  it('does not read a sub inside a quote-like body whose opening delimiter is on the next line', () => {
+    const src = ['package Demo;', 'my $t = q', '{ a # b', 'sub fake { 1 }', '};', 'sub real { 1 }', '1;'].join('\n')
+    const names = extractPerl(src, 'Demo.pm').symbols.map((s) => s.name)
+    expect(names).toContain('Demo')
+    expect(names).toContain('real')
+    expect(names).not.toContain('fake')
+  })
+
+  it('does not read a sub inside a multi-line quote-like body whose escaped brace would miscount the depth', () => {
+    const src = ['package Demo;', 'my $t = q{ a \\} ', 'sub fake { 1 }', '};', 'sub real { 1 }', '1;'].join('\n')
+    const names = extractPerl(src, 'Demo.pm').symbols.map((s) => s.name)
+    expect(names).toContain('Demo')
+    expect(names).toContain('real')
+    expect(names).not.toContain('fake')
+  })
+
   it('reads the Demo::Paths fixture: the package to its end and each sub to its closing brace, past the POD between them', () => {
     const r = extractPerl(fixture('Sample.pm'), 'Sample.pm')
     expect(shape(r)).toEqual([

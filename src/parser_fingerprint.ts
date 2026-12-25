@@ -37,7 +37,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['objc', 'b8e7a66733bfb2d5'],
   ['ocaml', 'ec13fc5b3917ff8a'],
   ['pascal', '07942935392bcded'],
-  ['perl', 'e151a7f7dfb54b00'],
+  ['perl', '6d14d8e9bd0c8015'],
   ['php', 'ea792a958b52586d'],
   ['pli', '65766ff8213fc2f8'],
   ['powershell', '8ee91674e926eb36'],
