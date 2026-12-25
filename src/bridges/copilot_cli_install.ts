@@ -436,7 +436,8 @@ function installCopilotCliScoped(opts: CopilotCliScopeOptions): CopilotCliInstal
     const projectRoot = path.resolve(opts.projectRoot ?? process.cwd())
     const projectInstructions = copilotCliInstructionsPath({ local: true, projectRoot })
     if (fs.existsSync(projectInstructions)) {
-      const projectChanged = writeCopilotInstructionsBlock(projectInstructions)
+      // The project file is confined to the project even in user scope, so a linked .github cannot redirect the write out of it.
+      const projectChanged = withInstallScope(projectRoot, () => writeCopilotInstructionsBlock(projectInstructions))
       if (projectChanged) instructionsChanged = true
     }
   }

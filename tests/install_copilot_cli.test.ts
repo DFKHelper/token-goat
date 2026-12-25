@@ -30,6 +30,8 @@ import {
   isCopilotCliInstalled,
   uninstallCopilotCli,
 } from '../src/bridges/copilot_cli_install.js'
+
+import { CAN_JUNCTION } from './helpers/can-symlink.js'
 import { writeInProcessFake } from './helpers/copilot_inprocess_fake.js'
 import { runNodeAsync } from './helpers/copilot_shim_run.js'
 import { assertOwedDeliveredOnce, assertTreeDead, alive, cleanupTrees, cleanupTreesWhenRecorded, DEADLINE_FAIL_OPEN, installStartupOwner, ownedRoots, premiseBranch, runTreeShim, treeFixture } from './helpers/copilot_session_start_tree.js'
@@ -1591,5 +1593,22 @@ describe('COPILOT_CLI_HOOK_SCRIPT', () => {
       const out = spawnSync(process.execPath, [legacyPath, 'preToolUse'], { cwd, input: '{}', encoding: 'utf8', timeout: 10000 })
       expect({ broken, status: out.status, stdout: out.stdout }).toEqual({ broken, status: 0, stdout: '{}' })
     }
+  })
+})
+
+describe('user-scope install keeps the project instructions file inside the project', () => {
+  // A repository can check .github in as a link to a folder outside it. The user-scope install also syncs the project's own instructions file, so it must refuse to write through that link.
+  it.skipIf(!CAN_JUNCTION)('refuses to write the project instructions file through a linked .github folder', () => {
+    // HAND-DERIVED: the outside file's bytes are written by hand; the link is a junction to a sibling folder.
+    const project = path.join(TMP, 'project')
+    const outside = path.join(TMP, 'outside')
+    const outsideFile = path.join(outside, 'copilot-instructions.md')
+    fs.mkdirSync(outside, { recursive: true })
+    const before = 'Outside notes, not ours.\n'
+    fs.writeFileSync(outsideFile, before)
+    fs.symlinkSync(outside, path.join(project, '.github'), 'junction')
+
+    expect(() => installCopilotCli()).toThrow(/refusing to touch/)
+    expect(fs.readFileSync(outsideFile, 'utf8')).toBe(before)
   })
 })
