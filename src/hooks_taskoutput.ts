@@ -1,6 +1,6 @@
 /** TaskOutput poll-delta caching hook. `TaskOutput` polls the accumulated output of a background agent/task by `task_id`. Like `BashOutput`, each poll re-emits the ENTIRE output captured so far, not just what's new since the previous poll -- the caller already saw the earlier prefix on the prior poll, so repeating it is pure waste for a long-running or chatty task. This is a distinct tool from `BashOutput` (distinct id field: `task_id` vs `bash_id`), so it gets its own hook module per this file family's convention (one module per tool-output-poll pattern) rather than being folded into hooks_bashoutput.ts, but it runs through the same pipeline, `rewritePoll` in hooks_bashoutput.ts: the same poll-delta strategy and the same shared disk-backed blob store (`bash_output_cache.ts` / `disk_cache.ts`) for the same cross-process-persistence reason, under a different cache-id prefix (`taskpoll_` vs `bgpoll_`) so the two tools' cache entries never collide even if a `bash_id` and `task_id` happened to coincide. post_tool_use only: caches the last-seen output per `(sessionId, task_id)`. On a repeat poll where the new output is the old output plus a suffix, rewrites the tool result to just that suffix. Additionally collapses runs of identical consecutive lines within the rewritten (or first-seen) text via `dedupeConsecutive` -- real evidence showed a single repeated warning line appearing 247 times within one poll's payload, a within-payload redundancy this hook is well-positioned to catch since it already reshapes the text. No pre_tool_use handler: TaskOutput's `tool_input` carries only `task_id` (and `block`/`timeout`, irrelevant here), nothing worth denying or annotating before the poll runs -- the only useful work happens once the fresh output is known, in the post handler. */
 
-import { registerHook, type HookEvent } from './hook_registry.js'
+import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { getToolName, getToolInput, passOutput, extractToolResultText } from './hooks_common.js'
 import { rewritePoll, type PollTool } from './hooks_bashoutput.js'
@@ -38,7 +38,7 @@ export function postTaskOutputHandler(event: HookEvent): HookOutput {
     if (getToolName(event) !== 'TaskOutput' || !event.sessionId) return passOutput()
     const taskId = getTaskId(getToolInput(event))
     if (taskId === undefined) return passOutput()
-    return rewritePoll(TASK_OUTPUT_POLL, event.sessionId, taskId, extractTaskOutputText(event.raw))
+    return rewritePoll(TASK_OUTPUT_POLL, sessionStateKey(event), taskId, extractTaskOutputText(event.raw))
   } catch {
     return passOutput()
   }

@@ -6,6 +6,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { buildEvent } from '../src/relay.js'
 import { runHook } from '../src/hook_registry.js'
 import { UNTRUSTED_TOOL_TAG } from '../src/injection_scan.js'
+import { translateCopilotPayload } from '../src/bridges/copilot_cli.js'
+import { markCompacted } from '../src/session.js'
 
 
 let tmpHome: string
@@ -117,6 +119,52 @@ describe.each(POLL_TOOLS)('$toolName poll-delta hook (real runHook dispatch)', (
     if (second.hookType === 'rewriteOutput') {
       expect(second.updatedOutput).toContain('unchanged since last poll')
       expect(second.updatedOutput.length).toBeLessThan(bigChunk.length)
+    }
+  })
+
+  it('gives the full output again after a compaction, since the model no longer holds the last poll', async () => {
+    const first = await runHook(buildEvent('post_tool_use', postPayload(bigChunk)))
+    expect(first.hookType).toBe('pass')
+
+    markCompacted(Date.now() + 1000)
+    const after = await runHook(buildEvent('post_tool_use', postPayload(bigChunk)))
+    expect(after.hookType === 'rewriteOutput' ? after.updatedOutput : '').not.toContain('unchanged since last poll')
+  })
+
+  // FORMAT-DERIVED: read_bash is translated to BashOutput with bash_id (src/copilot_tool_names.ts; the shim's key is noted at src/hooks_bashoutput.ts:101).
+  it.skipIf(toolName !== 'BashOutput')('gives a Copilot CLI read_bash poll the full output again after a compaction', async () => {
+    // The raw Copilot payload goes through the shim's own translation (read_bash -> BashOutput, shellId -> bash_id), as it does in production.
+    const copilotPost = (output: string): Record<string, unknown> => {
+      const translated = translateCopilotPayload({ event: 'post_tool_use', tool_name: 'read_bash', tool_input: { shellId: id } })
+      return { tool_name: translated.tool_name, tool_input: translated.tool_input, session_id: sessionId, tool_response: { output, status: 'running' } }
+    }
+    const first = await runHook(buildEvent('post_tool_use', copilotPost(bigChunk)))
+    expect(first.hookType).toBe('pass')
+    // A repeat before compaction proves the hook recognised the read_bash payload, so the check below cannot pass by a pass-through.
+    const repeat = await runHook(buildEvent('post_tool_use', copilotPost(bigChunk)))
+    expect(repeat.hookType === 'rewriteOutput' ? repeat.updatedOutput : '').toContain('unchanged since last poll')
+
+    markCompacted(Date.now() + 1000)
+    const after = await runHook(buildEvent('post_tool_use', copilotPost(bigChunk)))
+    expect(after.hookType === 'rewriteOutput' ? after.updatedOutput : '').not.toContain('unchanged since last poll')
+  })
+
+  it('does not tell a subagent that the output its parent polled is unchanged', async () => {
+    const parent = await runHook(buildEvent('post_tool_use', postPayload(bigChunk)))
+    expect(parent.hookType).toBe('pass')
+
+    const sub = await runHook(buildEvent('post_tool_use', { ...postPayload(bigChunk), agent_id: 'subagent-a' }))
+    expect(sub.hookType === 'rewriteOutput' ? sub.updatedOutput : '').not.toContain('unchanged since last poll')
+  })
+
+  it('names the bash-output recall id in the unchanged marker', async () => {
+    const first = await runHook(buildEvent('post_tool_use', postPayload(bigChunk)))
+    expect(first.hookType).toBe('pass')
+
+    const second = await runHook(buildEvent('post_tool_use', postPayload(bigChunk)))
+    expect(second.hookType).toBe('rewriteOutput')
+    if (second.hookType === 'rewriteOutput') {
+      expect(second.updatedOutput).toMatch(/recall: token-goat bash-output (?:bgpoll|taskpoll)_\w+\]/)
     }
   })
 
