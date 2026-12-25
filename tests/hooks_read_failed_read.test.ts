@@ -221,6 +221,32 @@ describe('a takeback whose session save was skipped under a held lock survives t
     loadSessionState(sid)
     expect(exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.readCount).toBe(0)
   })
+
+  it('a taken-back whole read whose save was skipped restores the stored lastFullReadAt', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 60_000)
+    try {
+      await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+      await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+      loadSessionState(sid)
+      const delivered = exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.lastFullReadAt
+      expect(delivered).toBeDefined()
+      clock.mockRestore()
+      fs.appendFileSync(file, '\nA later line.\n')
+      await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+      const lock = sessionLockPath(sid)
+      fs.writeFileSync(lock, `${process.pid}:1`)
+      await asHook(sid, () => postToolUseFailureWithExtras(readFailure(sid, file, TOO_LARGE_TEXT)))
+      fs.rmSync(lock)
+      saveSessionState(sid)
+      clearModuleCaches()
+      loadSessionState(sid)
+      expect(exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.lastFullReadAt).toBe(delivered)
+    } finally {
+      clock.mockRestore()
+    }
+  })
 })
 
 describe('a failed Copilot CLI view takes back its own read (stored entry)', () => {

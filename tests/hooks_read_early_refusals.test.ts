@@ -3,10 +3,12 @@ import * as path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { runAdapter } from '../src/hook_adapters.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import { preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { normalizePath } from '../src/paths.js'
+import { relayInProcess } from '../src/relay.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 
 const LOCK = Array.from({ length: 400 }, (_, i) => `    "pkg-${i}": { "version": "1.0.${i}", "resolved": "https://registry.example/pkg-${i}.tgz" }`).join(',\n')
@@ -71,6 +73,19 @@ function grepEvent(sid: string, filePath: string, pattern: string): HookEvent {
 // HAND-DERIVED: a Copilot CLI view reaches the hooks remapped to Read with file_path (copilot_cli.ts remapToolInput, TOOL_TO_TG.view).
 function viewEvent(sid: string, filePath: string): HookEvent {
   return { eventName: 'pre_tool_use', toolName: 'Read', toolInput: { path: filePath, file_path: filePath }, sessionId: sid, agentId: undefined, raw: { sessionId: sid, toolName: 'view', toolArgs: { path: filePath } } }
+}
+
+// The Copilot CLI hook as the hook server runs it: the raw payload goes through the adapter, so its tool-name mapping is exercised too.
+async function copilotHook(event: 'preToolUse' | 'postToolUse' | 'postToolUseFailure', payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const savedHarness = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+  process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+  try {
+    const result = await runAdapter('copilot_cli', { event, input: JSON.stringify(payload) }, { early: () => 0, relay: (name, body, wait) => relayInProcess(name, body, wait) })
+    return result.stdout.trim() === '' ? {} : (JSON.parse(result.stdout) as Record<string, unknown>)
+  } finally {
+    if (savedHarness === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+    else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = savedHarness
+  }
 }
 
 function viewDelivered(sid: string, filePath: string, text: string): HookEvent {
@@ -179,5 +194,31 @@ describe('a lock file, Copilot CLI payloads', () => {
     const sid = newSession()
     const out = await asHook(sid, () => preReadHandler(viewEvent(sid, file)))
     expect(out.hookType).toBe('deny')
+  })
+
+  it('a Grep of a lock file is not refused, through the Copilot CLI hook', async () => {
+    const file = makeFile('package-lock.json', LOCK_TEXT)
+    const out = await copilotHook('preToolUse', { sessionId: newSession(), workingDirectory: path.dirname(file), toolName: 'grep', toolArgs: { pattern: 'pkg-7', path: file } })
+    expect(out['permissionDecision']).not.toBe('deny')
+  })
+
+  it('an unseen view_range slice of a lock file is not refused, through the Copilot CLI hook', async () => {
+    const file = makeFile('package-lock.json', LOCK_TEXT)
+    const sid = newSession()
+    const base = { sessionId: sid, workingDirectory: path.dirname(file), toolName: 'view' }
+    await copilotHook('preToolUse', { ...base, toolArgs: { path: file, view_range: [1, 5] } })
+    await copilotHook('postToolUse', { ...base, toolArgs: { path: file, view_range: [1, 5] }, toolResult: { resultType: 'success', textResultForLlm: '{\n  "lockfileVersion": 3,' } })
+    const next = await copilotHook('preToolUse', { ...base, toolArgs: { path: file, view_range: [6, 10] } })
+    expect(next['permissionDecision']).not.toBe('deny')
+  })
+
+  it('control: a repeat view_range slice of a lock file is still refused, through the Copilot CLI hook', async () => {
+    const file = makeFile('package-lock.json', LOCK_TEXT)
+    const sid = newSession()
+    const base = { sessionId: sid, workingDirectory: path.dirname(file), toolName: 'view' }
+    await copilotHook('preToolUse', { ...base, toolArgs: { path: file, view_range: [1, 5] } })
+    await copilotHook('postToolUse', { ...base, toolArgs: { path: file, view_range: [1, 5] }, toolResult: { resultType: 'success', textResultForLlm: '{\n  "lockfileVersion": 3,' } })
+    const again = await copilotHook('preToolUse', { ...base, toolArgs: { path: file, view_range: [1, 5] } })
+    expect(again['permissionDecision']).toBe('deny')
   })
 })
