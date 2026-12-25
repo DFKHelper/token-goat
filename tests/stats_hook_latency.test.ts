@@ -175,6 +175,23 @@ describe('stats duration_ms column and hook latency (Batch S)', () => {
     db.close()
   })
 
+  it('leaves hook rows past the retention window out of the breakdown when no prune has run', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-duration-window-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(GLOBAL_SCHEMA_SQL)
+    const now = Math.floor(Date.now() / 1000)
+    const windowSecs = HOOK_STATS_RETENTION_DAYS * 86400
+    // HAND-DERIVED: one row a minute past the window, one a minute inside; pruneHookStats never runs.
+    db.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, duration_ms) VALUES (?, 'hook:pre_tool_use', 0, 0, 900)`).run(now - windowSecs - 60)
+    db.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, duration_ms) VALUES (?, 'hook:pre_tool_use', 0, 0, 40)`).run(now - windowSecs + 60)
+
+    const rows = hookLatencyBreakdown(db)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.count).toBe(1)
+    expect(rows[0]!.max_ms).toBe(40)
+    db.close()
+  })
+
   it('prunes hook: rows older than the retention window, leaving recent hook rows and same-age non-hook rows untouched', () => {
     const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-duration-prune-')), 'g.db')
     const db = new Database(dbPath)

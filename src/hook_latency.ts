@@ -41,7 +41,7 @@ export interface HookLatencyRow {
 }
 
 /** Per-(event, harness, tool) latency: count, median, p95, max, recency, worst p95 first. Never throws. */
-export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string): HookLatencyRow[] {
+export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string, nowTs: number = Math.floor(Date.now() / 1000)): HookLatencyRow[] {
   try {
     const db = testDb ?? readGlobalDb(homeDir)
     if (!statsHasDurationColumn(db)) return []
@@ -52,9 +52,9 @@ export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string):
     const rows = db
       .prepare(
         `SELECT kind, ${harnessExpr} AS harness, ${toolExpr} AS tool, ${queueExpr} AS queue_ms, duration_ms, ts FROM stats
-         WHERE kind LIKE 'hook:%' AND duration_ms IS NOT NULL ORDER BY ts DESC`,
+         WHERE kind LIKE 'hook:%' AND duration_ms IS NOT NULL AND ts >= ? ORDER BY ts DESC`,
       )
-      .all() as Array<{ kind: string; harness: string; tool: string; queue_ms: number | null; duration_ms: number; ts: number }>
+      .all(nowTs - HOOK_STATS_RETENTION_DAYS * 86400) as Array<{ kind: string; harness: string; tool: string; queue_ms: number | null; duration_ms: number; ts: number }>
     const grouped = new Map<
       string,
       {
