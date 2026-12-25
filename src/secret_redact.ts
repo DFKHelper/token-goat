@@ -404,6 +404,16 @@ const SECRET_WORD_IN_JSON = new RegExp(String.raw`${SECRET_KEY_NAME}|authorizati
 /** A command-line flag that names a secret, such as --password or --api-key: the string after it is the secret. */
 const SECRET_FLAG = new RegExp(String.raw`^--?${SECRET_KEY_NAME}$`, 'i')
 
+/** The decoded text one member hands to the per-member pass, or undefined where that pass makes no call for it. */
+function memberPassText(found: RegExpMatchArray): string | undefined {
+  const [, key, sep, stringValue, scalarValue, standalone]: (string | undefined)[] = found
+  if (standalone !== undefined) return standalone.slice(1, -1).replace(JSON_ESCAPE, decodeEscape)
+  if (key === undefined || sep === undefined) return undefined
+  if (stringValue === undefined && scalarValue === undefined) return key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape)
+  const body = stringValue !== undefined ? found[0].slice(0, -1) : `${found[0].slice(0, -(scalarValue ?? '').length)}"${scalarValue ?? ''}`
+  return body.replace(JSON_ESCAPE, decodeEscape)
+}
+
 /** Redact a compact JSON serialization (JSON.stringify output with no indentation) as the text its strings hold. The patterns are written for raw text, and JSON spells every control character as an escape, so a line break reads as the two characters `\` and `n`: an assignment value ran on across it and took the lines after it, a pattern anchored on a word boundary missed a match at the start of a line, and strict mode's candidate run took in the escape's letter and left a lone backslash that made the whole document unparseable. A surrogate with no partner is written as a `\u` escape as well, whose letter and hex digits gave strict mode's run the same start. Each of those escapes is decoded before the patterns run and escaped again after, byte for byte, which is safe because JSON.stringify writes none of those characters raw, so each one in the result came from that decoding. */
 export function redactSerializedJson(json: string, config: Config = loadConfigOrDefaults(loadConfig)): RedactResult {
   // Re-escapes one decoded control character or lone surrogate the way JSON.stringify writes it.
@@ -417,11 +427,16 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
   const whole = redactSecrets(json.replace(JSON_ESCAPE, decodeEscape), config)
   // Per-member passes add matches only where a secret-named word is present, so a clean document with no match stops here.
   if (whole.count === 0 && !SECRET_WORD_IN_JSON.test(json)) return { text: json, count: 0 }
+  // One pass over every member's text, joined by line breaks, stands in for the per-member passes when it finds nothing: a match in one member alone is a match in the join.
+  const members = [...json.matchAll(JSON_TOKEN)]
+  const joined = redactSecrets(members.map(memberPassText).filter((text) => text !== undefined).join('\n'), config)
+  const flagPrecedes = members.some((found) => found[5] !== undefined && SECRET_FLAG.test(found[5].slice(1, -1)))
+  if (joined.count === 0 && !flagPrecedes && config.redaction.custom_patterns.length === 0) return { text: json, count: 0 }
   let afterSecretFlag = false
   let count = 0
   let text = ''
   let last = 0
-  for (const found of json.matchAll(JSON_TOKEN)) {
+  for (const found of members) {
     const [, key, sep, stringValue, scalarValue, standalone]: (string | undefined)[] = found
     const start = found.index ?? 0
     // Every token opens with the quote of a string literal, and the output re-opens and re-closes it with that same character.

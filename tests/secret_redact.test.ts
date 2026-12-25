@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { defaultConfig } from '../src/config_defaults.js'
+import type { Config } from '../src/config_types.js'
 import type { SearchHit } from '../src/embeddings.js'
 import { redactCutSecrets, redactSecrets, redactSerializedJson } from '../src/secret_redact.js'
 import { mergeNearbyHits } from '../src/semantic_merge.js'
@@ -816,6 +818,22 @@ describe('redactSerializedJson', () => {
     const whole = countReplacePasses(() => redactSecrets(json))
     const serialized = countReplacePasses(() => redactSerializedJson(json))
     expect(serialized).toBeLessThanOrEqual(whole + 2)
+  })
+
+  it('calls the patterns a bounded number of times over a clean session state that names token-goat', () => {
+    // HAND-DERIVED: session state shaped like the saved file-entry and command lists, naming token-goat, holding no credential.
+    for (const [files, commands] of [[200, 50], [400, 100], [800, 200]]) {
+      const json = JSON.stringify({
+        files: Array.from({ length: files }, (_, i) => ({ path: `src/module_${i}.ts`, reads: i })),
+        commands: Array.from({ length: commands }, (_, i) => `token-goat read src/module_${i}.ts symbol_${i}`),
+      })
+      // Every pattern call reads config.redaction.strict once, so counting that read counts the calls made to redactSecrets.
+      const base = defaultConfig()
+      let calls = 0
+      const config: Config = { ...base, redaction: { ...base.redaction, get strict() { calls++; return base.redaction.strict } } }
+      expect(redactSerializedJson(json, config)).toEqual({ text: json, count: 0 })
+      expect(calls).toBeLessThanOrEqual(20)
+    }
   })
 
   // HAND-DERIVED: a multi-word value under a password key is hidden whole, as the whole-text pass hid it before the per-string split.
