@@ -171,6 +171,11 @@ describe('CSS Selector Engine (queryHtml)', () => {
     expect(res.elements).toHaveLength(3)
   })
 
+  it('reads a comma union and a child combinator written without spaces', () => {
+    expect(queryHtml(sample, 'h1,h2').elements).toHaveLength(3)
+    expect(queryHtml(sample, 'nav>a').elements).toHaveLength(3)
+  })
+
   it('projects attribute values directly via @attr syntax', () => {
     const res = queryHtml(sample, 'nav a@href')
     expect(res.attributeValues).toEqual(['/home', '/docs', 'https://github.com'])
