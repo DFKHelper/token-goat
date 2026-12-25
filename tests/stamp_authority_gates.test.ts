@@ -110,9 +110,9 @@ describe('an explicit index takes the authority', () => {
     const dbPath = path.join(dir, 'global.db')
     const db = getDb(dbPath)
     claimStampAuthority(db, { version: VERSION, fingerprint: 'other/other' })
-    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript'), 'non-owner: the foreign stamp is current').toBe(true)
+    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript', true), 'non-owner: the foreign stamp is current').toBe(true)
     claimAuthorityForIndex(db, false)
-    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript'), 'owner: the foreign stamp is stale and gets reparsed').toBe(false)
+    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript', true), 'owner: the foreign stamp is stale and gets reparsed').toBe(false)
   })
 
   it('an older build wins only with force', () => {

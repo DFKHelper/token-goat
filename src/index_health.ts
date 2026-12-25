@@ -6,7 +6,8 @@ import { foreignStampCurrent } from './stamp_authority.js'
 import { detectWalkMode } from './walk_mode.js'
 import { echoedValue, fencedCommand } from './hint_suggestion_guard.js'
 import { getProjectFileEntries } from './index_reader.js'
-import { isParseSkipEligible } from './parser.js'
+import { isParseSkipEligible, treeSitterCoreAvailable } from './parser.js'
+import { regexFallbackParserStamp } from './parser_stamp.js'
 import { detectLanguageOfFile } from './parser_types.js'
 import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { loadConfig } from './config.js'
@@ -66,7 +67,9 @@ export function getParserFreshness(
   for (const row of rows) {
     indexedFiles += row.c
     // `?? 'unknown'` matches how getFileEntry reads the same column, so the two resolve a language-less row to the same stamp.
-    if (row.parser_sha !== null && (row.parser_sha === expectedFor(row.language ?? 'unknown') || foreignStampCurrent(db, row.parser_sha))) currentFiles += row.c
+    const language = row.language ?? 'unknown'
+    const regexFallbackCurrent = row.parser_sha === regexFallbackParserStamp(language) && !treeSitterCoreAvailable()
+    if (row.parser_sha !== null && (row.parser_sha === expectedFor(language) || foreignStampCurrent(db, row.parser_sha) || regexFallbackCurrent)) currentFiles += row.c
   }
   return { indexedFiles, currentFiles }
 }

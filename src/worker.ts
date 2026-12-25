@@ -8,7 +8,7 @@ import { dataDir, globalDbPath } from './constants.js'
 import { type CpuClock, CpuSaturationGuard, type CpuSaturationSample, DutyCycleThrottle, isSqliteLockError, type LockStormAdvice, LockStormBreaker, type LockStormBreakerOptions, resolveBacklogMaxCores, resolveDrainMaxCores } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
 import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
-import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
+import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
@@ -565,7 +565,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       const spellingStale = entry !== null && indexedPathSpellingIsStale(entry.filePath, absPath)
       const parseUnchanged =
         entry?.sha === sha &&
-        parserStampCurrent(dbPath, entry.parserSha, entry.language) &&
+        parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable()) &&
         !spellingStale
       const indexAndRestamp = () => {
         if (!parseUnchanged) {

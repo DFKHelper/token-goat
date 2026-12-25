@@ -9,7 +9,7 @@ import { fingerprintFile } from './fingerprint.js'
 import { enqueueDirtyPathSafe } from './hooks_index.js'
 import { isVirtualIndexedPath } from './indexed_source.js'
 import { getFileEntry, querySymbols } from './index_reader.js'
-import { isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly } from './parser.js'
+import { isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 import { globalDbPath } from './constants.js'
 import { detectLanguage } from './parser_types.js'
@@ -42,8 +42,7 @@ export function bodyFoldNotice(name: string, firstLine: number, lastLine: number
 
 /** The `file::symbol@LINE` spec {@link bodyFoldNotice} names, so the fold planner can drop a body whose spec no quote mark holds before it counts as folded. */
 function bodyFoldSpec(name: string, shownPath: string, declLine?: number): string {
-  // The anchor is emitted whenever the declaration line is known, never only when a duplicate name is detected: the fold sees one file's spans and cannot cheaply know whether a name is unique, and an anchored command resolves identically for one that is. The `file::symbol@LINE` grammar is resolveSymbolSpec's, adopted by graph_commands.ts for this same failure.
-  // The symbol name comes from the file being read, so it is untrusted text on a line this notice speaks in token-goat's own voice: a name shaped like one of our spoken markers would read as a directive rather than as a symbol. The path beside it is escaped by every caller already; the name was not.
+  // The anchor is emitted whenever the declaration line is known, never only when a duplicate name is detected: the fold sees one file's spans and cannot cheaply know whether a name is unique, and an anchored command resolves identically for one that is. The `file::symbol@LINE` grammar is resolveSymbolSpec's, adopted by graph_commands.ts for this same failure. The symbol name comes from the file being read, so it is untrusted text on a line this notice speaks in token-goat's own voice: a name shaped like one of our spoken markers would read as a directive rather than as a symbol. The path beside it is escaped by every caller already; the name was not.
   return `${shownPath}::${displaySafeText(name)}${declLine === undefined ? '' : `@${declLine}`}`
 }
 
@@ -167,7 +166,7 @@ function resolveFoldSpans(normalizedPath: string, hasCommentSyntax: boolean, row
   try {
     const entry = getFileEntry(normalizedPath)
     // The freshness gate below asks whether the index is current, not whether it measures the same document as `rows`. For a notebook it is both current and unusable here: the spans are lines of the virtual Python source, the rows are lines of JSON. Measured before this guard, a 123-line notebook came back with its JSON cut mid-array and a notice reading "114 more lines of big_one (10-123) folded" over a region that held no such body. Comment folds still apply, because those are read off the delivered text itself.
-    if (entry !== null && entry.sha !== '' && !isVirtualIndexedPath(normalizedPath) && entry.sha === fingerprintFile(hostPathOfIndexKey(normalizedPath)) && parserStampCurrent(globalDbPath(), entry.parserSha, entry.language)) {
+    if (entry !== null && entry.sha !== '' && !isVirtualIndexedPath(normalizedPath) && entry.sha === fingerprintFile(hostPathOfIndexKey(normalizedPath)) && parserStampCurrent(globalDbPath(), entry.parserSha, entry.language, treeSitterCoreAvailable())) {
       return querySymbols({ filePath: normalizedPath, limit: BODY_FOLD_SYMBOL_LIMIT })
     }
     if (hasCommentSyntax) enqueueDirtyPathSafe(normalizedPath)
