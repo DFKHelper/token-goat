@@ -237,6 +237,20 @@ describe('isPiRewriteDue through repairHarnessHooks', () => {
     expect(repairHarnessHooks(TMP).repairs).toEqual([])
   })
 
+  it('repairs a stale pi extension in both scopes in one run', () => {
+    process.argv[1] = makeGlobalEntry()
+    installPi()
+    installPi({ local: true })
+    const global = fs.readFileSync(piExtensionPath(), 'utf8')
+    const local = fs.readFileSync(piExtensionPath({ local: true }), 'utf8')
+    fs.writeFileSync(piExtensionPath(), '// stale extension\n')
+    fs.writeFileSync(piExtensionPath({ local: true }), '// stale extension\n')
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired pi extension', 'Repaired pi (project) extension'])
+    expect(fs.readFileSync(piExtensionPath(), 'utf8')).toBe(global)
+    expect(fs.readFileSync(piExtensionPath({ local: true }), 'utf8')).toBe(local)
+  })
+
   it('leaves current pi extensions in both scopes untouched with no guard error', () => {
     process.argv[1] = makeGlobalEntry()
     installPi()
