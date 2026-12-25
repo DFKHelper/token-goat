@@ -7,6 +7,7 @@ import {
   lintHtml,
   serializeHtmlNode,
   extractNodeText,
+  MAX_HTML_NESTING,
 } from '../src/html_query.js'
 
 describe('HTML5 Parser (parseHtml)', () => {
@@ -387,5 +388,18 @@ describe('HTML Outliner (outlineHtml & formatHtmlOutline)', () => {
     expect(formatted).toContain('[h2] Component Details')
     expect(formatted).toContain('<table#metrics-table>')
     expect(formatted).toContain('<form#contact-form')
+  })
+})
+
+describe('HTML nesting depth', () => {
+  it('answers a page nested 100,000 deep with a flat tree and a warning, never a stack overflow', () => {
+    // Depth reached: elements past MAX_HTML_NESTING are kept as siblings of the element at the cap, so no walker recurses past that depth.
+    const html = '<div>'.repeat(100_000) + 'deep'
+    const outline = outlineHtml(html)
+    // The element at the cap is a leaf one level below it, so the deepest element sits at MAX_HTML_NESTING + 1.
+    expect(outline.maxDepth).toBeLessThanOrEqual(MAX_HTML_NESTING + 1)
+    const lint = lintHtml(html)
+    expect([...lint.errors, ...lint.warnings].some((issue) => issue.rule === 'nesting-depth')).toBe(true)
+    expect(() => queryHtml(html, 'div')).not.toThrow()
   })
 })

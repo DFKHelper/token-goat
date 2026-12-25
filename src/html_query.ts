@@ -54,6 +54,8 @@ export const HTML_VOID_TAGS = new Set([
 
 // Elements whose contents are raw text, not tags
 const RAW_TEXT_TAGS = new Set(['script', 'style'])
+// limit: element nesting kept as a tree; deeper elements are leaves, so the recursive walkers stay bounded. revisit-when: a real page needs deeper nesting
+export const MAX_HTML_NESTING = 256
 
 /** Scan forward to find the closing '>' of an HTML tag, respecting quoted attribute strings. */
 function findTagEnd(html: string, startPos: number): number {
@@ -121,6 +123,9 @@ export function parseHtml(html: string): {
   const len = html.length
 
   const seenIds = new Map<string, number>()
+  // Tree depth of each element (the root is 0), so the nesting cap is checked without walking parents.
+  const depthOf = new Map<HtmlNode, number>()
+  let nestingWarned = false
 
   while (pos < len) {
     if (html[pos] === '\n') {
@@ -304,9 +309,16 @@ export function parseHtml(html: string): {
         }
 
         currentParent.children.push(newNode)
+        const newDepth = (depthOf.get(currentParent) ?? 0) + 1
+        depthOf.set(newNode, newDepth)
 
         if (!isVoid) {
-          currentParent = newNode
+          if (newDepth <= MAX_HTML_NESTING) {
+            currentParent = newNode
+          } else if (!nestingWarned) {
+            nestingWarned = true
+            issues.push({ line: tagStartLine, type: 'warning', message: `Elements nested deeper than ${MAX_HTML_NESTING} levels are not parsed as children`, rule: 'nesting-depth' })
+          }
         }
 
         currentLine += sliceLines
