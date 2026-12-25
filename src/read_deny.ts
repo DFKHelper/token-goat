@@ -105,6 +105,11 @@ function escapeRegex(c: string): string {
   return c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 }
 
+/** A folder name as literal glob text: each metacharacter becomes a one-character class that reads back as itself. */
+function escapeGlobBase(p: string): string {
+  return p.replace(/[*?[\]\\]/g, (c) => `[${c}]`)
+}
+
 /** An absolute lowercase posix glob as a whole-path regex; a backslash escapes when `escapes` is set. */
 function globToRegex(glob: string, escapes: boolean): RegExp {
   let g = glob
@@ -177,29 +182,39 @@ function anchoredGlobs(
 ): string[] {
   const out: string[] = []
   const px = (p: string): string => posixForMatch(p, platform)
+  const esc = (p: string): string => escapeGlobBase(px(p))
   const fold = (s: string): string => (foldsCase(platform) ? s.toLowerCase() : s)
   const projectRoot = projectRootOf(source, home, platform)
   const bases = projectRoot === null ? cwdBases : [...cwdBases, projectRoot]
   const variants = content.includes('\\') ? [content, content.replace(/\\/g, '/')] : [content]
-  for (const v of variants) {
+  // Braces expand in the rule's own text only, so a folder named `{a,b}` is not two folders; the unexpanded text stays a reading.
+  const readings = new Set(variants.flatMap((v) => [...expandBraces(v), v]))
+  for (const v of readings) {
     const drive = /^([A-Za-z]):\//.exec(v)
     if (drive !== null) {
       out.push(px(`/${drive[1] as string}/${v.slice(3)}`))
     } else if (v.startsWith('//')) {
       out.push(px(v.slice(1)))
     } else if (v === '~' || v.startsWith('~/')) {
-      out.push(`${px(home)}${fold(v.slice(1))}`)
+      out.push(`${esc(home)}${fold(v.slice(1))}`)
     } else if (v.startsWith('/')) {
       for (const root of sourceRoots(source, cwdBases[0] as string)) {
-        out.push(`${px(root)}${fold(v)}`)
+        out.push(`${esc(root)}${fold(v)}`)
       }
     } else if (v.startsWith('../')) {
-      for (const base of bases) out.push(px(path.resolve(base, v)))
+      const ups = /^(?:\.\.\/)+/.exec(v)?.[0] ?? ''
+      const tail = v.slice(ups.length)
+      const plain = tail === '' || tail.split('/').some((s) => s === '.' || s === '..')
+      for (const base of bases) {
+        // Only a plain tail keeps the base escaped; a tail that still climbs or stays is resolved as before.
+        if (plain) out.push(px(path.resolve(base, v)))
+        else out.push(`${esc(path.resolve(base, ups)).replace(/\/$/, '')}/${fold(tail)}`)
+      }
     } else {
       const rest = fold(v.startsWith('./') ? v.slice(2) : v)
       const anyDepth = rest.startsWith('**/') ? rest : '**/' + rest
-      for (const base of bases) out.push(`${px(base)}/${anyDepth}`)
-      for (const base of bases) out.push(`${px(base)}/${rest}`)
+      for (const base of bases) out.push(`${esc(base)}/${anyDepth}`)
+      for (const base of bases) out.push(`${esc(base)}/${rest}`)
     }
   }
   return out
@@ -220,14 +235,11 @@ function compileRule(
   const regexes: RegExp[] = []
   const seen = new Set<string>()
   for (const glob of anchoredGlobs(body, rule.source, bases, home, platform)) {
-    const literalAlso = expandBraces(glob)
-    for (const g of [...literalAlso, glob]) {
-      for (const escapes of [true, false]) {
-        const re = globToRegex(g, escapes)
-        if (!seen.has(re.source)) {
-          seen.add(re.source)
-          regexes.push(re)
-        }
+    for (const escapes of [true, false]) {
+      const re = globToRegex(glob, escapes)
+      if (!seen.has(re.source)) {
+        seen.add(re.source)
+        regexes.push(re)
       }
     }
   }
