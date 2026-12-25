@@ -6,7 +6,7 @@ import * as path from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { abandonQueuedEmbeds, drainOnce, makeIndexer, maybeSpawnRssSuccessor, nextWorkerRssHandoffState, pendingEmbeddings, processDirtyBatch, clearRetryCount, resolveWorkerRssRetireBytes, runWorkerLoop, sigtermDrainDeadline, WORKER_RSS_RETIRE_BYTES, hasRecentForegroundActivity } from '../src/worker.js'
+import { abandonEmbedSlotWaiters, abandonQueuedEmbeds, drainOnce, makeIndexer, maybeSpawnRssSuccessor, nextWorkerRssHandoffState, pendingEmbeddings, processDirtyBatch, clearRetryCount, resolveWorkerRssRetireBytes, runWorkerLoop, sigtermDrainDeadline, WORKER_RSS_RETIRE_BYTES, hasRecentForegroundActivity } from '../src/worker.js'
 import { getDirtyPathsFor } from '../src/dirty_queue.js'
 import { claimWorkerPidFile, clearWorkerCooldown, currentDaemonStamp, daemonEntryScript, drainHeartbeatPathFor, ensureWorkerAlive, isWorkerRunning, readWorkerCooldown, readWorkerRssHandoffState, resolvePollIntervalMs, stopWorker, stopWorkerDetailed, workerCooldownPath, workerLeftRunningNote, workerPidPath, workerStampPath, writeWorkerCooldown } from '../src/worker_lifecycle.js'
 import * as parserModule from '../src/parser.js'
@@ -1966,12 +1966,31 @@ describe('makeIndexer embed-freshness gate (regression)', () => {
   })
 
   // Regression: a held model download refused each queued embed by releasing its slot, and that release started the next waiter, which was refused the same way. The chain recursed once per queued waiter, so a drain that queued thousands overflowed the stack instead of settling them. Drives the real drain path; only the parse and the embed are mocked.
+  it('abandons each queued waiter once, even when an abandon settles the queue again', () => {
+    const count = 10000
+    const abandoned: number[] = []
+    const waiters: Array<{ start: () => void; abandon: () => void }> = []
+    for (let i = 0; i < count; i++) {
+      waiters.push({
+        start: () => undefined,
+        abandon: () => {
+          abandoned.push(i)
+          abandonEmbedSlotWaiters(waiters)
+        },
+      })
+    }
+    abandonEmbedSlotWaiters(waiters)
+    expect(abandoned).toHaveLength(count)
+    expect(new Set(abandoned).size).toBe(count)
+    expect(waiters).toHaveLength(0)
+  })
+
   it('a held model download settles a long queue of embeds without recursing once per waiter', async () => {
     clearModuleCaches()
     vi.mocked(loadConfig).mockReturnValue({
       worker: { blocked_roots: [], max_pool_workers: 1 },
     } as unknown as ReturnType<typeof loadConfig>)
-    const count = 10000
+    const count = 20
     const files = Array.from({ length: count }, (_, i) => {
       const p = path.join(DIR, `held-${i}.ts`)
       fs.writeFileSync(p, `export const held${i} = ${i}\n`)

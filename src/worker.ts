@@ -335,7 +335,12 @@ const embedSlotWaiters: Array<{ start: () => void; abandon: () => void }> = []
 export function abandonQueuedEmbeds(): void {
   embedsAbandoned = true
   for (const wake of [...embedRestWakers]) wake()
-  for (const waiter of embedSlotWaiters.splice(0)) waiter.abandon()
+  abandonEmbedSlotWaiters(embedSlotWaiters)
+}
+
+/** Takes the whole queue off before any waiter is abandoned, so a waiter whose abandon releases a slot again finds the queue empty and returns. One loop pass per queued embed, with no recursion per waiter. */
+export function abandonEmbedSlotWaiters(waiters: Array<{ abandon: () => void }>): void {
+  for (const waiter of waiters.splice(0)) waiter.abandon()
 }
 
 /** Bumped by the reset below. A release closure carries the epoch it was created under, so an embed that was already running when the reset fired cannot decrement the counter the reset just zeroed. */
@@ -349,7 +354,7 @@ function makeReleaseEmbedSlot(refuseWaiters = false): () => void {
     if (epoch !== embedSlotEpoch) return
     activeEmbedSlots -= 1
     if (refuseWaiters) {
-      for (const waiter of embedSlotWaiters.splice(0)) waiter.abandon()
+      abandonEmbedSlotWaiters(embedSlotWaiters)
       return
     }
     embedSlotWaiters.shift()?.start()

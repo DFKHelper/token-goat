@@ -177,7 +177,8 @@ export function stripHashComments(text: string): string {
 
 const HTML_COMMENT_OPEN_RE = /<!--/g
 const HTML_COMMENT_CLOSE_RE = /-->/g
-const HTML_SCRIPT_OPEN_RE = /<script\b[^>]*>/gi
+// A bare `<script` with no `>` after it matches too, so the scan stops at the first unclosed opener rather than rescanning to the end for each one.
+const HTML_SCRIPT_OPEN_RE = /<script\b(?:[^>]*>|)/gi
 const HTML_SCRIPT_CLOSE_RE = /<\/script\s*>/gi
 const HTML_CDATA_OPEN_RE = /<!\[CDATA\[/g
 const HTML_CDATA_CLOSE_RE = /\]\]>/g
