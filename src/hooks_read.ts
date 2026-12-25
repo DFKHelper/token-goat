@@ -29,6 +29,7 @@ import { contextOutput, passOutput, denyOutput } from './hooks_common.js'
 import { escalateRepeatedFileTypeDeny, fileTypeHost, readFilePrefix, readOverridesFileTypeDeny, readOverridesLargeFileDeny } from './hooks_read_override.js'
 import {
   readRequestedSliceWindow,
+  type RequestedSliceWindow,
   requestedSliceSpan,
   estimateRequestedSlice,
   describeSliceAdvice,
@@ -44,6 +45,7 @@ import {
   SLICE_ESTIMATE_SCAN_CAP_BYTES,
   isSmallSlice,
   isUnseenWindow,
+  mergeLineRanges,
   describeReadCoverage,
   holdsWholeFile,
 } from './hooks_read_slice.js'
@@ -790,6 +792,15 @@ function truncatedRereadPassesThrough(event: HookEvent, normalized: string): boo
   return estimateTruncatedLineCount(normalized) < loadConfig().hints.truncated_read_min_lines
 }
 
+/** A ranged read of a cut-short file, judged against the head the cut-short whole Read booked (the first merged line range from line 1; none booked is 0). A read ending inside that head asks for text the model already holds; one reaching past it names the unseen rest. */
+function cutShortReadReachesUnseen(window: RequestedSliceWindow, normalized: string): boolean {
+  if (!window.isExplicitSlice || !wasFileTruncatedThisSession(normalized)) return false
+  const headEnd = mergeLineRanges(getFileLineRanges(normalized)).find(([start]) => start === 1)?.[1] ?? 0
+  const start = window.offset ?? 1
+  const end = window.limit !== undefined ? start + window.limit - 1 : Infinity
+  return end > headEnd
+}
+
 function hasHighIouOverlap(span: readonly [number, number], priorRanges: ReadonlyArray<readonly [number, number]>): boolean {
   const [start, end] = span
   return priorRanges.some(([priorStart, priorEnd]) => {
@@ -1125,7 +1136,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         const policyHeadingCount = policyEvidence !== null && !policyEvidence.isStale ? policyEvidence.headingCount : 0
         const firstReadSymbolDeny = policyHeadingCount > 0
         // A file read in full this session has served every line, so no slice of it is unseen: a re-read is denied whatever its size.
-        const cutShortRest = readRequestedSliceWindow(event).isExplicitSlice && wasFileTruncatedThisSession(normalized)
+        const cutShortRest = cutShortReadReachesUnseen(readRequestedSliceWindow(event), normalized)
         // A cut-short whole read served only its head, so a ranged read of the rest is not already read.
         const lastSize = getSessionFileEntry(normalized)?.sizeBytes
         // A moved size proves a change even when the snapshot is over 50 KB and cannot be diffed.

@@ -878,6 +878,25 @@ ${content}` },
     })
   })
 
+  it('after a cut-short whole Read, a ranged read of the head the model holds is refused and the unseen rest is served', () => {
+    const cfg = defaultConfig()
+    cfg.hints.protect_recent_reads = 0
+    cfg.hints.truncated_read_min_lines = 1000
+    saveConfig(cfg)
+
+    // Over MARKDOWN_SIZE_THRESHOLD with three headings, so the heading-tree branch that owns cut-short reads is the one reached.
+    const lines = Array.from({ length: 60 }, (_, i) => (i % 20 === 0 ? `## Part ${i / 20 + 1}` : `Line ${i + 1} of the file, padded so the whole document clears the markdown size threshold.`))
+    const p = path.join(os.tmpdir(), `tg-read-${process.pid}-${Math.random().toString(36).slice(2)}.md`)
+    fs.writeFileSync(p, lines.join('\n') + '\n')
+    tmpFiles.push(p)
+    expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+    const served = lines.slice(0, 20).map((t, i) => `${String(i + 1).padStart(6)}\t${t}`).join('\n')
+    postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: undefined, raw: { tool_response: `${HARNESS_TRUNCATION_NOTICE}\n${served}` } })
+
+    expect(preReadHandler(readEventWithRange(p, 1, 10)).hookType).toBe('deny')
+    expect(preReadHandler(readEventWithRange(p, 30, 10)).hookType).not.toBe('deny')
+  })
+
   // Regression: the generic re-read-dedup fallback (non-doc/non-source-diffable files, e.g. .bin) has its own, textually-identical truncation deny ("Item 1" inside `if (config.hints.reread_deny)`), a separate call site from the doc/source diff-on-reread branch above. It must be gated by the same hints.truncated_read_min_lines threshold, not left unconditional.
   describe('hints.truncated_read_min_lines wiring (generic re-read-dedup fallback)', () => {
     afterEach(() => {

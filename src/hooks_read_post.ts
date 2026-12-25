@@ -10,7 +10,7 @@ import { canQuoteArg, leadWithCommand, quotedArg } from './hint_suggestion_guard
 import { indexServedBody, planServedElisions, type ServedBody, servedRunNotice } from './served_lines.js'
 import { IDENTICAL_READ_MIN_BODY_BYTES, statSize } from './util.js'
 import { loadConfig } from './config.js'
-import { clearFileTruncated, confirmFileReadDelivered, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
+import { clearFileTruncated, confirmFileReadDelivered, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
 import { getBashOutput, storeBashOutputSync } from './bash_output_cache.js'
 import { writeSessionManifest } from './compact.js'
 import { store as snapshotStore } from './snapshots.js'
@@ -66,6 +66,9 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   const shown = displaySafePath(normalized)
   if (isTruncatedReadDelivery(event, respText)) {
     markFileTruncated(normalized, !readRequestedSliceWindow(event).isExplicitSlice)
+    // A cut-short whole Read delivered the file's first lines: book them as line ranges, so a ranged read inside them is refused and the rest stays unseen.
+    const lastServed = parseReadDelivery(event, respText)?.rows.at(-1)?.no
+    if (!readRequestedSliceWindow(event).isExplicitSlice && lastServed !== undefined && lastServed >= 1) recordFileLineRange(normalized, 1, lastServed)
   } else if (!readRequestedSliceWindow(event).isExplicitSlice) {
     clearFileTruncated(normalized)
   }
