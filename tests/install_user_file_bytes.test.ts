@@ -27,6 +27,7 @@ import { installJetbrains, jetbrainsInstructionsPath, jetbrainsProjectMcpPath, u
 import { aiderUserConventionsPath, buildAiderGuidanceBlock, installAider, uninstallAider } from '../src/bridges/aider_install.js'
 import { buildGuidanceBody, skillDescriptionLine } from '../src/bridges/guidance_block.js'
 import { installKimi, kimiConfigPath, uninstallKimi } from '../src/bridges/kimi_install.js'
+import { installNeovim, neovimProjectConfigPath, neovimUserConfigPath, uninstallNeovim } from '../src/bridges/neovim_install.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
 
 // HAND-DERIVED: 0xE9 is "é" in Windows-1252 (cp1252 code table); U+FFFD is the UTF-8 bytes EF BF BD a lossy UTF-8 decode writes in its place.
@@ -208,5 +209,39 @@ describe('every guidance text the installers write fits Windows-1252', () => {
   ])('%s holds only characters Windows-1252 can hold', (_label, text) => {
     const offending = [...text()].filter((ch) => !fitsWindows1252(ch.codePointAt(0) ?? 0))
     expect(offending).toEqual([])
+  })
+})
+
+describe.each([
+  ['user', () => neovimUserConfigPath(), () => installNeovim({ projectRoot: CWD }), () => uninstallNeovim({ projectRoot: CWD })],
+  ['project', () => neovimProjectConfigPath(CWD), () => installNeovim(projectScope()), () => uninstallNeovim(projectScope())],
+] as const)('neovim %s lua file without the token-goat marker is left alone', (_scope, pathOf, install, uninstall) => {
+  // HAND-DERIVED: a user's own Lua plugin file with no token-goat marker line.
+  const userLua = Buffer.from('-- my own plugin\nprint("hello")\n')
+
+  it('install refuses the file, names it, and writes nothing into its folder', () => {
+    const p = pathOf()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, userLua)
+    expect(() => install()).toThrow(path.basename(p))
+    expect(fs.readFileSync(p).equals(userLua)).toBe(true)
+    expect(fs.readdirSync(path.dirname(p))).toEqual([path.basename(p)])
+  })
+
+  it('uninstall leaves the file in place', () => {
+    const p = pathOf()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, userLua)
+    expect(uninstall()).toBe(false)
+    expect(fs.readFileSync(p).equals(userLua)).toBe(true)
+  })
+
+  it('install over a file token-goat wrote replaces it and keeps the marker', () => {
+    const p = pathOf()
+    install()
+    install()
+    expect(fs.readFileSync(p, 'utf8')).toContain('TOKEN_GOAT_NEOVIM_BEGIN')
+    expect(uninstall()).toBe(true)
+    expect(fs.existsSync(p)).toBe(false)
   })
 })

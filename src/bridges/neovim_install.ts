@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { atomicWriteText, backupFile, ensureDirSync, removeFileInScope } from '../util.js';
+import { echoedValue } from '../hint_suggestion_guard.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
 
 export const NEOVIM_GUIDANCE_BEGIN = '-- [[ TOKEN_GOAT_NEOVIM_BEGIN ]]';
@@ -101,11 +102,13 @@ function installNeovimScoped(options: NeovimScopeOptions = {}): NeovimInstallRes
 
   let alreadyInstalled = false;
   if (fs.existsSync(cfgPath)) {
-    backupFile(cfgPath);
     const existing = fs.readFileSync(cfgPath, 'utf8');
-    if (existing.includes(NEOVIM_GUIDANCE_BEGIN)) {
-      alreadyInstalled = true;
+    // A file without the marker is the user's own: refuse before any backup or write, so it stays as it was.
+    if (!existing.includes(NEOVIM_GUIDANCE_BEGIN)) {
+      throw new Error(`Neovim Lua file ${echoedValue(cfgPath)} was not written by token-goat: it has no token-goat marker. Install left it untouched; move it aside or remove it, then run install again.`);
     }
+    backupFile(cfgPath);
+    alreadyInstalled = true;
   }
 
   const content = buildNeovimLuaModule();
