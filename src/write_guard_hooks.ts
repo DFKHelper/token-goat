@@ -35,6 +35,14 @@ function guardKey(kind: string, file: string, text: string): string {
   return 'write_blind_drop:' + kind + ':' + fingerprintContent(file + '\0' + text)
 }
 
+/** True when this identical text was refused once already: the retry of a prose model-name refusal passes. */
+export function mentionRetryPasses(kind: string, target: string, text: string): boolean {
+  const key = guardKey(kind, target, text)
+  if (wasHintShown(key)) return true
+  markHintShown(key)
+  return false
+}
+
 /** Refuses a subagent's full rewrite of a mostly-unchanged file once per session; an identical retry passes. */
 export function rewriteDenyOnce(sessionId: string, filePath: string, newContent: string, oldLineCount: number, unchangedPct: number): HookOutput {
   const key = guardKey('rewrite', sessionId + '\0' + filePath, newContent)
@@ -114,7 +122,9 @@ function safetyViolationOutput(filePath: string, violation: SafetyViolation): Ho
 
 export function preWriteContentGuard(filePath: string, content: string): HookOutput {
   const violation = findWriteSafetyViolation(filePath, content)
-  if (violation !== null) return safetyViolationOutput(filePath, violation)
+  if (violation !== null && !(violation.retryPasses === true && mentionRetryPasses('commit-mention', filePath, content))) {
+    return safetyViolationOutput(filePath, violation)
+  }
   const issue = findSyntaxError(filePath, content)
   return issue === null || alreadyBrokenOnDisk(filePath) ? passOutput() : syntaxIssueOnce(filePath, content, issue)
 }

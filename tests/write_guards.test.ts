@@ -31,6 +31,7 @@ type SafetyViolation = {
   column: number
   token: string
   message: string
+  retryPasses?: boolean
 }
 
 const {
@@ -113,6 +114,12 @@ describe('negative-constraint and shell safety guards', () => {
 
     expect(issue).toMatchObject({ rule: 'model-name-in-commit', token: 'gpt-4o' })
     expect(findCommitMessageViolation('git status --short; echo gpt-4o')).toBeNull()
+  })
+
+  // HAND-DERIVED: a prose mention may pass its identical retry; a model name on a trailer line never does.
+  it('marks only a prose model mention as retry-passable', () => {
+    expect(findCommitMessageViolation('git commit -m "feat: support gpt-4o"')).toMatchObject({ retryPasses: true })
+    expect(findCommitMessageViolation('git commit -m "fix" -m "Co-Authored-By: claude-sonnet-4 <noreply@example.invalid>"')?.retryPasses).toBeUndefined()
   })
 
   it.each([

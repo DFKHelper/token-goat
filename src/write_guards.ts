@@ -365,6 +365,8 @@ export interface SafetyViolation {
   column: number
   token: string
   message: string
+  /** Set when an identical retry may pass: a model name in prose, never an attribution trailer. */
+  retryPasses?: boolean
 }
 
 const MOCK_CREDENTIAL_ASSIGNMENT = /\b(?:api[_-]?key|access[_-]?token|auth(?:orization)?[_-]?token|client[_-]?secret|secret|password)\b\s*(?:=|:)\s*(['"`])\s*([a-z0-9_.-]*)\1/gi
@@ -374,6 +376,7 @@ const MOCK_DATA_DECLARATION = /^\s*(?:export\s+)?(?:const|let|var)\s+((?:[Mm]ock
 const MODEL_IDENTIFIER = /\b(?:gpt-(?:\d+(?:\.\d+)?|[a-z0-9]+)(?:-[a-z0-9.]+)*|claude-(?:\d+(?:\.\d+)?|[a-z][a-z0-9]*)(?:-[a-z0-9.]+)*|gemini-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|grok-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|kimi-[a-z0-9]+(?:-[a-z0-9.]+)*|llama-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|mistral-[a-z0-9]+(?:-[a-z0-9.]+)*|qwen-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|deepseek-(?:r|v)?\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|hydrafusion(?:-[a-z0-9.]+)*|mai-code-[a-z0-9.]+)\b/i
 const GIT_COMMIT_INVOCATION = /\bgit(?:\.exe)?(?:(?:\s+-[cC]\s+\S+)|(?:\s+--[a-z-]+(?:=\S+)?))*\s+commit\b/i
 const GIT_MESSAGE_ARGUMENT = /(?:^|\s)(?:-m|--message)(?:=|\s+)(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s;&|]+))/gi
+const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
   pattern: RegExp
@@ -461,21 +464,29 @@ function firstModelIdentifier(message: string): RegExpExecArray | null {
   return MODEL_IDENTIFIER.exec(message)
 }
 
+/** The line of a commit message that holds the model name; an attribution trailer is judged on this line. */
+function lineHolding(message: string, token: string): string {
+  return message.split(/\r\n|\r|\n/).find((line) => line.includes(token)) ?? ''
+}
+
+/** A model name on an attribution trailer is refused on every retry; in prose it is refused once, then an identical retry passes. */
+function commitModelViolation(text: string, offset: number, token: string, line: string): SafetyViolation {
+  if (ATTRIBUTION_TRAILER.test(line)) {
+    return safetyViolation('model-name-in-commit', 'Git commit messages must not name a model on an attribution trailer; this refusal stands on every retry.', text, offset, token)
+  }
+  return {
+    ...safetyViolation('model-name-in-commit', 'Git commit messages must not mention model identifiers; an identical retry of this text passes.', text, offset, token),
+    retryPasses: true,
+  }
+}
+
 /** Find new mock data markers in a production file, excluding test and fixture paths. */
 export function findWriteSafetyViolation(filePath: string, content: string): SafetyViolation | null {
   if (isTestOrFixturePath(filePath) || /[\\/]write_guards(?:_hooks)?\.ts$/i.test(filePath)) return null
 
   if (/\.git[\\/](?:COMMIT_EDITMSG|MERGE_MSG)$/i.test(filePath)) {
     const model = firstModelIdentifier(content)
-    if (model !== null) {
-      return safetyViolation(
-        'model-name-in-commit',
-        'Git commit messages must not mention model identifiers.',
-        content,
-        model.index ?? 0,
-        model[0],
-      )
-    }
+    if (model !== null) return commitModelViolation(content, model.index ?? 0, model[0], lineHolding(content, model[0]))
   }
 
   const lines = content.split(/\r\n|\r|\n/)
@@ -524,13 +535,7 @@ export function findCommitMessageViolation(command: string): SafetyViolation | n
     if (model === null) continue
     const messageStart = match[0].indexOf(message)
     const offset = argsStart + (match.index ?? 0) + Math.max(0, messageStart) + (model.index ?? 0)
-    return safetyViolation(
-      'model-name-in-commit',
-      'Git commit messages must not mention model identifiers.',
-      command,
-      offset,
-      model[0],
-    )
+    return commitModelViolation(command, offset, model[0], lineHolding(message, model[0]))
   }
   return null
 }
