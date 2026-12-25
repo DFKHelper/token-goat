@@ -26,7 +26,7 @@ vi.mock('../src/util.js', async (importOriginal) => {
 })
 
 import { closeAllDbs, getDb } from '../src/db.js'
-import { chunkFile, DEFAULT_DIM, setPipelineFnForTesting, upsertChunks } from '../src/embeddings.js'
+import { chunkFile, DEFAULT_DIM, embeddingProvenance, setPipelineFnForTesting, upsertChunks } from '../src/embeddings.js'
 import { fingerprintContent } from '../src/fingerprint.js'
 import { getFileEntry } from '../src/index_reader.js'
 import { canonicalizeIndexPath, indexFileEmbeddings, indexFileSync } from '../src/parser.js'
@@ -126,5 +126,20 @@ describe('upsertChunks against a file that was reindexed while it embedded', () 
 
     expect(texts()).toEqual(before)
     expect(getFileEntry(file, dbPath)?.embedSha).toBe(sha2)
+  })
+})
+
+describe('upsertChunks re-reads the provenance stamp inside its write transaction', () => {
+  // PROVENANCE: HAND-DERIVED. The foreign stamp is a literal string standing in for a second install sharing this global.db with another embedding runtime; this connection's one-time provenance check already ran before it appeared.
+  it.skipIf(!vec0Working())('stamps the stack that wrote its vectors when another install changed the stamp after this connection checked it', async () => {
+    const db = getDb(path.join(TMP, 'provenance.db'))
+    const file = 'src/a.ts'
+    db.prepare('INSERT INTO files (path, sha, mtime) VALUES (?, ?, 0)').run(file, 'sha-1')
+    await upsertChunks(db, chunkFile(file, V1), 'sha-1')
+    db.prepare('UPDATE embedding_provenance SET provenance = ? WHERE id = 1').run('other-model@0000000000/@xenova/transformers@9.9.9')
+
+    await upsertChunks(db, chunkFile(file, V2), 'sha-1')
+
+    expect(db.prepare('SELECT provenance FROM embedding_provenance WHERE id = 1').pluck().get()).toBe(embeddingProvenance())
   })
 })
