@@ -656,7 +656,7 @@ export function queryXml(
 
   const queryExpression = (opts.xpath ?? pathStr).trim()
   const isXpath = opts.xpath !== undefined
-  const steps = parseXmlPath(queryExpression, { oneBased: isXpath })
+  const steps = parseXmlPath(queryExpression, { oneBased: isXpath, dotSeparates: !isXpath })
   if (steps.length === 0) {
     return { items: [root], fanned: false }
   }

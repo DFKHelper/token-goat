@@ -254,8 +254,10 @@ export function evalPredicate(node: XmlNode, pred: XmlPredicate, indexInMatch: n
 }
 
 /** Parses a query selector/path into a sequence of steps. Examples: "catalog/book" "feed.entry[0]" "//item[@id='101']" "//DTS:Executable[@DTS:ExecutableType='Microsoft.ExecuteSQLTask']" "items/item[status=active]" "//entry[title='Example']" */
-export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {}): XmlSelectorStep[] {
+export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean; dotSeparates?: boolean } = {}): XmlSelectorStep[] {
   const oneBased = opts.oneBased === true
+  // XPath names may hold dots (`system.web`); only the dot-path syntax treats `.` as a separator.
+  const dotSeparates = opts.dotSeparates !== false
   let normalized = pathStr.trim()
   if (normalized === '' || normalized === '/') return []
 
@@ -286,7 +288,7 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {})
     } else if (!quoteChar && ch === ']') {
       inBracket = false
       currentSegment += ch
-    } else if (!quoteChar && !inBracket && (ch === '/' || ch === '.')) {
+    } else if (!quoteChar && !inBracket && (ch === '/' || (ch === '.' && dotSeparates))) {
       if (currentSegment) {
         segments.push(currentSegment)
         currentSegment = ''
@@ -310,6 +312,8 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {})
       nextIsRecursive = true
       continue
     }
+    // `.` is the self step in an XPath path, which selects nothing new.
+    if (s === '.') continue
 
     const isRecursive = nextIsRecursive
     nextIsRecursive = false
