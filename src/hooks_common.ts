@@ -348,7 +348,7 @@ export function makeDedupHintHandlers(opts: {
       if (getToolName(event) !== opts.toolName) return passOutput()
       const signature = opts.buildSignature(getToolInput(event))
       if (signature === null) return passOutput()
-      opts.recordQuery(scopedSignature(event, signature),structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
+      opts.recordQuery(scopedSignature(event, signature), structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
       return passOutput()
     } catch {
       return passOutput()
