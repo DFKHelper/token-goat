@@ -299,30 +299,32 @@ function runQueryCommand(
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
     if (!result.fanned) {
-      // Measured on the parsed node: shared anchors expand here. A bounded document is outlined from that node and never redacted, since redacting first expands every anchor.
-      const expansion = measureJsonExpansion(result.items[0])
+      // Cut to --head on the parsed node before anything is measured or redacted: the caller asked for those items, so only they are measured and redacted. Shared anchors expand when measured, and redaction copies each reference away, so a bounded document is outlined from the parsed node and never redacted.
+      const node = result.items[0]
+      const headCut = head !== undefined && Array.isArray(node) && node.length > head ? { total: node.length, items: node.slice(0, head) } : undefined
+      const expansion = measureJsonExpansion(headCut?.items ?? node)
       const isRoot = opts.path === '$' || opts.path === '.'
       const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
-      const value = bounded ? result.items[0] : redactReadTree(result.items[0], key)
-      if (!bounded && Array.isArray(value) && head !== undefined && value.length > head) {
-        const limited = value.slice(0, head)
+      if (!bounded && headCut !== undefined) {
+        const limited = headCut.items.map((item) => redactReadTree(item, key))
         if (opts.json === true) {
           const capped = guardJsonRows(limited)
           const jsonText = displaySafeJson(
-            { items: capped.items, truncated: capped.truncated || limited.length < value.length, totalCount: value.length },
+            { items: capped.items, truncated: capped.truncated || limited.length < headCut.total, totalCount: headCut.total },
             0,
           )
           emit(jsonText)
           recordReadStat(kind, fullSourceBytes, jsonText, detail)
         } else {
           const lines = limited.map((item) => displaySafeJson(item, 0))
-          lines.push(headElidedNotice(value.length - limited.length, 'item'))
+          lines.push(headElidedNotice(headCut.total - limited.length, 'item'))
           const plainText = lines.join('\n')
           emitGuarded(plainText, guardTag)
           recordReadStat(kind, fullSourceBytes, plainText, detail)
         }
         return 0
       }
+      const value = bounded ? node : redactReadTree(node, key)
       let valueText = bounded ? '' : opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
       let cut = bounded
       if (!bounded && isRoot && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true

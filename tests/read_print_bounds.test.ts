@@ -60,6 +60,54 @@ describe('json-query and yaml-query print bound', () => {
     expect(redactReadTree).not.toHaveBeenCalled()
   })
 
+  it('prints the first --head items of a root array past the print limit instead of its outline', () => {
+    const file = join(dir, 'rows.json')
+    writeFileSync(file, JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ id: i, label: `row-${i}-${'x'.repeat(40)}` }))))
+
+    expect(runJsonQuery({ file, path: '$', head: '5' })).toBe(0)
+    const text = out.join('')
+    expect(text).not.toContain('print limit')
+    expect(text).toContain('"id":0')
+    expect(text).toContain('"id":4')
+    expect(text).not.toContain('"id":5')
+    expect(text).toContain('495')
+  })
+
+  it('prints the first --head items of a root array past the print limit as JSON', () => {
+    const file = join(dir, 'rows-json.json')
+    writeFileSync(file, JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ id: i, label: `row-${i}-${'x'.repeat(40)}` }))))
+
+    expect(runJsonQuery({ file, path: '$', head: '5', json: true })).toBe(0)
+    const parsed = JSON.parse(out.join('')) as { items: unknown[]; totalCount: number; truncated: boolean }
+    expect(parsed.items).toHaveLength(5)
+    expect(parsed.totalCount).toBe(500)
+    expect(parsed.truncated).toBe(true)
+  })
+
+  it('prints the first --head items of a shared-anchor root sequence whose items are small', () => {
+    const file = join(dir, 'shared-rows.yaml')
+    const pad = 'p'.repeat(300)
+    const lines = [`- &s {pad: "${pad}"}`]
+    for (let i = 1; i < 500; i++) lines.push('- *s')
+    writeFileSync(file, `${lines.join('\n')}\n`)
+
+    expect(runYamlQuery({ file, path: '$', head: '5' })).toBe(0)
+    const text = out.join('')
+    expect(text).not.toContain('print limit')
+    expect(text.split(pad).length - 1).toBe(5)
+  })
+
+  it('outlines a deep alias item that --head keeps, without expanding or redacting it', () => {
+    const file = join(dir, 'alias-head.yaml')
+    const lines = ['- &a0 [1, 2]']
+    for (let i = 1; i <= 12; i++) lines.push(`- &a${i} [*a${i - 1}, *a${i - 1}]`)
+    writeFileSync(file, `${lines.join('\n')}\n`)
+
+    expect(runYamlQuery({ file, path: '$', head: '13' })).toBe(0)
+    expect(out.join('')).toContain('print limit')
+    expect(redactReadTree).not.toHaveBeenCalled()
+  })
+
   it('prints a small shared document exactly as its unanchored copy', () => {
     const anchored = join(dir, 'anchored.yaml')
     const plain = join(dir, 'plain.yaml')
