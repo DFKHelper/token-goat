@@ -176,6 +176,15 @@ describe('CSS Selector Engine (queryHtml)', () => {
     expect(res.attributeValues).toEqual(['/home', '/docs', 'https://github.com'])
   })
 
+  it('refuses selectors it cannot read instead of matching the parts it skips', () => {
+    // Provenance: HAND-DERIVED from the reported symptom: `section:not(.hero)` returned the hero section.
+    const html = '<section class="hero">A</section><section class="plain">B</section>'
+    expect(() => queryHtml(html, 'section:not(.hero)')).toThrow(/section:not\(\.hero\)/)
+    expect(() => queryHtml(html, 'section + section')).toThrow(/\+/)
+    expect(() => queryHtml(html, 'h1 ~ p')).toThrow(/~/)
+    expect(() => queryHtml(html, 'section[class="hero"')).toThrow(/section\[class="hero"/)
+  })
+
   it('serializes matched node back to clean HTML markup', () => {
     const res = queryHtml(sample, '#sec-1')
     const markup = serializeHtmlNode(res.elements[0]!)

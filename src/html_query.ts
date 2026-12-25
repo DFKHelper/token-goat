@@ -618,17 +618,15 @@ function parseCompoundSelector(sel: string): ParsedCompoundSelector {
     if (ch === '#') {
       i++
       const idMatch = /^([a-zA-Z0-9_-]+)/.exec(sel.slice(i))
-      if (idMatch) {
-        result.ids.push(idMatch[1]!)
-        i += idMatch[0].length
-      }
+      if (!idMatch) unsupportedSelector(sel)
+      result.ids.push(idMatch[1]!)
+      i += idMatch[0].length
     } else if (ch === '.') {
       i++
       const classMatch = /^([a-zA-Z0-9_-]+)/.exec(sel.slice(i))
-      if (classMatch) {
-        result.classes.push(classMatch[1]!)
-        i += classMatch[0].length
-      }
+      if (!classMatch) unsupportedSelector(sel)
+      result.classes.push(classMatch[1]!)
+      i += classMatch[0].length
     } else if (ch === '[') {
       // Find matching ']' respecting quotes
       let endBracket = -1
@@ -646,29 +644,30 @@ function parseCompoundSelector(sel: string): ParsedCompoundSelector {
         }
       }
 
-      if (endBracket === -1) {
-        // Unclosed bracket, terminate
-        break
-      }
+      if (endBracket === -1) unsupportedSelector(sel)
 
       const inner = sel.slice(i + 1, endBracket).trim()
       i = endBracket + 1
 
       // Parse attribute name, operator, and value: [attr], [attr=val], [attr="val"]
       const attrMatch = /^([a-zA-Z0-9_:-]+)(?:\s*([*^$!~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"'\]]+)))?$/.exec(inner)
-      if (attrMatch) {
-        const attrName = attrMatch[1]!.toLowerCase()
-        const op = attrMatch[2]
-        const val = attrMatch[3] ?? attrMatch[4] ?? attrMatch[5]
-        result.attributes.push({ name: attrName, op, val })
-      }
+      if (!attrMatch) unsupportedSelector(sel)
+      const attrName = attrMatch[1]!.toLowerCase()
+      const op = attrMatch[2]
+      const val = attrMatch[3] ?? attrMatch[4] ?? attrMatch[5]
+      result.attributes.push({ name: attrName, op, val })
     } else {
-      // Unrecognized char, skip
-      i++
+      // Pseudo-classes, `+`, `~` and other unread characters: refuse, never match a partial selector
+      unsupportedSelector(sel)
     }
   }
 
   return result
+}
+
+/** Refuse a compound selector this engine cannot read: a partial match returns excluded nodes. */
+function unsupportedSelector(sel: string): never {
+  throw new Error(`unsupported selector ${echoedValue(sel)}: tags, #id, .class, [attr], > and @attr are read`)
 }
 
 /** Match a compound CSS selector against an HTML node. */
@@ -758,6 +757,8 @@ export function queryHtml(
   for (const subSel of rawSubSelectors) {
     // Parse combinators: split by '>' or space respecting quotes and brackets
     const tokens = tokenizeSelector(subSel)
+    // Parse every compound now: matching reads only the tokens a candidate reaches
+    for (const token of tokens) if (token !== '>') parseCompoundSelector(token)
 
     let currentCandidates: HtmlNode[] = []
 
