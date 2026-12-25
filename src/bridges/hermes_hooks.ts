@@ -24,7 +24,7 @@ const HERMES_INPUT_KEY_MAP = new Map<string, Map<string, string>>([
   ['search_files', new Map([['file_glob', 'glob']])],
 ])
 
-/** Hermes web_extract takes up to 5 urls; token-goat's WebFetch reads one, so the first is also sent as `url`. */
+/** Hermes web_extract takes up to 5 urls; a one-URL call is also sent as `url`, and a longer list is keyed by its whole set. */
 const WEB_EXTRACT_MAX_URLS = 5
 
 /** One answer for Hermes: the exit code, and stdout (the reason on stderr when exit is 2). */
@@ -85,7 +85,7 @@ export function hermesCanonicalPayload(obj: Record<string, unknown>): Record<str
     const renamed = renameKeys(rawInput, HERMES_INPUT_KEY_MAP.get(hermesTool))
     if (hermesTool === 'web_extract' && Array.isArray(renamed['urls'])) {
       const urls = renamed['urls'].slice(0, WEB_EXTRACT_MAX_URLS)
-      result['tool_input'] = urls.length > 0 ? { ...renamed, urls, url: urls[0] } : { ...renamed, urls }
+      result['tool_input'] = urls.length === 1 ? { ...renamed, urls, url: urls[0] } : { ...renamed, urls }
     } else {
       result['tool_input'] = renamed
     }

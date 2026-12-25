@@ -31,7 +31,7 @@ import { postFetchHandler, preFetchHandler } from '../src/hooks_fetch.js';
 import { getWebOutput, getWebOutputRaw } from '../src/web_cache.js';
 import { clearModuleCaches } from '../src/reset.js';
 import { recordStat } from '../src/stats.js';
-import { getWebFetchCacheId } from '../src/session.js';
+import { getWebFetchCacheId, markCompacted } from '../src/session.js';
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js';
 
 beforeEach(() => {
@@ -1146,4 +1146,123 @@ describe('the cloud metadata floor, through the hook that actually ships', () =>
   it('still lets an ordinary URL through the same hook, so the deny is specific', () => {
     expect(preFetchHandler(fetchEvent('https://example.com/docs')).hookType).not.toBe('deny')
   })
+})
+
+// Provenance: the Hermes web_extract result shape {"results":[{url,title,content,error}]} and the {"error":...} refusal are FORMAT-DERIVED from hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results (Hermes v0.23.5 probe source, read this run).
+describe('fetched text reaches the model on every host, or the host text stays', () => {
+  it('delivers a Hermes web_extract page as fenced text, not as an empty rewrite (FORMAT-DERIVED)', async () => {
+    const page = 'Hermes page body text that the model must see.';
+    const out = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { urls: ['https://example.com/hermes-page'] },
+      sessionId: 'hermes-page-session',
+      agentId: undefined,
+      raw: { tool_response: { results: [{ url: 'https://example.com/hermes-page', title: '', content: page, error: null }] } },
+    });
+    expect(out.hookType).toBe('rewriteOutput');
+    if (out.hookType !== 'rewriteOutput') throw new Error('unreachable');
+    expect(unfence(out.updatedOutput)).toContain(page);
+  });
+
+  it('passes a 0-byte page through as the host sent it, never as a fenced empty rewrite', async () => {
+    const out = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { url: 'https://example.com/empty-page' },
+      sessionId: 'empty-page-session',
+      agentId: undefined,
+      raw: { tool_response: '' },
+    });
+    expect(out.hookType).toBe('pass');
+  });
+
+  it('passes a Hermes error result through as the host sent it (FORMAT-DERIVED)', async () => {
+    const out = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { url: 'https://example.com/refused' },
+      sessionId: 'hermes-error-session',
+      agentId: undefined,
+      raw: { tool_response: { error: 'Content was inaccessible or not found' } },
+    });
+    expect(out.hookType).toBe('pass');
+  });
+
+  it('keys a multi-URL call by its whole URL set, so a different set is not refused as already fetched', async () => {
+    const sessionId = 'multi-url-session';
+    const big = 'y'.repeat(2000);
+    const seeded = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { urls: ['https://example.com/a', 'https://example.com/b'] },
+      sessionId,
+      agentId: undefined,
+      raw: { tool_response: big },
+    });
+    expect(seeded.hookType).toBe('rewriteOutput');
+
+    const sameSet = preFetchHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { urls: ['https://example.com/a', 'https://example.com/b'] },
+      sessionId,
+      agentId: undefined,
+      raw: {},
+    });
+    expect(sameSet.hookType, 'the same URL set was not recognised as already fetched').toBe('deny');
+
+    const otherSet = preFetchHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { urls: ['https://example.com/a', 'https://example.com/d'] },
+      sessionId,
+      agentId: undefined,
+      raw: {},
+    });
+    expect(otherSet.hookType, 'a different URL set sharing its first URL was refused').toBe('pass');
+  });
+})
+
+describe('a repeat fetch is refused only within the session and compaction epoch that fetched it', () => {
+  const url = 'https://example.com/repeat-scope';
+  const prompt = 'summarise the page';
+  const big = 'z'.repeat(2000);
+  const seed = (sessionId: string, toolInput: Record<string, unknown> = { url, prompt }, tool_response: unknown = big) =>
+    postFetchHandler({ eventName: 'post_tool_use', toolName: 'WebFetch', toolInput, sessionId, agentId: undefined, raw: { tool_response } });
+  const repeat = (sessionId: string, toolInput: Record<string, unknown> = { url, prompt }) =>
+    preFetchHandler({ eventName: 'pre_tool_use', toolName: 'WebFetch', toolInput, sessionId, agentId: undefined, raw: {} });
+
+  it('states how old the fetched result is in the refusal, and names the recall command', async () => {
+    await seed('scope-age-session');
+    const out = repeat('scope-age-session');
+    expect(out.hookType).toBe('deny');
+    if (out.hookType !== 'deny') throw new Error('unreachable');
+    expect(out.message).toMatch(/fetched .* ago/);
+    expect(out.message).toContain('token-goat web-output');
+  });
+
+  it('allows the same URL and prompt in a new session, where the earlier fetch is not in context', async () => {
+    await seed('scope-first-session');
+    // A new session is a new process: its session record and in-memory caches start empty, and only the disk copy remains.
+    clearModuleCaches();
+    expect(repeat('scope-second-session').hookType).toBe('pass');
+  });
+
+  it('allows the same URL and prompt after a compaction has dropped the fetched text from context', async () => {
+    await seed('scope-compact-session');
+    markCompacted(Date.now() + 1000);
+    expect(repeat('scope-compact-session').hookType).toBe('pass');
+  });
+
+  it('allows a repeat after an error result, and does not store the error page for the next fetch', async () => {
+    const errorUrl = 'https://example.com/missing-page';
+    await seed('scope-error-session', { url: errorUrl, prompt }, { result: 'n'.repeat(2000), code: 404, codeText: 'Not Found' });
+    expect(repeat('scope-error-session', { url: errorUrl, prompt }).hookType).toBe('pass');
+  });
+
+  it('allows a repeat that differs only in another argument of the call, such as format', async () => {
+    await seed('scope-format-session', { url, prompt, format: 'text' });
+    expect(repeat('scope-format-session', { url, prompt, format: 'markdown' }).hookType).toBe('pass');
+  });
 })

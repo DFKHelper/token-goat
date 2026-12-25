@@ -68,11 +68,16 @@ describe('Hermes mapping rows without a CAPTURE (HAND-DERIVED from findings.md t
     expect(out['tool_input']).toEqual({ pattern: 'x', path: 'src', glob: '*.ts' })
   })
 
-  it('web_extract keeps at most five urls and sends the first as url', () => {
+  it('web_extract keeps at most five urls and sends no url for a multi-URL call', () => {
     const urls = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
     const out = normalizePayload({ tool_name: 'web_extract', tool_input: { urls } }, 'hermes')
     expect(out['tool_name']).toBe('WebFetch')
-    expect(out['tool_input']).toEqual({ urls: urls.slice(0, 5), url: 'a' })
+    expect(out['tool_input']).toEqual({ urls: urls.slice(0, 5) })
+  })
+
+  it('web_extract with one URL also sends it as url, so the single-page cache keys on it', () => {
+    const out = normalizePayload({ tool_name: 'web_extract', tool_input: { urls: ['a'] } }, 'hermes')
+    expect(out['tool_input']).toEqual({ urls: ['a'], url: 'a' })
   })
 
   it('write_file path and content become Write file_path and content', () => {
