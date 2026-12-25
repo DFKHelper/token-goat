@@ -16,6 +16,8 @@ vi.mock('node:os', async (importOriginal) => {
 
 import * as os from 'node:os'
 
+import { antigravityHooksPath, installAntigravity, uninstallAntigravity } from '../src/bridges/antigravity_install.js'
+import { hermesConfigPath, installHermes, uninstallHermes } from '../src/bridges/hermes_install.js'
 import { installGemini, geminiSettingsPath, uninstallGemini } from '../src/bridges/gemini_install.js'
 import { installOpenclaw, openclawConfigPath, uninstallOpenclaw } from '../src/bridges/openclaw_install.js'
 import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwen_install.js'
@@ -27,6 +29,11 @@ const REPLACEMENT_UTF8 = Buffer.from([0xef, 0xbf, 0xbd])
 // HAND-DERIVED: a user settings file whose one value holds a Windows-1252 "é" byte, as a Windows editor saves it.
 function legacyUserSettings(): Buffer {
   return Buffer.concat([Buffer.from('{\n  "theme": "caf'), E_ACUTE, Buffer.from('",\n  "userNote": "keep"\n}\n')])
+}
+
+// HAND-DERIVED: a Hermes config.yaml whose comment holds a Windows-1252 "é" byte, the YAML text a Windows editor saves.
+function legacyHermesConfig(): Buffer {
+  return Buffer.concat([Buffer.from('model: local\n# caf'), E_ACUTE, Buffer.from(' note, keep\n')])
 }
 
 let TMP = ''
@@ -42,14 +49,16 @@ afterEach(() => {
 })
 
 describe.each([
-  ['gemini', geminiSettingsPath, installGemini, uninstallGemini],
-  ['qwen', qwenSettingsPath, installQwen, uninstallQwen],
-  ['openclaw', openclawConfigPath, installOpenclaw, uninstallOpenclaw],
-] as const)('%s settings file keeps the encoding of the user bytes', (_name, pathOf, install, uninstall) => {
+  ['gemini', geminiSettingsPath, installGemini, uninstallGemini, legacyUserSettings],
+  ['qwen', qwenSettingsPath, installQwen, uninstallQwen, legacyUserSettings],
+  ['openclaw', openclawConfigPath, installOpenclaw, uninstallOpenclaw, legacyUserSettings],
+  ['antigravity', antigravityHooksPath, installAntigravity, uninstallAntigravity, legacyUserSettings],
+  ['hermes', hermesConfigPath, installHermes, uninstallHermes, legacyHermesConfig],
+] as const)('%s settings file keeps the encoding of the user bytes', (_name, pathOf, install, uninstall, userBytes) => {
   it('install keeps the Windows-1252 byte of a user value', () => {
     const p = pathOf()
     fs.mkdirSync(path.dirname(p), { recursive: true })
-    fs.writeFileSync(p, legacyUserSettings())
+    fs.writeFileSync(p, userBytes())
     install()
     const after = fs.readFileSync(p)
     expect(after.includes(E_ACUTE)).toBe(true)
@@ -59,7 +68,7 @@ describe.each([
   it('install, install again, uninstall leaves the user value bytes unchanged', () => {
     const p = pathOf()
     fs.mkdirSync(path.dirname(p), { recursive: true })
-    fs.writeFileSync(p, legacyUserSettings())
+    fs.writeFileSync(p, userBytes())
     install()
     install()
     uninstall()

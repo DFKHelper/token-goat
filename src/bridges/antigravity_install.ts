@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { atomicWriteText, extractErrorMessage, quoteShellPath, removeFileInScope, writeJsonSettings } from '../util.js'
+import { userConfigText } from '../util_config.js'
 
 import { ensureDirRecordingCreation, hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedIfEmpty, takeCreatedConfig } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
@@ -69,13 +70,19 @@ function readJsonObject(p: string, label: string, opts: { strict?: boolean; comm
         ? `Antigravity ${label} ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it and its backups untouched; fix the file and run uninstall again.`
         : `Antigravity ${label} ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let bytes: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    bytes = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case; see install.ts's readSettings.
     if (opts.strict === true && code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(e))
+    return undefined
+  }
+  // Decoded with the user's own encoding (UTF-8 or Windows-1252), so a legacy byte is not turned into U+FFFD.
+  const raw = userConfigText(bytes)
+  if (raw === undefined) {
+    if (opts.strict === true) throw refuse('exists but is not readable as text')
     return undefined
   }
   let parsed: unknown

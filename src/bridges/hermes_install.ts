@@ -9,9 +9,9 @@ import { YAML11_SCHEMA, dump as dumpYaml, load as loadYaml } from 'js-yaml'
 import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, refreshHookPointer, splitHookCommand } from '../native_hook.js'
 import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
 import { UnquotablePathError } from '../process_util.js'
+import { userConfigText, writeConfigText } from '../util_config.js'
 import {
   atomicWriteBytes,
-  atomicWriteText,
   backupFile,
   ensureDirSync,
   extractErrorMessage,
@@ -153,7 +153,10 @@ function mapAt(config: YamlMap, key: string, configPath: string): YamlMap {
 /** The config.yaml text: the one read of the file, shared by parsing, the comment and date check, and uninstall's byte comparison. */
 function readConfigText(configPath: string): string {
   if (!fs.statSync(configPath).isFile()) throw new HermesConfigParseError(configPath, 'not a regular file')
-  return fs.readFileSync(configPath, 'utf8')
+  // Decoded with the user's own encoding (UTF-8 or Windows-1252), so a legacy byte is not turned into U+FFFD.
+  const text = userConfigText(fs.readFileSync(configPath))
+  if (text === undefined) throw new HermesConfigParseError(configPath, 'not readable as text')
+  return text
 }
 
 /** True when every line is blank or a comment: js-yaml refuses such a text as empty input, and Hermes reads it as no settings. */
@@ -350,7 +353,7 @@ function installHermesFiles(paths: HermesPaths): HermesInstallResult {
   if (configChanged) {
     ensureDirSync(path.dirname(paths.configPath))
     backupFile(paths.configPath)
-    atomicWriteText(paths.configPath, configText)
+    writeConfigText(paths.configPath, configText)
   }
   return {
     configPath: paths.configPath,
@@ -442,7 +445,7 @@ export function uninstallHermes(): boolean {
       const stripped = rebuildConfig(paths.configPath, config, paths.shimPath)
       const text = uninstallConfigText(paths.configPath, stripped, ours)
       backupFile(paths.configPath)
-      atomicWriteText(paths.configPath, text)
+      writeConfigText(paths.configPath, text)
       configChanged = true
     }
   }
