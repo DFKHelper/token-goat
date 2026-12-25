@@ -9,7 +9,8 @@ import { postReadHandler } from '../src/hooks_read_post.js'
 import { postToolUseFailureWithExtras } from '../src/hooks_tool_failure.js'
 import { normalizePath } from '../src/paths.js'
 import { exportSessionState, markCompacted, recordFileRead, unrecordRefusedRead } from '../src/session.js'
-import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { loadSessionState, saveSessionState, sessionSidecarPath } from '../src/session_store.js'
+import { clearModuleCaches } from '../src/reset.js'
 
 // HAND-DERIVED: a markdown file of about 100 KB with a heading per section, the size and shape of the large .md read the host refused in the bug report. The failure text follows the host wording the reached-model test cites ('exceeds maximum allowed tokens ... use offset and limit').
 const LINES = Array.from({ length: 1600 }, (_, i) => `## Section ${i}\n\nParagraph ${i} with enough text to make the document a realistic size.\n`)
@@ -199,6 +200,28 @@ function viewEvent(sid: string, filePath: string): HookEvent {
 function viewFailure(sid: string, filePath: string): HookEvent {
   return { eventName: 'post_tool_use_failure', toolName: 'Read', toolInput: { path: filePath, file_path: filePath }, sessionId: sid, agentId: undefined, raw: { sessionId: sid, toolName: 'view', toolArgs: { path: filePath }, error: TOO_LARGE_TEXT } }
 }
+
+function sessionLockPath(sid: string): string {
+  const p = sessionSidecarPath(sid, '.json')
+  if (p === null) throw new Error('no session path')
+  return `${p}.lock`
+}
+
+describe('a takeback whose session save was skipped under a held lock survives the next save', () => {
+  it('a failed Read whose save was skipped leaves the stored read count back at zero', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    const lock = sessionLockPath(sid)
+    fs.writeFileSync(lock, `${process.pid}:1`)
+    await asHook(sid, () => postToolUseFailureWithExtras(readFailure(sid, file, TOO_LARGE_TEXT)))
+    fs.rmSync(lock)
+    saveSessionState(sid)
+    clearModuleCaches()
+    loadSessionState(sid)
+    expect(exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.readCount).toBe(0)
+  })
+})
 
 describe('a failed Copilot CLI view takes back its own read (stored entry)', () => {
   it('a failed whole view leaves the stored read count where it was before the view', async () => {

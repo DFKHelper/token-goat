@@ -508,6 +508,10 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const lastEditedAt = Math.max(a.lastEditedAt ?? 0, b.lastEditedAt ?? 0)
   if (lastEditedAt > 0) merged = { ...merged, lastEditedAt }
   if (booking !== undefined) merged = { ...merged, openBooking: booking }
+  // A takeback merged from a skipped save must keep its delta, or the disk merge reads the lowered count as a dropped entry.
+  if (a.failedTakebacks || b.failedTakebacks) {
+    merged = { ...merged, failedTakebacks: { reads: (a.failedTakebacks?.reads ?? 0) + (b.failedTakebacks?.reads ?? 0), fullReads: (a.failedTakebacks?.fullReads ?? 0) + (b.failedTakebacks?.fullReads ?? 0) } }
+  }
   const epochBase = mergeEpochBase(a.epochBase, b.epochBase)
   if (epochBase !== undefined) merged = { ...merged, epochBase }
   // Union the surgical-read tokens from both views so a concurrent process's symbol reads are not clobbered by whichever save lands last.
