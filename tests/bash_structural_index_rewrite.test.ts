@@ -165,6 +165,12 @@ describe('structural index rewrite -- rewrite cases', () => {
     expect(cmd).toContain(`imports ${TS_FILE}`)
   })
 
+  // HAND-DERIVED: a trailing pattern after the keyword names one import; the search must run unmodified.
+  it('passes through an import search with a trailing pattern', () => {
+    const out = preBashHandler(bashEvent(`rg '^import.*lodash' ${TS_FILE}`))
+    expect(rewrittenCommand(out)).toBeNull()
+  })
+
   it('rewrites a markdown heading search to outline', () => {
     const out = preBashHandler(bashEvent(`rg '^## ' ${MD_FILE}`))
     const cmd = rewrittenCommand(out)

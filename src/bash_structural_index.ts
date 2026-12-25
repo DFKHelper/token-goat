@@ -23,7 +23,7 @@ const ALLOWED_BINARIES = new Set(['rg', 'grep', 'egrep', 'fgrep'])
 const PY_DEF_RE = /^\^?(?:async\s+)?def\b(?:\s+([A-Za-z_]\w*))?$/
 const PY_CLASS_RE = /^\^?class\b(?:\s+([A-Za-z_]\w*))?$/
 // Deliberately anchor-only: an unanchored bare "import" is a common English-word substring ("unimportant", "reimport") with none of def/class's near-exclusive association with a definition site, so treating it as a structural query would need the intent heuristic this recognizer is not allowed to use.
-const IMPORT_RE = /^\^import\b/
+const IMPORT_RE = /^\^import\b\s*$/ // A trailing pattern names one import: only the bare keyword is rewritten.
 
 // A value is safe to emit unquoted, in a POSIX shell and PowerShell 5.1 alike, when it contains none of either dialect's metacharacters. Quoting only helps beyond that when the value also avoids every character whose meaning *inside* quotes differs between the two: `$` and a backtick start expansion inside a double-quoted string in both dialects, but a raw double quote or backslash does not close/escape the same way in each, so a value containing either has no form both shells parse identically and must be refused rather than escaped for only one of them.
 const SHELL_SAFE_UNQUOTED_RE = /^[A-Za-z0-9_.:/+,=@^-]+$/
