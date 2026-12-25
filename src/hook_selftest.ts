@@ -441,11 +441,19 @@ function flagValue(argv: readonly string[], flag: string): string | undefined {
 const NODE_WARNING_LINE = /^\(node:\d+\) (?:\[[A-Z0-9_]+\] )?\w*Warning: .+$/
 const NODE_WARNING_HINT = /^\(Use `node --trace-[a-z-]+ \.\.\.` to show where the warning was created\)$/
 
-/** Stderr without Node's own process-warning lines, which the host's NODE_OPTIONS can add to a healthy hook. */
+// CAPTURE: bash's own line when LC_ALL names an uninstalled locale; it prints it and still exits 0 (Git Bash, this host).
+const SHELL_LOCALE_WARNING = /^(?:\S+: )?warning: setlocale: LC_[A-Z]+: cannot change locale .+$/
+
+function isHostWarningLine(line: string): boolean {
+  const trimmed = line.trim()
+  return NODE_WARNING_LINE.test(trimmed) || NODE_WARNING_HINT.test(trimmed) || SHELL_LOCALE_WARNING.test(trimmed)
+}
+
+/** Stderr without Node process warnings or the shell's locale line; the host adds both, not the hook. */
 function withoutNodeWarnings(stderr: string): string {
   return stderr
     .split(/\r?\n/)
-    .filter((line) => !NODE_WARNING_LINE.test(line.trim()) && !NODE_WARNING_HINT.test(line.trim()))
+    .filter((line) => !isHostWarningLine(line))
     .join('\n')
     .trim()
 }
