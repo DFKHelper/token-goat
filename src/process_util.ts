@@ -128,6 +128,17 @@ export function quoteShellPath(value: string, reader: ShellPathReader = 'hookCom
   return `"${value.replace(/[\\$`"]/g, '\\$&')}"`
 }
 
+/** How a batch shim ends: `propagate` returns the command's exit code, `none` ends on the command's own code. */
+export type BatchShimExit = 'propagate' | 'none'
+
+/** Body lines of a Windows batch shim running one command; non-ASCII text runs under UTF-8 (cmd reads the file in the console page). */
+export function batchShimBody(command: string, exit: BatchShimExit): string {
+  if (!/[\u0080-\uffff]/.test(command)) return `${command}\r\n` + (exit === 'propagate' ? '@exit /b %ERRORLEVEL%\r\n' : '')
+  // The digits only: German Windows prints "Aktive Codepage: 850." and set /a drops the blank before the number.
+  return `@for /f "tokens=2 delims=:." %%c in ('chcp') do @set /a "TG_CP=%%c"\r\n@chcp 65001 >nul\r\n` +
+    `${command}\r\n@set "TG_RC=%ERRORLEVEL%"\r\n@chcp %TG_CP% >nul\r\n@exit /b %TG_RC%\r\n`
+}
+
 /** Wraps a word in single quotes for a POSIX shell, on every platform (Claude Code runs Windows hooks through Git Bash): nothing inside them is special, and a single quote is written as `'\''`. */
 export function quotePosixShellWord(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`

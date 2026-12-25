@@ -116,10 +116,8 @@ describe('installAntigravity', () => {
     installAntigravity()
 
     const shim = fs.readFileSync(shimPath(), 'utf8')
-    // The code-page switch lets cmd read a non-ASCII path, and the old page is put back before the exit code is returned.
-    expect(shim).toBe(`@for /f "tokens=2 delims=:" %%c in ('chcp') do @set "TG_CP=%%c"\r\n@chcp 65001 >nul\r\n` +
-      `@"${process.execPath.replace(/%/g, '%%')}" "${process.argv[1].replace(/%/g, '%%')}" hook %1 --harness antigravity\r\n` +
-      `@set "TG_RC=%ERRORLEVEL%"\r\n@chcp %TG_CP% >nul\r\n@exit /b %TG_RC%\r\n`)
+    // All-ASCII text gets the two lines the shim had before the code-page switch existed: no chcp process on the hot path.
+    expect(shim).toBe(`@"${process.execPath.replace(/%/g, '%%')}" "${process.argv[1].replace(/%/g, '%%')}" hook %1 --harness antigravity\r\n@exit /b %ERRORLEVEL%\r\n`)
     expect(shim).toContain('100%%dir')
   })
 
