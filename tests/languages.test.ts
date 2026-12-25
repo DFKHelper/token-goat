@@ -3490,6 +3490,24 @@ end
     expect(symbols.find((s) => s.name === 'after_fn')?.parent).toBe('Helpers')
   })
 
+  it('does not leave a frame open for a defmodule written with a do: keyword, so a later top-level def has no parent (HAND-DERIVED: a one-line `defmodule X, do: nil` has no `end` of its own)', () => {
+    const content = `defmodule Config, do: nil
+
+defmodule Holder do
+  def run(x) do
+    x
+  end
+end
+
+def later(y) do
+  y
+end
+`
+    const { symbols } = extractElixir(content, 'config.ex')
+    expect(symbols.find((s) => s.name === 'later')?.parent).toBe('')
+    expect(symbols.find((s) => s.name === 'run')?.parent).toBe('Holder')
+  })
+
   it('closes an inline fn block whose `end` is followed by a closing paren, not just whitespace (FORMAT-DERIVED: `Enum.map(list, fn x -> ... end)` is the documented style for passing an anonymous function as the last argument of a call, per Elixir\'s Enum/Kernel.SpecialForms docs)', () => {
     // Regression: the old `end`-detection only matched `end` alone or `end` followed by whitespace, so a `fn ... end)` closer (no space before the paren) matched neither and its block frame was never popped. The NEXT real `end` in the file (closing the enclosing `process` def) was consumed to close that stray frame instead, so `process` itself never closed and its span ballooned to swallow `after_fn` below it, also misattributing `after_fn`'s parent.
     const content = `defmodule Helpers do
