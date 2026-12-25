@@ -235,6 +235,32 @@ function queriedKey(spec: string): string {
   return ''
 }
 
+const PRINT_LIMIT_BYTES = 16 * 1024
+
+/** The JSON size of a value with every shared node counted once per reference, and whether any node is shared. */
+function measureJsonExpansion(value: unknown): { bytes: number; shared: boolean } {
+  const walk = { memo: new WeakMap<object, number>(), shared: false }
+  return { bytes: sizeWithSharing(value, walk), shared: walk.shared }
+}
+
+function sizeWithSharing(node: unknown, walk: { memo: WeakMap<object, number>; shared: boolean }): number {
+  if (node === null || typeof node !== 'object') return String(JSON.stringify(node) ?? 'null').length
+  const known = walk.memo.get(node)
+  if (known !== undefined) {
+    walk.shared = true
+    return known
+  }
+  if (typeof (node as { toJSON?: unknown }).toJSON === 'function') return String(JSON.stringify(node)).length
+  let total = 2
+  if (Array.isArray(node)) {
+    for (const item of node) total += sizeWithSharing(item, walk) + 1
+  } else {
+    for (const [key, item] of Object.entries(node)) total += JSON.stringify(key).length + 2 + sizeWithSharing(item, walk) + 1
+  }
+  walk.memo.set(node, total)
+  return total
+}
+
 function runQueryCommand(
   opts: JsonQueryCliOptions,
   parse: (text: string) => unknown,
@@ -293,10 +319,20 @@ function runQueryCommand(
         }
         return 0
       }
-      let valueText = opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
-      if ((opts.path === '$' || opts.path === '.') && Buffer.byteLength(valueText, 'utf8') > 16 * 1024) {
+      // Measured on the parsed node: shared anchors expand here, and redaction copies each reference away.
+      const expansion = measureJsonExpansion(result.items[0])
+      const isRoot = opts.path === '$' || opts.path === '.'
+      const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
+      let valueText = bounded ? '' : opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
+      let cut = bounded
+      if (!bounded && isRoot && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true
+      if (cut) {
         const outline = outlineJson(value)
         valueText = opts.json === true ? displaySafeJson(outline, 0) : formatJsonOutline(outline)
+        const shown = displaySafeText(opts.path)
+        const notice = `token-goat: ${shown} is over the ${PRINT_LIMIT_BYTES}-byte print limit, so it prints as an outline; query one key with ${guardTag} ${detail} ${quotedArg(`${shown}.<key>`)}`
+        if (opts.json === true) emitErr(notice)
+        else valueText = `${valueText}\n${notice}`
       }
       emit(valueText)
       recordReadStat(kind, fullSourceBytes, valueText, detail)
