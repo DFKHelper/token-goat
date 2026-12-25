@@ -157,12 +157,14 @@ describe('negative-constraint and shell safety guards', () => {
     'echo "git reset --hard" > run.sh; . ./run.sh',
     'eval "$(echo \'git reset --hard\')"',
     "bash <(echo 'git reset --hard')",
+    'echo "git reset --hard" | ssh host',
+    'echo "git reset --hard" | while read -r c; do $c; done',
   ])('still refuses a quoted git reset --hard that %s runs', (command) => {
     expect(findShellSafetyViolation(command)?.rule).toBe('destructive-git-reset')
   })
 
   // HAND-DERIVED: quoted reset text that no shell or interpreter reads stays allowed.
-  it.each(['rg "git reset --hard" docs', 'echo "never use git reset --hard"', 'rg "git reset --hard" docs | head'])('allows quoted git reset --hard text in %s', (command) => {
+  it.each(['rg "git reset --hard" docs', 'echo "never use git reset --hard"', 'rg "git reset --hard" docs | head', 'rg "git reset --hard" $DIR | head'])('allows quoted git reset --hard text in %s', (command) => {
     expect(findShellSafetyViolation(command)).toBeNull()
   })
 

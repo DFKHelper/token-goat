@@ -563,7 +563,10 @@ export function findCommitMessageViolation(command: string): SafetyViolation | n
 const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat'])
 
 /** Shells, eval-like words and interpreters that run the text a quoted argument carries. */
-const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php'])
+const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh'])
+
+/** Words that may precede a command word without being one (`while read …; do $c; done`). */
+const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', 'time', '!', 'exec', 'builtin', 'command'])
 
 /** True when the line can run a quoted argument: a process substitution, a running word, or a path or `.` command word. */
 function canRunQuotedText(command: string): boolean {
@@ -588,6 +591,8 @@ function canRunQuotedText(command: string): boolean {
   for (const segment of bare.split(/[;&|()\n]/)) {
     const words = segment.trim().split(/\s+/)
     if (words[0] === '.' || /[\\/]/.test(words[0] ?? '')) return true
+    // A variable in command position runs whatever it holds.
+    if ((words.find((word) => !SHELL_KEYWORDS.has(word)) ?? '').startsWith('$')) return true
     if (words.some((word) => RUNNING_WORDS.has(word.split(/[\\/]/).pop()!.replace(/["'`]/g, '').replace(/\.exe$/i, '').toLowerCase()))) return true
   }
   return false
