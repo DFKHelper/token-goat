@@ -85,7 +85,7 @@
     "reason": "own state: the HERMES_HOME config.yaml the installer edits and the shim and plugin files it compares, never project files"
   },
   "bridges/jetbrains_install.ts": {
-    "reads": 5,
+    "reads": 3,
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },

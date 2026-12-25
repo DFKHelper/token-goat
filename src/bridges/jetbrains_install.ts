@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, removeFileInScope } from '../util.js';
-import { writeJsonSettings } from '../util_config.js';
+import { backupFile, ensureDirSync, extractErrorMessage, removeFileInScope } from '../util.js';
+import { readUserConfigFile, userConfigText, writeConfigText, writeJsonSettings } from '../util_config.js';
 import { removeCreatedBackups } from './created_configs.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
 import { bundledCliPath } from './mcp_servers_json.js';
@@ -109,12 +109,15 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
   let currentConfig: Record<string, unknown> = {};
 
   if (fs.existsSync(mcpPath)) {
-    let raw: string;
+    let bytes: Buffer;
     try {
-      raw = fs.readFileSync(mcpPath, 'utf8');
+      bytes = fs.readFileSync(mcpPath);
     } catch (err: unknown) {
       throw new Error(`Failed to read JetBrains MCP configuration at ${echoedValue(mcpPath)}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
+    // Decoded in the file's own encoding, so a Windows-1252 value is written back as the same byte.
+    const raw = userConfigText(bytes);
+    if (raw === undefined) throw new Error(`Cannot modify JetBrains MCP configuration at ${echoedValue(mcpPath)}: the file is not readable as text. Fix or remove the file manually.`);
     let parsed: unknown;
     try {
       parsed = JSON.parse(stripBom(raw));
@@ -160,7 +163,7 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
   let instrContent = '';
   if (fs.existsSync(instrPath)) {
     backupFile(instrPath);
-    instrContent = fs.readFileSync(instrPath, 'utf8');
+    instrContent = readUserConfigFile(instrPath);
   }
 
   if (instrContent.includes(JETBRAINS_GUIDANCE_BEGIN)) {
@@ -170,7 +173,7 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
     instrContent = instrContent ? `${instrContent.trimEnd()}\n\n${guidanceBlock}\n` : `${guidanceBlock}\n`;
   }
 
-  atomicWriteText(instrPath, instrContent);
+  writeConfigText(instrPath, instrContent);
 
   return {
     mcpPath,
@@ -207,12 +210,13 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
     new Error(`JetBrains MCP configuration ${echoedValue(mcpPath)} is unreadable: it ${problem}. Uninstall left it and the Copilot instructions block untouched; fix the file and run uninstall again.${detail === undefined ? '' : ` (${detail})`}`);
   let raw: string | undefined;
   try {
-    raw = fs.readFileSync(mcpPath, 'utf8');
+    raw = userConfigText(fs.readFileSync(mcpPath));
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException).code;
     // Only an absent file is nothing to remove; see install.ts's readSettings.
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(err));
   }
+  if (raw === undefined && fs.existsSync(mcpPath)) throw refuse('exists but is not readable as text');
   if (raw !== undefined) {
     let parsed: unknown;
     try {
@@ -231,13 +235,13 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
 
   if (fs.existsSync(instrPath)) {
     try {
-      const raw = fs.readFileSync(instrPath, 'utf8');
+      const raw = readUserConfigFile(instrPath);
       if (raw.includes(JETBRAINS_GUIDANCE_BEGIN)) {
         backupFile(instrPath);
         const regex = new RegExp(`\\n?${JETBRAINS_GUIDANCE_BEGIN}[\\s\\S]*?${JETBRAINS_GUIDANCE_END}\\n?`, 'g');
         const updated = raw.replace(regex, '\n').trimEnd();
         if (updated) {
-          atomicWriteText(instrPath, `${updated}\n`);
+          writeConfigText(instrPath, `${updated}\n`);
         } else {
           removeFileInScope(instrPath);
         }

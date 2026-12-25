@@ -23,6 +23,7 @@ import { installOpenclaw, openclawConfigPath, uninstallOpenclaw } from '../src/b
 import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwen_install.js'
 import { installVisualStudio, uninstallVisualStudio, visualStudioMcpPath } from '../src/bridges/visualstudio_install.js'
 import { disableVscodeClaudeHooks } from '../src/bridges/vscode_install.js'
+import { installJetbrains, jetbrainsInstructionsPath, jetbrainsProjectMcpPath, uninstallJetbrains } from '../src/bridges/jetbrains_install.js'
 
 // HAND-DERIVED: 0xE9 is "é" in Windows-1252 (cp1252 code table); U+FFFD is the UTF-8 bytes EF BF BD a lossy UTF-8 decode writes in its place.
 const E_ACUTE = Buffer.from([0xe9])
@@ -110,5 +111,38 @@ describe('vscode user settings keep the encoding of the user bytes', () => {
     const after = fs.readFileSync(p)
     expect(after.includes(accent)).toBe(true)
     expect(after.includes(REPLACEMENT_UTF8)).toBe(false)
+  })
+})
+
+describe('jetbrains user files keep the encoding of the user bytes', () => {
+  const mcpPath = () => jetbrainsProjectMcpPath(CWD)
+  const instrPath = () => jetbrainsInstructionsPath('project', CWD)
+  const projectOpts = () => ({ project: true, projectRoot: CWD })
+
+  it('install, install again, uninstall keeps the Windows-1252 byte of a user MCP value', () => {
+    const p = mcpPath()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, Buffer.concat([Buffer.from('{\n  "mcpServers": {\n    "other": {\n      "command": "x",\n      "env": { "NOTE": "caf'), E_ACUTE, Buffer.from('" }\n    }\n  }\n}\n')]))
+    installJetbrains(projectOpts())
+    installJetbrains(projectOpts())
+    uninstallJetbrains(projectOpts())
+    const after = fs.readFileSync(p)
+    expect(after.includes(E_ACUTE)).toBe(true)
+    expect(after.includes(REPLACEMENT_UTF8)).toBe(false)
+  })
+
+  it('install, install again, uninstall keeps the Windows-1252 byte of a user instructions line', () => {
+    const p = instrPath()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, Buffer.concat([Buffer.from('# notes caf'), E_ACUTE, Buffer.from(' stay\n')]))
+    installJetbrains(projectOpts())
+    installJetbrains(projectOpts())
+    const afterInstall = fs.readFileSync(p)
+    expect(afterInstall.includes(E_ACUTE)).toBe(true)
+    expect(afterInstall.includes(REPLACEMENT_UTF8)).toBe(false)
+    uninstallJetbrains(projectOpts())
+    const afterUninstall = fs.readFileSync(p)
+    expect(afterUninstall.includes(E_ACUTE)).toBe(true)
+    expect(afterUninstall.includes(REPLACEMENT_UTF8)).toBe(false)
   })
 })
