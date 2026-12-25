@@ -172,6 +172,12 @@ function projectRootOf(source: string | undefined, home: string, platform: NodeJ
   return posixForMatch(root, platform) === posixForMatch(home, platform) ? null : root
 }
 
+/** Resolves the `.` and `..` parts of a rule's own text; a `//` UNC prefix is left as written. */
+function resolveDotParts(text: string): string {
+  if (text.startsWith('//') || !/(^|\/)\.{1,2}(\/|$)/.test(text)) return text
+  return path.posix.normalize(text)
+}
+
 /** The absolute posix globs a rule's content can mean; ambiguity adds a reading, any match denies. */
 function anchoredGlobs(
   content: string,
@@ -188,7 +194,7 @@ function anchoredGlobs(
   const bases = projectRoot === null ? cwdBases : [...cwdBases, projectRoot]
   const variants = content.includes('\\') ? [content, content.replace(/\\/g, '/')] : [content]
   // Braces expand in the rule's own text only, so a folder named `{a,b}` is not two folders; the unexpanded text stays a reading.
-  const readings = new Set(variants.flatMap((v) => [...expandBraces(v), v]))
+  const readings = new Set(variants.flatMap((v) => [...expandBraces(v), v]).map(resolveDotParts))
   for (const v of readings) {
     const drive = /^([A-Za-z]):\//.exec(v)
     if (drive !== null) {
@@ -202,13 +208,11 @@ function anchoredGlobs(
         out.push(`${esc(root)}${fold(v)}`)
       }
     } else if (v.startsWith('../')) {
-      const ups = /^(?:\.\.\/)+/.exec(v)?.[0] ?? ''
+      const ups = /^(?:\.\.(?:\/|$))+/.exec(v)?.[0] ?? ''
       const tail = v.slice(ups.length)
-      const plain = tail === '' || tail.split('/').some((s) => s === '.' || s === '..')
       for (const base of bases) {
-        // Only a plain tail keeps the base escaped; a tail that still climbs or stays is resolved as before.
-        if (plain) out.push(px(path.resolve(base, v)))
-        else out.push(`${esc(path.resolve(base, ups)).replace(/\/$/, '')}/${fold(tail)}`)
+        const dir = esc(path.resolve(base, ups)).replace(/\/$/, '')
+        out.push(tail === '' ? dir : `${dir}/${fold(tail)}`)
       }
     } else {
       const rest = fold(v.startsWith('./') ? v.slice(2) : v)

@@ -152,3 +152,35 @@ describe('Ruling 76: only the settings files the host loads can deny or break a 
     expect(verdict(proj, proj, path.join(proj, 'a.txt'))).toMatch(/could not read the host permission settings/)
   })
 })
+
+describe('Case 0b: a rule whose own text has a dot part matches the real path', () => {
+  // A folder name with glob metacharacters must match literally inside the anchor (cf. ruling 75).
+  it.each(['app [old]', 'x{a,b}'])('folder %s: a ../ rule with a dot part denies the file from a subfolder', (name) => {
+    const proj = path.join(tmp(), name)
+    const sub = path.join(proj, 'sub')
+    put(path.join(proj, '.claude', 'settings.json'), rules('Read(../a/./b.txt)'))
+    fs.mkdirSync(sub, { recursive: true })
+    put(path.join(proj, 'a', 'b.txt'), 'x')
+    put(path.join(proj, 'a', 'c.txt'), 'x')
+    expect(verdict(sub, proj, path.join(proj, 'a', 'b.txt'))).not.toBeNull()
+    expect(verdict(sub, proj, path.join(proj, 'a', 'c.txt'))).toBeNull()
+  })
+
+  it.each(['app [old]', 'x{a,b}'])('folder %s: a rule with an inner dot-dot names the file it resolves to', (name) => {
+    const proj = path.join(tmp(), name)
+    put(path.join(proj, '.claude', 'settings.json'), rules('Read(./x/../secret.txt)'))
+    put(path.join(proj, 'secret.txt'), 'x')
+    put(path.join(proj, 'other.txt'), 'x')
+    expect(verdict(proj, proj, path.join(proj, 'secret.txt'))).not.toBeNull()
+    expect(verdict(proj, proj, path.join(proj, 'other.txt'))).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32')('a folder whose name holds a backslash is matched literally', () => {
+    const proj = path.join(tmp(), 'app\\[old]')
+    const sub = path.join(proj, 'sub')
+    put(path.join(proj, '.claude', 'settings.json'), rules('Read(../a/./b.txt)'))
+    fs.mkdirSync(sub, { recursive: true })
+    put(path.join(proj, 'a', 'b.txt'), 'x')
+    expect(verdict(sub, proj, path.join(proj, 'a', 'b.txt'))).not.toBeNull()
+  })
+})
