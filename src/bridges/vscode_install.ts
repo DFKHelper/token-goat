@@ -12,6 +12,7 @@ import { recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, remo
 import { claudeHooksInstalledAnyScope } from '../install.js'
 import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
+import { userConfigText } from '../util_config.js'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
 import { syncVisualStudioProjectGuidance } from './visualstudio_install.js'
 
@@ -123,7 +124,10 @@ export function vscodeRunsTokenGoatClaudeHooks(settingsPath = vscodeUserSettings
 /** The settings file as an object, or null when it is missing, unreadable, malformed, or not an object. */
 function readSettingsObject(settingsPath: string): Record<string, unknown> | null {
   try {
-    const prev = parseJsonOrJsonc(stripBom(fs.readFileSync(settingsPath, 'utf8')), { allowTrailingComma: true })
+    // Decoded in the file's own encoding, so a Windows-1252 value is written back as the same byte.
+    const text = userConfigText(fs.readFileSync(settingsPath))
+    if (text === undefined) return null
+    const prev = parseJsonOrJsonc(stripBom(text), { allowTrailingComma: true })
     return prev === null || typeof prev !== 'object' || Array.isArray(prev) ? null : (prev as Record<string, unknown>)
   } catch {
     return null

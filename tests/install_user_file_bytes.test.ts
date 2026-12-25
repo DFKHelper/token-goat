@@ -22,6 +22,7 @@ import { installGemini, geminiSettingsPath, uninstallGemini } from '../src/bridg
 import { installOpenclaw, openclawConfigPath, uninstallOpenclaw } from '../src/bridges/openclaw_install.js'
 import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwen_install.js'
 import { installVisualStudio, uninstallVisualStudio, visualStudioMcpPath } from '../src/bridges/visualstudio_install.js'
+import { disableVscodeClaudeHooks } from '../src/bridges/vscode_install.js'
 
 // HAND-DERIVED: 0xE9 is "é" in Windows-1252 (cp1252 code table); U+FFFD is the UTF-8 bytes EF BF BD a lossy UTF-8 decode writes in its place.
 const E_ACUTE = Buffer.from([0xe9])
@@ -92,5 +93,22 @@ describe.each([
     fs.writeFileSync(p, bytes)
     expect(() => install()).toThrow()
     expect(fs.readFileSync(p).equals(bytes)).toBe(true)
+  })
+})
+
+describe('vscode user settings keep the encoding of the user bytes', () => {
+  // HAND-DERIVED: the bytes of "é" in UTF-8 (C3 A9), the case that must keep working unchanged.
+  const UTF8_E_ACUTE = Buffer.from([0xc3, 0xa9])
+  it.each([
+    ['Windows-1252', E_ACUTE],
+    ['UTF-8', UTF8_E_ACUTE],
+  ])('turning off chat.useClaudeHooks keeps the %s value bytes', (_label, accent) => {
+    const p = path.join(TMP, 'settings.json')
+    const before = Buffer.concat([Buffer.from('{\n  "chat.useClaudeHooks": true,\n  "editor.fontFamily": "caf'), accent, Buffer.from('",\n  "userNote": "keep"\n}\n')])
+    fs.writeFileSync(p, before)
+    expect(disableVscodeClaudeHooks(p)).toBe(true)
+    const after = fs.readFileSync(p)
+    expect(after.includes(accent)).toBe(true)
+    expect(after.includes(REPLACEMENT_UTF8)).toBe(false)
   })
 })
