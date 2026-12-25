@@ -3300,6 +3300,29 @@ describe('extractCurlDownload', () => {
     expect(extractCurlDownload('curl -H "Authorization: Bearer tok" https://example.com -o /tmp/out')).toBeNull()
   })
 
+  // HAND-DERIVED: a request that sends data or changes state, in the attached and long spellings curl also accepts; a repeat is never a recall.
+  it.each([
+    'curl -XPOST https://example.com/api -o out.json',
+    'curl --json payload https://example.com/api -o out.json',
+    'curl -T up.txt https://example.com/api -o out.json',
+    'curl --upload-file up.txt https://example.com/api -o out.json',
+  ])('returns null for a state-changing request: %s', (cmd) => {
+    expect(extractCurlDownload(cmd)).toBeNull()
+  })
+
+  // HAND-DERIVED: a local server answers differently after each change to it, so its response is never recalled.
+  it.each([
+    'curl -o out.json http://localhost:3000/api',
+    'curl -o out.json http://127.0.0.1:8080/api',
+    'curl -o out.json http://[::1]:3000/api',
+  ])('returns null for a loopback request: %s', (cmd) => {
+    expect(extractCurlDownload(cmd)).toBeNull()
+  })
+
+  it('still records a remote host whose name only starts with localhost', () => {
+    expect(extractCurlDownload('curl -o out.json http://localhost.example.com/api')?.url).toBe('http://localhost.example.com/api')
+  })
+
   // A URL is a perfectly ordinary thing to put in a Referer or User-Agent header, and neither makes the request unsafe to cache, so curlHasUnsafeFlags lets these through. Reading the target as "first https:// in the string" then picked the header's URL instead of the file being downloaded -- so two different downloads got the same key and the second was refused as already done. Each case below names the URL that curl actually fetches.
   it('takes the download target by argument position, not the first URL in a header value', () => {
     const a = extractCurlDownload('curl -H "Referer: https://cdn.example.com/track" -o f1.zip https://real1.example.com/a.zip')

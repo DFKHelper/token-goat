@@ -1508,13 +1508,23 @@ export function extractTgSurgicalRead(
   }
 }
 
-/** Returns true when `cmd` carries an explicit non-GET method, a request-body flag, or auth credentials -- the three curl-unsafe-to-cache conditions shared by {@link isCurlGetCommand} and {@link extractCurlDownload}. Callers still check `^curl\b` themselves since only they know whether to return `false` or `null` on mismatch. */
+/** True when curl fetches localhost, 127.x.x.x or [::1]; `localhost.example.com` is not loopback. */
+const LOOPBACK_URL_RE = /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:$|[?#/])/i
+function curlTargetsLoopback(cmd: string): boolean {
+  const url = extractCurlUrl(cmd)
+  return url !== null && LOOPBACK_URL_RE.test(url)
+}
+
+/** Returns true when `cmd` carries an explicit non-GET method, a request-body or upload flag, auth credentials, or a loopback target -- the curl-unsafe-to-cache conditions shared by {@link isCurlGetCommand} and {@link extractCurlDownload}. Callers still check `^curl\b` themselves since only they know whether to return `false` or `null` on mismatch. */
 export function curlHasUnsafeFlags(cmd: string): boolean {
-  // Explicit non-GET method
-  if (/-X\s+(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)/i.test(cmd)) return true
+  // Explicit non-GET method, attached (`-XPOST`) or spaced (`-X POST`)
+  if (/-X\s*(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)/i.test(cmd)) return true
   if (/--request(?:\s+|=)(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)/i.test(cmd)) return true
-  // Request body (implies non-GET)
-  if (/(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form)\b/.test(cmd)) return true
+  // Request body (implies non-GET); `--json` sends its value as a POST body, and `-T` / `--upload-file` send a file
+  if (/(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form|--json)\b/.test(cmd)) return true
+  if (/(?:^|\s)(?:-T|--upload-file)/.test(cmd)) return true
+  // A local server answers differently after each change to it, so its response is never recalled or downloaded again
+  if (curlTargetsLoopback(cmd)) return true
   // Auth credentials — skip caching to avoid leaking tokens into the output store. The header check covers both curl's short (-H) and long (--header) spellings — the long form was previously unmatched, so `curl --header 'Authorization: ...' <url>` slipped past this guard and got cached (and recall-hinted) with the credential embedded in the stored command string. It also allows `=` as well as whitespace between the long flag and its value, since curl accepts both `--header 'Authorization: ...'` and `--header='Authorization: ...'` (and same for --user) -- the space-only form previously let the `=` spelling slip past uncached.
   if (/(?:^|\s)(?:-u|--user)\b/.test(cmd)) return true
   if (/(?:-H|--header)(?:\s+|=)['"]?Authorization/i.test(cmd)) return true
