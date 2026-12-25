@@ -770,7 +770,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
     const resolved = resolveBody(match)
     const bodyText = opts.sig === true ? extractSignature(resolved, match.kind, match.filePath) : resolved
     // Serialize the resolved body, not the raw row. `symbols.body` is stored empty for symbols an extractor emits without text and for any symbol over parser.ts's MAX_SYMBOL_BODY_CHARS (deliberately elided so it can be re-derived here rather than stored truncated). Emitting the row verbatim would hand a JSON consumer `"body": ""` for those, which is the one output shape with no honest signal that the text is available elsewhere -- the text form below already resolves it.
-    const text = displaySafeJson(
+    const text = redactReadJson(
       {
         ...match,
         body: bodyText,

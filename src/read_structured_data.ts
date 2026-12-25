@@ -23,7 +23,7 @@ import {
   parseOpenApiSpec,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactReadTree } from './fence_cap.js'
+import { guardAndFenceFileText, guardRedactAndFence, redactReadJson, redactReadTree } from './fence_cap.js'
 import { didYouMean, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
@@ -496,12 +496,12 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
         let outText = ''
         if (opts.json === true) {
           if (opts.withLines && limitedNodes && limitedNodes[0]) {
-            outText = displaySafeJson(
+            outText = redactReadJson(
               { value: val, lineStart: limitedNodes[0].node.line, lineEnd: limitedNodes[0].node.lineEnd },
               0,
             )
           } else {
-            outText = displaySafeJson(val, 0)
+            outText = redactReadJson(val, 0)
           }
         } else {
           if (opts.withLines && limitedNodes && limitedNodes[0]) {
@@ -537,7 +537,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
           })
         }
         const capped = guardJsonRows(itemsToSerialize)
-        const jsonText = displaySafeJson(
+        const jsonText = redactReadJson(
           { items: capped.items, truncated: capped.truncated || headTruncated, totalCount },
           0,
         )
@@ -616,7 +616,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
         }),
       )
       const capped = guardJsonRows(jsonItems)
-      const jsonText = displaySafeJson(
+      const jsonText = redactReadJson(
         { items: capped.items, truncated: capped.truncated || headTruncated, totalCount },
         0,
       )

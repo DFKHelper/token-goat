@@ -443,8 +443,7 @@ export function runChanged(opts: ChangedOptions = {}): number {
     }
     // A name with a quote, backslash or control character comes back C-quoted even with core.quotePath off.
     const listing = parseNameStatus(result.stdout)
-    // A changed file the host denies keeps its hunks out of the answer; the rest still print.
-    // git lists these relative to the repository top level, so they resolve against the root, never the cwd.
+    // A changed file the host denies keeps its hunks out of the answer; the rest still print. git lists these relative to the repository top level, so they resolve against the root, never the cwd.
     projectRoot = opts.projectRootResolved === true ? cwd : resolveProjectRoot({ project: cwd })
     const listedRoot = projectRoot
     changedFiles = dropDeniedRows(listing.files, (f) => path.resolve(listedRoot, f))
@@ -647,7 +646,7 @@ export function runDiff(opts: DiffOptions): number {
           totalCount: capped.totalCount,
         })
       }
-      emit(displaySafeJson({ items, truncated: false, totalCount: items.length }))
+      emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
       return exitCode
     }
     let exitCode = 0
@@ -697,7 +696,7 @@ export function runDiff(opts: DiffOptions): number {
             totalCount: capped.totalCount,
           })
         }
-        emit(displaySafeJson({ items, truncated: false, totalCount: items.length }))
+        emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
         return exitCode
       }
       let exitCode = 0

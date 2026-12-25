@@ -316,7 +316,7 @@ export function runCoverageReportGaps(opts: CoverageReportGapsCliOptions): numbe
   const scoped = opts.fileFilter !== undefined ? filterCoverageGapsByFile(report, opts.fileFilter) : report
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = displaySafeJson(scoped, 0)
+    const jsonText = redactReadJson(scoped, 0)
     emit(jsonText)
     recordReadStat('coverage_report_gaps', fullSourceBytes, jsonText, opts.file)
   } else {
