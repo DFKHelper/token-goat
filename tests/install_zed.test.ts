@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installZed, isZedInstalled, uninstallZed, zedSettingsPath, zedShimPath } from '../src/bridges/zed_install.js'
 import { checkZed } from '../src/cli_doctor_platforms.js'
+import { bundledCliPath } from '../src/bridges/mcp_servers_json.js'
 import { takeFailedRemovals } from '../src/util.js'
 
 const failUnlink = vi.hoisted(() => ({ path: '' }))
@@ -128,6 +129,29 @@ describe('Zed install merges surgically into an existing settings.json', () => {
     expect(after['theme']).toBe('One Dark')
     const servers = after['context_servers'] as Record<string, unknown>
     expect(Object.keys(servers)).toEqual(['some-other-server'])
+  })
+})
+
+describe('Zed shim under a non-ASCII node folder', () => {
+  // FORMAT-DERIVED: a Windows node install under a home folder such as Zoë; the path is set on process.execPath, not read from a real install.
+  it.runIf(process.platform === 'win32')('switches the console to UTF-8 around the node path and restores the page', () => {
+    const realExecPath = process.execPath
+    process.execPath = 'C:\\Users\\Zoë\\node\\node.exe'
+    try {
+      installZed()
+      const shim = fs.readFileSync(zedShimPath(), 'utf8')
+      expect(shim).toBe('@echo off\r\n@for /f "tokens=2 delims=:." %%c in (\'chcp\') do @set /a "TG_CP=%%c"\r\n@chcp 65001 >nul\r\n' +
+        '"C:\\Users\\Zoë\\node\\node.exe" "' + bundledCliPath() + '" mcp-serve\r\n' +
+        '@set "TG_RC=%ERRORLEVEL%"\r\n@chcp %TG_CP% >nul\r\n@exit /b %TG_RC%\r\n')
+    } finally {
+      process.execPath = realExecPath
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('keeps an ASCII node folder to the two lines it had before', () => {
+    installZed()
+    const shim = fs.readFileSync(zedShimPath(), 'utf8')
+    expect(shim).toBe(`@echo off\r\n"${process.execPath}" "${bundledCliPath()}" mcp-serve\r\n`)
   })
 })
 

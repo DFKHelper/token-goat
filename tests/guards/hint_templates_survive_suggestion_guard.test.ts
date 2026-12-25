@@ -673,7 +673,7 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
   { key: 'powershell_compat.ts::return `"${arg.replace(/(\\\\*)"/g, \'$1$1\\\\"\').replace(/(\\\\+)$/, \'$1$1\')}"`', reason: R.quoter },
   { key: 'hint_suggestion_guard.ts::return held.map((v) => (single ? "\'" + v + "\'" : \'"\' + (REWRITTEN_IN_DOUBLE_QUOTES.test(v) ? UNQUOTABLE : v) + \'"\'))', reason: R.quoter, count: 3 },
   { key: 'db.ts::tokenize=\'${FTS_TOKENIZER}\'', reason: R.sqlConst, count: 2 },
-  { key: 'bridges/zed_install.ts::return `@echo off\\r\\n"${nodePath}" "${cliPath}" mcp-serve\\r\\n`', reason: R.generated, count: 2 },
+  { key: "bridges/zed_install.ts::return `@echo off\\r\\n${batchShimBody(`\"${nodePath}\" \"${cliPath}\" mcp-serve`, 'none')}`", reason: R.generated, count: 2 },
   { key: 'bridges/zed_install.ts::return `#!/bin/sh\\nexec "${nodePath}" "${cliPath}" mcp-serve\\n`', reason: R.generated, count: 2 },
   { key: 'claude_hidden_rules.ts::if (process.platform === \'win32\') return [windowsPowerShellPath(), powerShellTextQueryArgs(`(Get-CimInstance Win32_Process -Filter \'ProcessId=${pid}\').CommandLine`)]', reason: R.pid },
 ]
