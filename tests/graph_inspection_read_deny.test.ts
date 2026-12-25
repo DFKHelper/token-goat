@@ -9,13 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Every resolveCallers scan ends in one dropDeniedRows call on either path, so its call count is the scan count.
 vi.mock('../src/read_deny.js', async (importOriginal) => {
   const real = await importOriginal<typeof ReadDeny>()
-  return { ...real, dropDeniedRows: vi.fn(real.dropDeniedRows) }
+  return { ...real, dropDeniedRows: vi.fn(real.dropDeniedRows), readDenial: vi.fn(real.readDenial) }
 })
 
 import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
 import type * as ReadDeny from '../src/read_deny.js'
-import { dropDeniedRows } from '../src/read_deny.js'
+import { dropDeniedRows, readDenial } from '../src/read_deny.js'
 import { runCallers } from '../src/graph_commands.js'
 import { normalizePath } from '../src/paths.js'
 import { runDead, runScope, runTypes } from '../src/graph_inspection.js'
@@ -245,5 +245,21 @@ describe('callers cut at the limit with a denied row in the probe window', () =>
     const r = capture(() => runCallers({ symbol: 'clean', limit: 2 }))
     expect(r.err).toContain('Showing the first 2 of 3 callers')
     expect(vi.mocked(dropDeniedRows).mock.calls).toHaveLength(1)
+  })
+
+  // 8 refs in 7 files (a/1.ts twice): the total counts 7 allowed files, one Read verdict per file.
+  it('leaves a denied caller past the window out of the total, counting each file once', () => {
+    addRef('a/1.ts', 1)
+    addRef('a/1.ts', 5)
+    addRef('a/2.ts', 2)
+    addRef('a/3.ts', 3)
+    vi.mocked(readDenial).mockClear()
+    const r = capture(() => runCallers({ symbol: 'target', limit: 2 }))
+    expect(r.err).toContain('Showing the first 2 of 7 callers')
+    expect(r.err).not.toContain('of 8')
+    expect(vi.mocked(readDenial).mock.calls).toHaveLength(7)
+    const j = capture(() => runCallers({ symbol: 'target', limit: 2, json: true }))
+    expect(JSON.parse(j.out).totalCount).toBe(7)
+    expect(j.out).not.toContain('secret')
   })
 })

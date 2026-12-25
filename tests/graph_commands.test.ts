@@ -5437,7 +5437,8 @@ describe('runCallers --limit truncation flag', () => {
         const clippedPayload = JSON.parse(clipped) as { items: { caller: string }[]; truncated: boolean; totalCount: number }
         expect(clippedPayload.items.map((i) => i.caller)).toEqual(['callerA6p4', 'callerB6p4'])
         expect(clippedPayload.truncated).toBe(true)
-        expect(clippedPayload.totalCount).toBe(2)
+        // The allowed total, not the page length: three callers exist and two are shown (9ebb30ec7 made totalCount the total).
+        expect(clippedPayload.totalCount).toBe(3)
 
         // Control against over-fixing: a limit that exactly equals the caller count is NOT a truncation, so the probe row must find nothing and `truncated` must stay false.
         const exact = captureStdout(() => { expect(runCallers({ symbol: 'limitTruncFn6p4', json: true, limit: 3 })).toBe(0) })

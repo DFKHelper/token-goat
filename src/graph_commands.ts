@@ -5,7 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-import { countRefs, querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
+import { countRefsByFile, querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
 import { toDisplayPath, displaySafeJson, displaySafeText } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -22,7 +22,7 @@ import {
 import { detectLanguageOfFile } from './parser_types.js'
 import { guardJsonRows, warnIfFilesStale } from './read_commands.js'
 import { formatAmbiguity } from './read_spec.js'
-import { dropDeniedRows } from './read_deny.js'
+import { dropDeniedRows, readDenial } from './read_deny.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import {
@@ -83,6 +83,13 @@ export interface CallersOptions {
   grep?: string
 }
 
+/** The name's ref total without the denied files: one count per file, one Read verdict per file. A denied file is not named here. */
+function allowedRefTotal(name: string, rootDir: string): number {
+  let total = 0
+  for (const { file, count } of countRefsByFile({ name, rootDir })) if (readDenial(file) === null) total += count
+  return total
+}
+
 export function runCallers(opts: CallersOptions): number {
   if (opts.limit !== undefined && opts.limit <= 0) {
     emitErr(formatCommandError(`--limit must be a positive number, got: ${echoedValue(String(opts.limit))}`))
@@ -122,8 +129,8 @@ export function runCallers(opts: CallersOptions): number {
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   if (matchesGrep !== undefined) filtered = filtered.filter((e) => matchesGrep(e.caller))
   const entries = unbounded ? filtered.slice(0, opts.limit ?? 500) : filtered
-  // A cut's total: the full scan's allowed count when one ran, else the name count, which the probe also counts.
-  const totalCallers = sqlTruncated ? (fullScan ? allowedCallers.length : countRefs({ name, rootDir })) : filtered.length
+  // A cut's total: the full scan's allowed count when one ran, else the allowed count per file, from the refs table.
+  const totalCallers = sqlTruncated ? (fullScan ? allowedCallers.length : allowedRefTotal(name, rootDir)) : filtered.length
 
   if (entries.length === 0) {
     if (matchesGrep !== undefined && preGrepCount > 0) {

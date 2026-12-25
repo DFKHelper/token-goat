@@ -262,6 +262,14 @@ export function countRefs(opts: { name: string; filePath?: string; rootDir?: str
   return row.cnt
 }
 
+/** Ref count per file for one name, counted in SQL: a total that leaves out denied files needs each file's count, not each row. */
+export function countRefsByFile(opts: { name: string; rootDir?: string }, dbPath: string = globalDbPath()): Array<{ file: string; count: number }> {
+  const { clause, params } = buildRefsWhere(opts)
+  const sql = `SELECT file_path AS file, COUNT(*) AS count FROM refs ${clause} GROUP BY file_path`
+  const db = getReadDb(dbPath)
+  return db.prepare(sql).all(...params) as Array<{ file: string; count: number }>
+}
+
 /** Refs recorded with a given enclosing `context` (the class/function name the ref's line falls inside) in one specific file. Used to resolve a class's extends-clause target: an `extends_clause` ref's `context` is set to the extending class's own name (see the extends-clause parser fix), so `queryRefsByContext(className, classFile)` returns the ref(s) recorded at that class's declaration -- among which the base class name can be picked out. Narrower than {@link queryRefs} (which requires a `name` filter) for exactly this "what did this file/context reference" direction. */
 export function queryRefsByContext(context: string, filePath: string, dbPath: string = globalDbPath()): RefEntry[] {
   const sql = `SELECT file_path, name, line, col, context FROM refs WHERE context = ? AND ${pathEq('file_path')} ORDER BY line LIMIT 20`
