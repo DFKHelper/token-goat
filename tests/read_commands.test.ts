@@ -95,9 +95,10 @@ vi.mock('../src/util.js', async (importOriginal) => {
 })
 
 // Stub config so overflow-guard tests can set a small max_tokens without writing a real config.toml; other tests get a permissive default (enabled, 25000) from beforeEach below.
-vi.mock('../src/config.js', () => ({
-  loadConfig: vi.fn(),
-}))
+vi.mock('../src/config.js', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  return { ...actual, loadConfig: vi.fn() }
+})
 
 vi.mock('../src/screenshot.js', () => ({
   takeScreenshot: vi.fn(async () => ({ path: '/tmp/out.png', originalBytes: 100, finalBytes: 50 })),
