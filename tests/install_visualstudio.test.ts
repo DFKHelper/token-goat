@@ -114,6 +114,15 @@ describe('install --visualstudio, user scope (default)', () => {
     expect(guidance).not.toContain('The hooks can deny')
   })
 
+  it('a second user-scope install run from the home folder does not refuse itself', () => {
+    // From home, the other scope's .mcp.json (the working folder's) is the very file this scope writes.
+    process.chdir(home)
+    const first = installVisualStudio()
+    expect(() => installVisualStudio(), 'one file is one registration, not a second one').not.toThrow()
+    expect(installVisualStudio().alreadyInstalled).toBe(true)
+    expect(first.mcpPath).toBe(path.join(home, '.mcp.json'))
+  })
+
   it('is idempotent: a second install reports alreadyInstalled and changes no byte', () => {
     const first = installVisualStudio()
     const mcp = fs.readFileSync(first.mcpPath, 'utf8')

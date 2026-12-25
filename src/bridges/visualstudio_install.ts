@@ -54,7 +54,10 @@ export function visualStudioInstructionsPath(opts: VisualStudioScopeOptions = {}
 
 /** Whether the other scope's `.mcp.json` already registers token-goat; Visual Studio reads both files, so writing this scope too would register it twice. */
 export function visualStudioOtherScopeHasManagedServer(opts: VisualStudioScopeOptions = {}): boolean {
-  return hasManagedServer(otherScopeMcpPath(opts), LABEL)
+  const other = otherScopeMcpPath(opts)
+  // From the home folder the project scope's .mcp.json is this scope's own file, so it is one registration, not a second one.
+  if (other === visualStudioMcpPath(opts)) return false
+  return hasManagedServer(other, LABEL)
 }
 
 /** Whether this scope's `.mcp.json` registers token-goat. */
