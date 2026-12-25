@@ -31,7 +31,7 @@ interface AdapterCase {
   readonly targetBasename: string
   /** Symbol names this fixture must resolve, asserted one by one. A bare "produced at least one symbol" floor is satisfied by whichever construct still works, so a construct that stopped resolving hides behind its siblings. Both adapters listed below shipped exactly that way: nginx emitted its `upstream` and `location` symbols while `http`, `events` and every `server` block were absent, and caddy emitted its site headers while the blocks nested inside them were dropped. Populate this for any adapter whose fixture covers more than one construct. */
   readonly mustResolve?: readonly string[]
-  /** Hand-written (name, first line, last line) of every symbol the fixture defines, sorted by first line, 1-based. Absent: not pinned. A body-less prototype is listed by no row. */
+  /** Hand-written (name, first line, last line) of every symbol the fixture defines, sorted by first line, 1-based. Absent: not pinned. A body-less VHDL prototype gets no row; a body-less Java interface or Rust trait method does. */
   readonly spans?: readonly (readonly [string, number, number])[]
 }
 
@@ -41,11 +41,11 @@ const CASES: readonly AdapterCase[] = [
   { language: 'javascript', kind: 'tree-sitter', source: path.join(REPO_ROOT, 'demo', 'demo.js'), targetBasename: 'demo.js' },
   { language: 'python', kind: 'tree-sitter', source: path.join(REPO_ROOT, 'tests', 'fixtures', 'token_savings', 'report.py'), targetBasename: 'report.py' },
   { language: 'go', kind: 'tree-sitter', source: path.join(REPO_ROOT, 'tests', 'fixtures', 'token_savings', 'inventory.go'), targetBasename: 'inventory.go' },
-  { language: 'rust', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rs'), targetBasename: 'sample.rs' },
-  { language: 'ruby', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rb'), targetBasename: 'sample.rb' },
-  { language: 'java', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'Sample.java'), targetBasename: 'Sample.java' },
-  { language: 'c', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.c'), targetBasename: 'sample.c' },
-  { language: 'cpp', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.cpp'), targetBasename: 'sample.cpp' },
+  { language: 'rust', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rs'), targetBasename: 'sample.rs', spans: [['Inventory', 4, 6], ['Inventory', 8, 16], ['new', 9, 11], ['add_item', 13, 15], ['Status', 18, 21], ['Describable', 23, 25], ['describe', 24, 24]] },
+  { language: 'ruby', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rb'), targetBasename: 'sample.rb', spans: [['Inventory', 2, 15], ['Item', 3, 10], ['initialize', 6, 9], ['total', 12, 14], ['WarehouseError', 17, 18]] },
+  { language: 'java', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'Sample.java'), targetBasename: 'Sample.java', spans: [['Sample', 7, 17], ['addItem', 10, 12], ['totalItems', 14, 16], ['Describable', 19, 21], ['describe', 20, 20]] },
+  { language: 'c', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.c'), targetBasename: 'sample.c', spans: [['Item', 4, 7], ['add_quantity', 9, 11], ['print_item', 13, 15]] },
+  { language: 'cpp', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.cpp'), targetBasename: 'sample.cpp', spans: [['inventory', 4, 21], ['Item', 6, 15], ['Item', 8, 8], ['quantity', 10, 10], ['add_quantity', 17, 19]] },
 
   // --- regex-based extractors --- README.md and not CLAUDE.md: CLAUDE.md is gitignored, so it exists on a developer box and on no CI checkout anywhere. `caseIsLive` then dropped markdown from the population, and the pinned membership check caught it -- on the first CI run the file ever saw. See the tracked-source assertion below, which now refuses any fixture that can go missing the same way.
   { language: 'markdown', kind: 'regex', source: path.join(REPO_ROOT, 'README.md'), targetBasename: 'README.md' },
