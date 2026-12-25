@@ -176,6 +176,33 @@ function findHeredocOpeners(line: string, carryDepth: number): { terminators: st
   return { terminators, depth }
 }
 
+/** Blanks the text of each quoted word on one shell line, keeping the quotes and the line's length, so a brace inside quotes never counts toward brace depth. `carried` is the quote a previous line left open; `open` is the quote this line leaves open. Outside quotes a backslash escapes the next character; inside double quotes it does too, and inside single quotes nothing does. */
+function stripBashQuoteSpan(line: string, carried: "'" | '"' | null): { code: string; open: "'" | '"' | null } {
+  let code = ''
+  let open: "'" | '"' | null = carried
+  let i = 0
+  while (i < line.length) {
+    const ch = line[i] as string
+    if (ch === '\\' && (open === null || open === '"')) {
+      const width = Math.min(2, line.length - i)
+      code += open === null ? line.slice(i, i + width) : ' '.repeat(width)
+      i += width
+      continue
+    }
+    if (open === null) {
+      if (ch === "'" || ch === '"') open = ch
+      code += ch
+    } else if (ch === open) {
+      code += ch
+      open = null
+    } else {
+      code += ' '
+    }
+    i++
+  }
+  return { code, open }
+}
+
 export function extractBash(content: string, filePath: string): SymbolEntry[] {
   const symbols: SymbolEntry[] = []
   const lines = content.split(/\r?\n/)
@@ -188,6 +215,8 @@ export function extractBash(content: string, filePath: string): SymbolEntry[] {
   let inFunction = false
   let functionBraceDepth = 0
   let awaitingFunctionBrace = false
+  // The quote a quoted word opened on an earlier line is still waiting to close with.
+  let openQuote: "'" | '"' | null = null
   // Index in `symbols` of the function whose body is currently open, so its one-line placeholder span can be widened to the real body once the closing brace is seen. Null while no function is open. The end line is taken from this loop's own brace accounting rather than a second pass over the raw text, because only this loop knows which braces are inside a masked heredoc body -- a `{` in a heredoc is not real nesting, and matching braces naively runs a function's span to end-of-file and swallows every function below it.
   let openFunctionIndex: number | null = null
   let openHeadingIndex: number | null = null
@@ -317,7 +346,10 @@ export function extractBash(content: string, filePath: string): SymbolEntry[] {
       functionBraceDepth = braceDepth
     }
 
-    const braceLine = stripStringLiterals(stripped)
+    // A quoted word can run across lines (`awk '{` ... `}' file`); its braces are text, so the quote is carried to the next line.
+    const quoted = stripBashQuoteSpan(stripped, openQuote)
+    openQuote = quoted.open
+    const braceLine = stripStringLiterals(quoted.code)
     braceDepth += (braceLine.match(/\{/g) ?? []).length - (braceLine.match(/\}/g) ?? []).length
 
     if (inFunction && braceDepth <= functionBraceDepth) {

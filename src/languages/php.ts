@@ -212,7 +212,7 @@ export function maskPhpInlineHtml(content: string): string {
   while (i < content.length) {
     if (inPhp) {
       // No closing tag is ordinary in modern PHP, so an unclosed region simply runs to EOF.
-      const close = content.indexOf('?>', i)
+      const close = findPhpCloseTag(content, i)
       const end = close === -1 ? content.length : close + 2
       out += content.slice(i, end)
       i = end
@@ -229,6 +229,96 @@ export function maskPhpInlineHtml(content: string): string {
     inPhp = true
   }
   return out
+}
+
+/** The index of the `?>` that really ends PHP mode at or after `from`, or -1. Quoted text, heredoc and nowdoc bodies and block comments hold no close tag; a `//` or `#` line comment does, because PHP's lexer ends the comment there. An unterminated string or comment falls back to the first raw `?>`, as before quoting was tracked. */
+function findPhpCloseTag(content: string, from: number): number {
+  const raw = content.indexOf('?>', from)
+  let i = from
+  while (i < content.length) {
+    const ch = content[i] as string
+    if (ch === '?' && content[i + 1] === '>') return i
+    if (ch === '"' || ch === "'") {
+      const end = skipPhpQuoted(content, i)
+      if (end === -1) return raw
+      i = end
+      continue
+    }
+    if (ch === '/' && content[i + 1] === '*') {
+      const end = content.indexOf('*/', i + 2)
+      if (end === -1) return raw
+      i = end + 2
+      continue
+    }
+    if ((ch === '/' && content[i + 1] === '/') || (ch === '#' && content[i + 1] !== '[')) {
+      const eol = content.indexOf('\n', i)
+      const stop = eol === -1 ? content.length : eol
+      const close = content.indexOf('?>', i)
+      if (close !== -1 && close < stop) return close
+      i = stop
+      continue
+    }
+    if (ch === '<' && content.startsWith('<<<', i)) {
+      const head = /<<<[ \t]*(['"]?)([A-Za-z_]\w*)\1[ \t]*\r?\n/y
+      head.lastIndex = i
+      const opened = head.exec(content)
+      if (opened !== null) {
+        const closer = new RegExp(`^[ \\t]*${opened[2]}(?!\\w)`, 'gm')
+        closer.lastIndex = i + opened[0].length
+        const found = closer.exec(content)
+        if (found === null) return raw
+        i = found.index + found[0].length
+        continue
+      }
+    }
+    i++
+  }
+  return -1
+}
+
+/** The index just past the quote that closes the string opening at `start`, or -1 when it never closes. A backslash escapes the next character. */
+function skipPhpQuoted(content: string, start: number): number {
+  const quote = content[start]
+  for (let j = start + 1; j < content.length; j++) {
+    const c = content[j]
+    if (c === '\\') {
+      j++
+      continue
+    }
+    if (c === quote) return j + 1
+  }
+  return -1
+}
+
+/** Blanks the text of each `'` or `"` string on one line, keeping the quotes and the line's length, so a brace inside a string never counts toward brace depth. `carried` is the quote a previous line left open; the returned `open` is the quote this line leaves open, which carries on to the next line. A `//` or `#` comment outside a string ends the scan, so an apostrophe in a comment opens nothing. */
+function stripPhpQuoteSpan(line: string, carried: '"' | "'" | null): { code: string; open: '"' | "'" | null } {
+  let code = ''
+  let open = carried
+  let i = 0
+  while (i < line.length) {
+    const ch = line[i] as string
+    if (open === null) {
+      if ((ch === '/' && line[i + 1] === '/') || (ch === '#' && line[i + 1] !== '[')) return { code: code + line.slice(i), open: null }
+      if (ch === '"' || ch === "'") open = ch
+      code += ch
+      i++
+      continue
+    }
+    if (ch === '\\') {
+      const width = Math.min(2, line.length - i)
+      code += ' '.repeat(width)
+      i += width
+      continue
+    }
+    if (ch === open) {
+      code += ch
+      open = null
+    } else {
+      code += ' '
+    }
+    i++
+  }
+  return { code, open }
 }
 
 export function extractPhp(
@@ -280,6 +370,8 @@ function extractPhpInternal(
   let parenDepth = 0
   let inComment = false
   let mlState: MultilineStringState | null = null
+  // The quote a string opened on an earlier line is still waiting to close with.
+  let openQuote: '"' | "'" | null = null
 
   for (let i = 0; i < lines.length; i++) {
     flushMembers()
@@ -298,6 +390,8 @@ function extractPhpInternal(
     const { code: codeLine, inComment: nextInComment } = stripBlockCommentSpan(mlLine, inComment)
     inComment = nextInComment
     const line = codeLine.trimEnd()
+    const quoted = stripPhpQuoteSpan(line, openQuote)
+    openQuote = quoted.open
     const stripped = line.trimStart()
 
     // `#[` opens an attribute, not a comment (PHP 8.0). An attribute whose arguments run over several lines, `#[Assert\Length(` ... `)]` above a promoted parameter, has to stay in the parenthesis count below: skipping the opener as a comment while the closing `)]` line still counted left the depth one short, and the parameter after it read as a property again.
@@ -306,7 +400,7 @@ function extractPhpInternal(
 
     // Track brace depth. Apply the net delta (opens minus closes) before the pop check so a class's closing brace pops its context on the same line; checking before subtracting closes would leave the stale class on the stack and mis-parent the next top-level declaration. Brace-count on a string-stripped copy of the line so a literal brace inside a string literal is never counted as real nesting. On an attribute line the comment search starts past the `#[`, so the `#` that opens it is not taken for a comment marker.
     const commentFrom = attrOpen ? line.indexOf('#[') + 2 : 0
-    const braceLine = stripStringLiterals(line.slice(0, commentFrom) + stripLineComment(line.slice(commentFrom), ['//', '#']))
+    const braceLine = stripStringLiterals(quoted.code.slice(0, commentFrom) + stripLineComment(quoted.code.slice(commentFrom), ['//', '#']))
     codeLines[i] = braceLine
     const openB = (braceLine.match(/\{/g) ?? []).length
     const closeB = (braceLine.match(/\}/g) ?? []).length
