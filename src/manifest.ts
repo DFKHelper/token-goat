@@ -58,6 +58,10 @@ export function mergeManifestFiles(parent: FileEntry[], siblingFiles: FileEntry[
     const lastFullReadAt = Math.max(prev.lastFullReadAt ?? -1, f.lastFullReadAt ?? -1)
     const epochBase = mergeEpochBase(prev.epochBase, f.epochBase)
     const lastEditedAt = Math.max(prev.lastEditedAt ?? 0, f.lastEditedAt ?? 0)
+    // The flag describes the latest whole read, so the side with the newer full-read stamp decides it; equal stamps keep the either-side rule (same rule as session_store.ts mergeFileEntry).
+    const prevFullAt = prev.lastFullReadAt ?? 0
+    const fFullAt = f.lastFullReadAt ?? 0
+    const truncated = prevFullAt === fFullAt ? prev.wasTruncated === true || f.wasTruncated === true : (prevFullAt > fFullAt ? prev : f).wasTruncated === true
     byPath.set(key, {
       path: prev.path,
       readCount: Math.max(prev.readCount, f.readCount),
@@ -67,7 +71,7 @@ export function mergeManifestFiles(parent: FileEntry[], siblingFiles: FileEntry[
       wasEdited: prev.wasEdited || f.wasEdited,
       ...(lastEditedAt > 0 ? { lastEditedAt } : {}),
       sizeBytes: f.lastReadAt >= prev.lastReadAt ? f.sizeBytes : prev.sizeBytes,
-      ...(prev.wasTruncated || f.wasTruncated ? { wasTruncated: true } : {}),
+      ...(truncated ? { wasTruncated: true } : {}),
       ...(mergedSymbols.length > 0 ? { symbols_read: mergedSymbols } : {}),
       ...(epochBase !== undefined ? { epochBase } : {}),
     })

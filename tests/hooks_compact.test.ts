@@ -19,7 +19,7 @@ const _testConfigPath = tempConfigPath('tg-hooks-compact-config-test.toml')
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { preCompactHandler } from '../src/hooks_compact.js'
-import { buildManifest, buildRecoveryManifest } from '../src/manifest.js'
+import { buildManifest, buildRecoveryManifest, mergeManifestFiles } from '../src/manifest.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { recordFileEdit, recordFileRead, recordSymbolRead, recordWebFetch, recordBashOutput, recordBashRerun, exportSessionState, importSessionState, markCompacted } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
@@ -687,6 +687,23 @@ describe('surgically-read files in the manifest', () => {
   it('omits the section entirely when no file was surgically read', () => {
     recordFileRead(makeTmpFile('plain'))
     expect(buildManifest()).not.toContain('Surgically read files')
+  })
+})
+
+describe('mergeManifestFiles takes wasTruncated from the newer whole read', () => {
+  // The flag describes the latest whole read, the same rule session_store.ts mergeFileEntry applies to a saved session.
+  const cutShort = { path: '/p/big.ts', readCount: 1, lastReadAt: 100, wasEdited: false, sizeBytes: 9000, lastFullReadAt: 100, wasTruncated: true }
+  const wholeLater = { path: '/p/big.ts', readCount: 1, lastReadAt: 200, wasEdited: false, sizeBytes: 9000, lastFullReadAt: 200 }
+
+  it('does not list a file as cut short once a later whole read replaced the cut-short one', () => {
+    const [merged] = mergeManifestFiles([cutShort], [wholeLater])
+    expect(merged?.wasTruncated).toBeUndefined()
+  })
+
+  it('still lists a file as cut short when the cut-short read is the newer one', () => {
+    const cutShortLater = { ...cutShort, lastReadAt: 300, lastFullReadAt: 300 }
+    const [merged] = mergeManifestFiles([wholeLater], [cutShortLater])
+    expect(merged?.wasTruncated).toBe(true)
   })
 })
 
