@@ -9,7 +9,7 @@ import { ensureDirSync, atomicWriteText, foldPath, sanitizeIdForFilename, withFi
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
-import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type VerificationRun } from './session.js'
+import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
 import { MAX_SYMBOLS_PER_FILE } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
@@ -229,6 +229,8 @@ function asFileEntry(raw: unknown): FileEntry | null {
   // Preserve the whole-file-read markers so a re-read's "unchanged since last read" denies survive a save -> load round-trip; without this a process boundary (every hook is a fresh process) silently drops them and a ranged-only read looks indistinguishable from a full one on the very next process, or vice versa.
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
+  const repeats = parseTruncatedRepeats(o['truncatedRepeats'])
+  if (repeats !== undefined) entry = { ...entry, truncatedRepeats: repeats }
   const booking = parseOpenBooking(o['openBooking'])
   if (booking !== undefined) entry = { ...entry, openBooking: booking }
   if (typeof o['lastEditedAt'] === 'number') entry = { ...entry, lastEditedAt: o['lastEditedAt'] }
@@ -473,6 +475,16 @@ function stripInProcessFields(entry: FileEntry): FileEntry {
 }
 
 /** Combine two views of one file: keep every read/edit/truncation signal and the size from the more recent read. Never loses a positive flag. */
+/** The saved repeat counter, or undefined when absent or malformed. */
+function parseTruncatedRepeats(value: unknown): TruncatedRepeats | undefined {
+  if (typeof value !== 'object' || value === null || !('epoch' in value) || !('count' in value)) return undefined
+  if (typeof value.epoch !== 'number' || typeof value.count !== 'number') return undefined
+  // A malformed identity is dropped, so the count matches no stat and is not used: the first repeat is then served.
+  const id: unknown = 'identity' in value ? value.identity : undefined
+  const identity = typeof id === 'object' && id !== null && 'size' in id && 'mtimeMs' in id && typeof id.size === 'number' && typeof id.mtimeMs === 'number' ? { size: id.size, mtimeMs: id.mtimeMs } : undefined
+  return identity === undefined ? { epoch: value.epoch, count: value.count } : { epoch: value.epoch, count: value.count, identity }
+}
+
 function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const newest = a.lastReadAt >= b.lastReadAt ? a : b
   // readCount is reconciled, not maxed: b (this process's own in-memory view) may have started from a stale disk snapshot and incremented independently of whatever other concurrent processes already wrote into a (the freshest disk read, taken under the save lock in saveSessionState). Math.max(a, b) silently drops a concurrent process's distinct increment whenever the two counters happen to coincide. Instead, add only the reads this process genuinely made since its own load (b.readCount minus its baseline at hydration time) on top of the freshest disk count, so two processes that each record one real read from the same starting point sum to two instead of collapsing to one.
@@ -498,6 +510,9 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const bFullAt = b.lastFullReadAt ?? 0
   const truncated = aFullAt === bFullAt ? a.wasTruncated === true || b.wasTruncated === true : (aFullAt > bFullAt ? a : b).wasTruncated === true
   if (truncated) merged = { ...merged, wasTruncated: true }
+  // The count belongs to the whole read that decides the flag, so the same side decides it.
+  const repeatsSide = aFullAt >= bFullAt ? a : b
+  if (repeatsSide.truncatedRepeats !== undefined) merged = { ...merged, truncatedRepeats: repeatsSide.truncatedRepeats }
   // A taken whole-file booking restores the time it replaced. The max would keep the booking's own time while the other side still holds it, so the revert applies only while that is the value on the table.
   const newestFullReadAt = Math.max(a.lastFullReadAt ?? 0, b.lastFullReadAt ?? 0)
   const revertsTakenRead = booking?.status === 'taken' && booking.full && newestFullReadAt === booking.at

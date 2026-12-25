@@ -6,7 +6,7 @@ import * as fs from 'node:fs'
 import { hostPathOfIndexKey, normalizePath } from './paths.js'
 import { registerReset } from './reset.js'
 import { foldPath } from './util.js'
-import { fingerprintContent, fingerprintFile, shortFingerprint } from './fingerprint.js'
+import { fingerprintContent, fingerprintFile, shortFingerprint, TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { redactSecrets } from './secret_redact.js'
 import { taskState, type TaskItem } from './task_list.js'
 import { clearAllReadRangeEvasion, clearReadRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, type RangeEvasionEntries } from './read_range_evasion.js'
@@ -59,6 +59,18 @@ export interface OpenBooking {
 }
 
 /** Tracks reads/edits of a single file within the session. Mirrors the load-bearing fields of `session.py::FileEntry` used by the re-read dedup hint: read count, last-read timestamp, whether the file was edited (which invalidates any cached read window), and its size at last read. */
+interface StatIdentity {
+  readonly size: number
+  readonly mtimeMs: number
+}
+
+/** Repeats of a cut-short whole Read: the count, the epoch it counts in, and the stat of the file version it describes (absent when that stat is too fresh to vouch for it). */
+export interface TruncatedRepeats {
+  readonly epoch: number
+  readonly count: number
+  readonly identity?: StatIdentity
+}
+
 export interface FileEntry {
   /** Normalized absolute path, case-preserved -- also the literal `_files` map key for this entry's first-seen casing. See {@link resolveFilesKey} for how a later read of the same physical file under different casing (case-insensitive filesystems) still resolves to this same entry. */
   readonly path: string
@@ -70,6 +82,8 @@ export interface FileEntry {
   readonly lastFullReadAt?: number
   /** Number of whole-file (unranged) reads this session, as opposed to `readCount`, which also counts offset/limit/view-range slices. The count-based "you've re-read this whole file N times" denies must gate on this, not `readCount`: a file touched only via a handful of narrow slices has never actually been re-read in full and must not trip a deny meant for repeated whole-file reads. */
   readonly fullReadCount?: number
+  /** Repeats of a cut-short whole Read served since its first delivery, for this version and epoch. */
+  readonly truncatedRepeats?: TruncatedRepeats
   /** True once Write/Edit fired on this file this session. */
   readonly wasEdited: boolean
   /** Unix-ms of the most recent Write/Edit, so the compact manifest can tell an edit still in context from one an earlier compaction dropped. Absent on an entry saved before this field existed, which is then treated as edited in the current epoch. */
@@ -391,7 +405,9 @@ export function recordFileEdit(filePath: string): void {
     })
     return
   }
-  _files.set(key, { ...prev, wasEdited: true, lastEditedAt: now })
+  // An edit starts a new file version, so repeats counted against the old text no longer apply.
+  const { truncatedRepeats: _truncatedRepeats, ...unedited } = prev
+  _files.set(key, { ...unedited, wasEdited: true, lastEditedAt: now })
 }
 
 export function wasMarkdownHeadingHintShown(filePath: string, size: number, mtimeMs: number): boolean {
@@ -1001,19 +1017,43 @@ export function markFileTruncated(filePath: string, isFullRead: boolean = true):
       wasEdited: false,
       sizeBytes: fileSize(normalized),
       wasTruncated: true,
+      truncatedRepeats: servedRepeatsRecord(0, trustedStatIdentity(normalized)),
       ...(isFullRead ? { lastFullReadAt: now, fullReadCount: 1 } : {}),
       ...newEntryEpochBase(),
     })
     return
   }
-  // An existing entry already went through recordFileRead for this same read (pre_tool_use runs before post_tool_use lands here), so readCount/lastFullReadAt/fullReadCount are already correct -- only the truncation flag is new information here.
-  _files.set(key, { ...prev, wasTruncated: true })
+  // An existing entry already went through recordFileRead for this same read (pre_tool_use runs before post_tool_use lands here), so readCount/lastFullReadAt/fullReadCount are already correct -- only the truncation flag is new information here. Repeats count within one epoch: a compaction dropped the earlier delivery from context. A file version changed on disk since the count was taken starts it over: its repeats were of other bytes.
+  const identity = trustedStatIdentity(normalized)
+  const repeats = prev.wasTruncated === true && prev.truncatedRepeats?.epoch === _compactedAt && sameStatIdentity(prev.truncatedRepeats.identity, identity) ? prev.truncatedRepeats.count + 1 : 0
+  _files.set(key, { ...prev, wasTruncated: true, truncatedRepeats: servedRepeatsRecord(repeats, identity) })
 }
 
 /** True if the file was truncated during a Read this session. */
 export function wasFileTruncatedThisSession(filePath: string): boolean {
   const entry = _files.get(resolveFilesKey(normalizePath(filePath)))
   return entry?.wasTruncated === true
+}
+
+/** Repeats served of the cut-short whole Read this file version and epoch; 0 when none, or when the file's stat no longer matches the one the count was taken against. */
+export function truncatedRepeatsServed(filePath: string): number {
+  const normalized = normalizePath(filePath)
+  const repeats = _files.get(resolveFilesKey(normalized))?.truncatedRepeats
+  return repeats?.epoch === _compactedAt && sameStatIdentity(repeats.identity, statIdentity(normalized)) ? repeats.count : 0
+}
+
+/** The file's size and mtime, or undefined when its mtime is within one timestamp tick of now: a rewrite inside that tick can keep both, so such a stat cannot vouch for a count. */
+function trustedStatIdentity(normalized: string): StatIdentity | undefined {
+  const identity = statIdentity(normalized)
+  return identity !== undefined && Date.now() - identity.mtimeMs >= TIMESTAMP_TICK_SEC * 1000 ? identity : undefined
+}
+
+function sameStatIdentity(saved: StatIdentity | undefined, current: StatIdentity | undefined): boolean {
+  return saved !== undefined && current !== undefined && saved.size === current.size && saved.mtimeMs === current.mtimeMs
+}
+
+function servedRepeatsRecord(count: number, identity: StatIdentity | undefined): TruncatedRepeats {
+  return identity === undefined ? { epoch: _compactedAt, count } : { epoch: _compactedAt, count, identity }
 }
 
 /** Clear the truncation flag after a whole Read that the host delivered in full: the flag describes only the latest whole read, so the model now holds the file and a later whole Read is refused again. Only a flag that is set is touched; the merge with the disk copy (session_store.ts mergeFileEntry) takes the newer full-read stamp's view, so the clear survives a save from another process. */

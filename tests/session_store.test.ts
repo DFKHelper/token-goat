@@ -381,6 +381,15 @@ describe('wasTruncated merge-on-save follows the newer whole read on disk', () =
     const disk = JSON.parse(fs.readFileSync(sessionFile('sid-trunc-newer-mem'), 'utf8')) as SerializedSession
     expect(disk.files.find((f) => f.path === '/c.ts')?.wasTruncated).toBe(true)
   })
+
+  it('round-trips the cut-short repeat count with the stat identity it was taken against', () => {
+    const repeats = { epoch: 0, count: 2, identity: { size: 12, mtimeMs: 1_700_000_000_000 } }
+    importSessionState({ ...empty(), files: [file('/d.ts', 100, { wasTruncated: true, truncatedRepeats: repeats })] })
+    saveSessionState('sid-trunc-repeats-roundtrip')
+    importSessionState(empty())
+    loadSessionState('sid-trunc-repeats-roundtrip')
+    expect(exportSessionState().files.find((f) => f.path === '/d.ts')?.truncatedRepeats).toEqual(repeats)
+  })
 })
 
 describe('pendingLargeFileHints merge (consumed hints stay consumed)', () => {

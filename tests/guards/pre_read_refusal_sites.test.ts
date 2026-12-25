@@ -271,8 +271,10 @@ const NOT_YET_COVERED: Record<string, string> = {
   "!window.isExplicitSlice && fullReads >= 1 && /\\.(md|mdx|markdown|rst)$/i.test(basename) => readDedupDeny": "kind A: markdown re-read reached only with no snapshot; the post-read writes one, so a fixture must remove it (not driven this run)",
   "!window.isExplicitSlice && fullReads >= 1 && /\\.(json|jsonc|html|htm)$/i.test(basename) && rereadBytes >= 8192 => readDedupDeny": "kind A: reached only after the served-bytes check passes; the post-read records a whole first read as served, so a first read with no served record is needed (not driven this run)",
   "isSourceExt && fullReads >= 2 && !fileAlreadyDenied => readDedupDeny": "kind A: third whole read of a source file; the served-bytes check refuses the second read first, so this needs the same no-served-record fixture as the json line (not driven this run)",
-  "config.hints.reread_deny && !protectedRead && !knownChanged && !isSmallUnseenSlice && ((fullReads >= 1 && rereadBytes >= config.hints.reread_deny_min_bytes) || fullReads >= 2) && !fileAlreadyDenied => readDedupDeny": "kind A: generic whole re-read floor (51200 bytes default); same no-served-record fixture as the json line (not driven this run)",
+  "config.hints.reread_deny && !protectedRead && !knownChanged && !isSmallUnseenSlice && ((fullReads >= 1 && rereadBytes >= config.hints.reread_deny_min_bytes) || fullReads >= 2) && !fileAlreadyDenied && !truncatedSmallServed => readDedupDeny": "kind A: generic whole re-read floor (51200 bytes default); same no-served-record fixture as the json line (not driven this run)",
   "ftResult?.shouldBlock && !readOverridesFileTypeDeny(event, fileTypeExt, TEXT_FILE_TYPE_EXTS.has(fileTypeExt), onDisk) => denyOutput": "kind B: a file-type gate decided by the file's extension and content; test file tests/file_type_handler.test.ts (matched by the helper name, not run for this row)",
+  "unseen !== null => readDedupDeny": "driven by tests/hooks_read.test.ts 'cut-short small file' rows through preReadHandler: the generic re-read repeat past the first served read, which names the unseen lines",
+  "unseen !== null => readDedupDeny [2]": "driven by tests/hooks_read.test.ts 'cut-short small file' rows through preReadHandler: the doc/source-branch repeat (a .txt file) that names the unseen lines",
   // END NOT_YET_COVERED
 }
 

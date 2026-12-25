@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, bookFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -786,10 +786,26 @@ function exemptFromEarlyRefusal(event: HookEvent, normalized: string): boolean {
   return isUnseenWindow(window, getFileLineRanges(normalized), fullReads)
 }
 
-/** A whole Read of a file whose last whole Read the host cut short, on a file below hints.truncated_read_min_lines: the model never got the rest, so this Read is served rather than denied as already read. At or above the threshold the truncated redirect still applies. */
+/** A cut-short small file: its first repeat is served; past that, the Item 1 branch names the unseen lines. */
 function truncatedRereadPassesThrough(event: HookEvent, normalized: string): boolean {
-  if (readRequestedSliceWindow(event).isExplicitSlice || !wasFileTruncatedThisSession(normalized)) return false
-  return estimateTruncatedLineCount(normalized) < loadConfig().hints.truncated_read_min_lines
+  if (!wasFileTruncatedThisSession(normalized)) return false
+  if (estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines) return false
+  const window = readRequestedSliceWindow(event)
+  if (window.isExplicitSlice) return cutShortReadReachesUnseen(window, normalized)
+  return truncatedRepeatsServed(normalized) < 1 || truncatedUnseenRange(normalized) === null
+}
+
+/** The lines past the head the host delivered, or null when none is known or left unseen. */
+function truncatedUnseenRange(normalized: string): { start: number; end: number } | null {
+  const headEnd = mergeLineRanges(getFileLineRanges(normalized)).find(([start]) => start === 1)?.[1] ?? 0
+  const total = estimateTruncatedLineCount(normalized)
+  return headEnd >= 1 && Number.isFinite(total) && headEnd < total ? { start: headEnd + 1, end: total } : null
+}
+
+/** The deny for a repeat past the first served one: a command that reads the unseen lines as printed. */
+function truncatedRepeatDenyMessage(normalized: string, range: { start: number; end: number }): string {
+  const command = 'token-goat read ' + quotedArg(displaySafePath(normalized) + '::' + range.start + '-' + range.end)
+  return leadWithCommand(command, 'for the lines the host never showed', 'the same whole Read repeats the head it cut short')
 }
 
 /** A ranged read of a cut-short file, judged against the head the cut-short whole Read booked (the first merged line range from line 1; none booked is 0). A read ending inside that head asks for text the model already holds; one reaching past it names the unseen rest. */
@@ -1338,6 +1354,12 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         recordStat('session_hint', 0, 0)
         return readDedupDeny(truncatedReadDenyMessage(normalized))
       }
+      const unseen = truncatedUnseenRange(normalized)
+      if (unseen !== null) {
+        recordActualRead(event, normalized)
+        recordStat('session_hint', 0, 0)
+        return readDedupDeny(truncatedRepeatDenyMessage(normalized, unseen))
+      }
     }
 
     const sessionId = sessionStateKey(event)
@@ -1573,6 +1595,12 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           bookDenyIdentity('truncated')
           return readDedupDeny(truncatedReadDenyMessage(normalized))
         }
+        const unseen = truncatedUnseenRange(normalized)
+        if (unseen !== null) {
+          recordStat('session_hint', rereadCredit, savedTokensFromBytes(rereadCredit), undefined, 'reread-truncated-repeat-deny')
+          bookDenyIdentity('truncated-repeat')
+          return readDedupDeny(truncatedRepeatDenyMessage(normalized, unseen))
+        }
       }
 
       // Item 2: any .md/.mdx/.markdown/.rst already read this session is denied on 2nd+ read regardless of size Sliced/ranged reads (carrying offset/limit) are surgical already and are left alone. Also requires a prior *whole-file* read (fullReads >= 1): a file touched only by narrow slices so far has never actually been read in full, so this unranged read is its first real full read, not a re-read.
@@ -1617,7 +1645,9 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     }
 
     const hint = surgicalHint(normalized, basename, lineCountForSurgicalHint(normalized))
-    if (config.hints.reread_deny && !protectedRead && !knownChanged && !isSmallUnseenSlice && ((fullReads >= 1 && rereadBytes >= config.hints.reread_deny_min_bytes) || fullReads >= 2) && !fileAlreadyDenied) {
+    // Small cut-short file: its first repeat, or a ranged read past the head, is not a count-deny.
+    const truncatedSmallServed = wasFileTruncatedThisSession(normalized) && estimateTruncatedLineCount(normalized) < config.hints.truncated_read_min_lines && (window.isExplicitSlice ? cutShortReadReachesUnseen(window, normalized) : truncatedRepeatsServed(normalized) < 1)
+    if (config.hints.reread_deny && !protectedRead && !knownChanged && !isSmallUnseenSlice && ((fullReads >= 1 && rereadBytes >= config.hints.reread_deny_min_bytes) || fullReads >= 2) && !fileAlreadyDenied && !truncatedSmallServed) {
       if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
       markHintShown(fileRereadDenyKey)
       recordStat('session_hint', rereadCredit, savedTokensFromBytes(rereadCredit), undefined, 'reread-count-deny')

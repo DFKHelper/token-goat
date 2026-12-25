@@ -44,8 +44,8 @@ import { postReadHandler } from '../src/hooks_read_post.js'
 import { buildLineDiff, loadSnapshotDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
-import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
-import { hasImageProbe, normalizeImageProbePath, recordImageProbe, saveSessionState, sessionSidecarPath, SESSIONS_SUBDIR } from '../src/session_store.js'
+import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordFileEdit, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
+import { hasImageProbe, normalizeImageProbePath, recordImageProbe, loadSessionState, saveSessionState, sessionSidecarPath, SESSIONS_SUBDIR } from '../src/session_store.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
 import { storeCompact, setSkillOutputsDirForTesting, contentHash } from '../src/skill_cache.js'
 import { compactPathFor, writeCompact } from '../src/doc_compact.js'
@@ -884,6 +884,144 @@ ${content}` },
       const result = preReadHandler(readEvent(p))
       expect(result.hookType).toBe('deny')
       if (result.hookType === 'deny') expect(result.message).toContain('unchanged since last read')
+    })
+  })
+
+  describe('cut-short small file: the repeat after the first is redirected to the unseen range', () => {
+    afterEach(() => {
+      invalidateConfigCache()
+      try {
+        fs.unlinkSync(_testConfigPath)
+      } catch {
+        // ok -- may not exist
+      }
+    })
+
+    const SIX_LINES = 'a\nb\nc\nd\ne\nf\n'
+
+    function cutFile(): string {
+      const p = path.join(os.tmpdir(), `tg-cut-${process.pid}-${Math.random().toString(36).slice(2)}.txt`)
+      fs.writeFileSync(p, SIX_LINES)
+      // Stamp now, not at the first pre-read: a later stamp moves mtime after the cut-short read recorded its identity.
+      stampBeforeFirstRead(p)
+      tmpFiles.push(p)
+      return p
+    }
+
+    // The host showed lines 1-2 of six, numbered the way the Read tool numbers them.
+    function cutWholeRead(p: string): void {
+      const head = SIX_LINES.split('\n').slice(0, 2).map((line, i) => `${String(i + 1).padStart(6)}\t${line}`).join('\n')
+      postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: undefined, raw: { tool_response: `${HARNESS_TRUNCATION_NOTICE}\n${head}` } })
+    }
+
+    function copilotWholeView(p: string): HookEvent {
+      return buildEvent('pre_tool_use', normalizePayload({ tool_name: 'view', tool_input: { path: p }, session_id: 'test' }, 'copilot_cli'))
+    }
+
+    function copilotCutView(p: string): void {
+      const head = SIX_LINES.split('\n').slice(0, 2).map((line, i) => `${String(i + 1).padStart(6)}\t${line}`).join('\n')
+      postReadHandler(buildEvent('post_tool_use', normalizePayload({ tool_name: 'view', tool_input: { path: p }, tool_response: `${HARNESS_TRUNCATION_NOTICE}\n${head}`, session_id: 'test' }, 'copilot_cli')))
+    }
+
+    function setup(): void {
+      const cfg = defaultConfig()
+      cfg.hints.protect_recent_reads = 0
+      cfg.hints.truncated_read_min_lines = 1000
+      saveConfig(cfg)
+    }
+
+    it('Claude Code: the first repeat is served, the next whole Read is redirected to the unseen lines 3-6', () => {
+      setup()
+      const p = cutFile()
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      cutWholeRead(p)
+      const third = preReadHandler(readEvent(p))
+      expect(third.hookType).toBe('deny')
+      if (third.hookType === 'deny') {
+        expect(third.message).toContain('token-goat read')
+        expect(third.message).toContain('3-6')
+      }
+    })
+
+    it('a ranged read of the unseen rest is never refused, even after the redirect', () => {
+      setup()
+      const p = cutFile()
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).toBe('deny')
+      expect(preReadHandler(readEventWithRange(p, 3, 4)).hookType).not.toBe('deny')
+    })
+
+    it('an edit resets the count: the first repeat after it is served again', () => {
+      setup()
+      const p = cutFile()
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).toBe('deny')
+      recordFileEdit(p)
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).toBe('deny')
+    })
+
+    it('Copilot CLI view payload: the same first-repeat-served then redirect sequence holds', () => {
+      setup()
+      const p = cutFile()
+      copilotCutView(p)
+      expect(preReadHandler(copilotWholeView(p)).hookType).not.toBe('deny')
+      copilotCutView(p)
+      const third = preReadHandler(copilotWholeView(p))
+      expect(third.hookType).toBe('deny')
+      if (third.hookType === 'deny') expect(third.message).toContain('3-6')
+    })
+
+    it('a compaction starts the count over: the first repeat after it is served', () => {
+      setup()
+      const p = cutFile()
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).toBe('deny')
+      markCompacted()
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+    })
+
+    it('a change on disk outside the Edit tool starts the count over: the first repeat after it is served', () => {
+      setup()
+      const p = cutFile()
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).toBe('deny')
+      fs.writeFileSync(p, 'a\nb\nc\nd\ne\nf\ng\nh\n')
+      const past = new Date(Date.now() - 30_000)
+      fs.utimesSync(p, past, past)
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+    })
+
+    it('a subagent cut-short read does not use up the main session repeat count', () => {
+      setup()
+      const p = cutFile()
+      cutWholeRead(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      const subCut = (): void => {
+        const head = SIX_LINES.split('\n').slice(0, 2).map((line, i) => `${String(i + 1).padStart(6)}\t${line}`).join('\n')
+        postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: 'sub-w148', raw: { tool_response: `${HARNESS_TRUNCATION_NOTICE}\n${head}` } })
+      }
+      // Each hook event loads its own session state (relay.ts), so the subagent's cut-short reads live under its own key.
+      saveSessionState('test')
+      loadSessionState('test:agent:sub-w148')
+      subCut()
+      subCut()
+      saveSessionState('test:agent:sub-w148')
+      loadSessionState('test')
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
     })
   })
 

@@ -450,6 +450,34 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'truncatedUnseenRange',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'Returns a {start, end} pair of line numbers (or null) for the unseen rest of a cut-short Read; shortens no string.',
+    },
+  ],
+  [
+    'truncatedRepeatDenyMessage',
+    {
+      bucket: 'read-tool-or-transcript-content-not-in-scope-of-the-tool-output-redaction-boundary',
+      reason: 'Builds the Read-tool deny naming a path and two line numbers for the unseen rest; no tool-output text reaches it.',
+    },
+  ],
+  [
+    'truncatedRepeatsServed',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'Returns the epoch-scoped repeat count (a number) for one file entry; shortens no string.',
+    },
+  ],
+  [
+    'parseTruncatedRepeats',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'Parses an epoch and a count (numbers) from the saved FileEntry; no free text is read or cut.',
+    },
+  ],
+  [
     'capReceipts',
     {
       bucket: 'shortens-a-count-or-a-digest-not-free-text',
