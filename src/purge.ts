@@ -14,7 +14,7 @@ import { emitErr } from './emit.js'
 import { stringLiterals } from './hook_guard.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { foldPath } from './path_containment.js'
-import { KNOWN_DATA_NAMES, PROOF_FILE_NAMES } from './paths.js'
+import { isKnownDataName, PROOF_FILE_NAMES } from './paths.js'
 import { removeFileInScope } from './util.js'
 
 export interface PurgeResult {
@@ -149,7 +149,7 @@ function purgeKnownNames(
   let touched = false
   const others: string[] = []
   for (const entry of entries) {
-    if (!KNOWN_DATA_NAMES.has(entry.name)) {
+    if (!isKnownDataName(entry.name)) {
       others.push(entry.name)
       continue
     }

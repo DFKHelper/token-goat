@@ -169,6 +169,33 @@ describe('purgeDataDirectories with a root from a variable', () => {
     expect(result.kept?.some((k) => k.path === data && k.reason.includes('notes.txt'))).toBe(true)
   })
 
+  it('removes every top-level name token-goat writes and keeps only the user file beside them', () => {
+    const { data } = variableRoots()
+    const dirs = new Set(['projects', 'models', 'cache', 'recovery_pairs', 'web_cache', 'vscode-dedupe', 'queue', 'probe', 'sessions', 'session_snapshots', 'ocr-cache', 'image_shrink_cache', 'bash_repair', 'native', 'bash_outputs', 'web_outputs', 'content', 'doc_compacts'])
+    for (const name of KNOWN_DATA_NAMES) {
+      if (dirs.has(name)) seed(path.join(data, name), 'x.txt', 1)
+      else seed(data, name, 1)
+    }
+    seed(data, 'notes.txt', 10)
+
+    // An empty scan: the host configs of this machine are not read, so the hook targets under native/ are not kept by a config.
+    purgeDataDirectories({ configs: [], ambiguous: [] })
+
+    expect(fs.readdirSync(data)).toEqual(['notes.txt'])
+  })
+
+  it('removes a database sidecar and a prefixed marker, and keeps a user file that only resembles one', () => {
+    const { data } = variableRoots()
+    seed(data, 'global.db', 30)
+    seed(data, 'global.db-wal', 5)
+    seed(data, 'hook-server.key', 5)
+    seed(data, 'worker-notes.txt', 10)
+
+    purgeDataDirectories({ configs: [], ambiguous: [] })
+
+    expect(fs.readdirSync(data)).toEqual(['worker-notes.txt'])
+  })
+
   it('names at most five kept entries, then a count of the rest', () => {
     const { data } = variableRoots()
     seed(data, 'global.db', 30)
@@ -251,6 +278,30 @@ describe('purgeDataDirectories with a root from a variable', () => {
     expect(written.size).toBeGreaterThan(10)
     expect([...written].filter((name) => !KNOWN_DATA_NAMES.has(name))).toEqual([])
     expect(KNOWN_DATA_NAMES.has(INSTALL_ID_FILE)).toBe(true)
+  })
+
+  // The scan above reads only literal arguments, so a name joined to a data root through a variable (`join(dir, 'worker.pid')`) is missed. These producers are listed by hand: each file must still write its literal, and each name must be on the list.
+  it('lists every name a variable-joined producer writes under a data root', () => {
+    const producers: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ['src/worker_lifecycle.ts', ['worker.pid', 'worker.stamp', 'worker-cooldown.json', 'worker-errors.log', 'worker-healthcheck.marker']],
+      ['src/worker.ts', ['worker-rss-handoff.json']],
+      ['src/hook_ipc.ts', ['hook-server.key']],
+      ['src/stats.ts', ['stats-write-failed.marker', 'stats-write-failed.log']],
+      ['src/db_write_marks.ts', ['lock-holders.log']],
+      ['src/doc_compact.ts', ['doc_compacts']],
+      ['src/bash_output_cache.ts', ['bash_outputs']],
+      ['src/disk_cache.ts', ['web_outputs']],
+      ['src/content_store.ts', ['content']],
+    ]
+    const missing: string[] = []
+    for (const [file, names] of producers) {
+      const text = fs.readFileSync(path.resolve(process.cwd(), file), 'utf8')
+      for (const name of names) {
+        if (!text.includes(`'${name}'`)) missing.push(`${file} no longer writes '${name}'`)
+        if (!KNOWN_DATA_NAMES.has(name)) missing.push(`'${name}' (${file}) is not on KNOWN_DATA_NAMES`)
+      }
+    }
+    expect(missing).toEqual([])
   })
 })
 
