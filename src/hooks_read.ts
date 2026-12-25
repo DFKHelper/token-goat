@@ -1050,6 +1050,10 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     }
   }
 
+  // One snapshot diff per hook run: the markdown intercept and the ranged-read check below both ask for it on the same file.
+  let snapDiffMemo: ReturnType<typeof loadSnapshotDiff> | undefined
+  const snapshotDiffOnce = (): ReturnType<typeof loadSnapshotDiff> => (snapDiffMemo ??= loadSnapshotDiff(sessionStateKey(event), normalized, basename))
+
   // Markdown large-file intercept
   const isMarkdown = /\.(md|mdx|markdown|rst)$/i.test(basename)
   // Grep's operation is a search over the file's content, not a read of the whole file — the heading-tree deny/hint below only makes sense for an actual Read, so Grep is exempt from this intercept (same rationale as the doc-compact and notebook exemptions above).
@@ -1141,7 +1145,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         const lastSize = getSessionFileEntry(normalized)?.sizeBytes
         // A moved size proves a change even when the snapshot is over 50 KB and cannot be diffed.
         const sizeMoved = lastSize !== undefined && (statSize(hostPathOfIndexKey(normalized)) ?? lastSize) !== lastSize
-        const changedSinceRead = alreadyRead && (sizeMoved || loadSnapshotDiff(sessionStateKey(event), normalized, basename).kind === 'diff')
+        const changedSinceRead = alreadyRead && (sizeMoved || snapshotDiffOnce().kind === 'diff')
         if ((alreadyRead && !cutShortRest) || tooLargeForFirstRead || firstReadSymbolDeny) {
           if (firstReadSymbolDeny) {
             recordStat('session_hint', 0, 0)
@@ -1159,7 +1163,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
           // A genuinely-first read that's blocked outright (tooLargeForFirstRead, not alreadyRead) never actually happened, so don't record it against re-read dedup -- mirrors the generic large-file path's same rule further below. Otherwise a retry (offset/limit) on the same file hits the "already read this session" 2nd-read deny instead of this same heading-tree guidance, which a genuinely-unread file should still get. A deny that IS because of a real prior read (alreadyRead) still records, same as every other re-read-deny branch in this file, and preReadHandler takes that record back when the deny hands over neither the file nor a diff of it.
           if (alreadyRead) {
             // A genuine re-read of a large markdown file: prefer the same unchanged/diff snapshot machinery the isDocDiffable block further below uses, rather than re-emitting the (roughly 1.1KB median) heading tree that says nothing new. This branch is otherwise unreachable for markdown files large enough to trip the heading-tree intercept, since that intercept returns before isDocDiffable runs. Reuses that block's exact message shapes so the session-audit census (DENY_TEMPLATES in session_audit.ts) recognizes them as doc_unchanged_deny/doc_diff_deny rather than a new, invisible shape. recordStat stays session_hint/0 on every branch here (never diff_hint with a byte credit, unlike the isDocDiffable block) because these heading-tree denies are measured to be frequently routed around by a shell re-read anyway, so crediting withheld bytes would book a saving this path cannot back up.
-            const snapDiff = loadSnapshotDiff(sessionStateKey(event), normalized, basename)
+            const snapDiff = snapshotDiffOnce()
             if (snapDiff.kind === 'unchanged') {
               if (isHermesWholeFileRead(event)) return hermesRereadPassFor(event, normalized)
               recordActualRead(event, normalized)
@@ -1468,8 +1472,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         const containing = prevRanges.find(([s, e]) => s <= start && e >= end)
         if (containing !== undefined) {
           // A prior overlapping range only proves this span was served before, never that it still matches disk: an edit outside this session (another tool, another process, the user's own editor) can land between the two reads with nothing here to observe it. Reuse the same snapshot-fingerprint mechanism the whole-file "unchanged since last read" check above relies on rather than trusting the recorded range alone; only a confirmed byte-for-byte match denies.
-          const snapDiff = loadSnapshotDiff(sessionStateKey(event), normalized, basename)
-          const denyRangeReread = (): HookOutput => {
+          const snapDiff = snapshotDiffOnce()
+          const denyRangeReread =(): HookOutput => {
             markHintShown(fileRereadDenyKey)
             lockReadRange(rangeKey, [start, end], rangeIdentity ?? statIdentity(normalized))
             const blocked = counterfactualCredit(rereadCreditBasis)

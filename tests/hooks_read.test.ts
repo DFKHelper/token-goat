@@ -25,6 +25,15 @@ vi.mock('../src/index_reader.js', async (importOriginal) => {
   }
 })
 
+// Pass-through spy: lets a test count the snapshot diffs one hook run asks for, without changing what they return.
+vi.mock('../src/hooks_read_slice.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>()
+  return {
+    ...original,
+    loadSnapshotDiff: vi.fn(original['loadSnapshotDiff'] as (...args: unknown[]) => unknown),
+  }
+})
+
 const _testConfigPath = tempConfigPath('tg-hooks-read-config-test.toml')
 
 import type { HookEvent } from '../src/hook_registry.js'
@@ -32,7 +41,7 @@ import { logHintEmission, resolvePendingHintsForEvent } from '../src/hint_stats.
 import type { HookOutput } from '../src/types.js'
 import { preReadHandler, witnessedFact } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
-import { buildLineDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
+import { buildLineDiff, loadSnapshotDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
@@ -895,6 +904,25 @@ ${content}` },
 
     expect(preReadHandler(readEventWithRange(p, 1, 10)).hookType).toBe('deny')
     expect(preReadHandler(readEventWithRange(p, 30, 10)).hookType).not.toBe('deny')
+  })
+
+  it('a changed large markdown file is checked against its snapshot once per hook run', () => {
+    const cfg = defaultConfig()
+    cfg.hints.protect_recent_reads = 0
+    saveConfig(cfg)
+
+    const lines = Array.from({ length: 60 }, (_, i) => (i % 20 === 0 ? `## Part ${i / 20 + 1}` : `Line ${i + 1} of the file, padded so the whole document clears the markdown size threshold.`))
+    const p = path.join(os.tmpdir(), `tg-read-${process.pid}-${Math.random().toString(36).slice(2)}.md`)
+    fs.writeFileSync(p, lines.join('\n') + '\n')
+    tmpFiles.push(p)
+    expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+    postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: undefined, raw: { tool_response: lines.join('\n') + '\n' } })
+    // Same size, so the size check cannot answer and the snapshot diff is the only evidence of the change.
+    fs.writeFileSync(p, lines.map((l) => l.replace('Line 2 ', 'Line 9 ')).join('\n') + '\n')
+
+    vi.mocked(loadSnapshotDiff).mockClear()
+    preReadHandler(readEvent(p))
+    expect(vi.mocked(loadSnapshotDiff).mock.calls.length).toBe(1)
   })
 
   // Regression: the generic re-read-dedup fallback (non-doc/non-source-diffable files, e.g. .bin) has its own, textually-identical truncation deny ("Item 1" inside `if (config.hints.reread_deny)`), a separate call site from the doc/source diff-on-reread branch above. It must be gated by the same hints.truncated_read_min_lines threshold, not left unconditional.
