@@ -253,6 +253,13 @@ function sessionArtifactRecall(rawPath: string): string {
   return 'Use `token-goat bash-output --file ' + quotedArg(filePath) + ' --tail 50` (or `--grep PATTERN`) to read a slice instead of the full file.'
 }
 
+/** The refusal of a cut-short saved result: the unseen lines as `--lines`, since `--tail` cannot reach a middle the host skipped. */
+function unseenArtifactRecall(normalized: string): string {
+  const unseen = truncatedUnseenRange(normalized)
+  if (unseen === null) return sessionArtifactRecall(normalized)
+  return 'Use `token-goat bash-output --file ' + quotedArg(displaySafePath(normalized)) + ' --lines ' + unseen.start + '-' + unseen.end + '` to read the lines the host never showed.'
+}
+
 /** Recall pointer for prior output of a file served earlier this session. */
 function priorOutputRecallHint(normalized: string): string {
   const ids = getFileServedOutputs(normalized)
@@ -1285,7 +1292,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         recordActualRead(event, normalized)
         recordStat('session_hint', 0, 0)
         return readDedupDeny(
-          'File was truncated on last read. ' + sessionArtifactRecall(normalized),
+          'File was truncated on last read. ' + unseenArtifactRecall(normalized),
         )
       }
       const artifactSessionId = sessionStateKey(event)

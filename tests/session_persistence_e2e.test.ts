@@ -478,3 +478,29 @@ describe('a cut-short whole Read repeat count survives the process boundary', ()
     expect(afterChange.stdout).not.toMatch(/"decision":"block"/)
   })
 })
+
+describe('a cut-short saved result names the unseen lines across processes', () => {
+  it('the refusal of a repeat read of a cut-short task output names the lines the host never showed', () => {
+    const dir = path.join(repo, 'tasks')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'cutart0001.output')
+    const body = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+    const past = (Date.now() - 60_000) / 1000
+    fs.writeFileSync(file, body)
+    fs.utimesSync(file, past, past)
+    const shown = body.split('\n').slice(0, 20).map((line, i) => `${String(i + 1).padStart(6)}\t${line}`).join('\n')
+    const marker = `[Truncated: PARTIAL view - ${file}: showing lines 1-20 of 60 total (cap 25000). Call Read with offset=21 limit=40 for the next page.]`
+    const cutResponse = { content: `${marker}\n${shown}` }
+    const readPayload = { session_id: 'e2e-cut-artifact', tool_name: 'Read', tool_input: { file_path: file } }
+
+    expect(runHook('pre_tool_use', readPayload).status).toBe(0)
+    expect(runHook('post_tool_use', { ...readPayload, tool_response: cutResponse }).status).toBe(0)
+    // The first refusal after the cut-short read carries the full reason; a repeat only points back at it.
+    const refused = runHook('pre_tool_use', readPayload)
+    expect(refused.status).toBe(0)
+    const parsed = JSON.parse(refused.stdout) as { decision?: string; reason?: string }
+    expect(parsed.decision).toBe('block')
+    expect(parsed.reason).toContain('--lines 21-60')
+    expect(parsed.reason).not.toContain('--tail 50')
+  })
+})
