@@ -95,7 +95,7 @@
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/kimi_install.ts": {
-    "reads": 1,
+    "reads": 3,
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
