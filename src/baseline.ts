@@ -184,8 +184,10 @@ function excludedCte(excluded: readonly ExcludedSymbol[]): string {
 }
 
 /** The exact SQL {@link fetchTopSymbols} runs, exported so its query plan can be asserted against the shipping string rather than a copy retyped in a test -- a copy would keep passing while production silently regressed. See tests/baseline_top_symbols_plan.test.ts. */
-export function buildTopSymbolsSql(excluded: readonly ExcludedSymbol[] = []): string {
+export function buildTopSymbolsSql(rootDir: string, excluded: readonly ExcludedSymbol[] = []): string {
   const { clause } = projectScopeClause('s.file_path')
+  // The test-folder rules judge the path below the project root (the scope prefix is root plus a slash), never the absolute path: a project under a folder named tests would otherwise lose every symbol.
+  const relStart = projectScopeClause('s.file_path').params(rootDir)[0].length + 1
   const refScope = projectScopeClause('r.file_path')
   // The ref-credit join below turns the symbols read into a left-deep join the planner would otherwise start with a full scan of; pin the same path index projectScopeClause's expression matches.
   const symbolsPathIndex = isCaseInsensitiveFs() ? 'idx_symbols_file_folded' : 'idx_symbols_file'
@@ -212,9 +214,9 @@ export function buildTopSymbolsSql(excluded: readonly ExcludedSymbol[] = []): st
                  FROM symbols s INDEXED BY ${symbolsPathIndex}
                  WHERE s.kind IN ('class', 'function', 'interface') AND ${clause}
                    AND LENGTH(s.name) >= 4
-                   AND s.file_path NOT LIKE '%/tests/%' ESCAPE '\\'
-                   AND s.file_path NOT LIKE '%/test/%' ESCAPE '\\'
-                   AND s.file_path NOT LIKE '%/__tests__/%' ESCAPE '\\'
+                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/tests/%' ESCAPE '\\'
+                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/test/%' ESCAPE '\\'
+                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/__tests__/%' ESCAPE '\\'
                    AND s.file_path NOT LIKE '%/spec/%' ESCAPE '\\'
                    AND s.file_path NOT LIKE '%.test.%'
                    AND s.file_path NOT LIKE '%.spec.%'
@@ -246,7 +248,7 @@ function fetchTopSymbols(limit: number, dbPath: string, rootDir: string): { symb
     // Bind order follows the SQL text: the symbols filter's bounds, then the refs aggregate's.
     const bounds = projectScopeClause('file_path').params(rootDir)
     const excluded = filePrivateExclusions(db, rootDir)
-    const rows = db.prepare(buildTopSymbolsSql(excluded)).all(...bounds, ...bounds, limit) as TopSymbolRow[]
+    const rows = db.prepare(buildTopSymbolsSql(rootDir, excluded)).all(...bounds, ...bounds, limit) as TopSymbolRow[]
     const symbols = rows.map((r) => ({
       filePath: r.file_path,
       name: r.name,
