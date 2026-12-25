@@ -7,6 +7,7 @@ import { ownProjectScope } from './nested_worktrees.js'
 import { normalizePath } from './paths.js'
 import { resolveProjectRoot } from './project.js'
 import { findSpecSeparator } from './read_commands.js'
+import { dropDeniedRows } from './read_deny.js'
 import { pathEqClause as pathEq } from './sql_path.js'
 import { foldPath } from './util.js'
 import { resolveQualifiedSpec, type SymbolResolution } from './read_spec.js'
@@ -245,7 +246,7 @@ export function queryCallGraphCallers(
     LIMIT ?
   `
   const db = getReadDb(dbPath)
-  return db.prepare(sql).all(...params, limit) as CallerEntry[]
+  return dropDeniedRows(db.prepare(sql).all(...params, limit) as CallerEntry[], (c) => c.file)
 }
 
 /** True when `fp` has its own symbol definition named `name`. */
@@ -319,7 +320,7 @@ export function resolveCallers(name: string, limit?: number, filePath?: string, 
   const getSyms = buildFileSymCache()
   const scoped = filePath === undefined ? narrowRefsToDef(refs, def) : scopeRefsToDefinition(refs, name, filePath, getSyms, def)
 
-  return scoped.map((ref) => {
+  const callers = scoped.map((ref) => {
     const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)
     return {
       caller: enc?.name ?? '(module scope)',
@@ -328,6 +329,7 @@ export function resolveCallers(name: string, limit?: number, filePath?: string, 
       line: ref.line,
     }
   })
+  return dropDeniedRows(callers, (c) => c.file)
 }
 
 /** Deterministic tiebreak for impact-hop entries: primary key is hop distance, secondary key is symbol name alphabetical. */

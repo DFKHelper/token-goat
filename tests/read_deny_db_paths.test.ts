@@ -117,6 +117,20 @@ describe('mixed results', () => {
   })
 })
 
+describe('callers and call-chain list no caller from a denied file', () => {
+  // The caller `use_hiddenFn` sits in secrets/hidden.ts; its body holds no SECRET, so only the name proves the omission.
+  it.each([
+    ['callers', ['callers', 'hiddenFn'], ['callers', 'visibleFn'], 'use_visibleFn'],
+    ['call-chain', ['call-chain', 'hiddenFn'], ['call-chain', 'visibleFn'], 'use_visibleFn'],
+  ])('%s omits the denied caller and keeps the allowed one', (_name, denied, open, shows) => {
+    const hidden = cli(denied)
+    expect(`${hidden.stdout}${hidden.stderr}`).not.toContain('use_hiddenFn')
+    expect(hidden.stderr).toContain('omitted:')
+    const visible = cli(open)
+    expect(visible.stdout).toContain(shows)
+  })
+})
+
 describe('in-process emitters', () => {
   it('resolveBody refuses an indented stored body of a denied file without a disk read', async () => {
     const { resolveBody } = await import('../src/read_commands.js')

@@ -14,7 +14,7 @@ import { fenceUntrustedOcrText } from './injection_scan.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import { scanAndRecord, injectionFencingEnabled } from './untrusted_fence.js'
 import { out, CliError } from './cli.js'
-import { runExit } from './cli_dispatch.js'
+import { requireNonNegativeInt, runExit } from './cli_dispatch.js'
 import { cmdFetchImage } from './config_commands.js'
 import { cmdScreenshot } from './cli_diagnostics.js'
 import {
@@ -208,7 +208,7 @@ export async function cmdImageDiff(
   fileB: string,
   opts: { tolerance?: string; json?: boolean } = {},
 ) {
-  const tolerance = opts.tolerance !== undefined ? parseInt(opts.tolerance, 10) : 0
+  const tolerance = opts.tolerance !== undefined ? requireNonNegativeInt('--tolerance', opts.tolerance) : 0
   const result = await diffImages(fileA, fileB, { tolerance })
 
   if (opts.json === true) {
