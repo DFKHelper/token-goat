@@ -192,7 +192,7 @@ export interface CallerEntry {
 }
 
 /** A bounded, ordered caller lookup over the indexed caller/callee matrix. */
-export function queryCallGraphCallers(
+export function scanCallGraphCallers(
   opts: {
     name: string
     filePath?: string
@@ -246,7 +246,12 @@ export function queryCallGraphCallers(
     LIMIT ?
   `
   const db = getReadDb(dbPath)
-  return dropDeniedRows(db.prepare(sql).all(...params, limit) as CallerEntry[], (c) => c.file)
+  return db.prepare(sql).all(...params, limit) as CallerEntry[]
+}
+
+/** The callers the read rules let through: the scan's rows without those of a denied file. */
+export function queryCallGraphCallers(opts: Parameters<typeof scanCallGraphCallers>[0], dbPath: string = globalDbPath()): CallerEntry[] {
+  return dropDeniedRows(scanCallGraphCallers(opts, dbPath), (c) => c.file)
 }
 
 /** True when `fp` has its own symbol definition named `name`. */
@@ -310,11 +315,13 @@ function soleDefinitionIn(name: string, filePath: string): SymbolEntry | undefin
 }
 
 /** Resolves callers of a symbol. */
-export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry): CallerEntry[] {
+export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry, report?: { scannedRows: number }): CallerEntry[] {
   const resolvedRootDir = rootDir ?? resolveProjectRoot({ project: process.cwd() })
   const queryLimit = excludeTests === true ? UNBOUNDED_REF_LIMIT : (limit ?? 500)
   if (filePath === undefined && def === undefined) {
-    return queryCallGraphCallers({ name, limit: queryLimit, rootDir: resolvedRootDir })
+    const rows = scanCallGraphCallers({ name, limit: queryLimit, rootDir: resolvedRootDir })
+    if (report !== undefined) report.scannedRows = rows.length
+    return dropDeniedRows(rows, (c) => c.file)
   }
   const refs = queryRefs({ name, limit: queryLimit, rootDir: resolvedRootDir })
   const getSyms = buildFileSymCache()
@@ -329,6 +336,8 @@ export function resolveCallers(name: string, limit?: number, filePath?: string, 
       line: ref.line,
     }
   })
+  // report.scannedRows is the window's row count before the read rules drop a denied file's rows; the caller reads it to tell a cut list from a short one.
+  if (report !== undefined) report.scannedRows = callers.length
   return dropDeniedRows(callers, (c) => c.file)
 }
 

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
+import { runCallers } from '../src/graph_commands.js'
 import { normalizePath } from '../src/paths.js'
 import { runDead, runScope, runTypes } from '../src/graph_inspection.js'
 import { resetReadDenyCache } from '../src/read_deny.js'
@@ -160,5 +161,32 @@ describe('types drops denied class rows that read as a type', () => {
     expect(r.out).toContain('ShownModel')
     expect(r.out).not.toContain('HiddenModel')
     expect(r.out).not.toContain('secret.ts')
+  })
+})
+
+describe('callers cut at the limit with a denied row in the probe window', () => {
+  function addRef(file: string, line: number): void {
+    getDb(globalDbPath())
+      .prepare('INSERT INTO refs (file_path, name, line, col, context) VALUES (?, ?, ?, ?, ?)')
+      .run(`${normalizePath(root)}/${file}`, 'target', line, 1, 'target()')
+  }
+
+  beforeEach(() => {
+    addSym('src/ok.ts', 'target', 'function', 'function target() {}')
+    // Ordered by file path: the denied row sorts first, so it fills one slot of the limit+1 probe window.
+    addRef('vault/secret.ts', 1)
+    addRef('wa/a.ts', 2)
+    addRef('wb/b.ts', 3)
+    addRef('wc/c.ts', 4)
+  })
+
+  it('says the list was cut at the limit and names no denied file', () => {
+    const r = capture(() => runCallers({ symbol: 'target', limit: 2 }))
+    expect(r.code).toBe(0)
+    expect(r.err).toContain('Showing the first 2 of')
+    expect(r.out).toContain('wa/a.ts')
+    expect(r.out).toContain('wb/b.ts')
+    // The [tg] omitted line (noteOmitted) names the denied path by existing contract; the cut notice itself must not.
+    expect(r.err).not.toMatch(/Showing[^\n]*secret/)
   })
 })

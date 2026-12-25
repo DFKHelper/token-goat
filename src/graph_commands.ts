@@ -106,8 +106,10 @@ export function runCallers(opts: CallersOptions): number {
 
   const unbounded = opts.excludeTests === true || opts.grep !== undefined || fileHint !== undefined
   const requestedLimit = opts.limit ?? DEFAULT_REF_QUERY_LIMIT
-  const probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def)
-  const sqlTruncated = !unbounded && probed.length > requestedLimit
+  const report = { scannedRows: 0 }
+  const probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
+  // The probe count is taken before the read rules drop a denied file's rows, so a denied row in the window cannot hide that the list was cut.
+  const sqlTruncated = !unbounded && report.scannedRows > requestedLimit
   const resolved = sqlTruncated ? probed.slice(0, requestedLimit) : probed
 
   const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
