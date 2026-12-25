@@ -865,7 +865,7 @@
     "reason": "own state: token-goat pid, lock, shim and config files"
   },
   "util_config.ts": {
-    "reads": 5,
+    "reads": 2,
     "accessors": 0,
     "reason": "own state: token-goat pid, lock, shim and config files"
   },

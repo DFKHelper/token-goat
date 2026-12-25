@@ -5,7 +5,9 @@ import * as path from 'node:path'
 
 import { removeCreatedBackups } from './bridges/created_configs.js'
 import { assertWriteInScope } from './bridges/project_scope_guard.js'
-import { atomicWriteText, backupFile, ensureDirSync } from './util.js'
+import { decodeUserText, type UserText } from './encoding.js'
+import { echoedValue } from './hint_suggestion_guard.js'
+import { atomicWriteBytes, atomicWriteText, backupFile, ensureDirSync } from './util.js'
 
 /** One hook entry as stored in a harness's `[[hooks.<Event>]]`/`hooks.<event>[]` config shape -- the minimal fields {@link stripOwnHooksFromMap} needs. */
 export interface HookEntryLike {
@@ -115,12 +117,9 @@ function detectEol(text: string): '\r\n' | '\n' {
 
 /** Shared by install.ts's `stripClaudeMdBlock` and codex_install.ts's `stripAgentsBlock`: remove a delimited block (everything from `beginMarker` through the end of `endMarker`, inclusive) from the file at `p`. Returns false without writing when the file can't be read or the markers aren't found in order. Collapses the surrounding whitespace so removing the block doesn't leave a run of blank lines behind. */
 export function stripDelimitedBlock(p: string, beginMarker: string, endMarker: string, keepBackups = false): boolean {
-  let existing: string
-  try {
-    existing = readFileSync(p, 'utf8')
-  } catch {
-    return false
-  }
+  const user = readUserText(p)
+  if (user === undefined) return false
+  const existing = user.text
 
   const beginIdx = existing.indexOf(beginMarker)
   const endIdx = existing.indexOf(endMarker)
@@ -139,8 +138,9 @@ export function stripDelimitedBlock(p: string, beginMarker: string, endMarker: s
     next = after
   }
 
+  const bytes = user.encode(next)
   backupFile(p)
-  atomicWriteText(p, keepBom(existing, next))
+  atomicWriteBytes(p, bytes)
   if (!keepBackups) removeCreatedBackups(p)
   return true
 }
@@ -148,12 +148,9 @@ export function stripDelimitedBlock(p: string, beginMarker: string, endMarker: s
 /** Shared by install.ts's `writeClaudeMdBlock` and codex_install.ts's `writeAgentsBlock`: insert or update a delimited block in the file at `p`. */
 export function upsertDelimitedBlock(p: string, beginMarker: string, endMarker: string, blockText: string): boolean {
   assertWriteInScope(p)
-  let existing: string
-  try {
-    existing = readFileSync(p, 'utf8')
-  } catch {
-    existing = ''
-  }
+  const user = readUserText(p)
+  if (user === undefined) throw unreadable(p)
+  const existing = user.text
   const eol = detectEol(existing)
   const block = eol === '\n' ? blockText : blockText.replace(/\r?\n/g, eol)
 
@@ -165,51 +162,56 @@ export function upsertDelimitedBlock(p: string, beginMarker: string, endMarker: 
     const after = existing.slice(endIdx + endMarker.length)
     const current = existing.slice(beginIdx, endIdx + endMarker.length)
     if (current === block) return false
+    const edited = user.encode(`${before}${block}${after}`)
     ensureDirSync(path.dirname(p))
     backupFile(p)
-    atomicWriteText(p, `${before}${block}${after}`)
+    atomicWriteBytes(p, edited)
     return true
   }
 
   const trimmed = existing.replace(/\s+$/, '')
   const next = trimmed.length > 0 ? `${trimmed}${eol}${eol}${block}${eol}` : `${block}${eol}`
+  const bytes = user.encode(next)
   ensureDirSync(path.dirname(p))
   backupFile(p)
-  atomicWriteText(p, keepBom(existing, next))
+  atomicWriteBytes(p, bytes)
   return true
 }
 
 /** Shared by install.ts, the Gemini, OpenClaw, Antigravity and JetBrains installers: persist a settings object as pretty-printed JSON, backing up the prior file first and creating `p`'s parent directory if needed. A file that already exists keeps its line ending, indent unit and trailing-newline habit; a new file gets two spaces, LF and a trailing newline. */
 export function writeJsonSettings(p: string, settings: unknown): void {
   ensureDirSync(path.dirname(p))
-  let existing = ''
-  try {
-    existing = readFileSync(p, 'utf8')
-  } catch {
-    // A new (or unreadable) file takes the default format below.
-  }
-  backupFile(p)
+  const user = readUserText(p)
+  if (user === undefined) throw unreadable(p)
+  const existing = user.text
   const eol = detectEol(existing)
   const body = JSON.stringify(settings, null, detectJsonIndent(existing)).replace(/\n/g, eol)
-  atomicWriteText(p, keepBom(existing, existing.length > 0 && !existing.endsWith('\n') ? body : `${body}${eol}`))
+  const bytes = user.encode(existing.length > 0 && !existing.endsWith('\n') ? body : `${body}${eol}`)
+  backupFile(p)
+  atomicWriteBytes(p, bytes)
 }
 
-const BOM = String.fromCharCode(0xfeff)
-
-/** `next` with the UTF-8 byte-order mark `existing` starts with, if it has one and `next` does not. Every config reader strips the mark before parsing (Notepad, PowerShell 5 `Set-Content -Encoding UTF8` and Visual Studio's "UTF-8 with signature" all write one), so a rewrite built from the parsed text would otherwise drop the encoding the user's editor chose. */
-function keepBom(existing: string | undefined, next: string): string {
-  return existing?.startsWith(BOM) && !next.startsWith(BOM) ? `${BOM}${next}` : next
-}
-
-/** {@link atomicWriteText} for a user-owned config file: a file that starts with a byte-order mark keeps it through the rewrite. */
-export function writeConfigText(p: string, next: string): void {
-  let existing: string | undefined
+/** The user file as text in its own encoding; a missing file reads as empty UTF-8, undefined means refuse it. */
+function readUserText(p: string): UserText | undefined {
+  let bytes: Buffer
   try {
-    existing = readFileSync(p, 'utf8')
-  } catch {
-    existing = undefined
+    bytes = readFileSync(p)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined
+    return { text: '', encode: (t) => Buffer.from(t, 'utf8') }
   }
-  atomicWriteText(p, keepBom(existing, next))
+  return decodeUserText(bytes)
+}
+
+function unreadable(p: string): Error {
+  return new Error(`${echoedValue(p)} is unreadable as text, so it was left as it is. Fix the file and try again.`)
+}
+
+/** {@link atomicWriteBytes} for a user-owned config file: keeps its encoding and byte-order mark. */
+export function writeConfigText(p: string, next: string): void {
+  const user = readUserText(p)
+  if (user === undefined) throw unreadable(p)
+  atomicWriteBytes(p, user.encode(next))
 }
 
 /** The indent unit an existing pretty-printed JSON file uses (a tab, or its first indented line's run of spaces), or two spaces when it has none to copy. */
