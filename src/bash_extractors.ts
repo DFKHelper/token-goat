@@ -132,12 +132,48 @@ export function hasShellStateStatement(cmd: string): boolean {
     // A subshell `( ... )` keeps its leading paren as a word, so nothing it changes is flagged: nothing leaks from it.
     const body = segment.replace(/^[{!\s]+/, '')
     if (/^\$[\w:]+\s*=/.test(body)) return true
-    const words = body.split(/\s+/).filter((w) => w.length > 0)
+    const words = shellWordValues(body)
     while (words.length > 0 && SHELL_LEAD_KEYWORDS.has(words[0]!)) words.shift()
-    if (words.length === 0) return false
-    if (SHELL_STATE_WORDS.has(words[0]!.toLowerCase())) return true
-    return words.every((w) => /^[A-Za-z_]\w*=/.test(w))
+    // Assignment words prefix the command word: `FOO=1 cd x` changes the folder, `FOO=1` alone a variable.
+    const assignments = words.length
+    while (words.length > 0 && /^[A-Za-z_]\w*=/.test(words[0]!)) words.shift()
+    if (words.length === 0) return assignments > 0
+    return SHELL_STATE_WORDS.has(words[0]!.toLowerCase())
   })
+}
+
+/** One simple command's words as the shell reads them: quotes and backslashes drop out, so `"cd"` and `\cd` read as `cd`. */
+function shellWordValues(body: string): string[] {
+  const words: string[] = []
+  let cur = ''
+  let inWord = false
+  let quote: string | null = null
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      else cur += ch
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null
+      else if (ch === '\\' && i + 1 < body.length && /["\\$`]/.test(body[i + 1]!)) cur += body[++i]!
+      else cur += ch
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (inWord) words.push(cur)
+      cur = ''
+      inWord = false
+      continue
+    }
+    inWord = true
+    if (ch === "'" || ch === '"') quote = ch
+    else if (ch === '\\' && i + 1 < body.length) cur += body[++i]!
+    else cur += ch
+  }
+  if (inWord) words.push(cur)
+  return words
 }
 
 

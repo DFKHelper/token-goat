@@ -27,6 +27,7 @@ afterEach(() => {
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { serializeOutput } from '../src/hook_registry.js'
+import { hasShellStateStatement } from '../src/bash_extractors.js'
 import { preBashHandler } from '../src/hooks_bash.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { stripTrailingStderrRedirect, unwrapCompressCommand } from '../src/hooks_bash_commands.js'
@@ -188,6 +189,29 @@ describe('preBashHandler: compression rewrite', () => {
   ])('does not wrap a line whose shell state would die with the wrapper: %s', (command) => {
     expect(preBashHandler(preEvent({ command })).hookType).not.toBe('rewriteInput')
   })
+
+  // HAND-DERIVED from the shell's word rules (POSIX sh: an assignment prefix precedes the command word; quotes and a backslash remove themselves from a word). Each row changes the shell's folder, exports or options, so the wrapper must not run it.
+  it.each([
+    'FOO=1 cd x',
+    'FOO=1 export A=1',
+    'cd x && FOO=1 cd y',
+    '\\cd x',
+    '"cd" x',
+    'command cd x',
+    'builtin cd x',
+    'FOO="a b" cd x',
+    'FOO=1',
+  ])('classifies a line whose shell state would die with the wrapper as state: %s', (line) => {
+    expect(hasShellStateStatement(line)).toBe(true)
+  })
+
+  // HAND-DERIVED. These lines change no shell state; they stay unflagged, so their build commands still wrap.
+  it.each(['FOO=1 npm test', 'FOO="a b" npm test', 'env FOO=1 cd x', 'echo cd', '(cd x && ls)'])(
+    'classifies a line with no shell state change as no state: %s',
+    (line) => {
+      expect(hasShellStateStatement(line)).toBe(false)
+    },
+  )
 
   // HAND-DERIVED. Copilot CLI payload (tool_name powershell, _tg_harness copilot_cli). The location change stays in front of the wrapper, as on bash, so the next call keeps the folder.
   it.skipIf(process.platform !== 'win32')('keeps a PowerShell location change in front of the wrapper, so the next call keeps it', () => {
