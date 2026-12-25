@@ -5,9 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-vi.mock('../src/config.js', () => ({
-  loadConfig: vi.fn(),
-}))
+vi.mock('../src/config.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), loadConfig: vi.fn() }))
 
 import { runDepDocs, extractDtsOutline } from '../src/dep_docs.js'
 import { setTsModuleForTesting } from '../src/ts_compiler.js'

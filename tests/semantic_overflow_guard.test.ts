@@ -8,9 +8,7 @@ import type { SearchHit } from '../src/embeddings.js'
 import { loadConfig } from '../src/config.js'
 import { resolveProjectRoot } from '../src/project.js'
 
-vi.mock('../src/config.js', () => ({
-  loadConfig: vi.fn(),
-}))
+vi.mock('../src/config.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), loadConfig: vi.fn() }))
 
 const searchSemanticMock = vi.fn()
 
