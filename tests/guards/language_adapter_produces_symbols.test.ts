@@ -61,7 +61,7 @@ const CASES: readonly AdapterCase[] = [
   { language: 'kotlin', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.kt'), targetBasename: 'Sample.kt', spans: [['Item', 4, 4], ['Warehouse', 6, 14], ['addItem', 9, 11], ['totalQuantity', 13, 13], ['Describable', 16, 18], ['describe', 17, 17]] },
   { language: 'swift', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.swift'), targetBasename: 'Sample.swift', spans: [['Item', 4, 7], ['name', 5, 5], ['quantity', 6, 6], ['Warehouse', 9, 15], ['items', 10, 10], ['addItem', 12, 14], ['Describable', 17, 19], ['describe', 18, 18]] },
   { language: 'scala', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.scala'), targetBasename: 'Sample.scala', spans: [['Item', 4, 4], ['Warehouse', 6, 12], ['items', 7, 7], ['addItem', 9, 11], ['Describable', 14, 16], ['describe', 15, 15]] },
-  { language: 'lua', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.lua'), targetBasename: 'sample.lua' },
+  { language: 'lua', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.lua'), targetBasename: 'sample.lua', spans: [['Warehouse', 2, 2], ['new', 5, 9], ['addItem', 11, 13]] },
   { language: 'elixir', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.ex'), targetBasename: 'sample.ex', spans: [['Inventory.Warehouse', 2, 12], ['__struct__', 3, 3], ['add_item', 5, 7], ['total_quantity', 9, 11]] },
   { language: 'dart', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.dart'), targetBasename: 'sample.dart' },
   { language: 'zig', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.zig'), targetBasename: 'sample.zig' },
