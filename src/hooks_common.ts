@@ -338,15 +338,17 @@ export function makeDedupHintHandlers(opts: {
   getMatchCount: (signature: string) => number | null
   minMatchesConfigKey: 'grep_dedup_min_matches' | 'glob_dedup_min_matches'
   statName: string
+  /** The (sub)agent scope of a hook event, normally sessionStateKey: an agent never sees another agent's result, so its repeat is not a repeat for the agent that ran it. */
+  scopeKey: (event: HookEvent) => string
 }): { post: (event: HookEvent) => HookOutput; pre: (event: HookEvent) => HookOutput } {
-  // The stored key carries the compaction epoch: a compaction takes the earlier result out of the model's context, so a repeat after it must not be reported as already run.
-  const scopedSignature = (signature: string): string => JSON.stringify([getCompactedAt(), signature])
+  // The stored key carries the compaction epoch and the agent: a compaction takes the earlier result out of the model's context, so a repeat after it must not be reported as already run.
+  const scopedSignature = (event: HookEvent, signature: string): string => JSON.stringify([getCompactedAt(), opts.scopeKey(event), signature])
   const post = (event: HookEvent): HookOutput => {
     try {
       if (getToolName(event) !== opts.toolName) return passOutput()
       const signature = opts.buildSignature(getToolInput(event))
       if (signature === null) return passOutput()
-      opts.recordQuery(scopedSignature(signature), structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
+      opts.recordQuery(scopedSignature(event, signature),structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
       return passOutput()
     } catch {
       return passOutput()
@@ -359,7 +361,7 @@ export function makeDedupHintHandlers(opts: {
       const toolInput = getToolInput(event)
       const signature = opts.buildSignature(toolInput)
       if (signature === null) return passOutput()
-      const priorCount = opts.getMatchCount(scopedSignature(signature))
+      const priorCount = opts.getMatchCount(scopedSignature(event, signature))
       if (priorCount === null) return passOutput()
       if (priorCount < loadConfig().hints[opts.minMatchesConfigKey]) return passOutput()
 

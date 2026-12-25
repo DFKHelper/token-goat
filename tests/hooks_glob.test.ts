@@ -24,6 +24,7 @@ import { recordStat } from '../src/stats.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+import { markCompacted } from '../src/session.js'
 
 function globEvent(pattern: string, path = '/project/src'): HookEvent {
   return makeHookEvent({
@@ -105,6 +106,20 @@ describe('preGlobDedupHandler', () => {
     const result = preGlobDedupHandler(makeHookEvent({ toolName: 'Glob', toolInput, sessionId: 'test', raw: { tool_input: toolInput } }))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') expect(result.context).toContain('"scratch/audit2/*" already ran this session and returned 23 matches.')
+  })
+
+  // A compaction takes the earlier Glob result out of the model's context, so the note must not point at it; the Grep row for the same rule runs at a 1-match threshold, this one at the default.
+  it('drops the already-ran note for a Glob recorded before a compaction, and keeps it for one recorded after', () => {
+    postGlobHandler(globPostEvent('**/*.ts', 'a.ts\nb.ts\nc.ts\nd.ts\ne.ts\nf.ts\n'))
+    expect(preGlobDedupHandler(globEvent('**/*.ts')).hookType).toBe('context')
+
+    markCompacted(Date.now() + 1000)
+    expect(preGlobDedupHandler(globEvent('**/*.ts')).hookType).toBe('pass')
+
+    postGlobHandler(globPostEvent('**/*.ts', 'a.ts\nb.ts\nc.ts\nd.ts\ne.ts\nf.ts\ng.ts\n'))
+    const after = preGlobDedupHandler(globEvent('**/*.ts'))
+    expect(after.hookType).toBe('context')
+    if (after.hookType === 'context') expect(after.context).toContain('7 matches')
   })
 
   it('stays silent when the prior match count is below glob_dedup_min_matches', () => {

@@ -234,6 +234,22 @@ describe('postGrepHandler content-mode path folding', () => {
   })
 })
 
+describe('preGrepDedupHandler keys the note to one agent', () => {
+  const sharedInput = { pattern: 'sharedTerm', path: '/project/src', output_mode: 'files_with_matches' }
+  const sharedPost = (agentId: string) => makeHookEvent({ eventName: 'post_tool_use', toolName: 'Grep', toolInput: sharedInput, sessionId: 'test', agentId, raw: { tool_response: 'a.ts\nb.ts\nc.ts\nd.ts\ne.ts\nf.ts\n' } })
+  const sharedPre = (agentId: string) => makeHookEvent({ toolName: 'Grep', toolInput: sharedInput, sessionId: 'test', agentId })
+
+  it("does not show another agent's identical Grep as already run", () => {
+    postGrepHandler(sharedPost('agent-a'))
+    expect(preGrepDedupHandler(sharedPre('agent-b')).hookType, 'agent B never saw agent A result').toBe('pass')
+  })
+
+  it('still shows the note when the same agent repeats the Grep in the same epoch', () => {
+    postGrepHandler(sharedPost('agent-a'))
+    expect(preGrepDedupHandler(sharedPre('agent-a')).hookType).toBe('context')
+  })
+})
+
 describe('preGrepDedupHandler', () => {
   it('passes on the first occurrence of a pattern (nothing recorded yet)', () => {
     const result = preGrepDedupHandler(grepEvent('useEffect'))
