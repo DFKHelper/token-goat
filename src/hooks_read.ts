@@ -12,7 +12,7 @@ import { preToolPathDeclined } from './vscode_path_gate.js'
 import { detectHarness } from './bridges/registry.js'
 import { readHintCrossesRule } from './rewrite_permission.js'
 import { leadWithCommand, docNavigation, fencedCommand, fileSubject, nameSubject, quotedArg, quotedArgs, configGetCommand, sentenceStart } from './hint_suggestion_guard.js'
-import { escapeHintName, firstLinesCommand, headingTreeParts, hintTarget, hintTargetFromNames, queryPathArg, sectionOrRangeCommand, sliceCommand, sliceForPath, structureCommandsRun, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
+import { escapeHintName, firstLinesCommand, headingTreeParts, hintIndexProbe, hintTarget, hintTargetFromNames, queryPathArg, sectionOrRangeCommand, sliceCommand, sliceForPath, structureCommandsRun, fileQueryHint, HINT_PLACEHOLDERS } from './hint_target.js'
 import { addSectionReadReceipt } from './served_extent.js'
 import { isInsideRoot, isNodeModulesPath } from './path_containment.js'
 import { fingerprintContent } from './fingerprint.js'
@@ -211,8 +211,7 @@ const HINT_MEMO_RACY_MS = 2000
 const HINT_MEMO_MAX_ENTRIES = 256
 const surgicalHintMemo = new Map<string, string>()
 const surgicalLineCountMemo = new Map<string, number>()
-// The index lookups the surgical-hint compute in progress made: whether one ran, and whether one found a row for the file.
-const hintIndexLookup = { attempted: false, rowFound: false }
+// Read hintIndexProbe at call time: hint_target.ts imports this file, so a load-time alias can be undefined.
 
 // Memoizes compute per file identity (path, mtime, size, extra); a cache hit makes no lookup. mayRemember is asked after a compute: a result it refuses is not stored.
 function memoByFileIdentity<T>(
@@ -342,9 +341,9 @@ const HINT_NAME_COUNT = 3
 
 /** Index-backed names for a surgical-read hint: over-fetch, drop what escapeHintName refuses, then take three. Filtering after a `limit: 3` query put the cap before the predicate, so three unusable names hid every usable one behind them and collapsed the hint to its generic placeholder. This mirrors the in-memory sibling below, which filters the whole heading list before slicing. */
 function indexedHintNames(opts: Parameters<typeof querySymbols>[0]): string[] {
-  hintIndexLookup.attempted = true
+  hintIndexProbe.attempted = true
   const rows = querySymbols({ ...opts, limit: HINT_NAME_SCAN_LIMIT })
-  if (rows.length > 0) hintIndexLookup.rowFound = true
+  if (rows.length > 0) hintIndexProbe.rowFound = true
   return rows
     .map((symbol) => escapeHintName(symbol.name))
     .filter((name) => name !== '')
@@ -352,17 +351,17 @@ function indexedHintNames(opts: Parameters<typeof querySymbols>[0]): string[] {
 }
 
 /** Generate extension-aware surgical-read hint for a file, gated on hints.min_file_lines_for_hint — files below the threshold return '' since a surgical-read suggestion isn't worth the noise for a file that's already small enough to read whole. */
-function surgicalHint(filePath: string, basename: string, lineCount: number, fileContent?: string): string {
+export function surgicalHint(filePath: string, basename: string, lineCount: number, fileContent?: string): string {
   if (fileContent !== undefined) return surgicalHintUncached(filePath, basename, lineCount, fileContent)
   const compute = (): string => {
-    hintIndexLookup.attempted = false
-    hintIndexLookup.rowFound = false
+    hintIndexProbe.attempted = false
+    hintIndexProbe.rowFound = false
     return surgicalHintUncached(filePath, basename, lineCount)
   }
   const threshold = loadConfig().hints.min_file_lines_for_hint
   const extra = JSON.stringify([basename, lineCount, threshold])
   // A hint that read the index and found no row for the file is recomputed next time, so it picks up the row once indexed.
-  return memoByFileIdentity(surgicalHintMemo, filePath, extra, compute, () => !hintIndexLookup.attempted || hintIndexLookup.rowFound)
+  return memoByFileIdentity(surgicalHintMemo, filePath, extra, compute, () => !hintIndexProbe.attempted || hintIndexProbe.rowFound)
 }
 
 function surgicalHintUncached(filePath: string, basename: string, lineCount: number, fileContent?: string): string {
