@@ -23,6 +23,7 @@ import { findProject } from './project.js'
 import { sourceLines } from './source_lines.js'
 import { DEFAULT_FAILURES_STATE_KEY, loadFailureSnapshot, saveFailureSnapshot } from './failures_state.js'
 import { DEFAULT_TIMEOUT_SECONDS, run } from './bash_runner.js'
+import { redactReadText } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
 import { quoteCmdWord, quotePosixShellWord } from './process_util.js'
 import { wrappedShell } from './shell.js'
@@ -117,9 +118,17 @@ export function cmdPack(
     ...(ignorePatterns !== undefined ? { ignore_patterns: ignorePatterns } : {}),
   }
   const patternList = patterns ?? []
-  const expandedList = patternList.length > 0 ? expandGlobs(root, patternList) : []
+  // Per pattern: the flattened result equals expandGlobs over the list; a miss can then be named.
+  const perPattern = patternList.map((pattern) => ({ pattern, files: expandGlobs(root, [pattern]) }))
+  const expandedList = perPattern.flatMap((entry) => entry.files)
   if (patternList.length > 0 && expandedList.length === 0) {
     throw new CliError(`no files matched: ${patternList.join(' ')}`)
+  }
+  for (const entry of perPattern) {
+    // A literal path expands to itself whether or not it exists, so the check is made on disk.
+    if (!entry.files.some((file) => fs.existsSync(file))) {
+      err(formatCommandError(`pack: no file matched ${displaySafeText(entry.pattern)}; skipped`))
+    }
   }
   const result =
     expandedList.length > 0
@@ -149,10 +158,10 @@ export function cmdPack(
     assertReadAllowed(opts.instructionFile)
     instruction = fs.readFileSync(opts.instructionFile, 'utf8')
   }
-  const formatted = formatPack(result, style, {
+  const formatted = redactReadText(formatPack(result, style, {
     ...(opts.lineNumbers === true ? { line_numbers: true } : {}),
     ...(instruction !== undefined ? { instruction } : {}),
-  })
+  }))
   if (opts.output !== undefined) {
     fs.writeFileSync(opts.output, formatted, 'utf8')
   } else {
