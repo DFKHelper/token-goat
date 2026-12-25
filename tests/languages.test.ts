@@ -4302,6 +4302,13 @@ triple = \\(x) x * 3
     const { symbols } = extractR(content, 'method.R')
     expect(symbols.map((s) => s.name)).toContain('f')
   })
+
+  it('extracts an S4 method defined on the `[` operator, which the identifier-only name pattern dropped', () => {
+    // HAND-DERIVED: setMethod takes the generic as a string, and `[` is written as that string.
+    const content = `setMethod("[", "MyClass", function(x, i, ...) x)\n`
+    const { symbols } = extractR(content, 'method.R')
+    expect(symbols.map((s) => s.name)).toContain('[')
+  })
 })
 
 // --------------------------------------------------------------------------- GraphQL ---------------------------------------------------------------------------

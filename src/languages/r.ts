@@ -26,7 +26,7 @@ const R6CLASS_RE = /^(?:`([^`]+)`|([A-Za-z._][A-Za-z0-9_.]*))\s*(?:<<?-|=)\s*(?:
 const SETCLASS_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Ref)?Class\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.]*)/
 
 // `setMethod("methodName", ...)` — S4 method definition; `setGeneric("name", ...)` (methods package, setGeneric) declares the generic those methods attach to, and had no pattern, so a file defining only generics indexed nothing.
-const SETMETHOD_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Method|Generic)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.]*)/
+const SETMETHOD_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Method|Generic)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.]*|\[\[?)/
 
 /** Offset of the `)` closing the parenthesis that opens at `openIndex`, or null if it never closes. Quote-aware for the same reason `findMatchingBraceEndLine` is: R default arguments routinely carry a bracket inside a string (`sep = ")"`), and counting that one desynchronises the walk for the whole rest of the file. */
 function matchingParenIndex(content: string, openIndex: number): number | null {

@@ -152,9 +152,14 @@ export function extractCommonLisp(content: string, filePath: string): StatementA
           let namePos = tok.end
           while (isSpace(masked[namePos])) namePos++
           // (defstruct (point (:constructor make-point)) ...): peel one extra `(` layer when the name position itself opens a list. defmethod qualifiers before the name are out of scope for v1.
-          if (masked[namePos] === '(') namePos++
+          const peeled = masked[namePos] === '('
+          if (peeled) namePos++
           const nameTok = readToken(masked, namePos)
-          const name = nameTok?.word ?? ''
+          // (defun (setf foo) ...): a setf function is named by its (setf name) list, not by the operator alone.
+          const setfTarget = peeled && nameTok?.word.toLowerCase() === 'setf'
+            ? readToken(masked, nameTok.end)?.word
+            : undefined
+          const name = setfTarget !== undefined ? `(setf ${setfTarget})` : (nameTok?.word ?? '')
           const idx = spans.open(name, kind, lineOf(i), owner())
           stack.push({ index: idx, depth })
         }

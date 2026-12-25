@@ -189,6 +189,16 @@ describe('define shorthand reports a different kind than plain define', () => {
   })
 })
 
+describe('Common Lisp setf function names', () => {
+  it('(defun (setf foo) ...) is named by its setf list, not by the bare operator setf', () => {
+    // HAND-DERIVED: a setf function is written as the list (setf name) in its defining form.
+    const src = '(defun (setf foo) (value obj) (setf (slot obj) value))\n(defun real () 2)\n'
+    const result = extractCommonLisp(src, 'test.lisp')
+    expect(names(result)).toContain('(setf foo)')
+    expect(names(result)).not.toContain('setf')
+  })
+})
+
 describe('a definition-shaped form inside a real string or line comment is not extracted', () => {
   it('Common Lisp: a defun-shaped line comment produces no symbol for the fake name', () => {
     const src = ';; (defun fake () 1)\n(defun real () 2)\n'
