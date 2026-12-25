@@ -782,6 +782,9 @@ export function cmdInsertSection(file: string, opts: { after: string; contentFro
   if (contentBytes.length === 0) {
     throw new CliError('content to insert cannot be empty')
   }
+  if (Buffer.compare(Buffer.from(contentBytes.toString('utf8'), 'utf8'), contentBytes) !== 0) {
+    throw new CliError(`${usingFrom ? quotedArg(opts.contentFrom!) : '--content-b64'} is not valid UTF-8 text: insert-section would rewrite its invalid bytes`)
+  }
 
   let preWriteStat: fs.Stats | undefined
   try {
@@ -822,6 +825,9 @@ export function cmdInsertSection(file: string, opts: { after: string; contentFro
   }
   const sourceEncoding = detectSourceEncoding(rawBytes)
   const rawText = decodeSource(rawBytes)
+  if (!encodeSource(rawText, sourceEncoding).equals(rawBytes)) {
+    throw new CliError(`${quotedArg(file)} is not valid UTF-8 text: insert-section would rewrite its invalid bytes`)
+  }
 
   const insertAt = result.lineEnd
   // Splice into the original text at the end of line `insertAt` so every untouched line keeps its own terminator; only the inserted lines take the local EOL. Line breaks are found in the text the index numbered (a lone CR read as a break), so `insertAt` lands on the line the section reader named; `lead` carries a stray extra leading mark that text drops back to rawText offsets.

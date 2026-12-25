@@ -176,3 +176,24 @@ describe('insert-section on a file with two byte order marks', () => {
     expect(fs.readFileSync(file).toString('hex')).toBe(expected.toString('hex'))
   })
 })
+
+// Provenance: HAND-DERIVED, the fixtures are built byte by byte with 0xE9 (Latin-1 `é`), which is not valid UTF-8, so every decode of them replaces the byte with U+FFFD. A refusal must leave the bytes as they were.
+describe('insert-section refuses bytes that are not valid UTF-8', () => {
+  it('refuses a target file with a Latin-1 byte, names the file, and leaves its bytes unchanged', () => {
+    const file = path.join(dir, 'latin1.md')
+    const before = Buffer.from('# Doc\n\n## One\ncaf\xe9\n\n## Two\nbeta\n', 'latin1')
+    fs.writeFileSync(file, before)
+    expect(() => insert(file, 'One', 'inserted\n')).toThrow(/latin1\.md.*not valid UTF-8/)
+    expect(fs.readFileSync(file).equals(before)).toBe(true)
+  })
+
+  it('refuses content from --content-from with a Latin-1 byte and leaves the target unchanged', () => {
+    const file = path.join(dir, 'ok.md')
+    const before = Buffer.from('## One\nalpha\n', 'utf8')
+    fs.writeFileSync(file, before)
+    const source = path.join(dir, 'latin1-content.md')
+    fs.writeFileSync(source, Buffer.from('caf\xe9\n', 'latin1'))
+    expect(() => cmdInsertSection(file, { after: 'One', contentFrom: source })).toThrow(/latin1-content\.md.*not valid UTF-8/)
+    expect(fs.readFileSync(file).equals(before)).toBe(true)
+  })
+})
