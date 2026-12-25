@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { extractFortran } from '../src/languages/fortran.js'
 import { extractMakefile } from '../src/languages/makefile_idx.js'
 import { extractPerl } from '../src/languages/perl.js'
+import { extractClojure } from '../src/languages/clojure.js'
+import { extractCommonLisp } from '../src/languages/common_lisp.js'
+import { extractEmacsLisp } from '../src/languages/emacs_lisp.js'
+import { extractRacket } from '../src/languages/racket.js'
+import { extractScheme } from '../src/languages/scheme.js'
 
 // Each sample is HAND-DERIVED from the syntax named in its provenance line, written from that syntax and not from the extractor's output. Assertions pin name, first line and last line of the symbol that follows the odd construct.
 const span = (symbols: { name: string; lineStart: number; lineEnd: number }[], name: string): string => {
@@ -49,5 +54,73 @@ describe('perl quote-like operators containing hash or braces', () => {
       '',
     ].join('\n')
     expect(span(extractPerl(content, 'a.pl').symbols, 'after_color')).toBe('3-5')
+  })
+})
+
+// Provenance: HAND-DERIVED from each dialect's string syntax (a string literal may hold a newline and ends at its closing quote), not checked against the manual this run.
+describe('lisp-family docstrings over several lines', () => {
+  it('clojure: a docstring whose closing quote sits before a paren keeps its form closed', () => {
+    const symbols = extractClojure(['(def greet "Says hi (politely.', '  Second line.")', '', '(defn after [] 1)', ''].join('\n'), 'a.clj').symbols
+    expect(span(symbols, 'greet')).toBe('1-2')
+    expect(span(symbols, 'after')).toBe('4-4')
+  })
+
+  it('clojure: a code example inside a docstring is not a symbol', () => {
+    const content = ['(defn greet', '  "Usage:', '  (defn example [] 2)', '  done."', '  [n] n)', '', '(defn after [] 1)', ''].join('\n')
+    const symbols = extractClojure(content, 'a.clj').symbols
+    expect(span(symbols, 'example')).toBe('missing')
+    expect(span(symbols, 'after')).toBe('7-7')
+  })
+
+  it('common lisp: a docstring whose closing quote sits before a paren keeps its form closed', () => {
+    const symbols = extractCommonLisp(['(defvar *greet* nil', '  "Says hi (politely.', '  Second line.")', '', '(defun after () 1)', ''].join('\n'), 'a.lisp').symbols
+    expect(span(symbols, '*greet*')).toBe('1-3')
+    expect(span(symbols, 'after')).toBe('5-5')
+  })
+
+  it('common lisp: a code example inside a docstring is not a symbol', () => {
+    const content = ['(defun greet (n)', '  "Usage:', '  (defun example () 2)', '  done."', '  n)', '', '(defun after () 1)', ''].join('\n')
+    const symbols = extractCommonLisp(content, 'a.lisp').symbols
+    expect(span(symbols, 'example')).toBe('missing')
+    expect(span(symbols, 'after')).toBe('7-7')
+  })
+
+  it('emacs lisp: a docstring whose closing quote sits before a paren keeps its form closed', () => {
+    const symbols = extractEmacsLisp(['(defvar greet nil', '  "Says hi (politely.', '  Second line.")', '', '(defun after () 1)', ''].join('\n'), 'a.el').symbols
+    expect(span(symbols, 'greet')).toBe('1-3')
+    expect(span(symbols, 'after')).toBe('5-5')
+  })
+
+  it('emacs lisp: a code example inside a docstring is not a symbol', () => {
+    const content = ['(defun greet (n)', '  "Usage:', '  (defun example () 2)', '  done."', '  n)', '', '(defun after () 1)', ''].join('\n')
+    const symbols = extractEmacsLisp(content, 'a.el').symbols
+    expect(span(symbols, 'example')).toBe('missing')
+    expect(span(symbols, 'after')).toBe('7-7')
+  })
+
+  it('racket: a docstring whose closing quote sits before a paren keeps its form closed', () => {
+    const symbols = extractRacket(['(define greet "Says hi (politely.', '  Second line.")', '', '(define (after) 1)', ''].join('\n'), 'a.rkt').symbols
+    expect(span(symbols, 'greet')).toBe('1-2')
+    expect(span(symbols, 'after')).toBe('4-4')
+  })
+
+  it('racket: a code example inside a docstring is not a symbol', () => {
+    const content = ['(define (greet n)', '  "Usage:', '  (define (example) 2)', '  done."', '  n)', '', '(define (after) 1)', ''].join('\n')
+    const symbols = extractRacket(content, 'a.rkt').symbols
+    expect(span(symbols, 'example')).toBe('missing')
+    expect(span(symbols, 'after')).toBe('7-7')
+  })
+
+  it('scheme: a docstring whose closing quote sits before a paren keeps its form closed', () => {
+    const symbols = extractScheme(['(define greet "Says hi (politely.', '  Second line.")', '', '(define (after) 1)', ''].join('\n'), 'a.scm').symbols
+    expect(span(symbols, 'greet')).toBe('1-2')
+    expect(span(symbols, 'after')).toBe('4-4')
+  })
+
+  it('scheme: a code example inside a docstring is not a symbol', () => {
+    const content = ['(define (greet n)', '  "Usage:', '  (define (example) 2)', '  done."', '  n)', '', '(define (after) 1)', ''].join('\n')
+    const symbols = extractScheme(content, 'a.scm').symbols
+    expect(span(symbols, 'example')).toBe('missing')
+    expect(span(symbols, 'after')).toBe('7-7')
   })
 })

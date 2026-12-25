@@ -112,7 +112,12 @@ function maskClojure(content: string): string {
           i++
           break
         }
-        if (content[i] === '\n') break
+        // A docstring may hold a bare newline: keep it, and stay inside the string until its closing quote.
+        if (content[i] === '\n') {
+          out[i] = '\n'
+          i++
+          continue
+        }
         out[i] = ' '
         i++
       }
