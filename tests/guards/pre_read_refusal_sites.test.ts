@@ -45,6 +45,8 @@ interface Row {
   expect?: string
   /** Substring the reason must not contain (the allow side of an exemption). */
   notExpect?: string
+  /** True for a read that must pass: the reason must be empty, not merely lacking the deny text. */
+  allow?: true
   run: (dir: string) => Promise<string>
 }
 
@@ -70,6 +72,46 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
 
 const readOf = (name: string, session: string) => async (d: string): Promise<string> =>
   reasonOf(await relayInProcess('pre_tool_use', { session_id: session, cwd: d, hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: path.join(d, name) } }))
+
+/** One Read as the host runs it: the pre-read's reason, and the post-read that serves the bytes when the read was not refused. */
+async function readFile(d: string, session: string, name: string, slice?: { offset: number; limit: number }): Promise<string> {
+  const file = path.join(d, name)
+  const base = { session_id: session, cwd: d, tool_name: 'Read' }
+  const tool_input = slice === undefined ? { file_path: file } : { file_path: file, ...slice }
+  const reason = reasonOf(await relayInProcess('pre_tool_use', { ...base, hook_event_name: 'PreToolUse', tool_input }))
+  if (reason !== '') return reason
+  const content = fs.readFileSync(file, 'utf8')
+  const totalLines = content.split('\n').length - 1
+  const startLine = slice?.offset ?? 1
+  const shown = slice === undefined ? content : content.split('\n').slice(startLine - 1, startLine - 1 + slice.limit).join('\n')
+  const numLines = slice === undefined ? totalLines : Math.min(slice.limit, totalLines - startLine + 1)
+  await relayInProcess('post_tool_use', { ...base, hook_event_name: 'PostToolUse', tool_input, tool_response: { type: 'text', file: { filePath: file, content: shown, numLines, startLine, totalLines } } })
+  return reason
+}
+
+/** A numbered source file of `count` lines, read in the given line slices (inclusive): the last slice's reason. */
+const sliceReasons = (name: string, session: string, count: number, slices: Array<[number, number]>) => async (d: string): Promise<string> => {
+  const body = Array.from({ length: count }, (_, i) => 'export const v' + (i + 1) + ' = ' + (i + 1)).join('\n') + '\n'
+  const settled = new Date(Date.now() - 60_000)
+  fs.mkdirSync(path.dirname(path.join(d, name)), { recursive: true })
+  fs.writeFileSync(path.join(d, name), body)
+  fs.utimesSync(path.join(d, name), settled, settled)
+  let last = ''
+  for (const [start, end] of slices) last = await readFile(d, session, name, { offset: start, limit: end - start + 1 })
+  return last
+}
+
+/** Writes a file, reads it, optionally rewrites it, then reads it again: the second read's reason. */
+const rereadOf = (name: string, session: string, content: string, changed?: string) => async (d: string): Promise<string> => {
+  fs.mkdirSync(path.dirname(path.join(d, name)), { recursive: true })
+  // Backdated, so the first read's stat identity is outside the coarse mtime tick and the re-read compares a settled file.
+  const settled = new Date(Date.now() - 60_000)
+  fs.writeFileSync(path.join(d, name), content)
+  fs.utimesSync(path.join(d, name), settled, settled)
+  await readFile(d, session, name)
+  if (changed !== undefined) fs.writeFileSync(path.join(d, name), changed)
+  return readFile(d, session, name)
+}
 
 /** Four sequential slices of one file, each posted back, so the third and fourth trip the paging chain. */
 async function pagingReason(d: string): Promise<string> {
@@ -101,6 +143,78 @@ const COVERED: Row[] = [
     expect: 'Sequential line-range paging detected on',
     run: pagingReason,
   },
+  {
+    site: '/^\\.improve-state-.*\\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized) => readDedupDeny',
+    label: 'a re-read of an orchestrator state file that is unchanged is refused',
+    expect: 'Orchestrator state already read this session',
+    run: rereadOf('.improve-state-w115h.json', 'refusal-sites-improve', '{"round":1}\n'),
+  },
+  {
+    site: '/^\\.improve-state-.*\\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized) => readDedupDeny',
+    label: 'a re-read of an orchestrator state file that changed since the first read is served',
+    allow: true,
+    run: rereadOf('.improve-state-w115h-changed.json', 'refusal-sites-improve-changed', '{"round":1}\n', '{"round":2,"more":"bytes"}\n'),
+  },
+  {
+    site: "basename.toLowerCase() === 'content.json' && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny",
+    label: 'a re-read of a tool spill content.json is refused',
+    expect: 'Tool output spill files should not be re-read whole',
+    run: rereadOf('spill-w115h/content.json', 'refusal-sites-spill', '{"a":1}\n'),
+  },
+  {
+    site: "basename.toLowerCase() === 'content.json' && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny",
+    label: 'a re-read of a tool spill content.json that changed since the first read is served',
+    allow: true,
+    run: rereadOf('spill-w115h/content-changed.json', 'refusal-sites-spill-changed', '{"a":1}\n', '{"a":1,"b":[1,2,3,4,5,6,7,8]}\n'),
+  },
+  {
+    site: '/^\\.env(\\.\\w+)?$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny',
+    label: 'a re-read of an unchanged .env file is refused',
+    expect: 'Environment files rarely change mid-session',
+    run: rereadOf('env-w115h/.env', 'refusal-sites-env', 'TOKEN_KEY=x\n'),
+  },
+  {
+    site: '/^\\.env(\\.\\w+)?$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny',
+    label: 'a re-read of a .env file that changed since the first read is served',
+    allow: true,
+    run: rereadOf('env-w115h/.env.changed', 'refusal-sites-env-changed', 'TOKEN_KEY=x\n', 'TOKEN_KEY=x\nOTHER_KEY=longer-value\n'),
+  },
+  {
+    site: 'containing !== undefined => denyOutput',
+    label: 'a line range inside a range already served is refused as already read',
+    expect: 'were already read this session',
+    run: sliceReasons('src-w115h/contained.ts', 'refusal-sites-contained', 200, [[1, 3], [1, 2]]),
+  },
+  {
+    site: 'rangeSpan !== undefined && hasHighIouOverlap([rangeSpan.start, rangeSpan.end], recentRanges) => denyOutput',
+    label: 'a line range that mostly overlaps a range already served is refused',
+    expect: 'overlapping line-range paging detected',
+    run: sliceReasons('src-w115h/overlap.ts', 'refusal-sites-overlap', 200, [[1, 100], [5, 104]]),
+  },
+  {
+    site: 'alreadyServed !== null && !fileAlreadyDenied => denyOutput',
+    label: 'a line range whose served bytes are already in the transcript is refused with a recall pointer',
+    expect: 'Recall it with',
+    run: sliceReasons('src-w115h/served-range.ts', 'refusal-sites-served-range', 200, [[1, 100], [1, 100]]),
+  },
+  {
+    site: 'alreadyServed !== null && !fileAlreadyDenied => readDedupDeny',
+    label: 'a whole re-read of a file whose served bytes are already in the transcript is refused with a recall pointer',
+    expect: 'Recall it with',
+    run: rereadOf('src-w115h/served-whole.ts', 'refusal-sites-served-whole', 'export const a = 1\n'.repeat(120)),
+  },
+  {
+    site: 'snapDiff.kind === \'unchanged\' => readDedupDeny [2]',
+    label: 'a re-read of an unchanged task output is refused as unchanged',
+    expect: 'unchanged',
+    run: rereadOf('tasks/w115hu.output', 'refusal-sites-task-unchanged', 'line one\nline two\n'),
+  },
+  {
+    site: 'artifactDiffCredit !== null => readDedupDeny',
+    label: 'a re-read of a task output that changed by one line is served as a diff',
+    expect: 'Here is what changed',
+    run: rereadOf('tasks/w115hd.output', 'refusal-sites-task-diff', Array.from({ length: 400 }, (_, i) => 'output line ' + i).join('\n') + '\n', Array.from({ length: 400 }, (_, i) => 'output line ' + (i === 200 ? 'CHANGED' : i)).join('\n') + '\n'),
+  },
 ]
 
 /** Sites found in the source with no row yet. Each entry says why it is not covered, so the list can only shrink. */
@@ -115,23 +229,14 @@ const NOT_YET_COVERED: Record<string, string> = {
   "diffHintCredit(snapDiff.currentContent.length, diffBody) !== null => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
   "(alreadyRead && !cutShortRest) || tooLargeForFirstRead || firstReadSymbolDeny => denyOutput": "first-read refusal by size, kind or symbol; needs only the row that says why it is right",
   "loadConfig().hints.subagent_markdown_first_read_deny && event.agentId !== undefined && unrangedRead && SUBAGENT_MD_FIRST_READ_DENY_EXT_RE.test(basename) && markdownSize !== null && markdownSize >= SUBAGENT_MD_FIRST_READ_DENY_BYTES => denyOutput": "first-read refusal by size, kind or symbol; needs only the row that says why it is right",
-  "/^\\.improve-state-.*\\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized) => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "basename.toLowerCase() === 'content.json' && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "/^\\.env(\\.\\w+)?$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized) => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
   "wasFileTruncatedThisSession(normalized) && !artifactKnownChanged => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "snapDiff.kind === 'unchanged' => readDedupDeny [2]": "refusal by a session-state or artifact condition; needs a row that names it",
-  "artifactDiffCredit !== null => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
   "!artifactKnownChanged => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
   "outputSize !== null && outputSize >= TASK_OUTPUT_DENY_BYTES && (windowBytes === undefined || windowBytes >= TASK_OUTPUT_DENY_BYTES) => denyOutput": "first-read refusal by size, kind or symbol; needs only the row that says why it is right",
   "estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
   "snapDiff.kind === 'unchanged' => readDedupDeny [3]": "refusal by a session-state or artifact condition; needs a row that names it",
   "diffCredit !== null => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "alreadyServed !== null && !fileAlreadyDenied => denyOutput": "refusal by a session-state or artifact condition; needs a row that names it",
-  "alreadyServed !== null && !fileAlreadyDenied => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "containing !== undefined => denyOutput": "range-lock, overlap or containing-range refusal; needs a prior served range and an overlapping slice",
   "snapDiff.kind === 'unchanged' => denyRangeReread": "refuses a repeated ranged read of an unchanged or same-content range; needs a served-range row pair",
   "rangeContentVerdict(normalized, hashNow) === 'same' => denyRangeReread": "refuses a repeated ranged read of an unchanged or same-content range; needs a served-range row pair",
-  "rangeSpan !== undefined && hasHighIouOverlap([rangeSpan.start, rangeSpan.end], recentRanges) => denyOutput": "range-lock, overlap or containing-range refusal; needs a prior served range and an overlapping slice",
   "rangeSpan !== undefined && evaluateRangeEvasion({ span: [rangeSpan.start, rangeSpan.end], served: recentRanges, denied: getReadRangeDenials(rangeKey), }) !== null => denyOutput": "range-lock, overlap or containing-range refusal; needs a prior served range and an overlapping slice",
   "estimateTruncatedLineCount(normalized) >= config.hints.truncated_read_min_lines => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
   "!window.isExplicitSlice && fullReads >= 1 && /\\.(md|mdx|markdown|rst)$/i.test(basename) => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
@@ -163,6 +268,7 @@ describe('every refusal site of preReadHandlerInner', () => {
 
   it.each(COVERED.map((r) => [r.label, r] as const))('%s', async (_label, row) => {
     const reason = await row.run(dir)
+    if (row.allow === true) expect(reason, 'the read was refused, but it must pass').toBe('')
     if (row.expect !== undefined) {
       expect(reason, 'the read was not refused, so this row proves nothing').not.toBe('')
       expect(reason).toContain(row.expect)
