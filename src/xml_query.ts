@@ -335,11 +335,13 @@ export function outlineXml(xmlText: string, opts: { maxDepth?: number } = {}): X
         tagCounts[child.tag] = (tagCounts[child.tag] || 0) + 1
       }
 
+      const seenByTag: Record<string, number> = {}
       for (const child of node.children) {
         const count = tagCounts[child.tag] || 0
-        const existingWithTag = children.filter((c) => c.tag === child.tag).length
-        if (count > 5 && existingWithTag >= 3) {
-          if (existingWithTag === 3) {
+        const seen = seenByTag[child.tag] || 0
+        seenByTag[child.tag] = seen + 1
+        if (count > 5 && seen >= 3) {
+          if (seen === 3) {
             children.push({
               tag: `... (${countNoun(count - 3, `more <${child.tag}> element`)})`,
               attributes: {},
@@ -380,7 +382,7 @@ export function outlineXml(xmlText: string, opts: { maxDepth?: number } = {}): X
 export function formatXmlOutline(summary: XmlOutlineSummary): string {
   const lines: string[] = []
   lines.push(
-    `Root element: <${displaySafeText(summary.rootTag)}> (${summary.totalElements} total elements, ${summary.uniqueTags.length} unique tags, max depth ${summary.maxDepth})`,
+    `Root element: <${displaySafeText(summary.rootTag)}> (${summary.totalElements} total elements, ${summary.uniqueTags.length} unique tags in the outline, max depth ${summary.maxDepth} in the outline)`,
   )
 
   if (summary.doctype) {
