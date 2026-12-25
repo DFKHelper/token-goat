@@ -720,6 +720,9 @@ export function runExports(opts: ImportsExportsOptions): number {
 
 export function runImports(opts: ImportsExportsOptions): number {
   const multiFiles = opts.file.split(',').map((f) => f.trim()).filter(Boolean)
+  if (multiFiles.length > 1 && opts.json === true) {
+    return runPerFileJson(multiFiles, (file, sink) => runImports({ ...opts, file, jsonSink: sink }))
+  }
   if (multiFiles.length > 1) return runPerFileEmitting(multiFiles, 'Imports', (file) => runImports({ ...opts, file }))
 
   const diskPath = resolveAgainstProjectRoot(opts.file, opts.projectRoot)
@@ -731,6 +734,10 @@ export function runImports(opts: ImportsExportsOptions): number {
   const imports = extractImports(text, importsExtensionFor(opts.file)).map(redactReadText)
 
   if (imports.length === 0) {
+    if (opts.jsonSink !== undefined) {
+      opts.jsonSink({ items: [], truncated: false, totalCount: 0 })
+      return 0
+    }
     emit(`No imports found in ${echoedValue(opts.file)}`)
     return 0
   }
@@ -742,8 +749,10 @@ export function runImports(opts: ImportsExportsOptions): number {
 
   if (filteredImports.length === 0) {
     if (opts.json === true) {
-      const jsonText = displaySafeJson({ items: [], truncated: false, totalCount: 0 })
-      emit(jsonText)
+      const doc = { items: [], truncated: false, totalCount: 0 }
+      const jsonText = displaySafeJson(doc)
+      if (opts.jsonSink !== undefined) opts.jsonSink(doc)
+      else emit(jsonText)
       recordReadStat('imports', fullSourceBytes, jsonText, opts.file)
       return 0
     }
@@ -755,8 +764,10 @@ export function runImports(opts: ImportsExportsOptions): number {
 
   if (opts.json === true) {
     const capped = guardJsonRows(filteredImports)
-    const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount })
-    emit(jsonText)
+    const doc = { items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount }
+    const jsonText = displaySafeJson(doc)
+    if (opts.jsonSink !== undefined) opts.jsonSink(doc)
+    else emit(jsonText)
     recordReadStat('imports', fullSourceBytes, jsonText, opts.file)
     return 0
   }

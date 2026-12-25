@@ -6300,6 +6300,29 @@ describe('read_commands', () => {
   })
 
   // Regression (command-entry-point coverage gap): extractImports(text, '.mk') and importsExtensionFor() are both unit-proven above, but nothing exercised them wired together through the real `token-goat imports` command handler against an actual file named "Makefile" on disk -- the exact injected-seam failure mode this project's own CLAUDE.md warns about (a helper-level test proving the pieces work individually while the real command-entry-point wiring could still be broken). Found via an independent Codex pre-push review of this batch's diff.
+  describe('runImports with several files and --json', () => {
+    it('prints one JSON document keyed by file, as runExports does', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-imports-multi-json-'))
+      try {
+        const a = path.join(dir, 'a.ts')
+        const b = path.join(dir, 'b.ts')
+        fs.writeFileSync(a, "import x from './alpha-module'\n")
+        fs.writeFileSync(b, "import y from './beta-module'\n")
+        const { stdout } = capture(() => {
+          expect(runImports({ file: `${a}, ${b}`, json: true })).toBe(0)
+        })
+        // Parsing the whole stdout fails when it holds two documents, which is the defect.
+        const doc = JSON.parse(stdout) as Record<string, { items: unknown[]; totalCount: number }>
+        expect(Object.keys(doc)).toEqual([a, b])
+        expect(doc[a]?.totalCount).toBe(1)
+        expect(JSON.stringify(doc[a])).toContain('alpha-module')
+        expect(JSON.stringify(doc[b])).toContain('beta-module')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  })
+
   describe('runImports against a real Makefile (command-entry-point wiring)', () => {
     it('reports the include directives of a file literally named "Makefile"', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-imports-makefile-'))
