@@ -727,6 +727,14 @@ describe('redactSerializedJson', () => {
     expect(redactSerializedJson(json)).toEqual({ text: json, count: 0 })
   })
 
+  // FORMAT-DERIVED: RFC 8259 section 7 allows the hex digits of a \u escape in either letter case; a document with no match is returned as the bytes it came in.
+  it('returns a document with no match as the same bytes, whatever the case of its escapes', () => {
+    const json = String.raw`{"a":"\uD800 tail","b":"\u0041\/\u00e9"}`
+    expect(redactSerializedJson(json)).toEqual({ text: json, count: 0 })
+    const withWord = String.raw`{"token-goat":"\uD800 tail"}`
+    expect(redactSerializedJson(withWord)).toEqual({ text: withWord, count: 0 })
+  })
+
   // HAND-DERIVED: a secret-named Windows path whose first directory starts with n. JSON writes the backslash before it as two, and reading the second of those as the start of an escaped line break would end the value at `C:` and leave the path standing.
   it('reads an escaped backslash before n as a backslash, not a line break', () => {
     const { text } = redactSerializedJson(JSON.stringify({ stdout: 'SECRET_FILE=C:\\new\\service.json' }))

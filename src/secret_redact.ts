@@ -416,7 +416,7 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
   }
   const whole = redactSecrets(json.replace(JSON_ESCAPE, decodeEscape), config)
   // Per-member passes add matches only where a secret-named word is present, so a clean document with no match stops here.
-  if (whole.count === 0 && !SECRET_WORD_IN_JSON.test(json)) return { text: whole.text.replace(DECODED_CHARACTER, reEscapeCharacter), count: 0 }
+  if (whole.count === 0 && !SECRET_WORD_IN_JSON.test(json)) return { text: json, count: 0 }
   let afterSecretFlag = false
   let count = 0
   let text = ''
@@ -458,6 +458,8 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
       else text += result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote
     }
   }
+  // With nothing redacted the input is returned as written, since decoding and re-escaping can change the case of an escape.
+  if (count === 0) return { text: json, count: 0 }
   text += json.slice(last)
   return { text, count }
 }
