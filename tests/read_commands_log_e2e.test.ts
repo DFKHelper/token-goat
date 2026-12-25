@@ -257,6 +257,33 @@ describe('runLog (real git repo + real index, no injected callbacks)', () => {
     }
   })
 
+  it('locates the symbol in the named revision, not at its current line range', () => {
+    // Provenance: HAND-DERIVED. revFn sits on lines 1-3 at HEAD~1 and on lines 19-21 at HEAD, so a log of HEAD~1 must use the lines it had there.
+    const root = makeRepo()
+    try {
+      const file = join(root, 'h.ts')
+      writeFileSync(file, 'export function revFn(): number {\n  return 1\n}\n')
+      git(['add', 'h.ts'], root)
+      git(['commit', '-m', 'add revFn'], root)
+
+      const padding = Array.from({ length: 18 }, (_, i) => `// pad ${i}`)
+      writeFileSync(file, [...padding, 'export function revFn(): number {', '  return 2 // moved', '}'].join('\n') + '\n')
+      git(['add', 'h.ts'], root)
+      git(['commit', '-m', 'shift revFn down'], root)
+
+      indexFileSync(normalizePath(file))
+
+      const { stdout, stderr } = capture(() => {
+        expect(runLog({ spec: `${file}::revFn`, ref: 'HEAD~1', projectRoot: root })).toBe(0)
+      })
+      expect(stderr).toBe('')
+      expect(stdout).toContain('add revFn')
+      expect(stdout).not.toContain('shift revFn down')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('reports a clean, non-error "no history" message when git log has nothing to show', () => {
     const root = makeRepo()
     try {

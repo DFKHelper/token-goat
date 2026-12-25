@@ -185,6 +185,38 @@ describe('runDiff (real git repo + real index, no injected callbacks)', () => {
     }
   })
 
+  it('a revision range finds the symbol at the new side\'s lines, not at its current index lines', () => {
+    const root = makeRepo()
+    try {
+      const file = join(root, 'shift.ts')
+      writeFileSync(file, 'export function shiftFn(): number {\n  return 1\n}\n')
+      git(['add', 'shift.ts'], root)
+      git(['commit', '-m', 'v1'], root)
+
+      writeFileSync(file, 'export function shiftFn(): number {\n  return 2\n}\n')
+      git(['add', 'shift.ts'], root)
+      git(['commit', '-m', 'v2 changes the body on line 2'], root)
+
+      // v3 pushes shiftFn down to lines 19-21, so the index holds those lines for HEAD.
+      const pad = Array.from({ length: 18 }, (_, i) => `// pad ${i}`)
+      writeFileSync(file, [...pad, 'export function shiftFn(): number {', '  return 2', '}', ''].join('\n'))
+      git(['add', 'shift.ts'], root)
+      git(['commit', '-m', 'v3 shifts shiftFn down'], root)
+
+      indexFileSync(normalizePath(file))
+
+      // HEAD~2..HEAD~1 is v1..v2: shiftFn sits at lines 1-3 there, and the hunk at line 2 is inside it.
+      const { stdout, stderr } = capture(() => {
+        expect(runDiff({ spec: `${file}::shiftFn`, ref: 'HEAD~2..HEAD~1', projectRoot: root })).toBe(0)
+      })
+      expect(stderr).toBe('')
+      expect(stdout).toContain('return 2')
+      expect(stdout).not.toContain('No changes')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('supports comma-separated multi-symbol specs (e.g. file::symA,symB)', () => {
     const root = makeRepo()
     try {

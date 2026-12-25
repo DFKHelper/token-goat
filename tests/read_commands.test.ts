@@ -7070,6 +7070,15 @@ describe('read_commands', () => {
   describe('runLog', () => {
     const mockRunGit = vi.mocked(runGit)
 
+    // A ref makes runLog read the symbol's lines at that revision first (`git show`), so the mock answers `show` with a file that puts touchedFn on lines 10-12, and every other call (the `git log`) with the given result.
+    function routeRevisionGit(logStdout: string, logExitCode: number): void {
+      const showText = [...Array.from({ length: 9 }, () => '// pad'), 'export function touchedFn(): number {', '  return 1', '}', ''].join('\n')
+      mockRunGit.mockImplementation((args: string[]) =>
+        args[0] === 'show'
+          ? { unfinished: false, exitCode: 0, stdout: showText, stderr: '' }
+          : { unfinished: false, exitCode: logExitCode, stdout: logStdout, stderr: logExitCode === 0 ? '' : 'bad ref' })
+    }
+
     function oneCommitLogDashL(filePath: string, hash = 'a'.repeat(40)): string {
       return [
         `commit ${hash}`,
@@ -7113,12 +7122,13 @@ describe('read_commands', () => {
     })
 
     it('appends an explicit ref as the starting point and respects a custom --max-count', () => {
-      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '' }
+      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '', parent: '' }
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       mockQuerySymbols.mockReturnValue([sym as any])
-      mockRunGit.mockReturnValue({ unfinished: false, exitCode: 0, stdout: oneCommitLogDashL('a.ts'), stderr: '' })
+      routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn', ref: 'HEAD~3', maxCount: 5 })
+      expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD~3:./a.ts'], expect.anything())
       expect(mockRunGit).toHaveBeenCalledWith(['log', '-L10,12:a.ts', '--max-count=5', 'HEAD~3'], expect.anything())
     })
 
@@ -7165,11 +7175,11 @@ describe('read_commands', () => {
     })
 
     it('returns 1 and reports the git failure when git log itself errors', () => {
-      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '' }
+      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '', parent: '' }
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       mockQuerySymbols.mockReturnValue([sym as any])
-      mockRunGit.mockReturnValue({ unfinished: false, exitCode: 128, stdout: '', stderr: 'bad ref' })
+      routeRevisionGit('', 128)
       const { stderr } = capture(() => {
         expect(runLog({ spec: 'a.ts::touchedFn', ref: 'nope' })).toBe(1)
       })
