@@ -4,7 +4,7 @@ import { countNoun, pushAll } from './util.js'
 import { levenshteinDistance } from './util_suggest.js'
 import { NUMBER_TEXT, parseJsonPath } from './json_path_parser.js'
 import type { FilterCondition, FilterNode, FilterOperator, PathOp } from './json_path_parser.js'
-import { LargeInteger } from './jsonc_text.js'
+import { DECIMAL_INTEGER, LargeInteger } from './jsonc_text.js'
 
 export type JsonValueType = 'null' | 'string' | 'number' | 'boolean' | 'array' | 'object'
 
@@ -151,7 +151,7 @@ function numericValue(v: unknown): number | null {
 
 /** The text of a string, number or boolean; null for null, objects and arrays, which a text match never reads. */
 function scalarText(v: unknown): string | null {
-  if (v instanceof LargeInteger) return String(v.numeric)
+  if (v instanceof LargeInteger) return v.digits
   return typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null
 }
 
@@ -164,18 +164,34 @@ function stringifyValue(v: unknown): string | null {
   }
 }
 
+/** The text `=` and `!=` compare: a large integer's own digits, since `String()` of it rounds to a double. */
+function comparedText(v: unknown): string | null {
+  return v instanceof LargeInteger ? v.digits : stringifyValue(v)
+}
+
+/** The order of a large whole number against an unquoted whole-number literal, by exact digits; null when neither side is large. */
+function digitsOrder(val: unknown, lit: CompareCondition['value']): number | null {
+  if (lit.quoted || lit.number === null || !DECIMAL_INTEGER.test(lit.text)) return null
+  if (!(val instanceof LargeInteger) && Number.isSafeInteger(lit.number)) return null
+  const valText = val instanceof LargeInteger ? val.digits : typeof val === 'number' && Number.isSafeInteger(val) ? String(val) : null
+  if (valText === null) return null
+  const a = BigInt(valText)
+  const b = BigInt(lit.text)
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 /** `=` compares the text of the value, as it always has, so `[x=1]` matches 1 and "1" and `[x=true]` matches true and "true"; `!=` is exactly its complement, so a missing field passes it. The ordering operators compare numbers as numbers when the literal is an unquoted number and the value is one, and as text otherwise; a null, boolean, object or missing value is never ordered. */
 function testCompare(c: CompareCondition, val: unknown, op: FilterOperator = c.op): boolean {
   const fold = (s: string): string => (c.caseInsensitive ? s.toLowerCase() : s)
   const lit = c.value
   switch (op) {
     case '=': {
-      const text = val === undefined ? null : stringifyValue(val)
+      const text = val === undefined ? null : comparedText(val)
       return text !== null && fold(text) === fold(lit.text)
     }
     case '!=': {
       if (val === undefined) return true
-      const text = stringifyValue(val)
+      const text = comparedText(val)
       return text !== null && fold(text) !== fold(lit.text)
     }
     case '*=':
@@ -189,12 +205,15 @@ function testCompare(c: CompareCondition, val: unknown, op: FilterOperator = c.o
     }
     default: {
       let order: number
+      const exact = digitsOrder(val, lit)
       const n = !lit.quoted && lit.number !== null ? numericValue(val) : null
-      if (n !== null && lit.number !== null) {
+      if (exact !== null) {
+        order = exact
+      } else if (n !== null && lit.number !== null) {
         order = n < lit.number ? -1 : n > lit.number ? 1 : 0
       } else {
         if (!(val instanceof LargeInteger) && typeof val !== 'string' && typeof val !== 'number') return false
-        const a = fold(String(val))
+        const a = fold(val instanceof LargeInteger ? val.digits : String(val))
         const b = fold(lit.text)
         order = a < b ? -1 : a > b ? 1 : 0
       }
@@ -524,7 +543,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
           for (const el of item) {
             if (typeof el === 'object' && el !== null && !Array.isArray(el)) {
               const val = getNestedField(el, op.field)
-              if (val !== undefined && stringifyValue(val) === op.value) {
+              if (val !== undefined && comparedText(val) === op.value) {
                 next.push(el)
               }
             }

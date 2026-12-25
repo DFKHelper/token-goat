@@ -103,6 +103,11 @@ export class LargeInteger {
     return this.#numeric
   }
 
+  /** The digits the file wrote: what a text match and an exact comparison read, since `String()` rounds them to a double. */
+  get digits(): string {
+    return this.#text
+  }
+
   // JSON.stringify emits the digits the file wrote, unquoted, wherever this value sits in the tree.
   toJSON(): unknown {
     return (JSON as unknown as RawJsonHost).rawJSON(this.#text)
@@ -117,7 +122,7 @@ export class LargeInteger {
   }
 }
 
-const DECIMAL_INTEGER = /^-?(0|[1-9]\d*)$/
+export const DECIMAL_INTEGER = /^-?(0|[1-9]\d*)$/
 
 /** The kept form of a decimal integer a JavaScript number cannot hold exactly; null for any other text. */
 export function largeIntegerFor(text: string): LargeInteger | null {

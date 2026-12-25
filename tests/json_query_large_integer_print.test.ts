@@ -4,6 +4,8 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import { queryJson } from '../src/json_query.js'
+import { parseJsonKeepingLargeIntegers } from '../src/jsonc_text.js'
 import { runJsonQuery, runYamlQuery } from '../src/read_structured_data.js'
 
 const BIG = '12345678901234567890'
@@ -107,5 +109,37 @@ describe('yaml-query prints a large whole number as the file wrote it', () => {
       runYamlQuery({ file: f, path: 'id' })
     })
     expect(stdout.trim()).toBe(BIG)
+  })
+})
+
+// HAND-DERIVED: the digits are typed here and each expected row is worked out by hand: a double rounds 12345678901234567891 and 12345678901234567892 to one value, so only the digits tell them apart.
+describe('filters compare a large whole number by its digits', () => {
+  const doc = parseJsonKeepingLargeIntegers('{"rows": [{"id": 12345678901234567891, "n": "a"}, {"id": 12345678901234567000, "n": "b"}, {"id": 12345678901234567892, "n": "c"}]}')
+  const names = (filter: string): unknown[] => queryJson(doc, `rows${filter}.n`).items
+
+  it.each([
+    ['[id=12345678901234567891]', ['a']],
+    ['[id!=12345678901234567891]', ['b', 'c']],
+    ['[id<12345678901234567891]', ['b']],
+    ['[id<=12345678901234567891]', ['a', 'b']],
+    ['[id>12345678901234567891]', ['c']],
+    ['[id>=12345678901234567891]', ['a', 'c']],
+    ['[id*="67891"]', ['a']],
+    ['[id^="1234567890123456"]', ['a', 'b', 'c']],
+    ['[id$="7000"]', ['b']],
+  ])('matches the digits of %s', (filter, expected) => {
+    expect(names(filter)).toEqual(expected)
+  })
+
+  it('orders a negative large whole number by its digits', () => {
+    const neg = parseJsonKeepingLargeIntegers('{"rows": [{"id": -12345678901234567891, "n": "neg"}]}')
+    expect(queryJson(neg, 'rows[id<-12345678901234567890].n').items).toEqual(['neg'])
+    expect(queryJson(neg, 'rows[id>-12345678901234567892].n').items).toEqual(['neg'])
+  })
+
+  it('keeps small integer comparisons unchanged', () => {
+    const small = parseJsonKeepingLargeIntegers('{"rows": [{"id": 5, "n": "s"}, {"id": 1.5, "n": "f"}]}')
+    expect(queryJson(small, 'rows[id<10].n').items).toEqual(['s', 'f'])
+    expect(queryJson(small, 'rows[id=1.5].n').items).toEqual(['f'])
   })
 })
