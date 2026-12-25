@@ -216,7 +216,12 @@ function removeKimiHooksBlock(text: string): string | undefined {
   if (end < 0) return undefined
   const before = lines.slice(0, begin)
   const after = lines.slice(end + 1)
-  if (lines[begin]?.trimEnd() === KIMI_HOOKS_BEGIN_NO_EOL && after.join('\n') === '') return before.join('\n')
+  if (lines[begin]?.trimEnd() === KIMI_HOOKS_BEGIN_NO_EOL && after.join('\n') === '') {
+    // The break added above the block was the file's eol; on CRLF its '\r' stays on the line above, so take it back.
+    const tail = before.pop()
+    if (tail === undefined) return ''
+    return [...before, lines[begin]?.endsWith('\r') ? tail.replace(/\r$/, '') : tail].join('\n')
+  }
   return [...before, ...after].join('\n')
 }
 

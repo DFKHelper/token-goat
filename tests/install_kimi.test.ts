@@ -206,6 +206,33 @@ describe('installKimi', () => {
     expect(fs.readFileSync(kimiConfigPath(), 'utf8')).toBe(original)
   })
 
+  it('keeps CRLF line ends and comments through install and uninstall, restoring the original bytes', () => {
+    fs.mkdirSync(kimiHome(), { recursive: true })
+    // HAND-DERIVED: a Windows-edited config.toml with comments and CRLF line ends, ending in a line break.
+    const original = ['# my kimi setup', 'default_model = "kimi-k2"  # pinned on purpose', '# notifications I wrote myself', ''].join('\r\n')
+    fs.writeFileSync(kimiConfigPath(), original)
+
+    installKimi()
+    const installed = fs.readFileSync(kimiConfigPath(), 'utf8')
+    expect(installed.replace(/\r\n/g, '')).not.toMatch(/\n/)
+    expect(installed).toContain('# my kimi setup\r\n')
+    expect(installed).toContain('default_model = "kimi-k2"  # pinned on purpose\r\n')
+
+    uninstallKimi()
+    expect(fs.readFileSync(kimiConfigPath(), 'utf8')).toBe(original)
+  })
+
+  it('restores a CRLF config.toml with no final line break byte for byte after install and uninstall', () => {
+    fs.mkdirSync(kimiHome(), { recursive: true })
+    // HAND-DERIVED: a Windows-edited config.toml whose last line has no line break.
+    const original = '# my kimi setup\r\ndefault_model = "kimi-k2"'
+    fs.writeFileSync(kimiConfigPath(), original)
+
+    installKimi()
+    uninstallKimi()
+    expect(fs.readFileSync(kimiConfigPath(), 'utf8')).toBe(original)
+  })
+
   it('is idempotent: a second install reports alreadyInstalled and adds no duplicate entry', () => {
     installKimi()
     const second = installKimi()
