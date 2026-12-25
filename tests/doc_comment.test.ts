@@ -92,4 +92,25 @@ describe('precedingDocComment', () => {
       expect(precedingDocComment(['// doc'], 99, 'c')).toBe('')
     })
   })
+
+  describe('bounded line reads', () => {
+    // HAND-DERIVED: a synthetic file of code lines that each end in a trailing block comment, so each line looks like a doc block's closer. Reads are counted through a Proxy, so the bound is a property of the walk, not of its output.
+    const readsFor = (n: number): number => {
+      const body = Array.from({ length: n }, () => 'int a = 1; /* c */')
+      let reads = 0
+      const lines = new Proxy(body, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+          return Reflect.get(target, key, receiver)
+        },
+      })
+      expect(precedingDocComment(lines, n + 1, 'c')).toBe('')
+      return reads
+    }
+
+    it('stops at the previous line closing a block comment, at two file sizes', () => {
+      expect(readsFor(200)).toBeLessThanOrEqual(10)
+      expect(readsFor(2000)).toBeLessThanOrEqual(10)
+    })
+  })
 })
