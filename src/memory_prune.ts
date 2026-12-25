@@ -44,7 +44,8 @@ function proseLines(lines: string[]): Array<[number, string]> {
 function linkTargetExists(memoryDir: string, target: string): boolean {
   const candidates = [target]
   try {
-    candidates.push(decodeURI(target))
+    // decodeURIComponent, not decodeURI: decodeURI leaves %23 (#) and %2F (/) encoded, so a file whose name holds them is reported missing.
+    candidates.push(decodeURIComponent(target))
   } catch {
     // Malformed percent-encoding: only the literal name applies.
   }

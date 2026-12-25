@@ -137,6 +137,20 @@ describe('pruneIndex', () => {
     expect(result.changed).toBe(false)
   })
 
+  // decodeURI keeps %23 and %2F encoded, so a file named with # or / was reported dead.
+  it('does not flag a link target whose # or / is percent-encoded when the decoded file exists', () => {
+    fs.writeFileSync(path.join(tempDir, 'MEMORY.md'), '- [Hash](a%23b.md)\n- [Slash](sub%2Fnote.md)\n')
+    fs.writeFileSync(path.join(tempDir, 'a#b.md'), 'content')
+    fs.mkdirSync(path.join(tempDir, 'sub'))
+    fs.writeFileSync(path.join(tempDir, 'sub', 'note.md'), 'content')
+
+    const result = pruneIndex(tempDir)
+
+    expect(result.removedDead).toHaveLength(0)
+    expect(result.kept).toBe(2)
+    expect(result.changed).toBe(false)
+  })
+
   // Regression (bug #243): path.join(memoryDir, target) mangles both a URL target and an absolute-path target into a bogus path that always reports as missing, so genuinely-valid entries were silently classified as dead and deleted with no confirmation. A URL is never resolvable locally (and is not "dead" by that measure); an absolute path must be existsSync-checked directly rather than joined onto memoryDir.
   it('does not flag a URL-target entry as dead', () => {
     const memoryMd = `- [Spec](https://github.com/example/repo/blob/main/SPEC.md)
