@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { getReadDb } from '../db.js';
 import { globalDbPath } from '../constants.js';
 import { DEFAULT_MODEL, DEFAULT_DISTANCE_THRESHOLD } from '../embeddings.js'
@@ -117,6 +118,7 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
     let filesScanned = 0;
     let visited = 0;
     let unreadableCount = 0;
+    const overBudgetFiles: string[] = [];
     let capped = false;
     // A byte budget, not a file count: a count of 300 stopped this repo's scan at src/ while its 1,874 indexed files came to 22.8 MB, read in under 200 ms.
     const PER_FILE_HITS = 3;
@@ -135,7 +137,10 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
         if (!projectPathIsConsultable(fullPath, rootDir ?? process.cwd())) continue;
         if (!fs.existsSync(fullPath)) continue;
         const stat = fs.statSync(fullPath);
-        if (stat.size > 200_000) continue;
+        if (totalBytesScanned + stat.size > MAX_TEXT_SCAN_BYTES) {
+          overBudgetFiles.push(fullPath);
+          continue;
+        }
         filesScanned++;
         totalBytesScanned += stat.size;
 
@@ -190,6 +195,10 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
     const degradedParts: string[] = [];
     if (capped) {
       degradedParts.push(`Scanned ${filesScanned} files (${Math.round(totalBytesScanned / 1024)} KB, capped)`);
+    }
+    if (overBudgetFiles.length > 0) {
+      const named = overBudgetFiles.slice(0, 3).map((f) => path.basename(f)).join(', ');
+      degradedParts.push(`${overBudgetFiles.length} files skipped, larger than the scan budget left (${named})`);
     }
     if (unreadableCount > 0) {
       degradedParts.push(`${unreadableCount} files skipped due to read errors`);

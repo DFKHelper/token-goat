@@ -68,4 +68,15 @@ describe('search text channel coverage', () => {
       ['a-once.md', 3, 2],
     ])
   })
+
+  it('finds a word in a file over 200,000 bytes that is inside the scan budget', async () => {
+    // HAND-DERIVED: 2,500 filler lines of 99 bytes plus one target line put the file near 250,000 bytes; the target word is on its last line, past the old per-file cap.
+    const filler = Array.from({ length: 2500 }, (_, i) => `filler line ${String(i).padStart(5, '0')} ${'.'.repeat(80)}`)
+    const big = ['# Big', '', ...filler, 'The narwhal relay sits at the very end.', ''].join('\n')
+    expect(Buffer.byteLength(big)).toBeGreaterThan(200_000)
+    const dir = project({ 'big.md': big })
+    const summary = await executeParallelSearch({ query: 'narwhal', limit: 1, projectRoot: dir, channels: ['text'] })
+    expect(summary.results.map((r) => [path.basename(r.filePath), r.lineStart])).toEqual([['big.md', 2503]])
+    expect(summary.degradedChannels).toBeUndefined()
+  }, 60_000)
 })
