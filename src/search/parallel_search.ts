@@ -11,7 +11,8 @@ import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
 import { fileIsGone, readFileText, sinkGoneRows } from '../read_commands.js';
 import { collapseIdenticalCopies, fuseChannelHits } from './rrf.js';
-import { dropDeniedRows, noteOmitted, ReadDeniedError } from '../read_deny.js';
+import { dropDeniedRows, noteOmitted, readDenial, ReadDeniedError } from '../read_deny.js';
+import { countNoun } from '../util.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
 import { loadConfig } from '../config.js';
@@ -109,7 +110,7 @@ async function searchHeadingChannel(query: string, limit: number, rootDir?: stri
 }
 
 /** Searches textual file contents in parallel with resource bounding. */
-async function searchTextChannel(query: string, limit: number, rootDir?: string, textCache?: TextSearchCache): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
+export async function searchTextChannel(query: string, limit: number, rootDir?: string, textCache?: TextSearchCache, scanBudgetBytes: number = MAX_TEXT_SCAN_BYTES): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
   await Promise.resolve();
   try {
     const fileEntries = getOwnProjectFileEntries(rootDir ?? process.cwd());
@@ -125,7 +126,7 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
     const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string }> = [];
 
     for (const file of fileEntries.values()) {
-      if (totalBytesScanned >= MAX_TEXT_SCAN_BYTES) {
+      if (totalBytesScanned >= scanBudgetBytes) {
         capped = true;
         break;
       }
@@ -136,8 +137,14 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
       try {
         if (!projectPathIsConsultable(fullPath, rootDir ?? process.cwd())) continue;
         if (!fs.existsSync(fullPath)) continue;
+        // Before the budget check: a refused file is never read, so it is never named as skipped for size either.
+        const refusal = readDenial(fullPath);
+        if (refusal !== null) {
+          if (deniedFileMentions(fullPath, lowerQuery)) noteOmitted(refusal);
+          continue;
+        }
         const stat = fs.statSync(fullPath);
-        if (totalBytesScanned + stat.size > MAX_TEXT_SCAN_BYTES) {
+        if (totalBytesScanned + stat.size > scanBudgetBytes) {
           overBudgetFiles.push(fullPath);
           continue;
         }
@@ -198,7 +205,7 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
     }
     if (overBudgetFiles.length > 0) {
       const named = overBudgetFiles.slice(0, 3).map((f) => path.basename(f)).join(', ');
-      degradedParts.push(`${overBudgetFiles.length} files skipped, larger than the scan budget left (${named})`);
+      degradedParts.push(`${countNoun(overBudgetFiles.length, 'file')} skipped, larger than the scan budget left (${named})`);
     }
     if (unreadableCount > 0) {
       degradedParts.push(`${unreadableCount} files skipped due to read errors`);
