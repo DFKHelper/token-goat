@@ -285,8 +285,9 @@ function readUserText(p: string): UserText | undefined {
   return decodeUserText(bytes)
 }
 
-function unreadable(p: string): Error {
-  return new Error(`${echoedValue(p)} is unreadable as text, so it was left as it is. Fix the file and try again.`)
+function unreadable(p: string, code?: string): Error {
+  const cause = code === undefined ? '' : ` (${code})`
+  return new Error(`${echoedValue(p)} is unreadable as text, so it was left as it is${cause}. Fix the file and try again.`)
 }
 
 /** {@link atomicWriteBytes} for a user-owned config file: keeps its encoding and byte-order mark. */
@@ -322,7 +323,7 @@ export function writeIfDifferent(p: string, content: string, backup = false): bo
     existing = readFileSync(p, 'utf8')
   } catch (err) {
     // An absent file is a first write; any other read error must not be mistaken for absence and overwritten.
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw unreadable(p)
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw unreadable(p, (err as NodeJS.ErrnoException).code)
     existing = undefined
   }
   if (existing === content) return false
