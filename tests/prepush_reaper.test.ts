@@ -135,6 +135,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   }
 
   // Runs one driver: it sources the cap, starts the leg through cap_register, waits until the leg's sleep exists, runs `extra`, writes the cleanup process's Windows pid and returns, which is the hook's exit. Returns once the driver has exited.
+  const driverState = (): string => `\ndriver turns: ${existsSync(file('turns')) ? readFileSync(file('turns'), 'utf8').trim() : 'none'}\nreaper record:\n${record()}`
   const runDriver = (extra: string[], env: Record<string, string> = {}, graceS?: number, status = 0): void => {
     writeLeg()
     // With EXEC_AFTER_ANCHOR the fork execs once the leg is anchored, and ends when the driver exits.
@@ -187,6 +188,9 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
         timeout: SPAWN_TIMEOUT_MS,
         traceDir: dir,
       })
+    } catch (e) {
+      const said0 = existsSync(file('driver.out')) ? readFileSync(file('driver.out'), 'utf8') : ''
+      throw new Error(`${(e as Error).message}\n${said0}${driverState()}`, { cause: e })
     } finally {
       closeSync(out)
       // Registered in a finally, so the afterEach ends what the driver started even when it throws before it returns.
@@ -195,8 +199,10 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       }
     }
     const said = readFileSync(file('driver.out'), 'utf8')
-    expect(r.error, said).toBeUndefined()
-    expect(r.status, said).toBe(status)
+    // On failure the message also carries the cleanup process's last record and the driver's turn count, so a run that ends silently (an empty driver.out) still says where each process stood.
+    const state = driverState()
+    expect(r.error, `${said}${state}`).toBeUndefined()
+    expect(r.status, `${said}${state}`).toBe(status)
   }
 
   // A cleanup process stand-in: it waits delayS seconds before it runs the real one (which writes `up`), or exits at once when delayS is empty.
@@ -1158,12 +1164,13 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'cap_run_stoppable "$D" "$D/second.out" true',
       'HARD_FLAG="$D/hard"',
       'TICKS=0',
-      'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS == 3 )); then : >"$HARD_FLAG"; fi; }',
+      // The count is taken when the stop is raised: after it the kill's own poll ticks through this override with no sleep, so a total would depend on how long that poll ran.
+      'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS == 3 )); then STOP_AT=$TICKS; : >"$HARD_FLAG"; fi; }',
       `cap_run_stoppable "$D" "$D/second.out" sleep 20.${tag}`,
-      'echo "second: rc=$? ticks=$TICKS"',
+      'echo "second: rc=$? stopped_at=$STOP_AT"',
     ])
     const said = readFileSync(file('driver.out'), 'utf8')
-    expect(said, 'the second step ran to its own end, so the first call\'s end marker ended the wait').toContain('second: rc=125 ticks=3')
+    expect(said, 'the second step ran to its own end, so the first call\'s end marker ended the wait').toContain('second: rc=125 stopped_at=3')
   })
 
   // A step whose subshell is ended by a signal before it writes its end marker still ends the wait, with the status of the signal.
