@@ -12,6 +12,7 @@ import { canQuoteArg, echoedValue, fencedCommand, quotedArg, stripUnsafeSuggesti
 
 /** The default `--limit` of `token-goat search`, as src/cli.ts applies it: a rerun prints `--limit` only when the page's search used another. */
 const DEFAULT_SEARCH_LIMIT = 20;
+const TEXT_SHOWN_COPY_PATHS = 3;
 
 /** A weak semantic-only page shows this many hits before it names the one command that lists the rest. limit: three hits unless --channels is named, and --limit does not raise it. revisit-when: a reported weak page hides a hit the user needed, found by a rerun at rank four or lower. */
 const WEAK_PAGE_SHOWN_HITS = 3;
@@ -39,6 +40,13 @@ export function formatTerminalHit(hit: FusedSearchResult, rank: number): string 
   if (shownPreview) {
     const cleanPreview = displaySafeText(redactReadText(shownPreview).replace(/\r?\n/g, ' ').slice(0, 120)).trim();
     if (cleanPreview) lines.push(`   ${cleanPreview}`);
+  }
+
+  // Text shows a few collapsed copies; --json lists them all.
+  if (hit.copyPaths !== undefined && hit.copyPaths.length > 0) {
+    const shownCopies = hit.copyPaths.slice(0, TEXT_SHOWN_COPY_PATHS).map((copy) => displaySafeText(copy));
+    const hidden = hit.copyPaths.length - shownCopies.length;
+    lines.push(`   also in ${shownCopies.join(', ')}${hidden > 0 ? ` and ${hidden} more` : ''}`);
   }
 
   return lines.join('\n');
