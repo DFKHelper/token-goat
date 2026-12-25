@@ -1,5 +1,6 @@
 import { echoedValue } from './hint_suggestion_guard.js'
 import { displaySafeText } from './paths.js'
+import { loadConfig, type Config } from './config.js'
 import { redactSecrets } from './secret_redact.js'
 import { jsonType } from './json_path_eval.js'
 import type { JsonValueType } from './json_path_eval.js'
@@ -13,9 +14,9 @@ export interface JsonFieldSummary {
   size?: number
 }
 
-function fieldSummary(name: string, value: unknown): JsonFieldSummary {
-  // A key can itself be the secret (an API-key-keyed map): the outline prints key names, so each one goes through the same redactor as text. Ordinary names pass through unchanged.
-  const shown = redactSecrets(name).text
+// A key can itself be the secret (an API-key-keyed map): the outline prints key names, so each one goes through the same redactor as text. Ordinary names pass through unchanged. The config is loaded once per outline by the caller and passed in, so a wide object does not reload it per key.
+function fieldSummary(name: string, value: unknown, config: Config): JsonFieldSummary {
+  const shown = redactSecrets(name, config).text
   const type = jsonType(value)
   if (type === 'array') return { name: shown, type, size: (value as unknown[]).length }
   if (type === 'object') return { name: shown, type, size: Object.keys(value as Record<string, unknown>).length }
@@ -62,10 +63,11 @@ export function outlineJson(data: unknown, opts: { sampleSize?: number; keyFilte
       const objects = sample as Array<Record<string, unknown>>
       const keySets = objects.map((el) => Object.keys(el))
       const allKeys = [...new Set(keySets.flat())]
+      const config = loadConfig()
       // Report each key's type/size from whichever sampled element actually has it, not just the first element -- a key that's absent on the first element but present on a later one (a heterogeneous sample) would otherwise be misreported as type 'undefined'.
       result.sampleKeys = allKeys.map((k) => {
         const owner = objects.find((el) => Object.prototype.hasOwnProperty.call(el, k))
-        return fieldSummary(k, owner?.[k])
+        return fieldSummary(k, owner?.[k], config)
       })
       const firstKeySet = keySets[0] ?? []
       result.heterogeneous = keySets.some((ks) => ks.length !== firstKeySet.length || !ks.every((k) => firstKeySet.includes(k)))
@@ -77,9 +79,10 @@ export function outlineJson(data: unknown, opts: { sampleSize?: number; keyFilte
     const obj = data as Record<string, unknown>
     const keys = Object.keys(obj)
     const needle = opts.keyFilter?.toLowerCase()
-    if (needle === undefined) return { kind: 'object', fields: keys.map((k) => fieldSummary(k, obj[k])) }
+    const config = loadConfig()
+    if (needle === undefined) return { kind: 'object', fields: keys.map((k) => fieldSummary(k, obj[k], config)) }
     const kept = keys.filter((k) => k.toLowerCase().includes(needle))
-    return { kind: 'object', fields: kept.map((k) => fieldSummary(k, obj[k])), filter: { needle: opts.keyFilter as string, total: keys.length } }
+    return { kind: 'object', fields: kept.map((k) => fieldSummary(k, obj[k], config)), filter: { needle: opts.keyFilter as string, total: keys.length } }
   }
 
   return { kind: 'primitive', type }

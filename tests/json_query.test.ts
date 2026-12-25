@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { outlineJson, formatJsonOutline, parseJsonPath, evalJsonPath, queryJson, jsonType } from '../src/json_query.js';
+import { loadConfig } from '../src/config.js';
+import type * as ConfigModule from '../src/config.js';
+
+// Pass-through spy: the real loader still runs, so the count can be read without changing what it returns.
+vi.mock('../src/config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof ConfigModule>();
+  return { ...actual, loadConfig: vi.fn(actual.loadConfig) };
+});
 
 const PEOPLE = {
   items: [
@@ -121,6 +129,12 @@ describe('outlineJson key redaction', () => {
     const outline = outlineJson([{ AKIAIOSFODNN7EXAMPLE: 1, id: 2 }]);
     expect(JSON.stringify(outline)).not.toContain('AKIAIOSFODNN7EXAMPLE');
     expect(JSON.stringify(outline)).toContain('"id"');
+  });
+
+  it('loads the redaction config once per outline, not once per key', () => {
+    vi.mocked(loadConfig).mockClear();
+    outlineJson({ a: 1, b: 2, c: 3, d: 4 });
+    expect(vi.mocked(loadConfig)).toHaveBeenCalledTimes(1);
   });
 });
 
