@@ -60,9 +60,19 @@ function splitRuns(stdout: string, decode: (payload: string) => string[], count:
   return runs
 }
 
+const SIGNAL_NAMES: Readonly<Record<number, string>> = { 1: 'SIGHUP', 2: 'SIGINT', 3: 'SIGQUIT', 6: 'SIGABRT', 9: 'SIGKILL', 13: 'SIGPIPE', 15: 'SIGTERM' }
+
+/** MSYS reports a native parent that its shell was ended by signal N as status N*256, never as a signal name. A real exit status is 0-255, so a positive multiple of 256 is that signal, named here so a failure says what ended the shell. */
+function signalFromStatus(status: number | null | undefined): string {
+  if (status === null || status === undefined || status < 256 || status % 256 !== 0) return ''
+  const signal = status / 256
+  return `killed by ${SIGNAL_NAMES[signal] ?? `signal ${signal}`} (status ${status})`
+}
+
 /** Why a shell run stopped short, so a timeout or a kill reads as one instead of as an empty stderr. */
 function spawnFailure(res: { stderr?: string | null; error?: Error | null | undefined; signal?: string | null; status?: number | null }): string {
-  const parts = [(res.stderr ?? '').trim(), res.error ? `spawn error: ${res.error.message}` : '', res.signal ? `killed by ${res.signal}` : '']
+  const ended = res.signal ? `killed by ${res.signal}` : signalFromStatus(res.status)
+  const parts = [(res.stderr ?? '').trim(), res.error ? `spawn error: ${res.error.message}` : '', ended]
   return parts.filter((p) => p !== '').join('; ') || `exit status ${res.status}`
 }
 
@@ -152,8 +162,15 @@ export const REAP_SCRIPT = [
   '    if [ "$tg_light" != 1 ]; then',
   '      tg_try=0; tg_rc=128; tg_rcs=',
   '      while [ "$tg_rc" -ge 128 ] && [ "$tg_try" -lt 10 ]; do tg_out=$(grep -lzxF -e "$tg_needle" /proc/[0-9]*/environ 2>/dev/null); tg_rc=$?; tg_rcs="$tg_rcs $tg_rc"; tg_try=$((tg_try + 1)); done',
+  // When grep is killed on every attempt, the scan reads each /proc environ itself: `$(< file)` is a builtin read with no fork, so a signal aimed at each grep as it starts (w143: ten 129s in a row, before any kill, with the reap shell alive) cannot reach it. A listing that reads no /proc entry at all is still an error.
   '      if [ "$tg_rc" -ge 128 ]; then',
-  '        echo "the owned-process scan was killed ten times in a row (exit statuses:$tg_rcs)" >&2; exit 1',
+  '        tg_out=; tg_nproc=0',
+  '        for tg_d in /proc/[0-9]*; do',
+  '          tg_e=$(< "$tg_d/environ") 2>/dev/null || continue',
+  '          tg_nproc=$((tg_nproc + 1))',
+  '          case $tg_e in *"$tg_needle"*) tg_out="$tg_out $tg_d/environ" ;; esac',
+  '        done 2>/dev/null',
+  '        [ "$tg_nproc" -gt 0 ] || { echo "the owned-process scan was killed ten times in a row and no /proc environ could be read (exit statuses:$tg_rcs)" >&2; exit 1; }',
   '      fi',
   '      for tg_f in $tg_out; do tg_f=${tg_f#/proc/}; tg_found="$tg_found ${tg_f%/environ}"; done',
   '    fi',
@@ -243,12 +260,27 @@ let sent = false
 const finish = (message) => {
   if (sent) return
   sent = true
+  clearInterval(settle)
   port.postMessage(message)
   Atomics.store(flags, 0, 1)
   Atomics.notify(flags, 0)
 }
+let exited = false
+let exitStatus = null
+let exitSignal = null
+let idleTicks = 0
+let lastLength = -1
+// A shell that exited while a grandchild still holds its output never closes its streams, so 'close' never comes: once its output has been quiet for two ticks after the exit, the run is over and is reported as held.
+const settle = setInterval(() => {
+  if (!exited) return
+  const length = stdout.length + stderr.length
+  idleTicks = length === lastLength ? idleTicks + 1 : 0
+  lastLength = length
+  if (idleTicks >= 2) finish({ status: exitStatus, signal: exitSignal, stdout, stderr, held: true })
+}, 50)
 child.once('error', (err) => finish({ status: null, signal: null, stdout, stderr, error: String(err && err.message) }))
-child.once('exit', (status, signal) => finish({ status, signal, stdout, stderr }))
+child.once('exit', (status, signal) => { exited = true; exitStatus = status; exitSignal = signal })
+child.once('close', (status, signal) => finish({ status, signal, stdout, stderr }))
 `
 const RUN_TICK_MS = 50
 
@@ -258,6 +290,8 @@ interface WorkerRun {
   stdout: string
   stderr: string
   error?: Error | undefined
+  /** The shell exited but its streams never closed, so a process it started still holds the output: that process may be running and must be reaped. */
+  held?: boolean
 }
 
 function runInWorker(sh: string, args: string[], env: NodeJS.ProcessEnv, opts: { quietTicks?: number; killWhen?: () => boolean; deadlineMs?: number }): WorkerRun {
@@ -319,7 +353,8 @@ export function shRunAll(sh: string, commands: readonly string[], opts: { timeou
     })
     const res = opts.killWhen === undefined ? spawnSync(sh, ['-c', SH_SCRIPT], { encoding: 'utf8', env, windowsHide: true, timeout: opts.timeoutMs ?? 120_000 }) : runInWorker(sh, ['-c', SH_SCRIPT], env, { killWhen: opts.killWhen, quietTicks: 60_000 / RUN_TICK_MS, deadlineMs: Date.now() + (opts.timeoutMs ?? 120_000) })
     // A timeout kills the outer shell only, orphaning the chunk subshell and anything a command started under it.
-    const reapedAfterRun = Boolean(res.error || res.signal || (res.status !== null && res.status !== 0))
+    const held = 'held' in res && res.held === true
+    const reapedAfterRun = Boolean(res.error || res.signal || (res.status !== null && res.status !== 0) || held)
     let reapFailure = reapedAfterRun ? reap(sh, token) : null
     const fields = (res.stdout ?? '').split('\0')
     const rerun: number[] = []

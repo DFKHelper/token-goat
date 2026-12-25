@@ -522,6 +522,59 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     expect(got.listed, 'the reap read the whole process table instead of its fixture, so the row paid for a pass it does not test').toBe(true)
   })
 
+  // Provenance: CAPTURE, the w143 probe on Git Bash (MSYS sh), runs duringR394_0 to _3 of 2026-12-25: every scan grep over /proc/[0-9]*/environ exited 129 on all ten attempts, each before any kill, while the reap shell and its wrapper survived, so the signal reached the grep alone. This row sends that signal from a real process: the fake grep signals itself, with SIGHUP as observed and SIGKILL, which no handler or inherited ignore can refuse.
+  it.skipIf(process.platform === 'darwin').each([['SIGHUP', 'HUP'], ['SIGKILL', 'KILL']])('ends an owned process when every scan grep is sent %s', async (_name, signal) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-scanhup-'))
+    const file = (name: string): string => path.join(dir, name).replace(/\\/g, '/')
+    const realGrep = spawnSync(sh, ['-c', 'command -v grep'], { encoding: 'utf8', windowsHide: true }).stdout.trim()
+    expect(realGrep, 'no grep on the shell path').not.toBe('')
+    fs.writeFileSync(file('grep'), ['#!/bin/sh', `kill -${signal} $$`, `exec "${realGrep}" "$@"`, ''].join('\n'))
+    fs.chmodSync(file('grep'), 0o755)
+    const scanCall = 'grep -lzxF -e "$tg_needle"'
+    expect(REAP_SCRIPT.includes(scanCall), 'the reap script no longer scans with this grep call').toBe(true)
+    const hupScript = REAP_SCRIPT.replace(scanCall, () => `"${file('grep')}" -lzxF -e "$tg_needle"`)
+    const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+    const owned = spawn(sh, ['-c', 'echo $$; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, [OWNER_VAR]: token } })
+    try {
+      const pid = await new Promise<string>((resolve, reject) => {
+        owned.once('error', reject)
+        owned.stdout.once('data', (chunk: Buffer) => { resolve(chunk.toString().trim()) })
+      })
+      expect(pid, 'the owned child printed no pid').toMatch(/^[1-9]\d*$/)
+      const failure = reapOwned(sh, token, hupScript)
+      expect(failure, 'the reap gave up because its scan grep was sent SIGHUP').toBeNull()
+      expect(probeAlive(sh, `${SH_LIVE}; tg_live ${pid}`), 'the owned child is still running after the reap that returned clean').toBe(false)
+    } finally {
+      if (owned.exitCode === null && owned.signalCode === null) owned.kill()
+      reapOwned(sh, token)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // Provenance: CAPTURE, the w143 unit-2 run in S/w143_unit2.out, where a reap whose shell was ended by SIGHUP reported `exit status 256`: MSYS reports a signal N to a native parent as N*256 and never as a signal name, so the failure text named no signal. This row makes the reap shell signal itself with SIGHUP and asserts the failure names it.
+  it('names SIGHUP when the reap shell is ended by it, instead of reporting a status of 256', () => {
+    const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+    const failure = reapOwned(sh, token, 'kill -HUP $$')
+    expect(failure, 'a reap whose shell was ended by SIGHUP was read as clean').not.toBeNull()
+    expect(failure, 'the failure does not name the signal that ended the reap shell').toMatch(/SIGHUP/)
+  })
+
+  // Provenance: CAPTURE, the w143b run of the fixture row "names the kill when the shell is ended before every command ran": its outer shell was ended, its chunk subshell and FIFO reader survived holding the output pipe, the worker waited for a close event that never came, and vitest hung in the synchronous call. This row makes a shell exit while a background grandchild holds its output, and asserts the run returns and that grandchild is ended.
+  it('returns a run whose shell exited while a grandchild still held its output, and ends that grandchild', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shheld-'))
+    const file = (name: string): string => path.join(dir, name).replace(/\\/g, '/')
+    try {
+      // The grandchild inherits the output pipe and outlives the shell; the run is bounded by its deadline only as a backstop, and returns on the shell's exit plus idle ticks.
+      const runs = shRunAll(sh, [`sleep 120 & echo $! > "${file('kid')}"`], { killWhen: () => false, timeoutMs: 60_000 })
+      expect(runs).toHaveLength(1)
+      const pid = fs.readFileSync(file('kid'), 'utf8').trim()
+      expect(pid, 'the command printed no pid for its background grandchild').toMatch(/^[1-9]\d*$/)
+      expect(probeAlive(sh, `${SH_LIVE}; tg_live ${pid}`), 'the grandchild holding the output pipe is still running after the run returned').toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   // Provenance: HAND-DERIVED from a macOS CI failure of the test above: macOS has no /proc, and its BSD `ps -e` lists the caller's own processes that have a terminal, with their environment, so a child started with no terminal was invisible to the kin scan, which also ran only where /proc exists. The branch is forced by making the /proc test fail, and `ps` is a function that answers as macOS does: `-wwAE` prints the owned parent with the token, `-e -o ...` prints nothing, and `-A -o ...` is the real listing.
   it('ends an owned child whose environment does not carry the token where there is no /proc and ps lists only the owned parent and the late child', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shbsd-'))

@@ -11,10 +11,10 @@ import { startWatchdog } from './helpers/stall_proof_watchdog.js'
 describe.skipIf(POSIX_SH === null || process.platform === 'darwin')('the owned-process scan failure', () => {
   const sh = POSIX_SH!
 
-  // Provenance: HAND-DERIVED: a `grep` function returning 137 on every call stands in for a grep ended by SIGKILL.
-  it('lists the exit status of each of the ten attempts', async () => {
+  // Provenance: HAND-DERIVED: a `grep` function returning 137 on every call stands in for a grep ended by SIGKILL; `set -f` leaves the /proc glob unexpanded, so the builtin fallback that reads each environ finds no /proc entry and the scan cannot run.
+  it('lists the exit status of each of the ten attempts when no /proc environ can be read', async () => {
     const token = `${process.pid}-${randomBytes(8).toString('hex')}`
-    const script = `grep() { return 137; }\n${REAP_SCRIPT}`
+    const script = `set -f\ngrep() { return 137; }\n${REAP_SCRIPT}`
     const label = 'the reap with a killed scan made no progress'
     const watchdog = startWatchdog({ quietLimitMs: 60_000, label })
     const env = { ...process.env, TG_REAP_TOKEN: token }
