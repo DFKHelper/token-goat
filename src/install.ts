@@ -599,7 +599,7 @@ export function isInstalled(scope: HookScope = 'user'): boolean {
 }
 
 /** Does `scope` wire at least one token-goat hook that still fires? A partial install counts (a wired event runs whatever the others lack), where {@link isInstalled} wants every event; a hook whose shim or native client is gone cannot fire and does not. */
-function hasFiringHook(scope: HookScope): boolean {
+export function hasFiringHook(scope: HookScope): boolean {
   const gaps = hookEventGaps(scope)
   return gaps !== null && gaps.missing.length + gaps.broken.length < HOOK_EVENT_MAP.length
 }

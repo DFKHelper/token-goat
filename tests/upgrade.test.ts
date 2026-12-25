@@ -386,7 +386,7 @@ describe('performUpgrade', () => {
   it('installs, then runs install and doctor --repair from the NEW copy with recursion guard', async () => {
     const onSync = vi.fn(async () => undefined)
     expect(await performUpgrade(onSync, npm())).toEqual({ ok: true })
-    expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install'], ['launcher', 'doctor', '--repair']])
+    expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install', '--sync-installed'], ['launcher', 'doctor', '--repair']])
     const repairCall = spawnSyncCalls.list.find((a) => Array.isArray(a[1]) && (a[1] as string[]).includes('doctor'))
     expect(repairCall, 'doctor --repair was not spawned').toBeDefined()
     const repairOpts = (repairCall![2] ?? {}) as { env?: Record<string, string | undefined> }
@@ -408,7 +408,7 @@ describe('performUpgrade', () => {
     })
     try {
       expect(await performUpgrade(undefined, npm())).toEqual({ ok: true })
-      expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install'], ['launcher', 'doctor', '--repair']])
+      expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install', '--sync-installed'], ['launcher', 'doctor', '--repair']])
       expect(stderrLines.join('\n')).toContain('doctor --repair')
       expect(stderrLines.join('\n')).toContain('exited 2')
     } finally {
@@ -435,7 +435,7 @@ describe('performUpgrade', () => {
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
     expect(onSync).not.toHaveBeenCalled()
-    expect(calls()).toContainEqual(['launcher', 'install'])
+    expect(calls()).toContainEqual(['launcher', 'install', '--sync-installed'])
   })
 
   it('falls back to the in-process sync when npm cannot name the new copy', async () => {
