@@ -22,7 +22,8 @@ import { installGemini, geminiSettingsPath, uninstallGemini } from '../src/bridg
 import { installOpenclaw, openclawConfigPath, uninstallOpenclaw } from '../src/bridges/openclaw_install.js'
 import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwen_install.js'
 import { installVisualStudio, uninstallVisualStudio, visualStudioMcpPath } from '../src/bridges/visualstudio_install.js'
-import { disableVscodeClaudeHooks } from '../src/bridges/vscode_install.js'
+import { cleanupDeprecatedVscodeProjectMcp, disableVscodeClaudeHooks } from '../src/bridges/vscode_install.js'
+import { recordCreatedConfig } from '../src/bridges/created_configs.js'
 import { installJetbrains, jetbrainsInstructionsPath, jetbrainsProjectMcpPath, uninstallJetbrains } from '../src/bridges/jetbrains_install.js'
 import { aiderUserConventionsPath, buildAiderGuidanceBlock, installAider, uninstallAider } from '../src/bridges/aider_install.js'
 import { buildGuidanceBody, skillDescriptionLine } from '../src/bridges/guidance_block.js'
@@ -243,5 +244,45 @@ describe.each([
     expect(fs.readFileSync(p, 'utf8')).toContain('TOKEN_GOAT_NEOVIM_BEGIN')
     expect(uninstall()).toBe(true)
     expect(fs.existsSync(p)).toBe(false)
+  })
+})
+
+describe('deprecated .vscode/mcp.json residue keeps the bytes of a user file', () => {
+  const residuePath = () => path.join(CWD, '.vscode', 'mcp.json')
+  const writeCreated = (bytes: Buffer): void => {
+    const p = residuePath()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, bytes)
+    recordCreatedConfig(p)
+  }
+
+  it('an empty residue file token-goat created is deleted', () => {
+    writeCreated(Buffer.from('{\n  "servers": {}\n}\n'))
+    expect(cleanupDeprecatedVscodeProjectMcp(CWD)).toBe(true)
+    expect(fs.existsSync(residuePath())).toBe(false)
+  })
+
+  it('a residue file with a Windows-1252 comment a user typed keeps every byte', () => {
+    // HAND-DERIVED: a comment with a Windows-1252 "é" byte, typed into a residue file token-goat created.
+    const bytes = Buffer.concat([Buffer.from('// caf'), E_ACUTE, Buffer.from(' note, keep\n{\n  "servers": {}\n}\n')])
+    writeCreated(bytes)
+    expect(cleanupDeprecatedVscodeProjectMcp(CWD)).toBe(false)
+    expect(fs.readFileSync(residuePath()).equals(bytes)).toBe(true)
+  })
+
+  it('a Windows-1252 file with our entry beside a user comment keeps every byte', () => {
+    // HAND-DERIVED: our deprecated server entry beside a user comment with a Windows-1252 "é" byte.
+    const bytes = Buffer.concat([Buffer.from('// caf'), E_ACUTE, Buffer.from(' note\n{\n  "servers": {\n    "token-goat": {"type": "stdio", "command": "node", "args": ["x"]}\n  }\n}\n')])
+    writeCreated(bytes)
+    expect(cleanupDeprecatedVscodeProjectMcp(CWD)).toBe(false)
+    expect(fs.readFileSync(residuePath()).equals(bytes)).toBe(true)
+  })
+
+  it('a file that is not text is left as it is and the error names it', () => {
+    // HAND-DERIVED: a NUL byte inside the file marks it as binary, not text.
+    const bytes = Buffer.from([0x7b, 0x00, 0x22, 0x7d])
+    writeCreated(bytes)
+    expect(() => cleanupDeprecatedVscodeProjectMcp(CWD)).toThrow(path.basename(residuePath()))
+    expect(fs.readFileSync(residuePath()).equals(bytes)).toBe(true)
   })
 })

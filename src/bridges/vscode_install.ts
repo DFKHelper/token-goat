@@ -12,7 +12,7 @@ import { recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, remo
 import { claudeHooksInstalledAnyScope } from '../install.js'
 import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
-import { userConfigText } from '../util_config.js'
+import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
 import { syncVisualStudioProjectGuidance } from './visualstudio_install.js'
 
@@ -352,14 +352,25 @@ function uninstallVscodeScoped(opts: VscodeScopeOptions): boolean {
   return removed
 }
 
+function isStrictJson(text: string): boolean {
+  try {
+    JSON.parse(stripBom(text))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Removes empty deprecated `.vscode/mcp.json` residue if present. Same ownership rule as `uninstall --vscode`: only a file token-goat created (created-config ledger) is deleted, and the write is scope-confined so a symlinked .vscode cannot point the unlink outside the project. */
 export function cleanupDeprecatedVscodeProjectMcp(projectRoot?: string): boolean {
   const root = path.resolve(projectRoot ?? process.cwd())
   return withInstallScope(root, () => {
     const projectMcp = path.join(root, '.vscode', 'mcp.json')
     if (!fs.existsSync(projectMcp)) return false
-    const text = fs.readFileSync(projectMcp, 'utf8')
-    if (isResidueServersJson(text) && takeCreatedConfig(projectMcp)) {
+    // Read in the file's own encoding, and throw (naming the file) when it is not text, so nothing is deleted unread.
+    const text = readUserConfigFile(projectMcp)
+    // A comment a user typed is their own bytes, so only a file that is bare JSON residue is deleted.
+    if (isResidueServersJson(text) && isStrictJson(text) && takeCreatedConfig(projectMcp)) {
       removeFileInScope(projectMcp)
       removeEmptyDirInScope(path.dirname(projectMcp))
       removeCreatedBackups(projectMcp)

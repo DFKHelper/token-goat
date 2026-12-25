@@ -130,7 +130,7 @@
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/vscode_install.ts": {
-    "reads": 3,
+    "reads": 2,
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
