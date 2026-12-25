@@ -15,6 +15,44 @@ const ENTRY_RE = /^\s*-\s*\[(?<title>[^\]]+)\]\((?<target>[^)]+?\.md)\)/
 // A target with a `scheme://` URL prefix (https://, etc.) is never a local sibling file -- it can't be "dead" in the local-filesystem sense, so it must always be treated as valid rather than fs.existsSync-checked. Requires `://`, so a scheme without it (e.g. mailto:) wouldn't match here, but ENTRY_RE above only ever captures targets ending in `.md`, so a non-`//` scheme link is never captured as an entry in the first place.
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i
 
+// A fence marker opens or closes a code block; the lines inside it are code, never prose.
+const FENCE_RE = /^\s*(```|~~~)/
+
+// Only prose and list lines are removable: headings, table rows, rules and indented code are structure.
+function isProseLine(line: string): boolean {
+  const stripped = line.trim()
+  if (!stripped || /^( {4}|\t)/.test(line)) return false
+  if (stripped.startsWith('#') || stripped.startsWith('|')) return false
+  return !/^[-*_=:+\s]+$/.test(stripped)
+}
+
+// The shared removal rule: 0-based index and trimmed text of each prose line outside a code block.
+function proseLines(lines: string[]): Array<[number, string]> {
+  const out: Array<[number, string]> = []
+  let inFence = false
+  lines.forEach((line, i) => {
+    if (FENCE_RE.test(line)) {
+      inFence = !inFence
+    } else if (!inFence && isProseLine(line)) {
+      out.push([i, line.trim()])
+    }
+  })
+  return out
+}
+
+// A link target is a URL-encoded path, so `my%20note.md` names `my note.md`; the literal name still counts.
+function linkTargetExists(memoryDir: string, target: string): boolean {
+  const candidates = [target]
+  try {
+    candidates.push(decodeURI(target))
+  } catch {
+    // Malformed percent-encoding: only the literal name applies.
+  }
+  return candidates.some((candidate) =>
+    path.isAbsolute(candidate) ? fs.existsSync(candidate) : fs.existsSync(path.join(memoryDir, candidate)),
+  )
+}
+
 /** One parsed line from MEMORY.md. */
 export interface IndexEntry {
   raw: string
@@ -104,11 +142,7 @@ export function pruneIndex(memoryDir: string, opts?: { dryRun?: boolean }): Prun
   for (const entry of entries) {
     // A URL target (https://..., mailto:..., etc.) or an absolute filesystem path is never resolvable by joining onto memoryDir -- path.join mangles both into a bogus path that always reports as missing, which used to get every such entry silently flagged as dead and deleted. Resolve each case on its own terms: URLs are always valid (nothing local to check), absolute paths are checked directly.
     const isUrl = URL_SCHEME_RE.test(entry.target)
-    const targetExists = isUrl
-      ? true
-      : path.isAbsolute(entry.target)
-        ? fs.existsSync(entry.target)
-        : fs.existsSync(path.join(memoryDir, entry.target))
+    const targetExists = isUrl ? true : linkTargetExists(memoryDir, entry.target)
     const foldedTarget = foldPath(entry.target)
     if (!targetExists) {
       dead.push(entry)
@@ -377,12 +411,9 @@ export function auditClaudeMd(files: string[]): ClaudeMdReport[] {
     const exactDups: Array<[number, number, string]> = []
     const dupSections: Array<[string, number[]]> = []
 
-    // Exact duplicate non-blank lines within this file.
+    // Exact duplicate prose and list lines within this file (the same rule `memory --fix` removes by).
     const seenLines = new Map<string, number>()
-    for (let i = 0; i < lines.length; i++) {
-      const stripped = lines[i]!.trim()
-      if (!stripped) continue
-
+    for (const [i, stripped] of proseLines(lines)) {
       if (seenLines.has(stripped)) {
         const firstLine = seenLines.get(stripped)!
         exactDups.push([firstLine, i, stripped])

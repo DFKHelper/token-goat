@@ -124,6 +124,19 @@ describe('pruneIndex', () => {
     expect(result.kept).toBe(1)
   })
 
+  // Regression: a percent-encoded target (`my%20note.md`) was checked as a literal name and deleted as dead.
+  it('does not flag a percent-encoded link target as dead when the decoded file exists', () => {
+    // Provenance: FORMAT-DERIVED (a link target is a URL-encoded path, per CommonMark link destinations).
+    fs.writeFileSync(path.join(tempDir, 'MEMORY.md'), '- [Spaced](my%20note.md)\n')
+    fs.writeFileSync(path.join(tempDir, 'my note.md'), 'content')
+
+    const result = pruneIndex(tempDir)
+
+    expect(result.removedDead).toHaveLength(0)
+    expect(result.kept).toBe(1)
+    expect(result.changed).toBe(false)
+  })
+
   // Regression (bug #243): path.join(memoryDir, target) mangles both a URL target and an absolute-path target into a bogus path that always reports as missing, so genuinely-valid entries were silently classified as dead and deleted with no confirmation. A URL is never resolvable locally (and is not "dead" by that measure); an absolute path must be existsSync-checked directly rather than joined onto memoryDir.
   it('does not flag a URL-target entry as dead', () => {
     const memoryMd = `- [Spec](https://github.com/example/repo/blob/main/SPEC.md)
@@ -480,6 +493,37 @@ content
     expect(reports[0]?.dupSections).toHaveLength(1)
     expect(reports[0]?.dupSections[0]?.[0]).toBe('## Section One')
     expect(reports[0]?.dupSections[0]?.[1]).toHaveLength(2)
+  })
+
+  // Regression: a repeated fence or table rule was reported as a duplicate, and `memory --fix` deleted it.
+  it('does not report a repeated fence, table rule, rule or code line as a duplicate', () => {
+    const file = path.join(tempDir, 'CLAUDE.md')
+    // Provenance: HAND-DERIVED (a hand-shaped CLAUDE.md with a code block, a table and horizontal rules).
+    const content = [
+      '# Header',
+      '```ts',
+      'return 1',
+      '}',
+      '```',
+      '```ts',
+      'return 2',
+      '}',
+      '```',
+      '| a | b |',
+      '|---|---|',
+      '| c | d |',
+      '|---|---|',
+      '---',
+      '---',
+      'Prose line',
+      'Prose line',
+      '',
+    ].join('\n')
+    fs.writeFileSync(file, content)
+
+    const reports = auditClaudeMd([file])
+
+    expect(reports[0]?.exactDupLines.map(([, , line]) => line)).toEqual(['Prose line'])
   })
 
   it('counts tokens correctly', () => {
