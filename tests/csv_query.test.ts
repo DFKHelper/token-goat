@@ -88,6 +88,15 @@ describe('queryCsv', () => {
     expect(result.rows.map((r) => r[1])).toEqual(['Alice', 'Bob']);
   });
 
+  // HAND-DERIVED: two rows share one name; a sticky regex that keeps lastIndex from row one drops row two.
+  it('matches every row for a (?y)-prefixed regex, not only the first (lastIndex resets per row)', () => {
+    const dupCsv = 'name,id\na,1\na,2\n';
+    const sticky = queryCsv(dupCsv, { wheres: [{ column: 'name', op: '~=', value: '(?y)a' }] });
+    expect(sticky.rows).toEqual([['a', '1'], ['a', '2']]);
+    const plain = queryCsv(dupCsv, { wheres: [{ column: 'name', op: '~=', value: 'a' }] });
+    expect(plain.rows).toEqual([['a', '1'], ['a', '2']]);
+  });
+
   it('ANDs multiple wheres together', () => {
     const result = queryCsv(CSV, {
       wheres: [

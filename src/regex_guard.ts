@@ -500,6 +500,11 @@ export function compileGuardedRegex(pattern: string, flags = ''): GuardedRegex {
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : 'is not a valid regular expression', syntaxError: true }
   }
+  // A sticky lastIndex carries over between inputs, so a reused object misses matches: anchor instead.
+  if (activeFlags.includes('y')) {
+    activeFlags = activeFlags.replace('y', '')
+    re = new RegExp(`(?<![\\s\\S])(?:${cleanPattern})`, activeFlags)
+  }
   // Nothing to measure: with no repetition and no alternation there is exactly one way to match from each starting position, so the cost is linear by construction. Timing such a pattern anyway was the risk, not the safeguard: a single scheduler stall spanning a probe run and its re-measurement refused `e` and `rogue` on a loaded CI runner. Alternation is excluded even without a quantifier because `^(a|a)(a|a)...$` doubles its paths with every group.
   if (!LINEAR_BY_CONSTRUCTION_EXCLUDES.test(pattern)) return { ok: true, re }
   // The measurement decides; the shape only explains. Refusing on shape alone rejected patterns that are perfectly fast: `^(?:[a-z]+-)+[a-z]+$` is an ordinary slug matcher whose mandatory `-` makes every group boundary unambiguous, and it matched a 200 KB non-match in 1 ms -- yet the nested-quantifier check condemns it, because by shape it is indistinguishable from `(a+)+`. Losing a search a caller legitimately wanted is a real cost, and this is a denial-of-service bound, not a style rule. So the pattern is run first, and the static check picks the wording when it fires. `secret_redact.ts` keeps its own two-stage form deliberately: there a refusal is reported through `doctor` for a human to rewrite, and the conservative side is different.
