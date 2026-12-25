@@ -67,11 +67,19 @@ function cacheTextIfWithinBudget(cache: TextSearchCache, filePath: string, conte
 }
 
 /** Searches symbols via Full-Text Search and symbol queries. */
+// limit: the candidates past this many denied or gone rows are not reached before the cut. revisit-when: a live hit is missing behind more denied or gone rows than this.
+const CHANNEL_CANDIDATE_OVERFETCH = 500;
+
+/** A channel's rows to show: denied rows dropped first, gone rows sunk below live ones, then cut to `limit`. */
+function rowsToShow<T extends { filePath: string }>(candidates: readonly T[], limit: number): T[] {
+  return sinkGoneRows(dropDeniedRows(candidates, (row) => row.filePath), (row) => row.filePath).slice(0, limit);
+}
+
 async function searchSymbolChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
   try {
-    const hits = searchSymbolsFtsByKind(query, limit, globalDbPath(), rootDir, { notEquals: 'heading' });
+    const hits = rowsToShow(searchSymbolsFtsByKind(query, limit + CHANNEL_CANDIDATE_OVERFETCH, globalDbPath(), rootDir, { notEquals: 'heading' }), limit);
     return {
-      hits: hits.slice(0, limit).map((sym, idx) => ({
+      hits: hits.map((sym, idx) => ({
         channel: 'symbol' as SearchChannel,
         filePath: sym.filePath,
         name: sym.name,
@@ -91,9 +99,9 @@ async function searchSymbolChannel(query: string, limit: number, rootDir?: strin
 /** Searches document and code section headings. */
 async function searchHeadingChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
   try {
-    const hits = searchSymbolsFtsByKind(query, limit, globalDbPath(), rootDir, { equals: 'heading' });
+    const hits = rowsToShow(searchSymbolsFtsByKind(query, limit + CHANNEL_CANDIDATE_OVERFETCH, globalDbPath(), rootDir, { equals: 'heading' }), limit);
     return {
-      hits: hits.slice(0, limit).map((sym, idx) => ({
+      hits: hits.map((sym, idx) => ({
         channel: 'heading' as SearchChannel,
         filePath: sym.filePath,
         name: sym.name,
