@@ -289,7 +289,7 @@ async function maybeCollapseIdenticalRead(
   return emitRewrite(pointer, identical ? 'identical file re-read collapsed' : 'already-served file lines collapsed', { kind: identical ? 'bash_compress:identical-reread' : 'bash_compress:contained-reread', originalBytes: deliveredOutputBytes(originalBytes) })
 }
 
-/** Withhold already-served stretches inside a generic (non-file-read) Bash result: `npm test`, `git log`, `rg`, build output, and the rest of the surface `maybeCollapseIdenticalRead` cannot reach because it requires a `pureFileReadPath`. Reuses the same per-stretch search and notice as the file-read path above, over a session-wide served-output list instead of a per-file one -- there is no file to key this content on, and the search only ever withholds a run that is genuinely contiguous inside one earlier delivered body, so mixing unrelated commands' output into one list cannot manufacture a false match. Always stores what was actually delivered (the rewrite when one fires, otherwise the original) as a future match target, the same discipline `maybeCollapseIdenticalRead` follows and for the same reason: matching a later read against what the command printed, rather than what the model was shown, would credit lines never delivered. */
+/** Withhold already-served stretches inside a generic (non-file-read) Bash result: `npm test`, `git log`, `rg`, build output, and the rest of the surface `maybeCollapseIdenticalRead` cannot reach because it requires a `pureFileReadPath`. Reuses the same per-stretch search and notice as the file-read path above, over a session-wide served-output list instead of a per-file one -- there is no file to key this content on, and the search only ever withholds a run that is genuinely contiguous inside one earlier delivered body, so mixing unrelated commands' output into one list cannot manufacture a false match. Always stores the output the command printed, as a future match target and as the copy a recall pointer returns. Every line this function withholds was already delivered by an earlier stored run, so a later match against the stored copy credits only lines the model has seen. */
 async function maybeElideServedGenericOutput(
   cmd: string,
   optedOut: boolean,
@@ -327,8 +327,8 @@ async function maybeElideServedGenericOutput(
       rewrittenText = fenced
     }
   }
-  // Nothing to record when the harness persisted the result, for the reason maybeCollapseIdenticalRead gives. Stored under the directory the command ran in, as every other store in this file is, which is where the waste report and a later run's delta look for it.
-  const storedId = await storeBashOutput(cmd, rewrittenText ?? output, exitCode ?? 0, runDir)
+  // Nothing to record when the harness persisted the result, for the reason maybeCollapseIdenticalRead gives. Stored under the directory the command ran in, as every other store in this file is, which is where the waste report and a later run's delta look for it. The command's own output is stored, rewrite or not: a recall pointer must return it whole, not the body with its notices spliced in.
+  const storedId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
   if (!persisted && storedId !== null) recordFileServedOutput(GENERIC_SERVED_OUTPUT_KEY, storedId)
   if (rewrittenText === null) return null
   return emitRewrite(rewrittenText, 'already-served shell output collapsed', { kind: 'bash_compress:generic-served-elision', originalBytes: deliveredOutputBytes(originalBytes) })
@@ -775,7 +775,8 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       // Dropping the work here left the index on the old branch with nothing in any log, and under load each read above is one 5 s timeout from failing. The worker can learn what changed without the hook's time budget (a sweep of the tracked files against the index), so hand it the project and record why.
       if (unanswered !== null) {
         const recorded = requestReconcileSafe(gitDir)
-        appendWorkerErrorLog(dataDir(), `${new Date().toISOString()} post-bash ${cmd.slice(0, 80)} in ${gitDir}: could not list the files it changed (${unanswered.trim().slice(0, 200)}); ${recorded ? 'asked the worker to reconcile the project' : 'could not record a reconcile request, so the index may stay stale until the next index run'}\n`)
+        // Redact before each cut: the command is the user's own text (a token can sit in it), and git echoes its arguments in its errors.
+        appendWorkerErrorLog(dataDir(), `${new Date().toISOString()} post-bash ${redactSecrets(cmd).text.slice(0, 80)} in ${gitDir}: could not list the files it changed (${redactSecrets(unanswered.trim()).text.slice(0, 200)}); ${recorded ? 'asked the worker to reconcile the project' : 'could not record a reconcile request, so the index may stay stale until the next index run'}\n`)
       }
     }
 
