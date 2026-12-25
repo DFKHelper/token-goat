@@ -433,7 +433,13 @@ export function compressBrowserMcpResult(toolName: string, resultText: string): 
 const GWORKSPACE_TOOL_RE = /^mcp__.*(?:gmail|drive).*__/i
 
 /** Exact-match keys carrying a redundant HTML/raw-MIME rendering of content that also has a plaintext sibling field (Gmail message bodies), or a raw MIME payload never useful once the plaintext body is present. Both camelCase and snake_case variants are listed since this MCP server's exact wire-format casing for these fields is unconfirmed -- an unmatched variant is simply never stripped (fails closed per key, not per pack). */
-const GWORKSPACE_STRIP_EXACT_KEYS = new Set(['htmlBody', 'html_body', 'raw', 'payload'])
+const GWORKSPACE_STRIP_EXACT_KEYS = new Set(['raw', 'payload'])
+
+/** HTML bodies are dropped by {@link trimGmailBodies} only when the same message carries a plain-text body. */
+const GWORKSPACE_HTML_BODY_KEYS = new Set(['htmlBody', 'html_body'])
+
+/** Plain-text body keys; a message holding one of these is the only case where its HTML body is dropped. */
+const GWORKSPACE_PLAIN_BODY_KEYS = new Set(['plaintextBody', 'plaintext_body'])
 
 /** Body-text-bearing keys eligible for quoted-reply-chain trimming (Gmail messages only, never Drive `content`). */
 const GWORKSPACE_BODY_KEYS = new Set(['plaintextBody', 'plaintext_body', 'body'])
@@ -479,19 +485,33 @@ function findQuotedReplyOffset(text: string): number {
   return -1
 }
 
-/** Trims a Gmail plaintext body at the first quoted-reply marker so a long thread's repeated quoted history is not carried in full by every message. Returns the input unchanged when no marker is found. */
+/** Marker left where a quoted-reply chain that runs to the end of a Gmail plaintext body was cut. */
+const QUOTED_REPLY_MARKER = '[quoted reply trimmed]'
+
+/** True when every non-blank line from a quoted-reply marker to the end of the body is quoted text or a forwarded-header line. */
+function isQuotedTail(tail: string): boolean {
+  const lines = tail.split('\n').map((raw) => (raw.endsWith('\r') ? raw.slice(0, -1) : raw))
+  const first = lines.find((line) => line.trim() !== '') ?? ''
+  if (FORWARD_HEADER_FROM_RE.test(first)) return true
+  return lines.every((line) => line.trim() === '' || line.startsWith('>') || QUOTED_REPLY_LINE_RE.test(line) || FORWARD_HEADER_FROM_RE.test(line) || FORWARD_HEADER_CLUSTER_RE.test(line))
+}
+
+/** Trims a Gmail plaintext body at its quoted-reply chain, but only when that chain runs to the end of the body; a reply written between or below quotes is kept whole. Returns the input unchanged when no marker is found or text follows it. */
 function trimQuotedReply(text: string): string {
   const offset = findQuotedReplyOffset(text)
-  if (offset < 0) return text
-  return text.slice(0, offset).trimEnd()
+  if (offset < 0 || !isQuotedTail(text.slice(offset))) return text
+  return `${text.slice(0, offset).trimEnd()}\n${QUOTED_REPLY_MARKER}`
 }
 
 /** Recursively applies {@link trimQuotedReply} to string values under {@link GWORKSPACE_BODY_KEYS}, leaving every other key (notably Drive's `content`) untouched. */
 function trimGmailBodies(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(trimGmailBodies)
   if (value === null || typeof value !== 'object') return value
+  const entries = Object.entries(value as Record<string, unknown>)
+  const hasPlainText = entries.some(([key, val]) => GWORKSPACE_PLAIN_BODY_KEYS.has(key) && typeof val === 'string' && val.trim() !== '')
   const out: Record<string, unknown> = {}
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+  for (const [key, val] of entries) {
+    if (hasPlainText && GWORKSPACE_HTML_BODY_KEYS.has(key)) continue
     out[key] = GWORKSPACE_BODY_KEYS.has(key) && typeof val === 'string' ? trimQuotedReply(val) : trimGmailBodies(val)
   }
   return out

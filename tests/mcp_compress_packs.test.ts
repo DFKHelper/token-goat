@@ -737,3 +737,39 @@ describe('a Gmail result whose id does not round-trip is left raw', () => {
     expect(compressGWorkspaceMcpResult('mcp__gmail__search_messages', text)).toBeNull()
   })
 })
+
+describe('a Gmail reply written between or below quotes is kept', () => {
+  // HAND-DERIVED: the quote and reply lines are written here in the "> " style real mail uses, not taken from the pack's own matcher.
+  const quoteLines = (n: number) => Array.from({ length: n }, (_, i) => `> quoted line ${i} from the earlier thread`).join('\n')
+  const threadWith = (body: string) => JSON.stringify({ messages: [0, 1, 2, 3].map((i) => ({ id: `m${i}`, subject: `s${i}`, plaintextBody: body, raw: 'r'.repeat(2000) })) })
+
+  it('keeps a reply written between two quoted blocks', () => {
+    const body = `On Mon, Jul 6, 2026 at 9:00 AM, Bob wrote:\n${quoteLines(40)}\nMy reply between the quotes.\n${quoteLines(40)}`
+    const compressed = compressGWorkspaceMcpResult('mcp__gmail__search_messages', threadWith(body))
+    expect(compressed).not.toBeNull()
+    expect(compressed).toContain('My reply between the quotes.')
+  })
+
+  it('keeps a reply written below a quoted block', () => {
+    const body = `${quoteLines(60)}\n\nMy reply below the quotes.`
+    const compressed = compressGWorkspaceMcpResult('mcp__gmail__search_messages', threadWith(body))
+    expect(compressed).not.toBeNull()
+    expect(compressed).toContain('My reply below the quotes.')
+  })
+
+  it('marks the cut when a quote runs to the end of the body', () => {
+    const body = `Sure, sounds good.\n${quoteLines(60)}`
+    const compressed = compressGWorkspaceMcpResult('mcp__gmail__search_messages', threadWith(body))
+    expect(compressed).not.toBeNull()
+    expect(compressed).toContain('Sure, sounds good.')
+    expect(compressed).toContain('[quoted reply trimmed]')
+    expect(compressed).not.toContain('quoted line 5 from')
+  })
+
+  it('keeps the HTML of an HTML-only mail, which has no plain-text body to stand in for it', () => {
+    const messages = [0, 1, 2, 3].map((i) => ({ id: `m${i}`, subject: `s${i}`, raw: 'r'.repeat(2000), htmlBody: `<p>Only HTML text here ${i}.</p>${'<span>filler</span>'.repeat(60)}` }))
+    const compressed = compressGWorkspaceMcpResult('mcp__gmail__search_messages', JSON.stringify({ messages }))
+    expect(compressed).not.toBeNull()
+    expect(compressed).toContain('Only HTML text here 0.')
+  })
+})
