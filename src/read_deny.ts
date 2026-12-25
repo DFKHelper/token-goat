@@ -445,7 +445,7 @@ export function indexVerdict(target: string, ctx: ReadDenyContext = {}): IndexVe
 }
 
 /** The rows of files the host does not deny; each denied path is said once on stderr, never its text. */
-export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string): T[] {
+export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string, noted?: Set<string>): T[] {
   const verdicts = new Map<string, boolean>()
   const kept: T[] = []
   for (const row of rows) {
@@ -455,7 +455,11 @@ export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string
       const refusal = readDenial(file)
       ok = refusal === null
       verdicts.set(file, ok)
-      if (refusal !== null) noteOmitted(refusal)
+      // noted: a caller that scans the same rows twice passes one set so each denied file is announced once.
+      if (refusal !== null && (noted === undefined || !noted.has(file))) {
+        noteOmitted(refusal)
+        noted?.add(file)
+      }
     }
     if (ok) kept.push(row)
   }

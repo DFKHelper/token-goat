@@ -315,13 +315,15 @@ function soleDefinitionIn(name: string, filePath: string): SymbolEntry | undefin
 }
 
 /** Resolves callers of a symbol. */
-export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry, report?: { scannedRows: number }): CallerEntry[] {
+export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry, report?: { scannedRows: number; deniedRows: number; notedDenials?: Set<string> }): CallerEntry[] {
   const resolvedRootDir = rootDir ?? resolveProjectRoot({ project: process.cwd() })
   const queryLimit = excludeTests === true ? UNBOUNDED_REF_LIMIT : (limit ?? 500)
   if (filePath === undefined && def === undefined) {
     const rows = scanCallGraphCallers({ name, limit: queryLimit, rootDir: resolvedRootDir })
     if (report !== undefined) report.scannedRows = rows.length
-    return dropDeniedRows(rows, (c) => c.file)
+    const kept = dropDeniedRows(rows, (c) => c.file, report?.notedDenials)
+    if (report !== undefined) report.deniedRows = rows.length - kept.length
+    return kept
   }
   const refs = queryRefs({ name, limit: queryLimit, rootDir: resolvedRootDir })
   const getSyms = buildFileSymCache()
@@ -338,7 +340,9 @@ export function resolveCallers(name: string, limit?: number, filePath?: string, 
   })
   // report.scannedRows is the window's row count before the read rules drop a denied file's rows; the caller reads it to tell a cut list from a short one.
   if (report !== undefined) report.scannedRows = callers.length
-  return dropDeniedRows(callers, (c) => c.file)
+  const kept = dropDeniedRows(callers, (c) => c.file, report?.notedDenials)
+  if (report !== undefined) report.deniedRows = callers.length - kept.length
+  return kept
 }
 
 /** Deterministic tiebreak for impact-hop entries: primary key is hop distance, secondary key is symbol name alphabetical. */

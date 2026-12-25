@@ -5,7 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-import { querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
+import { countRefs, querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
 import { toDisplayPath, displaySafeJson, displaySafeText } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -106,13 +106,14 @@ export function runCallers(opts: CallersOptions): number {
 
   const unbounded = opts.excludeTests === true || opts.grep !== undefined || fileHint !== undefined
   const requestedLimit = opts.limit ?? DEFAULT_REF_QUERY_LIMIT
-  const report = { scannedRows: 0 }
+  const report = { scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>() }
   const probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
-  // Denied rows drop after the probe count, so a full window can hide allowed callers: count those in full.
+  // A full window hides allowed callers only when a denied row was dropped from it: then count them in full.
   const windowFull = !unbounded && report.scannedRows > requestedLimit
-  const allowedCallers = windowFull ? resolveCallers(name, undefined, fileHint, rootDir, true, def) : probed
-  const sqlTruncated = windowFull && allowedCallers.length > requestedLimit
-  const resolved = windowFull ? allowedCallers.slice(0, requestedLimit) : probed
+  const fullScan = windowFull && report.deniedRows > 0
+  const allowedCallers = fullScan ? resolveCallers(name, undefined, fileHint, rootDir, true, def, report) : probed
+  const sqlTruncated = windowFull && (!fullScan || allowedCallers.length > requestedLimit)
+  const resolved = windowFull ? (fullScan ? allowedCallers : probed).slice(0, requestedLimit) : probed
 
   const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
   let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(toDisplayPath(rootDir, e.file))) : resolved
@@ -121,6 +122,8 @@ export function runCallers(opts: CallersOptions): number {
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   if (matchesGrep !== undefined) filtered = filtered.filter((e) => matchesGrep(e.caller))
   const entries = unbounded ? filtered.slice(0, opts.limit ?? 500) : filtered
+  // A cut's total: the full scan's allowed count when one ran, else the name count, which the probe also counts.
+  const totalCallers = sqlTruncated ? (fullScan ? allowedCallers.length : countRefs({ name, rootDir })) : filtered.length
 
   if (entries.length === 0) {
     if (matchesGrep !== undefined && preGrepCount > 0) {
@@ -185,7 +188,7 @@ export function runCallers(opts: CallersOptions): number {
     emit(redactReadJson({
       items: capped.items,
       truncated: capped.truncated || limitTruncated,
-      totalCount: filtered.length,
+      totalCount: totalCallers,
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       ...(opts.excludeTests === true && suppressed > 0 ? { hiddenByExcludeTests: suppressed } : {}),
     }))
@@ -196,10 +199,9 @@ export function runCallers(opts: CallersOptions): number {
     emit(`${countNoun(entries.length, 'caller')} found (${excludeTestsHiddenNote(suppressed)})`)
   }
 
-  // Text mode: mirror impact --top's notice; a cut takes its total from allowedCallers, else filtered.
+  // Text mode: mirror impact --top's notice; a cut takes its total from totalCallers, else filtered.
   const overflowed = sqlTruncated || entries.length < filtered.length
   if (overflowed) {
-    const totalCallers = sqlTruncated ? allowedCallers.length : filtered.length
     emitErr(`Showing the first ${entries.length} of ${countNoun(totalCallers, 'caller')} (raise --limit to see the rest).`)
   }
 

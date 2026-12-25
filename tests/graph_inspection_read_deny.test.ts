@@ -6,8 +6,16 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// Every resolveCallers scan ends in one dropDeniedRows call on either path, so its call count is the scan count.
+vi.mock('../src/read_deny.js', async (importOriginal) => {
+  const real = await importOriginal<typeof ReadDeny>()
+  return { ...real, dropDeniedRows: vi.fn(real.dropDeniedRows) }
+})
+
 import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
+import type * as ReadDeny from '../src/read_deny.js'
+import { dropDeniedRows } from '../src/read_deny.js'
 import { runCallers } from '../src/graph_commands.js'
 import { normalizePath } from '../src/paths.js'
 import { runDead, runScope, runTypes } from '../src/graph_inspection.js'
@@ -165,10 +173,10 @@ describe('types drops denied class rows that read as a type', () => {
 })
 
 describe('callers cut at the limit with a denied row in the probe window', () => {
-  function addRef(file: string, line: number): void {
+  function addRef(file: string, line: number, name = 'target'): void {
     getDb(globalDbPath())
       .prepare('INSERT INTO refs (file_path, name, line, col, context) VALUES (?, ?, ?, ?, ?)')
-      .run(`${normalizePath(root)}/${file}`, 'target', line, 1, 'target()')
+      .run(`${normalizePath(root)}/${file}`, name, line, 1, `${name}()`)
   }
 
   beforeEach(() => {
@@ -209,5 +217,33 @@ describe('callers cut at the limit with a denied row in the probe window', () =>
     expect(r.err).toContain('Showing the first 1 of 3 callers')
     expect(r.out).toContain('wa/a.ts')
     expect(r.out).not.toContain('secret')
+  })
+
+  it('prints the omitted line once when the second scan sees the same denied file', () => {
+    const r = capture(() => runCallers({ symbol: 'target', limit: 2 }))
+    expect(r.err.match(/omitted/g) ?? []).toHaveLength(1)
+  })
+
+  it('names the allowed total in --json on a cut, not the cut length', () => {
+    const r = capture(() => runCallers({ symbol: 'target', limit: 2, json: true }))
+    expect(JSON.parse(r.out).totalCount).toBe(3)
+    expect(r.out).not.toContain('secret')
+  })
+
+  it('scans the window again only because a denied row was dropped from it', () => {
+    vi.mocked(dropDeniedRows).mockClear()
+    capture(() => runCallers({ symbol: 'target', limit: 2 }))
+    expect(vi.mocked(dropDeniedRows).mock.calls).toHaveLength(2)
+  })
+
+  it('reads the window once when no denied row fills it', () => {
+    addSym('src/clean.ts', 'clean', 'function', 'function clean() {}')
+    addRef('wa/a.ts', 2, 'clean')
+    addRef('wb/b.ts', 3, 'clean')
+    addRef('wc/c.ts', 4, 'clean')
+    vi.mocked(dropDeniedRows).mockClear()
+    const r = capture(() => runCallers({ symbol: 'clean', limit: 2 }))
+    expect(r.err).toContain('Showing the first 2 of 3 callers')
+    expect(vi.mocked(dropDeniedRows).mock.calls).toHaveLength(1)
   })
 })
