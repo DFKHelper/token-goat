@@ -617,7 +617,7 @@ export function runAsk(opts: AskOptions): number {
       if (opts.json === true) {
         emit(redactReadJson({ answer, context: entries }))
       } else {
-        emit(answer)
+        emit(redactReadText(answer))
       }
       return 0
     }

@@ -106,4 +106,31 @@ describe('token-goat ask fences and redacts the snippets it sends to a backend',
     // An anti-vacuous anchor: the snippet still arrived, so the assertion above is about redaction rather than about the prompt having been built at all.
     expect(prompt).toContain('looksHelpful')
   })
+
+  it('redacts a credential in the backend text answer before it is printed', () => {
+    const spawnMock = vi.mocked(spawnSync)
+    const defaultImpl = spawnMock.getMockImplementation()
+    spawnMock.mockImplementation((...args: Parameters<typeof spawnSync>) => {
+      const input = (args[2] as { input?: string } | undefined)?.input
+      if (typeof input !== 'string' || input.length === 0) return defaultImpl!(...args)
+      return { status: 0, stdout: `the key is ${SECRET}`, stderr: '', pid: 1, output: [], signal: null } as never
+    })
+    const printed: string[] = []
+    const write = process.stdout.write.bind(process.stdout)
+    process.stdout.write = (chunk: string | Uint8Array) => {
+      printed.push(String(chunk))
+      return true
+    }
+    try {
+      runAsk({ question: 'what does looksHelpful do' })
+    } finally {
+      process.stdout.write = write
+      spawnMock.mockImplementation(defaultImpl!)
+    }
+
+    const text = printed.join('')
+    expect(text).not.toContain(SECRET)
+    // An anti-vacuous anchor: the answer was printed at all, so the assertion above is about redaction.
+    expect(text).toContain('the key is')
+  })
 })
