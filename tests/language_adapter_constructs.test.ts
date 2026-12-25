@@ -8,6 +8,7 @@ import { extractEmacsLisp } from '../src/languages/emacs_lisp.js'
 import { extractRacket } from '../src/languages/racket.js'
 import { extractScheme } from '../src/languages/scheme.js'
 import { extractZig } from '../src/languages/zig.js'
+import { extractVb } from '../src/languages/vb.js'
 
 // Each sample is HAND-DERIVED from the syntax named in its provenance line, written from that syntax and not from the extractor's output. Assertions pin name, first line and last line of the symbol that follows the odd construct.
 const span = (symbols: { name: string; lineStart: number; lineEnd: number }[], name: string): string => {
@@ -147,6 +148,23 @@ describe('zig multiline strings and the absence of block comments', () => {
     const symbols = extractZig(content, 'a.zig').symbols
     expect(span(symbols, 'method')).toBe('5-5')
     expect(span(symbols, 'after')).toBe('7-7')
+  })
+})
+
+// Provenance: HAND-DERIVED from vb.ts's own string rule (a string ends on its physical line; `""` is the only escape), not checked against the VB language reference this run.
+describe('vb string literal left open at the end of a line', () => {
+  it('an unterminated string does not let an open parenthesis join the following Subs', () => {
+    const content = ['Public Class Repo', '    Sub Load(conn As Object)', '        Dim cmd = New SqlCommand("SELECT *', 'FROM T", conn)', '    End Sub', '    Sub After()', '    End Sub', 'End Class', ''].join('\n')
+    const symbols = extractVb(content, 'Repo.vb').symbols
+    expect(span(symbols, 'Load')).toBe('2-5')
+    expect(span(symbols, 'After')).toBe('6-7')
+  })
+
+  it('a parameter list broken over lines without a string still joins its continuation line', () => {
+    const content = ['Public Class Repo', '    Sub Load(conn As Object, label As String,', '        flag As Boolean)', '    End Sub', '    Sub After()', '    End Sub', 'End Class', ''].join('\n')
+    const symbols = extractVb(content, 'Repo.vb').symbols
+    expect(span(symbols, 'Load')).toBe('2-4')
+    expect(span(symbols, 'After')).toBe('5-6')
   })
 })
 

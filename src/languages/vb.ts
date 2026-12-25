@@ -69,8 +69,8 @@ function cleanName(raw: string): string {
   return raw.replace(/^\[/, '').replace(/\]$/, '').replace(/[$%&!#@]$/, '')
 }
 
-/** Reduces one physical line to code: string contents are blanked (quotes kept, so a `Lib "x"` clause keeps its shape), and a `'` comment or a `REM` statement ends the line. `""` inside a string is an escaped quote, not a terminator. */
-function stripLine(line: string): string {
+/** Reduces one physical line to code: string contents are blanked (quotes kept, so a `Lib "x"` clause keeps its shape), and a `'` comment or a `REM` statement ends the line. `""` inside a string is an escaped quote, not a terminator. `open` reports a string still unclosed at the line end: VB has no string literal across lines, so the line cannot continue. */
+function stripLine(line: string): { code: string; open: boolean } {
   let out = ''
   let inString = false
   let atStatementStart = true
@@ -94,7 +94,7 @@ function stripLine(line: string): string {
     if (ch !== ' ' && ch !== '\t') atStatementStart = false
     out += ch
   }
-  return out
+  return { code: out, open: inString }
 }
 
 /** Net `(` minus `)` depth of already-stripped code, used to join a parameter list broken across lines without a ` _`. */
@@ -232,14 +232,16 @@ function buildStatements(lines: readonly string[]): Statement[] {
   let i = 0
   while (i < lines.length) {
     const lineStart = i + 1
-    let code = stripLine(lines[i] ?? '')
+    const first = stripLine(lines[i] ?? '')
+    let code = first.code
+    let open = first.open
     let depth = parenDelta(code)
     let joined = 0
-    // Explicit ` _` continuation (the underscore must follow whitespace and end the line; VB 16 allows a comment after it, already stripped here), then implicit continuation while a parenthesis is open.
+    // Explicit ` _` continuation (the underscore must follow whitespace and end the line; VB 16 allows a comment after it, already stripped here), then implicit continuation while a parenthesis is open. A line that ends inside a string never joins implicitly: its unclosed quote would blank the closing parenthesis and swallow the next lines.
     for (;;) {
       const trimmed = code.trimEnd()
       const explicit = /(?:^|\s)_$/.test(trimmed)
-      const implicit = depth > 0 && joined < MAX_PAREN_JOIN_LINES
+      const implicit = depth > 0 && !open && joined < MAX_PAREN_JOIN_LINES
       if ((!explicit && !implicit) || i + 1 >= lines.length) {
         if (explicit) code = trimmed.slice(0, -1)
         break
@@ -247,8 +249,9 @@ function buildStatements(lines: readonly string[]): Statement[] {
       i++
       joined++
       const next = stripLine(lines[i] ?? '')
-      depth += parenDelta(next)
-      code = (explicit ? trimmed.slice(0, -1) : trimmed) + ' ' + next.trim()
+      open = next.open
+      depth += parenDelta(next.code)
+      code = (explicit ? trimmed.slice(0, -1) : trimmed) + ' ' + next.code.trim()
     }
     const lineEnd = i + 1
     i++
