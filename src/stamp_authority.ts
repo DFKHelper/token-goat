@@ -99,9 +99,9 @@ export function foreignStampCurrent(db: SqliteDatabase, storedSha: string | null
   return storedSha !== undefined && storedSha !== null && storedSha !== '' && !holdsStampAuthority(db)
 }
 
-/** Whether a row's `parser_sha` counts as current for a build deciding whether to reparse it: its own stamp always does, and a build that is not the authority also accepts any other non-empty stamp, because that stamp was written by the build that is. A regex-fallback stamp is current only while the tree-sitter core binding is still missing (`coreAvailable` false), since the moment it loads the regex row is no longer the best extraction. Callers pass `treeSitterCoreAvailable()`; this module cannot import parser.ts (parser.ts reaches it through embeddings.ts). */
-export function parserStampCurrent(dbPath: string, parserSha: string, language: string, coreAvailable: boolean): boolean {
+/** Whether a row's `parser_sha` counts as current for a build deciding whether to reparse it: its own stamp always does, and a build that is not the authority also accepts any other non-empty stamp, because that stamp was written by the build that is. A regex-fallback stamp is current only while the tree-sitter core binding is still missing (`coreAvailable()` false), since the moment it loads the regex row is no longer the best extraction. Callers pass `treeSitterCoreAvailable` itself, asked only for a regex-fallback stamp, because asking loads the native binding and a hook read of any other row must not pay for it; this module cannot import parser.ts (parser.ts reaches it through embeddings.ts). */
+export function parserStampCurrent(dbPath: string, parserSha: string, language: string, coreAvailable: () => boolean): boolean {
   if (parserSha === parserFingerprintForLanguage(language)) return true
-  if (parserSha === regexFallbackParserStamp(language)) return !coreAvailable
+  if (parserSha === regexFallbackParserStamp(language)) return !coreAvailable()
   return foreignStampCurrent(getDb(dbPath), parserSha)
 }

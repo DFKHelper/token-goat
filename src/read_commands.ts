@@ -451,7 +451,7 @@ export function healStaleIndex(resolvedPath: string): void {
   }
   const diskSha = fingerprintFile(resolvedPath)
   // Rows an older extractor wrote are as stale as rows for older bytes: a project never run through `token-goat index` gets no session-start reconcile sweep, so without the parser_sha check a file indexed on demand there kept the old extractor's spans after every upgrade.
-  if (diskSha === null || (diskSha === entry.sha && parserStampCurrent(globalDbPath(), entry.parserSha, entry.language, treeSitterCoreAvailable()))) return
+  if (diskSha === null || (diskSha === entry.sha && parserStampCurrent(globalDbPath(), entry.parserSha, entry.language, treeSitterCoreAvailable))) return
   try {
     indexFileSyncPinned(resolvedPath, globalDbPath())
     enqueueDirtyPathSafe(resolvedPath, { alreadyResolved: true })

@@ -84,7 +84,7 @@ describe('parserStampCurrent on a regex-fallback stamp', () => {
     const { dbPath } = fixture('tg-rxfb-unit-')
     const stamp = regexFallbackParserStamp('typescript')
 
-    expect(parserStampCurrent(dbPath, stamp, 'typescript', false), 'binding missing: the regex row is current').toBe(true)
-    expect(parserStampCurrent(dbPath, stamp, 'typescript', true), 'binding loaded: the regex row is stale and gets reparsed').toBe(false)
+    expect(parserStampCurrent(dbPath, stamp, 'typescript', () => false), 'binding missing: the regex row is current').toBe(true)
+    expect(parserStampCurrent(dbPath, stamp, 'typescript', () => true), 'binding loaded: the regex row is stale and gets reparsed').toBe(false)
   })
 })

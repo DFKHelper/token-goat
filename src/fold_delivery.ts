@@ -166,7 +166,7 @@ function resolveFoldSpans(normalizedPath: string, hasCommentSyntax: boolean, row
   try {
     const entry = getFileEntry(normalizedPath)
     // The freshness gate below asks whether the index is current, not whether it measures the same document as `rows`. For a notebook it is both current and unusable here: the spans are lines of the virtual Python source, the rows are lines of JSON. Measured before this guard, a 123-line notebook came back with its JSON cut mid-array and a notice reading "114 more lines of big_one (10-123) folded" over a region that held no such body. Comment folds still apply, because those are read off the delivered text itself.
-    if (entry !== null && entry.sha !== '' && !isVirtualIndexedPath(normalizedPath) && entry.sha === fingerprintFile(hostPathOfIndexKey(normalizedPath)) && parserStampCurrent(globalDbPath(), entry.parserSha, entry.language, treeSitterCoreAvailable())) {
+    if (entry !== null && entry.sha !== '' && !isVirtualIndexedPath(normalizedPath) && entry.sha === fingerprintFile(hostPathOfIndexKey(normalizedPath)) && parserStampCurrent(globalDbPath(), entry.parserSha, entry.language, treeSitterCoreAvailable)) {
       return querySymbols({ filePath: normalizedPath, limit: BODY_FOLD_SYMBOL_LIMIT })
     }
     if (hasCommentSyntax) enqueueDirtyPathSafe(normalizedPath)

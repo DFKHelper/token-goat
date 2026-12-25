@@ -566,7 +566,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       const spellingStale = entry !== null && indexedPathSpellingIsStale(entry.filePath, absPath)
       const parseUnchanged =
         entry?.sha === sha &&
-        parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable()) &&
+        parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable) &&
         !spellingStale
       const indexAndRestamp = () => {
         if (!parseUnchanged) {

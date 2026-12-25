@@ -1,5 +1,5 @@
 /** The stamp-authority gate must keep every freshness decision honest, not only stop two builds from re-marking each other's rows. A non-owner build accepts a foreign non-empty parser stamp as current, but a content change still reparses, an explicit `token-goat index` takes the authority so a same-version rebuild converges, and a failure to read the authority never caches an answer. Provenance: HAND-DERIVED. The fingerprints and versions are written by this file; the expectations (rows rebuilt vs left alone, who owns the stamps) are computed from the rule in src/stamp_authority.ts's header and the review that found each gap, not read back from a matcher. */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -8,13 +8,21 @@ import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
 import { fingerprintFile } from '../src/fingerprint.js'
 import { foldDelivery } from '../src/fold_delivery.js'
-import { indexFileSync } from '../src/parser.js'
+import type * as Parser from '../src/parser.js'
+import { indexFileSync, treeSitterCoreAvailable } from '../src/parser.js'
+import { regexFallbackParserStamp } from '../src/parser_stamp.js'
 import { clearModuleCaches } from '../src/reset.js'
 import type { SqliteDatabase } from '../src/sqlite_driver.js'
 import { claimAuthorityForIndex, claimStampAuthority, compareVersions, holdsStampAuthority, parserStampCurrent } from '../src/stamp_authority.js'
 import { normalizePath } from '../src/util.js'
 import { VERSION } from '../src/version.js'
 import { makeIndexer } from '../src/worker.js'
+
+// Counts every ask for the tree-sitter core binding. The real call is a lazy native require, so a hook that asks on a row it never needed to pays for it.
+vi.mock('../src/parser.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof Parser>()
+  return { ...actual, treeSitterCoreAvailable: vi.fn(actual.treeSitterCoreAvailable) }
+})
 
 const FOREIGN_STAMP = 'f0f0f0f0f0f0f0f0'
 const NEWER = { version: '999.0.0', fingerprint: 'newer/newer' }
@@ -87,6 +95,33 @@ describe('the fold gate honours the stamp authority', () => {
   })
 })
 
+describe('the tree-sitter binding is asked only for a regex-fallback stamp', () => {
+  function foldRowsOf(file: string): { no: number; text: string; raw: string }[] {
+    const body = Array.from({ length: 40 }, (_, i) => `  total += ${i}`).join('\n')
+    fs.writeFileSync(file, `export function lazyName(): number {\n  let total = 0\n${body}\n  return total\n}\n`)
+    return fs.readFileSync(file, 'utf8').split('\n').map((t, i) => ({ no: i + 1, text: t, raw: `${String(i + 1).padStart(6, ' ')}\t${t}` }))
+  }
+
+  it('a row holding the normal stamp is current without asking for the binding', () => {
+    const file = normalizePath(path.join(tmpDir('tg-auth-lazy-'), 'Lazy.ts'))
+    const rows = foldRowsOf(file)
+    indexFileSync(file, globalDbPath())
+    vi.mocked(treeSitterCoreAvailable).mockClear()
+    foldDelivery(rows, file, file)
+    expect(vi.mocked(treeSitterCoreAvailable), 'a normal-stamp hook read must not load the native binding').toHaveBeenCalledTimes(0)
+  })
+
+  it('a regex-fallback row asks for the binding, so the stale regex row is reparsed once it loads', () => {
+    const file = normalizePath(path.join(tmpDir('tg-auth-lazy-regex-'), 'LazyRegex.ts'))
+    const rows = foldRowsOf(file)
+    indexFileSync(file, globalDbPath())
+    getDb(globalDbPath()).prepare('UPDATE files SET parser_sha = ?').run(regexFallbackParserStamp('typescript'))
+    vi.mocked(treeSitterCoreAvailable).mockClear()
+    foldDelivery(rows, file, file)
+    expect(vi.mocked(treeSitterCoreAvailable), 'a regex-fallback row depends on whether the binding is there').toHaveBeenCalled()
+  })
+})
+
 describe('an explicit index takes the authority', () => {
   function freshDb(): SqliteDatabase {
     return getDb(path.join(tmpDir('tg-auth-explicit-'), 'global.db'))
@@ -110,9 +145,9 @@ describe('an explicit index takes the authority', () => {
     const dbPath = path.join(dir, 'global.db')
     const db = getDb(dbPath)
     claimStampAuthority(db, { version: VERSION, fingerprint: 'other/other' })
-    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript', true), 'non-owner: the foreign stamp is current').toBe(true)
+    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript', () => true), 'non-owner: the foreign stamp is current').toBe(true)
     claimAuthorityForIndex(db, false)
-    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript', true), 'owner: the foreign stamp is stale and gets reparsed').toBe(false)
+    expect(parserStampCurrent(dbPath, FOREIGN_STAMP, 'typescript', () => true), 'owner: the foreign stamp is stale and gets reparsed').toBe(false)
   })
 
   it('an older build wins only with force', () => {

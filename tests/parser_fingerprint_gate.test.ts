@@ -114,8 +114,8 @@ describe('parser fingerprint freshness gate', () => {
     for (const file of ['src/worker.ts', 'src/cli.ts', 'src/reconcile.ts', 'src/read_commands.ts', 'src/fold_delivery.ts']) {
       const text = fs.readFileSync(path.join(process.cwd(), file), 'utf8')
       expect(
-        /parserStampCurrent\([\s\S]{0,120}?entry\.parserSha,\s*entry\.language,\s*treeSitterCoreAvailable\(\)\)/.test(text),
-        `${file} decides parse freshness and must call parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable()), or a parser change stops invalidating anything on that path`,
+        /parserStampCurrent\([\s\S]{0,120}?entry\.parserSha,\s*entry\.language,\s*treeSitterCoreAvailable\)/.test(text),
+        `${file} decides parse freshness and must call parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable), or a parser change stops invalidating anything on that path`,
       ).toBe(true)
       expect(
         /parserSha [!=]== parserFingerprintForLanguage/.test(text),
