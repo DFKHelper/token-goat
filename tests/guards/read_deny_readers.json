@@ -455,9 +455,9 @@
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },
   "hooks_agent_spawn.ts": {
-    "reads": 3,
+    "reads": 4,
     "accessors": 0,
-    "reason": "own state: ledger files and briefing project map cache in the token-goat data directory"
+    "reason": "own state: ledger files and briefing project map cache in the token-goat data directory; the project map root check's readSync lists entry names only, never file text"
   },
   "hooks_bash.ts": {
     "reads": 2,

@@ -572,6 +572,20 @@ describe('postAgentHandler — outlier-large subagent report caching (real runHo
     }
   })
 
+  it('counts the report in UTF-8 bytes, so three-byte characters past the 8000-byte floor are cached (regression: a UTF-16 length let a 9 KB euro-sign report pass as under the floor)', async () => {
+    const underFloor = '\u20ac'.repeat(2000) // 2000 chars, 6000 bytes: still under the floor
+    expect((await runHook(buildEvent('post_tool_use', postPayload(underFloor)))).hookType).toBe('pass')
+    const overFloor = '\u20ac'.repeat(3000) // 3000 chars, 9000 bytes: past the floor
+    const result = await runHook(buildEvent('post_tool_use', postPayload(overFloor)))
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') {
+      expect(result.context).toContain('This subagent report (9KB) is cached')
+      const m = /token-goat mcp-output (mcp_[0-9a-f]{16})/.exec(result.context)
+      expect(m).not.toBeNull()
+      expect(getBashOutput(m![1] as string)?.output).toBe(overFloor)
+    }
+  })
+
   // Regression: the ack echoes the whole prompt, so it cleared the size floor and was cached and pointed at as the sibling spawn's report; the match was key-order sensitive, so reordering the fields let it through.
   it.each([
     ['object, real key order', { isAsync: true, status: 'async_launched' }, (ack: object) => ack],

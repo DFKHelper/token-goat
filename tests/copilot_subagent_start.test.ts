@@ -113,6 +113,18 @@ describe('Copilot CLI subagentStart (CAPTURE C4a)', () => {
     expect(context).toContain(`# Project map: ${path.basename(proj)}`)
   })
 
+  it('keeps the project map at 64 root entries and omits it at 65, so an oversized root is never walked for a map', () => {
+    const proj = mkWorkspace()
+    for (let i = 0; i < 63; i++) fs.writeFileSync(path.join(proj, `f${i}.txt`), '')
+    const dir = mkHooksDir(['copilot'])
+    const atLimit = runInstalledShim(dir, 'subagentStart', copilotCapture('C4a-005-subagentStart', { proj }), proj)
+    expect(atLimit['additionalContext'] as string).toContain(`# Project map: ${path.basename(proj)}`)
+    fs.writeFileSync(path.join(proj, 'f63.txt'), '')
+    const overLimit = runInstalledShim(dir, 'subagentStart', copilotCapture('C4a-005-subagentStart', { proj }), proj)
+    expect(overLimit['additionalContext'] as string).toContain('## Session briefing')
+    expect(overLimit['additionalContext'] as string).not.toContain('# Project map:')
+  })
+
   it('leaves the parent task call alone once subagentStart is wired, so the briefing is not stored in the parent history', () => {
     const proj = mkWorkspace()
     const dir = mkHooksDir(['copilot'])

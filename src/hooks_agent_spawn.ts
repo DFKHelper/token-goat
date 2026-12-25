@@ -96,11 +96,20 @@ function rememberProjectMapBriefing(root: string, entry: { createdAt: number; te
 }
 
 // limit: omit the project map above 64 root entries; revisit-when a measured map walk for an oversized root completes under 1s.
+const PROJECT_MAP_MAX_ROOT_ENTRIES = 64
 function hasFastProjectMapRoot(projectRoot: string): boolean {
+  let handle: fs.Dir | undefined
   try {
-    return fs.readdirSync(projectRoot).length <= 64
+    handle = fs.opendirSync(projectRoot)
+    // Reads one entry past the limit, never the whole folder: a root with 65 or more entries is refused.
+    for (let seen = 0; seen <= PROJECT_MAP_MAX_ROOT_ENTRIES; seen++) {
+      if (handle.readSync() === null) return true
+    }
+    return false
   } catch {
     return false
+  } finally {
+    handle?.closeSync()
   }
 }
 
@@ -150,7 +159,7 @@ function describeCachedOutput(entry: { command: string; output: string; storedAt
   const age = ageMin < 60 ? `${ageMin}m` : ageMin < 60 * 48 ? `${Math.round(ageMin / 60)}h` : `${Math.round(ageMin / 1440)}d`
   const flat = neutralizeSpokenMarkers(entry.command.replace(/\s+/g, ' ').trim())
   const preview = flat.length > CACHED_COMMAND_PREVIEW_CHARS ? flat.slice(0, CACHED_COMMAND_PREVIEW_CHARS) + '...' : flat
-  return ` (~${toKB(entry.output.length)}KB, ${age} ago, ${'`'}${preview.replace(/`/g, "'")}${'`'})`
+  return ` (~${toKB(Buffer.byteLength(entry.output, 'utf8'))}KB, ${age} ago, ${'`'}${preview.replace(/`/g, "'")}${'`'})`
 }
 
 /** Build a compact subagent briefing block. Returns a brief formatted string with: 1. One-line project-map summary (top-level structure only) 2. 2-3 recent cached output IDs as re-use hints 3. One-line surgical-read reminder Returns empty string if the briefing cannot be built (project unavailable, etc.). Estimated length is kept under BRIEFING_TARGET_TOKENS for efficient context usage. `projectRoot` is the directory the map summary walks, and null skips the map. See {@link briefingRoot} for why that is not always process.cwd(). */
@@ -651,7 +660,7 @@ function buildScopedSpawnDeny(toolInput: Record<string, unknown>, projectDir?: s
 
 /** The notice both report rewrites append, built in one place so {@link REWRITTEN_REPORT_RE} can recognize it. */
 function reportNotice(resultText: string, recallHint: string, spawnAdvisory: string): string {
-  return `[token-goat] This subagent report (${toKB(resultText.length)}KB) is cached for later recall: ${recallHint}${spawnAdvisory === '' ? '' : `\n${spawnAdvisory}`}`
+  return `[token-goat] This subagent report (${toKB(Buffer.byteLength(resultText, 'utf8'))}KB) is cached for later recall: ${recallHint}${spawnAdvisory === '' ? '' : `\n${spawnAdvisory}`}`
 }
 
 /** A report that already ends in the notice of a rewrite token-goat made, with or without the receipt lines (`token-goat: ...`) that reportNotice appends after the recall hint. On Copilot CLI the subagentStop rewrite replaces the subagent's answer before the parent's task result is built (tg-captures C4a-014), so the post-tool pass then sees token-goat's own output, and compacting and caching it again would store the compacted copy as if it were the report. */
@@ -699,7 +708,7 @@ export async function subagentReportRewriteHandler(event: HookEvent): Promise<Ho
     // Computed here because this event IS the subagent's stop: Copilot's post-tool pass never sees the child's state key, and the report the rewrite returns is the one the parent reads.
     const receipt = await (await loadAgentReceipt()).receiptForStoppedAgent(event, resultText)
     const receiptOnly = (): HookOutput => (receipt === null ? passOutput() : receiptRewrite(resultText, receipt))
-    if (resultText.length < loadConfig().agent_report.min_bytes) return receiptOnly()
+    if (Buffer.byteLength(resultText, 'utf8') < loadConfig().agent_report.min_bytes) return receiptOnly()
     // Keyed on the subagent's own id: the payload names no tool call, and agentId is unique per spawn (tg-captures C4a-013).
     const toolInput: Record<string, unknown> = { agent_id: event.agentId ?? '' }
     const id = mcpOutputId(event.sessionId, mcpHash('task', toolInput))
@@ -756,7 +765,7 @@ export async function postAgentHandler(event: HookEvent): Promise<HookOutput> {
     const receipt = (await loadAgentReceipt()).takeAgentReceipt(event.sessionId, resultText)
     if (receipt !== null) recordStat('agent_receipt', 0, 0, undefined, 'agent')
     const spawnAdvisory = [buildUnrestrictedSpawnAdvisory(event.toolInput, getCwd(event)), receipt ?? ''].filter((part) => part !== '').join('\n')
-    if (!resultText || resultText.length < agentReportCfg.min_bytes || isAsyncAck(resultText)) {
+    if (!resultText || Buffer.byteLength(resultText, 'utf8') < agentReportCfg.min_bytes || isAsyncAck(resultText)) {
       return spawnAdvisory === '' ? passOutput() : contextOutput(spawnAdvisory)
     }
     // A raw tool_use_id is hashed in a namespaced shape, so an input field of the same name cannot take its slot; absent, the input is hashed unchanged and the id stays as it was.
