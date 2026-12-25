@@ -784,6 +784,12 @@ function exemptFromEarlyRefusal(event: HookEvent, normalized: string): boolean {
   return isUnseenWindow(window, getFileLineRanges(normalized), fullReads)
 }
 
+/** A whole Read of a file whose last whole Read the host cut short, on a file below hints.truncated_read_min_lines: the model never got the rest, so this Read is served rather than denied as already read. At or above the threshold the truncated redirect still applies. */
+function truncatedRereadPassesThrough(event: HookEvent, normalized: string): boolean {
+  if (readRequestedSliceWindow(event).isExplicitSlice || !wasFileTruncatedThisSession(normalized)) return false
+  return estimateTruncatedLineCount(normalized) < loadConfig().hints.truncated_read_min_lines
+}
+
 function hasHighIouOverlap(span: readonly [number, number], priorRanges: ReadonlyArray<readonly [number, number]>): boolean {
   const [start, end] = span
   return priorRanges.some(([priorStart, priorEnd]) => {
@@ -1307,7 +1313,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   if (
     (isDocDiffable || isSourceDiffable) &&
     wasFileFullyReadThisSession(normalized) &&
-    !isProtectedRecentRead(normalized, loadConfig().hints.protect_recent_reads)
+    !isProtectedRecentRead(normalized, loadConfig().hints.protect_recent_reads) &&
+    !truncatedRereadPassesThrough(event, normalized)
   ) {
     // Truncation takes priority: redirect to skeleton/surgical reads, gated on hints.truncated_read_min_lines so a small file that happened to trip the token-based truncation marker doesn't get denied for a redirect that wouldn't help it.
     if (!readRequestedSliceWindow(event).isExplicitSlice && wasFileTruncatedThisSession(normalized)) {
@@ -1543,7 +1550,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     }
     // A whole-file re-read deny never fires on a file shown to have changed since the read the model holds (snapshot bytes, else size and mtime); that Read goes through. 'unknown' only arises for a file that is gone or was empty, where a deny withholds nothing.
     const knownChanged = rereadIdentity(sessionStateKey(event), normalized, entry).identity === 'changed'
-    if (config.hints.reread_deny && !protectedRead && !knownChanged) {
+    if (config.hints.reread_deny && !protectedRead && !knownChanged && !truncatedRereadPassesThrough(event, normalized)) {
       // Item 1: file was truncated on last read — surgical reads only, gated on hints.truncated_read_min_lines (same gate as the doc/source diff-on-reread branch above) so a small file that happened to trip the token-based truncation marker doesn't get denied for a redirect that wouldn't help it.
       if (!window.isExplicitSlice && wasFileTruncatedThisSession(normalized)) {
         if (estimateTruncatedLineCount(normalized) >= config.hints.truncated_read_min_lines) {

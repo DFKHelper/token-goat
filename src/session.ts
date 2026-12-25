@@ -1016,6 +1016,14 @@ export function wasFileTruncatedThisSession(filePath: string): boolean {
   return entry?.wasTruncated === true
 }
 
+/** Clear the truncation flag after a whole Read that the host delivered in full: the flag describes only the latest whole read, so the model now holds the file and a later whole Read is refused again. Only a flag that is set is touched; the merge with the disk copy (session_store.ts mergeFileEntry) takes the newer full-read stamp's view, so the clear survives a save from another process. */
+export function clearFileTruncated(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const prev = _files.get(key)
+  if (prev === undefined || prev.wasTruncated !== true) return
+  _files.set(key, { ...prev, wasTruncated: false })
+}
+
 /** Generate a random session id when `CLAUDE_CODE_SESSION_ID` is unset. Prefers `crypto.randomUUID` (Node >= 19); falls back to hex from `randomBytes` on older runtimes where `randomUUID` is unavailable. */
 function generateSessionId(): string {
   try {

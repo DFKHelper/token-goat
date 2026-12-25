@@ -833,20 +833,48 @@ ${content}` },
       }
     })
 
-    it('hints.truncated_read_min_lines above the file line count falls through to the next branch', () => {
+    it('hints.truncated_read_min_lines above the file line count serves the second whole read of a truncated file', () => {
       const cfg = defaultConfig()
       cfg.hints.protect_recent_reads = 0
       cfg.hints.truncated_read_min_lines = 1000
       saveConfig(cfg)
 
+      // The host cut the first whole Read short, so the model never got the rest: the second whole Read is served, not denied as already read.
       const p = makeTruncatedMdFile()
       const result = preReadHandler(readEvent(p))
+      expect(result.hookType).not.toBe('deny')
+    })
+
+    it('a whole untruncated Read of the same file is still refused the second time', () => {
+      const cfg = defaultConfig()
+      cfg.hints.protect_recent_reads = 0
+      cfg.hints.truncated_read_min_lines = 1000
+      saveConfig(cfg)
+
+      const content = '# Title\n\nSome content.\n'
+      const p = path.join(os.tmpdir(), `tg-read-${process.pid}-${Math.random().toString(36).slice(2)}.md`)
+      fs.writeFileSync(p, content)
+      tmpFiles.push(p)
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: undefined, raw: { tool_response: content } })
+      const result = preReadHandler(readEvent(p))
       expect(result.hookType).toBe('deny')
-      if (result.hookType === 'deny') {
-        // The truncation-specific deny is suppressed by the line-count gate; control falls through to the next applicable branch (here, the unchanged-since-last-read deny, since postReadHandler's snapshot logic still ran and the file content is unchanged), never straight through to passOutput().
-        expect(result.message).not.toContain('truncated on last read (>33K tokens)')
-        expect(result.message).toContain('unchanged since last read')
-      }
+      if (result.hookType === 'deny') expect(result.message).toContain('unchanged since last read')
+    })
+
+    it('a complete whole Read after the truncated one clears the flag, so the next whole Read is refused again', () => {
+      const cfg = defaultConfig()
+      cfg.hints.protect_recent_reads = 0
+      cfg.hints.truncated_read_min_lines = 1000
+      saveConfig(cfg)
+
+      const content = '# Title\n\nSome content.\n'
+      const p = makeTruncatedMdFile()
+      expect(preReadHandler(readEvent(p)).hookType).not.toBe('deny')
+      postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', agentId: undefined, raw: { tool_response: content } })
+      const result = preReadHandler(readEvent(p))
+      expect(result.hookType).toBe('deny')
+      if (result.hookType === 'deny') expect(result.message).toContain('unchanged since last read')
     })
   })
 

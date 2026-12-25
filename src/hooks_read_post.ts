@@ -10,7 +10,7 @@ import { canQuoteArg, leadWithCommand, quotedArg } from './hint_suggestion_guard
 import { indexServedBody, planServedElisions, type ServedBody, servedRunNotice } from './served_lines.js'
 import { IDENTICAL_READ_MIN_BODY_BYTES, statSize } from './util.js'
 import { loadConfig } from './config.js'
-import { confirmFileReadDelivered, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
+import { clearFileTruncated, confirmFileReadDelivered, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
 import { getBashOutput, storeBashOutputSync } from './bash_output_cache.js'
 import { writeSessionManifest } from './compact.js'
 import { store as snapshotStore } from './snapshots.js'
@@ -66,6 +66,8 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   const shown = displaySafePath(normalized)
   if (isTruncatedReadDelivery(event, respText)) {
     markFileTruncated(normalized, !readRequestedSliceWindow(event).isExplicitSlice)
+  } else if (!readRequestedSliceWindow(event).isExplicitSlice) {
+    clearFileTruncated(normalized)
   }
 
   // Reuse one settings snapshot: loadConfig fingerprints both config files on every call.

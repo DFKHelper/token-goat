@@ -347,6 +347,20 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'clearFileTruncated',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'Clears the "was truncated" flag on a file PATH entry; shortens nothing, carries no free text.',
+    },
+  ],
+  [
+    'truncatedRereadPassesThrough',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason: 'Returns a boolean decision about a whole Read of a file (flag plus line count); shortens nothing and returns no string.',
+    },
+  ],
+  [
     'truncate',
     {
       bucket: 'read-tool-or-transcript-content-not-in-scope-of-the-tool-output-redaction-boundary',

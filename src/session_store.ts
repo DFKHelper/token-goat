@@ -493,7 +493,11 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
     .filter((hint) => hint !== undefined)
     .sort((left, right) => (right.epoch - left.epoch) || (right.recordedAt - left.recordedAt))[0]
   if (markdownHint) merged = { ...merged, markdownHeadingHint: markdownHint }
-  if (a.wasTruncated || b.wasTruncated) merged = { ...merged, wasTruncated: true }
+  // The flag describes the latest whole read, so the side with the newer full-read stamp decides it; equal stamps keep the either-side rule.
+  const aFullAt = a.lastFullReadAt ?? 0
+  const bFullAt = b.lastFullReadAt ?? 0
+  const truncated = aFullAt === bFullAt ? a.wasTruncated === true || b.wasTruncated === true : (aFullAt > bFullAt ? a : b).wasTruncated === true
+  if (truncated) merged = { ...merged, wasTruncated: true }
   // A taken whole-file booking restores the time it replaced. The max would keep the booking's own time while the other side still holds it, so the revert applies only while that is the value on the table.
   const newestFullReadAt = Math.max(a.lastFullReadAt ?? 0, b.lastFullReadAt ?? 0)
   const revertsTakenRead = booking?.status === 'taken' && booking.full && newestFullReadAt === booking.at
