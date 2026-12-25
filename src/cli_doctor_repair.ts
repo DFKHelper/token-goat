@@ -88,6 +88,7 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const keyAtStart = fs.existsSync(serverKeyPath(dir))
   const tableAtStart = readAllProcesses()
   const candidates = Array.isArray(tableAtStart) ? tableAtStart.map((p) => p.processId) : []
+  const unreadableAtStart = Array.isArray(tableAtStart) ? undefined : tableAtStart.reason
   const sweep = await serverStatusSweep(dir)
   for (const server of sweep.statuses) live.set(server.pid, 'hook server')
   // No key at the start: a hook server exits alone. Unsettled: a slot may hide one. Either way none is ended then.
@@ -100,7 +101,8 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   if (!sweep.conclusive) notices.push('Kept hook servers: a slot did not answer its status check, so no hook server was ended; run doctor --fix again.')
   for (const pid of report.unconfirmed ?? []) notices.push(`Left unconfirmed: pid ${pid} may be a token-goat process, but its command line is hidden, unreadable, or carries no install id.`)
   for (const pid of notTried) notices.push(`Left running: pid ${pid}, past the time limit for ending processes; run doctor --fix again.`)
-  if (report.unreadable !== undefined) notices.push(unreadableNotice(report.unreadable))
+  const unreadable = report.unreadable ?? unreadableAtStart
+  if (unreadable !== undefined) notices.push(unreadableNotice(unreadable))
   const errors = report.survivors.filter((pid) => !notTried.includes(pid)).map((pid) => `Could not end stray pid ${pid}; end it yourself.`)
   return { repairs, notices, errors }
 }

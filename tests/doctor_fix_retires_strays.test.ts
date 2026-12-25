@@ -21,6 +21,7 @@ import { serverKeyPath } from '../src/hook_ipc.js'
 import { INSTALL_ID_FILE, ownsInstallId, sameDataDir } from '../src/resident_process.js'
 import { dataDir } from '../src/constants.js'
 import { daemonEntryScript, workerPidPath } from '../src/worker_lifecycle.js'
+import { unreadableNotice } from '../src/stray_residents.js'
 import { clearUpdateCheck, seedUpdateCheck } from './helpers/update-check.js'
 
 const spies = vi.hoisted(() => ({
@@ -258,6 +259,16 @@ describe('doctor --fix without an upgrade', () => {
     expect(killed()).toEqual([STRAY])
     expect(result.notices).toContain(`Left unconfirmed: pid ${HIDDEN} may be a token-goat process, but its command line is hidden, unreadable, or carries no install id.`)
     expect(result.errors).toEqual([])
+  })
+
+  it('says the process list was unreadable when the first read fails, even if a later read succeeds', async () => {
+    const stray = `${workerLine} --install-id ${installId} --data-dir ${dataHome}`
+    spies.table.mockReturnValueOnce({ reason: 'process list failed' }).mockReturnValue([row(STRAY, stray)])
+    lines.set(STRAY, stray)
+
+    const result = await runDoctorRepair({ dataDir: dataHome, rootDir: projectRoot })
+
+    expect(result.notices).toContain(unreadableNotice('process list failed'))
   })
 
   it('never signals a non-token-goat process or another install resident', async () => {
