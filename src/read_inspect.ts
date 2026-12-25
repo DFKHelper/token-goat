@@ -423,18 +423,12 @@ export function runConfigGet(opts: ConfigGetOptions): number {
 
   if (ext === '.json' || ext === '.jsonc') {
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let obj: any = parseJsonOrJsonc(text)
-      for (const part of opts.key.split('.')) {
-        if (typeof obj !== 'object' || obj === null) {
-          emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
-          return 1
-        }
-        obj = obj[part]
-        if (obj === undefined) {
-          emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
-          return 1
-        }
+      // A key holding a dot is one part, as in TOML and YAML, and an array element is still reached by its index.
+      const parts = opts.key.split('.').map((name) => ({ name, joinable: true }))
+      const obj = resolveConfigKey(parseJsonOrJsonc(text), parts, true)
+      if (obj === undefined) {
+        emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
+        return 1
       }
       emit(redactReadJson(obj, 0, leafKey))
       return 0
@@ -534,15 +528,15 @@ function tomlProbePath(key: string, value: number): string[] | null {
 }
 
 /** Resolve a dotted `key` against parsed TOML or YAML, trying longer runs of unquoted parts as one key so a quoted key containing a dot still resolves from its unquoted spelling; a quoted part is never merged with its neighbours. */
-function resolveConfigKey(node: unknown, parts: readonly TomlKeyPart[]): unknown {
+function resolveConfigKey(node: unknown, parts: readonly TomlKeyPart[], indexArrays = false): unknown {
   if (parts.length === 0) return node
-  if (typeof node !== 'object' || node === null || Array.isArray(node) || node instanceof Date) return undefined
+  if (typeof node !== 'object' || node === null || (Array.isArray(node) && !indexArrays) || node instanceof Date) return undefined
   const table = node as Record<string, unknown>
   for (let n = 1; n <= parts.length; n++) {
     if (n > 1 && !((parts[0] as TomlKeyPart).joinable && (parts[n - 1] as TomlKeyPart).joinable)) break
     const head = parts.slice(0, n).map((p) => p.name).join('.')
     if (!Object.hasOwn(table, head)) continue
-    const found = resolveConfigKey(table[head], parts.slice(n))
+    const found = resolveConfigKey(table[head], parts.slice(n), indexArrays)
     if (found !== undefined) return found
   }
   return undefined
