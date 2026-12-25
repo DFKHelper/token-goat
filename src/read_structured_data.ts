@@ -13,7 +13,7 @@ import {
 } from './html_query.js'
 import { UNTRUSTED_HTML_TAG } from './injection_scan.js'
 import { formatJsonOutline, noMatchMessage, outlineJson, parseJsonPath, queryJson } from './json_query.js'
-import { parseJsonOrJsonc } from './jsonc_text.js'
+import { largeIntegerFor, parseJsonOrJsonc } from './jsonc_text.js'
 import {
   extractOperations,
   findOperation,
@@ -342,7 +342,8 @@ function runQueryCommand(
 }
 
 export function runJsonQuery(opts: JsonQueryCliOptions): number {
-  return runQueryCommand(opts, parseJsonOrJsonc, 'JSON', 'json-query', 'json_query')
+  const parse = (text: string): unknown => parseJsonOrJsonc(text, { keepLargeIntegers: true })
+  return runQueryCommand(opts, parse, 'JSON', 'json-query', 'json_query')
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -387,11 +388,43 @@ export function parseYamlDocumentAsWritten(text: string): unknown {
 }
 
 function loadYamlDocument(text: string, options?: LoadOptions): unknown {
-  const docs = loadAllYaml(text, options).map((doc) => resolveYamlMergeKeys(doc))
+  return selectYamlDocuments(loadAllYaml(text, options).map((doc) => resolveYamlMergeKeys(doc)))
+}
+
+function selectYamlDocuments(docs: unknown[]): unknown {
   // A trailing/leading `---` or a comment-only document parses to an empty (null) document; it must not turn a single real document into a stream.
   const real = docs.filter((d) => d !== null && d !== undefined)
   if (real.length === 0) return docs.length === 1 ? docs[0] : null
   return real.length === 1 ? real[0] : docs
+}
+
+/** Like `parseYamlDocument`, but an integer too large for a JS number keeps the digits the file wrote. */
+export function parseYamlDocumentKeepingIntegers(text: string): unknown {
+  const plain = loadAllYaml(text).map((doc) => resolveYamlMergeKeys(doc))
+  const written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+  return selectYamlDocuments(plain.map((doc, i) => keepYamlLargeIntegers(doc, written[i], new WeakSet<object>())))
+}
+
+// Walks the parsed document and its as-written twin in step: the twin carries each number's source text as a string.
+function keepYamlLargeIntegers(plain: unknown, written: unknown, seen: WeakSet<object>): unknown {
+  if (typeof plain === 'number') {
+    const big = typeof written === 'string' ? largeIntegerFor(written) : null
+    return big !== null && big.numeric === plain ? big : plain
+  }
+  if (plain === null || typeof plain !== 'object' || seen.has(plain)) return plain
+  seen.add(plain)
+  if (Array.isArray(plain)) {
+    const twin = Array.isArray(written) ? written : []
+    plain.forEach((item, i) => {
+      plain[i] = keepYamlLargeIntegers(item, twin[i], seen)
+    })
+  } else if (isPlainObject(plain)) {
+    const twin = typeof written === 'object' && written !== null ? (written as Record<string, unknown>) : {}
+    for (const key of Object.keys(plain)) {
+      plain[key] = keepYamlLargeIntegers(plain[key], twin[key], seen)
+    }
+  }
+  return plain
 }
 
 export function runYamlOutline(opts: JsonOutlineCliOptions): number {
@@ -399,7 +432,7 @@ export function runYamlOutline(opts: JsonOutlineCliOptions): number {
 }
 
 export function runYamlQuery(opts: JsonQueryCliOptions): number {
-  return runQueryCommand(opts, parseYamlDocument, 'YAML', 'yaml-query', 'yaml_query')
+  return runQueryCommand(opts, parseYamlDocumentKeepingIntegers, 'YAML', 'yaml-query', 'yaml_query')
 }
 
 export interface XmlOutlineCliOptions {

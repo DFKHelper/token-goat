@@ -4,10 +4,12 @@ import { countNoun, pushAll } from './util.js'
 import { levenshteinDistance } from './util_suggest.js'
 import { NUMBER_TEXT, parseJsonPath } from './json_path_parser.js'
 import type { FilterCondition, FilterNode, FilterOperator, PathOp } from './json_path_parser.js'
+import { LargeInteger } from './jsonc_text.js'
 
 export type JsonValueType = 'null' | 'string' | 'number' | 'boolean' | 'array' | 'object'
 
 export function jsonType(value: unknown): JsonValueType {
+  if (value instanceof LargeInteger) return 'number'
   if (value === null) return 'null'
   if (Array.isArray(value)) return 'array'
   return typeof value as JsonValueType
@@ -138,6 +140,7 @@ type CompareCondition = Extract<FilterCondition, { kind: 'compare' }>
 
 /** A number for a JSON number or a string that is plainly one (`"10"`), else null. */
 function numericValue(v: unknown): number | null {
+  if (v instanceof LargeInteger) return v.numeric
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
   if (typeof v === 'string' && NUMBER_TEXT.test(v)) {
     const n = Number(v)
@@ -148,6 +151,7 @@ function numericValue(v: unknown): number | null {
 
 /** The text of a string, number or boolean; null for null, objects and arrays, which a text match never reads. */
 function scalarText(v: unknown): string | null {
+  if (v instanceof LargeInteger) return String(v.numeric)
   return typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null
 }
 
@@ -189,7 +193,7 @@ function testCompare(c: CompareCondition, val: unknown, op: FilterOperator = c.o
       if (n !== null && lit.number !== null) {
         order = n < lit.number ? -1 : n > lit.number ? 1 : 0
       } else {
-        if (typeof val !== 'string' && typeof val !== 'number') return false
+        if (!(val instanceof LargeInteger) && typeof val !== 'string' && typeof val !== 'number') return false
         const a = fold(String(val))
         const b = fold(lit.text)
         order = a < b ? -1 : a > b ? 1 : 0
@@ -247,7 +251,12 @@ function noticeText(s: string): string | null {
 }
 
 function isObjectElement(el: unknown): el is Record<string, unknown> {
-  return el !== null && typeof el === 'object' && !Array.isArray(el)
+  return el !== null && typeof el === 'object' && !Array.isArray(el) && !(el instanceof LargeInteger)
+}
+
+// A container for projection: a large integer is a scalar there, as a plain number is.
+function isContainer(v: unknown): boolean {
+  return v !== null && typeof v === 'object' && !(v instanceof LargeInteger)
 }
 
 function leafConditions(node: FilterNode, out: Array<{ cond: FilterCondition; source: string }> = []): Array<{ cond: FilterCondition; source: string }> {
@@ -468,7 +477,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
               }),
             )
           }
-        } else if (item === null || typeof item !== 'object') {
+        } else if (!isContainer(item)) {
           if (!fanned) {
             throw new Error(`path not found: cannot project fields on ${jsonType(item)} value`)
           }
@@ -492,7 +501,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
             }
             next.push(row)
           }
-        } else if (item === null || typeof item !== 'object') {
+        } else if (!isContainer(item)) {
           if (!fanned) {
             throw new Error(`path not found: cannot project fields on ${jsonType(item)} value`)
           }

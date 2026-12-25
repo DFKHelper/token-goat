@@ -81,18 +81,84 @@ function extractEmbeddedJson(text: string): string | null {
   return null
 }
 
+interface RawJsonHost {
+  rawJSON(text: string): unknown
+}
+
+// Whether the engine has JSON.rawJSON (V8 11.4, Node 21+; the Node 22.16 floor has it). Without it no integer is kept.
+const RAW_JSON_SUPPORTED = typeof (JSON as unknown as RawJsonHost).rawJSON === 'function'
+
+/** A whole number too big to hold exactly as a JavaScript number, kept with the digits the file wrote. Only the printing parse makes one: it prints as those digits and reads as its number everywhere else. */
+export class LargeInteger {
+  readonly #text: string
+  readonly #numeric: number
+
+  constructor(text: string) {
+    this.#text = text
+    this.#numeric = Number(text)
+  }
+
+  /** The number a filter, comparison or range reads, which is what JavaScript holds for the digits. */
+  get numeric(): number {
+    return this.#numeric
+  }
+
+  // JSON.stringify emits the digits the file wrote, unquoted, wherever this value sits in the tree.
+  toJSON(): unknown {
+    return (JSON as unknown as RawJsonHost).rawJSON(this.#text)
+  }
+
+  toString(): string {
+    return String(this.#numeric)
+  }
+
+  valueOf(): number {
+    return this.#numeric
+  }
+}
+
+const DECIMAL_INTEGER = /^-?(0|[1-9]\d*)$/
+
+/** The kept form of a decimal integer a JavaScript number cannot hold exactly; null for any other text. */
+export function largeIntegerFor(text: string): LargeInteger | null {
+  if (!RAW_JSON_SUPPORTED || !DECIMAL_INTEGER.test(text) || Number.isSafeInteger(Number(text))) return null
+  return new LargeInteger(text)
+}
+
+// A large integer always has at least 16 digits in a row, so the reviver runs only on text that has such a run.
+const SIXTEEN_DIGITS = /\d{16}/
+
+function parseJsonText(text: string, keepLargeIntegers: boolean): unknown {
+  if (!keepLargeIntegers || !RAW_JSON_SUPPORTED || !SIXTEEN_DIGITS.test(text)) return JSON.parse(text)
+  // `context.source` is the text the file wrote; it is absent on an engine without source access, which keeps the plain value.
+  return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
+    const source = context?.source
+    if (typeof value === 'number' && source !== undefined) return largeIntegerFor(source) ?? value
+    return value
+  })
+}
+
+/** Parses JSON for a command that prints values, keeping each whole number too big for a JavaScript number as its digits. */
+export function parseJsonKeepingLargeIntegers(text: string): unknown {
+  return parseJsonText(text, true)
+}
+
 /** Parses strict JSON with `JSON.parse`, falling back to JSONC only when the strict parse fails and the text is otherwise well-formed JSONC. The fallback still ends in `JSON.parse`, so a `__proto__` key stays an own property and a duplicate key keeps its last value, exactly as for strict JSON. Text that is not valid JSONC rethrows the strict parser's error, so a broken file reports the same message it always did. Pass `allowTrailingComma: false` for a consumer that strips comments but still parses with strict `JSON.parse` (Gemini CLI, Qwen Code), so a trailing comma is refused just as that consumer refuses it. */
-export function parseJsonOrJsonc(raw: string, opts: { allowTrailingComma?: boolean } = {}): unknown {
+export function parseJsonOrJsonc(
+  raw: string,
+  opts: { allowTrailingComma?: boolean; keepLargeIntegers?: boolean } = {},
+): unknown {
   const text = stripBom(raw)
+  const keep = opts.keepLargeIntegers === true
   try {
-    return JSON.parse(text) as unknown
+    return parseJsonText(text, keep) as unknown
   } catch (strictError) {
     // 1. Try full JSONC parse on text first, so leading block comments with braces/brackets don't fool embedded extraction.
     const fullErrors: ParseError[] = []
     jsonc().parse(text, fullErrors, { allowTrailingComma: opts.allowTrailingComma !== false, disallowComments: false, allowEmptyContent: false })
     if (fullErrors.length === 0) {
       try {
-        return JSON.parse(jsoncToJson(text)) as unknown
+        return parseJsonText(jsoncToJson(text), keep) as unknown
       } catch {
         // Fall through to embedded extraction if full JSONC parse failed during JSON conversion
       }
@@ -102,13 +168,13 @@ export function parseJsonOrJsonc(raw: string, opts: { allowTrailingComma?: boole
     const embedded = extractEmbeddedJson(text)
     if (embedded !== null) {
       try {
-        return JSON.parse(embedded) as unknown
+        return parseJsonText(embedded, keep) as unknown
       } catch {
         const embeddedErrors: ParseError[] = []
         jsonc().parse(embedded, embeddedErrors, { allowTrailingComma: opts.allowTrailingComma !== false, disallowComments: false, allowEmptyContent: false })
         if (embeddedErrors.length === 0) {
           try {
-            return JSON.parse(jsoncToJson(embedded)) as unknown
+            return parseJsonText(jsoncToJson(embedded), keep) as unknown
           } catch {
             // Fall through to throwing strictError
           }
