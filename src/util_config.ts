@@ -115,18 +115,42 @@ function detectEol(text: string): '\r\n' | '\n' {
   return text.includes('\r\n') ? '\r\n' : '\n'
 }
 
+/** The start offsets of the lines whose content, less trailing whitespace, is exactly `marker`. */
+function wholeLineStarts(text: string, marker: string): number[] {
+  const starts: number[] = []
+  let start = 0
+  while (start <= text.length) {
+    const newline = text.indexOf('\n', start)
+    const end = newline === -1 ? text.length : newline
+    if (text.slice(start, end).trimEnd() === marker) starts.push(start)
+    if (newline === -1) break
+    start = newline + 1
+  }
+  return starts
+}
+
+/** The block a begin and end marker enclose, as offsets (`end` exclusive). Markers match whole lines only. Each end marker pairs with the nearest begin marker above it; an end marker with no begin above it is stray and skipped. */
+function findDelimitedSpan(text: string, beginMarker: string, endMarker: string): { begin: number; end: number } | undefined {
+  const begins = wholeLineStarts(text, beginMarker)
+  for (const endLine of wholeLineStarts(text, endMarker)) {
+    let begin: number | undefined
+    for (const candidate of begins) if (candidate < endLine) begin = candidate
+    if (begin !== undefined) return { begin, end: endLine + endMarker.length }
+  }
+  return undefined
+}
+
 /** Shared by install.ts's `stripClaudeMdBlock` and codex_install.ts's `stripAgentsBlock`: remove a delimited block (everything from `beginMarker` through the end of `endMarker`, inclusive) from the file at `p`. Returns false without writing when the file can't be read or the markers aren't found in order. Collapses the surrounding whitespace so removing the block doesn't leave a run of blank lines behind. */
 export function stripDelimitedBlock(p: string, beginMarker: string, endMarker: string, keepBackups = false): boolean {
   const user = readUserText(p)
   if (user === undefined) return false
   const existing = user.text
 
-  const beginIdx = existing.indexOf(beginMarker)
-  const endIdx = existing.indexOf(endMarker)
-  if (beginIdx === -1 || endIdx === -1 || endIdx <= beginIdx) return false
+  const span = findDelimitedSpan(existing, beginMarker, endMarker)
+  if (span === undefined) return false
 
-  const before = existing.slice(0, beginIdx).replace(/\s+$/, '')
-  const after = existing.slice(endIdx + endMarker.length).replace(/^\s+/, '')
+  const before = existing.slice(0, span.begin).replace(/\s+$/, '')
+  const after = existing.slice(span.end).replace(/^\s+/, '')
 
   let next: string
   const eol = detectEol(existing)
@@ -154,13 +178,12 @@ export function upsertDelimitedBlock(p: string, beginMarker: string, endMarker: 
   const eol = detectEol(existing)
   const block = eol === '\n' ? blockText : blockText.replace(/\r?\n/g, eol)
 
-  const beginIdx = existing.indexOf(beginMarker)
-  const endIdx = existing.indexOf(endMarker)
+  const span = findDelimitedSpan(existing, beginMarker, endMarker)
 
-  if (beginIdx !== -1 && endIdx !== -1 && endIdx > beginIdx) {
-    const before = existing.slice(0, beginIdx)
-    const after = existing.slice(endIdx + endMarker.length)
-    const current = existing.slice(beginIdx, endIdx + endMarker.length)
+  if (span !== undefined) {
+    const before = existing.slice(0, span.begin)
+    const after = existing.slice(span.end)
+    const current = existing.slice(span.begin, span.end)
     if (current === block) return false
     const edited = user.encode(`${before}${block}${after}`)
     ensureDirSync(path.dirname(p))

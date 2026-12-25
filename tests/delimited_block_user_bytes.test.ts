@@ -103,3 +103,51 @@ describe('delimited block writes keep the user file they edit', () => {
     expect(readFileSync(p)).toEqual(Buffer.concat([BOM16, Buffer.from('{\n  "a": 1\n}\n', 'utf16le')]))
   })
 })
+
+describe('delimited block markers match whole lines and pair with their nearest partner', () => {
+  it('keeps user text after a lone begin marker through a second install', () => {
+    // HAND-DERIVED: a user file holding only a begin marker, the way a hand edit or a partial paste leaves it.
+    const userText = `${BEGIN}\nMy own notes, kept below the stray marker.\n`
+    const p = fileAt('AGENTS.md')
+    writeFileSync(p, userText)
+
+    expect(upsertDelimitedBlock(p, BEGIN, END, BLOCK)).toBe(true)
+    const installed = readFileSync(p, 'utf8')
+    expect(installed.startsWith(userText)).toBe(true)
+
+    expect(upsertDelimitedBlock(p, BEGIN, END, BLOCK)).toBe(false)
+    expect(readFileSync(p, 'utf8')).toBe(installed)
+  })
+
+  it('adds one block when a stray end marker sits above the install', () => {
+    // HAND-DERIVED: a stray end marker left above where the block goes.
+    const p = fileAt('AGENTS.md')
+    writeFileSync(p, `Keep this line.\n${END}\n`)
+
+    expect(upsertDelimitedBlock(p, BEGIN, END, BLOCK)).toBe(true)
+    const installed = readFileSync(p, 'utf8')
+    expect(upsertDelimitedBlock(p, BEGIN, END, BLOCK)).toBe(false)
+    expect(readFileSync(p, 'utf8')).toBe(installed)
+    expect(installed.split(BEGIN).length - 1).toBe(1)
+  })
+
+  it('strips only our block when a stray end marker sits above it', () => {
+    // HAND-DERIVED: a stray end marker above our block; the stray marker is user text and stays.
+    const p = fileAt('AGENTS.md')
+    writeFileSync(p, `${END}\n\n${BLOCK}\n`)
+
+    expect(stripDelimitedBlock(p, BEGIN, END)).toBe(true)
+    expect(readFileSync(p, 'utf8')).toBe(`${END}\n`)
+  })
+
+  it('ignores a marker quoted inside a sentence of user text', () => {
+    // HAND-DERIVED: user prose that names the marker mid-line; it is not a marker line.
+    const userText = `Remove the ${BEGIN} line before editing.\n`
+    const p = fileAt('AGENTS.md')
+    writeFileSync(p, userText)
+
+    expect(upsertDelimitedBlock(p, BEGIN, END, BLOCK)).toBe(true)
+    expect(stripDelimitedBlock(p, BEGIN, END)).toBe(true)
+    expect(readFileSync(p, 'utf8')).toBe(userText)
+  })
+})
