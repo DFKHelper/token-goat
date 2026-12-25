@@ -55,8 +55,9 @@ impl std::fmt::Display for Failure {
 
 /// Whether `bytes` is one or more JSON objects and nothing else (the shim's marker line precedes its answer).
 fn is_json_stream(bytes: &[u8]) -> bool {
+    let bytes = with_lone_surrogates_replaced(bytes);
     let mut seen = false;
-    for item in serde_json::Deserializer::from_slice(bytes).into_iter::<serde_json::Value>() {
+    for item in serde_json::Deserializer::from_slice(&bytes).into_iter::<serde_json::Value>() {
         // No host accepts a bare null, number, string or array as a hook answer.
         if !matches!(item, Ok(serde_json::Value::Object(_))) {
             return false;
@@ -64,6 +65,49 @@ fn is_json_stream(bytes: &[u8]) -> bool {
         seen = true;
     }
     seen
+}
+
+/// Rewrites each unpaired surrogate escape inside a JSON string to `\uFFFD`: serde_json rejects those, ECMA-262 accepts them.
+fn with_lone_surrogates_replaced(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !in_string || b != b'\\' {
+            if b == b'"' {
+                in_string = !in_string;
+            }
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        let unit = if bytes.get(i + 1) == Some(&b'u') { hex_unit(bytes, i + 2) } else { None };
+        if let Some(unit) = unit {
+            let low = hex_unit(bytes, i + 8).filter(|_| bytes.get(i + 6..i + 8) == Some(&b"\\u"[..]));
+            let is_pair = low.is_some_and(|low| (0xDC00..=0xDFFF).contains(&low));
+            if (0xD800..=0xDBFF).contains(&unit) && is_pair {
+                out.extend_from_slice(&bytes[i..i + 12]);
+                i += 12;
+                continue;
+            }
+            if (0xD800..=0xDFFF).contains(&unit) {
+                out.extend_from_slice(b"\\uFFFD");
+                i += 6;
+                continue;
+            }
+        }
+        let end = (i + 2).min(bytes.len());
+        out.extend_from_slice(&bytes[i..end]);
+        i = end;
+    }
+    out
+}
+
+/// Reads the four hex digits of a `\u` escape starting at `at`.
+fn hex_unit(bytes: &[u8], at: usize) -> Option<u32> {
+    let digits = std::str::from_utf8(bytes.get(at..at + 4)?).ok()?;
+    u32::from_str_radix(digits, 16).ok()
 }
 
 /// Judges a finished route. `held` is stdout past what was already forwarded.
@@ -412,6 +456,15 @@ mod tests {
             assert!(matches!(judge(Some(2), bad, b"", false), Err(Failure::Output("not JSON"))));
         }
         assert!(matches!(judge(Some(2), b"", b"", true), Err(Failure::Output("empty"))));
+    }
+
+    #[test]
+    fn a_lone_surrogate_escape_in_an_object_answer_is_still_json() {
+        // FORMAT-DERIVED: ECMA-262 JSON.parse accepts a lone \uD800 escape that Node's JSON.stringify emits.
+        assert!(is_json_stream(b"{\"a\":\"\\ud800\"}"));
+        assert!(is_json_stream(b"{\"a\":\"\\udc00 x\"}"));
+        assert!(is_json_stream(b"{\"a\":\"\\\\ud800\"}"));
+        assert!(!is_json_stream(b"\"\\ud800\""));
     }
 
     #[test]
