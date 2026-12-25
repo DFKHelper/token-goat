@@ -40,6 +40,7 @@ import {
   extractCommand,
   detectUnbalancedShellSyntax,
   commandHead,
+  CD_PREFIX_RE,
 } from './hooks_bash_commands.js'
 
 import {
@@ -90,6 +91,7 @@ import {
   isCompressibleSingleCommand,
   classifyCatPath,
   compressionOptedOut,
+  hasShellStateStatement,
 } from './bash_extractors.js'
 import { countTextLines, SLICE_ESTIMATE_SCAN_CAP_BYTES } from './hooks_read_slice.js'
 import { findShellSafetyViolation } from './write_guards.js'
@@ -135,6 +137,11 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   if (compressionOptedOut(rawCmd)) return null
   // VS Code's run_in_terminal runs the command in whatever shell the user's terminal uses, and its payload does not say which one, so no quoting of the wrapped command is safe in every one of them: the command is never rewritten there.
   if (event.raw['_tg_harness'] === 'vscode') return null
+  // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped.
+  const cdHead = cap === undefined ? (rawCmd.match(CD_PREFIX_RE)?.[0] ?? '') : ''
+  if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
+  // PowerShell 5.1 has no `&&`, so a PowerShell line with a cd head runs unwrapped.
+  if (cdHead !== '' && isPwshHarness(event)) return null
   // No usable shell to run the wrapper under (Windows with no Git-Bash): leave the command to run normally in the harness bash, uncompressed, rather than wrapping it into a cmd.exe execution. Off Windows the only wrapper built is quoted for bash, which the PowerShell tool does not run.
   if (isPwshHarness(event) ? !canRunPowerShell() : isPs(event) || !canRunWrappedShell()) return null
 
@@ -186,7 +193,7 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
     return counted(shellRewrite(event, 'shell-wrap', rawCmd, wrapped))
   }
 
-  const wrapped = `token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} -c ${shellQuoteSingle(rawCmd)}`
+  const wrapped = `${cdHead}token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} -c ${shellQuoteSingle(rawCmd.slice(cdHead.length))}`
   // A heredoc script can run to kilobytes, and single-quoting spends four characters on each quote it holds; past the same ceiling the pwsh branch keeps, the refusal is the safer answer than a command line Windows may cut.
   if (cap !== undefined && wrapped.length > 24000) return null
   return counted(shellRewrite(event, 'shell-wrap', rawCmd, wrapped))

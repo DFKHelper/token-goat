@@ -153,15 +153,37 @@ describe('preBashHandler: compression rewrite', () => {
     }
   })
 
-  it('preserves a cd prefix inside the wrapped command so it runs in the right cwd', () => {
+  it('keeps a cd prefix outside the wrapper, so the folder change reaches the next call', () => {
     const result = preBashHandler(preEvent({ command: 'cd /repo && cargo test' }))
     expect(result.hookType).toBe('rewriteInput')
     if (result.hookType === 'rewriteInput') {
-      // The compressor shell-runs the -c arg; the cd must survive so cargo runs in /repo.
-      expect(result.updatedInput['command']).toBe(
-        "token-goat compress -f cargo --timeout 600 -c 'cd /repo && cargo test'",
-      )
+      expect(result.updatedInput['command']).toBe('cd /repo && token-goat compress -f cargo --timeout 600 -c \'cargo test\'')
     }
+  })
+
+  it('wraps a subshell cd, whose change does not leak out of the group', () => {
+    const result = preBashHandler(preEvent({ command: '(cd /repo && cargo test)' }))
+    expect(result.hookType).toBe('rewriteInput')
+  })
+
+  // HAND-DERIVED. A `cd`, `pushd` or `export` run inside the wrapper's child shell dies with it, so the next call on the harness shell stays in the old folder (tests/hooks_bash.test.ts:5115 records the main-thread shell moving on a cd).
+  it.each([
+    'export RUSTFLAGS=-Dwarnings && cargo test',
+    'cd /repo && export RUSTFLAGS=-Dwarnings && cargo test',
+  ])('does not wrap a line whose shell state would die with the wrapper: %s', (command) => {
+    expect(preBashHandler(preEvent({ command })).hookType).not.toBe('rewriteInput')
+  })
+
+  // HAND-DERIVED. Same loss on the PowerShell path (Copilot CLI payload: tool_name powershell, _tg_harness copilot_cli).
+  it.skipIf(process.platform !== 'win32')('does not wrap a PowerShell line that changes the location, so the next call keeps it', () => {
+    const command = 'cd C:\\repo && Invoke-Pester -Path .\\tests\\x.Tests.ps1'
+    const event = makeHookEvent({
+      toolName: 'Bash',
+      toolInput: { command },
+      sessionId: 's',
+      raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+    })
+    expect(preBashHandler(event).hookType).toBe('pass')
   })
 
   it('does not wrap a piped command (only single commands are compressible)', () => {
@@ -365,6 +387,11 @@ describe('rewrite ↔ recall interaction', () => {
 
     const result = preBashHandler(event)
     expect(result.hookType).not.toBe('rewriteInput')
+  })
+
+  // HAND-DERIVED. The wrapper keeps its leading `cd DIR &&` outside itself, so the post hook must restore that head to the original command.
+  it('unwraps a compress wrapper behind a cd head back to the full original command', () => {
+    expect(unwrapCompressCommand("cd /repo && token-goat compress -f cargo --timeout 600 -c 'cargo test'")).toBe('cd /repo && cargo test')
   })
 
   it('post-hook unwraps the compress wrapper so recall keys on the original command', async () => {

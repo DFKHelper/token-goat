@@ -34,7 +34,7 @@ import {
 import type { HookEvent } from './hook_registry.js'
 import type { WriteScope } from './shell_writes.js'
 
-const CD_PREFIX_RE = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)[ \t]*(?:&&|;|\r?\n)\s*)+/
+export const CD_PREFIX_RE = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)[ \t]*(?:&&|;|\r?\n)\s*)+/
 
 // A value that expands to nothing but itself: bare word characters, or a quote holding no `$`, backtick or backslash. Anything else (`$(cmd)`, `$VAR`, a backtick) can run or read something, so it is not peeled.
 const EXPORT_VALUE = String.raw`(?:[\w./:@%+,=-]*|"[^"$\`\\\r\n]*"|'[^'\r\n]*')`
@@ -609,19 +609,23 @@ export function isWholeFileDump(cmd: string, extractedPath: string): boolean {
 /** Unwrap a `token-goat compress -c "<cmd>"` wrapper command to find the underlying command being executed. Used by the post-hook to key the bash output cache on the original command — identical to the hash the pre-hook computed before the rewrite. Returns null for any non-wrapper command. */
 export function unwrapCompressCommand(executed: string): string | null {
   const t = executed.trim()
-  if (!/^(?:token-goat|tg)\s+compress\b/.test(t)) return null
+  // The leading `cd DIR &&` run stays outside the wrapper, so it goes back in front of the command the wrapper ran.
+  const head = t.match(CD_PREFIX_RE)?.[0] ?? ''
+  const wrapper = t.slice(head.length)
+  if (!/^(?:token-goat|tg)\s+compress\b/.test(wrapper)) return null
   let argv: string[]
   try {
-    argv = shlexSplit(t)
+    argv = shlexSplit(wrapper)
   } catch {
     return null
   }
   for (let i = 0; i + 1 < argv.length; i++) {
     const tok = argv[i]
-    if (tok === '-c' || tok === '--cmd') return argv[i + 1] ?? null
+    const next = argv[i + 1]
+    if (tok === '-c' || tok === '--cmd') return next === undefined ? null : head + next
     if (tok === '--cmd-b64') {
       try {
-        return Buffer.from(argv[i + 1] ?? '', 'base64').toString('utf8')
+        return head + Buffer.from(next ?? '', 'base64').toString('utf8')
       } catch {
         return null
       }

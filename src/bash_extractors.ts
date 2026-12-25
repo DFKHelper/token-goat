@@ -117,6 +117,29 @@ export function splitShellSegments(cmd: string): string[] {
   return segments.map((s) => s.trim()).filter((s) => s.length > 0)
 }
 
+/** Words that change the shell itself; a wrapper's child shell takes such a change down with it. */
+const SHELL_STATE_WORDS = new Set([
+  'cd', 'pushd', 'popd', 'export', 'source', '.', 'set', 'unset', 'alias', 'unalias', 'shopt', 'readonly',
+  'declare', 'typeset', 'eval', 'exec', 'builtin', 'command', 'umask', 'ulimit', 'trap',
+  'set-location', 'sl', 'push-location', 'pop-location',
+])
+/** Keywords that only introduce a simple command, so the command behind one is judged on its own. */
+const SHELL_LEAD_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', 'time'])
+
+/** Whether a line changes the shell's directory, exports, variables or options, which die with a wrapper's child shell. */
+export function hasShellStateStatement(cmd: string): boolean {
+  return splitShellSegments(cmd).some((segment) => {
+    // A subshell `( ... )` keeps its leading paren as a word, so nothing it changes is flagged: nothing leaks from it.
+    const body = segment.replace(/^[{!\s]+/, '')
+    if (/^\$[\w:]+\s*=/.test(body)) return true
+    const words = body.split(/\s+/).filter((w) => w.length > 0)
+    while (words.length > 0 && SHELL_LEAD_KEYWORDS.has(words[0]!)) words.shift()
+    if (words.length === 0) return false
+    if (SHELL_STATE_WORDS.has(words[0]!.toLowerCase())) return true
+    return words.every((w) => /^[A-Za-z_]\w*=/.test(w))
+  })
+}
+
 
 /** True when the path is a temp file (not indexed by token-goat). The literal patterns cover shapes `os.tmpdir()` does not report: the unix `/tmp`, macOS `/var/folders`, and the Git-Bash/MSYS `/c/Users/...` spelling of a Windows path, none of which a plain prefix test against `os.tmpdir()` would catch. `isUnderSystemTemp` then covers the actual system temp directory, whatever it happens to be on this machine -- which the pattern list alone does not: it assumes the per-user `AppData\Local\Temp` shape, so on a machine (or a service account) whose temp is `C:\WINDOWS\TEMP`, every temp-path gate here silently stopped firing. Reusing the canonical helper rather than adding another pattern keeps the two definitions of "temp" from drifting apart again. */
 export function isTempPath(fp: string): boolean {
