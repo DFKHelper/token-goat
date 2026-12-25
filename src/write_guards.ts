@@ -282,7 +282,7 @@ function jsonSyntaxIssue(filePath: string, content: string): SyntaxIssue | null 
 const PYTHON_AST_SCRIPT = [
   'import ast, json, sys',
   'try:',
-  '    ast.parse(sys.stdin.read())',
+  '    ast.parse(sys.stdin.buffer.read().decode("utf-8-sig"))',
   'except SyntaxError as error:',
   '    text = error.text or ""',
   '    column = error.offset or 1',
