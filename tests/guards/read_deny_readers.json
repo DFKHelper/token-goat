@@ -44,11 +44,6 @@
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
-  "bridges/commented_settings.ts": {
-    "reads": 1,
-    "accessors": 0,
-    "reason": "own state: host and editor config files the installer or doctor edits, never project files"
-  },
   "bridges/copilot_cli.ts": {
     "reads": 1,
     "accessors": 0,

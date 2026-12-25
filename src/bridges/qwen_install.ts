@@ -9,6 +9,7 @@ import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
 import { extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
 import { parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
+import { userConfigText } from '../util_config.js'
 
 import { groupHasTokenGoat } from './matcher_group.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
@@ -54,13 +55,19 @@ function readQwenSettings(p: string, opts: { strict?: boolean; command?: 'instal
         ? `Qwen Code settings file ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it and its backups untouched; fix the file and run uninstall again.`
         : `Qwen Code settings file ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let bytes: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    bytes = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case; see install.ts's readSettings.
     if (opts.strict === true && code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(e))
+    return {}
+  }
+  // Decoded with the user's own encoding (UTF-8 or Windows-1252), so a legacy byte is not turned into U+FFFD.
+  const raw = userConfigText(bytes)
+  if (raw === undefined) {
+    if (opts.strict === true) throw refuse('exists but is not readable as text')
     return {}
   }
   let parsed: unknown

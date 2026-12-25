@@ -1,8 +1,8 @@
 /** Comment-keeping writes for the JSON settings files whose real consumer accepts comments (Gemini CLI, Qwen Code, OpenClaw): a plain `JSON.stringify` rewrite would drop every comment the user wrote. */
-import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
 import { backupFile, ensureDirSync, writeConfigText, writeJsonSettings } from '../util.js'
+import { readUserConfigFile } from '../util_config.js'
 import { editAt } from './mcp_servers_json.js'
 
 export interface CommentedSettingsOptions {
@@ -34,13 +34,9 @@ function applyDiff(text: string, prev: Record<string, unknown>, next: Record<str
 
 /** Writes `next` to the settings file at `p`. A missing file or one that is strict JSON goes through {@link writeJsonSettings} unchanged; a file carrying comments (or trailing commas, where the consumer allows them) is edited in place so its comments survive, with the same backup and atomic write. */
 export function writeSettingsKeepingComments(p: string, next: unknown, opts: CommentedSettingsOptions = {}): void {
-  let raw: string | undefined
-  try {
-    raw = fs.readFileSync(p, 'utf8')
-  } catch {
-    raw = undefined
-  }
-  if (raw === undefined || !isPlainObject(next)) return writeJsonSettings(p, next)
+  // An unreadable or non-text file throws here, so the write is refused before anything is written.
+  const raw = readUserConfigFile(p)
+  if (raw.length === 0 || !isPlainObject(next)) return writeJsonSettings(p, next)
   try {
     JSON.parse(raw)
     return writeJsonSettings(p, next)

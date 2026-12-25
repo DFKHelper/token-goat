@@ -1,0 +1,80 @@
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+
+import type * as NodeOs from 'node:os'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// vi.mock is hoisted -- point `~` at an isolated temp dir so no install touches the real host config folders (mirrors tests/install_codex.test.ts).
+vi.mock('node:os', async (importOriginal) => {
+  const original = await importOriginal<typeof NodeOs>()
+  return {
+    ...original,
+    homedir: vi.fn((...args: Parameters<typeof original.homedir>) => original.homedir(...args)),
+  }
+})
+
+import * as os from 'node:os'
+
+import { installGemini, geminiSettingsPath, uninstallGemini } from '../src/bridges/gemini_install.js'
+import { installOpenclaw, openclawConfigPath, uninstallOpenclaw } from '../src/bridges/openclaw_install.js'
+import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwen_install.js'
+
+// HAND-DERIVED: 0xE9 is "é" in Windows-1252 (cp1252 code table); U+FFFD is the UTF-8 bytes EF BF BD a lossy UTF-8 decode writes in its place.
+const E_ACUTE = Buffer.from([0xe9])
+const REPLACEMENT_UTF8 = Buffer.from([0xef, 0xbf, 0xbd])
+
+// HAND-DERIVED: a user settings file whose one value holds a Windows-1252 "é" byte, as a Windows editor saves it.
+function legacyUserSettings(): Buffer {
+  return Buffer.concat([Buffer.from('{\n  "theme": "caf'), E_ACUTE, Buffer.from('",\n  "userNote": "keep"\n}\n')])
+}
+
+let TMP = ''
+
+beforeEach(() => {
+  TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-user-bytes-'))
+  const homedirMock = os.homedir as unknown as ReturnType<typeof vi.fn>
+  homedirMock.mockReturnValue(TMP)
+})
+
+afterEach(() => {
+  fs.rmSync(TMP, { recursive: true, force: true })
+})
+
+describe.each([
+  ['gemini', geminiSettingsPath, installGemini, uninstallGemini],
+  ['qwen', qwenSettingsPath, installQwen, uninstallQwen],
+  ['openclaw', openclawConfigPath, installOpenclaw, uninstallOpenclaw],
+] as const)('%s settings file keeps the encoding of the user bytes', (_name, pathOf, install, uninstall) => {
+  it('install keeps the Windows-1252 byte of a user value', () => {
+    const p = pathOf()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, legacyUserSettings())
+    install()
+    const after = fs.readFileSync(p)
+    expect(after.includes(E_ACUTE)).toBe(true)
+    expect(after.includes(REPLACEMENT_UTF8)).toBe(false)
+  })
+
+  it('install, install again, uninstall leaves the user value bytes unchanged', () => {
+    const p = pathOf()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, legacyUserSettings())
+    install()
+    install()
+    uninstall()
+    const after = fs.readFileSync(p)
+    expect(after.includes(E_ACUTE)).toBe(true)
+    expect(after.includes(REPLACEMENT_UTF8)).toBe(false)
+  })
+
+  it('refuses a file that is not text and writes nothing', () => {
+    const p = pathOf()
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    // HAND-DERIVED: a NUL byte inside the file marks it as binary, not text.
+    const bytes = Buffer.from([0x7b, 0x00, 0x22, 0x7d])
+    fs.writeFileSync(p, bytes)
+    expect(() => install()).toThrow()
+    expect(fs.readFileSync(p).equals(bytes)).toBe(true)
+  })
+})
