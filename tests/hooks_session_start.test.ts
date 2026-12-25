@@ -411,3 +411,65 @@ describe('the update reminder at session start', () => {
     }
   })
 })
+
+// HAND-DERIVED: names follow the cache key shape; ages are set with utimes, never waited on.
+describe('the session-start core cache folder stays bounded', () => {
+  const cacheDir = path.join(_testDataDir, 'cache', 'session-start')
+  const OLD_MS = 120_000
+
+  function writeFile(name: string, ageMs: number): string {
+    fs.mkdirSync(cacheDir, { recursive: true })
+    const file = path.join(cacheDir, name)
+    fs.writeFileSync(file, '{}')
+    const when = new Date(Date.now() - ageMs)
+    fs.utimesSync(file, when, when)
+    return file
+  }
+
+  function ageAll(): void {
+    for (const name of fs.readdirSync(cacheDir)) {
+      const when = new Date(Date.now() - OLD_MS)
+      fs.utimesSync(path.join(cacheDir, name), when, when)
+    }
+  }
+
+  function changeGlobalDb(n: number): void {
+    fs.writeFileSync(_testDbPath, 'x'.repeat(n + 1))
+  }
+
+  it('200 old cache files shrink by at most 64 on each write, never all at once', async () => {
+    for (let i = 0; i < 200; i++) writeFile(`${i.toString(16).padStart(32, '0')}.json`, OLD_MS)
+    const counts: number[] = []
+    for (let start = 0; start < 3; start++) {
+      changeGlobalDb(start)
+      await sessionStartHandler(makeEvent(undefined))
+      ageAll()
+      counts.push(fs.readdirSync(cacheDir).length)
+    }
+    expect(counts).toEqual([137, 74, 11])
+  })
+
+  it('many starts with a changing global.db leave a bounded number of cache files', async () => {
+    let largest = 0
+    for (let start = 0; start < 70; start++) {
+      changeGlobalDb(start)
+      await sessionStartHandler(makeEvent(undefined))
+      ageAll()
+      largest = Math.max(largest, fs.readdirSync(cacheDir).length)
+    }
+    expect(largest).toBeLessThanOrEqual(65)
+  })
+
+  it('a fresh cache entry, a foreign file and a future-dated entry survive a write; an old torn temp file goes', async () => {
+    const fresh = writeFile(`${'a'.repeat(32)}.json`, 0)
+    const foreign = writeFile('notes.txt', OLD_MS)
+    const future = writeFile(`${'b'.repeat(32)}.json`, -3_600_000)
+    const torn = writeFile(`${'c'.repeat(32)}.json.4242.tmp`, OLD_MS)
+    changeGlobalDb(1)
+    await sessionStartHandler(makeEvent(undefined))
+    expect(fs.existsSync(fresh)).toBe(true)
+    expect(fs.existsSync(foreign)).toBe(true)
+    expect(fs.existsSync(future)).toBe(true)
+    expect(fs.existsSync(torn)).toBe(false)
+  })
+})

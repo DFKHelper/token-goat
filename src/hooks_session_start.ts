@@ -25,6 +25,10 @@ import { clearListingSlow, listingKnownSlow, markListingSlow, sweptRecently } fr
 import { registerReset } from './reset.js'
 
 const SESSION_START_CORE_CACHE_TTL_MS = 60_000
+// Each write reads at most this many folder entries, so a start stays bounded and a backlog drains.
+const SESSION_START_SWEEP_MAX_ENTRIES = 64
+// Own names only: a 32-hex key, then .json or a torn .json.<pid>.tmp write.
+const SESSION_START_CACHE_FILE = /^[0-9a-f]{32}\.json(?:\.\d+\.tmp)?$/
 
 function isSessionStartWorkerLane(event: HookEvent): boolean {
   if (event.agentId !== undefined && event.agentId.trim() !== '') return true
@@ -81,10 +85,34 @@ function readSessionStartCoreCache(key: string): string | undefined {
   }
 }
 
+// Removes only this cache's own files past the expiry; future-dated, linked and foreign entries stay.
+function sweepSessionStartCacheDir(dir: string, nowMs: number): void {
+  let handle: fs.Dir | undefined
+  try {
+    handle = fs.opendirSync(dir)
+    for (let looked = 0; looked < SESSION_START_SWEEP_MAX_ENTRIES; looked++) {
+      const entry = handle.readSync()
+      if (entry === null) break
+      if (!SESSION_START_CACHE_FILE.test(entry.name) || !entry.isFile()) continue
+      const file = path.join(dir, entry.name)
+      try {
+        if (nowMs - fs.statSync(file).mtimeMs >= SESSION_START_CORE_CACHE_TTL_MS) fs.unlinkSync(file)
+      } catch {
+        // removed or held by another writer: a later sweep retries it
+      }
+    }
+  } catch {
+    // fail-open: an unreadable folder only means no sweep on this write
+  } finally {
+    handle?.closeSync()
+  }
+}
+
 function writeSessionStartCoreCache(key: string, core: string): void {
   try {
     const dir = sessionStartCacheDir()
     ensureDirSync(dir)
+    sweepSessionStartCacheDir(dir, Date.now())
     const target = path.join(dir, `${key}.json`)
     const tmp = `${target}.${process.pid}.tmp`
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, createdAt: Date.now(), core }), { mode: 0o600 })
