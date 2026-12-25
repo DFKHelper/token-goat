@@ -398,6 +398,12 @@ const JSON_TOKEN = new RegExp(
   'g',
 )
 
+/** A secret-named key or flag word anywhere in a document, or a value that names a host credential. */
+const SECRET_WORD_IN_JSON = new RegExp(String.raw`${SECRET_KEY_NAME}|authorization|accountkey|sharedaccesskey`, 'i')
+
+/** A command-line flag that names a secret, such as --password or --api-key: the string after it is the secret. */
+const SECRET_FLAG = new RegExp(String.raw`^--?${SECRET_KEY_NAME}$`, 'i')
+
 /** Redact a compact JSON serialization (JSON.stringify output with no indentation) as the text its strings hold. The patterns are written for raw text, and JSON spells every control character as an escape, so a line break reads as the two characters `\` and `n`: an assignment value ran on across it and took the lines after it, a pattern anchored on a word boundary missed a match at the start of a line, and strict mode's candidate run took in the escape's letter and left a lone backslash that made the whole document unparseable. A surrogate with no partner is written as a `\u` escape as well, whose letter and hex digits gave strict mode's run the same start. Each of those escapes is decoded before the patterns run and escaped again after, byte for byte, which is safe because JSON.stringify writes none of those characters raw, so each one in the result came from that decoding. */
 export function redactSerializedJson(json: string, config: Config = loadConfigOrDefaults(loadConfig)): RedactResult {
   // Re-escapes one decoded control character or lone surrogate the way JSON.stringify writes it.
@@ -408,6 +414,10 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
     const result = redactSecrets(json.replace(JSON_ESCAPE, decodeEscape))
     return { text: result.text.replace(DECODED_CHARACTER, reEscapeCharacter), count: result.count }
   }
+  const whole = redactSecrets(json.replace(JSON_ESCAPE, decodeEscape), config)
+  // Per-member passes add matches only where a secret-named word is present, so a clean document with no match stops here.
+  if (whole.count === 0 && !SECRET_WORD_IN_JSON.test(json)) return { text: whole.text.replace(DECODED_CHARACTER, reEscapeCharacter), count: 0 }
+  let afterSecretFlag = false
   let count = 0
   let text = ''
   let last = 0
@@ -418,11 +428,20 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
     const quote = json.charAt(start)
     text += json.slice(last, start)
     last = start + found[0].length
+    const flagged = afterSecretFlag
+    afterSecretFlag = false
     if (standalone !== undefined) {
-      // Each string is redacted alone or with its own key, so no match runs past a quote into the next string.
-      const result = redactSecrets(standalone.slice(1, -1).replace(JSON_ESCAPE, decodeEscape), config)
-      count += result.count
-      text += quote + result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote
+      // A string that follows a secret flag word is the secret itself, so it is hidden whole.
+      if (flagged) {
+        count++
+        text += `${quote}[REDACTED:generic_secret_assignment]${quote}`
+      } else {
+        // Each string is redacted alone or with its own key, so no match runs past a quote into the next string.
+        const result = redactSecrets(standalone.slice(1, -1).replace(JSON_ESCAPE, decodeEscape), config)
+        count += result.count
+        text += quote + result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote
+      }
+      afterSecretFlag = SECRET_FLAG.test(standalone.slice(1, -1))
     } else if (key === undefined || sep === undefined) {
       text += found[0]
     } else if (stringValue === undefined && scalarValue === undefined) {
@@ -430,21 +449,13 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
       count += result.count
       text += quote + result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote + sep
     } else {
-      const keyText = key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape)
-      const valueText =
-        stringValue === undefined ? (scalarValue ?? '') : stringValue.slice(1, -1).replace(JSON_ESCAPE, decodeEscape)
-      const pair = redactSecrets(`${keyText}:${valueText}`, config)
-      count += pair.count
-      const keyOnly = redactSecrets(keyText, config).text
-      if (!pair.text.startsWith(`${keyOnly}:`)) {
-        // A match that reached back over the key's colon hid the key too, so the member is emitted as one redacted key.
-        text += quote + pair.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote + sep + quote + quote
-      } else {
-        const value = pair.text.slice(keyOnly.length + 1)
-        const quoted = stringValue !== undefined || value !== valueText
-        text += quote + keyOnly.replace(DECODED_CHARACTER, reEscapeCharacter) + quote + sep
-        text += quoted ? quote + value.replace(DECODED_CHARACTER, reEscapeCharacter) + quote : value
-      }
+      // The member is redacted without its closing quote, so a quoted-value pattern cannot run past the member; the quote is restored after.
+      const isString = stringValue !== undefined
+      const body = isString ? found[0].slice(0, -1) : `${found[0].slice(0, -(scalarValue ?? '').length)}"${scalarValue ?? ''}`
+      const result = redactSecrets(body.replace(JSON_ESCAPE, decodeEscape), config)
+      count += result.count
+      if (!isString && result.count === 0) text += found[0]
+      else text += result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote
     }
   }
   text += json.slice(last)

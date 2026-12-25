@@ -786,6 +786,52 @@ describe('redactSerializedJson', () => {
     },
   )
 
+  // HAND-DERIVED: counts regex replace calls, the one primitive every pattern pass goes through, and restores the original in finally.
+  const countReplacePasses = (run: () => unknown): number => {
+    const original = RegExp.prototype[Symbol.replace]
+    let passes = 0
+    RegExp.prototype[Symbol.replace] = function (this: RegExp, text: string, replacement: string | ((match: string) => string)): string {
+      passes++
+      return Reflect.apply(original, this, [text, replacement]) as string
+    }
+    try {
+      run()
+    } finally {
+      RegExp.prototype[Symbol.replace] = original
+    }
+    return passes
+  }
+
+  // HAND-DERIVED: a clean object of 20,000 short strings needs one whole-text pattern pass, the same work as a single redactSecrets call plus the two escape helpers.
+  it('runs no per-string pattern pass over a clean object of many short strings', () => {
+    const json = JSON.stringify({ session: 'abc123', entries: Array.from({ length: 20000 }, (_, i) => `entry ${i} value`) })
+    const whole = countReplacePasses(() => redactSecrets(json))
+    const serialized = countReplacePasses(() => redactSerializedJson(json))
+    expect(serialized).toBeLessThanOrEqual(whole + 2)
+  })
+
+  // HAND-DERIVED: a multi-word value under a password key is hidden whole, as the whole-text pass hid it before the per-string split.
+  it.each(['hunter2 with spaces', 'the password field is required', 'npm install completed'])(
+    'hides the whole multi-word value %s under a password key',
+    (value) => {
+      const { text } = redactSerializedJson(JSON.stringify({ password: value, after: 'kept' }))
+      expect(text).not.toContain(value.split(' ').at(-1) ?? value)
+      expect((JSON.parse(text) as Record<string, string>)['after']).toBe('kept')
+    },
+  )
+
+  // HAND-DERIVED: a secret flag word in an array of command words hides the string that follows it.
+  it('hides the argument that follows a secret flag word in an array', () => {
+    const { text } = redactSerializedJson(JSON.stringify(['--password', 'hunter2-long-value']))
+    expect(text).not.toContain('hunter2-long-value')
+  })
+
+  // HAND-DERIVED: an ordinary flag such as --name keeps the argument that follows it.
+  it('keeps the argument that follows an ordinary flag in an array', () => {
+    const { text } = redactSerializedJson(JSON.stringify(['--name', 'ordinary-value']))
+    expect(text).toContain('ordinary-value')
+  })
+
 })
 
 // Provenance: HAND-DERIVED. Each expected string below is computed from the input by hand (one placeholder per non-empty line, every line break kept); none is read off the redactor. The marker lines are written the way the PEM spec (RFC 7468) spells them.
