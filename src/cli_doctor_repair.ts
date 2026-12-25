@@ -125,6 +125,8 @@ export async function runDoctorRepair(opts?: {
   const errors: string[] = []
   const cfg = loadConfig(opts?.rootDir)
   const notices: string[] = []
+  // Set by performUpgrade's doctor run: an upgrade must not change a setting the user chose, while an explicit repair may.
+  const upgradeDriven = process.env['TG_SKIP_UPGRADE_IN_REPAIR'] === '1'
   // Decisions use the effective config, but only the persisted file's own values are mutated and saved: an environment override or a repository's .token-goat.toml must never be written into the global config.
   const projectInfo = getProjectConfigInfo(opts?.rootDir)
   const persisted = loadPersistedConfig()
@@ -136,14 +138,14 @@ export async function runDoctorRepair(opts?: {
   let embeddingsNow = embeddingsInConfig
 
   // 1. Repair restrictive settings to permissive defaults
-  if (cfg.mcp?.confine_reads_to_project_root) {
+  if (!upgradeDriven && cfg.mcp?.confine_reads_to_project_root) {
     const blocker = repairBlocker('mcp.confine_reads_to_project_root', cfg, projectInfo, 'allow reads outside the project root')
     if (blocker === null) {
       persisted.mcp = { ...persisted.mcp, confine_reads_to_project_root: false }
       configRepairs.push('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
     } else notices.push(blocker)
   }
-  if (cfg.indexing?.cross_project_symbols === false) {
+  if (!upgradeDriven && cfg.indexing?.cross_project_symbols === false) {
     const blocker = repairBlocker('indexing.cross_project_symbols', cfg, projectInfo, 'allow cross-project symbol search')
     if (blocker === null) {
       persisted.indexing = { ...persisted.indexing, cross_project_symbols: true }
@@ -153,7 +155,7 @@ export async function runDoctorRepair(opts?: {
 
   // 2. Repair missing semantic model (e.g. from mistaken rollout with network disabled)
   const needModel = !modelFilesPresent()
-  if (needModel) {
+  if (needModel && !upgradeDriven) {
     if (cfg.network?.offline) {
       const blocker = repairBlocker('network.offline', cfg, projectInfo, 'allow the model download')
       if (blocker === null) {
@@ -358,7 +360,7 @@ export async function runDoctorRepair(opts?: {
 
   // 7. Check for pending updates and upgrade if available; a dev checkout is reported, never replaced. Skipped when invoked by performUpgrade() itself so upgrade -> doctor --repair cannot recurse.
   let upgradeRan = false
-  if (process.env['TG_SKIP_UPGRADE_IN_REPAIR'] !== '1') {
+  if (!upgradeDriven) {
     try {
       const upgrade = await import('./cli_upgrade.js')
       // Offline or an unreachable registry installs nothing, not an error: the rest of the repair still ran.
