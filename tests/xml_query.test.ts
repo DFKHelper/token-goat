@@ -368,3 +368,37 @@ describe('a document with more elements than can be spread as call arguments', (
     expect(queryXml(xml, '/root/item').items).toHaveLength(HUGE)
   })
 })
+
+// HAND-DERIVED: a two-book document where the height predicates separate the books, so a predicate that was silently dropped answers with both.
+describe('an --xpath expression the engine cannot read', () => {
+  const xml = `<catalog><book height="50"/><book height="30"/></catalog>`
+  const xpathItems = (expr: string): number => queryXml(xml, expr, { xpath: expr }).items.length
+
+  it('is refused as unsupported, not answered with an empty or unfiltered result', () => {
+    expect(() => queryXml(xml, '//book[@height>40]', { xpath: '//book[@height>40]' })).toThrow(/unsupported/)
+    expect(() => queryXml(xml, '//book[position()=2]', { xpath: '//book[position()=2]' })).toThrow(/unsupported/)
+    expect(() => queryXml(xml, 'count(//book)', { xpath: 'count(//book)' })).toThrow(/unsupported/)
+  })
+
+  it('keeps the result of every predicate form the engine reads', () => {
+    expect(xpathItems('//book[1]')).toBe(1)
+    expect(xpathItems('//book[last()]')).toBe(1)
+    expect(xpathItems('//book[*]')).toBe(2)
+    expect(xpathItems('//book[@height]')).toBe(2)
+    expect(xpathItems("//book[@height='30']")).toBe(1)
+    expect(xpathItems("//book[contains(@height,'3')]")).toBe(1)
+    expect(xpathItems("//book[starts-with(@height,'3')]")).toBe(1)
+    expect(xpathItems("//book[@height='30' or @height='50']")).toBe(2)
+    expect(queryXml(xml, '//book/@height', { xpath: '//book/@height' }).attributeValues).toEqual(['50', '30'])
+  })
+
+  it('exits 1 from the CLI with the unsupported message', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-xpath-refuse-'))
+    const file = path.join(dir, 'unsupported-xpath.xml')
+    fs.writeFileSync(file, xml, 'utf8')
+    const stderr = captureStderr(() => {
+      expect(runXmlQuery({ file, xpath: '//book[@height>40]' })).toBe(1)
+    })
+    expect(stderr).toContain('unsupported')
+  })
+})
