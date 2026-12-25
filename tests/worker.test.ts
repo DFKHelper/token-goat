@@ -2494,6 +2494,16 @@ describe('worker RSS retirement', () => {
 })
 
 describe('worker RSS retirement in the shipped bundle', () => {
+  // The pid a worker claim names, or null once the claim is gone: a daemon removes its own claim when it exits, so the file can vanish before this read.
+  function readClaimOrNull(dataDir: string): number | null {
+    try {
+      return Number(fs.readFileSync(workerPidPath(dataDir), 'utf8').trim())
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw err
+    }
+  }
+
   it('indexes queued source through the default daemon hard-RSS path before exiting', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-worker-rss-bundle-'))
     const repo = path.join(root, 'repo')
@@ -2533,16 +2543,16 @@ describe('worker RSS retirement in the shipped bundle', () => {
         lastHandoffMs: expect.any(Number),
         handoffTimestampsMs: expect.arrayContaining([expect.any(Number)]),
       }))
-      const successorPid = Number(fs.readFileSync(workerPidPath(dataDir), 'utf8').trim())
-      expect(Number.isSafeInteger(successorPid) && successorPid > 1).toBe(true)
-      expect(successorPid).not.toBe(parentPid)
-      const successorStopped = stopWorker(dataDir, successorPid)
-      if (!successorStopped) {
-        await vi.waitFor(() => {
-          expect(fs.existsSync(workerPidPath(dataDir))).toBe(false)
-        }, { interval: 25, timeout: 5_000 })
+      // A successor that already finished has removed its claim, so a missing claim is not a failure here.
+      const successorPid = readClaimOrNull(dataDir)
+      if (successorPid !== null) {
+        expect(Number.isSafeInteger(successorPid) && successorPid > 1).toBe(true)
+        expect(successorPid).not.toBe(parentPid)
+        stopWorker(dataDir, successorPid)
       }
-      expect(fs.existsSync(workerPidPath(dataDir))).toBe(false)
+      await vi.waitFor(() => {
+        expect(fs.existsSync(workerPidPath(dataDir))).toBe(false)
+      }, { interval: 25, timeout: 5_000 })
 
       const db = new Database(path.join(dataDir, 'global.db'), { readonly: true })
       try {
@@ -2557,11 +2567,9 @@ describe('worker RSS retirement in the shipped bundle', () => {
         child.kill('SIGKILL')
         await exited
       }
-      if (fs.existsSync(workerPidPath(dataDir))) {
-        const successorPid = Number(fs.readFileSync(workerPidPath(dataDir), 'utf8').trim())
-        if (Number.isSafeInteger(successorPid) && successorPid > 1 && successorPid !== child?.pid) {
-          stopWorker(dataDir, successorPid)
-        }
+      const leftoverPid = readClaimOrNull(dataDir)
+      if (leftoverPid !== null && Number.isSafeInteger(leftoverPid) && leftoverPid > 1 && leftoverPid !== child?.pid) {
+        stopWorker(dataDir, leftoverPid)
       }
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
