@@ -12,6 +12,7 @@ import {
 } from './created_configs.js'
 import { codexHomeDir, codexConfigPath, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, hookPowershellCommand, stripDelimitedBlock, stripOwnHooksFromMap, stripStaleGroupHooks, upsertDelimitedBlock, writeConfigText } from '../util.js'
+import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { powershellHookLine } from '../process_util.js'
 import { anchoredMarkerPattern } from '../install.js'
 import { guardVersionOf } from '../hook_guard.js'
@@ -100,13 +101,19 @@ function readCodexConfig(p: string, opts: { strict?: boolean; command?: 'install
         ? `Codex config file ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it untouched, along with the hook shim it may still name, the AGENTS.md block and the file's backups; fix the file and run uninstall again.`
         : `Codex config file ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let bytes: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    bytes = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case; see install.ts's readSettings.
     if (opts.strict === true && code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(e))
+    return {}
+  }
+  // Decoded in the file's own encoding, so a Windows-1252 config is read as its real characters.
+  const raw = userConfigText(bytes)
+  if (raw === undefined) {
+    if (opts.strict === true) throw refuse('exists but is not text in UTF-8 or Windows-1252')
     return {}
   }
   try {
@@ -463,7 +470,7 @@ function installCodexFiles(): CodexInstallResult {
     ensureDirSync(path.dirname(configPath))
     backupFile(configPath)
     // Append a delimited block to the user's own text rather than re-serializing the file, which would drop every comment in it; the whole-file rewrite is the fallback for a layout the append cannot express.
-    const before = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : ''
+    const before = readUserConfigFile(configPath)
     writeConfigText(configPath, appendManagedBlock(before, config) ?? stringify(config as Record<string, unknown>))
   }
 
@@ -524,7 +531,7 @@ export function uninstallCodex(): boolean {
         config.hooks = hooks
       }
       backupFile(configPath)
-      const before = fs.readFileSync(configPath, 'utf8')
+      const before = readUserConfigFile(configPath)
       const text = removeManagedBlockText(before, config, plan.rekey)
       if (text === undefined) {
         // A file that stringify(parse()) reproduces exactly has no comments or layout to lose.

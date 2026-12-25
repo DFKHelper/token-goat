@@ -296,6 +296,18 @@ export function writeConfigText(p: string, next: string): void {
   atomicWriteBytes(p, user.encode(next))
 }
 
+/** The text of a user config file's bytes in their own encoding (UTF-8, with or without its byte-order mark, or Windows-1252); undefined when they are not text. */
+export function userConfigText(buf: Buffer): string | undefined {
+  return decodeUserText(buf)?.text
+}
+
+/** The user config file as text in its own encoding, or '' when it is absent; throws when it cannot be edited as text. */
+export function readUserConfigFile(p: string): string {
+  const user = readUserText(p)
+  if (user === undefined) throw unreadable(p)
+  return user.text
+}
+
 /** The indent unit an existing pretty-printed JSON file uses (a tab, or its first indented line's run of spaces), or two spaces when it has none to copy. */
 function detectJsonIndent(text: string): string {
   const lead = /^([ \t]+)\S/m.exec(text)?.[1]
