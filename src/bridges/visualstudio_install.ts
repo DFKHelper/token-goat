@@ -9,6 +9,7 @@ import { recordCreatedConfig, removeCreatedBackups, takeCreatedConfig } from './
 import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
+import { sameDirectory } from '../path_containment.js'
 import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
 import { fencedCommand } from '../hint_suggestion_guard.js'
 
@@ -56,7 +57,7 @@ export function visualStudioInstructionsPath(opts: VisualStudioScopeOptions = {}
 export function visualStudioOtherScopeHasManagedServer(opts: VisualStudioScopeOptions = {}): boolean {
   const other = otherScopeMcpPath(opts)
   // From the home folder the project scope's .mcp.json is this scope's own file, so it is one registration, not a second one.
-  if (other === visualStudioMcpPath(opts)) return false
+  if (sameDirectory(path.dirname(other), path.dirname(visualStudioMcpPath(opts)))) return false
   return hasManagedServer(other, LABEL)
 }
 
