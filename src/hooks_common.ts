@@ -28,6 +28,19 @@ export function getFilePath(event: HookEvent): string | undefined {
   return typeof notebookValue === 'string' && notebookValue !== '' ? resolveEventPath(event, notebookValue) : undefined
 }
 
+/** True for a read the pre hook books: Claude Code's `Read`, or Copilot CLI's `view`, which reaches the hooks under its own name. */
+export function isReadEvent(event: HookEvent): boolean {
+  return event.toolName === 'Read' || event.toolName === 'view'
+}
+
+/** The file a read event names: `file_path`, or for `view` the `path` key that preReadHandler reads. */
+export function getReadTarget(event: HookEvent): string | undefined {
+  const fromFilePath = getFilePath(event)
+  if (fromFilePath !== undefined || event.toolName !== 'view') return fromFilePath
+  const viewPath = event.toolInput['path']
+  return typeof viewPath === 'string' && viewPath !== '' ? resolveEventPath(event, viewPath) : undefined
+}
+
 /** Resolve a path taken from the tool input against the payload's `cwd` when it is relative; an absolute path comes back unchanged. See {@link resolveToolPath}. */
 export function resolveEventPath(event: HookEvent, file: string): string {
   return resolveToolPath(file, getCwd(event))

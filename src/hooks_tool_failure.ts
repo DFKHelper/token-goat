@@ -13,8 +13,7 @@ import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, unwrapCo
 import { forgetPersistedLineRangeReads } from './hooks_bash_post.js'
 import { noteFailedVerificationHandler } from './hooks_verification.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
-import { contextOutput, getCwd, getFilePath, getToolInput, getToolName, passOutput, resolveEventPath } from './hooks_common.js'
-import { readRequestedSliceWindow } from './hooks_read_slice.js'
+import { contextOutput, getCwd, getFilePath, getReadTarget, getToolInput, getToolName, isReadEvent, passOutput, resolveEventPath } from './hooks_common.js'
 import { displaySafeText, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { readDenial } from './read_deny.js'
 import { redactSecrets } from './secret_redact.js'
@@ -392,10 +391,10 @@ export async function postToolUseFailureWithExtras(event: HookEvent, now: number
 
 /** A failed Read delivered no text, so the read the pre-hook booked for it is taken back: a later ranged read is not refused as already served. */
 function unbookFailedRead(event: HookEvent): void {
-  if (getToolName(event) !== 'Read') return
-  const filePath = getFilePath(event)
+  if (!isReadEvent(event)) return
+  const filePath = getReadTarget(event)
   if (filePath === undefined) return
-  unrecordFailedRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
+  unrecordFailedRead(filePath)
 }
 
 /** A failed shell command showed the model no lines, so any line range the pre-hook recorded for it comes back out, as for a persisted output. */

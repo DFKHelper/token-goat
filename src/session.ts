@@ -48,6 +48,16 @@ export function onceCurrentFileHash(filePath: string): OnceFileHash {
   return current
 }
 
+/** The read the Read pre-hook booked and the host has not yet confirmed. `open` until PostToolUse marks it `delivered`, or PostToolUseFailure takes it back (`taken`). `at` is the booking's `lastReadAt`, which identifies it across processes. */
+export interface OpenBooking {
+  readonly at: number
+  readonly status: 'open' | 'delivered' | 'taken'
+  /** Whether the booked read was a whole-file read. */
+  readonly full: boolean
+  /** `lastFullReadAt` before the booking, restored when a whole-file booking is taken back. */
+  readonly priorLastFullReadAt?: number
+}
+
 /** Tracks reads/edits of a single file within the session. Mirrors the load-bearing fields of `session.py::FileEntry` used by the re-read dedup hint: read count, last-read timestamp, whether the file was edited (which invalidates any cached read window), and its size at last read. */
 export interface FileEntry {
   /** Normalized absolute path, case-preserved -- also the literal `_files` map key for this entry's first-seen casing. See {@link resolveFilesKey} for how a later read of the same physical file under different casing (case-insensitive filesystems) still resolves to this same entry. */
@@ -64,6 +74,10 @@ export interface FileEntry {
   readonly wasEdited: boolean
   /** Unix-ms of the most recent Write/Edit, so the compact manifest can tell an edit still in context from one an earlier compaction dropped. Absent on an entry saved before this field existed, which is then treated as edited in the current epoch. */
   readonly lastEditedAt?: number
+  /** The pre-hook booking of the last Read, kept until the host confirms or fails it. Persisted, so a PostToolUseFailure in another process can find it. */
+  readonly openBooking?: OpenBooking
+  /** Reads this process took back for failed Reads since it loaded the file. In-process only: the merge applies the takeback as a delta and saveSessionState strips it before writing. */
+  readonly failedTakebacks?: { readonly reads: number; readonly fullReads: number }
   /** File size in bytes captured at the last read (0 if unreadable). */
   readonly sizeBytes: number
   /** True when the session saw this file's content delivered incompletely: a Read result carrying a `[Truncated:` marker, or a tail-style shell dump whose shown lines cannot be placed against the file. */
@@ -257,24 +271,61 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
     return
   }
   // The epoch base stays as the refused read left it: either the one `before` carried, or the one that read opened from `before`'s own counts, which nets the restored counts to nothing in the epoch.
-  const { fullReadCount: _fullReadCount, lastFullReadAt: _lastFullReadAt, ...rest } = current
+  const { fullReadCount: _fullReadCount, lastFullReadAt: _lastFullReadAt, openBooking: _openBooking, ...rest } = current
   _files.set(key, {
     ...rest,
     readCount: before.readCount,
     ...(before.fullReadCount !== undefined ? { fullReadCount: before.fullReadCount } : {}),
     ...(before.lastFullReadAt !== undefined ? { lastFullReadAt: before.lastFullReadAt } : {}),
+    ...(before.openBooking !== undefined ? { openBooking: before.openBooking } : {}),
   })
 }
 
-/** Take back the one read {@link recordFileRead} booked for a Read the host failed: a failed Read hands the model nothing, so it must not count as "already read". Runs in the PostToolUseFailure process, which loaded the count the Read booked, so the decrement is a delta that session_store.ts's merge applies on top of the freshest disk count. `lastFullReadAt` stays; {@link hasDeliveredFullRead} reads a zero whole-file count as no whole-file read. */
-export function unrecordFailedRead(filePath: string, isFullRead: boolean): void {
+/** Record a Read the Read pre-hook let through. Unlike {@link recordFileRead} alone, it leaves the booking open, so a PostToolUseFailure can take back exactly this read and nothing else. Only the Read pre-hook calls it: a booking from another path (an image probe, a Bash dump) must never be taken back by a failed Read it did not make. */
+export function bookFileRead(filePath: string, isFullRead: boolean): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const priorLastFullReadAt = _files.get(key)?.lastFullReadAt
+  recordFileRead(filePath, isFullRead)
+  const booked = _files.get(key)
+  if (booked === undefined) return
+  _files.set(key, {
+    ...booked,
+    openBooking: {
+      at: booked.lastReadAt,
+      status: 'open',
+      full: isFullRead,
+      ...(priorLastFullReadAt !== undefined ? { priorLastFullReadAt } : {}),
+    },
+  })
+}
+
+/** Mark the open booking of a Read the host delivered. A later failure then has nothing to take back. */
+export function confirmFileReadDelivered(filePath: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
-  if (current === undefined || current.readCount === 0) return
+  if (current?.openBooking?.status !== 'open') return
+  _files.set(key, { ...current, openBooking: { ...current.openBooking, status: 'delivered' } })
+}
+
+/** Take back the read {@link bookFileRead} left open for a Read the host failed: a failed Read hands the model nothing, so it must not count as "already read". With no open booking (the pre-hook booked nothing, or the read was already delivered or taken back) it changes nothing. Runs in the PostToolUseFailure process, so the decrement is recorded as a delta that session_store.ts's merge applies on top of the freshest disk count. `lastReadAt` keeps the attempt, as in {@link unrecordRefusedRead}; a whole-file booking also restores `lastFullReadAt`, so {@link hasDeliveredFullRead} does not see a whole-file read the model never got. */
+export function unrecordFailedRead(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const current = _files.get(key)
+  const booking = current?.openBooking
+  if (current === undefined || booking?.status !== 'open' || current.readCount === 0) return
+  const restoredLastFullReadAt = booking.full ? booking.priorLastFullReadAt : current.lastFullReadAt
+  const { lastFullReadAt: _lastFullReadAt, ...rest } = current
+  const takenFull = booking.full ? 1 : 0
   _files.set(key, {
-    ...current,
+    ...rest,
     readCount: current.readCount - 1,
-    ...(isFullRead && current.fullReadCount !== undefined ? { fullReadCount: Math.max(0, current.fullReadCount - 1) } : {}),
+    ...(takenFull && current.fullReadCount !== undefined ? { fullReadCount: Math.max(0, current.fullReadCount - 1) } : {}),
+    ...(restoredLastFullReadAt !== undefined ? { lastFullReadAt: restoredLastFullReadAt } : {}),
+    openBooking: { ...booking, status: 'taken' },
+    failedTakebacks: {
+      reads: (current.failedTakebacks?.reads ?? 0) + 1,
+      fullReads: (current.failedTakebacks?.fullReads ?? 0) + takenFull,
+    },
   })
 }
 

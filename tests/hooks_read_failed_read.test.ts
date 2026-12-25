@@ -1,13 +1,14 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { postToolUseFailureWithExtras } from '../src/hooks_tool_failure.js'
 import { normalizePath } from '../src/paths.js'
+import { exportSessionState, markCompacted, recordFileRead, unrecordRefusedRead } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 
 // HAND-DERIVED: a markdown file of about 100 KB with a heading per section, the size and shape of the large .md read the host refused in the bug report. The failure text follows the host wording the reached-model test cites ('exceeds maximum allowed tokens ... use offset and limit').
@@ -15,6 +16,7 @@ const LINES = Array.from({ length: 1600 }, (_, i) => `## Section ${i}\n\nParagra
 const DOC = LINES.join('\n')
 const TOO_LARGE_TEXT = 'File content (30000 tokens) exceeds maximum allowed tokens (25000). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file.'
 
+const T0 = 1_700_000_000_000
 const dirs: string[] = []
 
 afterEach(() => {
@@ -100,5 +102,91 @@ describe('a Read the host failed was never delivered (Claude Code payloads)', ()
     await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
     const repeat = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
     expect(repeat.hookType).toBe('deny')
+  })
+})
+
+// HAND-DERIVED: the compaction order is fixed by a faked clock; the failed Read is the host's own failure payload shape used above.
+describe('a failed Read takes back only the booking it made, across a compaction (Claude Code payloads)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(T0)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('control: a whole read delivered before a compaction is served again after it', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    vi.setSystemTime(T0 + 1000)
+    await asHook(sid, () => markCompacted(T0 + 1000))
+    vi.setSystemTime(T0 + 2000)
+    const again = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(again.hookType).not.toBe('deny')
+  })
+
+  it('a failed whole Read after a compaction leaves the file readable, as the compaction alone does', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    vi.setSystemTime(T0 + 1000)
+    await asHook(sid, () => markCompacted(T0 + 1000))
+    vi.setSystemTime(T0 + 2000)
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postToolUseFailureWithExtras(readFailure(sid, file, TOO_LARGE_TEXT)))
+    vi.setSystemTime(T0 + 3000)
+    const after = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(after.hookType).not.toBe('deny')
+  })
+
+  it('control: a refused repeat read leaves the earlier delivered read in place', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    vi.setSystemTime(T0 + 1000)
+    const refused = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(refused.hookType).toBe('deny')
+    vi.setSystemTime(T0 + 2000)
+    const repeat = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(repeat.hookType).toBe('deny')
+  })
+
+  it('a failed Read whose pre hook booked nothing does not lower an earlier delivered read', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    vi.setSystemTime(T0 + 1000)
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    vi.setSystemTime(T0 + 2000)
+    await asHook(sid, () => postToolUseFailureWithExtras(readFailure(sid, file, TOO_LARGE_TEXT)))
+    const repeat = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(repeat.hookType).toBe('deny')
+  })
+})
+
+// HAND-DERIVED: two processes are simulated by load, change, save in turn; the counts are the session module's own reads.
+describe('a lower count this process holds for another reason keeps the count another process saved', () => {
+  it('an entry evicted and re-created does not erase the count saved by another process', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    // Another process loads the one read on disk and saves four more of its own.
+    loadSessionState(sid)
+    for (let i = 0; i < 4; i++) recordFileRead(file)
+    saveSessionState(sid)
+    // This process loads that count of five, drops its entry and re-creates it with one read.
+    loadSessionState(sid)
+    unrecordRefusedRead(file, undefined)
+    recordFileRead(file)
+    saveSessionState(sid)
+    loadSessionState(sid)
+    const saved = exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))
+    expect(saved?.readCount).toBeGreaterThanOrEqual(5)
   })
 })

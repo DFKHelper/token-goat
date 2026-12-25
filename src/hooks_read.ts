@@ -3,7 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { getCwd, getFilePath, resolveEventPath } from './hooks_common.js'
+import { getCwd, getFilePath, getReadTarget, resolveEventPath } from './hooks_common.js'
 import type { HintsConfig } from './config_types.js'
 import type { HookEvent } from './hook_registry.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, recordFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -607,7 +607,7 @@ function recordActualRead(event: HookEvent, filePath: string): void {
   // One Read is one read: a path that records it and then falls through to a later gate that records it again would count a single whole read twice.
   if (recordedReadEvents.has(event)) return
   recordedReadEvents.add(event)
-  recordFileRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
+  bookFileRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
 }
 
 /** Turns the first-read policy's decision into hook output, booking the same stats at both call sites. A deny withholds a whole-file read, so it books the counterfactual credit the large-file deny books for the same withheld read. A warn on a file under LARGE_FILE_BYTES lets the read proceed and leaves the pending large-file hint for hint-stats; a bigger file returns null so the large-file gate below advises on it. */
@@ -1837,14 +1837,11 @@ function takeImageRefusal(event: HookEvent, target: string): boolean {
 
 /** Public wrapper: intercepts every `context` (hint) output from {@link preReadHandlerInner} for efficacy tracking/suppression — see hint_stats.ts's module doc comment. */
 export function preReadHandler(event: HookEvent): HookOutput {
-  const rawViewPath = event.toolName === 'view' ? event.toolInput['path'] : undefined
   const rawGrepPath = event.toolName === 'Grep' ? event.toolInput['path'] : undefined
-  const target = getFilePath(event) ??
-    (typeof rawViewPath === 'string' && rawViewPath !== ''
-      ? resolveEventPath(event, rawViewPath)
-      : typeof rawGrepPath === 'string' && rawGrepPath !== ''
-        ? resolveEventPath(event, rawGrepPath)
-        : undefined)
+  const target = getReadTarget(event) ??
+    (typeof rawGrepPath === 'string' && rawGrepPath !== ''
+      ? resolveEventPath(event, rawGrepPath)
+      : undefined)
   // Before any path metadata lookup: declined and host-denied paths pass through untouched.
   if (preToolPathDeclined(event, target)) return passOutput()
   if (target !== undefined && hookReadDenied(target, getCwd(event))) return passOutput()
