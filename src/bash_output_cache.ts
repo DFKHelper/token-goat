@@ -327,20 +327,16 @@ function outputIdFromCommandHash(commandKey: string, output: string): string {
   return shortFingerprint(`${commandKey}\x00${output}`)
 }
 
+/** Whether `command`'s output depends on the working-tree state the git fingerprint records: git-mutable and push commands, test runners, linters, builds, dev servers and `npm run <script>`. */
+function dependsOnSourceState(command: string): boolean {
+  return isGitMutableCommand(command) || isGitPushCommand(command) || isTestRunnerCommand(command) || isLintCommand(command) || isBuildCommand(command) || isDevServerCommand(command) || isNpmRunScriptCommand(command)
+}
+
 /** Compute current git/dir/lockfile/file state fingerprints for `command` run in `cwd`. Stored on a {@link BashOutputEntry} at write time (`storeBashOutput`) and recomputed at cache-recall time ({@link isBashEntryStale}) so a cached entry whose underlying source state has since changed is not served as if it were still fresh. - `git`: git-mutable commands (`git diff`/`git status`), `git push`, and any command whose output depends on the whole working tree -- test runners (the {@link isTestRunnerCommand} the failing-test advisory in hooks_bash_post.ts stores a run under, bare `npm test`/`yarn test`/`pnpm test` included), linters (eslint/ruff), the dev servers and bundlers the monitoring list recalls ({@link isDevServerCommand}), and `npm run <script>` -- since {@link gitStateFingerprintSync} already captures staged/unstaged/untracked changes anywhere in the tree. - `dir`: directory-listing commands, scoped to the listed directory's entry-name listing. - `lockfile`: dependency-list/install/audit/outdated commands, scoped to the resolved lockfile's content. - `file`: `cat <file>`, scoped to that one file's mtime + size. */
 export function computeBashFingerprints(command: string, cwd: string | null, gitState: () => string | null = () => (cwd ? gitStateFingerprintSync(gitRunDirOf(command, cwd)) : null)): { git?: string; dir?: string; lockfile?: string; file?: string } | undefined {
   const fingerprints: { git?: string; dir?: string; lockfile?: string; file?: string } = {}
 
-  if (
-    cwd &&
-    (isGitMutableCommand(command) ||
-      isGitPushCommand(command) ||
-      isTestRunnerCommand(command) ||
-      isLintCommand(command) ||
-      isBuildCommand(command) ||
-      isDevServerCommand(command) ||
-      isNpmRunScriptCommand(command))
-  ) {
+  if (cwd && dependsOnSourceState(command)) {
     const fp = gitState()
     if (fp) fingerprints.git = fp
   }
@@ -369,10 +365,10 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
   return Object.keys(fingerprints).length > 0 ? fingerprints : undefined
 }
 
-/** True when `entry`'s stored fingerprints no longer match the current git/dir/lockfile state for `command` run in `cwd` — i.e. the underlying source changed since the output was cached, so it must not be recalled as fresh. An entry with no stored fingerprints (a command that doesn't fingerprint anything, or an entry written before this field existed) is never considered stale. */
+/** True when `entry`'s stored fingerprints no longer match the current git/dir/lockfile state for `command` run in `cwd` — i.e. the underlying source changed since the output was cached, so it must not be recalled as fresh. An entry with no stored fingerprints is stale only when `command` depends on source state (a build run outside git records no fingerprint, so nothing proves it fresh); a command that depends on nothing it fingerprints is never considered stale. */
 export function isBashEntryStale(entry: BashOutputEntry, command: string, cwd: string | null): boolean {
   const stored = entry.fingerprints
-  if (!stored) return false
+  if (!stored) return dependsOnSourceState(command)
   const current = computeBashFingerprints(command, cwd)
   if (stored.git !== undefined && (stored.git === GIT_STATE_UNKNOWN || stored.git !== current?.git)) return true
   if (stored.dir !== undefined && stored.dir !== current?.dir) return true

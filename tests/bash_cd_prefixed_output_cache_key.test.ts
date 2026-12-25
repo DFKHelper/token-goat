@@ -18,7 +18,7 @@ import { getSessionBashOutputs, getSessionBashReruns } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import type { HookOutput } from '../src/types.js'
 import type * as UtilModule from '../src/util.js'
-import { KILLED_GIT, cannedFingerprintAnswer, cannedNoRepository } from './helpers/canned_git.js'
+import { KILLED_GIT, cannedFingerprintAnswer, cannedGit } from './helpers/canned_git.js'
 import type { CannedGit } from './helpers/canned_git.js'
 
 // Seam over the two git calls that fingerprint a directory (src/bash_output_cache.ts::gitStateFingerprintSync), answered as git answers outside any repository, which is where these rows run (a fresh directory under the temp dir). A real git that outlives GIT_STATE_TIMEOUT_MS reads as 'unknown' and so as stale (isBashEntryStale), so on a loaded machine a build stored by the post hook was no longer offered by the pre hook, whatever the cd prefix keyed. Every other git call is answered as killed, so a row that still reached for a real git would fail at once instead of only under load.
@@ -41,7 +41,7 @@ const CLEAN = Array.from({ length: 30 }, (_, i) => `   Compiling writer-part${i}
 const dirs: string[] = []
 
 beforeEach(() => {
-  git = cannedNoRepository()
+  git = cannedGit()
   seam.canned = git
 })
 

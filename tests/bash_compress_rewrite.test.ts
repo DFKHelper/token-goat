@@ -13,6 +13,18 @@ vi.mock('../src/constants.js', async (importOriginal) => {
   return { ...original, configPath: () => _testConfigPath }
 })
 
+const gitSeam = vi.hoisted(() => ({ canned: null as CannedGit | null }))
+vi.mock('../src/util.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof UtilModule>()
+  return {
+    ...actual,
+    runGit: (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => (gitSeam.canned === null ? actual.runGit(args, opts) : (cannedFingerprintAnswer(gitSeam.canned, opts?.cwd, args) ?? KILLED_GIT)),
+  }
+})
+afterEach(() => {
+  gitSeam.canned = null
+})
+
 import type { HookEvent } from '../src/hook_registry.js'
 import { serializeOutput } from '../src/hook_registry.js'
 import { preBashHandler } from '../src/hooks_bash.js'
@@ -22,24 +34,27 @@ import { invalidateConfigCache } from '../src/config.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 import { BUNDLE } from './helpers/bundle.js'
+import { KILLED_GIT, cannedFingerprintAnswer, cannedGit } from './helpers/canned_git.js'
+import type { CannedGit } from './helpers/canned_git.js'
+import type * as UtilModule from '../src/util.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
-function preEvent(toolInput: Record<string, unknown>): HookEvent {
+function preEvent(toolInput: Record<string, unknown>, cwd?: string): HookEvent {
   return makeHookEvent({
     toolName: 'Bash',
     toolInput,
     sessionId: 's',
-    raw: { tool_name: 'Bash', tool_input: toolInput },
+    raw: { tool_name: 'Bash', tool_input: toolInput, ...(cwd !== undefined ? { cwd } : {}) },
   })
 }
 
-function postEvent(command: string, output: string): HookEvent {
+function postEvent(command: string, output: string, cwd?: string): HookEvent {
   return makeHookEvent({
     eventName: 'post_tool_use',
     toolName: 'Bash',
     toolInput: { command },
     sessionId: 's',
-    raw: { tool_name: 'Bash', tool_input: { command }, tool_response: output },
+    raw: { tool_name: 'Bash', tool_input: { command }, tool_response: output, ...(cwd !== undefined ? { cwd } : {}) },
   })
 }
 
@@ -395,14 +410,16 @@ describe('rewrite ↔ recall interaction', () => {
   })
 
   it('post-hook unwraps the compress wrapper so recall keys on the original command', async () => {
+    // A build entry is recalled only when its git fingerprint is known; the canned state gives it one.
+    gitSeam.canned = cannedGit()
     const original = 'cargo build'
     const wrapped = "token-goat compress -f generic -c 'cargo build'"
     // Simulate the harness running the *rewritten* command and the post-hook seeing the wrapper with the compressed output.
     const compressedOutput = 'Compiling foo v0.1.0\n' + 'x'.repeat(800) + '\n'
-    await postBashHandler(postEvent(wrapped, compressedOutput))
+    await postBashHandler(postEvent(wrapped, compressedOutput, process.cwd()))
 
     // A later run of the ORIGINAL command must find the cached output and recall it — proving the post-hook keyed on `cargo build`, not the wrapper.
-    const result = preBashHandler(preEvent({ command: original }))
+    const result = preBashHandler(preEvent({ command: original }, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')

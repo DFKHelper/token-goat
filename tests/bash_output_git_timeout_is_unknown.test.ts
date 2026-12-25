@@ -134,11 +134,11 @@ describe('a git status that exits non-zero', () => {
 })
 
 describe('a directory outside any repository', () => {
-  it('keeps the non-repository result: no git fingerprint, and the entry is not stale', async () => {
+  it('a non-repository entry has no git fingerprint, so a test run is stale and not recalled', async () => {
     const dir = gitRepoWithCommit()
     seam.canned = cannedNoRepository()
     const entry = await storedUnder(null, 'npm test', dir)
     expect(entry.fingerprints?.git).toBeUndefined()
-    expect(isBashEntryStale(entry, 'npm test', dir)).toBe(false)
+    expect(isBashEntryStale(entry, 'npm test', dir)).toBe(true)
   })
 })
