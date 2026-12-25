@@ -271,13 +271,13 @@ export function safeDecode(text: string): string {
   return text.indexOf('\x00') === -1 ? text : text.split('\x00').join('')
 }
 
-/** True when argv's command separates records with NUL: git -z, rg -0/--null, grep -Z/--null, find -print0. */
+/** True when argv's command separates records with NUL: git -z, rg -0/--null, grep -Z/--null, grep -z/--null-data, find -print0. */
 export function asksForNulOutput(argv: string[]): boolean {
   const stem = pathStem(argv[0] ?? '').toLowerCase()
   const args = argv.slice(1)
   if (stem === 'git') return args.includes('-z')
   if (stem === 'rg') return args.some((a) => a === '-0' || a === '--null')
-  if (stem === 'grep') return args.some((a) => a === '--null' || (/^-[a-zA-Z]+$/.test(a) && a.includes('Z')))
+  if (stem === 'grep') return args.some((a) => a === '--null' || a === '--null-data' || (/^-[a-zA-Z]+$/.test(a) && (a.includes('Z') || a.includes('z'))))
   if (stem === 'find') return args.includes('-print0')
   return false
 }

@@ -49,6 +49,7 @@ describe('helpers: encoding + normalisation', () => {
     { cmd: 'rg -l --null', argv: ['rg', '-l', '--null', 'needle', 'alpha.txt', 'beta.txt'], stdout: `beta.txt${NUL}alpha.txt${NUL}`, expected: 'beta.txt\nalpha.txt' },
     { cmd: 'rg -0 -n', argv: ['rg', '-0', '-n', 'needle', 'alpha.txt', 'beta.txt'], stdout: `beta.txt${NUL}2:needle two\nalpha.txt${NUL}1:needle one\n`, expected: 'beta.txt\n2:needle two' },
     { cmd: 'grep -Z -n', argv: ['grep', '-Z', '-n', 'needle', 'alpha.txt', 'beta.txt'], stdout: `alpha.txt${NUL}1:needle one\nbeta.txt${NUL}2:needle two\n`, expected: 'alpha.txt\n1:needle one' },
+    { cmd: 'grep -z -n', argv: ['grep', '-z', '-n', 'a', 'alpha.txt'], stdout: `1:alpha one${NUL}2:beta two${NUL}3:gamma${NUL}`, expected: '1:alpha one\n2:beta two\n3:gamma' },
     { cmd: 'find -print0', argv: ['find', 'alpha.txt', 'beta.txt', '-print0'], stdout: `alpha.txt${NUL}beta.txt${NUL}`, expected: 'alpha.txt\nbeta.txt' },
   ])('$cmd keeps each NUL-separated record on its own line', ({ argv, stdout, expected }) => {
     expect(new GenericFilter().apply(stdout, '', 0, argv).text).toContain(expected)
@@ -58,6 +59,7 @@ describe('helpers: encoding + normalisation', () => {
     { cmd: 'git status', argv: ['git', 'status'] },
     { cmd: 'rg', argv: ['rg', 'needle', 'alpha.txt'] },
     { cmd: 'grep -n', argv: ['grep', '-n', 'needle', 'alpha.txt'] },
+    { cmd: 'grep -e z (the z is a pattern, not a flag)', argv: ['grep', '-e', 'z', 'alpha.txt'] },
     { cmd: 'find', argv: ['find', 'alpha.txt'] },
     { cmd: 'cat', argv: ['cat', 'alpha.txt'] },
   ])('$cmd without a NUL-output flag still drops NUL bytes', ({ argv }) => {
