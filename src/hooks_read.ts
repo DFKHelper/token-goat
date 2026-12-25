@@ -77,8 +77,8 @@ import { isCompactStale, contentHash, getCompactAnySessionSync } from './skill_c
 import { isImagePath } from './image_shrink.js'
 import { compactPathFor, isCompactFresh, readCompactBody } from './doc_compact.js'
 import { findVerifiedFileEvidence, readEvidenceFileText } from './evidence_cache.js'
-import { getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
-import { dataDir } from './constants.js'
+import { cutLinesToCap, getOrCreateSidecar, NB_STRIP_MIN_SAVINGS } from './notebook_compact.js'
+import { dataDir, INLINE_SYMBOL_MAX_BYTES } from './constants.js'
 import { detectLanguage } from './parser_types.js'
 import { languageHasFlag } from './language_specs.js'
 import { fileIdentity } from './handle_stat.js'
@@ -1013,13 +1013,19 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
       const savedBytes = rawBytes.length - sidecarContent.length
       if (savedBytes >= NB_STRIP_MIN_SAVINGS) {
         recordActualRead(event, normalized)
-        const nbCredit = counterfactualCredit(rawBytes.length, sidecarContent.length)
+        // Held to INLINE_SYMBOL_MAX_BYTES, the cap every deny that inlines a body is held to; the withheld lines name a Read of the sidecar.
+        const cut = cutLinesToCap(sidecarContent, INLINE_SYMBOL_MAX_BYTES)
+        const nbCredit = counterfactualCredit(rawBytes.length, cut.shown.length)
         recordStat('session_hint', nbCredit, savedTokensFromBytes(nbCredit), undefined, 'notebook-strip')
+        const withheld = cut.totalLines - cut.shownLines
+        const cutNotice = withheld > 0
+          ? '\n... ' + withheld + ' line' + (withheld === 1 ? '' : 's') + ' (' + (cut.shownLines + 1) + '-' + cut.totalLines + ') withheld from the stripped notebook -- Read ' + quotedArg(sidecarPath) + ' with offset=' + (cut.shownLines + 1) + ', limit=' + withheld
+          : ''
         return denyOutput(
           'Serving the output-stripped notebook in place of the full file ' +
           '(code-cell outputs and execution counts removed; source and metadata preserved):\n\n' +
-          fenceUntrustedFileContent(sidecarContent) +
-          '\n\n' + editAnywayHint(normalized),
+          fenceUntrustedFileContent(cut.shown) +
+          cutNotice + '\n\n' + editAnywayHint(normalized),
         )
       }
     } catch {

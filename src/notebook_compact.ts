@@ -9,6 +9,22 @@ import { ensureDirSync, atomicWriteBytes } from './util.js'
 // Minimum bytes saved by output stripping before a redirect is worth emitting.
 export const NB_STRIP_MIN_SAVINGS = 4096
 
+/** The whole lines of `text` that fit in `capBytes` (each counted with its newline), with the line count of `text`: what a caller shows and what it withholds. */
+export function cutLinesToCap(text: string, capBytes: number): { shown: string; shownLines: number; totalLines: number } {
+  const lines = text.split('\n')
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
+  let usedBytes = 0
+  let shownLines = 0
+  for (const line of lines) {
+    const cost = Buffer.byteLength(line, 'utf8') + 1
+    if (usedBytes + cost > capBytes) break
+    usedBytes += cost
+    shownLines++
+  }
+  const shown = shownLines === 0 ? '' : lines.slice(0, shownLines).join('\n') + '\n'
+  return { shown, shownLines, totalLines: lines.length }
+}
+
 export interface NotebookCell {
   cell_type: string
   outputs?: unknown[]
