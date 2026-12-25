@@ -999,12 +999,15 @@ export async function indexFileEmbeddings(
     }
     return
   }
-  let content: string
+  let raw: Buffer
   try {
-    content = decodeSource(await fs.promises.readFile(filePath))
+    raw = await fs.promises.readFile(filePath)
   } catch {
     return
   }
+  // The stored sha describes these bytes; a file rewritten since then waits for its own pass.
+  if (sha !== undefined && fingerprintContent(raw) !== sha) return
+  let content = decodeSource(raw)
   // A dotenv file's values are secret by the file's nature, and this is the one indexing path that persists raw file text: the symbol table already stores env keys with empty bodies, but chunks held the whole file, so `semantic` served the password. Redact before chunking, not at search time, so nothing sensitive is written to disk in the first place. See dotenv_redact.ts.
   content = redactIfDotenv(filePath, content)
   if (detectLanguage(filePath) === 'ipynb') {

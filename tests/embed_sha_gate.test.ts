@@ -51,6 +51,38 @@ afterEach(() => {
   }
 })
 
+// A file rewritten after its sha was taken must not have new bytes embedded under the old sha. HAND-DERIVED: both bodies are written here.
+describe('embedding stores only the bytes the recorded sha describes', () => {
+  it('writes and stamps nothing when the file changed after its sha was taken', async () => {
+    const dbPath = path.join(TMP, 'index.db')
+    const file = path.join(TMP, 'branch.ts')
+    fs.writeFileSync(file, 'export function alpha(): number { return 1 }\n', 'utf8')
+    indexFileSync(file, dbPath)
+    const shaA = fingerprintFile(file)
+    // A branch switch rewrites the file before the queued embed for the first version runs.
+    fs.writeFileSync(file, 'export function beta(): number { return 2 }\n', 'utf8')
+
+    await indexFileEmbeddings(file, dbPath, shaA ?? undefined)
+
+    expect(getFileEntry(file, dbPath)?.embedSha).toBeFalsy()
+    const db = getDb(dbPath)
+    const chunkRows = db.prepare('SELECT COUNT(*) as n FROM chunks WHERE file_path = ?').get(file) as { n: number }
+    expect(chunkRows.n).toBe(0)
+  })
+
+  it('stamps the sha when the bytes still match it (control for the test above)', async () => {
+    const dbPath = path.join(TMP, 'index.db')
+    const file = path.join(TMP, 'stable.ts')
+    fs.writeFileSync(file, 'export function gamma(): number { return 3 }\n', 'utf8')
+    indexFileSync(file, dbPath)
+    const sha = fingerprintFile(file)
+
+    await indexFileEmbeddings(file, dbPath, sha ?? undefined)
+
+    expect(getFileEntry(file, dbPath)?.embedSha).toBeTruthy()
+  })
+})
+
 // Bug 2: a file skipped for policy reasons (a salesforce_metadata file >512KB, or a .profile-meta.xml file) called deleteFileEmbeddings but never stamped files.embed_sha. With embed_sha left empty, the freshness gate (worker.ts/cli.ts, which require embedSha === sha) could never hold, so every `token-goat index` re-reported the file as "Indexed" and every worker drain re-read its (potentially multi-megabyte) content into indexFileEmbeddings forever. The delete-and-skip IS the intended terminal state and must be recorded as done.
 describe('policy-skipped files stamp embed_sha so they are not re-embedded every drain', () => {
   it('stamps the real sha for a >512KB salesforce metadata file (bug 2)', async () => {
