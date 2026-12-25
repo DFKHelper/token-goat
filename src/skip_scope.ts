@@ -2,6 +2,7 @@
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import { nearestIndexedRoot } from './indexed_roots.js'
 import { foldPath } from './path_containment.js'
 import { findProject } from './project.js'
 
@@ -17,6 +18,11 @@ export function withDeclaredSkipScopeRoot<T>(root: string, fn: () => T): T {
   } finally {
     declaredRoot = previous
   }
+}
+
+/** The root a skip-directory test uses for `filePath` when its caller passes none: the walk root a bulk walk declared, else the deepest root an index run recorded (see nearestIndexedRoot), else undefined so the project markers decide. The declared root wins so a walk inside an indexed project still indexes what it was told to. */
+export function skipScopeRootFor(filePath: string, dbPath: string): string | undefined {
+  return declaredRoot ?? nearestIndexedRoot(filePath, dbPath)
 }
 
 function pathSegments(p: string): string[] {

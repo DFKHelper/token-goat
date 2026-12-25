@@ -37,6 +37,7 @@ import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { registerReset } from './reset.js'
 import { restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
+import { skipScopeRootFor } from './skip_scope.js'
 import { sweepStaleShrinkCopies } from './shrink_temp_copies.js'
 import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
@@ -537,7 +538,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       // Skip-eligibility must be checked UNCONDITIONALLY, before the parseUnchanged sha-gate: a file that becomes skip-eligible purely from a config change (same sha) would otherwise never reach indexFileSync's purge at all, leaving symbols/refs/files rows stale forever. Guard on ixCfg !== undefined for tests that mock loadConfig with a partial { worker: {...} } shape. One config read per file serves the skip check and the embed gates below: each loadConfig() opens and fingerprints config.toml and .token-goat.toml, and three of them per file were most of the file opens a drain of unchanged files made.
       const loadedCfg = loadConfig()
       const ixCfg = loadedCfg.indexing
-      if (ixCfg !== undefined && isParseSkipEligible(absPath, ixCfg)) {
+      if (ixCfg !== undefined && isParseSkipEligible(absPath, ixCfg, skipScopeRootFor(absPath, dbPath))) {
         // Purging stale rows is real work: unlike the `false` sha-gate skip below, this must count as "indexed" in processDirtyBatch's tally.
         removeFileFromIndex(getDb(dbPath), absPath)
         return true
@@ -714,7 +715,7 @@ export function processDirtyBatch(
       continue
     }
     // Decided from the path and a stat before fingerprintFileWithBytes reads the whole file, as cmdIndex does: a log past large_file_skip_kb was otherwise loaded whole on every drain only to be skipped, and one over 2 GiB failed that read and was requeued as transient until its retries ran out, its stale rows never purged. Counted as indexed for the same reason as makeIndexer's identical branch, which still covers its direct callers.
-    if (ixCfg !== undefined && isParseSkipEligible(p, ixCfg)) {
+    if (ixCfg !== undefined && isParseSkipEligible(p, ixCfg, skipScopeRootFor(p, path.join(dir, 'global.db')))) {
       recordKnownRootThrottled(p, dir, path.join(dir, 'global.db'))
       const pruned = pruneDirtyPath(p, remove, dir, requeue)
       if (isIndexLockFailure(pruned)) {

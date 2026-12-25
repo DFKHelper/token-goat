@@ -33,6 +33,8 @@ const DECISION_SOURCES = [
   path.join(ROOT, 'src', 'section_regions.ts'),
   path.join(ROOT, 'src', 'line_matchers.ts'),
   path.join(ROOT, 'src', 'encoding.ts'),
+  path.join(ROOT, 'src', 'indexed_roots.ts'),
+  path.join(ROOT, 'src', 'known_roots.ts'),
   path.join(ROOT, 'src', 'source_lines.ts'),
   path.join(ROOT, 'src', 'source_text.ts'),
   path.join(ROOT, 'src', 'constants.ts'),

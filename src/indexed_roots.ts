@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { globalDbPath } from './constants.js'
 import { getDb } from './db.js'
 import { canonicalize } from './path_containment.js'
+import { isTooShallowToPrune } from './known_roots.js'
 import { findProject } from './project.js'
 import { pathEqClause } from './sql_path.js'
 import { foldPath, normalizePath } from './util.js'
@@ -18,6 +19,23 @@ function indexedRootOf(dir: string): string | null {
   } catch {
     return null
   }
+}
+
+/** The deepest root an index run recorded that holds `filePath`, or undefined. The skip check tests a file against the root its index walked, so the worker drain and `index --walk` agree on a project kept under a folder named like a skip dir. known_roots is not read here: it stores the nearest marker, which a vendored package carries, so a vendored tree would count as a root of its own and escape its skip. */
+export function nearestIndexedRoot(filePath: string, dbPath: string = globalDbPath()): string | undefined {
+  const file = foldPath(normalizePath(filePath))
+  let best: string | undefined
+  let bestLength = -1
+  for (const { root } of getDb(dbPath).prepare('SELECT root FROM indexed_roots').all() as Array<{ root: string }>) {
+    if (isTooShallowToPrune(root)) continue
+    const folded = foldPath(normalizePath(root)).replace(/\/+$/, '')
+    if (folded.length <= bestLength) continue
+    if (file === folded || file.startsWith(`${folded}/`)) {
+      best = root
+      bestLength = folded.length
+    }
+  }
+  return best
 }
 
 /** Record that the project containing `dir` was indexed on purpose. Never throws: the indexing it records has already happened, and a marker that failed to write costs only the indexed reminder. */

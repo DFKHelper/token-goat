@@ -20,7 +20,7 @@ import { isEmbeddableDocument, extractEmbeddableDocumentText, isDocumentRefusal,
 import { MAX_DOCUMENT_WORK_MILLIS } from './document_refusal.js'
 import { fingerprintContent, type PreHashStamp } from './fingerprint.js'
 import { pathEqClause } from './sql_path.js'
-import { hasSkipSegmentBelowRoot } from './skip_scope.js'
+import { hasSkipSegmentBelowRoot, skipScopeRootFor } from './skip_scope.js'
 import { normalizeSourceText } from './source_text.js'
 import { parserFingerprintForLanguage, regexFallbackParserStamp } from './parser_stamp.js'
 import { detectLanguage, refineLanguageByContent, TREE_SITTER_LANGUAGES } from './parser_types.js'
@@ -716,7 +716,7 @@ export function indexFileSync(rawPath: string, dbPath: string = globalDbPath(), 
   if (shouldSkipDevShmIndexPath(filePath, dbPath)) return
 
   const ixCfg = loadConfig().indexing
-  if (ixCfg !== undefined && isParseSkipEligible(filePath, ixCfg)) {
+  if (ixCfg !== undefined && isParseSkipEligible(filePath, ixCfg, skipScopeRootFor(filePath, dbPath))) {
     // Purge stale rows AND the files row (sha) so the file settles into a stable not-indexed state instead of being re-selected as "changed" on every drain; also drop any embedding rows it held before becoming skip-eligible (indexFileSync is called directly from read_commands' --force-refresh path).
     const db = getDb(dbPath)
     deleteFileRows(db, filePath)
