@@ -190,3 +190,25 @@ describe('a lower count this process holds for another reason keeps the count an
     expect(saved?.readCount).toBeGreaterThanOrEqual(5)
   })
 })
+
+// HAND-DERIVED: a Copilot CLI view reaches the hooks remapped to Read with file_path (copilot_cli.ts remapToolInput, TOOL_TO_TG.view); the failure text is the host's too-large text.
+function viewEvent(sid: string, filePath: string): HookEvent {
+  return { eventName: 'pre_tool_use', toolName: 'Read', toolInput: { path: filePath, file_path: filePath }, sessionId: sid, agentId: undefined, raw: { sessionId: sid, toolName: 'view', toolArgs: { path: filePath } } }
+}
+
+function viewFailure(sid: string, filePath: string): HookEvent {
+  return { eventName: 'post_tool_use_failure', toolName: 'Read', toolInput: { path: filePath, file_path: filePath }, sessionId: sid, agentId: undefined, raw: { sessionId: sid, toolName: 'view', toolArgs: { path: filePath }, error: TOO_LARGE_TEXT } }
+}
+
+describe('a failed Copilot CLI view takes back its own read (stored entry)', () => {
+  it('a failed whole view leaves the stored read count where it was before the view', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(viewEvent(sid, file)))
+    loadSessionState(sid)
+    expect(exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.readCount).toBe(1)
+    await asHook(sid, () => postToolUseFailureWithExtras(viewFailure(sid, file)))
+    loadSessionState(sid)
+    expect(exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.readCount).toBe(0)
+  })
+})
