@@ -1300,16 +1300,19 @@ export const FIRST_RECEIPT_FLAG = 'first_receipt_shown'
 
 /** Every token this install has recorded as saved, raw rows and rolled-up days together, with count-only kinds left out: the same figure {@link summarize}`(0)` reports as `total_tokens_saved`, from two SUMs instead of loading every row. */
 function allTimeTokensSaved(db: SqliteDatabase): number {
-  const kinds = [...COUNT_ONLY_KINDS]
-  const notCount = kinds.length > 0 ? `WHERE kind NOT IN (${kinds.map(() => '?').join(', ')})` : ''
-  const raw = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats ${notCount}`).get(...kinds) as { t: number }).t
-  // A read-only global.db from before the rollup table has no such table: its days count as zero.
-  const rollupTable = db
-    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
-    .get()
-  if (rollupTable === undefined) return raw
-  const rolled = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats_daily_rollup ${notCount}`).get(...kinds) as { t: number }).t
-  return raw + rolled
+  // One read transaction: a rollup committing between the two SUMs would count its days twice.
+  return db.transaction((): number => {
+    const kinds = [...COUNT_ONLY_KINDS]
+    const notCount = kinds.length > 0 ? `WHERE kind NOT IN (${kinds.map(() => '?').join(', ')})` : ''
+    const raw = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats ${notCount}`).get(...kinds) as { t: number }).t
+    // A read-only global.db from before the rollup table has no such table: its days count as zero.
+    const rollupTable = db
+      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
+      .get()
+    if (rollupTable === undefined) return raw
+    const rolled = (db.prepare(`SELECT COALESCE(SUM(tokens_saved), 0) AS t FROM stats_daily_rollup ${notCount}`).get(...kinds) as { t: number }).t
+    return raw + rolled
+  })()
 }
 
 /** Claim the one-time savings receipt: returns the all-time tokens saved the first time it is called after anything was saved, and null every other time, including every call once the flag is set. The flag goes in with INSERT OR IGNORE and counts as claimed only when that insert changed a row, so two sessions starting together cannot both show it. Null on any failure: a receipt is a courtesy and never worth an error. */
@@ -1371,16 +1374,41 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
     ORDER BY MAX(ts) DESC
   `
 
-  const stmt = db.prepare(query)
-  const rows = (sinceTs !== null ? stmt.all(sinceTs) : stmt.all()) as Array<{
-    day: string
-    kind: string
-    harness: string | null
-    tg_version: string | null
-    events: number
-    bytes_saved: number
-    tokens_saved: number
-  }>
+  // One read transaction for both reads: a rollup committing between them would count its days twice.
+  const sinceDayKey = sinceTs !== null ? toLocalDateKey(new Date(sinceTs * 1000)) : null
+  const { rows, rollupRows, rollupError } = db.transaction(() => {
+    const rawRows = (sinceTs !== null ? db.prepare(query).all(sinceTs) : db.prepare(query).all()) as Array<{
+      day: string
+      kind: string
+      harness: string | null
+      tg_version: string | null
+      events: number
+      bytes_saved: number
+      tokens_saved: number
+    }>
+    try {
+      const rollupTable = db
+        .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
+        .get()
+      if (rollupTable === undefined) return { rows: rawRows, rollupRows: null, rollupError: null }
+      const fetched = (
+        sinceDayKey !== null
+          ? db.prepare(`SELECT day, kind, harness, tg_version, events, bytes_saved, tokens_saved FROM stats_daily_rollup WHERE day >= ?`).all(sinceDayKey)
+          : db.prepare(`SELECT day, kind, harness, tg_version, events, bytes_saved, tokens_saved FROM stats_daily_rollup`).all()
+      ) as Array<{
+        day: string
+        kind: string
+        harness: string
+        tg_version: string
+        events: number
+        bytes_saved: number
+        tokens_saved: number
+      }>
+      return { rows: rawRows, rollupRows: fetched, rollupError: null }
+    } catch (err) {
+      return { rows: rawRows, rollupRows: null, rollupError: err }
+    }
+  })()
   const counts: Record<string, number> = {}
   const genericHeads: Record<string, number> = {}
   let hookCalls = 0
@@ -1436,55 +1464,34 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
   }
 
   // Fold in stats_daily_rollup for any day this window reaches that rollupAndPruneStats already aggregated-and-deleted out of the raw `stats` table above. The two sources are disjoint by construction (rollup only ever holds rows that were literally deleted from `stats` at the moment they were summed), so adding both into the same buckets can never double-count -- including the one day that can straddle the retention cutoff, where some of that day's rows are still raw (already counted above) and the rest were already rolled up (counted here).
-  try {
-    const rollupTable = db
-      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stats_daily_rollup'`)
-      .get()
-    if (rollupTable !== undefined) {
-      const sinceDayKey = sinceTs !== null ? toLocalDateKey(new Date(sinceTs * 1000)) : null
-      const rollupRows = (
-        sinceDayKey !== null
-          ? db.prepare(`SELECT day, kind, harness, tg_version, events, bytes_saved, tokens_saved FROM stats_daily_rollup WHERE day >= ?`).all(sinceDayKey)
-          : db.prepare(`SELECT day, kind, harness, tg_version, events, bytes_saved, tokens_saved FROM stats_daily_rollup`).all()
-      ) as Array<{
-        day: string
-        kind: string
-        harness: string
-        tg_version: string
-        events: number
-        bytes_saved: number
-        tokens_saved: number
-      }>
+  if (rollupError !== null) {
+    // Rolled-up days are missing from the total, so it is reported as unknown, not as a measurement.
+    totalsUnknownReason = `stats_daily_rollup could not be read (${extractErrorMessage(rollupError)}), so days already rolled up are not counted`
+  }
+  for (const r of rollupRows ?? []) {
+    if (tallyHead(r.kind, r.events)) continue
+    const isCount = COUNT_ONLY_KINDS.has(r.kind)
+    if (isCount) counts[r.kind] = (counts[r.kind] ?? 0) + r.tokens_saved
+    const tokensSaved = isCount ? 0 : r.tokens_saved
+    const bytesSaved = r.bytes_saved
 
-      for (const r of rollupRows) {
-        if (tallyHead(r.kind, r.events)) continue
-        const isCount = COUNT_ONLY_KINDS.has(r.kind)
-        if (isCount) counts[r.kind] = (counts[r.kind] ?? 0) + r.tokens_saved
-        const tokensSaved = isCount ? 0 : r.tokens_saved
-        const bytesSaved = r.bytes_saved
+    totalEvents += r.events
+    totalBytes += bytesSaved
+    totalTokens += tokensSaved
 
-        totalEvents += r.events
-        totalBytes += bytesSaved
-        totalTokens += tokensSaved
+    if (!byKind[r.kind]) byKind[r.kind] = zeroBucket()
+    addBucket(byKind[r.kind]!, r.events, bytesSaved, tokensSaved)
 
-        if (!byKind[r.kind]) byKind[r.kind] = zeroBucket()
-        addBucket(byKind[r.kind]!, r.events, bytesSaved, tokensSaved)
+    if (!byDay[r.day]) byDay[r.day] = zeroBucket()
+    addBucket(byDay[r.day]!, r.events, bytesSaved, tokensSaved)
 
-        if (!byDay[r.day]) byDay[r.day] = zeroBucket()
-        addBucket(byDay[r.day]!, r.events, bytesSaved, tokensSaved)
+    const harness = r.harness || HARNESS_UNRECORDED
+    if (!byHarness[harness]) byHarness[harness] = zeroBucket()
+    addBucket(byHarness[harness]!, r.events, bytesSaved, tokensSaved)
 
-        const harness = r.harness || HARNESS_UNRECORDED
-        if (!byHarness[harness]) byHarness[harness] = zeroBucket()
-        addBucket(byHarness[harness]!, r.events, bytesSaved, tokensSaved)
-
-        const pricingVersion = r.tg_version || PRICING_VERSION_UNRECORDED
-        if (!byPricingVersion[pricingVersion]) byPricingVersion[pricingVersion] = zeroBucket()
-        addBucket(byPricingVersion[pricingVersion]!, r.events, bytesSaved, tokensSaved)
-      }
-    }
-  } catch (err) {
-    // summarize() still must not throw, but a rollup that exists and cannot be read means every day already rolled up is missing from the totals: they are then a smaller number than the truth, so they are reported as unknown with the reason instead of as a measurement.
-    totalsUnknownReason = `stats_daily_rollup could not be read (${extractErrorMessage(err)}), so days already rolled up are not counted`
+    const pricingVersion = r.tg_version || PRICING_VERSION_UNRECORDED
+    if (!byPricingVersion[pricingVersion]) byPricingVersion[pricingVersion] = zeroBucket()
+    addBucket(byPricingVersion[pricingVersion]!, r.events, bytesSaved, tokensSaved)
   }
 
   const bySourceDict: Record<string, StatsBucket> = {}

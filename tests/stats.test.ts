@@ -13,6 +13,7 @@ import {
   getGlobalDb,
   UNMAPPED_TOOL_RETENTION_DAYS,
   summarize,
+  claimFirstSavingsReceipt,
   kindToSource,
   recordStat,
   toLocalDateKey,
@@ -875,6 +876,97 @@ describe('stats', () => {
 
       expect(summary.by_source[SOURCE_WEB]).toMatchObject({ events: 1 })
       expect(summary.by_source[SOURCE_SKILL]).toMatchObject({ events: 1 })
+    })
+  })
+
+  // A rollup committing between the raw and rollup reads double-counts; each test forces that order.
+  describe('a rollup committed between the reads of one summary', () => {
+    function openRaceDbs(name: string): { writer: Database; reader: Database } {
+      const dbPath = path.join(tempDir, name)
+      const writer = openStatsDb(dbPath)
+      writer.exec('PRAGMA journal_mode = WAL')
+      const hourAgo = Math.floor(Date.now() / 1000) - 3600
+      for (let i = 0; i < 3; i++) {
+        writer.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved) VALUES (?, 'read_replacement', 100, 10)`).run(hourAgo + i)
+      }
+      return { writer, reader: new Database(dbPath) }
+    }
+
+    it('summarize counts each event once when the rollup commits between its raw and rollup reads', () => {
+      const { writer, reader } = openRaceDbs('summary-race.db')
+      let rolledUp = false
+      const realPrepare = reader.prepare.bind(reader)
+      const spy = vi.spyOn(reader, 'prepare').mockImplementation((sql: string) => {
+        if (!rolledUp && sql.includes('FROM stats_daily_rollup')) {
+          rolledUp = true
+          rollupAndPruneStats(writer, 0)
+        }
+        return realPrepare(sql)
+      })
+      try {
+        const summary = summarize(0, reader)
+        expect(rolledUp, 'the rollup must commit between the two reads').toBe(true)
+        expect((writer.prepare('SELECT COUNT(*) AS c FROM stats').get() as { c: number }).c, 'raw rows left after the rollup').toBe(0)
+        expect(summary.total_events, 'events in the summary').toBe(3)
+        expect(summary.total_tokens_saved, 'tokens saved in the summary').toBe(30)
+      } finally {
+        spy.mockRestore()
+        reader.close()
+        writer.close()
+      }
+    })
+
+    it('the first-receipt total counts each event once when the rollup commits between its raw and rollup reads', () => {
+      const { writer, reader } = openRaceDbs('receipt-race.db')
+      let rolledUp = false
+      const realPrepare = reader.prepare.bind(reader)
+      const spy = vi.spyOn(reader, 'prepare').mockImplementation((sql: string) => {
+        if (!rolledUp && sql.includes('FROM stats_daily_rollup')) {
+          rolledUp = true
+          rollupAndPruneStats(writer, 0)
+        }
+        return realPrepare(sql)
+      })
+      try {
+        expect(claimFirstSavingsReceipt(reader), 'all-time tokens saved in the receipt').toBe(30)
+        expect(rolledUp, 'the rollup must commit between the two reads').toBe(true)
+      } finally {
+        spy.mockRestore()
+        reader.close()
+        writer.close()
+      }
+    })
+
+    it('summarize over a read-only connection counts the rolled-up and the raw events once each', () => {
+      const dbPath = path.join(tempDir, 'readonly-summary.db')
+      const writer = openStatsDb(dbPath)
+      const nowSec = Math.floor(Date.now() / 1000)
+      writer.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved) VALUES (?, 'read_replacement', 100, 10)`).run(nowSec - 200 * 86400)
+      writer.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved) VALUES (?, 'read_replacement', 100, 10)`).run(nowSec - 3600)
+      rollupAndPruneStats(writer, 180)
+      writer.close()
+      const reader = new Database(dbPath, { readonly: true, fileMustExist: true })
+      try {
+        const summary = summarize(0, reader)
+        expect(summary.total_events).toBe(2)
+        expect(summary.total_tokens_saved).toBe(20)
+      } finally {
+        reader.close()
+      }
+    })
+
+    it('summarize over a database with no stats_daily_rollup table still counts the raw rows', () => {
+      const db = openStatsDb(path.join(tempDir, 'no-rollup-table.db'))
+      db.exec('DROP TABLE stats_daily_rollup')
+      db.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved) VALUES (?, 'read_replacement', 100, 10)`).run(Math.floor(Date.now() / 1000) - 3600)
+      try {
+        const summary = summarize(0, db)
+        expect(summary.total_events).toBe(1)
+        expect(summary.total_tokens_saved).toBe(10)
+        expect(summary.totals_unknown_reason).toBeNull()
+      } finally {
+        db.close()
+      }
     })
   })
 
