@@ -1745,6 +1745,26 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
   })
 
   // Regression: same root bug as screenshot.ts's takeScreenshot -- shrinkImage may re-encode the fetched bytes to a different container format (JPEG/WebP), but the shrunk bytes were written verbatim under the originally-requested (or default) extension, mislabeling the file's real format.
+  it('refuses a format-changing shrink whose corrected name already holds another file, and leaves that file unchanged', async () => {
+    performHttpFetchMock.mockImplementationOnce(async () => ({
+      status: 200,
+      statusText: 'OK',
+      headers: { 'content-type': 'image/png' },
+      body: Buffer.from('fake-png-bytes'),
+    }))
+    shrinkImageMock.mockResolvedValueOnce({
+      data: Buffer.from('fake-jpeg-bytes'),
+      format: 'jpeg',
+      shrunkBytes: 15,
+      width: 10,
+      height: 10,
+    })
+    const unrelated = path.join(tmpHome, 'collide-logo.jpg')
+    fs.writeFileSync(unrelated, 'unrelated logo')
+    await expect(cmdFetchImage({ url: 'http://example.test/image.png', out: path.join(tmpHome, 'collide-logo.png') })).rejects.toThrow(/collide-logo\.jpg.*already exists/)
+    expect(fs.readFileSync(unrelated, 'utf8')).toBe('unrelated logo')
+  })
+
   it('renames the destination extension to match a format-changing shrink', async () => {
     performHttpFetchMock.mockImplementationOnce(async () => ({
       status: 200,
