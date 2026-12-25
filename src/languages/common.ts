@@ -165,9 +165,18 @@ export function stripHashComments(text: string): string {
   return text
     .split('\n')
     .map((line) => {
+      // One pass tracks the open quote the way isInsideStringLiteral does, so the cost is linear in the line length.
+      let openQuote: '"' | "'" | null = null
       for (let i = 0; i < line.length; i++) {
-        if (line[i] === '#' && !isInsideStringLiteral(line, i)) {
-          return line.slice(0, i) + ' '.repeat(line.length - i)
+        const ch = line[i]
+        if (openQuote === null && ch === '#') return line.slice(0, i) + ' '.repeat(line.length - i)
+        if (openQuote !== null && ch === '\\' && i + 1 < line.length) {
+          i++
+          continue
+        }
+        if (ch === '"' || ch === "'") {
+          if (openQuote === null) openQuote = ch
+          else if (openQuote === ch) openQuote = null
         }
       }
       return line

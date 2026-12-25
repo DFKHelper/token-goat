@@ -4442,6 +4442,16 @@ type User {
     expect(stripped).toMatch(/^type Foo \{ id: ID! \} +\n$/)
   })
 
+  it('stripHashComments blanks a `#` outside any string, and only that one, with rows written by hand', () => {
+    // Hand-derived rows: a `#` is a comment only when no quote is open before it; `\` escapes only inside a string.
+    expect(stripHashComments('a "x # y" # z')).toBe('a "x # y"' + ' '.repeat(4))
+    expect(stripHashComments('"don\'t" # c')).toBe('"don\'t"' + ' '.repeat(4))
+    expect(stripHashComments('"a\\" # b" # c')).toBe('"a\\" # b"' + ' '.repeat(4))
+    expect(stripHashComments('a\\ # c')).toBe('a\\ ' + ' '.repeat(3))
+    expect(stripHashComments('x "' + '#'.repeat(3000))).toBe('x "' + '#'.repeat(3000))
+    expect(stripHashComments('x "' + '#'.repeat(3000) + '" # end')).toBe('x "' + '#'.repeat(3000) + '"' + ' '.repeat(6))
+  })
+
   it('does not register a phantom symbol from a declaration-like line inside a """..."""` block description', () => {
     const content = `"""
 type Foo represents a user
