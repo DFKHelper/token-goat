@@ -1,10 +1,10 @@
 // Runs the real ent_alive, ent_unknown, ent_ours and kill_tree from prepush-reaper.sh in a bash driver, with the identity reads and the pid checks stubbed.
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
+import { spawnSyncOwned } from './helpers/spawn_owned.js'
 
 const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 const REAPER = fileURLToPath(new URL('../.lefthook-scripts/prepush-reaper.sh', import.meta.url))
@@ -35,7 +35,7 @@ function runDriver(stubs: string, body: string): string {
       '',
     ].join('\n'),
   )
-  const run = spawnSync(GIT_BASH, [slash(driver)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+  const run = spawnSyncOwned(GIT_BASH, [slash(driver)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, traceDir: root })
   return `${run.stdout}${run.stderr}`
 }
 

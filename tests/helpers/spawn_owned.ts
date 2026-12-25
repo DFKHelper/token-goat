@@ -1,0 +1,160 @@
+/** Runs a POSIX shell command to completion. When that run times out or is killed by a signal, it ends every process the run started, not only the shell it spawned, and its thrown error names what survived. Each run gets a fresh owner token in TG_SHARGV_OWNER, which every process it starts inherits, so the token finds a child whose parent was killed. A run that ends normally returns its result unchanged and takes no listing. */
+import { type SpawnSyncOptions, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { killAllIfCommandLine } from './kill_if_command_line.js'
+import { processesCarrying, processLinesCarrying } from './process_listing.js'
+import { OWNER_VAR, reapOwned } from './shell_argv.js'
+
+export interface OwnedRunOptions {
+  /** The run's own directory: after a timeout, the last lines of its regular files go into the thrown error. */
+  traceDir?: string
+}
+
+const LISTING_TIMEOUT_MS = 30_000
+const TAIL_FILES = 10
+const TAIL_BYTES = 4096
+const TAIL_LINES = 40
+
+let listings = 0
+
+/** How many process listings this helper has taken: a run that ends normally takes none, so a test can assert that by comparing the count before and after. */
+export const ownedListingCount = (): number => listings
+
+// Read from /proc where it exists, as the reaper does, and from `ps -E` elsewhere. The listing shell is started without the run's token in its environment, so it never matches itself.
+const OWNED_PIDS_SCRIPT = [
+  'if [ -r /proc/self/environ ]; then',
+  '  for f in $(grep -lzxF -e "$1" /proc/[0-9]*/environ 2>/dev/null); do p=${f#/proc/}; echo "${p%/environ}"; done',
+  'else',
+  '  ps -wwAE -o pid= -o command= | while read -r p rest; do case " $rest " in *" $1 "*) echo "$p" ;; esac; done',
+  'fi',
+].join('\n')
+
+// One line per pid: parent, CPU ticks (utime + stime), start ticks and command line from /proc; ps where /proc is absent.
+const EVIDENCE_SCRIPT = [
+  'for p in "$@"; do',
+  '  if [ -r "/proc/$p/stat" ]; then',
+  '    st=$(cat "/proc/$p/stat" 2>/dev/null); set -- ${st##*) }',
+  '    echo "pid=$p ppid=$2 cpu_ticks=$((${12} + ${13})) start_ticks=${20} cmd=$(tr "\\000" " " <"/proc/$p/cmdline" 2>/dev/null)"',
+  '  else',
+  '    echo "pid=$p $(ps -o ppid= -o time= -o lstart= -o command= -p "$p" 2>/dev/null)"',
+  '  fi',
+  'done',
+].join('\n')
+
+/** The pids on this host whose environment carries `TG_SHARGV_OWNER=token`. Throws when the listing fails, so a failed listing never reads as "nothing left". */
+export function ownedPids(shell: string, token: string): number[] {
+  const r = spawnSync(shell, ['-c', OWNED_PIDS_SCRIPT, 'owned-pids', `${OWNER_VAR}=${token}`], { encoding: 'utf8', timeout: LISTING_TIMEOUT_MS, windowsHide: true })
+  if (r.error || r.status !== 0) throw new Error(`the owned-process listing failed: ${r.error ? r.error.message : r.stderr}`)
+  return r.stdout
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => Number(line))
+}
+
+/** The last lines of the newest regular files in `dir`, at most TAIL_FILES files of TAIL_BYTES each. Only files are opened: a FIFO, socket or device is never read, since reading a FIFO blocks. */
+function fileTails(dir: string): string[] {
+  const files = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => ({ name: entry.name, mtimeMs: statSync(path.join(dir, entry.name)).mtimeMs }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, TAIL_FILES)
+  return files.map(({ name }) => `--- ${name} (last ${String(TAIL_LINES)} lines)\n${tailOf(path.join(dir, name))}`)
+}
+
+function tailOf(file: string): string {
+  const fd = openSync(file, 'r')
+  try {
+    const size = fstatSync(fd).size
+    const len = Math.min(size, TAIL_BYTES)
+    const buf = Buffer.alloc(len)
+    readSync(fd, buf, 0, len, size - len)
+    const lines = buf.toString('utf8').replace(/\n$/, '').split('\n')
+    // A window that starts mid-file begins with a partial line, which is dropped.
+    if (size > len) lines.shift()
+    return lines.slice(-TAIL_LINES).join('\n')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Evidence for each surviving pid, taken before anything is ended: parent, CPU ticks, start ticks and command line. Returns the failure text when the listing itself fails, so the thrown error still says what happened. */
+function survivorLines(shell: string, pids: number[]): string {
+  if (pids.length === 0) return 'no owned process survived to be listed'
+  const r = spawnSync(shell, ['-c', EVIDENCE_SCRIPT, 'owned-evidence', ...pids.map(String)], { encoding: 'utf8', timeout: LISTING_TIMEOUT_MS, windowsHide: true })
+  if (r.error || r.status !== 0) return `the survivor listing failed: ${r.error ? r.error.message : r.stderr}`
+  return r.stdout.trim()
+}
+
+/** The errno code a failed spawn carries (ETIMEDOUT for a timeout), or undefined when it has none. */
+function errnoCode(err: Error | undefined): string | undefined {
+  return err && 'code' in err ? String(err.code) : undefined
+}
+
+function describeEnd(r: SpawnSyncReturns<string | Buffer>, timeoutMs: number | undefined): string {
+  if (errnoCode(r.error) === 'ETIMEDOUT') return `timed out after ${String(timeoutMs)} ms`
+  return `killed by signal ${String(r.signal)}`
+}
+
+/** Windows only. Node's timeout ends the shell it spawned and no child, and a child orphaned that way no longer carries the run's token where Git Bash can list it. Every script the run starts lives in its own directory, so a process whose command line names that directory belongs to the run. Ends those trees and returns what it saw (`ended`) and what is still there after (`left`). */
+function sweepRunDir(traceDir: string | undefined): { ended: string[]; left: number[] } {
+  if (traceDir === undefined || process.platform !== 'win32') return { ended: [], left: [] }
+  const needle = traceDir.replace(/\\/g, '/')
+  const ended = processLinesCarrying(needle)
+  killAllIfCommandLine(
+    ended.map((line) => Number(line.split(/\s+/)[0])),
+    (commandLine) => commandLine.includes(needle),
+    { tree: true },
+  )
+  return { ended, left: processesCarrying(needle) }
+}
+
+/** Runs `shell args...` and returns its result unchanged when it ends by itself. On a timeout or a signal it lists the owned survivors with their evidence, ends them all, and throws naming the command, what survived, and the last lines of the run's files. */
+export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding & OwnedRunOptions): SpawnSyncReturns<string>
+export function spawnSyncOwned(shell: string, args: readonly string[], options?: SpawnSyncOptions & OwnedRunOptions): SpawnSyncReturns<Buffer>
+export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptions & OwnedRunOptions = {}): SpawnSyncReturns<string | Buffer> {
+  const token = randomBytes(16).toString('hex')
+  const { traceDir, ...spawnOptions } = options
+  const r = spawnSync(shell, args, { ...spawnOptions, env: { ...(spawnOptions.env ?? process.env), [OWNER_VAR]: token } })
+  if (errnoCode(r.error) !== 'ETIMEDOUT' && r.signal === null) return r
+  listings += 1
+  const ended = describeEnd(r, spawnOptions.timeout)
+  let swept: { ended: string[]; left: number[] } = { ended: [], left: [] }
+  let sweepFailure: string | null = null
+  try {
+    swept = sweepRunDir(traceDir)
+  } catch (err) {
+    sweepFailure = `the run-directory sweep failed: ${err instanceof Error ? err.message : String(err)}`
+  }
+  let evidence: string
+  let leftover: number[] = []
+  let reapFailure: string | null
+  try {
+    evidence = survivorLines(shell, ownedPids(shell, token))
+  } catch (err) {
+    evidence = `the owned-process listing failed: ${err instanceof Error ? err.message : String(err)}`
+  }
+  try {
+    reapFailure = reapOwned(shell, token)
+  } catch (err) {
+    reapFailure = `the reap threw: ${err instanceof Error ? err.message : String(err)}`
+  }
+  try {
+    leftover = ownedPids(shell, token)
+  } catch (err) {
+    reapFailure = `${reapFailure ?? ''} ${err instanceof Error ? err.message : String(err)}`.trim()
+  }
+  const tails = traceDir === undefined ? [] : fileTails(traceDir)
+  const lines = [
+    `spawnSyncOwned: ${shell} ${args.join(' ')} ${ended}${r.error ? ` (${r.error.message})` : ''}`,
+    `owned processes before the reap:\n${evidence}`,
+    leftover.length === 0 ? 'owned processes left after the reap: none' : `owned processes left after the reap: ${leftover.join(', ')}`,
+  ]
+  if (swept.ended.length > 0) lines.push(`run-directory processes ended (Windows):\n${swept.ended.join('\n')}`)
+  if (swept.left.length > 0) lines.push(`run-directory processes left after the sweep: ${swept.left.join(', ')}`)
+  if (sweepFailure !== null) lines.push(sweepFailure)
+  if (reapFailure !== null) lines.push(`reap: ${reapFailure}`)
+  if (tails.length > 0) lines.push(`run files:\n${tails.join('\n')}`)
+  throw new Error(lines.join('\n'))
+}

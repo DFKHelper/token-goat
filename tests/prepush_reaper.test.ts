@@ -1,5 +1,5 @@
 /** The pre-push cleanup process (.lefthook-scripts/prepush-reaper.sh), run for real from a small driver that sources prepush-cap.sh, registers a leg and exits as the hook does: the leg and its tree must be ended within REAP_GRACE_S of the hook's exit even where taskkill leaves a child or hangs, a process it cannot end must be named in the record, and the cleanup process itself must be gone. */
-import { type SpawnSyncReturns, spawn, spawnSync } from 'node:child_process'
+import { type SpawnSyncReturns, spawn } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -9,6 +9,7 @@ import { HARD_STOP_DEFAULT_S } from '../scripts/prepush-budget.mjs'
 import { queryProcessCommandLine } from '../src/resident_process.js'
 import { killAllIfCommandLine, killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { pause, processesCarrying } from './helpers/process_listing.js'
+import { ownedListingCount, spawnSyncOwned } from './helpers/spawn_owned.js'
 import { reaperRecordPid } from './helpers/reaper_record.js'
 
 const GIT_BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
@@ -178,10 +179,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     spawned = true
     let r: SpawnSyncReturns<Buffer>
     try {
-      r = spawnSync(GIT_BASH, [slash(file('driver.sh'))], {
+      r = spawnSyncOwned(GIT_BASH, [slash(file('driver.sh'))], {
         env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')), ...env },
         stdio: ['ignore', out, out],
         timeout: SPAWN_TIMEOUT_MS,
+        traceDir: dir,
       })
     } finally {
       closeSync(out)
@@ -251,10 +253,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     spawned = true
     let r: SpawnSyncReturns<Buffer>
     try {
-      r = spawnSync(GIT_BASH, [slash(file('driver.sh'))], {
+      r = spawnSyncOwned(GIT_BASH, [slash(file('driver.sh'))], {
         env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) },
         stdio: ['ignore', out, out],
         timeout: SPAWN_TIMEOUT_MS,
+        traceDir: dir,
       })
     } finally {
       closeSync(out)
@@ -302,10 +305,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     spawned = true
     let r: SpawnSyncReturns<Buffer>
     try {
-      r = spawnSync(GIT_BASH, [slash(file('driver.sh'))], {
+      r = spawnSyncOwned(GIT_BASH, [slash(file('driver.sh'))], {
         env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) },
         stdio: ['ignore', out, out],
         timeout: SPAWN_TIMEOUT_MS,
+        traceDir: dir,
       })
     } finally {
       closeSync(out)
@@ -595,7 +599,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     ].join('\n')
     writeFileSync(file('lib.sh'), script)
     const out = openSync(file('lib.out'), 'w')
-    const r = spawnSync(GIT_BASH, [slash(file('lib.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS })
+    const r = spawnSyncOwned(GIT_BASH, [slash(file('lib.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
     closeSync(out)
     const said = readFileSync(file('lib.out'), 'utf8')
     expect(r.error, said).toBeUndefined()
@@ -648,7 +652,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     ].join('\n')
     writeFileSync(file('sub.sh'), script)
     const out = openSync(file('sub.out'), 'w')
-    spawnSync(GIT_BASH, [slash(file('sub.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS })
+    spawnSyncOwned(GIT_BASH, [slash(file('sub.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
     closeSync(out)
     const said = readFileSync(file('sub.out'), 'utf8')
     expect(said, 'a subshell past the absolute deadline left the copy running its loop').not.toContain('outer=continued')
@@ -741,7 +745,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       ].join('\n')
       writeFileSync(file(`past-${tag}.sh`), script)
       const out = openSync(file(`past-${tag}.out`), 'w')
-      spawnSync(GIT_BASH, [slash(file(`past-${tag}.sh`))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS })
+      spawnSyncOwned(GIT_BASH, [slash(file(`past-${tag}.sh`))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
       closeSync(out)
       const said = readFileSync(file(`past-${tag}.out`), 'utf8')
       expect(said, 'the copy never started, so its exit proves nothing').toContain('started=1')
@@ -909,10 +913,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     spawned = true
     let r: SpawnSyncReturns<Buffer>
     try {
-      r = spawnSync(GIT_BASH, [slash(file('watched.sh'))], {
+      r = spawnSyncOwned(GIT_BASH, [slash(file('watched.sh'))], {
         env,
         stdio: 'ignore',
         timeout: SPAWN_TIMEOUT_MS,
+        traceDir: dir,
       })
     } finally {
       // Tracked on every path, so a failed row still ends the cleanup process; the sleep it watches is ended by the afterEach sweep.
@@ -992,10 +997,11 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     spawned = true
     let r: SpawnSyncReturns<Buffer>
     try {
-      r = spawnSync(GIT_BASH, [slash(file('alone.sh'))], {
+      r = spawnSyncOwned(GIT_BASH, [slash(file('alone.sh'))], {
         env: { ...process.env, DRIVER_DIR: slash(dir), STUB_BIN: stub, REAP_UP_TURNS: '3' },
         stdio: ['ignore', out, out],
         timeout: SPAWN_TIMEOUT_MS,
+        traceDir: dir,
       })
     } finally {
       closeSync(out)
@@ -1079,7 +1085,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       ].join('\n'),
     )
     const out = openSync(file('driver.out'), 'w')
-    const r = spawnSync(GIT_BASH, [slash(file('bounded.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS })
+    const r = spawnSyncOwned(GIT_BASH, [slash(file('bounded.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
     closeSync(out)
     const said = readFileSync(file('driver.out'), 'utf8')
     if (existsSync(file('reaper.winpid'))) tracked.push({ pid: num('reaper.winpid'), ours: /prepush-reaper/ })
@@ -1090,6 +1096,36 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(readFileSync(file('log/bounded.1.out'), 'utf8')).toBe('first\n')
     expect(readFileSync(file('log/bounded.2.out'), 'utf8')).toBe('')
     expect(goneWithin(num('reaper.winpid'), REAP_GRACE_S + REAP_EXIT_SLACK_S), 'the cleanup process is still running').toBe(true)
+  })
+
+  // A timed-out run ends every process it started, not only the shell it spawned: the second bash runs a script of its own, so a leftover is named by that script's path.
+  it.skipIf(!bashAvailable)('ends a second bash that a timed-out run left alive', () => {
+    writeFileSync(file('second.sh'), [`echo "second: started" >>"${slash(file('second.trace'))}"`, 'sleep 120', ''].join('\n'))
+    writeFileSync(file('hang.sh'), [`bash "${slash(file('second.sh'))}"`, ''].join('\n'))
+    const needle = slash(file('second.sh'))
+    let failure: string
+    try {
+      // The row's own short timeout; the trace line is written at once, so 15 s leaves room for two bash starts on a loaded host.
+      spawnSyncOwned(GIT_BASH, [slash(file('hang.sh'))], { stdio: 'ignore', timeout: 15_000, traceDir: dir })
+      failure = 'the run did not time out'
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err)
+    }
+    try {
+      expect(failure, 'the timed-out run did not name its surviving script').toMatch(/second\.sh/)
+      expect(failure, 'the timed-out run did not carry a line of its trace file').toMatch(/second: started/)
+      expect(processesCarrying(needle), 'the second bash outlived the timed-out run').toEqual([])
+    } finally {
+      killAllIfCommandLine(processesCarrying(needle), (c) => c.includes(needle), { tree: true })
+    }
+  })
+
+  it.skipIf(!bashAvailable)('takes no process listing for a run that ends normally', () => {
+    const before = ownedListingCount()
+    const r = spawnSyncOwned(GIT_BASH, ['-c', 'echo ended'], { encoding: 'utf8', timeout: 15_000, traceDir: dir })
+    expect(r.status).toBe(0)
+    expect(r.stdout.trim()).toBe('ended')
+    expect(ownedListingCount(), 'a normal run took a process listing').toBe(before)
   })
 })
 
@@ -1126,7 +1162,7 @@ describe('the reaper refuses to start without a process identity source', () => 
       // Both identity sources point at paths that do not exist; PATH is left alone, since Git Bash cannot load its runtime without it.
       const env: NodeJS.ProcessEnv = { ...process.env, PROC_ROOT: slash(path.join(dir, 'no-proc')), PS_BIN: slash(path.join(dir, 'no-ps')) }
       const args = [slash(REAPER_SCRIPT), '1', slash(reapDir), slash(path.join(dir, 'record.txt')), '0', '30', '5']
-      const r = spawnSync(GIT_BASH, args, { env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+      const r = spawnSyncOwned(GIT_BASH, args, { env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
       expect(r.status, `the reaper started without an identity source: ${r.stderr}`).not.toBe(0)
       expect(r.stderr).toMatch(/\/proc/)
       expect(r.stderr).toMatch(/\bps\b/)
@@ -1140,7 +1176,7 @@ describe('the reaper refuses to start without a process identity source', () => 
 describe('winpid_checked', () => {
   it('returns no winpid and a non-zero status when the start time does not match', () => {
     const script = 'source "$1"; winpid_checked "$$" "not-this-start"; echo "rc=$? W=[$W]"'
-    const r = spawnSync(GIT_BASH, ['-c', script, 'winpid-check', slash(PROC_SCRIPT)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+    const r = spawnSyncOwned(GIT_BASH, ['-c', script, 'winpid-check', slash(PROC_SCRIPT)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
     expect(r.stdout.trim()).toBe('rc=1 W=[]')
   })
 
@@ -1151,7 +1187,7 @@ describe('winpid_checked', () => {
       const env: NodeJS.ProcessEnv = { ...process.env, PS_BIN: 'ps', PROC_ROOT: slash(path.join(dir, 'no-proc')), COUNT: slash(count) }
       // The first identity read reports one start time and every later read reports another, so the identity changes between the winpid read and the re-check.
       const script = 'ps() { local n; n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$COUNT"; if (( n == 1 )); then echo "S 1 Mon Jan 1 00:00:00 2024"; else echo "S 1 Mon Jan 1 00:00:01 2024"; fi; }; source "$1"; winpid_checked "$$"; echo "rc=$? W=[$W]"'
-      const r = spawnSync(GIT_BASH, ['-c', script, 'winpid-reread', slash(PROC_SCRIPT)], { env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+      const r = spawnSyncOwned(GIT_BASH, ['-c', script, 'winpid-reread', slash(PROC_SCRIPT)], { env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
       expect(r.stdout.trim(), 'a pid whose identity changed under the read was returned').toBe('rc=1 W=[]')
     } finally {
       rmSync(dir, { recursive: true, force: true })
