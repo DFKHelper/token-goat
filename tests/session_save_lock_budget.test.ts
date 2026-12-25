@@ -19,7 +19,7 @@ vi.mock('../src/process_util.js', async (importOriginal) => {
 })
 
 import { clearModuleCaches } from '../src/reset.js'
-import { recordFileRead, wasFileReadThisSession } from '../src/session.js'
+import { clearCurlDownload, recordCurlDownload, recordFileRead, wasFileReadThisSession } from '../src/session.js'
 import { loadSessionState, saveSessionState, sessionSidecarPath } from '../src/session_store.js'
 
 let home: string
@@ -47,6 +47,25 @@ function sessionFile(id: string): string {
   if (p === null) throw new Error('no session path')
   return p
 }
+
+describe('a removal made after a skipped save still sticks', () => {
+  it('does not bring back a download this process added and cleared while the save was skipped', () => {
+    const id = 'skip-removal'
+    loadSessionState(id)
+    fs.mkdirSync(path.dirname(sessionFile(id)), { recursive: true })
+    fs.writeFileSync(`${sessionFile(id)}.lock`, `${process.pid}:1`)
+    recordCurlDownload('http://example.invalid/skip.zip', path.join(home, 'skip.zip'))
+    saveSessionState(id)
+    expect(fs.existsSync(sessionFile(id))).toBe(false)
+
+    fs.rmSync(`${sessionFile(id)}.lock`)
+    clearCurlDownload('http://example.invalid/skip.zip')
+    saveSessionState(id)
+
+    const disk = JSON.parse(fs.readFileSync(sessionFile(id), 'utf8')) as { curlDownloads?: unknown }
+    expect(JSON.stringify(disk.curlDownloads ?? [])).not.toContain('skip.zip')
+  })
+})
 
 describe('saveSessionState under a session-file lock another live process holds', () => {
   it('skips the save after a short budget instead of writing unlocked', () => {

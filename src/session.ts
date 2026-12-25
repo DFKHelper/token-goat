@@ -153,6 +153,8 @@ let _curlDownloads = new Map<string, string>()
 
 // Snapshot of `_curlDownloads` at hydration time, so `consumedCurlDownloadKeys` can tell "this process explicitly cleared it" apart from "this process never saw it" -- mirrors `_pendingLargeFileHintsAtLoad`/`_outstandingAgentSpawnsAtLoad`'s role for the same removal-is-not-a-union-op reason: clearCurlDownload's deletion must actually stick, so session_store.ts's merge needs this to avoid resurrecting a cleared entry from a stale disk read.
 let _curlDownloadsAtLoad = new Map<string, string>()
+// Keys (see curlDownloadKey) cleared by clearCurlDownload since hydration, whether or not they were present at load: a download this process recorded and cleared is a removal a pending snapshot must not undo.
+let _curlDownloadsCleared = new Set<string>()
 
 // path (as written on the sed command line) -> served inclusive line ranges this session, for overlap detection across repeated `sed -n 'N,Mp'` reads.
 let _fileLineRanges = new Map<string, Array<[number, number]>>()
@@ -783,6 +785,7 @@ export function getCurlDownloadPath(url: string): string | null {
 /** Forget a recorded curl -o download for `url` (e.g. its saved file is gone). */
 export function clearCurlDownload(url: string): void {
   _curlDownloads.delete(curlDownloadKey(url))
+  _curlDownloadsCleared.add(curlDownloadKey(url))
 }
 
 /** Snapshot of curl-download entries exactly as they were at hydration time, before this process made any changes. session_store.ts's merge uses this to compute which entries this process explicitly cleared (see {@link consumedCurlDownloadKeys}). */
@@ -790,13 +793,16 @@ export function curlDownloadsAtLoad(): ReadonlyMap<string, string> {
   return _curlDownloadsAtLoad
 }
 
-/** URLs present at load but cleared (consumed by {@link clearCurlDownload}) since -- tombstones for session_store.ts's merge, mirroring {@link consumedPendingLargeFileHintKeys} for the same removal-is-not-a-union-op reason. */
+/** URLs present at load, or recorded and then cleared since (consumed by {@link clearCurlDownload}) and not recorded again -- tombstones for session_store.ts's merge, mirroring {@link consumedPendingLargeFileHintKeys} for the same removal-is-not-a-union-op reason. */
 export function consumedCurlDownloadKeys(): string[] {
-  const consumed: string[] = []
+  const consumed = new Set<string>()
   for (const url of _curlDownloadsAtLoad.keys()) {
-    if (!_curlDownloads.has(url)) consumed.push(url)
+    if (!_curlDownloads.has(url)) consumed.add(url)
   }
-  return consumed
+  for (const url of _curlDownloadsCleared) {
+    if (!_curlDownloads.has(url)) consumed.add(url)
+  }
+  return [...consumed]
 }
 
 /** Folded file paths present at load but cleared (consumed by {@link recordFileEdit}) since, plus every path {@link resetFileLineRanges} cleared whether or not a range was recorded for it again afterwards -- tombstones for session_store.ts's merge, same removal-is-not-a-union-op reason as {@link consumedCurlDownloadKeys}: a per-file deletion must actually stick instead of being resurrected by a plain disk/mem union. */
@@ -1120,6 +1126,7 @@ export function importSessionState(s: SerializedSession): void {
   _bashReruns = new Set(s.bashReruns ?? [])
   _curlDownloads = new Map(s.curlDownloads)
   _curlDownloadsAtLoad = new Map(_curlDownloads)
+  _curlDownloadsCleared = new Set()
   _fileLineRanges = new Map(s.fileLineRanges ?? [])
   _fileLineRangesAtLoad = new Map(_fileLineRanges)
   _fileLineRangesReset = new Set()
@@ -1156,6 +1163,7 @@ registerReset(() => {
   _bashReruns = new Set()
   _curlDownloads = new Map()
   _curlDownloadsAtLoad = new Map()
+  _curlDownloadsCleared = new Set()
   _fileLineRanges = new Map()
   _fileLineRangesAtLoad = new Map()
   _fileLineRangesReset = new Set()
