@@ -32,7 +32,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['lua', '86b3ca267ac371f9'],
   ['makefile', 'b30943412c6b1c5d'],
   ['matlab', '4af1a245f99f1f78'],
-  ['nginx', '12cb3ddecdb6832f'],
+  ['nginx', 'f46e91ec60a96ea0'],
   ['nix', 'dcee28463a149734'],
   ['objc', 'b8e7a66733bfb2d5'],
   ['ocaml', 'ec13fc5b3917ff8a'],

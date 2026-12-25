@@ -16,11 +16,33 @@ const NGINX_BLOCK_START_RE = /^(?:([a-zA-Z0-9_]+)[ \t]+)?(http|events|stream|ser
 const SERVER_NAME_RE = /^\s*server_name[ \t]+([^\s;][^;]*);/;
 const LISTEN_RE = /^\s*listen[ \t]+([^\s;][^;]*);/;
 
+// Stand-ins for a quote with no closing partner on its line. Same length as the quote, so offsets into the line hold.
+const LONE_DOUBLE_QUOTE = '\uE000'
+const LONE_SINGLE_QUOTE = '\uE001'
+
+/** Swaps each quote that has no closing partner later on the line for a stand-in. Nginx reads such a quote as an ordinary character (`location ~ /a"b/ {`), so it must neither open a quoted run that hides a `#` or a brace nor be dropped from the name. */
+function neutralizeLoneQuotes(text: string): string {
+  const out = text.split('')
+  for (let c = 0; c < text.length; c++) {
+    const ch = text[c]
+    if (ch !== '"' && ch !== "'") continue
+    const close = text.indexOf(ch, c + 1)
+    if (close < 0) out[c] = ch === '"' ? LONE_DOUBLE_QUOTE : LONE_SINGLE_QUOTE
+    else c = close
+  }
+  return out.join('')
+}
+
+function restoreLoneQuotes(text: string): string {
+  return text.split(LONE_DOUBLE_QUOTE).join('"').split(LONE_SINGLE_QUOTE).join("'")
+}
+
 /** The line without its `#` comment; a `#` inside quotes is part of the argument. */
 function stripComment(raw: string): string {
+  const text = neutralizeLoneQuotes(raw)
   let quote = ''
-  for (let c = 0; c < raw.length; c++) {
-    const ch = raw[c]
+  for (let c = 0; c < text.length; c++) {
+    const ch = text[c]
     if (quote) {
       if (ch === quote) quote = ''
     } else if (ch === '"' || ch === "'") {
@@ -36,7 +58,7 @@ function stripComment(raw: string): string {
 function blankQuoted(text: string): string {
   let out = ''
   let quote = ''
-  for (const ch of text) {
+  for (const ch of neutralizeLoneQuotes(text)) {
     if (quote) {
       if (ch === quote) {
         quote = ''
@@ -81,11 +103,11 @@ export function extractNginx(content: string, filePath: string): SymbolEntry[] {
     }
 
     // Check if a block starts on this line, or on the line before its opening brace
-    const match = NGINX_BLOCK_START_RE.exec(trimmed)
-      ?? (!trimmed.includes('{') && nextCodeLineOpens(lines, i) ? NGINX_BLOCK_START_RE.exec(`${trimmed} {`) : null);
+    const match = NGINX_BLOCK_START_RE.exec(neutralizeLoneQuotes(trimmed))
+      ?? (!trimmed.includes('{') && nextCodeLineOpens(lines, i) ? NGINX_BLOCK_START_RE.exec(neutralizeLoneQuotes(`${trimmed} {`)) : null);
     if (match) {
       const keyword = match[2] ?? '';
-      const arg = match[3]?.trim() ?? '';
+      const arg = restoreLoneQuotes(match[3] ?? '').trim();
       let symbolName = keyword;
       const symbolKind = `nginx_${keyword}`;
 

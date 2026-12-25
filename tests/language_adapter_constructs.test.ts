@@ -191,6 +191,13 @@ describe('nginx blocks whose brace or argument sits off the usual line', () => {
     const symbols = extractNginx(content, 'nginx.conf')
     expect(span(symbols, 'location ~ "^/a#b/"')).toBe('2-4')
   })
+
+  it('a lone quote in the middle of a word is an ordinary character, so the block after it is kept', () => {
+    const content = ['http {', '    location ~ /a"b/ {', '        return 404;', '    }', '    location /after {', '        return 200;', '    }', '}', ''].join('\n')
+    const symbols = extractNginx(content, 'nginx.conf')
+    expect(span(symbols, 'location ~ /a"b/')).toBe('2-4')
+    expect(span(symbols, 'location /after')).toBe('5-7')
+  })
 })
 
 // Provenance: HAND-DERIVED from the Caddyfile's own rule (a placeholder such as {$DOMAIN} or {host} is one word, and only a standalone `{` opens a block), not checked against the Caddy docs this run.
