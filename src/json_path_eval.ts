@@ -169,15 +169,38 @@ function comparedText(v: unknown): string | null {
   return v instanceof LargeInteger ? v.digits : stringifyValue(v)
 }
 
-/** The order of a large whole number against an unquoted whole-number literal, by exact digits; null when neither side is large. */
+/** A plain number literal as an exact integer over 10^scale. */
+const EXACT_LITERAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/
+// limit: a literal exponent past 400 in either direction is compared as a double revisit-when: a filter literal needs more than 400 orders of magnitude
+const MAX_EXACT_LITERAL_EXPONENT = 400
+
+function pow10(n: number): bigint {
+  return BigInt(`1${'0'.repeat(n)}`)
+}
+
+/** The exact value of a plain decimal or exponent literal, or null when its exponent is past the limit. */
+function exactLiteral(text: string): { value: bigint; scale: number } | null {
+  const m = EXACT_LITERAL.exec(text)
+  if (m === null) return null
+  const sign = m[1] ?? ''
+  const digits = (m[2] ?? '') + (m[3] ?? '')
+  const exp = m[4] === undefined ? 0 : Number(m[4])
+  if (digits === '' || Math.abs(exp) > MAX_EXACT_LITERAL_EXPONENT) return null
+  const value = sign === '-' ? -BigInt(digits) : BigInt(digits)
+  const scale = (m[3] ?? '').length - exp
+  return scale < 0 ? { value: value * pow10(-scale), scale: 0 } : { value, scale }
+}
+
+/** The order of a large whole number against an unquoted number literal, by exact value; null when neither side needs the exact compare. */
 function digitsOrder(val: unknown, lit: CompareCondition['value']): number | null {
-  if (lit.quoted || lit.number === null || !DECIMAL_INTEGER.test(lit.text)) return null
-  if (!(val instanceof LargeInteger) && Number.isSafeInteger(lit.number)) return null
+  if (lit.quoted || lit.number === null) return null
+  const literal = exactLiteral(lit.text)
+  if (literal === null) return null
+  if (!(val instanceof LargeInteger) && Number.isSafeInteger(lit.number) && DECIMAL_INTEGER.test(lit.text)) return null
   const valText = val instanceof LargeInteger ? val.digits : typeof val === 'number' && Number.isSafeInteger(val) ? String(val) : null
   if (valText === null) return null
-  const a = BigInt(valText)
-  const b = BigInt(lit.text)
-  return a < b ? -1 : a > b ? 1 : 0
+  const scaled = BigInt(valText) * pow10(literal.scale)
+  return scaled < literal.value ? -1 : scaled > literal.value ? 1 : 0
 }
 
 /** `=` compares the text of the value, as it always has, so `[x=1]` matches 1 and "1" and `[x=true]` matches true and "true"; `!=` is exactly its complement, so a missing field passes it. The ordering operators compare numbers as numbers when the literal is an unquoted number and the value is one, and as text otherwise; a null, boolean, object or missing value is never ordered. */

@@ -143,3 +143,23 @@ describe('filters compare a large whole number by its digits', () => {
     expect(queryJson(small, 'rows[id=1.5].n').items).toEqual(['f'])
   })
 })
+
+// HAND-DERIVED: 9007199254740993 is 2^53 + 1, which a double cannot hold, so a decimal or exponent literal must be compared by its exact value.
+describe('filters compare a large whole number against a decimal or exponent literal exactly', () => {
+  const doc = parseJsonKeepingLargeIntegers('{"rows": [{"id": 9007199254740993, "n": "p"}, {"id": -9007199254740993, "n": "m"}, {"id": 9007199254740992, "n": "e"}]}')
+  const names = (filter: string): unknown[] => queryJson(doc, `rows${filter}.n`).items
+
+  it.each([
+    ['[id>9007199254740992.5]', ['p']],
+    ['[id<9007199254740992.5]', ['m', 'e']],
+    ['[id>9007199254740993.00]', []],
+    ['[id>=9007199254740993.00]', ['p']],
+    ['[id<=9007199254740992.0]', ['m', 'e']],
+    ['[id>-9007199254740993.5]', ['p', 'm', 'e']],
+    ['[id>9.007199254740992e15]', ['p']],
+    ['[id>=9.007199254740993e15]', ['p']],
+    ['[id<-9.0071992547409925e15]', ['m']],
+  ])('orders the digits exactly for %s', (filter, expected) => {
+    expect(names(filter)).toEqual(expected)
+  })
+})
