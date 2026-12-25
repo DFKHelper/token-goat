@@ -23,7 +23,7 @@ import { logHintEmission, resolvePendingHintsForEvent } from '../src/hint_stats.
 import type { HookOutput } from '../src/types.js'
 import { preReadHandler, witnessedFact } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
-import { buildLineDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
+import { buildLineDiff, loadSnapshotDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
@@ -31,7 +31,7 @@ import { hasImageProbe, normalizeImageProbePath, recordImageProbe, saveSessionSt
 import { tokenGoatHome } from '../src/disk_cache.js'
 import { storeCompact, setSkillOutputsDirForTesting, contentHash } from '../src/skill_cache.js'
 import { compactPathFor, writeCompact } from '../src/doc_compact.js'
-import { load as snapshotLoad, SNAPSHOT_TRUNCATE_BYTES } from '../src/snapshots.js'
+import { load as snapshotLoad, store as snapshotStore, SNAPSHOT_TRUNCATE_BYTES } from '../src/snapshots.js'
 import { FILE_TYPE_THRESHOLDS } from '../src/hints/file_type_handler.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { summarize, SOURCE_HINT } from '../src/stats.js'
@@ -1913,6 +1913,22 @@ Examples here
       if (result.hookType === 'deny') {
         expect(result.message).not.toContain('Content changed since last read')
         expect(result.message).not.toContain('```diff')
+      }
+    })
+
+    it('a diff of a file that gained a secret since its snapshot carries no secret text', () => {
+      // Sample is HAND-DERIVED: a token-shaped string written for this test, not a real credential.
+      const secret = 'sk-abcdefghijklmnopqrstuvwxyz012345'
+      const before = Array.from({ length: 60 }, (_, i) => 'line ' + String(i).padStart(3, '0') + ' of a stable note\n').join('')
+      const p = _makeTmpMdFile(before)
+      snapshotStore('sess-diff-secret', p, Buffer.from(before))
+      fs.writeFileSync(p, before + 'api_key = ' + secret + '\n')
+
+      const diff = loadSnapshotDiff('sess-diff-secret', normalizePath(p), 'notes.md')
+      expect(diff.kind).toBe('diff')
+      if (diff.kind === 'diff') {
+        expect(diff.diff).toContain('[REDACTED:')
+        expect(diff.diff).not.toContain(secret)
       }
     })
 

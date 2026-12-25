@@ -142,6 +142,8 @@ beforeEach(() => {
   vi.mocked(loadConfig).mockReturnValue({
     worker: { blocked_roots: [] },
     indexing: { skip_dirs: [], skip_files: [], large_file_skip_kb: 1048576, large_file_symbol_only_kb: 1048576 },
+    // The snapshot store reads the redaction section to decide whether content holds a secret.
+    redaction: { custom_patterns: [], strict: false },
   } as unknown as ReturnType<typeof loadConfig>)
 })
 

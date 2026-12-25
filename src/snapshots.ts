@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { fingerprintContent } from './fingerprint.js'
 import { ensureDirSync, foldPath, normalizePath, atomicWriteBytes, sanitizeIdForFilename } from './util.js'
 import { tokenGoatHome } from './disk_cache.js'
+import { hasPreciseSecret } from './secret_redact.js'
 
 export const MAX_SNAPSHOTS_PER_SESSION = 150
 export const MAX_SNAPSHOT_BYTES = 256 * 1024
@@ -115,6 +116,18 @@ function evictOldest(d: string, maxCount: number): number {
   }
 }
 
+function discardSnapshot(sessionId: string, filePath: string): void {
+  const p = snapshot_path(sessionId, filePath)
+  if (!p) return
+  for (const file of [p, kindSidecarPath(p)]) {
+    try {
+      fs.rmSync(file, { force: true })
+    } catch {
+      // best-effort: a file that cannot be removed is no worse than one never written
+    }
+  }
+}
+
 export function store(
   sessionId: string,
   filePath: string,
@@ -125,6 +138,12 @@ export function store(
   const origLen = content.length
 
   if (origLen > MAX_SNAPSHOT_BYTES) {
+    return null
+  }
+
+  // Checked on the whole content, before truncation, so a secret past the cut is still seen. A clean snapshot this file replaces is dropped too, or a later diff would print the secret.
+  if (hasPreciseSecret(content.toString('utf8'))) {
+    discardSnapshot(sessionId, filePath)
     return null
   }
 
