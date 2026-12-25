@@ -24,6 +24,8 @@ import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwe
 import { installVisualStudio, uninstallVisualStudio, visualStudioMcpPath } from '../src/bridges/visualstudio_install.js'
 import { disableVscodeClaudeHooks } from '../src/bridges/vscode_install.js'
 import { installJetbrains, jetbrainsInstructionsPath, jetbrainsProjectMcpPath, uninstallJetbrains } from '../src/bridges/jetbrains_install.js'
+import { aiderUserConventionsPath, buildAiderGuidanceBlock, installAider, uninstallAider } from '../src/bridges/aider_install.js'
+import { buildGuidanceBody, skillDescriptionLine } from '../src/bridges/guidance_block.js'
 import { installKimi, kimiConfigPath, uninstallKimi } from '../src/bridges/kimi_install.js'
 import { pinInstalledEntry } from './helpers/installed_entry.js'
 
@@ -65,6 +67,7 @@ describe.each([
   ['antigravity', antigravityHooksPath, installAntigravity, uninstallAntigravity, legacyUserSettings],
   ['hermes', hermesConfigPath, installHermes, uninstallHermes, legacyHermesConfig],
   ['visualstudio', () => visualStudioMcpPath(projectScope()), () => installVisualStudio(projectScope()), () => uninstallVisualStudio(projectScope()), legacyUserSettings],
+  ['aider', aiderUserConventionsPath, () => installAider({ user: true }), () => uninstallAider({ user: true }), legacyHermesConfig],
 ] as const)('%s settings file keeps the encoding of the user bytes', (_name, pathOf, install, uninstall, userBytes) => {
   it('install keeps the Windows-1252 byte of a user value', () => {
     const p = pathOf()
@@ -189,5 +192,21 @@ describe('kimi config keeps the encoding of the user bytes', () => {
     fs.writeFileSync(p, bytes)
     expect(() => installKimi()).toThrow()
     expect(fs.readFileSync(p).equals(bytes)).toBe(true)
+  })
+})
+
+// HAND-DERIVED: the code points Windows-1252 holds, from the cp1252 code table: U+0000-U+007F, U+00A0-U+00FF, and the 27 mapped in 0x80-0x9F.
+const CP1252_HIGH_MAPPED = new Set([0x20ac, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x017d, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x017e, 0x0178])
+const fitsWindows1252 = (cp: number): boolean => cp <= 0x7f || (cp >= 0xa0 && cp <= 0xff) || CP1252_HIGH_MAPPED.has(cp)
+
+describe('every guidance text the installers write fits Windows-1252', () => {
+  it.each([
+    ['guidance body', () => buildGuidanceBody('fallback')],
+    ['skill description without Google Drive', () => skillDescriptionLine(false)],
+    ['skill description with Google Drive', () => skillDescriptionLine(true)],
+    ['aider guidance block', () => buildAiderGuidanceBlock()],
+  ])('%s holds only characters Windows-1252 can hold', (_label, text) => {
+    const offending = [...text()].filter((ch) => !fitsWindows1252(ch.codePointAt(0) ?? 0))
+    expect(offending).toEqual([])
   })
 })
