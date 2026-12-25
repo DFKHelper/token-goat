@@ -2401,6 +2401,8 @@ describe('worker RSS retirement', () => {
       releaseEmbed()
       await worker
       await pendingEmbeddings()
+      // Restored here: a leftover mock would make the next row's indexFileEmbeddings call a no-op that never stamps embed_sha.
+      embedSpy.mockRestore()
       clearModuleCaches()
     }
   })
