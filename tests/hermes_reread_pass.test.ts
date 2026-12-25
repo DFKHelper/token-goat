@@ -95,6 +95,15 @@ describe('Hermes re-reads take the pass answer on every refusal branch (Ruling 2
     expect(secondReadPre('.env', 'TOKEN_A=1\n', 60).hookType).toBe('pass')
   })
 
+  it('a same-tick .env re-read is not passed through and never carries its content', () => {
+    // Written in the same timestamp tick as the first read: freshness is unproven, so the re-read gets the already-read pointer, not a pass.
+    const answer = secondReadPre('.env', 'TOKEN_A=1\n', 0)
+    const text = JSON.stringify(answer)
+    expect(answer.hookType).not.toBe('pass')
+    expect(text).toMatch(/was already read this session/)
+    expect(text).not.toMatch(/TOKEN_A/)
+  })
+
   it('a structured .json of 8 KB or more re-read passes instead of denying', () => {
     const body = JSON.stringify({ items: Array.from({ length: 400 }, (_, i) => ({ id: i, name: `item-${i}` })) }, null, 1) + '\n'
     expect(body.length).toBeGreaterThanOrEqual(8192)
