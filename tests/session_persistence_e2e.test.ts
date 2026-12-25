@@ -16,13 +16,13 @@ let repo: string
 let dataBase: string
 let gitLog: string
 
-// The hook processes run under this preload with GIT_SPAWN_PROBE_NO_REPO set, so the two git calls that fingerprint a directory are answered as git answers outside a repository, which `repo` is, instead of by a real git that can outlive its 5 s bound and read as 'unknown', and so as stale, on a loaded machine. Each call is logged to GIT_SPAWN_PROBE_OUT, which the recall test reads to show the seam was reached.
+// Hook processes get the probe's clean-repo answer: a stable build fingerprint with no real git to time out.
 const probe = fileURLToPath(new URL('./helpers/git-spawn-probe.cjs', import.meta.url)).replaceAll(String.fromCharCode(92), '/')
 
 /** The environment of a hook process. Its NODE_OPTIONS keeps what this run inherited: tests/setup/isolate-home.ts puts the permission-source filter there, and a hook process without it reads the machine policy through reg.exe, which on a loaded Windows machine ends as a timeout and turns a deny into a pass. */
 function hookEnv(): NodeJS.ProcessEnv {
   const nodeOptions = [process.env['NODE_OPTIONS'], `--require "${probe}"`].filter(Boolean).join(' ')
-  return { ...process.env, TOKEN_GOAT_HOME: tgHome, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase, NODE_OPTIONS: nodeOptions, GIT_SPAWN_PROBE_NO_REPO: '1', GIT_SPAWN_PROBE_OUT: gitLog }
+  return { ...process.env, TOKEN_GOAT_HOME: tgHome, LOCALAPPDATA: dataBase, XDG_DATA_HOME: dataBase, NODE_OPTIONS: nodeOptions, GIT_SPAWN_PROBE_CLEAN_REPO: '1', GIT_SPAWN_PROBE_OUT: gitLog }
 }
 
 /** Run the built bundle in a fresh process with the shared isolated home. */

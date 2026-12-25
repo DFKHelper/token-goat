@@ -10,6 +10,9 @@ const cwdOut = process.env.GIT_SPAWN_PROBE_CWD_OUT
 const failCatFile = process.env.GIT_SPAWN_PROBE_FAIL_CATFILE === '1'
 // With GIT_SPAWN_PROBE_NO_REPO=1 the two calls that fingerprint a directory (rev-parse --show-toplevel HEAD, status --porcelain -z --untracked-files=all) are answered as git answers outside any repository, exit 128 with the message below (CAPTURE: git 2.53.0.windows.1 in a directory with no repository above it, as in tests/helpers/canned_git.ts), so a bundle process never waits on a real git inside its time bound.
 const noRepo = process.env.GIT_SPAWN_PROBE_NO_REPO === '1'
+// GIT_SPAWN_PROBE_CLEAN_REPO=1: the fingerprint calls answer as a clean repo (FORMAT-DERIVED: git's output).
+const cleanRepo = process.env.GIT_SPAWN_PROBE_CLEAN_REPO === '1'
+const CLEAN_HEAD_SHA = '0'.repeat(40)
 const NOT_A_REPOSITORY = 'fatal: not a git repository (or any of the parent directories): .git' + String.fromCharCode(10)
 const realSpawnSync = cp.spawnSync
 const realSpawn = cp.spawn
@@ -28,6 +31,14 @@ cp.spawnSync = function (cmd, args, ...rest) {
   const sub = recordGit(cmd, args, rest[0])
   if (noRepo && sub !== null && (sub.join(' ') === 'rev-parse --show-toplevel HEAD' || sub.join(' ') === 'status --porcelain -z --untracked-files=all')) {
     return { status: 128, signal: null, pid: 0, output: [null, '', NOT_A_REPOSITORY], stdout: '', stderr: NOT_A_REPOSITORY }
+  }
+  if (cleanRepo && sub !== null && sub.join(' ') === 'rev-parse --show-toplevel HEAD') {
+    const root = rest[0] && rest[0].cwd !== undefined ? String(rest[0].cwd) : process.cwd()
+    const stdout = root + String.fromCharCode(10) + CLEAN_HEAD_SHA + String.fromCharCode(10)
+    return { status: 0, signal: null, pid: 0, output: [null, stdout, ''], stdout, stderr: '' }
+  }
+  if (cleanRepo && sub !== null && sub.join(' ') === 'status --porcelain -z --untracked-files=all') {
+    return { status: 0, signal: null, pid: 0, output: [null, '', ''], stdout: '', stderr: '' }
   }
   if (failCatFile && sub !== null && sub[0] === 'cat-file') {
     return { status: 129, signal: null, pid: 0, output: [null, '', 'injected failure'], stdout: '', stderr: 'injected failure' }
