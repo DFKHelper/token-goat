@@ -49,7 +49,7 @@ import type {
   CodeCompressConfig,
   SessionBriefConfig,
 } from './config_types.js'
-import { getDefaultConfig } from './config_defaults.js'
+import { defaultConfig, getDefaultConfig } from './config_defaults.js'
 import {
   stripLockedProjectKeys,
   setLastProjectConfigLockedKeys,
@@ -487,6 +487,15 @@ export function globalValueRejection(key: string, rawValue: unknown, persistedCf
 }
 
 // --------------------------------------------------------------------------- load / save ---------------------------------------------------------------------------
+
+/** The config `load` returns, or the built-in defaults when it throws, so a redaction or fence on a hook path still runs. */
+export function loadConfigOrDefaults(load: () => Config): Config {
+  try {
+    return load()
+  } catch {
+    return defaultConfig()
+  }
+}
 
 export function loadConfig(projectRoot?: string): Config {
   const p = configPath()

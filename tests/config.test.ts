@@ -25,6 +25,7 @@ import {
   invalidateConfigCache,
   isAutoTriggerMultiplierExplicit,
   loadConfig,
+  loadConfigOrDefaults,
   loadPersistedConfig,
   saveConfig,
 } from '../src/config.js'
@@ -1135,5 +1136,20 @@ describe('a config file written with a byte-order mark', () => {
     loadConfig()
 
     expect(getLastConfigParseError()).not.toBeNull()
+  })
+})
+
+// Provenance: HAND-DERIVED. The loader is a stub that throws, so the fallback is checked without reading any file.
+describe('loadConfigOrDefaults', () => {
+  it('returns the loaded config when the loader succeeds', () => {
+    const cfg = defaultConfig()
+    expect(loadConfigOrDefaults(() => cfg)).toBe(cfg)
+  })
+
+  it('returns the built-in defaults when the loader throws', () => {
+    const fallback = loadConfigOrDefaults(() => {
+      throw new Error('config unreadable (test)')
+    })
+    expect(fallback).toEqual(defaultConfig())
   })
 })

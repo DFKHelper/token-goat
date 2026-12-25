@@ -8,7 +8,7 @@ import { recordWebFetch, getWebFetchCacheId } from './session.js';
 import { blobMtimeMs } from './disk_cache.js';
 import { shortFingerprint } from './fingerprint.js';
 import { dataDir } from './constants.js';
-import { loadConfig, defaultConfig, type Config } from './config.js';
+import { loadConfig, loadConfigOrDefaults, type Config } from './config.js';
 import { looksLikeHtml, extractCleanText } from './web_extract.js';
 import { findProject } from './project.js';
 import { extractErrorMessage } from './util.js';
@@ -201,15 +201,6 @@ export function preFetchHandler(event: HookEvent): HookOutput {
   }
 }
 
-/** The config the post-fetch path runs on: the shared fetch config, else the defaults when even the user-level config cannot be loaded, so the redaction and fence that follow still run instead of the outer catch handing back the raw page. */
-function configOrDefaults(event: HookEvent): Config {
-  try {
-    return loadFetchConfig(event);
-  } catch {
-    return defaultConfig();
-  }
-}
-
 export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
   try {
     // Deliberately resolved WITHOUT requiring a session id (unlike the caching path below): the injection scan's contract per README ("every fetched page is scanned for attack patterns") is unconditional, but relay.ts's sessionId derivation falls back to '' for any harness that doesn't send session_id/sessionId on the wire (see its own comment) -- a call from such a harness must still get scanned, even though it has nothing to cache against.
@@ -226,7 +217,7 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
     // Prompt-injection scan: README's documented contract ("every fetched page is scanned for attack patterns") is unconditional, so this runs ahead of both the session gate and the caching-size gate below rather than being folded into either. A match anywhere in the response wraps the whole response in an untrusted-content fence before it reaches the model; the matched pattern names are written to the stats ledger's `detail` column. `injection.enabled` is the documented one-line opt-out.
     const injectionMatches = body ? scanAndRecord(body) : [];
     // Redact secrets on this same live path, computed here ahead of every early-return guard below -- neither WebFetch's caching store (storeWebOutput redacts its own persisted copy separately) nor this handler redacted what the model actually reads THIS turn, so a fetched page carrying a credential that trips no injection pattern (an API key pasted into a forum answer, a leaked token in an indexed gist) reached the model unredacted. Mirrors hooks_websearch.ts's postWebSearchHandler fix for the same gap.
-    const config = configOrDefaults(event);
+    const config = loadConfigOrDefaults(() => loadFetchConfig(event));
     const bodyRedacted = body ? redactSecrets(body, config) : { text: body, count: 0 };
 
     // Everything below this point (dedup cache lookup key reuse aside, the actual store) is inherently session-scoped -- a missing session id has nothing to cache against, but the fence and redaction above must still apply to whatever was scanned.
