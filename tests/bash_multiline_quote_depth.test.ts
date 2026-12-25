@@ -55,4 +55,17 @@ g() {
     const names = extractBash(content, 'single.sh').map((symbol) => symbol.name)
     expect(names).toContain('g')
   })
+
+  it('finds the function after an ANSI-C word whose escaped quote stays inside it', () => {
+    const content = `f() {
+  echo $'it\\'s'
+}
+g() {
+  echo later
+}
+`
+    const names = extractBash(content, 'ansi.sh').map((symbol) => symbol.name)
+    expect(names).toContain('f')
+    expect(names).toContain('g')
+  })
 })

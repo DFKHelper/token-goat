@@ -176,23 +176,31 @@ function findHeredocOpeners(line: string, carryDepth: number): { terminators: st
   return { terminators, depth }
 }
 
-/** Blanks the text of each quoted word on one shell line, keeping the quotes and the line's length, so a brace inside quotes never counts toward brace depth. `carried` is the quote a previous line left open; `open` is the quote this line leaves open. Outside quotes a backslash escapes the next character; inside double quotes it does too, and inside single quotes nothing does. */
-function stripBashQuoteSpan(line: string, carried: "'" | '"' | null): { code: string; open: "'" | '"' | null } {
+/** Blanks quoted words on one shell line, keeping quotes and length; `$'...'` words escape like double quotes. */
+type BashOpenQuote = "'" | '"' | "$'"
+
+function stripBashQuoteSpan(line: string, carried: BashOpenQuote | null): { code: string; open: BashOpenQuote | null } {
   let code = ''
-  let open: "'" | '"' | null = carried
+  let open: BashOpenQuote | null = carried
   let i = 0
   while (i < line.length) {
     const ch = line[i] as string
-    if (ch === '\\' && (open === null || open === '"')) {
+    if (ch === '\\' && open !== "'") {
       const width = Math.min(2, line.length - i)
       code += open === null ? line.slice(i, i + width) : ' '.repeat(width)
       i += width
       continue
     }
     if (open === null) {
+      if (ch === '$' && line[i + 1] === "'") {
+        code += "$'"
+        open = "$'"
+        i += 2
+        continue
+      }
       if (ch === "'" || ch === '"') open = ch
       code += ch
-    } else if (ch === open) {
+    } else if (ch === (open === "$'" ? "'" : open)) {
       code += ch
       open = null
     } else {
@@ -216,7 +224,7 @@ export function extractBash(content: string, filePath: string): SymbolEntry[] {
   let functionBraceDepth = 0
   let awaitingFunctionBrace = false
   // The quote a quoted word opened on an earlier line is still waiting to close with.
-  let openQuote: "'" | '"' | null = null
+  let openQuote: BashOpenQuote | null = null
   // Index in `symbols` of the function whose body is currently open, so its one-line placeholder span can be widened to the real body once the closing brace is seen. Null while no function is open. The end line is taken from this loop's own brace accounting rather than a second pass over the raw text, because only this loop knows which braces are inside a masked heredoc body -- a `{` in a heredoc is not real nesting, and matching braces naively runs a function's span to end-of-file and swallows every function below it.
   let openFunctionIndex: number | null = null
   let openHeadingIndex: number | null = null
