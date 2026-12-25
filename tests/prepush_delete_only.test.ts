@@ -1,11 +1,12 @@
 /** The pre-push gate (.lefthook-scripts/run-all-checks.sh) in a sandbox repo: a push that only deletes refs skips every check and says why, while a mixed push and an empty stdin still start the legs. */
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveWindowsBash } from '../src/shell.js'
 import { scrubRepoLocalGitEnv } from './helpers/git-env.js'
+import { spawnSyncOwned } from './helpers/spawn_owned.js'
 
 const ZERO = '0'.repeat(40)
 // Git Bash on Windows, never the WSL launcher that a bare bash resolves to there; null skips the suite where no bash exists
@@ -62,7 +63,7 @@ function gateEnv(): NodeJS.ProcessEnv {
 // Runs the gate as lefthook does: through run-with-bash-5.sh, which picks Bash 5.1 or later.
 function runGate(dir: string, stdin: string): { status: number | null; output: string; diag: string } {
   const started = Date.now()
-  const r = spawnSync(BASH as string, ['.lefthook-scripts/run-with-bash-5.sh', '.lefthook-scripts/run-all-checks.sh', 'origin'], { cwd: dir, env: gateEnv(), input: stdin, encoding: 'utf8', timeout: 120_000 })
+  const r = spawnSyncOwned(BASH as string, ['.lefthook-scripts/run-with-bash-5.sh', '.lefthook-scripts/run-all-checks.sh', 'origin'], { cwd: dir, env: gateEnv(), input: stdin, encoding: 'utf8', timeout: 120_000, traceDir: dir })
   // Passed as each assertion's message, so a timeout or spawn failure names its cause rather than a bare status.
   const errCode = r.error !== undefined && 'code' in r.error ? String(r.error.code) : 'undefined'
   const diag = `error.code=${errCode} signal=${String(r.signal)} status=${String(r.status)} elapsed_ms=${Date.now() - started}`

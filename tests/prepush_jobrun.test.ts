@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { killIfCommandLine } from './helpers/kill_if_command_line.js';
+import { spawnSyncOwned } from './helpers/spawn_owned.js';
 
 const toPosix = (path: string): string => path.replace(/\\/g, '/');
 const systemRoot = toPosix(process.env.SystemRoot ?? 'C:/Windows');
@@ -100,7 +101,8 @@ function launcherArgs(stop: string, result: string, deadlineS: number, command: 
 }
 
 function runLeg(args: string[], env?: NodeJS.ProcessEnv) {
-  return spawnSync(BASH, [LEG_RUN, ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true, cwd: makeDir(), env });
+  const cwd = makeDir();
+  return spawnSyncOwned(BASH, [LEG_RUN, ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true, cwd, env, traceDir: cwd });
 }
 
 function track(identity: string): number[] {
