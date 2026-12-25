@@ -341,13 +341,17 @@ export function abandonQueuedEmbeds(): void {
 /** Bumped by the reset below. A release closure carries the epoch it was created under, so an embed that was already running when the reset fired cannot decrement the counter the reset just zeroed. */
 let embedSlotEpoch = 0
 
-/** Release a slot claimed inline in {@link embedFileSerialized}, waking the next queued waiter. */
-function makeReleaseEmbedSlot(): () => void {
+/** Release a slot claimed inline in {@link embedFileSerialized}, waking the next queued waiter. With `refuseWaiters`, the queue is settled without running instead: each refused waiter would otherwise wake the next one from inside its own release, one stack frame per queued embed. */
+function makeReleaseEmbedSlot(refuseWaiters = false): () => void {
   const epoch = embedSlotEpoch
   return () => {
     // A pre-reset embed settling after the reset used to decrement the fresh counter, taking it negative -- and a negative count means `activeEmbedSlots < limit` stays true for one extra caller per stale task, so the global cap this gate exists to enforce was quietly loosened for the rest of the process. The dispatch it belonged to is gone; its release is too.
     if (epoch !== embedSlotEpoch) return
     activeEmbedSlots -= 1
+    if (refuseWaiters) {
+      for (const waiter of embedSlotWaiters.splice(0)) waiter.abandon()
+      return
+    }
     embedSlotWaiters.shift()?.start()
   }
 }
@@ -387,9 +391,9 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
   const limit = loadConfig().worker.max_pool_workers ?? 4
   // Dispatches the actual embed call once a global slot is available, releasing it as soon as that call settles (success or failure) so it frees up for the next queued file regardless of outcome. Release is attached as a sibling `.then(release, release)` on the SAME promise `indexFileEmbeddings` returns (rather than wrapped via `.finally()` into a new promise that `runEmbed` then returns) so it costs no extra microtask hop on the chain the rest of this function builds on top of `runEmbed()`'s return value -- preserving indexFileEmbeddings' previous direct-call timing (including for tests that assert on it without awaiting extra ticks) for the common case where a slot is immediately free. Only when the global cap is already saturated does this queue in embedSlotWaiters, deferring dispatch until a running embed elsewhere finishes and calls its release closure.
   const dispatchEmbed = (): Promise<unknown> => {
-    // makeIndexer checks the hold when it queues a file, but a drain queues every file before the first embed runs, so the embeds behind a failed download were still dispatched: each announced "Downloading the embedding model" and then refused. Checking again here, when the embed actually starts (a queued one starts from embedSlotWaiters, not runEmbed), skips them; the file keeps a NULL embed_sha for the backlog sweep. The slot is taken already, so hand it back.
+    // makeIndexer checks the hold when it queues a file, but a drain queues every file before the first embed runs, so the embeds behind a failed download were still dispatched: each announced "Downloading the embedding model" and then refused. Checking again here, when the embed actually starts (a queued one starts from embedSlotWaiters, not runEmbed), skips them; the file keeps a NULL embed_sha for the backlog sweep. The slot is taken already, so hand it back, and refuse the queue behind it in the same step.
     if (modelDownloadHeld()) {
-      makeReleaseEmbedSlot()()
+      makeReleaseEmbedSlot(true)()
       return Promise.resolve(undefined)
     }
     // Every embed the daemon runs, a dirty-queue edit or a backlog row, passes here, so this is the one place the CPU budget applies; the file keeps a NULL embed_sha when a retiring daemon skips it. The foreground CLI embeds through cli.ts and never reaches this.

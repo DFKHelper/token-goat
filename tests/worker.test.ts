@@ -22,12 +22,20 @@ import { foldPath } from '../src/util.js'
 import { pathEqClause } from '../src/sql_path.js'
 import { tokenGoatHome } from '../src/disk_cache.js'
 import type * as Fingerprint from '../src/fingerprint.js'
+import type * as Preflight from '../src/embed_preflight.js'
 import type * as ResidentProcess from '../src/resident_process.js'
 import { ensureInstallId } from '../src/resident_process.js'
 import { claimsToBeWorker, STAND_IN_LAUNCHER, workerCommandLine } from './helpers/worker_identity.js'
 
 // The identity lookup stopWorker makes before it ends a pid-file pid; a test whose stand-in is a bare pid number sets it to report a confirmed worker, the rest take the real query.
 const identity = vi.hoisted(() => ({ query: null as ((pid: number) => ResidentProcess.CommandLineQuery) | null }))
+
+// The model-download hold, off unless a test sets it: passes through to the real check otherwise.
+const embedHold = vi.hoisted(() => ({ held: false }))
+vi.mock('../src/embed_preflight.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof Preflight>()
+  return { ...actual, modelDownloadHeld: (now?: number) => embedHold.held || actual.modelDownloadHeld(now) }
+})
 // The Windows tree kill: unset, it is the real terminateProcessTree; the win32 rows set it to an in-process fake so no taskkill runs.
 const tree = vi.hoisted(() => ({ terminate: null as ((pid: number, force: boolean, outcome?: { taskkillOk?: boolean }) => boolean) | null }))
 vi.mock('../src/resident_process.js', async (importOriginal) => {
@@ -1955,6 +1963,46 @@ describe('makeIndexer embed-freshness gate (regression)', () => {
     expect(invoked.slice(1)).toEqual([files[1], files[2]])
     pendingResolvers.get(files[2] as string)!()
     await Promise.resolve()
+  })
+
+  // Regression: a held model download refused each queued embed by releasing its slot, and that release started the next waiter, which was refused the same way. The chain recursed once per queued waiter, so a drain that queued thousands overflowed the stack instead of settling them. Drives the real drain path; only the parse and the embed are mocked.
+  it('a held model download settles a long queue of embeds without recursing once per waiter', async () => {
+    clearModuleCaches()
+    vi.mocked(loadConfig).mockReturnValue({
+      worker: { blocked_roots: [], max_pool_workers: 1 },
+    } as unknown as ReturnType<typeof loadConfig>)
+    const count = 10000
+    const files = Array.from({ length: count }, (_, i) => {
+      const p = path.join(DIR, `held-${i}.ts`)
+      fs.writeFileSync(p, `export const held${i} = ${i}\n`)
+      return normalizePath(p)
+    })
+    // Restored in finally: the file never restores spies, so a leftover no-op parse would reach every later row.
+    const parseSpy = vi.spyOn(parserModule, 'indexFileSync').mockImplementation(() => undefined)
+    const invoked: string[] = []
+    let settleHolder: (() => void) | undefined
+    const embedSpy = vi.spyOn(parserModule, 'indexFileEmbeddings').mockImplementation((filePath) => {
+      invoked.push(filePath)
+      return new Promise<void>((resolve) => {
+        settleHolder = resolve
+      })
+    })
+    try {
+      // One embed holds the only slot; the rest queue behind it.
+      writeQueue(DIR, files)
+      drainOnce(DIR)
+      expect(invoked).toEqual([files[0]])
+
+      // The download goes on hold, then the holder settles and wakes the queue.
+      embedHold.held = true
+      settleHolder!()
+      await pendingEmbeddings()
+      expect(invoked, 'a held download must not start any queued embed').toEqual([files[0]])
+    } finally {
+      embedHold.held = false
+      parseSpy.mockRestore()
+      embedSpy.mockRestore()
+    }
   })
 
   // Regression: the reset registered beside the slot counter cleared the counter and the waiter queue but not inFlightEmbeddings. A call queued behind the cap returns a promise whose only way to settle is the closure sitting in that queue, so discarding the queue orphaned the promise: its cleanup never ran, its map entry never cleared, and pendingEmbeddings() -- which waits on exactly those values -- never resolved. A later test awaiting it hung until the suite timeout, which reads as a flake rather than as this test leaving state behind. Drives the real drain path, same as the cap test above; only indexFileEmbeddings is mocked.
