@@ -290,6 +290,42 @@ describe('Perl adapter', () => {
     expect(names).not.toContain('fake')
   })
 
+  // HAND-DERIVED from perlop: whitespace may sit between `q` and its delimiter, and a comment is whitespace there (not checked against perl this run).
+  it('does not read a sub inside a q body whose delimiter comes after a comment line', () => {
+    const src = ['package Demo;', 'my $t = q', '# the body follows', '{ a # b', 'sub fake { 1 }', '};', 'sub real { 1 }', '1;'].join('\n')
+    const symbols = extractPerl(src, 'Demo.pm').symbols
+    const names = symbols.map((s) => s.name)
+    expect(names).toContain('Demo')
+    expect(names).not.toContain('fake')
+    expect(symbols.find((s) => s.name === 'real')).toMatchObject({ lineStart: 7, lineEnd: 7 })
+  })
+
+  // HAND-DERIVED: a `q` at a line end that is a method name (`->q`) or a hash key (`$h{q}`) is not a quote operator, so the next line's brace is code.
+  it('keeps a sub after $self->q at a line end whose next line starts with a brace', () => {
+    const src = ['package Demo;', 'sub uses_q {', '  my $r = $self->q', '  {', '}', 'sub real { 1 }', '1;'].join('\n')
+    const symbols = extractPerl(src, 'Demo.pm').symbols
+    expect(symbols.map((s) => s.name)).toContain('uses_q')
+    expect(symbols.find((s) => s.name === 'real')).toMatchObject({ lineStart: 6, lineEnd: 6 })
+  })
+
+  it('keeps a sub after a hash key q that ends its line with the next line a brace', () => {
+    const src = ['package Demo;', 'sub uses_hash {', '  my $v = $h{q}', '  {', '  }', '}', 'sub real { 1 }', '1;'].join('\n')
+    const symbols = extractPerl(src, 'Demo.pm').symbols
+    expect(symbols.find((s) => s.name === 'real')).toMatchObject({ lineStart: 7, lineEnd: 7 })
+  })
+
+  it('keeps a sub after a q => { hash entry, which is not a quote opener', () => {
+    const src = ['package Demo;', 'my %cfg = (', '  q => {', '    a => 1,', '  },', ');', 'sub real { 1 }', '1;'].join('\n')
+    const symbols = extractPerl(src, 'Demo.pm').symbols
+    expect(symbols.find((s) => s.name === 'real')).toMatchObject({ lineStart: 7, lineEnd: 7 })
+  })
+
+  it('keeps a sub after a q whose brace body is on the next line and closes on that line', () => {
+    const src = ['package Demo;', 'my $t = q', '{ plain }', 'sub real { 1 }', '1;'].join('\n')
+    const symbols = extractPerl(src, 'Demo.pm').symbols
+    expect(symbols.find((s) => s.name === 'real')).toMatchObject({ lineStart: 4, lineEnd: 4 })
+  })
+
   it('does not read a sub inside a multi-line quote-like body whose escaped brace would miscount the depth', () => {
     const src = ['package Demo;', 'my $t = q{ a \\} ', 'sub fake { 1 }', '};', 'sub real { 1 }', '1;'].join('\n')
     const names = extractPerl(src, 'Demo.pm').symbols.map((s) => s.name)

@@ -28,7 +28,9 @@ const BRACKET_OPENERS = '{(<['
 const TWO_BODY_OPS = new Set(['s', 'tr', 'y'])
 // A `q` family operator ending its line, whose opening delimiter comes on a later line (`my $t = q` then `{`). The q family only: a bare `s` or `y` at a line end is often a hash key.
 const QUOTE_OP_TAIL_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?)\s*$/
+// limit: m, s, tr, y at a line end are not openers revisit-when: a multi-line body of those hides a sub
 const BODY_OPENER_LINE_RE = /^\s*([{([<])/
+const BLANK_OR_COMMENT_LINE_RE = /^\s*(?:#.*)?$/
 
 /** Index just past the body that opens with the delimiter at `start`, `line.length` if it runs past this line. */
 function bodyEnd(line: string, start: number): number {
@@ -200,9 +202,13 @@ export function extractPerl(content: string, filePath: string): PerlResult {
     // The opener may begin the next non-blank line; the body is then counted from that line, and its zero starting depth is the opener's own.
     if (qOpen === null && QUOTE_OP_TAIL_RE.test(code)) {
       let j = i + 1
-      while (j < lines.length && (lines[j] ?? '').trim() === '') j++
+      while (j < lines.length && BLANK_OR_COMMENT_LINE_RE.test(lines[j] ?? '')) j++
       const opener = BODY_OPENER_LINE_RE.exec(lines[j] ?? '')
-      if (opener !== null) qOpen = { open: opener[1]!, depth: 0 }
+      // The blank and comment lines between are skipped, so the zero depth is not closed by them before the opener line counts.
+      if (opener !== null) {
+        qOpen = { open: opener[1]!, depth: 0 }
+        i = j - 1
+      }
     }
   }
 
