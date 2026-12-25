@@ -330,16 +330,17 @@ export function outlineXml(xmlText: string, opts: { maxDepth?: number } = {}): X
 
     const children: XmlOutlineElement[] = []
     if (currentDepth < maxDepth) {
-      const tagCounts: Record<string, number> = {}
+      // Maps, not plain objects: a tag named constructor or toString would read an inherited property as its count.
+      const tagCounts = new Map<string, number>()
       for (const child of node.children) {
-        tagCounts[child.tag] = (tagCounts[child.tag] || 0) + 1
+        tagCounts.set(child.tag, (tagCounts.get(child.tag) ?? 0) + 1)
       }
 
-      const seenByTag: Record<string, number> = {}
+      const seenByTag = new Map<string, number>()
       for (const child of node.children) {
-        const count = tagCounts[child.tag] || 0
-        const seen = seenByTag[child.tag] || 0
-        seenByTag[child.tag] = seen + 1
+        const count = tagCounts.get(child.tag) ?? 0
+        const seen = seenByTag.get(child.tag) ?? 0
+        seenByTag.set(child.tag, seen + 1)
         if (count > 5 && seen >= 3) {
           if (seen === 3) {
             children.push({
