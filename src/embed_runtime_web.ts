@@ -111,7 +111,8 @@ async function placeWasmBinary(host: WebRuntimeHost): Promise<Uint8Array> {
     `Downloading the embedding runtime, once (onnxruntime-web ${version} from registry.npmjs.org, ` +
       `${Math.round(ORT_WEB_TARBALL.bytes / 1024 / 1024)} MB, keeping its ${Math.round(wasm.bytes / 1024 / 1024)} MB ${wasm.name}) into ${dir}`,
   )
-  const archive = path.join(dir, ORT_WEB_TARBALL.name)
+  // Per process: the finally below deletes this archive, so a second process sharing the directory must not own the same name.
+  const archive = path.join(dir, `${ORT_WEB_TARBALL.name}.${process.pid}.part`)
   try {
     await downloadPinned(tarballUrl(), ORT_WEB_TARBALL, archive)
     await extractTarMember(archive, TARBALL_MEMBER, wasm, target)

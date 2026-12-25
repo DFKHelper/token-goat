@@ -301,6 +301,33 @@ describe('Pascal adapter', () => {
   })
 })
 
+describe('Pascal procedural-type fields', () => {
+  // HAND-DERIVED from the Free Pascal reference (procedural types: `name: procedure of object;` declares a field whose type is a procedure, not a method): the field declares no routine, and the method after it is still indexed.
+  it('a class field typed as a procedure of object is not indexed as a method, and the method after it is', () => {
+    const src = [
+      'unit U;',
+      'interface',
+      'type',
+      '  TNotify = class',
+      '  private',
+      '    FOnX: procedure of object;',
+      '  public',
+      '    procedure Next;',
+      '  end;',
+      'implementation',
+      'procedure TNotify.Next;',
+      'begin',
+      'end;',
+      'end.',
+      '',
+    ].join('\n')
+    const r = extractPascal(src, 'U.pas')
+    expect(r.symbols.filter((s) => s.kind === 'method').map((s) => s.name)).toEqual(['Next'])
+    const next = r.symbols.find((s) => s.name === 'Next' && s.kind === 'method')
+    expect([next?.lineStart, next?.lineEnd, next?.parent]).toEqual([11, 13, 'TNotify'])
+  })
+})
+
 describe('MATLAB adapter', () => {
   it('reads the classdef fixture: properties, events and methods under the class, with no end-as-index or comment-block confusion', () => {
     const r = extractMatlab(fixture('Sample_classdef.m'), 'Motor.m')
