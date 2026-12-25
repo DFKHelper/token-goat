@@ -54,7 +54,7 @@ vi.mock('../src/util.js', async (importOriginal) => {
 
 const _testConfigPath = tempConfigPath('tg-cfgcmd-test.toml')
 
-import { cmdConfig, cmdProject, cmdCompactDoc, cmdHistory, cmdFetchImage } from '../src/config_commands.js'
+import { cmdConfig, cmdProject, cmdCompactDoc, cmdHistory, cmdFetchImage, isStaleBlockedRoot } from '../src/config_commands.js'
 import { globalDbPath } from '../src/constants.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
@@ -931,7 +931,17 @@ describe('cmdConfig set warns when an active env var shadows the write', () => {
 
 // ── config set against a corrupt config.toml (#249 regression) ──────────────
 
+// Removes every backup of the test config a test left behind. Backups never overwrite each other, so one left over would send the next backup to a later name.
+const removeConfigBackups = (): void => {
+  const dir = path.dirname(_testConfigPath)
+  for (const n of fs.readdirSync(dir)) {
+    if (n.startsWith(`${path.basename(_testConfigPath)}.bak`)) fs.rmSync(path.join(dir, n), { force: true })
+  }
+}
+
 describe('cmdConfig set backs up a corrupt config.toml instead of silently clobbering it', () => {
+  afterEach(removeConfigBackups)
+
   it('copies the unreadable original to config.toml.bak, warns on stderr, and still applies the requested set', () => {
     const corruptContent = 'this is not [ valid toml ===\n'
     fs.writeFileSync(_testConfigPath, corruptContent, 'utf8')
@@ -1429,6 +1439,79 @@ describe('cmdProject prune', () => {
     invalidateConfigCache()
     const after = loadConfig()
     expect(after.worker.blocked_roots).toContain(fake)
+  })
+})
+
+// ── project exclude and prune against an unparsed config.toml ───────────────
+
+describe('project exclude and prune leave an unparsed config.toml as it is', () => {
+  const corrupt = 'this is not [ valid toml ===\ncompact_assist.enabled = false\n'
+  afterEach(removeConfigBackups)
+
+  it('project exclude refuses, backs the file up, and leaves it byte-identical', () => {
+    fs.writeFileSync(_testConfigPath, corrupt, 'utf8')
+    invalidateConfigCache()
+    expect(() => cmdProject({ action: 'exclude', pathArg: path.join(tmpHome, 'private') })).toThrow(/failed to parse/)
+    expect(fs.readFileSync(_testConfigPath, 'utf8')).toBe(corrupt)
+    expect(fs.readFileSync(`${_testConfigPath}.bak`, 'utf8')).toBe(corrupt)
+  })
+
+  it('project prune refuses the same way when it would remove a root', () => {
+    fs.writeFileSync(_testConfigPath, corrupt, 'utf8')
+    invalidateConfigCache()
+    expect(() => cmdProject({ action: 'prune' })).toThrow(/failed to parse/)
+    expect(fs.readFileSync(_testConfigPath, 'utf8')).toBe(corrupt)
+  })
+
+  it('a second unparsed config gets its own backup and the first backup survives', () => {
+    const second = 'another broken = [\n'
+    fs.writeFileSync(_testConfigPath, corrupt, 'utf8')
+    invalidateConfigCache()
+    expect(() => cmdProject({ action: 'prune' })).toThrow(/failed to parse/)
+    fs.writeFileSync(_testConfigPath, second, 'utf8')
+    invalidateConfigCache()
+    expect(() => cmdProject({ action: 'prune' })).toThrow(/failed to parse/)
+    const dir = path.dirname(_testConfigPath)
+    const contents = fs.readdirSync(dir)
+      .filter((n) => n.startsWith(`${path.basename(_testConfigPath)}.bak`))
+      .map((n) => fs.readFileSync(path.join(dir, n), 'utf8'))
+    expect(contents).toHaveLength(2)
+    expect(contents).toContain(corrupt)
+    expect(contents).toContain(second)
+  })
+
+  it('project prune with nothing to remove does not rewrite config.toml', () => {
+    const cfg = loadPersistedConfig()
+    cfg.worker.blocked_roots = [tmpHome]
+    saveConfig(cfg)
+    fs.appendFileSync(_testConfigPath, '# written by hand\n', 'utf8')
+    invalidateConfigCache()
+    cmdProject({ action: 'prune' })
+    expect(fs.readFileSync(_testConfigPath, 'utf8')).toContain('# written by hand')
+  })
+
+  it('project prune names each root it removes', () => {
+    const gone = path.join(path.parse(tmpHome).root, 'tg-no-such-root', 'gone')
+    const cfg = loadPersistedConfig()
+    cfg.worker.blocked_roots = [tmpHome, gone]
+    saveConfig(cfg)
+    invalidateConfigCache()
+    cmdProject({ action: 'prune' })
+    expect(captured()).toContain(gone)
+  })
+})
+
+describe('isStaleBlockedRoot', () => {
+  const gone = path.join(path.parse(process.cwd()).root, 'tg-gone-root', 'proj')
+  const drive = path.parse(gone).root
+  it('treats a root missing from a present drive as stale', () => {
+    expect(isStaleBlockedRoot(gone, (p) => p === drive)).toBe(true)
+  })
+  it('keeps a root whose drive is missing, since an unplugged drive looks the same', () => {
+    expect(isStaleBlockedRoot(gone, () => false)).toBe(false)
+  })
+  it('keeps a root that exists', () => {
+    expect(isStaleBlockedRoot(gone, () => true)).toBe(false)
   })
 })
 

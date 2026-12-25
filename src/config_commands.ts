@@ -28,6 +28,72 @@ import { levenshteinDistance } from './util_suggest.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { assertReadAllowed } from './read_deny.js'
 
+type PersistedConfig = Parameters<typeof saveConfig>[0]
+
+/** Whether a blocked root is gone for good. A root missing while its drive is present was deleted. A root whose drive is missing too may sit on an unplugged or unmounted drive, and pruning it would drop its privacy exclusion for good, so it is kept. `exists` is injectable so the drive case runs without a real unplugged drive. */
+export function isStaleBlockedRoot(root: string, exists: (p: string) => boolean = (p) => fs.existsSync(p)): boolean {
+  try {
+    if (exists(root)) return false
+    return exists(path.parse(root).root)
+  } catch {
+    return false
+  }
+}
+
+function splitBlockedRoots(roots: readonly string[]): { before: string[]; remaining: string[]; stale: string[] } {
+  const stale = roots.filter((r) => isStaleBlockedRoot(r))
+  return { before: [...roots], remaining: roots.filter((r) => !stale.includes(r)), stale }
+}
+
+/** Copies an unparsed config.toml to the first `.bak`, `.bak.1`, ... suffix no earlier backup holds, so a second corrupt file never overwrites the first backup. Returns the suffix, or null when no copy could be made. */
+function backupUnparsedConfig(): string | null {
+  const src = configPath()
+  for (let n = 0; ; n++) {
+    const suffix = n === 0 ? '.bak' : `.bak.${n}`
+    try {
+      fs.copyFileSync(src, `${src}${suffix}`, fs.constants.COPYFILE_EXCL)
+      return suffix
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return null
+    }
+  }
+}
+
+/** The one load, lock, backup, warning and save path for a `config.toml` writer. `mutate` edits the persisted config and says whether it changed; nothing is written unless it did. An unparsed file is copied aside first. With `refuseUnparsed` the command stops there and the file stays as it is; otherwise the save goes ahead from defaults after a warning, as `config set` always has. */
+function mutatePersistedConfig<T>(
+  opts: { label: string; explicitKeys?: readonly string[]; refuseUnparsed: boolean },
+  mutate: (cfg: PersistedConfig) => { changed: boolean; result: T },
+): T {
+  const configDir = path.dirname(configPath())
+  // Must exist before the lock file itself can be created (writeFileSync 'wx' throws ENOENT, not EEXIST, against a missing directory -- withFileLock treats that as "can't lock at all" and silently falls back to running unprotected, defeating the lock entirely on a machine that has never run a config writer before).
+  ensureDirSync(configDir)
+  const lockPath = path.join(configDir, '.config.lock')
+  const applyUnderLock = (): { changed: boolean; result: T } => {
+    const cfg = loadPersistedConfig()
+    // loadPersistedConfig() falls back to defaults on a parse failure exactly like it does for a missing file, so a save here would replace a corrupt-but-possibly-hand-edited config.toml with defaults plus this one change. Copy the original aside first, and refuse outright when the command asked for that.
+    const parseErr = getLastConfigParseError()
+    if (parseErr !== null) {
+      const suffix = backupUnparsedConfig()
+      const where = suffix === null ? 'the original could not be copied aside' : `the original is backed up next to it as config.toml${suffix}`
+      if (opts.refuseUnparsed) {
+        throw new CliError(`${displaySafeText(opts.label)}: config.toml failed to parse (${parseErr}); ${where}. Nothing was changed. Fix or remove config.toml, then run this again.`)
+      }
+      emitErr(`${displaySafeText(opts.label)}: warning: config.toml failed to parse (${parseErr}); ${where} and rewriting it from defaults`)
+    }
+    // Test-only seam: widens the load->save window so a regression test can deterministically force a second concurrent writer to land its own load+save inside it, instead of relying on OS process-start jitter to (unreliably) produce a collision. No-op unless a test explicitly sets this env var; never set in normal operation.
+    const testDelayMs = Number(process.env['TOKEN_GOAT_TEST_RMW_DELAY_MS'] ?? '')
+    if (Number.isFinite(testDelayMs) && testDelayMs > 0) sleepSync(testDelayMs)
+    const outcome = mutate(cfg)
+    if (outcome.changed) saveConfigSafe(cfg, opts.explicitKeys)
+    return outcome
+  }
+  // Same reasoning and value as session_store.ts's saveSessionState (see LOCK_WAIT_MS_HARDENED's docstring in util.ts): the default withFileLock budget can plausibly be missed under real machine load with no lock holder actually stuck, and falling back to an unprotected write on that miss would reintroduce the exact clobber this lock exists to prevent.
+  const lockResult = withFileLock(lockPath, applyUnderLock, { waitMs: LOCK_WAIT_MS_HARDENED })
+  const outcome = lockResult === undefined ? applyUnderLock() : lockResult
+  invalidateConfigCache()
+  return outcome.result
+}
+
 /** Ensure the config parent directory exists then call saveConfig. */
 function saveConfigSafe(cfg: Parameters<typeof saveConfig>[0], explicitKeys: readonly string[] = []): void {
   ensureDirSync(path.dirname(configPath()))
@@ -296,21 +362,8 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
     const value = opts.value
     const parts = key.split('.')
     // The load->mutate->save below is a genuine read-modify-write: two concurrent `config set` calls (even on different keys) can each load the pre-update file, mutate their own in-memory copy, and save -- whichever save lands last silently clobbers the other's change, with no error. A short-lived lockfile around just this section serializes concurrent setters, same pattern as session_store.ts's saveSessionState. Losing the race to acquire the lock in time falls back to the old unprotected read-modify-write instead of dropping the update outright.
-    const applySet = (): unknown => {
-      const cfg = loadPersistedConfig() as unknown as Record<string, unknown>
-      // loadPersistedConfig() falls back to defaults on a parse failure exactly like it does for a missing file, so without this check the save below would silently clobber a corrupt-but-possibly-hand-edited config.toml with defaults + this one key, destroying whatever was recoverable in it. Back up the original bytes first so nothing is lost.
-      const parseErrAtLoad = getLastConfigParseError()
-      if (parseErrAtLoad !== null) {
-        try {
-          fs.copyFileSync(configPath(), `${configPath()}.bak`)
-          emitErr(`config set: warning: config.toml failed to parse (${parseErrAtLoad}); backed up the original to config.toml.bak and rewriting it from defaults`)
-        } catch {
-          // best-effort — e.g. the file vanished between load and copy; proceed with the set regardless, since refusing outright would leave the user unable to fix a corrupt config via `config set` at all.
-        }
-      }
-      // Test-only seam: widens the load->save window so a regression test can deterministically force a second concurrent `config set` to land its own load+save inside it, instead of relying on OS process-start jitter to (unreliably) produce a collision. No-op unless a test explicitly sets this env var; never set in normal operation.
-      const testDelayMs = Number(process.env['TOKEN_GOAT_TEST_RMW_DELAY_MS'] ?? '')
-      if (Number.isFinite(testDelayMs) && testDelayMs > 0) sleepSync(testDelayMs)
+    const coerced = mutatePersistedConfig({ label: 'config set', explicitKeys: [key], refuseUnparsed: false }, (typed) => {
+      const cfg = typed as unknown as Record<string, unknown>
       const ref = walkParent(cfg, parts)
       if (!ref) {
         throw new Error(`key not found: ${echoedValue(key)}${didYouMeanKeySuffix(key)}`)
@@ -339,16 +392,8 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
           throw new Error(`config set: ${key} = ${echoedValue(coercedValue)} is not valid; must be one of: ${allowed.join(', ')}`)
         }
       }
-      saveConfigSafe(cfg as unknown as Parameters<typeof saveConfig>[0], [key])
-      return coercedValue
-    }
-    // Must exist before the lock file itself can be created (writeFileSync 'wx' throws ENOENT, not EEXIST, against a missing directory -- withFileLock treats that as "can't lock at all" and silently falls back to running unprotected, defeating the lock entirely on a machine that has never run `config set` before).
-    ensureDirSync(path.dirname(configPath()))
-    const lockPath = path.join(path.dirname(configPath()), '.config.lock')
-    // Same reasoning and value as session_store.ts's saveSessionState (see LOCK_WAIT_MS_HARDENED's docstring in util.ts): the default withFileLock budget can plausibly be missed under real machine load with no lock holder actually stuck, and falling back to an unprotected write on that miss would reintroduce the exact clobber this lock exists to prevent.
-    const lockResult = withFileLock(lockPath, applySet, { waitMs: LOCK_WAIT_MS_HARDENED })
-    const coerced = lockResult === undefined ? applySet() : lockResult
-    invalidateConfigCache()
+      return { changed: true, result: coercedValue }
+    })
     // The write above only ever touches the env-free persisted config, so if any higher layer overrides this same key, loadConfig() (env- and project-layered, same as `get`/`list`) keeps returning that layer's value instead of what was just saved — surface the shadowing here or the user is told the change succeeded when it has no runtime effect.
     //
     // All four warnings below resolve through the one helper `get`/`list`/`validate` use, so no command re-decides attribution on its own. That is what keeps two properties true at once: a variable is named only when it is actually present in the environment (an unset one used to get named via a `?? envOverrides[0]` fallback, sending the reader after something that did not exist), and a layer whose value was clamped or rejected still reports as shadowing, because it is -- `_buildConfig` merges project over global and validates the merged result, so the save is every bit as much a no-op as in the clean case, just with a different value winning. Those states name both values, so the reader is never told to look for a 4321 that `config get` reports as 1000.
@@ -495,20 +540,23 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
       throw new CliError('project exclude requires a path argument')
     }
     const target = path.resolve(opts.pathArg)
-    const cfg = loadPersistedConfig()
     // Fold both sides through the same normalizePath+foldPath pipeline isUnderBlockedRoot uses, or a differently-cased re-exclude of the same physical directory on a case-insensitive filesystem (Windows/macOS) silently adds a duplicate blocked_roots entry instead of hitting the "Already excluded" short-circuit -- blocking itself still worked (isUnderBlockedRoot already folds), but the persisted list was meant to be deduplicated and wasn't.
     const targetFolded = foldPath(normalizePath(target))
-    if (cfg.worker.blocked_roots.some((r) => foldPath(normalizePath(r)) === targetFolded)) {
+    const { added, blocked_roots } = mutatePersistedConfig({ label: 'project exclude', refuseUnparsed: true }, (cfg) => {
+      if (cfg.worker.blocked_roots.some((r) => foldPath(normalizePath(r)) === targetFolded)) {
+        return { changed: false, result: { added: false, blocked_roots: cfg.worker.blocked_roots } }
+      }
+      cfg.worker.blocked_roots = [...cfg.worker.blocked_roots, target]
+      return { changed: true, result: { added: true, blocked_roots: cfg.worker.blocked_roots } }
+    })
+    if (!added) {
       emit(`Already excluded: ${target}`)
       return
     }
-    cfg.worker.blocked_roots = [...cfg.worker.blocked_roots, target]
-    saveConfigSafe(cfg)
-    invalidateConfigCache()
     // Excluding a path has to mean it is not readable, not merely that it will not be indexed again. Anything already indexed under it stays queryable through `symbol` forever otherwise, which is the opposite of what someone excluding a directory of credentials is asking for.
     const purged = pruneBlockedRoot(target)
     if (opts.json === true) {
-      emit(displaySafeJson({ excluded: target, purgedFromIndex: purged.length, blocked_roots: cfg.worker.blocked_roots }))
+      emit(displaySafeJson({ excluded: target, purgedFromIndex: purged.length, blocked_roots }))
       return
     }
     emit(`Excluded: ${target}`)
@@ -519,13 +567,16 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
   }
 
   if (action === 'prune') {
-    const cfg = loadPersistedConfig()
-    const before = cfg.worker.blocked_roots
-    const after = before.filter((r) => {
-      try { return fs.existsSync(r) } catch { return false }
-    })
-    const removed = before.length - after.length
-    const stale = before.filter((r) => !after.includes(r))
+    // The real run takes the config lock and rewrites blocked_roots before any index row goes, so an unparsed config stops the command with the index untouched. A dry run only reads.
+    const pruned = opts.dryRun === true
+      ? splitBlockedRoots(loadPersistedConfig().worker.blocked_roots)
+      : mutatePersistedConfig({ label: 'project prune', refuseUnparsed: true }, (cfg) => {
+          const split = splitBlockedRoots(cfg.worker.blocked_roots)
+          if (split.stale.length > 0) cfg.worker.blocked_roots = split.remaining
+          return { changed: split.stale.length > 0, result: split }
+        })
+    const { before, remaining: after, stale } = pruned
+    const removed = stale.length
     // System-temp-dir indexed files (scratch checkouts, ad hoc debugging copies -- see isUnderSystemTemp's docstring) are a second, independent kind of staleness from the blocked_roots existence check above: pruned by content of the `files` table itself, not by whether a config-listed root still exists on disk.
     const staleTempFiles = findSystemTempFiles()
     // A third and fourth kind of staleness, both owned by sweepKnownRoots: file rows whose file was deleted under a root that is still very much alive, and embedding chunks whose `files` row is already gone. Neither of the checks above can see either -- one reads the config's blocked_roots list and the other enumerates the system temp dir -- so before this call the only thing that ever reclaimed them was the worker daemon's own sweep, on a 24-hour cadence, and `project prune` answered "Nothing to do" against an index that had plenty to do. Calling the sweep rather than restating its rules here is what keeps the one-off command and the daemon from drifting apart.
@@ -573,9 +624,6 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
       return
     }
 
-    cfg.worker.blocked_roots = after
-    saveConfigSafe(cfg)
-    invalidateConfigCache()
     const prunedTempFiles = pruneSystemTempFiles()
     const prunedOrphanChunks = sweep.prunedOrphanChunkPaths
     const prunedOrphanVectors = sweep.prunedOrphanVectors
@@ -584,6 +632,7 @@ export function cmdProject(opts: { action: string; pathArg?: string; json?: bool
       return
     }
     emit(`Pruned ${countNoun(removed, 'stale root')}. Remaining: ${after.length}`)
+    for (const r of stale) emit(`  removed: ${r}`)
     emit(`Pruned ${countNoun(prunedTempFiles.length, 'stale indexed temp-dir file')}.`)
     emit(`Pruned orphaned embedding chunks for ${countNoun(prunedOrphanChunks.length, 'file')}.`)
     emit(`Pruned ${countNoun(prunedOrphanVectors, 'orphaned embedding vector')}.`)
