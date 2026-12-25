@@ -261,6 +261,9 @@ describe('an environment variable that reopens a project-locked security setting
     ['image_shrink.max_image_pixels', 'TOKEN_GOAT_MAX_IMAGE_PIXELS', '999999999', 'replaced'],
     ['indexing.max_db_size_mb', 'TOKEN_GOAT_INDEXING_MAX_DB_SIZE_MB', '2000', 'replaced'],
     ['indexing.auto_reclaim_embeddings', 'TOKEN_GOAT_INDEXING_AUTO_RECLAIM_EMBEDDINGS', 'true', 'replaced'],
+    ['bash_compress.cache_max_file_count', 'TOKEN_GOAT_BASH_CACHE_MAX_FILES', '1', 'replaced'],
+    ['bash_compress.cache_max_bytes', 'TOKEN_GOAT_BASH_CACHE_MAX_BYTES', '1048576', 'replaced'],
+    ['bash_compress.cache_max_bytes_per_output', 'TOKEN_GOAT_BASH_CACHE_MAX_BYTES_PER_OUTPUT', '1048576', 'replaced'],
     // Neither form of hook command is the weaker one (both run the same shipped code, and the native binary's copy lives in the user's own data directory), so this is reported whenever it is set, like the folds above.
     ['hooks.native', 'TOKEN_GOAT_NATIVE_HOOKS', '0', 'replaced'],
   ]

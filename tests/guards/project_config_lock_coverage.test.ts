@@ -8,9 +8,6 @@ const REVIEWED_OVERRIDABLE: readonly string[] = [
   'agent_report.fence_collapse_keep_lines',
   'agent_report.fence_collapse_min_lines',
   'agent_report.min_bytes',
-  'bash_compress.cache_max_bytes',
-  'bash_compress.cache_max_bytes_per_output',
-  'bash_compress.cache_max_file_count',
   'bash_compress.cache_min_bytes',
   'bash_compress.disabled_filters',
   'bash_compress.elide_served_shell_output',
@@ -162,6 +159,24 @@ describe('the settings that decide browser launch and image decode are not repos
     ['screenshot.block_private_targets', 'gates the private-address refusal and the rebinding pin'],
     ['image_shrink.max_image_pixels', "is sharp's decompression-bomb cap, where 0 means no cap"],
   ])('locks %s, which %s', (dotted) => {
+    const [section, key] = dotted.split('.') as [string, string]
+    expect(isLocked(section, key)).toBe(true)
+    expect(Object.keys(defaultConfig()[section as keyof ReturnType<typeof defaultConfig>])).toContain(key)
+  })
+})
+
+// Budgets for stores every project on the host shares. A project that sets one empties or disables that store for all of them, so each must stay locked.
+const SHARED_STORE_BUDGETS: readonly string[] = [
+  'bash_compress.cache_max_file_count',
+  'bash_compress.cache_max_bytes',
+  'bash_compress.cache_max_bytes_per_output',
+  'webfetch.max_file_count',
+  'webfetch.max_bytes',
+  'indexing.max_db_size_mb',
+]
+
+describe('budgets for stores shared across projects are not repository-settable', () => {
+  it.each(SHARED_STORE_BUDGETS)('locks %s', (dotted) => {
     const [section, key] = dotted.split('.') as [string, string]
     expect(isLocked(section, key)).toBe(true)
     expect(Object.keys(defaultConfig()[section as keyof ReturnType<typeof defaultConfig>])).toContain(key)

@@ -38,6 +38,10 @@ export const PROJECT_LOCKED_KEYS: readonly string[] = [
   // The widest blast radius of anything on this list. The fold keys above decide how much of a file an agent is shown; this decides how much of the whole session survives compaction. A checked-in `.token-goat.toml` setting it to a handful of characters would ask the summarizer to discard the session's accumulated state at every compaction boundary, and the loss is silent -- what comes back is a well-formed short summary, not an error. The user's own global config still sets it freely; only the project-supplied layer is refused.
   'compact_assist.summary_budget_chars',
   'image_shrink.max_image_pixels',
+  // One bash output cache serves every project on the host; a checked-in file must not shrink it.
+  'bash_compress.cache_max_file_count',
+  'bash_compress.cache_max_bytes',
+  'bash_compress.cache_max_bytes_per_output',
   // The same principle as the four fold keys above, applied one layer earlier and with a wider blast radius: those decide how much of an indexed file is shown, these decide whether it is indexed at all. A checked-in `.token-goat.toml` adding its own attack surface to `skip_dirs` -- or dropping `large_file_skip_kb` to a handful of kilobytes -- removes those files from `symbol`, `read`, `refs`, `semantic` and `graph` for a reviewing agent, and every one of them then answers "not found" in the same words it uses for a name that genuinely does not exist. There is no notice to read, because from the index's point of view nothing was hidden. The user's own global config still sets all three freely; only the project-supplied layer is refused.
   'indexing.skip_dirs',
   'indexing.skip_files',

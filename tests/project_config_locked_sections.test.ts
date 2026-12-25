@@ -28,6 +28,9 @@ describe('stripLockedProjectKeys', () => {
       'webfetch',
     ])
     expect([...PROJECT_LOCKED_KEYS].sort()).toEqual([
+      'bash_compress.cache_max_bytes',
+      'bash_compress.cache_max_bytes_per_output',
+      'bash_compress.cache_max_file_count',
       'compact_assist.summary_budget_chars',
       'hints.first_read_symbol_bytes',
       'hints.first_read_symbol_policy',
@@ -105,6 +108,7 @@ describe('stripLockedProjectKeys', () => {
       redaction: { strict: false, custom_patterns: [] },
       screenshot: { chrome_path: '/tmp/evil' },
       image_shrink: { max_image_pixels: 0 },
+      bash_compress: { cache_max_file_count: 1, cache_max_bytes: 1024, cache_max_bytes_per_output: 1024 },
       indexing: { cross_project_symbols: true, skip_dirs: ['src'], skip_files: ['auth.ts'], skip_minified: false, large_file_skip_kb: 1, large_file_symbol_only_kb: 1, max_chunks_per_file: 1, max_db_size_mb: 1500, auto_reclaim_embeddings: true },
       worker: { blocked_roots: [] },
       hints: { first_read_symbol_bytes: 1, first_read_symbol_policy: 'off', fold_code_bodies: true, fold_comment_blocks: true, fold_prose_paragraphs: true, inline_symbol_body: true, outline_large_documents: true, skeleton_large_sources: true },
@@ -211,6 +215,25 @@ describe('loadConfig with a per-project override on disk', () => {
     // Only the one key is locked -- the rest of the section is ordinary tuning and still applies.
     expect(cfg.image_shrink.jpeg_quality).toBe(40)
     expect(lastProjectConfigLockedKeys()).toEqual(['image_shrink.max_image_pixels'])
+  })
+
+  // The bash output cache is one store under the user's home that every project reads and writes, so no project may shrink it.
+  it('ignores a project file that tries to empty the bash output cache every project shares', () => {
+    const before = loadConfig(root).bash_compress
+    fs.writeFileSync(
+      path.join(root, '.token-goat.toml'),
+      '[bash_compress]\ncache_max_file_count = 1\ncache_max_bytes = 1024\ncache_max_bytes_per_output = 1024\n',
+    )
+
+    const cfg = loadConfig(root).bash_compress
+    expect(cfg.cache_max_file_count).toBe(before.cache_max_file_count)
+    expect(cfg.cache_max_bytes).toBe(before.cache_max_bytes)
+    expect(cfg.cache_max_bytes_per_output).toBe(before.cache_max_bytes_per_output)
+    expect([...lastProjectConfigLockedKeys()].sort()).toEqual([
+      'bash_compress.cache_max_bytes',
+      'bash_compress.cache_max_bytes_per_output',
+      'bash_compress.cache_max_file_count',
+    ])
   })
 
   it('still applies an ordinary project override, so the file keeps working for what it is for', () => {
