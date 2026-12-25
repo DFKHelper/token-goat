@@ -223,6 +223,8 @@ export function isPrivateIpv6Groups(groups: readonly number[]): boolean {
   if (g(0) === 0x0064 && g(1) === 0xff9b && groups.slice(2, 6).every((v) => v === 0)) {
     return isPrivateIpv4Octets(g(6) >> 8, g(6) & 0xff, g(7) >> 8) // well-known NAT64 prefix, RFC 6052
   }
+  // limit: 64:ff9b:1::/48 (RFC 8215) blocked whole, embedded IPv4 not decoded revisit-when: layout verified
+  if (g(0) === 0x0064 && g(1) === 0xff9b && g(2) === 0x0001) return true
   if ((g(0) & 0xfe00) === 0xfc00) return true // fc00::/7 unique local
   if ((g(0) & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
   if ((g(0) & 0xffc0) === 0xfec0) return true // fec0::/10 deprecated site-local, RFC 3879
