@@ -1473,7 +1473,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         if (containing !== undefined) {
           // A prior overlapping range only proves this span was served before, never that it still matches disk: an edit outside this session (another tool, another process, the user's own editor) can land between the two reads with nothing here to observe it. Reuse the same snapshot-fingerprint mechanism the whole-file "unchanged since last read" check above relies on rather than trusting the recorded range alone; only a confirmed byte-for-byte match denies.
           const snapDiff = snapshotDiffOnce()
-          const denyRangeReread =(): HookOutput => {
+          const denyRangeReread = (): HookOutput => {
             markHintShown(fileRereadDenyKey)
             lockReadRange(rangeKey, [start, end], rangeIdentity ?? statIdentity(normalized))
             const blocked = counterfactualCredit(rereadCreditBasis)
