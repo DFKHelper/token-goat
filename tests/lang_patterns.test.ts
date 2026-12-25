@@ -140,8 +140,33 @@ describe('isInBuildDir', () => {
     '/project/package.json',
     '/project/README.md',
     '/project/node_modules/foo/index.js',
+    '/project/pkg/my_utils/x.go',
+    '/project/pkg/api_v2/x.go',
   ])('does not flag %s as inside a build dir', (p) => {
     expect(isInBuildDir(p)).toBe(false)
+  })
+
+  // CAPTURE: `go tool dist list` from Go 1.27.4 (go1.27.4), 47 pairs, copied verbatim; each names a pkg/ archive folder once `/` becomes `_`.
+  const GO_DIST_PAIRS = [
+    'aix/ppc64', 'android/386', 'android/amd64', 'android/arm', 'android/arm64', 'darwin/amd64', 'darwin/arm64',
+    'dragonfly/amd64', 'freebsd/386', 'freebsd/amd64', 'freebsd/arm', 'freebsd/arm64', 'illumos/amd64', 'ios/amd64',
+    'ios/arm64', 'js/wasm', 'linux/386', 'linux/amd64', 'linux/arm', 'linux/arm64', 'linux/loong64', 'linux/mips',
+    'linux/mips64', 'linux/mips64le', 'linux/mipsle', 'linux/ppc64', 'linux/ppc64le', 'linux/riscv64', 'linux/s390x',
+    'netbsd/386', 'netbsd/amd64', 'netbsd/arm', 'netbsd/arm64', 'openbsd/386', 'openbsd/amd64', 'openbsd/arm',
+    'openbsd/arm64', 'openbsd/ppc64', 'openbsd/riscv64', 'plan9/386', 'plan9/amd64', 'plan9/arm', 'solaris/amd64',
+    'wasip1/wasm', 'windows/386', 'windows/amd64', 'windows/arm64',
+  ]
+
+  it.each(GO_DIST_PAIRS)('detects the pkg/ archive folder of %s', (pair) => {
+    expect(isInBuildDir(`/project/pkg/${pair.replace('/', '_')}/x.a`)).toBe(true)
+  })
+
+  it.each([
+    '/project/pkg/windows_arm64_race/x.a',
+    '/project/pkg/linux_amd64_shared/libfoo.so',
+    '/project/pkg/darwin_arm64_dynlink/x.a',
+  ])('detects the install-suffixed archive folder in %s', (p) => {
+    expect(isInBuildDir(p)).toBe(true)
   })
 
   it('does not treat node_modules as a build dir (handled separately)', () => {

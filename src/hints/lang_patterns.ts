@@ -80,8 +80,8 @@ const BUILD_DIR_NAMES: ReadonlySet<string> = new Set([
   'obj',
 ])
 
-/** Go's compiled package archive folder names, e.g. `linux_amd64`, that sit under `pkg/`. */
-const GO_PKG_ARCH_DIR = /^[a-z0-9]+_[a-z0-9]+$/i
+// limit: Go 1.27.4 GOOS_GOARCH pairs plus install suffixes; revisit-when: a Go release adds a pair.
+const GO_PKG_ARCH_DIR = /^(?:aix_ppc64|android_(?:386|amd64|arm|arm64)|darwin_(?:amd64|arm64)|dragonfly_amd64|freebsd_(?:386|amd64|arm|arm64)|illumos_amd64|ios_(?:amd64|arm64)|js_wasm|linux_(?:386|amd64|arm|arm64|loong64|mips|mips64|mips64le|mipsle|ppc64|ppc64le|riscv64|s390x)|netbsd_(?:386|amd64|arm|arm64)|openbsd_(?:386|amd64|arm|arm64|ppc64|riscv64)|plan9_(?:386|amd64|arm)|solaris_amd64|wasip1_wasm|windows_(?:386|amd64|arm64))(?:_(?:race|msan|asan|shared|dynlink))*$/i
 
 /** Extensions that are always generated and never useful to read. Note: .map (source maps) and .d.ts (type declarations) are only generated inside build/dist dirs; they are handled by isGeneratedFile() rather than by an unconditional extension check. */
 const ALWAYS_GENERATED_EXTS: ReadonlySet<string> = new Set([
