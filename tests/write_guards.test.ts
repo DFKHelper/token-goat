@@ -116,7 +116,18 @@ describe('negative-constraint and shell safety guards', () => {
     expect(findCommitMessageViolation('git status --short; echo gpt-4o')).toBeNull()
   })
 
-  // HAND-DERIVED: a prose mention may pass its identical retry; a model name on a trailer line never does.
+  // HAND-DERIVED: a prose mention may pass its identical retry; a model name on a trailer line, whichever mention comes first, never does.
+  it('refuses a trailer model on every retry even after a prose mention', () => {
+    const trailerFirstLine = findWriteSafetyViolation('/repo/.git/COMMIT_EDITMSG', 'feat: support gpt-4o\n\nCo-Authored-By: claude-sonnet-4 <noreply@example.invalid>\n')
+    expect(trailerFirstLine).toMatchObject({ rule: 'model-name-in-commit' })
+    expect(trailerFirstLine?.retryPasses).toBeUndefined()
+    const command = findCommitMessageViolation('git commit -m "feat: support gpt-4o" -m "Co-Authored-By: claude-sonnet-4 <noreply@example.invalid>"')
+    expect(command).toMatchObject({ rule: 'model-name-in-commit' })
+    expect(command?.retryPasses).toBeUndefined()
+    expect(findCommitMessageViolation('git commit -m "feat: support gpt-4o" --trailer "Co-authored-by: claude-sonnet-4"')?.retryPasses).toBeUndefined()
+    expect(findCommitMessageViolation('git commit -m "feat: gpt-4o" -m "fix" -m "Co-authored-by: claude-sonnet-4"')?.retryPasses).toBeUndefined()
+  })
+
   it('marks only a prose model mention as retry-passable', () => {
     expect(findCommitMessageViolation('git commit -m "feat: support gpt-4o"')).toMatchObject({ retryPasses: true })
     expect(findCommitMessageViolation('git commit -m "fix" -m "Co-Authored-By: claude-sonnet-4 <noreply@example.invalid>"')?.retryPasses).toBeUndefined()
@@ -129,7 +140,32 @@ describe('negative-constraint and shell safety guards', () => {
     expect(findShellSafetyViolation(command)?.rule).toBe(rule)
   })
 
-  // Provenance: HAND-DERIVED: the shapes follow POSIX sh quoting; a data command prints its quoted argument and runs nothing.
+  // Provenance: HAND-DERIVED: the shapes follow POSIX sh quoting; a data command prints its quoted argument, and a piped or evaluated reset runs it.
+  it.each([
+    'echo "git reset --hard" | bash',
+    "printf 'git reset --hard' | sh",
+    'echo "git reset --hard" | zsh',
+    'echo "git reset --hard" | dash',
+    'echo "git reset --hard" | pwsh',
+    'echo "git reset --hard" | powershell',
+    'echo "git reset --hard" | cmd',
+    'echo "git reset --hard" | xargs',
+    'echo "git reset --hard" | sudo bash',
+    'echo "git reset --hard" | env bash',
+    'echo "git reset --hard" | /bin/bash',
+    'echo "git reset --hard" | python3',
+    'echo "git reset --hard" > run.sh; . ./run.sh',
+    'eval "$(echo \'git reset --hard\')"',
+    "bash <(echo 'git reset --hard')",
+  ])('still refuses a quoted git reset --hard that %s runs', (command) => {
+    expect(findShellSafetyViolation(command)?.rule).toBe('destructive-git-reset')
+  })
+
+  // HAND-DERIVED: quoted reset text that no shell or interpreter reads stays allowed.
+  it.each(['rg "git reset --hard" docs', 'echo "never use git reset --hard"', 'rg "git reset --hard" docs | head'])('allows quoted git reset --hard text in %s', (command) => {
+    expect(findShellSafetyViolation(command)).toBeNull()
+  })
+
   it('allows git reset --hard quoted as data for a search or print command', () => {
     expect(findShellSafetyViolation('rg "git reset --hard" docs')).toBeNull()
     expect(findShellSafetyViolation("grep -rn 'git reset --hard' docs")).toBeNull()

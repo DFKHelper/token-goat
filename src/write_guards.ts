@@ -375,7 +375,7 @@ const MOCK_SECRET_VALUE = /^(?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY|[Ss]ampl
 const MOCK_DATA_DECLARATION = /^\s*(?:export\s+)?(?:const|let|var)\s+((?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY)(?:[A-Z_\d][A-Za-z\d_]*)?)(?![A-Za-z\d_])(?:\s*:[^=\r\n]+)?\s*=/
 const MODEL_IDENTIFIER = /\b(?:gpt-(?:\d+(?:\.\d+)?|[a-z0-9]+)(?:-[a-z0-9.]+)*|claude-(?:\d+(?:\.\d+)?|[a-z][a-z0-9]*)(?:-[a-z0-9.]+)*|gemini-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|grok-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|kimi-[a-z0-9]+(?:-[a-z0-9.]+)*|llama-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|mistral-[a-z0-9]+(?:-[a-z0-9.]+)*|qwen-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|deepseek-(?:r|v)?\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|hydrafusion(?:-[a-z0-9.]+)*|mai-code-[a-z0-9.]+)\b/i
 const GIT_COMMIT_INVOCATION = /\bgit(?:\.exe)?(?:(?:\s+-[cC]\s+\S+)|(?:\s+--[a-z-]+(?:=\S+)?))*\s+commit\b/i
-const GIT_MESSAGE_ARGUMENT = /(?:^|\s)(?:-m|--message)(?:=|\s+)(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s;&|]+))/gi
+const GIT_MESSAGE_ARGUMENT = /(?:^|\s)(-m|--message|--trailer)(?:=|\s+)(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s;&|]+))/gi
 const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
@@ -464,14 +464,31 @@ function firstModelIdentifier(message: string): RegExpExecArray | null {
   return MODEL_IDENTIFIER.exec(message)
 }
 
-/** The line of a commit message that holds the model name; an attribution trailer is judged on this line. */
-function lineHolding(message: string, token: string): string {
-  return message.split(/\r\n|\r|\n/).find((line) => line.includes(token)) ?? ''
+/** A model name on an attribution trailer line of text, as an offset into text; null when no trailer names one. */
+function trailerModelIn(text: string): { index: number; token: string } | null {
+  for (const line of text.matchAll(/[^\r\n]+/g)) {
+    if (!ATTRIBUTION_TRAILER.test(line[0])) continue
+    const model = firstModelIdentifier(line[0])
+    if (model !== null) return { index: (line.index ?? 0) + (model.index ?? 0), token: model[0] }
+  }
+  return null
+}
+
+/** The model mention a commit message reports: a model on any attribution trailer line wins over the first prose mention. */
+function commitMentionIn(text: string, isTrailerArgument: boolean): { index: number; token: string; trailer: boolean } | null {
+  if (isTrailerArgument) {
+    const model = firstModelIdentifier(text)
+    return model === null ? null : { index: model.index ?? 0, token: model[0], trailer: true }
+  }
+  const trailer = trailerModelIn(text)
+  if (trailer !== null) return { ...trailer, trailer: true }
+  const prose = firstModelIdentifier(text)
+  return prose === null ? null : { index: prose.index ?? 0, token: prose[0], trailer: false }
 }
 
 /** A model name on an attribution trailer is refused on every retry; in prose it is refused once, then an identical retry passes. */
-function commitModelViolation(text: string, offset: number, token: string, line: string): SafetyViolation {
-  if (ATTRIBUTION_TRAILER.test(line)) {
+function commitModelViolation(text: string, offset: number, token: string, trailer: boolean): SafetyViolation {
+  if (trailer) {
     return safetyViolation('model-name-in-commit', 'Git commit messages must not name a model on an attribution trailer; this refusal stands on every retry.', text, offset, token)
   }
   return {
@@ -485,8 +502,8 @@ export function findWriteSafetyViolation(filePath: string, content: string): Saf
   if (isTestOrFixturePath(filePath) || /[\\/]write_guards(?:_hooks)?\.ts$/i.test(filePath)) return null
 
   if (/\.git[\\/](?:COMMIT_EDITMSG|MERGE_MSG)$/i.test(filePath)) {
-    const model = firstModelIdentifier(content)
-    if (model !== null) return commitModelViolation(content, model.index ?? 0, model[0], lineHolding(content, model[0]))
+    const mention = commitMentionIn(content, false)
+    if (mention !== null) return commitModelViolation(content, mention.index, mention.token, mention.trailer)
   }
 
   const lines = content.split(/\r\n|\r|\n/)
@@ -528,25 +545,58 @@ export function findCommitMessageViolation(command: string): SafetyViolation | n
   if (invocation === null) return null
   const argsStart = (invocation.index ?? 0) + invocation[0].length
   const args = command.slice(argsStart)
+  let prose: SafetyViolation | null = null
   for (const match of args.matchAll(GIT_MESSAGE_ARGUMENT)) {
-    const message = match[1] ?? match[2] ?? match[3]
+    const message = match[2] ?? match[3] ?? match[4]
     if (message === undefined) continue
-    const model = firstModelIdentifier(message)
-    if (model === null) continue
+    const mention = commitMentionIn(message, (match[1] ?? '').toLowerCase() === '--trailer')
+    if (mention === null) continue
     const messageStart = match[0].indexOf(message)
-    const offset = argsStart + (match.index ?? 0) + Math.max(0, messageStart) + (model.index ?? 0)
-    return commitModelViolation(command, offset, model[0], lineHolding(message, model[0]))
+    const offset = argsStart + (match.index ?? 0) + Math.max(0, messageStart) + mention.index
+    if (mention.trailer) return commitModelViolation(command, offset, mention.token, true)
+    if (prose === null) prose = commitModelViolation(command, offset, mention.token, false)
   }
-  return null
+  return prose
 }
 
 /** Commands that print or search their quoted arguments and never run them. */
 const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat'])
 
+/** Shells, eval-like words and interpreters that run the text a quoted argument carries. */
+const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php'])
+
+/** True when the line can run a quoted argument: a process substitution, a running word, or a path or `.` command word. */
+function canRunQuotedText(command: string): boolean {
+  if (/[<>]\(/.test(command)) return true
+  let bare = ''
+  let i = 0
+  while (i < command.length) {
+    const c = command[i]!
+    if (c === '\\') {
+      bare += command.slice(i, i + 2)
+      i += 2
+    } else if (c === "'" || c === '"' || c === '`') {
+      const end = spanEnd(command, i)
+      const span = command.slice(i, end)
+      bare += span.includes('$(') || span.includes('`') ? span : ' '.repeat(end - i)
+      i = end
+    } else {
+      bare += c
+      i++
+    }
+  }
+  for (const segment of bare.split(/[;&|()\n]/)) {
+    const words = segment.trim().split(/\s+/)
+    if (words[0] === '.' || /[\\/]/.test(words[0] ?? '')) return true
+    if (words.some((word) => RUNNING_WORDS.has(word.split(/[\\/]/).pop()!.replace(/["'`]/g, '').replace(/\.exe$/i, '').toLowerCase()))) return true
+  }
+  return false
+}
+
 /** Blanks quoted arguments of data-only commands to spaces (same length) so rules scan what the shell runs. */
 function commandWithDataQuotesBlanked(command: string): string {
   // --pre and --pager name a program to run, so the command stays whole.
-  if (command.includes('--pre') || command.includes('--pager')) return command
+  if (command.includes('--pre') || command.includes('--pager') || canRunQuotedText(command)) return command
   let view = ''
   let head: string | null = null
   let i = 0
