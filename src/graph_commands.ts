@@ -33,7 +33,8 @@ import {
   resolveOnPath,
 } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
-import { spawnResolvedSync } from './process_util.js'
+import { EXTERNAL_TOOL_TIMEOUT_MS, spawnCommandFor } from './process_util.js'
+import { spawnOwned, type OwnedChild } from './process_tree.js'
 import { buildContextWindow, renderContextWindow } from './util_context.js'
 import { globalDbPath } from './constants.js'
 import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
@@ -541,9 +542,81 @@ export interface AskOptions {
   question: string
   top?: number
   json?: boolean
+  // test seam: the backend's time limit in ms; the CLI leaves it unset, so the default applies
+  backendTimeoutMs?: number
 }
 
-export function runAsk(opts: AskOptions): number {
+// The answer backend's time limit and the most output it may send. The CLI sets neither.
+const ASK_BACKEND_LIMIT_MS = EXTERNAL_TOOL_TIMEOUT_MS
+const ASK_BACKEND_OUTPUT_CAP = 1024 * 1024
+// Stderr is kept whole up to the keep cap, redacted, and only then cut to the shown size, so a secret is never cut before it is masked.
+const ASK_BACKEND_STDERR_KEEP = 64 * 1024
+const ASK_BACKEND_STDERR_SHOWN = 2000
+
+type AskBackendRun =
+  | { kind: 'answered'; stdout: string }
+  | { kind: 'timeout' }
+  | { kind: 'failed'; status: string; stderr: string }
+
+
+function startErrorCode(err: unknown): string {
+  const code = err instanceof Error && 'code' in err ? err.code : undefined
+  return displaySafeText(typeof code === 'string' ? code : 'unknown error')
+}
+
+// Runs the backend through spawnOwned, so a timeout, an overflow or a signal ends the whole tree, not only the process the shell started. The prompt goes on stdin.
+function runAskBackend(backendPath: string, args: string[], prompt: string, limitMs: number): Promise<AskBackendRun> {
+  return new Promise((resolve) => {
+    let owned: OwnedChild
+    try {
+      const cmd = spawnCommandFor(backendPath, args)
+      owned = spawnOwned(cmd.file, cmd.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: cmd.windowsVerbatimArguments })
+    } catch (err) {
+      resolve({ kind: 'failed', status: `could not start (${startErrorCode(err)})`, stderr: '' })
+      return
+    }
+    let settled = false
+    const settle = (run: AskBackendRun): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      owned.release()
+      resolve(run)
+    }
+    const timer = setTimeout(() => {
+      owned.kill()
+      settle({ kind: 'timeout' })
+    }, limitMs)
+    const out: Buffer[] = []
+    const errChunks: Buffer[] = []
+    let outBytes = 0
+    let errBytes = 0
+    owned.child.stdout?.on('data', (chunk: Buffer) => {
+      outBytes += chunk.length
+      if (outBytes > ASK_BACKEND_OUTPUT_CAP) {
+        owned.kill()
+        settle({ kind: 'failed', status: 'wrote more than 1 MB', stderr: '' })
+        return
+      }
+      out.push(chunk)
+    })
+    owned.child.stderr?.on('data', (chunk: Buffer) => {
+      if (errBytes >= ASK_BACKEND_STDERR_KEEP) return
+      errBytes += chunk.length
+      errChunks.push(chunk)
+    })
+    owned.child.stdin?.on('error', () => { /* EPIPE: a backend that exits unread is reported by its exit status */ })
+    owned.child.stdin?.end(prompt)
+    owned.child.once('error', (err) => settle({ kind: 'failed', status: `could not start (${startErrorCode(err)})`, stderr: '' }))
+    owned.child.once('close', (code, signal) => {
+      owned.endLeftovers()
+      if (code === 0) settle({ kind: 'answered', stdout: Buffer.concat(out).toString('utf8') })
+      else settle({ kind: 'failed', status: signal !== null ? `ended by signal ${signal}` : `exit code ${code}`, stderr: Buffer.concat(errChunks).toString('utf8') })
+    })
+  })
+}
+
+export async function runAsk(opts: AskOptions): Promise<number> {
   if (opts.top !== undefined && opts.top <= 0) {
     emitErr(formatCommandError(`--top must be a positive number, got: ${echoedValue(String(opts.top))}`))
     return 1
@@ -594,6 +667,7 @@ export function runAsk(opts: AskOptions): number {
   const context = fenceUntrustedFileContent(redactSecrets(rawContext).text)
   const prompt = `Answer the QUESTION using only the CODE SNIPPETS below.\nQUESTION: ${opts.question}\n\nSNIPPETS:\n${context}\n\nANSWER:`
 
+  const limitMs = opts.backendTimeoutMs ?? ASK_BACKEND_LIMIT_MS
   const isCodex = backendLabel === 'codex'
   let codexOutPath: string | null = null
   try {
@@ -604,14 +678,17 @@ export function runAsk(opts: AskOptions): number {
     } else {
       askArgs = ['--print', '--bare', '--no-session-persistence']
     }
-    const result = spawnResolvedSync(backendPath, askArgs, { input: prompt, encoding: 'utf8', timeout: 30000 })
+    const run = await runAskBackend(backendPath, askArgs, prompt, limitMs)
+    if (run.kind === 'timeout') return degrade(`${BACKEND_ENV}=${backendLabel} did not answer within its time limit, so the backend was stopped`)
+    if (run.kind === 'failed') {
+      const stderr = redactSecrets(run.stderr).text.trim().slice(0, ASK_BACKEND_STDERR_SHOWN)
+      return degrade(`${BACKEND_ENV}=${backendLabel} failed (${run.status})`, stderr ? fenceUntrustedFileContent(stderr) : undefined)
+    }
     let answer = ''
-    if (result.status === 0) {
-      if (codexOutPath) {
-        try { answer = fs.readFileSync(codexOutPath, 'utf8').trim() } catch { /* leave answer empty */ }
-      } else {
-        answer = result.stdout?.trim() ?? ''
-      }
+    if (codexOutPath) {
+      try { answer = fs.readFileSync(codexOutPath, 'utf8').trim() } catch { /* leave answer empty */ }
+    } else {
+      answer = run.stdout.trim()
     }
     if (answer) {
       if (opts.json === true) {
@@ -621,7 +698,6 @@ export function runAsk(opts: AskOptions): number {
       }
       return 0
     }
-  } catch { /* fall through to degraded */
   } finally {
     if (codexOutPath) {
       try { fs.unlinkSync(codexOutPath) } catch { /* best-effort cleanup */ }

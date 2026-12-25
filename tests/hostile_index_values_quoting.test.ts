@@ -88,7 +88,7 @@ describe('quotedArg and quotedArgs over hostile values', () => {
 })
 
 /** Stdout and stderr written while `fn` runs. */
-function captureOutput(fn: () => unknown): string {
+async function captureOutput(fn: () => unknown): Promise<string> {
   let text = ''
   const origOut = process.stdout.write.bind(process.stdout)
   const origErr = process.stderr.write.bind(process.stderr)
@@ -99,7 +99,7 @@ function captureOutput(fn: () => unknown): string {
   process.stdout.write = record
   process.stderr.write = record
   try {
-    const r = fn()
+    const r = await fn()
     if (r !== null && typeof r === 'object' && 'text' in r) text += String((r as { text: string }).text)
   } finally {
     process.stdout.write = origOut
@@ -153,20 +153,20 @@ describe('suggestions built from hostile names in a real index', () => {
     expectShellsHoldLiterally(commands)
   }
 
-  it('symbol: the full-body hint for a long body', () => {
-    const text = captureOutput(() => runSymbol({ name: IDENT, projectRoot: project }))
+  it('symbol: the full-body hint for a long body', async () => {
+    const text = await captureOutput(() => runSymbol({ name: IDENT, projectRoot: project }))
     expect(text).toContain('full body:')
     expectSafeSuggestions(text, true)
   })
 
-  it('read: the ambiguity retries for a name defined three times', () => {
-    const text = captureOutput(() => runRead({ spec: `src/${FILE_NAME}::${IDENT}`, projectRoot: project }))
+  it('read: the ambiguity retries for a name defined three times', async () => {
+    const text = await captureOutput(() => runRead({ spec: `src/${FILE_NAME}::${IDENT}`, projectRoot: project }))
     expect(text).toContain('Ambiguous')
     expectSafeSuggestions(text)
   })
 
-  it('read: the cross-file lead for a name another file defines', () => {
-    const text = captureOutput(() => runRead({ spec: `src/other.ts::${IDENT}`, projectRoot: project }))
+  it('read: the cross-file lead for a name another file defines', async () => {
+    const text = await captureOutput(() => runRead({ spec: `src/other.ts::${IDENT}`, projectRoot: project }))
     expect(text).toContain('is defined in')
     expectSafeSuggestions(text)
   })
@@ -183,27 +183,27 @@ describe('suggestions built from hostile names in a real index', () => {
     expectSafeSuggestions(Array.from(message.matchAll(/->\s+(--anchor .*)$/gm), (m) => `token-goat note add x ${m[1]!}`).join('\n'))
   })
 
-  it('section: the ambiguity retries for a heading written twice', () => {
-    const text = captureOutput(() => runSection({ spec: `doc.md::${HEADING}`, projectRoot: project }))
+  it('section: the ambiguity retries for a heading written twice', async () => {
+    const text = await captureOutput(() => runSection({ spec: `doc.md::${HEADING}`, projectRoot: project }))
     expect(text).toContain('Ambiguous')
     expectSafeSuggestions(text)
   })
 
-  it('symbol: the read-it-with hint for a nested JSON key', () => {
-    const text = captureOutput(() => runSymbol({ name: KEY, projectRoot: project }))
+  it('symbol: the read-it-with hint for a nested JSON key', async () => {
+    const text = await captureOutput(() => runSymbol({ name: KEY, projectRoot: project }))
     expect(text).toContain('is a key in')
     expectSafeSuggestions(text)
   })
 
-  it('answer: the via line for a file question', () => {
-    const text = captureOutput(() => runAnswer({ question: `what does src/${FILE_NAME} export` }))
+  it('answer: the via line for a file question', async () => {
+    const text = await captureOutput(() => runAnswer({ question: `what does src/${FILE_NAME} export` }))
     expect(text).toContain('via: token-goat exports')
     expectSafeSuggestions(text, true)
   })
 
-  it('context-for and ask --json: readCmd built from escaped parts', () => {
+  it('context-for and ask --json: readCmd built from escaped parts', async () => {
     for (const run of [() => runContextFor({ task: 'zzHost', json: true }), () => runAsk({ question: 'zzHost', json: true })]) {
-      const text = captureOutput(run)
+      const text = await captureOutput(run)
       const cmds = Array.from(text.matchAll(/"readCmd":\s*"((?:[^"\\]|\\.)*)"/g), (m) => JSON.parse(`"${m[1]!}"`) as string)
       expect(cmds.length, text).toBeGreaterThan(0)
       for (const c of cmds) {

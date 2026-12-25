@@ -87,7 +87,7 @@ afterAll(() => {
 })
 
 /** Runs `fn` and returns what it wrote to stdout and stderr, joined, after checking it exited 0. */
-function printed(fn: () => number): { out: string } {
+async function printed(fn: () => number | Promise<number>): Promise<{ out: string }> {
   let out = ''
   const origOut = process.stdout.write.bind(process.stdout)
   const origErr = process.stderr.write.bind(process.stderr)
@@ -99,7 +99,7 @@ function printed(fn: () => number): { out: string } {
   process.stderr.write = grab as typeof process.stderr.write
   let code: number | undefined
   try {
-    code = fn()
+    code = await fn()
   } finally {
     process.stdout.write = origOut
     process.stderr.write = origErr
@@ -116,7 +116,7 @@ function expectNoSecret(out: string): void {
 
 interface Case {
   name: string
-  run: (json: boolean) => number
+  run: (json: boolean) => number | Promise<number>
   placeholder: string
 }
 
@@ -141,11 +141,11 @@ const CASES: Case[] = [
 
 describe('read commands print no secret from a stored symbol name', () => {
   for (const c of CASES) {
-    it(`${c.name} redacts the name, text and --json`, () => {
-      const text = printed(() => c.run(false))
+    it(`${c.name} redacts the name, text and --json`, async () => {
+      const text = await printed(() => c.run(false))
       expectNoSecret(text.out)
       expect(text.out).toContain(c.placeholder)
-      const json = printed(() => c.run(true))
+      const json = await printed(() => c.run(true))
       expectNoSecret(json.out)
       expect(json.out).toContain(c.placeholder)
     })
@@ -165,22 +165,22 @@ describe('read commands print no secret from a stored symbol name', () => {
 })
 
 describe('read commands print a symbol name with no secret as written', () => {
-  it('scope, context-for, similar, callers, call-chain and impact keep plainFn and callsPlain', () => {
-    const scope = printed(() => runScope({ spec: 'plain.ts:2' }))
+  it('scope, context-for, similar, callers, call-chain and impact keep plainFn and callsPlain', async () => {
+    const scope = await printed(() => runScope({ spec: 'plain.ts:2' }))
     expect(scope.out).toContain('plainFn\tfunction\tplain.ts:1-3')
     expect(scope.out).not.toContain('[REDACTED')
-    const ctx = printed(() => runContextFor({ task: 'zebraplain' }))
+    const ctx = await printed(() => runContextFor({ task: 'zebraplain' }))
     expect(ctx.out).toContain('plain.ts::plainFn@1')
     expect(ctx.out).not.toContain('[REDACTED')
-    const callers = printed(() => runCallers({ symbol: 'plainFn' }))
+    const callers = await printed(() => runCallers({ symbol: 'plainFn' }))
     expect(callers.out).toContain('callsPlain\tplain.ts:5')
     expect(callers.out).not.toContain('[REDACTED')
-    const chain = printed(() => runCallChain({ symbol: 'plainFn' }))
+    const chain = await printed(() => runCallChain({ symbol: 'plainFn' }))
     expect(chain.out).toContain('plainFn -> callsPlain')
-    const impact = printed(() => runImpact({ symbol: 'plainFn' }))
+    const impact = await printed(() => runImpact({ symbol: 'plainFn' }))
     expect(impact.out).toContain('callsPlain')
     expect(impact.out).not.toContain('[REDACTED')
-    const json = printed(() => runScope({ spec: 'plain.ts:2', json: true }))
+    const json = await printed(() => runScope({ spec: 'plain.ts:2', json: true }))
     expect(JSON.parse(json.out)[0].name).toBe('plainFn')
   })
 })

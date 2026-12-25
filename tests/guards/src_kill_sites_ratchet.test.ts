@@ -31,6 +31,7 @@ const PINNED: Readonly<Record<string, Pin>> = {
   'src/bridges/hermes_plugin.ts': { count: 3, reason: 'hermes_plugin.ts::pluginSource (_reap): the taskkill fallback when no Windows job holds the child (line 117), os.killpg of the POSIX child group (line 119), then proc.kill() of its direct child (line 123)' },
   'src/cli_doctor_harness_perf.ts': { count: 1, reason: 'owned Defender-query child is killed when its timer fires (145)' },
   'src/git_async.ts': { count: 1, reason: 'owned git child is ended on timeout, overflow or abort (61)' },
+  'src/graph_commands.ts': { count: 2, reason: 'owned ask backend child is ended on timeout (587) or output overflow (597) through owned.kill()' },
   'src/hook_selftest.ts': { count: 4, reason: 'self-test ends a job tree: taskkill of a live pid (135, 136), group SIGKILL (139), child handle (142)' },
   'src/hook_watchdog.ts': { count: 1, reason: 'watchdog worker SIGKILLs its own process after writing its answer (33)' },
   'src/image_ocr.ts': { count: 1, reason: 'owned OCR child is ended when its result settles in finish() (268)' },

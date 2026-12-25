@@ -380,7 +380,7 @@ export function registerAnalysisCommands(program: Command, guard: GuardFn): void
     .option('--top <n>', 'max FTS hits to surface (default 8)')
     .option('-j, --json', 'output as JSON')
     .action((question: string, opts: { top?: string; json?: boolean }) =>
-      runExit(() =>
+      runExitAsync(() =>
         runAsk({
           question,
           ...(opts.top !== undefined ? { top: requirePositiveInt('--top', opts.top) } : {}),

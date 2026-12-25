@@ -1,7 +1,7 @@
 /** Unit tests for the pure exported helpers in src/graph_commands.ts and light integration tests against the real repo index (global.db must be populated before this suite runs — the fixture is the token-goat repo itself). */
 
-import { mkdtempSync, writeFileSync, rmSync, chmodSync, mkdirSync } from 'node:fs'
-import { join, resolve, delimiter, relative } from 'node:path'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, chmodSync, mkdirSync } from 'node:fs'
+import { basename, join, resolve, delimiter, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 
@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { captureStdout } from './helpers/capture-stdout.js'
+import { killIfCommandLine } from './helpers/kill_if_command_line.js'
 import { querySymbols, queryRefs, searchSymbolsFts, distinctSymbolKinds } from '../src/index_reader.js'
 import { getDb } from '../src/db.js'
 import { globalDbPath } from '../src/constants.js'
@@ -4534,7 +4535,7 @@ describe('searchSymbolsFts callers (similar/context-for/ask) do not leak across 
     }
   })
 
-  it('runAsk (degraded mode) does not surface a symbol from a different project sharing a search term', () => {
+  it('runAsk (degraded mode) does not surface a symbol from a different project sharing a search term', async () => {
     const rootA = mkdtempSync(join(tmpdir(), 'tg-fts-ask-rootA-'))
     const rootB = mkdtempSync(join(tmpdir(), 'tg-fts-ask-rootB-'))
     try {
@@ -4549,8 +4550,8 @@ describe('searchSymbolsFts callers (similar/context-for/ask) do not leak across 
       const origBackendEnv = process.env.TOKEN_GOAT_ASK_BACKEND
       delete process.env.TOKEN_GOAT_ASK_BACKEND
       try {
-        const captured = captureStdout(() => {
-          runAsk({ question: 'ftsAskSharedTerm9k2', json: true, top: 50 })
+        const captured = await captureStdoutAsync(async () => {
+          await runAsk({ question: 'ftsAskSharedTerm9k2', json: true, top: 50 })
         })
         const parsed = JSON.parse(captured) as { context: Array<{ symbol: string }> }
         expect(parsed.context.some((r) => r.symbol === 'ftsAskFnA9k2')).toBe(true)
@@ -4654,7 +4655,7 @@ describe('runContextFor / runAsk (#248 regression)', () => {
     }
   })
 
-  it('runAsk degrades instead of invoking a configured, resolvable backend when retrieval returns zero hits', () => {
+  it('runAsk degrades instead of invoking a configured, resolvable backend when retrieval returns zero hits', async () => {
     const root = mkdtempSync(join(tmpdir(), 'tg-ask-zerohits-'))
     try {
       const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(root)
@@ -4667,7 +4668,7 @@ describe('runContextFor / runAsk (#248 regression)', () => {
         process.stdout.write = (chunk: unknown) => { captured += String(chunk); return true }
         let code: number
         try {
-          code = runAsk({ question: 'zzzcompletelyunmatchedaskquery9k2' })
+          code = await runAsk({ question: 'zzzcompletelyunmatchedaskquery9k2' })
         } finally {
           process.stdout.write = origWrite
         }
@@ -5147,8 +5148,24 @@ describe('runBlame', () => {
 
 // ---- runAsk (integration) ---------------------------------------------------
 
+// captureStdout for an async callback: the override stays in place across its awaits and is restored after the last one.
+async function captureStdoutAsync(fn: () => Promise<void>): Promise<string> {
+  let captured = ''
+  const origWrite = process.stdout.write.bind(process.stdout)
+  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+    captured += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+    return true
+  }) as typeof process.stdout.write
+  try {
+    await fn()
+  } finally {
+    process.stdout.write = origWrite
+  }
+  return captured
+}
+
 describe('runAsk', () => {
-  it('exits 0 in degraded mode when TOKEN_GOAT_ASK_BACKEND is unset', () => {
+  it('exits 0 in degraded mode when TOKEN_GOAT_ASK_BACKEND is unset', async () => {
     const orig = process.env['TOKEN_GOAT_ASK_BACKEND']
     delete process.env['TOKEN_GOAT_ASK_BACKEND']
     let captured = ''
@@ -5156,7 +5173,7 @@ describe('runAsk', () => {
     process.stdout.write = (chunk: unknown) => { captured += String(chunk); return true }
     let code: number
     try {
-      code = runAsk({ question: 'how are refs stored' })
+      code = await runAsk({ question: 'how are refs stored' })
     } finally {
       process.stdout.write = origWrite
       if (orig !== undefined) process.env['TOKEN_GOAT_ASK_BACKEND'] = orig
@@ -5165,7 +5182,7 @@ describe('runAsk', () => {
     expect(captured).toMatch(/degraded mode/)
   })
 
-  it('exits 0 in degraded mode when backend label is not found on PATH', () => {
+  it('exits 0 in degraded mode when backend label is not found on PATH', async () => {
     const orig = process.env['TOKEN_GOAT_ASK_BACKEND']
     process.env['TOKEN_GOAT_ASK_BACKEND'] = '__nonexistent_backend_xyzzy__'
     let captured = ''
@@ -5173,7 +5190,7 @@ describe('runAsk', () => {
     process.stdout.write = (chunk: unknown) => { captured += String(chunk); return true }
     let code: number
     try {
-      code = runAsk({ question: 'how are refs stored' })
+      code = await runAsk({ question: 'how are refs stored' })
     } finally {
       process.stdout.write = origWrite
       if (orig !== undefined) process.env['TOKEN_GOAT_ASK_BACKEND'] = orig
@@ -5185,13 +5202,13 @@ describe('runAsk', () => {
 
   // Every degrade path used to print the same "set TOKEN_GOAT_ASK_BACKEND" header, so a correctly-set backend was told to set the variable it had already set, and the three genuinely different causes (unset / nothing indexed / nothing matched / binary missing) collapsed onto one wrong message.
   describe('degraded-mode reason is specific to the cause', () => {
-    const withBackend = (label: string | undefined, root: string, fn: () => void): void => {
+    const withBackend = async (label: string | undefined, root: string, fn: () => Promise<void>): Promise<void> => {
       const orig = process.env['TOKEN_GOAT_ASK_BACKEND']
       if (label === undefined) delete process.env['TOKEN_GOAT_ASK_BACKEND']
       else process.env['TOKEN_GOAT_ASK_BACKEND'] = label
       const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(root)
       try {
-        fn()
+        await fn()
       } finally {
         cwdSpy.mockRestore()
         if (orig !== undefined) process.env['TOKEN_GOAT_ASK_BACKEND'] = orig
@@ -5199,14 +5216,14 @@ describe('runAsk', () => {
       }
     }
 
-    it('says the retrieval matched nothing when the backend is set and the project IS indexed', () => {
+    it('says the retrieval matched nothing when the backend is set and the project IS indexed', async () => {
       const root = mkdtempSync(join(tmpdir(), 'tg-ask-nomatch-'))
       try {
         const file = join(root, 'indexed.ts')
         writeFileSync(file, 'export function askIndexedAnchor7q4() { return 1 }\n')
         indexFileSync(normalizePath(file))
-        withBackend('__nonexistent_backend_xyzzy__', root, () => {
-          const captured = captureStdout(() => { expect(runAsk({ question: 'zzzunmatchablequery7q4' })).toBe(0) })
+        await withBackend('__nonexistent_backend_xyzzy__', root, async () => {
+          const captured = await captureStdoutAsync(async () => { expect(await runAsk({ question: 'zzzunmatchablequery7q4' })).toBe(0) })
           expect(captured).toContain('[degraded mode - TOKEN_GOAT_ASK_BACKEND=__nonexistent_backend_xyzzy__ is set, but no indexed symbol matched this question, so there is no context to answer from -- try different wording or token-goat semantic]')
           // The old message told a user who had already set the variable to set it.
           expect(captured).not.toContain('set TOKEN_GOAT_ASK_BACKEND=claude|codex')
@@ -5216,11 +5233,11 @@ describe('runAsk', () => {
       }
     })
 
-    it('says the project is not indexed when the backend is set and nothing is indexed', () => {
+    it('says the project is not indexed when the backend is set and nothing is indexed', async () => {
       const root = mkdtempSync(join(tmpdir(), 'tg-ask-noindex-'))
       try {
-        withBackend('__nonexistent_backend_xyzzy__', root, () => {
-          const captured = captureStdout(() => { expect(runAsk({ question: 'zzzunmatchablequery7q4' })).toBe(0) })
+        await withBackend('__nonexistent_backend_xyzzy__', root, async () => {
+          const captured = await captureStdoutAsync(async () => { expect(await runAsk({ question: 'zzzunmatchablequery7q4' })).toBe(0) })
           expect(captured).toContain('[degraded mode - TOKEN_GOAT_ASK_BACKEND=__nonexistent_backend_xyzzy__ is set, but nothing is indexed for this project yet, so there is no context to answer from]')
           expect(captured).not.toContain('no indexed symbol matched this question')
         })
@@ -5229,14 +5246,14 @@ describe('runAsk', () => {
       }
     })
 
-    it('says the binary is missing when the backend is set, the query matched, but the label is not on PATH', () => {
+    it('says the binary is missing when the backend is set, the query matched, but the label is not on PATH', async () => {
       const root = mkdtempSync(join(tmpdir(), 'tg-ask-nopath-'))
       try {
         const file = join(root, 'hit.ts')
         writeFileSync(file, 'export function askPathAnchor7q4() { return 1 }\n')
         indexFileSync(normalizePath(file))
-        withBackend('__nonexistent_backend_xyzzy__', root, () => {
-          const captured = captureStdout(() => { expect(runAsk({ question: 'askPathAnchor7q4' })).toBe(0) })
+        await withBackend('__nonexistent_backend_xyzzy__', root, async () => {
+          const captured = await captureStdoutAsync(async () => { expect(await runAsk({ question: 'askPathAnchor7q4' })).toBe(0) })
           expect(captured).toContain('[degraded mode - TOKEN_GOAT_ASK_BACKEND=__nonexistent_backend_xyzzy__ is set, but "__nonexistent_backend_xyzzy__" was not found on PATH]')
         })
       } finally {
@@ -5245,11 +5262,11 @@ describe('runAsk', () => {
     })
 
     // The over-fix control: with the variable genuinely unset, "set it" is the right advice and must survive verbatim.
-    it('keeps the original set-the-variable advice when the backend is genuinely unset', () => {
+    it('keeps the original set-the-variable advice when the backend is genuinely unset', async () => {
       const root = mkdtempSync(join(tmpdir(), 'tg-ask-unset-'))
       try {
-        withBackend(undefined, root, () => {
-          const captured = captureStdout(() => { expect(runAsk({ question: 'zzzunmatchablequery7q4' })).toBe(0) })
+        await withBackend(undefined, root, async () => {
+          const captured = await captureStdoutAsync(async () => { expect(await runAsk({ question: 'zzzunmatchablequery7q4' })).toBe(0) })
           expect(captured).toContain('[degraded mode - set TOKEN_GOAT_ASK_BACKEND=claude|codex for LLM synthesis]')
           expect(captured).not.toContain('is set, but')
         })
@@ -5260,7 +5277,7 @@ describe('runAsk', () => {
   })
 
   // Regression: on Windows, `where.exe <label>` for an npm-installed CLI resolves to a .cmd shim (there is no separate .exe). spawnSync cannot exec a .cmd directly without `shell: true` and used to throw EINVAL, which the catch block swallowed into a silent degrade -- TOKEN_GOAT_ASK_BACKEND=claude looked like it worked but never ran anything.
-  it.skipIf(process.platform !== 'win32')('actually runs a resolved .cmd backend shim on Windows instead of silently degrading', () => {
+  it.skipIf(process.platform !== 'win32')('actually runs a resolved .cmd backend shim on Windows instead of silently degrading', async () => {
     const shimDir = mkdtempSync(join(tmpdir(), 'tg-ask-shim-'))
     const shimName = 'tg_test_ask_backend'
     writeFileSync(join(shimDir, `${shimName}.cmd`), '@echo off\r\necho shim-answer-12345\r\n', 'utf-8')
@@ -5275,7 +5292,7 @@ describe('runAsk', () => {
     process.stdout.write = (chunk: unknown) => { captured += String(chunk); return true }
     let code: number
     try {
-      code = runAsk({ question: 'how are refs stored' })
+      code = await runAsk({ question: 'how are refs stored' })
     } finally {
       process.stdout.write = origWrite
       if (origPath !== undefined) process.env['PATH'] = origPath
@@ -5290,7 +5307,7 @@ describe('runAsk', () => {
   })
 
   // Regression for the CRITICAL bug: askArgs used to be hardcoded to ['--print', '--bare', '--no-session-persistence'] for every backend, including codex -- those are Claude-Code-CLI-specific top-level flags that codex rejects outright. The shim below stands in for real codex: it exits non-zero (like real codex does on '--print') unless invoked as `exec --ephemeral --output-last-message <path>`, in which case it writes a known answer to that file and, to prove the fix reads the file and not stdout, also emits noisy stdout of the kind real codex produces (reasoning summaries, hook logs).
-  it('uses the codex-shaped invocation (exec --ephemeral --output-last-message) and reads the answer from the output file, not stdout', () => {
+  it('uses the codex-shaped invocation (exec --ephemeral --output-last-message) and reads the answer from the output file, not stdout', async () => {
     const shimDir = mkdtempSync(join(tmpdir(), 'tg-ask-codex-shim-'))
     const isWin = process.platform === 'win32'
     const shimPath = isWin ? join(shimDir, 'codex.cmd') : join(shimDir, 'codex')
@@ -5344,7 +5361,7 @@ describe('runAsk', () => {
     process.stdout.write = (chunk: unknown) => { captured += String(chunk); return true }
     let code: number
     try {
-      code = runAsk({ question: 'how are refs stored' })
+      code = await runAsk({ question: 'how are refs stored' })
     } finally {
       process.stdout.write = origWrite
       if (origPath !== undefined) process.env['PATH'] = origPath
@@ -5406,11 +5423,66 @@ describe('--top <= 0 rejection across graph_commands.ts', () => {
     expect(errCaptured.toLowerCase()).toContain('top')
   })
 
-  it('runAsk rejects --top 0', () => {
-    const errCaptured = captureStderr(() => {
-      const code = runAsk({ question: 'how are refs stored', top: 0 })
-      expect(code).toBe(1)
-    })
+  // Regression: the answer backend was ended at its limit through its top process alone, so a child the backend had started lived on. The fake backend starts such a child and records its pid; the limit is injected small, and the child is ended by its recorded pid in finally if the fix left it running.
+  it('ends the backend tree, not only its top process, when the limit is reached', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tg-ask-tree-'))
+    const pidFile = join(dir, 'child.pid')
+    const marker = basename(dir)
+    const script = join(dir, 'hang-backend.cjs')
+    // HAND-DERIVED: a backend that never answers and starts one child of its own, written for this test.
+    writeFileSync(script, [
+      "const { spawn } = require('node:child_process')",
+      "const fs = require('node:fs')",
+      `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000) // ${marker}'], { stdio: 'ignore' })`,
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))`,
+      'setInterval(() => {}, 1000)',
+    ].join('\n'), 'utf-8')
+    const isWin = process.platform === 'win32'
+    const shim = join(dir, isWin ? 'tg_ask_hang.cmd' : 'tg_ask_hang')
+    writeFileSync(shim, isWin
+      ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`, 'utf-8')
+    if (!isWin) chmodSync(shim, 0o755)
+    const isAlive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true } catch { return false }
+    }
+
+    const origPath = process.env['PATH']
+    const origBackend = process.env['TOKEN_GOAT_ASK_BACKEND']
+    process.env['PATH'] = `${dir}${delimiter}${origPath ?? ''}`
+    process.env['TOKEN_GOAT_ASK_BACKEND'] = 'tg_ask_hang'
+    const origWrite = process.stdout.write.bind(process.stdout)
+    process.stdout.write = () => true
+    let childPid = 0
+    try {
+      expect(await runAsk({ question: 'how are refs stored', backendTimeoutMs: 500 })).toBe(0)
+      childPid = Number(readFileSync(pidFile, 'utf-8'))
+      expect(isAlive(childPid)).toBe(false)
+    } finally {
+      process.stdout.write = origWrite
+      if (origPath !== undefined) process.env['PATH'] = origPath
+      else delete process.env['PATH']
+      if (origBackend !== undefined) process.env['TOKEN_GOAT_ASK_BACKEND'] = origBackend
+      else delete process.env['TOKEN_GOAT_ASK_BACKEND']
+      if (childPid > 1) killIfCommandLine(childPid, (cl) => cl.includes(marker))
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('runAsk rejects --top 0', async () => {
+    let errCaptured = ''
+    const origErr = process.stderr.write.bind(process.stderr)
+    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+      errCaptured += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+      return true
+    }) as typeof process.stderr.write
+    let code: number
+    try {
+      code = await runAsk({ question: 'how are refs stored', top: 0 })
+    } finally {
+      process.stderr.write = origErr
+    }
+    expect(code).toBe(1)
     expect(errCaptured.toLowerCase()).toContain('top')
   })
 })
