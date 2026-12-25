@@ -154,6 +154,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'if [[ -n "${STUB_BIN:-}" ]]; then if command -v cygpath >/dev/null 2>&1; then STUB_BIN=$(cygpath -u "$STUB_BIN"); fi; PATH="$STUB_BIN:$PATH"; fi',
       // With STUB_STATE_FILE set, the driver's exit writes the Windows pid of the cleanup process it started if the system still lists it, for a run that fails inside cap_reaper_start before it can write the pid itself; the test then judges that pid by its command line.
       'if [[ -n "${STUB_STATE_FILE:-}" ]]; then trap \'if [[ -r "/proc/${REAP_PID:-0}/winpid" ]]; then read -r w <"/proc/$REAP_PID/winpid"; echo "$w" >"$STUB_STATE_FILE"; fi\' EXIT; fi',
+      // With TICK_GO_AT set, the driver counts its turns into $D/turns and, on turn TICK_GO_AT, writes $REAP_DIR/go and waits for the cleanup process to write up or to be gone. A stand-in that waits on go is then up after exactly that many turns: the count proves it outlasted the turn limit, with no clock.
+      'if [[ -n "${TICK_GO_AT:-}" ]]; then cap_tick() { cap_tick_open; read -r -t 1 -u 9 _ || true; TICKS=$((${TICKS:-0} + 1)); echo "$TICKS" >"$D/turns"; if (( TICKS == TICK_GO_AT )); then : >"$REAP_DIR/go"; until [[ -e "$REAP_DIR/up" ]] || ! kill -0 "$REAP_PID" 2>/dev/null; do sleep 0.05; done; fi; }; fi',
       // The hook starts no leg before the cleanup process is up, so the driver starts it first too.
       'cap_reaper_start',
       legStart,
@@ -198,23 +200,32 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   }
 
   // A cleanup process stand-in: it waits delayS seconds before it runs the real one (which writes `up`), or exits at once when delayS is empty.
-  const writeStubReaper = (delayS: number | null): string => {
+  const writeStubReaper = (delayS: number | 'gate' | null): string => {
     const stub = file('stub-reaper')
     mkdirSync(stub)
-    const body = delayS === null ? ['exit 3'] : [`sleep ${delayS}`, `exec "$BASH" "${slash(REAPER_SCRIPT)}" "$@"`]
+    // 'gate': waits until the driver writes $REAP_DIR/go (its TICK_GO_AT turn), then runs the real one, so it is still starting for exactly that many turns.
+    const wait = delayS === 'gate' ? ['until [[ -e "$2/go" ]]; do sleep 0.05; done'] : delayS === null ? [] : [`sleep ${delayS}`]
+    const body = delayS === null ? ['exit 3'] : [...wait, `exec "$BASH" "${slash(REAPER_SCRIPT)}" "$@"`]
     const script = path.join(stub, 'prepush-reaper.sh')
     writeFileSync(script, ['#!/usr/bin/env bash', ...body, ''].join('\n'))
     chmodSync(script, 0o755)
     return slash(stub)
   }
 
-  // The cleanup process writes `up` only after more than the old fixed 5 s wait: the hook waits for the event, runs its leg and returns. The elapsed time proves the wait outlasted 5 s.
+  // The stand-in is still starting until the driver's sixth turn, which is more than the old 5 s wait; the turn count proves it, with no clock.
   it.skipIf(!bashAvailable)('waits for a cleanup process that is slow to say it is up, and still runs the leg', () => {
-    const t0 = Date.now()
-    runDriver([], { STUB_REAPER_DIR: writeStubReaper(8) })
-    expect((Date.now() - t0) / 1000, 'the stub did not take longer than the old 5 s wait, so the row proves nothing').toBeGreaterThan(5)
+    runDriver([], { STUB_REAPER_DIR: writeStubReaper('gate'), TICK_GO_AT: '6' })
+    expect(readFileSync(file('turns'), 'utf8').trim(), 'the cleanup process was up before the sixth turn, so the row proves nothing about a slow start').toBe('6')
     expect(existsSync(file('leg.winpid')), 'the leg never ran').toBe(true)
     expect(readFileSync(file('driver.out'), 'utf8')).not.toContain('cleanup process')
+  })
+
+  // A normal push is bounded by its hard stop, not by a count of turns: a cleanup process still starting after 25 turns is waited for.
+  it.skipIf(!bashAvailable)('does not give up on a cleanup process still starting after 25 turns, before the hard stop', () => {
+    runDriver([], { STUB_REAPER_DIR: writeStubReaper('gate'), TICK_GO_AT: '30' })
+    expect(readFileSync(file('turns'), 'utf8').trim(), 'the driver did not reach turn 30').toBe('30')
+    expect(readFileSync(file('driver.out'), 'utf8'), 'the first start gave up at its turn limit and a second start carried the count to 30').not.toContain('did not come up')
+    expect(existsSync(file('leg.winpid')), 'the leg never ran').toBe(true)
   })
 
   // Reads Z first, then S, then up: the wait polls through the Z read rather than judging the process dead.
@@ -1065,6 +1076,38 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(record(), 'the retried cleanup process did not exit').toContain('exit: ')
     expect(record(), 'the retried cleanup process named nothing it leaves running').toContain(`left running: ${num('sleep.pid')}`)
     expect(alive(num('sleep.winpid')), 'the shadowed sleep was ended after all, so the row proves nothing').toBe(true)
+  })
+
+  // A bounded step that has exited ends its wait at once, even when the system has reused its pid. Stubs: kill -0 answers for the exited child and proc_id reads it as a live process with a fixed start time, so only the child's own exit can end the wait; the tick stub ends the driver with its trace after 40 turns, so a hang names its place.
+  it.skipIf(!bashAvailable)('ends a bounded step at its own exit when its pid still answers after it has exited', () => {
+    writeFileSync(
+      file('bounded-reuse.sh'),
+      [
+        'export D="$DRIVER_DIR"',
+        'ROOT_DIR="$DRIVER_ROOT"',
+        'LOG_DIR="$D/log"',
+        'FAILED_STORE="$D/store/last-failed.json"',
+        'PIDS=()',
+        'HARD_FLAG=""',
+        `source "${slash(CAP_SCRIPT)}"`,
+        `eval "$(declare -f proc_id | sed 's/^proc_id ()/proc_id_real ()/')"`,
+        'proc_id() { if [[ -n "${PIDS[*]:-}" && "$1" == "${PIDS[${#PIDS[@]}-1]}" ]]; then ST=S; PP=1; SS=reused-start; return 0; fi; proc_id_real "$1"; }',
+        'kill() { if [[ "$1" == -0 && -n "${PIDS[*]:-}" && "$2" == "${PIDS[${#PIDS[@]}-1]}" ]]; then return 0; fi; builtin kill "$@"; }',
+        'TICKS=0',
+        'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS > 40 )); then echo "trace: TICKS=$TICKS PIDS=${PIDS[*]} REAP_DIR=$REAP_DIR"; echo "trace: starts:"; cat "$REAP_DIR/starts"; echo "trace: still waiting after 40 turns for a step that had exited"; exit 9; fi; cap_tick_open; read -r -t 1 -u 9 _ || true; }',
+        'cap_bounded echo first',
+        'echo "returned: ticks=$TICKS"',
+        'cap_reaper_end',
+        '',
+      ].join('\n'),
+    )
+    const out = openSync(file('driver.out'), 'w')
+    const r = spawnSyncOwned(GIT_BASH, [slash(file('bounded-reuse.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
+    closeSync(out)
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(r.status, said).toBe(0)
+    expect(said).toContain('returned: ticks=')
+    expect(said, 'the wait ran on to its 40-turn stop, so the reused pid held it').not.toContain('trace:')
   })
 
   // Each bounded call replays its own output file: a shared file let a call that ran nothing replay the previous call's output.
