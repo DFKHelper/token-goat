@@ -80,24 +80,33 @@ describe('near-name suggestions are checked against disk', () => {
 
 describe('cross-file leads are checked against disk', () => {
   it('names no deleted file', () => {
-    expect(formatCrossFileLead('read', 'gadgetBetaRender', 'src/b.ts', root)).toBe('')
+    expect(formatCrossFileLead('read', 'gadgetBetaRender', 'src/b.ts', root)).toEqual([])
   })
 
   it('names no file that no longer defines the name', () => {
-    expect(formatCrossFileLead('read', 'widgetAlphaRender', 'src/b.ts', root)).toBe('')
+    expect(formatCrossFileLead('read', 'widgetAlphaRender', 'src/b.ts', root)).toEqual([])
   })
 
   it('names only the live file of a name a deleted file also defined', () => {
-    expect(formatCrossFileLead('read', 'sharedTwin', 'src/b.ts', root)).toBe(`"sharedTwin" is defined in src/twin_live.ts\n  - token-goat read "src/twin_live.ts::sharedTwin"`)
+    expect(formatCrossFileLead('read', 'sharedTwin', 'src/b.ts', root)).toEqual([
+      '"sharedTwin" is defined in src/twin_live.ts',
+      '  - token-goat read "src/twin_live.ts::sharedTwin"',
+    ])
   })
 
   it('still leads to a live file', () => {
-    expect(formatCrossFileLead('read', 'liveHelperName', 'src/b.ts', root)).toBe(`"liveHelperName" is defined in src/live.ts\n  - token-goat read "src/live.ts::liveHelperName"`)
+    expect(formatCrossFileLead('read', 'liveHelperName', 'src/b.ts', root)).toEqual([
+      '"liveHelperName" is defined in src/live.ts',
+      '  - token-goat read "src/live.ts::liveHelperName"',
+    ])
   })
 
   it('suggests near/fuzzy symbols across files when exact match is missing', () => {
     // liveHelperName exists in src/live.ts. Querying liveHelperNam (typo) from src/b.ts should offer fuzzy suggestion
-    expect(formatCrossFileLead('read', 'liveHelperNam', 'src/b.ts', root)).toBe(`Did you mean:\n  - token-goat read "src/live.ts::liveHelperName"`)
+    expect(formatCrossFileLead('read', 'liveHelperNam', 'src/b.ts', root)).toEqual([
+      'Did you mean:',
+      '  - token-goat read "src/live.ts::liveHelperName"',
+    ])
   })
 
   it('caps fuzzy candidates before querying symbolNameFiles to stay well under SQLite parameter limits', () => {

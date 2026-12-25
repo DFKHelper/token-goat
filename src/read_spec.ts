@@ -628,8 +628,7 @@ export function resolveSymbolSpecOrEmitError(
 
   if (entry === null) {
     const messages = [`Symbol ${echoedValue(symbol)} not found in ${echoedValue(file)}`]
-    const crossFileLead = formatCrossFileLead(commandName, symbol, file, projectRoot, isAllowed)
-    if (crossFileLead !== '') messages.push(crossFileLead)
+    messages.push(...formatCrossFileLead(commandName, symbol, file, projectRoot, isAllowed))
     const resolved = resolveSpecPath(file, projectRoot ?? process.cwd())
     const scanned = querySymbols({ filePath: resolved, limit: FIND_SCAN_LIMIT }).map((s) => s.name)
     const methodPart = symbol.slice(symbol.lastIndexOf('.') + 1)

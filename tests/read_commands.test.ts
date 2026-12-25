@@ -1142,6 +1142,8 @@ describe('read_commands', () => {
       expect(text).toContain('Symbol "walkProject" not found in "src/util.ts"')
       expect(text).toContain('"walkProject" is defined in src/baseline.ts')
       expect(text).toContain('token-goat read "src/baseline.ts::walkProject"')
+      // The lead's second line is a real line break, not a literal backslash-n.
+      expect(text).toMatch(/is defined in src\/baseline\.ts\n {2}- token-goat read "src\/baseline\.ts::walkProject"/)
       // Existing same-file did-you-mean list stays present and unchanged underneath.
       expect(text).toContain('Did you mean:')
       expect(text).toContain('walkProjectSync')

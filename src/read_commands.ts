@@ -714,8 +714,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
       return runLineRange({ file, start: lineSpec.start, end: lineSpec.end }, opts)
     }
     const messages = [`Symbol ${echoedValue(symbol)} not found in ${echoedValue(file)}`]
-    const crossFileLead = formatCrossFileLead('read', symbol, file, opts.projectRoot)
-    if (crossFileLead !== '') messages.push(crossFileLead)
+    messages.push(...formatCrossFileLead('read', symbol, file, opts.projectRoot))
     const resolved = resolveSpecPath(file, opts.projectRoot ?? process.cwd())
     // Query a bounded superset (FIND_SCAN_LIMIT) scoped to this one file, THEN rank by similarity and cap at DIDYOUMEAN_LIMIT -- capping in the query itself would return an arbitrary storage-order first-N that can omit the actual closest match entirely.
     const scanned = querySymbols({ filePath: resolved, limit: FIND_SCAN_LIMIT }).map((s) => s.name)
