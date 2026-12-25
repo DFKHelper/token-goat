@@ -1,5 +1,6 @@
 /** Small, reusable diff-preview + confirm-before-write helper. Shared shape for any command that proposes whole-file rewrites and needs to show the user exactly what will change before writing: print a unified-diff-style preview (reusing {@link buildLineDiff}), then either apply unconditionally (`opts.yes`), prompt per-file on a TTY, or -- when neither applies (non-interactive, no `--yes`) -- refuse to write and print the diffs as a dry run explaining how to apply. Deliberately minimal: no patch/merge logic, no generic diff library. Just enough to preview + gate a whole-file overwrite. First consumer is `token-goat memory --fix`; written as a standalone module because the advisory CLAUDE.md/memory-migration probe work will need the same preview-then-confirm shape later. */
 
+import * as fs from 'node:fs'
 import * as readline from 'node:readline'
 
 import { buildLineDiff } from './hooks_read_slice.js'
@@ -32,6 +33,22 @@ export interface ConfirmAndApplyResult {
   dryRun: boolean
 }
 
+/** Writes `change.after` only while the file still holds the `before` text its preview was built from; any other content, or a read failure, is refused. */
+function applyIfUnchanged(change: FileChange, write: (text: string) => void): boolean {
+  let current: string | undefined
+  try {
+    current = fs.readFileSync(change.path, 'utf-8')
+  } catch {
+    current = undefined
+  }
+  if (current !== change.before) {
+    write(`Not applied to ${change.label ?? change.path}: the file changed after the preview. Re-run to preview the current file.\n`)
+    return false
+  }
+  atomicWriteText(change.path, change.after)
+  return true
+}
+
 async function defaultConfirm(question: string): Promise<boolean> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
   try {
@@ -61,8 +78,8 @@ export async function confirmAndApply(
     write(`\n${diff}\n`)
 
     if (opts.yes === true) {
-      atomicWriteText(change.path, change.after)
-      applied.push(change)
+      if (applyIfUnchanged(change, write)) applied.push(change)
+      else skipped.push(change)
       continue
     }
 
@@ -72,8 +89,7 @@ export async function confirmAndApply(
     }
 
     const ok = await confirmFn(`Apply this change to ${label}? [y/N] `)
-    if (ok) {
-      atomicWriteText(change.path, change.after)
+    if (ok && applyIfUnchanged(change, write)) {
       applied.push(change)
     } else {
       skipped.push(change)

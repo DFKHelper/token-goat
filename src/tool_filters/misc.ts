@@ -779,7 +779,11 @@ export class JsonArrayFilter extends ToolFilter {
   }
 
   override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
-    const text = stdout.trim() ? stdout : stdout + stderr
+    if (!stdout.trim()) return this.compressJson(stderr)
+    return this.combineOutput(this.compressJson(stdout), stderr)
+  }
+
+  private compressJson(text: string): string {
     const stripped = text.trim()
     if (!(stripped.startsWith('[') && stripped.endsWith(']'))) return text
     let data: unknown[]

@@ -443,6 +443,11 @@ export function parseSourceSymbolsTreeSitterOnly(content: string, filePath: stri
   return parsed === null ? null : parsed.symbols
 }
 
+/** Symbols for one file's content from the indexer's own readers, for a caller reading a revision's text. */
+export function parseSymbolsAsIndexed(content: string, filePath: string, language: Language): SymbolEntry[] {
+  return parseContent(content, filePath, language).symbols
+}
+
 type SymbolExtractor = (content: string, filePath: string) => SymbolEntry[]
 
 // In the global symbol registry so a module reset (vi.resetModules) or a second copy of this module in one process still finds the adapters loaded.

@@ -6,9 +6,10 @@ import { querySymbols } from './index_reader.js'
 import { displaySafeJson, displaySafeText, normalizePath, resolveIndexPath, toDisplayPath } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
-import type { SymbolEntry } from './parser_types.js'
+import { detectLanguage, type SymbolEntry } from './parser_types.js'
+import { parseSymbolsAsIndexed } from './parser.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
-import { emitGuarded, guardJsonRows, guardText, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
+import { emitGuarded, guardJsonRows, guardText, healStaleIndex, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
 import { dropDeniedRows, noteOmitted, readDenial } from './read_deny.js'
 import { type GitResult } from './types.js'
@@ -124,10 +125,24 @@ function newSidePath(line: string): string | null {
   return plain === null ? null : (plain[1] ?? null)
 }
 
+// Old-side and new-side line counts of a hunk header; git omits a count of 1. They size the hunk body, so a body line that reads like a file header is content.
+const HUNK_COUNTS_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/
+
 export function parseDiffHunks(diffText: string): Map<string, Array<{ start: number; end: number }>> {
   const hunksByFile = new Map<string, Array<{ start: number; end: number }>>()
   let currentFile: string | null = null
+  let oldLeft = 0
+  let newLeft = 0
   for (const line of diffText.split(/\r?\n/)) {
+    if (oldLeft > 0 || newLeft > 0) {
+      const marker = line.charAt(0)
+      if (marker === '\\') continue
+      if (marker !== '+') oldLeft -= 1
+      if (marker !== '-') newLeft -= 1
+      oldLeft = Math.max(oldLeft, 0)
+      newLeft = Math.max(newLeft, 0)
+      continue
+    }
     if (line.startsWith('+++ ') && line !== '+++ /dev/null') {
       currentFile = newSidePath(line)
       continue
@@ -137,6 +152,11 @@ export function parseDiffHunks(diffText: string): Map<string, Array<{ start: num
       continue
     }
     const hunkMatch = HUNK_HEADER_RE.exec(line)
+    if (hunkMatch !== null) {
+      const counts = HUNK_COUNTS_RE.exec(line)
+      oldLeft = Number(counts?.[1] ?? 1)
+      newLeft = Number(counts?.[2] ?? 1)
+    }
     if (hunkMatch !== null && currentFile !== null) {
       const range = hunkHeaderRange(hunkMatch)
       const existing = hunksByFile.get(currentFile)
@@ -443,15 +463,13 @@ export function runChanged(opts: ChangedOptions = {}): number {
     }
     // A name with a quote, backslash or control character comes back C-quoted even with core.quotePath off.
     const listing = parseNameStatus(result.stdout)
-    // A changed file the host denies keeps its hunks out of the answer; the rest still print.
-    // git lists these relative to the repository top level, so they resolve against the root, never the cwd.
+    // A changed file the host denies keeps its hunks out of the answer; the rest still print. git lists these relative to the repository top level, so they resolve against the root, never the cwd.
     projectRoot = opts.projectRootResolved === true ? cwd : resolveProjectRoot({ project: cwd })
     const listedRoot = projectRoot
     changedFiles = dropDeniedRows(listing.files, (f) => path.resolve(listedRoot, f))
     renamedFrom = listing.renamedFrom
   } catch {
-    emitErr(formatCommandError(`Could not run git diff against ${echoedValue(ref)}`))
-    return 1
+    return reportCommandError(`Could not run git diff against ${echoedValue(ref)}`)
   }
 
   const emptyEnvelope = (): number => {
@@ -513,7 +531,10 @@ export function runChanged(opts: ChangedOptions = {}): number {
     const allSymbols: SymbolEntry[] = []
     for (const f of changedFiles) {
       if (hunklessFiles.has(f)) continue
-      const fileSymbols = querySymbols({ filePath: resolveIndexPath(f, projectRoot), limit: FIND_SCAN_LIMIT })
+      // The indexed rows carry the line numbers of the last parse, so a file edited since then is healed first; the hunks are in the working tree's lines.
+      const indexPath = resolveIndexPath(f, projectRoot)
+      healStaleIndex(indexPath)
+      const fileSymbols = querySymbols({ filePath: indexPath, limit: FIND_SCAN_LIMIT })
       const hunks = hunksByFile.get(f)
       const scoped =
         hunks === undefined || isVirtualIndexedPath(f)
@@ -633,21 +654,26 @@ export function runDiff(opts: DiffOptions): number {
           exitCode = 1
           continue
         }
+        const span = diffSpan(match, opts.ref, cwd)
+        if ('error' in span) {
+          exitCode = reportCommandError(span.error)
+          continue
+        }
         const { hunks } = splitDiffHunks(diffResult.stdout)
         const diffFileScoped = isVirtualIndexedPath(match.filePath)
-        const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= match.lineEnd && h.end >= match.lineStart)
+        const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
         const capped = guardJsonRows(overlapping.map((h) => ({ start: h.start, end: h.end, text: h.text })))
         items.push({
           symbol: match.name,
           file: match.filePath,
-          lineStart: match.lineStart,
-          lineEnd: match.lineEnd,
+          lineStart: span.lineStart,
+          lineEnd: span.lineEnd,
           hunks: capped.items,
           truncated: capped.truncated,
           totalCount: capped.totalCount,
         })
       }
-      emit(displaySafeJson({ items, truncated: false, totalCount: items.length }))
+      emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
       return exitCode
     }
     let exitCode = 0
@@ -683,21 +709,26 @@ export function runDiff(opts: DiffOptions): number {
             exitCode = diffResult.exitCode
             continue
           }
+          const span = diffSpan(match, opts.ref, cwd)
+          if ('error' in span) {
+            exitCode = reportCommandError(span.error)
+            continue
+          }
           const { hunks } = splitDiffHunks(diffResult.stdout)
           const diffFileScoped = isVirtualIndexedPath(match.filePath)
-          const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= match.lineEnd && h.end >= match.lineStart)
+          const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
           const capped = guardJsonRows(overlapping.map((h) => ({ start: h.start, end: h.end, text: h.text })))
           items.push({
             symbol: match.name,
             file: match.filePath,
-            lineStart: match.lineStart,
-            lineEnd: match.lineEnd,
+            lineStart: span.lineStart,
+            lineEnd: span.lineEnd,
             hunks: capped.items,
             truncated: capped.truncated,
             totalCount: capped.totalCount,
           })
         }
-        emit(displaySafeJson({ items, truncated: false, totalCount: items.length }))
+        emit(redactReadJson({ items, truncated: false, totalCount: items.length }))
         return exitCode
       }
       let exitCode = 0
@@ -730,12 +761,14 @@ export function runDiff(opts: DiffOptions): number {
     return 0
   }
 
+  const span = diffSpan(match, opts.ref, cwd)
+  if ('error' in span) return reportCommandError(span.error)
   const { hunks } = splitDiffHunks(redactReadText(diffResult.stdout))
   const diffFileScoped = isVirtualIndexedPath(match.filePath)
-  const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= match.lineEnd && h.end >= match.lineStart)
+  const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
 
   if (overlapping.length === 0) {
-    emit(`No changes to ${echoedValue(match.name)} (lines ${match.lineStart}-${match.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    emit(`No changes to ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
 
@@ -746,8 +779,8 @@ export function runDiff(opts: DiffOptions): number {
         {
           symbol: match.name,
           file: match.filePath,
-          lineStart: match.lineStart,
-          lineEnd: match.lineEnd,
+          lineStart: span.lineStart,
+          lineEnd: span.lineEnd,
           hunks: capped.items,
           truncated: capped.truncated,
           totalCount: capped.totalCount,
@@ -756,7 +789,7 @@ export function runDiff(opts: DiffOptions): number {
     return 0
   }
 
-  const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), match.lineStart, match.lineEnd)}`
+  const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), span.lineStart, span.lineEnd)}`
   const diffNote = diffFileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'these hunks cover the whole file rather than this symbol alone')] : []
   emit(guardText([header, ...diffNote, ...overlapping.map((h) => h.text)].join('\n'), 'diff'))
   return 0
@@ -820,6 +853,44 @@ function parseLogDashLOutput(stdout: string): LogEntry[] {
   return entries
 }
 
+// The line range `match` had at `ref`, read from that revision's own text. `log -L` traces history from `ref`, so the range must be where the symbol sat there, not where the index places it now.
+function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string): { lineStart: number; lineEnd: number } | { error: string } {
+  const rel = path.relative(cwd, match.filePath).split(path.sep).join('/')
+  const shown = displaySafeText(match.name)
+  const show = runGit(['show', `${ref}:./${rel}`], { cwd })
+  if (show.exitCode !== 0) return { error: `${echoedValue(match.filePath)} does not exist at ${echoedValue(ref)}` }
+  const symbols = parseSymbolsAsIndexed(show.stdout, match.filePath, detectLanguage(match.filePath))
+  if (symbols.length === 0) {
+    emitErr(`Could not read the symbols of ${echoedValue(match.name)} at ${echoedValue(ref)}; showing the index's lines ${match.lineStart}-${match.lineEnd}.`)
+    return { lineStart: match.lineStart, lineEnd: match.lineEnd }
+  }
+  const candidates = symbols.filter((s) => s.name === match.name && s.parent === match.parent)
+  const best = candidates.reduce<SymbolEntry | undefined>((a, b) => (a === undefined || Math.abs(b.lineStart - match.lineStart) < Math.abs(a.lineStart - match.lineStart) ? b : a), undefined)
+  if (best === undefined) return { error: `Symbol ${shown} is not in ${echoedValue(match.filePath)} at ${echoedValue(ref)}` }
+  return { lineStart: best.lineStart, lineEnd: best.lineEnd }
+}
+
+// The revision a `diff` range ends at (`A..B` or `A...B`, an empty side meaning HEAD), or undefined when the new side is the working tree.
+function rangeNewSide(ref: string | undefined): string | undefined {
+  const dots = ref?.indexOf('..') ?? -1
+  if (ref === undefined || dots === -1) return undefined
+  const side = ref.slice(dots + 2).replace(/^\./, '')
+  return side === '' ? 'HEAD' : side
+}
+
+// The lines `match` spans on the side `diff` shows: the index's lines for the working tree, or where the symbol sits in the range's end revision.
+function diffSpan(match: SymbolEntry, ref: string | undefined, cwd: string): { lineStart: number; lineEnd: number } | { error: string } {
+  const side = rangeNewSide(ref)
+  if (side === undefined) return { lineStart: match.lineStart, lineEnd: match.lineEnd }
+  return symbolLinesAtRevision(match, side, cwd)
+}
+
+// Prints a failure as a token-goat error and returns the exit code it sets.
+function reportCommandError(error: string): number {
+  emitErr(formatCommandError(error))
+  return 1
+}
+
 export function runLog(opts: LogOptions): number {
   if (opts.ref !== undefined && !refIsSafe(opts.ref)) {
     emitUnsafeRef(opts.ref)
@@ -831,11 +902,19 @@ export function runLog(opts: LogOptions): number {
   const maxCount = opts.maxCount ?? DEFAULT_LOG_MAX_COUNT
 
   const fileScoped = isVirtualIndexedPath(match.filePath)
+  let span = { lineStart: match.lineStart, lineEnd: match.lineEnd }
+  if (opts.ref !== undefined && !fileScoped) {
+    const atRef = symbolLinesAtRevision(match, rangeNewSide(opts.ref) ?? opts.ref, cwd)
+    if ('error' in atRef) {
+      return reportCommandError(atRef.error)
+    }
+    span = atRef
+  }
   const logArgs = fileScoped
     ? ['log', `--max-count=${maxCount}`, ...(opts.ref !== undefined ? [opts.ref] : []), '--', match.filePath]
     : [
         'log',
-        `-L${match.lineStart},${match.lineEnd}:${match.filePath}`,
+        `-L${span.lineStart},${span.lineEnd}:${match.filePath}`,
         `--max-count=${maxCount}`,
         ...(opts.ref !== undefined ? [opts.ref] : []),
       ]
@@ -843,8 +922,7 @@ export function runLog(opts: LogOptions): number {
   try {
     logResult = runGit(logArgs, { cwd })
   } catch {
-    emitErr(formatCommandError(`Could not run git log for ${echoedValue(match.filePath)}`))
-    return 1
+    return reportCommandError(`Could not run git log for ${echoedValue(match.filePath)}`)
   }
   if (logResult.exitCode !== 0) {
     emitErr(formatGitFailure('log', logResult.stderr))
@@ -852,7 +930,7 @@ export function runLog(opts: LogOptions): number {
   }
 
   if (logResult.stdout.trim() === '') {
-    emit(`No history for ${echoedValue(match.name)} (lines ${match.lineStart}-${match.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    emit(`No history for ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
 
@@ -863,8 +941,8 @@ export function runLog(opts: LogOptions): number {
         {
           symbol: match.name,
           file: match.filePath,
-          lineStart: match.lineStart,
-          lineEnd: match.lineEnd,
+          lineStart: span.lineStart,
+          lineEnd: span.lineEnd,
           commits: capped.items,
           truncated: capped.truncated,
           totalCount: capped.totalCount,
@@ -873,7 +951,7 @@ export function runLog(opts: LogOptions): number {
     return 0
   }
 
-  const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), match.lineStart, match.lineEnd)}`
+  const header = `# ${displaySafeText(match.name)} (${displaySafeText(match.kind)}) — ${formatSymbolLocation(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), span.lineStart, span.lineEnd)}`
   const logNote = fileScoped ? [virtualIndexedScopeNote(displaySafeText(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath)), 'this history covers the whole file rather than this symbol alone')] : []
   emit(guardText([header, ...logNote, logResult.stdout].join('\n'), 'diff'))
   return 0

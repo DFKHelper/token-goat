@@ -608,6 +608,13 @@ describe('extractSection — widened suffix/word-subset match (#defect-2)', () =
     expect(result?.redirectedFrom).toBeUndefined()
   })
 
+  it('names the query when the matched heading differs only by a subtitle the query carries', () => {
+    const md = ['# 3. Compact manifest — preserve what mattered', 'manifest body', ''].join('\n')
+    const result = extractSection(md, 'Compact manifest — Copilot CLI limits')
+    expect(result?.heading).toBe('3. Compact manifest — preserve what mattered')
+    expect(result?.redirectedFrom).toBe('Compact manifest — Copilot CLI limits')
+  })
+
   it('does NOT guess when the widened rule matches 2+ headings — reports a miss instead', () => {
     const md = ['# Database Setup', 'a', '', '# Cache Setup', 'b', ''].join('\n')
     expect(extractSection(md, 'Setup')).toBeNull()

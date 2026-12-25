@@ -257,6 +257,33 @@ describe('runLog (real git repo + real index, no injected callbacks)', () => {
     }
   })
 
+  it('locates the symbol in the named revision, not at its current line range', () => {
+    // Provenance: HAND-DERIVED. revFn sits on lines 1-3 at HEAD~1 and on lines 19-21 at HEAD, so a log of HEAD~1 must use the lines it had there.
+    const root = makeRepo()
+    try {
+      const file = join(root, 'h.ts')
+      writeFileSync(file, 'export function revFn(): number {\n  return 1\n}\n')
+      git(['add', 'h.ts'], root)
+      git(['commit', '-m', 'add revFn'], root)
+
+      const padding = Array.from({ length: 18 }, (_, i) => `// pad ${i}`)
+      writeFileSync(file, [...padding, 'export function revFn(): number {', '  return 2 // moved', '}'].join('\n') + '\n')
+      git(['add', 'h.ts'], root)
+      git(['commit', '-m', 'shift revFn down'], root)
+
+      indexFileSync(normalizePath(file))
+
+      const { stdout, stderr } = capture(() => {
+        expect(runLog({ spec: `${file}::revFn`, ref: 'HEAD~1', projectRoot: root })).toBe(0)
+      })
+      expect(stderr).toBe('')
+      expect(stdout).toContain('add revFn')
+      expect(stdout).not.toContain('shift revFn down')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('reports a clean, non-error "no history" message when git log has nothing to show', () => {
     const root = makeRepo()
     try {
@@ -273,6 +300,85 @@ describe('runLog (real git repo + real index, no injected callbacks)', () => {
       })
       expect(stderr).toBe('')
       expect(stdout).toContain('No history')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('accepts a revision range and reads the symbol at the range end', () => {
+    // Provenance: CAPTURE. Git log -L accepts a revision range; runLog reads the symbol at its end side.
+    const root = makeRepo()
+    try {
+      const file = join(root, 'r.ts')
+      writeFileSync(file, 'export function spanFn(): number {\n  return 1\n}\n')
+      git(['add', 'r.ts'], root)
+      git(['commit', '-m', 'add spanFn'], root)
+
+      writeFileSync(file, 'export function spanFn(): number {\n  return 2 // range end\n}\n')
+      git(['add', 'r.ts'], root)
+      git(['commit', '-m', 'bump spanFn in range'], root)
+
+      indexFileSync(normalizePath(file))
+
+      for (const ref of ['HEAD~1..HEAD', 'HEAD~1..']) {
+        const { stdout, stderr } = capture(() => {
+          expect(runLog({ spec: `${file}::spanFn`, ref, projectRoot: root })).toBe(0)
+        })
+        expect(stderr).toBe('')
+        expect(stdout).toContain('bump spanFn in range')
+        expect(stdout).not.toContain('add spanFn')
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reads a symbol in a file with no tree-sitter grammar at the named revision', () => {
+    // Provenance: HAND-DERIVED. The markdown reader the index uses reads the heading at HEAD~1.
+    const root = makeRepo()
+    try {
+      const file = join(root, 'notes.md')
+      writeFileSync(file, '# Setup\n\nFirst version.\n')
+      git(['add', 'notes.md'], root)
+      git(['commit', '-m', 'add setup notes'], root)
+
+      writeFileSync(file, '# Setup\n\nSecond version.\n')
+      git(['add', 'notes.md'], root)
+      git(['commit', '-m', 'revise setup notes'], root)
+
+      indexFileSync(normalizePath(file))
+
+      const { stdout, stderr } = capture(() => {
+        expect(runLog({ spec: `${file}::Setup`, ref: 'HEAD~1', projectRoot: root })).toBe(0)
+      })
+      expect(stderr).toBe('')
+      expect(stdout).toContain('add setup notes')
+      expect(stdout).not.toContain('revise setup notes')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to the index lines with one note when the revision text yields no symbols', () => {
+    // Provenance: HAND-DERIVED. HEAD~1 has prose and no heading, so the markdown reader yields no symbols.
+    const root = makeRepo()
+    try {
+      const file = join(root, 'plain.md')
+      writeFileSync(file, 'Plain one.\nPlain two.\nPlain three.\n')
+      git(['add', 'plain.md'], root)
+      git(['commit', '-m', 'prose only'], root)
+
+      writeFileSync(file, '# Setup\n\nSecond version.\n')
+      git(['add', 'plain.md'], root)
+      git(['commit', '-m', 'add setup heading'], root)
+
+      indexFileSync(normalizePath(file))
+
+      const { stdout, stderr } = capture(() => {
+        expect(runLog({ spec: `${file}::Setup`, ref: 'HEAD~1', projectRoot: root })).toBe(0)
+      })
+      expect(stderr).toContain("showing the index's lines")
+      expect(stdout).toContain('prose only')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

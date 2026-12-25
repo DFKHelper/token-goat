@@ -418,6 +418,25 @@ function normalizeSqliteRow(row: Record<string, unknown>): SqliteQueryRow {
   return out
 }
 
+/** A row read as positional values (see SqliteStatement.returnArrays): each value is stored under its column's key. */
+function normalizeSqliteArrayRow(keys: readonly string[], values: readonly unknown[]): SqliteQueryRow {
+  const out: SqliteQueryRow = {}
+  keys.forEach((key, i) => { out[key] = normalizeSqliteScalar(values[i]) })
+  return out
+}
+
+/** The key each column's value is stored under in a {@link SqliteQueryRow}. A name that appears once keeps its name; each repeated name becomes `colN` (its 1-based position), the naming csv-query uses for the same key collision, with a trailing underscore while a real column already holds that name. */
+export function sqliteColumnKeys(columns: readonly string[]): string[] {
+  const used = new Set(columns.filter((name) => columns.indexOf(name) === columns.lastIndexOf(name)))
+  return columns.map((name, i) => {
+    if (columns.indexOf(name) === columns.lastIndexOf(name)) return name
+    let key = `col${i + 1}`
+    while (used.has(key)) key += '_'
+    used.add(key)
+    return key
+  })
+}
+
 export function runReadOnlySqliteQuery(filePath: string, sql: string, opts: { rowCap?: number } = {}): SqliteQueryResult {
   validateReadOnlySelect(sql)
   const rowCap = opts.rowCap ?? SQLITE_QUERY_ROW_CAP
@@ -446,15 +465,21 @@ export function runReadOnlySqliteQuery(filePath: string, sql: string, opts: { ro
     } catch {
       columns = []
     }
+    const keys = sqliteColumnKeys(columns)
+    const hasRepeatedName = keys.some((key, i) => key !== columns[i])
+    if (hasRepeatedName) {
+      if (stmt.returnArrays === undefined) throw new Error('this statement cannot return rows as arrays, so duplicate column names cannot be read')
+      stmt.returnArrays(true)
+    }
 
     const rows: SqliteQueryRow[] = []
     let rowCapped = false
-    for (const row of stmt.iterate() as IterableIterator<Record<string, unknown>>) {
+    for (const row of stmt.iterate()) {
       if (rows.length >= rowCap) {
         rowCapped = true
         break
       }
-      rows.push(normalizeSqliteRow(row))
+      rows.push(hasRepeatedName ? normalizeSqliteArrayRow(keys, row as unknown[]) : normalizeSqliteRow(row as Record<string, unknown>))
     }
 
     return { columns, rows, rowCapped }
@@ -471,9 +496,10 @@ function formatSqliteCell(value: SqliteScalar | undefined): string {
 
 export function formatSqliteQueryTable(result: SqliteQueryResult, opts: { headTruncated?: boolean } = {}): string {
   if (result.columns.length === 0 && result.rows.length === 0) return '(no rows)'
+  const keys = sqliteColumnKeys(result.columns)
   const lines = [
     result.columns.map(quoteCsvCellLocal).join(','),
-    ...result.rows.map((r) => result.columns.map((c) => quoteCsvCellLocal(formatSqliteCell(r[c]))).join(',')),
+    ...result.rows.map((r) => keys.map((key) => quoteCsvCellLocal(formatSqliteCell(r[key]))).join(',')),
   ]
   if (opts.headTruncated === true) {
     lines.push('...(more rows elided; use --head to see more)')

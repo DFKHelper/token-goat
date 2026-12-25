@@ -106,6 +106,7 @@ vi.mock('../src/screenshot.js', () => ({
 import { runRead, runGrep, withPinnedReads, runScreenshot } from '../src/read_commands.js'
 import { answeringMcpToolCall } from '../src/mcp_client_text.js'
 import { runSymbol } from '../src/read_symbol.js'
+import { resolveSymbolSpecOrEmitError } from '../src/read_spec.js'
 import { INLINE_SYMBOL_MAX_BYTES } from '../src/inline_symbol_answer.js'
 import { runSection } from '../src/read_section.js'
 import { runSkeleton, runOutline } from '../src/read_outline.js'
@@ -1098,6 +1099,22 @@ describe('read_commands', () => {
       expect(code).toBe(1)
       expect(text).toContain('Symbol "missingSymbol" not found in "src/foo.ts"')
       expect(text).not.toContain('Invalid spec')
+    })
+
+    // Regression (da03029e2): resolveSymbolSpecOrEmitError (read_spec.ts) had the same joined near-name line as runRead.
+    it('prints each resolveSymbolSpecOrEmitError near-name candidate on its own line, with no literal backslash-n', () => {
+      let entry: unknown = 'unset'
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mockQuerySymbols.mockImplementation((opts?: any) => {
+        if (opts?.name !== undefined || opts?.filePath === undefined) return []
+        return [{ name: 'missingSymbol2', kind: 'function', filePath: 'src/foo.ts', lineStart: 1, lineEnd: 5, body: '', docstring: '', parent: '' }]
+      })
+      const { stderr } = capture(() => {
+        entry = resolveSymbolSpecOrEmitError('blame', 'src/foo.ts::missingSymbol', undefined)
+      })
+      expect(entry).toBeNull()
+      expect(stderr).toContain('Did you mean:\n  - missingSymbol2')
+      expect(stderr).not.toContain('\\n')
     })
 
     // Cross-file "did you mean": `walkProject` is guessed against the wrong file (`src/util.ts`) but is actually defined in `src/baseline.ts`. The new lead line must name that file and spec BEFORE the existing (unchanged) same-file "Did you mean" list.
@@ -5330,6 +5347,30 @@ describe('read_commands', () => {
         expect(stdout).toContain('1,Alice')
       })
 
+      // HAND-DERIVED: a two-table join whose SELECT names the same column twice (a.id, b.id); the values are chosen by hand (1 and 2) so a lost column is visible.
+      it('prints both values when the SELECT names the same column twice', () => {
+        const f = path.join(tempDir, 'join-dup.db')
+        const db = new Database(f)
+        db.exec('CREATE TABLE a (id INTEGER); CREATE TABLE b (id INTEGER); INSERT INTO a VALUES (1); INSERT INTO b VALUES (2);')
+        db.close()
+        const { stdout } = capture(() => { runSqliteQuery({ file: f, sql: 'SELECT a.id, b.id FROM a JOIN b' }) })
+        const lines = unfence(stdout).split('\n')
+        expect(lines[0]).toBe('id,id')
+        expect(lines[1]).toBe('1,2')
+      })
+
+      // HAND-DERIVED: the same join as above, with --json; the expected keys follow csv-query's colN naming for a key collision.
+      it('keeps both values of a duplicated column name in --json, keyed by position', () => {
+        const f = path.join(tempDir, 'join-dup-json.db')
+        const db = new Database(f)
+        db.exec('CREATE TABLE a (id INTEGER); CREATE TABLE b (id INTEGER); INSERT INTO a VALUES (1); INSERT INTO b VALUES (2);')
+        db.close()
+        const { stdout } = capture(() => { runSqliteQuery({ file: f, sql: 'SELECT a.id, b.id FROM a JOIN b', json: true }) })
+        const body = JSON.parse(unfence(stdout)) as { columns: string[]; items: Array<Record<string, unknown>> }
+        expect(body.columns).toEqual(['id', 'id'])
+        expect(body.items).toEqual([{ col1: 1, col2: 2 }])
+      })
+
       it('resolves the session alias to the active Copilot session database', () => {
         const f = makeFixtureDb()
         const copilotHome = path.join(tempDir, 'copilot-home')
@@ -7046,6 +7087,15 @@ describe('read_commands', () => {
   describe('runLog', () => {
     const mockRunGit = vi.mocked(runGit)
 
+    // A ref makes runLog read the symbol's lines at that revision first (`git show`), so the mock answers `show` with a file that puts touchedFn on lines 10-12, and every other call (the `git log`) with the given result.
+    function routeRevisionGit(logStdout: string, logExitCode: number): void {
+      const showText = [...Array.from({ length: 9 }, () => '// pad'), 'export function touchedFn(): number {', '  return 1', '}', ''].join('\n')
+      mockRunGit.mockImplementation((args: string[]) =>
+        args[0] === 'show'
+          ? { unfinished: false, exitCode: 0, stdout: showText, stderr: '' }
+          : { unfinished: false, exitCode: logExitCode, stdout: logStdout, stderr: logExitCode === 0 ? '' : 'bad ref' })
+    }
+
     function oneCommitLogDashL(filePath: string, hash = 'a'.repeat(40)): string {
       return [
         `commit ${hash}`,
@@ -7089,12 +7139,13 @@ describe('read_commands', () => {
     })
 
     it('appends an explicit ref as the starting point and respects a custom --max-count', () => {
-      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '' }
+      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '', parent: '' }
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       mockQuerySymbols.mockReturnValue([sym as any])
-      mockRunGit.mockReturnValue({ unfinished: false, exitCode: 0, stdout: oneCommitLogDashL('a.ts'), stderr: '' })
+      routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn', ref: 'HEAD~3', maxCount: 5 })
+      expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD~3:./a.ts'], expect.anything())
       expect(mockRunGit).toHaveBeenCalledWith(['log', '-L10,12:a.ts', '--max-count=5', 'HEAD~3'], expect.anything())
     })
 
@@ -7141,11 +7192,11 @@ describe('read_commands', () => {
     })
 
     it('returns 1 and reports the git failure when git log itself errors', () => {
-      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '' }
+      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '', parent: '' }
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       mockQuerySymbols.mockReturnValue([sym as any])
-      mockRunGit.mockReturnValue({ unfinished: false, exitCode: 128, stdout: '', stderr: 'bad ref' })
+      routeRevisionGit('', 128)
       const { stderr } = capture(() => {
         expect(runLog({ spec: 'a.ts::touchedFn', ref: 'nope' })).toBe(1)
       })
@@ -8744,6 +8795,26 @@ describe('runZipRead — directory entry (regression: extractZipEntry decompress
       expect(stderr).toContain('Did you mean:')
       expect(stderr).toContain('sub/config.json')
       expect(stderr).not.toContain('unrelated_asset')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // Regression (da03029e2): the zip near-name list was one joined line, so the error printer wrote a literal backslash-n before each entry.
+  it('prints each zip near-entry candidate on its own line, with no literal backslash-n', async () => {
+    const { zipSync, strToU8 } = await import('fflate')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-zipread-test-'))
+    const zipPath = path.join(dir, 'archive.zip')
+    try {
+      const zip = zipSync({ 'sub/config.json': strToU8('{}') })
+      fs.writeFileSync(zipPath, zip)
+
+      const { stderr } = await captureAsync(async () => {
+        const code = await runZipRead({ file: zipPath, entry: 'sub/confi' })
+        expect(code).toBe(1)
+      })
+      expect(stderr).toContain('Did you mean:\n  - sub/config.json')
+      expect(stderr).not.toContain('\\n')
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

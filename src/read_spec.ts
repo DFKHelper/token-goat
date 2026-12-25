@@ -17,7 +17,7 @@ import { emitErr } from './emit.js'
 import { assertReadAllowed, readDenial, ReadDeniedError } from './read_deny.js'
 import { FIND_SCAN_LIMIT } from './query_limits.js'
 import {
-  didYouMean,
+  didYouMeanLines,
   endsWithPathBoundary,
   formatCrossFileLead,
   rankSimilarNames,
@@ -366,6 +366,9 @@ export function ambiguityPicks(symbol: string, candidates: SymbolEntry[]): { can
   return picks
 }
 
+// limit: 10 picks printed per ambiguity revisit-when: a caller needs every pick in one listing; the count line always states the full total.
+const AMBIGUITY_PICKS_SHOWN = 10
+
 export function formatAmbiguity(symbol: string, file: string, candidates: SymbolEntry[], explicitRoot?: string, commandName = 'read'): string {
   const multiFile = new Set(candidates.map((c) => c.filePath)).size > 1
   const displayRoot = getDisplayRoot(explicitRoot)
@@ -373,11 +376,13 @@ export function formatAmbiguity(symbol: string, file: string, candidates: Symbol
     `Ambiguous symbol ${echoedValue(symbol)} in ${echoedValue(file)}: ${countNoun(candidates.length, 'definition')} match. ` +
       `Retry with one of the qualified commands below to pick one:`,
   ]
-  for (const { candidate: c, qualifier } of ambiguityPicks(symbol, candidates)) {
+  const picks = ambiguityPicks(symbol, candidates)
+  for (const { candidate: c, qualifier } of picks.slice(0, AMBIGUITY_PICKS_SHOWN)) {
     const retryFile = multiFile ? toDisplayPath(displayRoot, c.filePath) : file
     const label = multiFile ? `${toDisplayPath(displayRoot, c.filePath)}::${qualifier}` : qualifier
     lines.push(`  - ${displaySafeText(label)} (line ${c.lineStart})  ->  token-goat ${commandName} ${quotedArg(displaySafeText(`${retryFile}::${qualifier}`))}`)
   }
+  if (picks.length > AMBIGUITY_PICKS_SHOWN) lines.push(`  ... ${picks.length - AMBIGUITY_PICKS_SHOWN} more; narrow with Parent.${symbol} or a file path`)
   return lines.join('\n')
 }
 
@@ -487,7 +492,7 @@ export function findSymbolCandidates(
   // Without a database the lookups take querySymbols' own default, exactly as `read` always called it.
   const query = (opts: Parameters<typeof querySymbols>[0]): SymbolEntry[] => (dbPath === undefined ? querySymbols(opts) : querySymbols(opts, dbPath))
   if (symbol.includes('.')) {
-    const exactMatch = query({ name: symbol, filePath: resolved, limit: 10 })
+    const exactMatch = query({ name: symbol, filePath: resolved, limit: FIND_SCAN_LIMIT })
     if (exactMatch.length > 0) return { candidates: exactMatch, displaySymbol: symbol }
   }
 
@@ -498,7 +503,8 @@ export function findSymbolCandidates(
       : [symbol, undefined]
 
   const lookupName = methodName ?? symBase
-  let candidates = query({ name: lookupName, filePath: resolved, limit: 10 })
+  // The name is scanned in full and the qualifier narrows it below; a cap here would drop the matching class before it is tested.
+  let candidates = query({ name: lookupName, filePath: resolved, limit: FIND_SCAN_LIMIT })
   if (candidates.length === 0) {
     const foldedFile = foldPath(file)
     const baseName = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1)
@@ -629,7 +635,7 @@ export function resolveSymbolSpecOrEmitError(
     const methodPart = symbol.slice(symbol.lastIndexOf('.') + 1)
     const qualified = symbol.includes('.') ? qualifiedSpellings(resolved, methodPart) : []
     const closes = qualified.length > 0 ? qualified : rankSimilarNames(scanned, symbol)
-    if (closes.length > 0) messages.push(didYouMean(closes))
+    if (closes.length > 0) messages.push(...didYouMeanLines(closes))
     else if (scanned.length > 0) messages.push(`Try: token-goat outline ${quotedArg(file)}`)
     emitErr(formatCommandError(new CliError(messages)))
     return null

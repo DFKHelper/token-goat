@@ -767,6 +767,10 @@ export async function cmdFetchImage(opts: { url: string; out?: string; json?: bo
     outData = buf
     shrunkBytes = originalBytes
   }
+  // A corrected extension can name a file the caller never asked to replace, such as an existing logo.jpg for --out logo.png.
+  if (finalPath !== outPath && fs.existsSync(finalPath)) {
+    throw new CliError(`fetch-image: ${echoedValue(finalPath)} already exists; the converted image would overwrite it. Pass an --out path with the ${path.extname(finalPath)} extension to choose another name.`)
+  }
   // Atomic (temp file + rename) rather than a direct fs.writeFileSync: a bare writeFileSync truncates finalPath in place, so a concurrent reader of the same --out path (two overlapping fetch-image invocations, or a hook reading the file mid-write) could observe a partial/truncated file. Matches the atomic write already used for this same shrink pipeline's other disk-cache paths (webfetch.ts's cachePath/shrunkPath, screenshot.ts's takeScreenshot).
   atomicWriteBytes(finalPath, outData)
   if (opts.json === true) {

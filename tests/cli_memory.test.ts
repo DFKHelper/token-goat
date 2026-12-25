@@ -113,6 +113,38 @@ describe('runMemoryCommand', () => {
     expect((after.match(/Do the thing\./g) ?? []).length).toBe(1)
   })
 
+  it('--fix --yes removes only the repeated prose line, never a fence, table rule or rule', async () => {
+    const claudeMd = path.join(tempDir, 'CLAUDE.md')
+    // Provenance: HAND-DERIVED (a CLAUDE.md with repeated fences, a table rule, a rule and one repeated prose line).
+    const original = [
+      '# Rules',
+      '```sh',
+      'echo one',
+      '```',
+      '```sh',
+      'echo two',
+      '```',
+      '|---|---|',
+      '|---|---|',
+      '---',
+      '---',
+      'Do the thing.',
+      'Do the thing.',
+      '',
+    ].join('\n')
+    fs.writeFileSync(claudeMd, original, 'utf-8')
+
+    const cap = captureStdout()
+    try {
+      await runMemoryCommand({ project: tempDir, fix: true, yes: true })
+    } finally {
+      cap.restore()
+    }
+
+    const after = fs.readFileSync(claudeMd, 'utf-8')
+    expect(after).toBe(original.replace('Do the thing.\nDo the thing.\n', 'Do the thing.\n'))
+  })
+
   it('--fix leaves cross-file-overlap-only content untouched (advisory, no mechanical fix)', async () => {
     // Neither file has a duplicate line *within itself*; the only finding is a line shared *across* the two files, which is never auto-applied.
     const parentMd = path.join(tempDir, 'CLAUDE.md')

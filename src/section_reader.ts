@@ -446,7 +446,9 @@ function resolveHeaderPos(
         if (h !== undefined) occurrences.push(h.index + 1)
       }
     }
-    return { headerPos, redirectedFrom: null, occurrences }
+    // Only the stripped tier drops a subtitle from the query, so a hit there names the query it answered.
+    const viaStripped = exactMatches.length === 0 && normalizedMatches.length === 0
+    return { headerPos, redirectedFrom: viaStripped ? base : null, occurrences }
   }
   // No exact match. Fall back to an unambiguous normalized-prefix match so a slash/ampersand subtitle (which the strip-normalizer doesn't cover) still resolves. An ordinal implies the caller already knows the exact text, so skip the fallback there.
   if (ordinal !== null || normalizedTarget.length === 0) return null

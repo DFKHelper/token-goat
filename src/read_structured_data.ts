@@ -13,7 +13,7 @@ import {
 } from './html_query.js'
 import { UNTRUSTED_HTML_TAG } from './injection_scan.js'
 import { formatJsonOutline, noMatchMessage, outlineJson, parseJsonPath, queryJson } from './json_query.js'
-import { parseJsonOrJsonc } from './jsonc_text.js'
+import { largeIntegerFor, parseJsonOrJsonc } from './jsonc_text.js'
 import {
   extractOperations,
   findOperation,
@@ -23,8 +23,8 @@ import {
   parseOpenApiSpec,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactReadTree } from './fence_cap.js'
-import { didYouMean, rankSimilarNames } from './read_suggest.js'
+import { guardAndFenceFileText, guardRedactAndFence, redactReadJson, redactReadTree } from './fence_cap.js'
+import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
@@ -235,6 +235,32 @@ function queriedKey(spec: string): string {
   return ''
 }
 
+const PRINT_LIMIT_BYTES = 16 * 1024
+
+/** The JSON size of a value with every shared node counted once per reference, and whether any node is shared. */
+function measureJsonExpansion(value: unknown): { bytes: number; shared: boolean } {
+  const walk = { memo: new WeakMap<object, number>(), shared: false }
+  return { bytes: sizeWithSharing(value, walk), shared: walk.shared }
+}
+
+function sizeWithSharing(node: unknown, walk: { memo: WeakMap<object, number>; shared: boolean }): number {
+  if (node === null || typeof node !== 'object') return String(JSON.stringify(node) ?? 'null').length
+  const known = walk.memo.get(node)
+  if (known !== undefined) {
+    walk.shared = true
+    return known
+  }
+  if (typeof (node as { toJSON?: unknown }).toJSON === 'function') return String(JSON.stringify(node)).length
+  let total = 2
+  if (Array.isArray(node)) {
+    for (const item of node) total += sizeWithSharing(item, walk) + 1
+  } else {
+    for (const [key, item] of Object.entries(node)) total += JSON.stringify(key).length + 2 + sizeWithSharing(item, walk) + 1
+  }
+  walk.memo.set(node, total)
+  return total
+}
+
 function runQueryCommand(
   opts: JsonQueryCliOptions,
   parse: (text: string) => unknown,
@@ -293,10 +319,20 @@ function runQueryCommand(
         }
         return 0
       }
-      let valueText = opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
-      if ((opts.path === '$' || opts.path === '.') && Buffer.byteLength(valueText, 'utf8') > 16 * 1024) {
+      // Measured on the parsed node: shared anchors expand here, and redaction copies each reference away.
+      const expansion = measureJsonExpansion(result.items[0])
+      const isRoot = opts.path === '$' || opts.path === '.'
+      const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
+      let valueText = bounded ? '' : opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
+      let cut = bounded
+      if (!bounded && isRoot && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true
+      if (cut) {
         const outline = outlineJson(value)
         valueText = opts.json === true ? displaySafeJson(outline, 0) : formatJsonOutline(outline)
+        const shown = displaySafeText(opts.path)
+        const notice = `token-goat: ${shown} is over the ${PRINT_LIMIT_BYTES}-byte print limit, so it prints as an outline; query one key with ${guardTag} ${detail} ${quotedArg(`${shown}.<key>`)}`
+        if (opts.json === true) emitErr(notice)
+        else valueText = `${valueText}\n${notice}`
       }
       emit(valueText)
       recordReadStat(kind, fullSourceBytes, valueText, detail)
@@ -342,29 +378,39 @@ function runQueryCommand(
 }
 
 export function runJsonQuery(opts: JsonQueryCliOptions): number {
-  return runQueryCommand(opts, parseJsonOrJsonc, 'JSON', 'json-query', 'json_query')
+  const parse = (text: string): unknown => parseJsonOrJsonc(text, { keepLargeIntegers: true })
+  return runQueryCommand(opts, parse, 'JSON', 'json-query', 'json_query')
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
 }
 
-function resolveYamlMergeKeys(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(resolveYamlMergeKeys)
+// Resolve each aliased node once: js-yaml shares one object per anchor, and re-expanding it grows 2^depth.
+function resolveYamlMergeKeys(node: unknown, resolved = new WeakMap<object, unknown>()): unknown {
+  if (node === null || typeof node !== 'object') return node
+  const done = resolved.get(node)
+  if (done !== undefined) return done
+  if (Array.isArray(node)) {
+    const items = node.map((item) => resolveYamlMergeKeys(item, resolved))
+    resolved.set(node, items)
+    return items
+  }
   if (!isPlainObject(node)) return node
   const merged: Record<string, unknown> = {}
   const mergeVal = node['<<']
   if (mergeVal !== undefined) {
     const sources = Array.isArray(mergeVal) ? mergeVal : [mergeVal]
     for (const src of [...sources].reverse()) {
-      const resolved = resolveYamlMergeKeys(src)
-      if (isPlainObject(resolved)) Object.assign(merged, resolved)
+      const expanded = resolveYamlMergeKeys(src, resolved)
+      if (isPlainObject(expanded)) Object.assign(merged, expanded)
     }
   }
   for (const [key, value] of Object.entries(node)) {
     if (key === '<<') continue
-    merged[key] = resolveYamlMergeKeys(value)
+    merged[key] = resolveYamlMergeKeys(value, resolved)
   }
+  resolved.set(node, merged)
   return merged
 }
 
@@ -378,11 +424,43 @@ export function parseYamlDocumentAsWritten(text: string): unknown {
 }
 
 function loadYamlDocument(text: string, options?: LoadOptions): unknown {
-  const docs = loadAllYaml(text, options).map(resolveYamlMergeKeys)
+  return selectYamlDocuments(loadAllYaml(text, options).map((doc) => resolveYamlMergeKeys(doc)))
+}
+
+function selectYamlDocuments(docs: unknown[]): unknown {
   // A trailing/leading `---` or a comment-only document parses to an empty (null) document; it must not turn a single real document into a stream.
   const real = docs.filter((d) => d !== null && d !== undefined)
   if (real.length === 0) return docs.length === 1 ? docs[0] : null
   return real.length === 1 ? real[0] : docs
+}
+
+/** Like `parseYamlDocument`, but an integer too large for a JS number keeps the digits the file wrote. */
+export function parseYamlDocumentKeepingIntegers(text: string): unknown {
+  const plain = loadAllYaml(text).map((doc) => resolveYamlMergeKeys(doc))
+  const written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+  return selectYamlDocuments(plain.map((doc, i) => keepYamlLargeIntegers(doc, written[i], new WeakSet<object>())))
+}
+
+// Walks the parsed document and its as-written twin in step: the twin carries each number's source text as a string.
+function keepYamlLargeIntegers(plain: unknown, written: unknown, seen: WeakSet<object>): unknown {
+  if (typeof plain === 'number') {
+    const big = typeof written === 'string' ? largeIntegerFor(written) : null
+    return big !== null && big.numeric === plain ? big : plain
+  }
+  if (plain === null || typeof plain !== 'object' || seen.has(plain)) return plain
+  seen.add(plain)
+  if (Array.isArray(plain)) {
+    const twin = Array.isArray(written) ? written : []
+    plain.forEach((item, i) => {
+      plain[i] = keepYamlLargeIntegers(item, twin[i], seen)
+    })
+  } else if (isPlainObject(plain)) {
+    const twin = typeof written === 'object' && written !== null ? (written as Record<string, unknown>) : {}
+    for (const key of Object.keys(plain)) {
+      plain[key] = keepYamlLargeIntegers(plain[key], twin[key], seen)
+    }
+  }
+  return plain
 }
 
 export function runYamlOutline(opts: JsonOutlineCliOptions): number {
@@ -390,7 +468,7 @@ export function runYamlOutline(opts: JsonOutlineCliOptions): number {
 }
 
 export function runYamlQuery(opts: JsonQueryCliOptions): number {
-  return runQueryCommand(opts, parseYamlDocument, 'YAML', 'yaml-query', 'yaml_query')
+  return runQueryCommand(opts, parseYamlDocumentKeepingIntegers, 'YAML', 'yaml-query', 'yaml_query')
 }
 
 export interface XmlOutlineCliOptions {
@@ -496,12 +574,12 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
         let outText = ''
         if (opts.json === true) {
           if (opts.withLines && limitedNodes && limitedNodes[0]) {
-            outText = displaySafeJson(
+            outText = redactReadJson(
               { value: val, lineStart: limitedNodes[0].node.line, lineEnd: limitedNodes[0].node.lineEnd },
               0,
             )
           } else {
-            outText = displaySafeJson(val, 0)
+            outText = redactReadJson(val, 0)
           }
         } else {
           if (opts.withLines && limitedNodes && limitedNodes[0]) {
@@ -537,7 +615,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
           })
         }
         const capped = guardJsonRows(itemsToSerialize)
-        const jsonText = displaySafeJson(
+        const jsonText = redactReadJson(
           { items: capped.items, truncated: capped.truncated || headTruncated, totalCount },
           0,
         )
@@ -616,7 +694,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
         }),
       )
       const capped = guardJsonRows(jsonItems)
-      const jsonText = displaySafeJson(
+      const jsonText = redactReadJson(
         { items: capped.items, truncated: capped.truncated || headTruncated, totalCount },
         0,
       )
@@ -923,7 +1001,7 @@ export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
   if (match === undefined) {
     const messages = [`Operation ${echoedValue(opts.operation)} not found in ${echoedValue(opts.file)}`]
     const closes = rankSimilarNames(operations.map(operationLabel), opts.operation)
-    if (closes.length > 0) messages.push(didYouMean(closes))
+    if (closes.length > 0) messages.push(...didYouMeanLines(closes))
     else if (operations.length > 0) messages.push(`Try: token-goat openapi-outline ${quotedArg(opts.file)}`)
     emitErr(formatCommandError(new CliError(messages)))
     return 1

@@ -6,6 +6,7 @@ import { countNoun } from '../util.js'
 import { ToolFilter, type CompressContext } from './base.js'
 import { collapseDiffBlocksToCap, isDiffAdd, isDiffRemove } from './diff_blocks.js'
 import { loadConfig } from '../config.js'
+import { gitSubcommandSplit } from './git.js'
 import {
   headTailCompress,
   maybeNote,
@@ -23,6 +24,20 @@ import { stripAnsiEscapes } from '../render/ansi.js'
 
 const _GREP_COMPRESS_THRESHOLD = 30
 const _GREP_MAX_FILE_LINES = 20
+// limit: diagnostic lines shown per search. revisit-when: a needed error line is elided
+const _GREP_MAX_DIAGNOSTIC_LINES = 10
+// Failure diagnostics (denied, cannot open, fatal) that are listed ahead of routine notices under the cap.
+const _GREP_ERROR_LINE_RE = /\b(?:error|fatal|cannot|denied|no such|failed|invalid|unmatched)\b/i
+// grep 3.0 and ripgrep print binary-file notices on stdout; newer grep sends its notice to stderr.
+const _GREP_BINARY_NOTICE_RE = /^(?:Binary file .+ matches|binary file matches \(found )/
+
+/** Operands of a grep-family argv, pattern first; for `git`, its global options and the subcommand are stepped over. */
+function grepOperands(argv: string[]): string[] {
+  if (pathStem(argv[0] ?? '').toLowerCase() === 'git') {
+    return positionalArgs(gitSubcommandSplit(argv.slice(1))?.rest ?? [])
+  }
+  return positionalArgs(argv.slice(1))
+}
 
 /** True when a grep/rg command asks for one of the two output shapes whose lines are not matches. `-l`/`--files-with-matches` emits a bare path per line and `-c`/`--count` emits `path:count`. Neither is a `path:lineno:text` match line, and GrepFilter's summarizer reads every line as one match on the text before its first colon. So `-l` attributed all 385 paths of an `rg -l export src/` to `src/` -- the search root, which is not a file -- and reported "385 matches across 1 file(s)", destroying the only thing the caller asked for. `-c` was worse in kind: each `path:6` became one match for `path`, so every real count printed as 1, the header's total was the file count, and the top-20 cap then ranked on a number the filter had fabricated. Short flags are matched inside a cluster, not just alone: `grep -rl` and `grep -rc` are the ordinary spellings and an exact-token test misses both. Case is load-bearing -- `-c` is count, `-C` is context. A cluster is only flags up to the first one that takes a value, because that flag consumes the rest of the token: `rg -tcss` is `--type=css`, not `-t -c -s -s`, and reading a `c` out of `css` claimed a match-listing search was a count-only one and shipped every match line uncompressed. Which letters eat the rest is a property of the tool, so the caller passes its own set: {@link _GREP_GLUED_VALUE_SHORT_FLAGS} or {@link _RG_GLUED_VALUE_SHORT_FLAGS}. */
 function grepFlagInCluster(argv: string[], short: string, long: string): boolean {
@@ -83,11 +98,8 @@ export class GrepFilter extends ToolFilter {
     if (!argv.length) return false
     const stem = pathStem(argv[0] ?? '').toLowerCase()
     if (this.binaries.has(stem)) return true
-    // git grep (two-token form)
-    if (stem === 'git') {
-      const pos = positionalArgs(argv.slice(1))
-      return pos.length > 0 && pos[0] === 'grep'
-    }
+    // git grep, also when git's global options come first (git -C dir grep)
+    if (stem === 'git') return gitSubcommandSplit(argv.slice(1))?.sub === 'grep'
     return false
   }
 
@@ -100,17 +112,23 @@ export class GrepFilter extends ToolFilter {
     // Under the summarise threshold the raw output ships verbatim, which used to include a 5,000-char hit inside a minified bundle at full length: neither this filter nor apply()'s line/byte caps ever looks at an individual line. Clip those to a window centred on the match instead. The >30-line branch below needs nothing, since it already discards line content entirely.
     if (nonEmpty.length <= _GREP_COMPRESS_THRESHOLD) return clipGrepLines(text, argv)
 
+    // Stderr holds only the tool's diagnostics, and a binary-file notice names no match count: both are shown verbatim and kept out of the totals. A notice used to count as one match in the file it named.
+    const diagnosticLines = [
+      ...stdout.split('\n').filter(l => _GREP_BINARY_NOTICE_RE.test(l)),
+      ...stderr.split('\n').filter(l => l.trim()),
+    ]
+    // Failure lines come first, so the cap below elides a routine notice before it elides the error.
+    const diagnostics = [
+      ...diagnosticLines.filter(l => _GREP_ERROR_LINE_RE.test(l)),
+      ...diagnosticLines.filter(l => !_GREP_ERROR_LINE_RE.test(l)),
+    ]
+    const matchLines = stdout.split('\n').filter(l => l.trim() && !_GREP_BINARY_NOTICE_RE.test(l))
     const fileCounts = new Map<string, number>()
     let unattributed = 0
     // grep only prefixes a filename when the search covers more than one file, so a single-file search (e.g. `grep -n alpha b1.txt`) emits bare `12:text` or `12-text` lines with nothing to attribute -- every such line used to fall into the unattributed bucket even though the target file is right there in argv. When the command names exactly one file, attribute those bare lines to it instead.
-    const searchFiles = positionalArgs(argv.slice(1)).slice(1)
+    const searchFiles = grepOperands(argv).slice(1)
     const singleFile = searchFiles.length === 1 ? searchFiles[0] : undefined
-    for (const line of nonEmpty) {
-      if (line.startsWith('Binary file ') && line.includes(' matches')) {
-        const fname = line.slice('Binary file '.length).replace(/ matches$/, '')
-        fileCounts.set(fname, (fileCounts.get(fname) ?? 0) + 1)
-        continue
-      }
+    for (const line of matchLines) {
       // A Windows absolute path (C:\foo\bar.py:12:text) has its own colon right after the single-letter drive, which line.indexOf(':') would otherwise pick up as the field separator -- leaving candidate as just "C" (no '.', '/', or '\\') and silently dumping every match on such a path into the unattributed bucket. Skip past a leading drive-letter colon before looking for the real path/lineno separator.
       const driveColonMatch = /^[A-Za-z]:[\\/]/.exec(line)
       const searchFrom = driveColonMatch ? 2 : 0
@@ -136,6 +154,11 @@ export class GrepFilter extends ToolFilter {
       ? [`grep: at least ${countNoun(totalMatches, 'match', 'matches')} across ${countNoun(numFiles, 'file')} (counted over a truncated input; per-file counts below are lower bounds)`]
       : [`grep: ${countNoun(totalMatches, 'match', 'matches')} across ${countNoun(numFiles, 'file')}`]
 
+    outLines.push(...diagnostics.slice(0, _GREP_MAX_DIAGNOSTIC_LINES))
+    if (diagnostics.length > _GREP_MAX_DIAGNOSTIC_LINES) {
+      const hidden = diagnostics.length - _GREP_MAX_DIAGNOSTIC_LINES
+      outLines.push(`[token-goat: +${countNoun(hidden, 'more diagnostic line')} elided]`)
+    }
     const sorted = [...fileCounts.entries()].sort((a, b) => b[1] - a[1])
     const shown = sorted.slice(0, _GREP_MAX_FILE_LINES)
     for (const [fname, count] of shown) {
@@ -261,6 +284,8 @@ const _LS_MAX_ENTRIES = 10
 const _LS_HIDDEN_MARKER =
   '[token-goat: {n} — use eza --tree or ls | grep PATTERN to filter]'
 const _LS_HIDDEN_MARKER_EXT = '[token-goat: {n} — by type: {ext_summary}]'
+// ls reports a bad operand on stderr (GNU, BSD, busybox wording); kept verbatim and outside the entry cap.
+const _LS_ERROR_LINE_RE = /^ls: (?:cannot (?:access|open directory) |.+: (?:Permission denied|No such file or directory)$)/
 
 function _lsExtFromLine(line: string): string | null {
   const stripped = line.trimEnd()
@@ -311,11 +336,10 @@ export class LsFilter extends ToolFilter {
     _exitCode: number,
     _argv: string[],
   ): string {
-    const merged = this.combineOutput(stdout, stderr)
-    const lines = merged.split(/\r?\n/)
-    if (lines.length <= _LS_PASSTHROUGH) return merged
-    if (LsFilter._isDirExeOutput(lines)) return this._compressDirExe(lines)
-    return this._splitAndCompress(lines)
+    const lines = stdout.replace(/\s+$/, '').split(/\r?\n/)
+    if (lines.length <= _LS_PASSTHROUGH) return this.combineOutput(stdout, stderr)
+    const listing = LsFilter._isDirExeOutput(lines) ? this._compressDirExe(lines) : this._splitAndCompress(lines)
+    return this.combineOutput(listing, stderr)
   }
 
   private static _isDirExeOutput(lines: string[]): boolean {
@@ -378,8 +402,11 @@ export class LsFilter extends ToolFilter {
     } else {
       entries = lines
     }
+    // Error lines stay verbatim and outside the cap, so a long listing cannot hide why a path is missing.
+    const errors = entries.filter(l => _LS_ERROR_LINE_RE.test(l))
+    entries = entries.filter(l => !_LS_ERROR_LINE_RE.test(l))
     if (entries.length <= _LS_MAX_ENTRIES) {
-      out.push(...entries)
+      out.push(...entries, ...errors)
       return out
     }
     out.push(...entries.slice(0, _LS_MAX_ENTRIES))
@@ -390,6 +417,7 @@ export class LsFilter extends ToolFilter {
     } else {
       out.push(_LS_HIDDEN_MARKER.replace('{n}', () => countNoun(hidden, 'more entry', 'more entries')))
     }
+    out.push(...errors)
     return out
   }
 
@@ -861,6 +889,31 @@ const _RSYNC_SUMMARY_RE =
 const _RSYNC_ERROR_RE =
   /\b(error|ERROR|failed|cannot|permission denied|No such file|rsync error)\b/
 
+// -n (dry run) and -i (itemize) count in short clusters; a value option (e f T B M) ends its cluster.
+function rsyncModeFlags(argv: readonly string[]): { dryRun: boolean; itemize: boolean } {
+  let dryRun = false
+  let itemize = false
+  for (let i = 1; i < argv.length; i++) {
+    const tok = argv[i] ?? ''
+    if (tok === '--') break
+    if (tok === '--dry-run') dryRun = true
+    else if (tok === '--itemize-changes') itemize = true
+    else if (tok.startsWith('-') && !tok.startsWith('--')) {
+      for (let j = 1; j < tok.length; j++) {
+        const c = tok.charAt(j)
+        if (c === 'n') dryRun = true
+        else if (c === 'i') itemize = true
+        else if ('efTBM'.includes(c)) {
+          // the value is the rest of this token, or the next token when the letter is last
+          if (j === tok.length - 1) i++
+          break
+        }
+      }
+    }
+  }
+  return { dryRun, itemize }
+}
+
 export class RsyncFilter extends ToolFilter {
   readonly name = 'rsync'
   override readonly binaries = new Set(['rsync'])
@@ -869,12 +922,17 @@ export class RsyncFilter extends ToolFilter {
     stdout: string,
     stderr: string,
     _exitCode: number,
-    _argv: string[],
+    argv: string[],
   ): string {
     const merged = this.combineOutput(stdout, stderr)
     const lines = merged.split('\n')
     const kept: string[] = []
     let droppedFiles = 0
+    let keptDeleting = 0
+    let droppedDeleting = 0
+    // With -n (dry run) or -i (itemize) the path lines are the answer, so they are kept.
+    const { dryRun, itemize } = rsyncModeFlags(argv)
+    const keepPaths = dryRun || itemize
 
     for (const line of lines) {
       if (_RSYNC_ERROR_RE.test(line)) {
@@ -886,8 +944,18 @@ export class RsyncFilter extends ToolFilter {
         continue
       }
       if (_RSYNC_FILE_PROGRESS_RE.test(line)) continue
+      if (line.startsWith('deleting ')) {
+        // limit: 50 deleting lines kept per run revisit-when: a real --delete run hides paths the user needs
+        if (keptDeleting < 50) {
+          kept.push(line)
+          keptDeleting++
+        } else {
+          droppedDeleting++
+        }
+        continue
+      }
       const stripped = line.trim()
-      if (stripped && stripped.includes('/') && !stripped.startsWith('[')) {
+      if (!keepPaths && stripped && stripped.includes('/') && !stripped.startsWith('[')) {
         droppedFiles++
         continue
       }
@@ -896,6 +964,7 @@ export class RsyncFilter extends ToolFilter {
 
     const notes: string[] = []
     maybeNote(notes, droppedFiles, `collapsed ${droppedFiles} per-file transfer lines`)
+    maybeNote(notes, droppedDeleting, `collapsed ${countNoun(droppedDeleting, 'more deleting line', 'more deleting lines')}`)
     this.emitNotes(kept, notes)
     return this.finalize(kept)
   }
@@ -1125,6 +1194,25 @@ const _FFMPEG_PROGRESS_RE = /^\s*frame=\s*\d+\s+fps=/
 const _FFMPEG_FINAL_STATS_RE = /^\s*video:\d+kB\s+audio:\d+kB/
 const _FFMPEG_PRESS_Q_RE = /^Press\s+\[q\]\s+to\s+quit/
 
+// ffprobe -of/-print_format values whose stdout is machine data, shown verbatim.
+const _FFPROBE_STRUCTURED_FORMATS = new Set(['json', 'csv', 'xml', 'flat'])
+// -of default=noprint_wrappers=1 names the format before '=', so only that name is compared.
+function ffprobeOutputIsStructured(argv: readonly string[]): boolean {
+  for (let i = 1; i < argv.length - 1; i++) {
+    if (argv[i] === '-of' || argv[i] === '-print_format') {
+      const [name = ''] = (argv[i + 1] ?? '').split('=')
+      return _FFPROBE_STRUCTURED_FORMATS.has(name.toLowerCase())
+    }
+  }
+  return false
+}
+
+// limit: other spellings of a pipe output (e.g. /dev/stdout) are not recognised revisit-when: a real run shows binary bytes in the output
+function ffmpegWritesPipe(argv: string[]): boolean {
+  const last = argv[argv.length - 1] ?? ''
+  return last === '-' || last.startsWith('pipe:')
+}
+
 export class FfmpegFilter extends ToolFilter {
   readonly name = 'ffmpeg'
   override readonly binaries = new Set(['ffmpeg', 'ffprobe', 'ffplay'])
@@ -1133,9 +1221,13 @@ export class FfmpegFilter extends ToolFilter {
     stdout: string,
     stderr: string,
     _exitCode: number,
-    _argv: string[],
+    argv: string[],
   ): string {
-    const primary = stderr.trim() ? stderr : stdout
+    // Muxed output piped to "-" or "pipe:" is binary on stdout, so stdout is not shown for it.
+    const textStdout = ffmpegWritesPipe(argv) ? '' : stdout
+    // limit: structured ffprobe stdout passes unbounded revisit-when: a report exceeds the output cap
+    const structuredOut = ffprobeOutputIsStructured(argv) ? textStdout.trimEnd() : ''
+    const primary = [structuredOut ? '' : textStdout, stderr].filter((s) => s.trim() !== '').join('\n')
     const lines = primary.split('\n')
 
     const kept: string[] = []
@@ -1229,8 +1321,11 @@ export class FfmpegFilter extends ToolFilter {
     maybeNote(notes, droppedBuild, `dropped ${droppedBuild} build-info lines`)
     maybeNote(notes, droppedMeta, `dropped ${droppedMeta} metadata lines`)
     maybeNote(notes, droppedProgress, `collapsed ${droppedProgress} progress lines`)
+    maybeNote(notes, stdout !== textStdout, 'binary stdout not shown')
     this.emitNotes(kept, notes)
-    return this.finalize(kept)
+    const body = this.finalize(kept)
+    if (!structuredOut) return body
+    return body ? `${body}\n${structuredOut}` : structuredOut
   }
 }
 
@@ -1274,16 +1369,15 @@ export class BinaryInspectFilter extends ToolFilter {
     _exitCode: number,
     _argv: string[],
   ): string {
-    const merged = this.combineOutput(stdout, stderr)
-    const lines = merged.split(/\r?\n/)
-    if (lines.length <= _BIN_INSPECT_PASSTHROUGH) return merged
+    const lines = stdout.replace(/\s+$/, '').split(/\r?\n/)
+    if (lines.length <= _BIN_INSPECT_PASSTHROUGH) return this.combineOutput(stdout, stderr)
     const total = lines.length
     const [magicHex, description] = _identifyHexMagic((lines[0] ?? '').replace(/\r?\n$/, ''))
     const summary = magicHex
       ? `[token-goat: hex dump of ${total} lines — detected: ${description} (magic: ${magicHex})]`
       : `[token-goat: hex dump of ${total} lines — ${description}]`
     const kept = [...lines.slice(0, 2), summary + '\n']
-    return this.finalize(kept)
+    return this.combineOutput(this.finalize(kept), stderr)
   }
 }
 
@@ -1301,12 +1395,11 @@ export class FileTypeFilter extends ToolFilter {
     _exitCode: number,
     _argv: string[],
   ): string {
-    const merged = this.combineOutput(stdout, stderr)
-    const lines = merged.split(/\r?\n/)
-    if (lines.length <= _FILE_BATCH_LIMIT) return merged
+    const lines = stdout.replace(/\s+$/, '').split(/\r?\n/)
+    if (lines.length <= _FILE_BATCH_LIMIT) return this.combineOutput(stdout, stderr)
     const remaining = lines.length - _FILE_BATCH_LIMIT
     const kept = [...lines.slice(0, _FILE_BATCH_LIMIT), `[token-goat: ${countNoun(remaining, 'more file entry', 'more file entries')} truncated]\n`]
-    return this.finalize(kept)
+    return this.combineOutput(this.finalize(kept), stderr)
   }
 }
 
@@ -1372,10 +1465,15 @@ export class PsFilter extends ToolFilter {
 
   protected override compressBody(
     stdout: string,
-    _stderr: string,
+    stderr: string,
     _exitCode: number,
     _argv: string[],
   ): string {
+    return this.combineOutput(this.keepProcessLines(stdout), stderr)
+  }
+
+  // Trims process rows from stdout only; stderr is appended by compressBody, so it survives.
+  private keepProcessLines(stdout: string): string {
     const lines = stdout.split(/\r?\n/)
     if (lines.length <= _PS_MIN_LINES) return stdout
 

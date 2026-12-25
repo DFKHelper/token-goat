@@ -294,6 +294,11 @@
     "accessors": 0,
     "reason": "own state: token-goat pid, lock, shim and config files"
   },
+  "confirm_apply.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "in-process: compared with the previewed text and never printed; a skip names only the label"
+  },
   "copilot_host_config.ts": {
     "reads": 1,
     "accessors": 0,

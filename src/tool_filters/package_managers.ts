@@ -151,7 +151,7 @@ const VCPKG_EXTRACTING_RE =
 // NodePackageFilter (legacy/general npm/pnpm/yarn)
 const NPM_PROGRESS_RE = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s|^npm\s+(?:WARN\s+deprecated|sill|http|verb|timing)\s/
 const NPM_DEPRECATED_GENERAL_RE = /^npm\s+warn\s+deprecated\b/i
-const NPM_AUDIT_PKG_RE = /^(?:npm\s+)?(?:found|run `npm audit`|packages are looking for funding)/i
+const NPM_AUDIT_PKG_RE = /^(?:npm\s+)?(?:run `npm audit`|packages are looking for funding)/i
 const NPM_ERR_RE = /^npm (?:ERR!|error)/i
 
 // dep-list
@@ -940,7 +940,8 @@ class NodePackageFilter extends ToolFilter {
         deprecatedPkgs.set(pkg, (deprecatedPkgs.get(pkg) ?? 0) + 1)
         continue
       }
-      if (NPM_AUDIT_PKG_RE.test(line) && !NPM_ERR_RE.test(line)) {
+      // A non-zero "found N vulnerabilities" count is the answer and is kept; only the zero count is noise.
+      if ((NPM_ZERO_VULN_RE.test(line) || NPM_AUDIT_PKG_RE.test(line)) && !NPM_ERR_RE.test(line)) {
         auditLinesDropped += 1
         continue
       }

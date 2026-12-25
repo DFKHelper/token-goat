@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
@@ -26,18 +25,20 @@ import { normalizeSourceText } from './source_text.js'
 import { recordStat } from './stats.js'
 import { redactReadText } from './fence_cap.js'
 import {
+  atomicWriteBytes,
   countNoun,
   decodeSource,
   detectSourceEncoding,
   encodeSource,
   isWindows,
+  resolveSymlinkChain,
   sleepSync,
-  withRetryOnLock,
 } from './util.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { fileNotFoundError } from './could_not_read.js'
 import { assertReadAllowed } from './read_deny.js'
 
+/** The one write path for these commands: the shared atomic writer, which writes through a symlink to the file it names. */
 function atomicWriteBuffer(dest: string, data: Buffer): void {
   try {
     if (fs.statSync(dest).isDirectory()) {
@@ -47,34 +48,11 @@ function atomicWriteBuffer(dest: string, data: Buffer): void {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
   }
-  const rnd = randomBytes(4).toString('hex')
-  const tmp = path.join(path.dirname(path.resolve(dest)), `.tmp.${process.pid}.${rnd}`)
-  try {
-    fs.writeFileSync(tmp, data, { mode: 0o600 })
-    try {
-      const destMode = fs.statSync(dest).mode
-      fs.chmodSync(tmp, destMode)
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
-    }
-    withRetryOnLock(() => {
-      try {
-        fs.renameSync(tmp, dest)
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'EXDEV') {
-          fs.copyFileSync(tmp, dest)
-          try { fs.unlinkSync(tmp) } catch (ue) {
-            process.stderr.write(`token-goat write-file: warning: could not remove temp file ${tmp}: ${(ue as NodeJS.ErrnoException).message}\n`)
-          }
-          return
-        }
-        throw e
-      }
-    })
-  } catch (e) {
-    try { fs.unlinkSync(tmp) } catch { /* ignore cleanup failure */ }
-    throw e
+  // The shared writer creates a missing parent directory; these commands never did, so a missing one stays an error.
+  if (!fs.existsSync(path.dirname(resolveSymlinkChain(dest)))) {
+    throw Object.assign(new Error(`ENOENT: no such file or directory, open ${echoedValue(dest)}`), { code: 'ENOENT', path: dest })
   }
+  atomicWriteBytes(dest, data)
 }
 
 function mapFsError(e: unknown, src?: string, dest?: string, srcLabel = 'source'): never {
@@ -804,6 +782,9 @@ export function cmdInsertSection(file: string, opts: { after: string; contentFro
   if (contentBytes.length === 0) {
     throw new CliError('content to insert cannot be empty')
   }
+  if (Buffer.compare(Buffer.from(contentBytes.toString('utf8'), 'utf8'), contentBytes) !== 0) {
+    throw new CliError(`${usingFrom ? quotedArg(opts.contentFrom!) : '--content-b64'} is not valid UTF-8 text: insert-section would rewrite its invalid bytes`)
+  }
 
   let preWriteStat: fs.Stats | undefined
   try {
@@ -844,6 +825,9 @@ export function cmdInsertSection(file: string, opts: { after: string; contentFro
   }
   const sourceEncoding = detectSourceEncoding(rawBytes)
   const rawText = decodeSource(rawBytes)
+  if (!encodeSource(rawText, sourceEncoding).equals(rawBytes)) {
+    throw new CliError(`${quotedArg(file)} is not valid UTF-8 text: insert-section would rewrite its invalid bytes`)
+  }
 
   const insertAt = result.lineEnd
   // Splice into the original text at the end of line `insertAt` so every untouched line keeps its own terminator; only the inserted lines take the local EOL. Line breaks are found in the text the index numbered (a lone CR read as a break), so `insertAt` lands on the line the section reader named; `lead` carries a stray extra leading mark that text drops back to rawText offsets.

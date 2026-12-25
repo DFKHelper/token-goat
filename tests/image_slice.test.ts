@@ -7,6 +7,7 @@ import sharp from 'sharp'
 
 import { sliceImage, diffImages, runImageMeta } from '../src/read_commands.js'
 import { readBoundedImage } from '../src/image_slice.js'
+import { cmdImageDiff } from '../src/cli_cmd_formats.js'
 import { run } from '../src/cli.js'
 import { IMAGE_MAX_INPUT_BYTES, readImageBounded } from '../src/image_shrink.js'
 
@@ -189,6 +190,22 @@ describe('diffImages and image-diff CLI', () => {
 
     const diffTolerant = await diffImages(fileA, fileB, { tolerance: 10 })
     expect(diffTolerant.identical).toBe(true)
+  })
+
+  it('refuses a non-numeric --tolerance rather than calling different images identical', async () => {
+    const imgA = await sharp({
+      create: { width: 10, height: 10, channels: 3, background: { r: 100, g: 100, b: 100 } },
+    }).png().toBuffer()
+    const imgB = await sharp({
+      create: { width: 10, height: 10, channels: 3, background: { r: 200, g: 200, b: 200 } },
+    }).png().toBuffer()
+    const fileA = path.join(TMP, 'bad_tol_a.png')
+    const fileB = path.join(TMP, 'bad_tol_b.png')
+    fs.writeFileSync(fileA, imgA)
+    fs.writeFileSync(fileB, imgB)
+
+    await expect(cmdImageDiff(fileA, fileB, { tolerance: 'abc' })).rejects.toThrow('--tolerance must be a number, got: "abc"')
+    await expect(cmdImageDiff(fileA, fileB, { tolerance: '-1' })).rejects.toThrow('--tolerance must be a non-negative number')
   })
 
   // HAND-DERIVED: a sparse file one byte past IMAGE_MAX_INPUT_BYTES, so the limit is never allocated.

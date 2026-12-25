@@ -2,6 +2,7 @@ import { loadConfig } from './config.js'
 import { scanForInjectionPatterns, UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { estimateTokens, trimToBudget } from './overflow_guard.js'
 import { GUARD_UNITS_PER_TOKEN, guardUnits } from './token_estimate.js'
+import { LargeInteger, parseJsonKeepingLargeIntegers } from './jsonc_text.js'
 import { displaySafeJson } from './paths.js'
 import { redactOrWithhold, WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
 import { fenceUntrusted, fenceWithMatches } from './untrusted_fence.js'
@@ -76,6 +77,7 @@ function redactJsonLeaves(value: unknown, key: string): unknown {
     if (LINE_ARRAY_KEYS.has(key) && value.every((v) => typeof v === 'string')) return redactReadLines(value as string[])
     return value.map((v) => redactJsonLeaves(v, key))
   }
+  if (value instanceof LargeInteger) return value
   if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactJsonLeaves(v, k)]))
   return value
 }
@@ -89,7 +91,7 @@ export function redactReadJson(value: unknown, indent = 2, key = ''): string {
 export function redactReadTree(value: unknown, key = ''): unknown {
   const text: string | undefined = displaySafeJson(value, 0)
   if (text === undefined) return value
-  return redactJsonLeaves(JSON.parse(text), key)
+  return redactJsonLeaves(parseJsonKeepingLargeIntegers(text), key)
 }
 
 /** {@link guardRedactAndFence} under the file tag, for a document, a spreadsheet, an archive member or a database row. */
