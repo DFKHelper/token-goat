@@ -101,6 +101,34 @@ describe('a cd-prefixed Bash read is recorded against the file the cd landed on'
     expect(subRead.hookType).toBe('deny')
   })
 
+  // HAND-DERIVED: the pipelines are written for this test from the Select-Object -First, -Skip, -Last and Get-Content -Encoding parameter names. The Copilot CLI row's tool shape is FORMAT-DERIVED from tests/fixtures/harness_hook_payloads.ts ("powershell, remapped to Bash").
+  it.each([
+    ['-Skip after -First, Claude Code PowerShell tool', 'claude_code', 'cd sub; Get-Content x.ts | Select-Object -First 40 -Skip 100'],
+    ['-Last after -First, Claude Code PowerShell tool', 'claude_code', 'cd sub; Get-Content x.ts | Select-Object -First 40 -Last 5'],
+    ['-Encoding on the source, Claude Code PowerShell tool', 'claude_code', 'cd sub; Get-Content -Encoding utf8 x.ts | Select-Object -First 40'],
+    ['-Skip after -First, Copilot CLI powershell tool', 'copilot_cli', 'cd sub; Get-Content x.ts | Select-Object -First 40 -Skip 100'],
+    ['-Encoding on the source, Copilot CLI powershell tool', 'copilot_cli', 'cd sub; Get-Content -Encoding utf8 x.ts | Select-Object -First 40'],
+  ] as const)('%s: no lines of the file are recorded as shown', async (_shape, harness, command) => {
+    clearModuleCaches()
+    const { root, sub } = layout()
+    const sid = newSession()
+    const raw = (stdout: string | null): Record<string, unknown> => ({
+      cwd: root,
+      tool_name: harness === 'claude_code' ? 'PowerShell' : 'powershell',
+      tool_input: { command },
+      ...(harness === 'copilot_cli' ? { _tg_harness: 'copilot_cli' } : {}),
+      ...(stdout === null ? {} : { tool_response: { stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false } }),
+    })
+    const toolName = harness === 'claude_code' ? 'PowerShell' : 'Bash'
+    await asHook(sid, () => preBashHandler({ eventName: 'pre_tool_use', toolName, toolInput: { command }, sessionId: sid, agentId: undefined, raw: raw(null) }))
+    await asHook(sid, () => postBashHandler({ eventName: 'post_tool_use', toolName, toolInput: { command }, sessionId: sid, agentId: undefined, raw: raw(BODY) }))
+
+    loadSessionState(sid)
+    const shown = resolveIndexPath('x.ts', sub)
+    expect(getFileLineRanges(shown)).toEqual([])
+    expect(wasFileFullyReadThisSession(shown)).toBe(false)
+  })
+
   it.each([
     ['head', 'cd sub && head -n 40 x.ts', 'range'],
     ['head, subshell group', '( cd sub && head -n 40 x.ts )', 'range'],

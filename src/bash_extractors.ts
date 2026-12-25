@@ -900,13 +900,14 @@ export function extractGetContentSelectFirst(cmd: string): { filePath: string; i
   const pipeIndex = cmd.indexOf('|')
   if (pipeIndex < 0) return null
   const source = /^(Get-Content|gc)\s+(.+)$/i.exec(cmd.slice(0, pipeIndex).trimEnd())
-  const selector = /^\s*(Select-Object|select)\s+(-First\s+(\d+))/i.exec(cmd.slice(pipeIndex + 1))
+  // -First N must be the whole selector: a later -Skip or -Last changes which lines are shown, so the claim 1..N would be false.
+  const selector = /^\s*(Select-Object|select)\s+(-First\s+(\d+))\s*(?:\||$)/i.exec(cmd.slice(pipeIndex + 1))
   if (!source || !selector) return null
   // A `-Path` flag names the very positional argument that follows it (e.g. `Get-Content -Path src/auth.ts | ...`); left unstripped it became a permanent prefix of the extracted path, matching the same fix in extractGetContentTail.
   const filePath = (source[2]?.trim() ?? '').replace(/^-Path\s+/i, '').replace(/^["']|["']$/g, '')
   const n = parseInt(selector[3] ?? '0', 10)
   if (n <= 10) return null // already surgical -- matches extractGetContentTail's <=10 threshold
-  if (!filePath) return null
+  if (!filePath || filePath.startsWith('-')) return null // a leftover switch (-Encoding, -Wait) is not a path; refuse rather than strip it
   if (isTempPath(filePath)) return null
   if (!/\.(?:ts|tsx|js|jsx|py|go|java|rs|rb|cs|md|mdx|rst|txt|json|yaml|yml|toml|sql|sh|ps1|psm1|xml|dtsx|ampkg|xaml)$/i.test(filePath)) return null
   const { isDoc, isConfig, isSql, isXml } = classifyDocConfig(filePath)

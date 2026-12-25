@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A PowerShell `Get-Content | Select-Object -First N` with `-Skip`, `-Last` or `-Encoding` no longer marks lines as seen.** Before, a read with `-Skip 100` was recorded as lines 1 to N shown, so a later Read of those lines was refused although the model never saw them. Now such a read records nothing, and the plain `-First N` form is still recorded.
 - **`sed -i` with a bundled script now queues every file it edits.** Before, `sed -i -es/a/b/ f1 f2` and `sed -i -fscript.sed f1 f2` took `f1` for the script, so its index could stay stale after the edit. Now every file after the script is queued.
 - **Stats totals no longer count an event twice when a daily rollup lands mid-read.** Before, a summary read the raw rows and the rollup rows in two separate reads, so a rollup committed between them could add the same events again. Now both reads run together, and a failed rollup read marks the total as unknown.
 - **A `(?y)`-prefixed pattern no longer drops matching rows.** Before, a sticky pattern kept its position from one row to the next, so a row that matched was missed when it came after another match. Now the pattern is anchored for each input, in grep, CSV `~=` filters, and the other pattern callers.

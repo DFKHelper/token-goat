@@ -1783,6 +1783,20 @@ describe('preBashHandler — PowerShell read commands', () => {
     expect(extractGetContentSelectFirst('Get-Content src/auth.ts\r\nWrite-Output x | Select-Object -First 50')).toBeNull()
   })
 
+  // HAND-DERIVED: each row is a hand-written PowerShell pipeline; the selector spellings follow the Select-Object -First/-Skip/-Last parameter names.
+  it.each([
+    ['-Skip after -First', 'Get-Content src/auth.ts | Select-Object -First 20 -Skip 100'],
+    ['-Last after -First', 'Get-Content src/auth.ts | Select-Object -First 20 -Last 5'],
+    ['-Skip before -First', 'Get-Content src/auth.ts | Select-Object -Skip 100 -First 20'],
+    ['-Encoding on the source', 'Get-Content -Encoding utf8 src/auth.ts | Select-Object -First 20'],
+  ])('Get-Content selector with %s records nothing, so no lines 1 to 20 are claimed', (_shape, cmd) => {
+    expect(extractGetContentSelectFirst(cmd)).toBeNull()
+  })
+
+  it('Get-Content src/auth.ts | Select-Object -First 20 | Out-String still matches once a later pipe follows', () => {
+    expect(extractGetContentSelectFirst('Get-Content src/auth.ts | Select-Object -First 20 | Out-String')).toMatchObject({ filePath: 'src/auth.ts', n: 20 })
+  })
+
   it('Get-Content C:/Windows/Temp/x.log (temp path) → passes through', () => {
     const event = makeBashEvent('Get-Content C:/Windows/Temp/x.log')
     const result = preBashHandler(event)
