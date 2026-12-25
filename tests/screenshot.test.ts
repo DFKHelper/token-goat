@@ -163,4 +163,57 @@ describe('takeScreenshot', () => {
     expect(result.path).toBe(destPath)
     expect(fs.existsSync(destPath)).toBe(true)
   })
+
+  // Regression: the format-corrected name was written without checking for a file already there, so a screenshot to out.png whose capture came back as JPEG silently replaced an unrelated out.jpg. The fetch-image path refuses that case (config_commands.ts); this one must too.
+  it('refuses a corrected extension that names an existing file, and leaves that file unchanged', async () => {
+    const dir = makeTmpDir()
+    const fakeChrome = path.join(dir, 'chrome.exe')
+    fs.writeFileSync(fakeChrome, 'not a real binary, just needs to exist')
+    const existing = path.join(dir, 'out.jpg')
+    fs.writeFileSync(existing, 'existing-logo-bytes')
+
+    vi.mocked(shrinkImage).mockResolvedValueOnce({
+      data: Buffer.from('fake-jpeg-bytes'),
+      format: 'jpeg',
+      shrunkBytes: 15,
+      width: 10,
+      height: 10,
+    } as Awaited<ReturnType<typeof shrinkImage>>)
+
+    const destPath = path.join(dir, 'out.png')
+    await expect(
+      takeScreenshot('https://example.com', destPath, {
+        executablePath: fakeChrome,
+        // Pins example.com to a literal so the new address-level policy needs no real DNS lookup.
+        extraLaunchArgs: ['--host-resolver-rules=MAP example.com 93.184.216.34'],
+      }),
+    ).rejects.toThrow(/out\.jpg.*already exists/)
+    expect(fs.readFileSync(existing).toString()).toBe('existing-logo-bytes')
+    expect(fs.existsSync(destPath)).toBe(false)
+  })
+
+  it('overwrites an existing file when the requested path is the corrected name itself', async () => {
+    const dir = makeTmpDir()
+    const fakeChrome = path.join(dir, 'chrome.exe')
+    fs.writeFileSync(fakeChrome, 'not a real binary, just needs to exist')
+    const destPath = path.join(dir, 'out.jpg')
+    fs.writeFileSync(destPath, 'older-capture-bytes')
+
+    vi.mocked(shrinkImage).mockResolvedValueOnce({
+      data: Buffer.from('fake-jpeg-bytes'),
+      format: 'jpeg',
+      shrunkBytes: 15,
+      width: 10,
+      height: 10,
+    } as Awaited<ReturnType<typeof shrinkImage>>)
+
+    const result = await takeScreenshot('https://example.com', destPath, {
+      executablePath: fakeChrome,
+      // Pins example.com to a literal so the new address-level policy needs no real DNS lookup.
+      extraLaunchArgs: ['--host-resolver-rules=MAP example.com 93.184.216.34'],
+    })
+
+    expect(result.path).toBe(destPath)
+    expect(fs.readFileSync(destPath).toString()).toBe('fake-jpeg-bytes')
+  })
 })
