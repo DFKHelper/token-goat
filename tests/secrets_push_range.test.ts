@@ -1,5 +1,6 @@
 /** The pre-push secret scan (.lefthook-scripts/secrets-push.sh) run for real on temp git repositories. Provenance: HAND-DERIVED. Each repository, its commits and the pushed ref lines are written here from the push rules in the script's header, not read from the script. The fake key is an AWS-shaped string built from a fixed suffix: it matches the default aws-access-token rule and is not a credential. */
 import { spawnSync } from 'node:child_process'
+import { spawnSyncOwned } from './helpers/spawn_owned.js'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -59,10 +60,13 @@ const makeRepo = (dir: string): Repo => {
 
 // Runs the scan the way the pre-push leg does: ref lines on stdin, a repo and a scratch dir as arguments.
 const scan = (repo: string, scratch: string, stdin: string): { status: number | null; out: string } => {
-  const r = spawnSync(GIT_BASH, [slash(SCAN_SCRIPT), slash(repo), slash(scratch)], {
+  // The scan's run directory is this row's own scratch directory, so a timed-out scan's trees are found by that path on Windows too.
+  const r = spawnSyncOwned(GIT_BASH, [slash(SCAN_SCRIPT), slash(repo), slash(scratch)], {
     input: stdin,
     encoding: 'utf8',
     timeout: SPAWN_TIMEOUT_MS,
+    traceDir: path.dirname(scratch),
+    returnOnTimeout: true,
   })
   return { status: r.status, out: `${r.stdout}${r.stderr}` }
 }

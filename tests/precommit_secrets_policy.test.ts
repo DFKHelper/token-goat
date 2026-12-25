@@ -1,5 +1,6 @@
 /** Secret scan run for real on temp repo. Provenance: HAND-DERIVED. Fake AWS key matching aws-access-token. */
 import { spawnSync } from 'node:child_process'
+import { spawnSyncOwned } from './helpers/spawn_owned.js'
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -28,6 +29,7 @@ const runEnv = (): NodeJS.ProcessEnv => {
 }
 
 const git = (cwd: string, args: string[]): string => {
+  // Not spawnSyncOwned: its first argument is the POSIX shell its reap runs, and git is not one. git starts no tree of its own in these fixtures (no hooks are installed), so a timeout here ends only git.
   const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
     cwd,
     env: runEnv(),
@@ -53,11 +55,13 @@ describe.skipIf(!runnable)('run-secrets.sh pre-commit scan', () => {
       writeFileSync(path.join(dir, '.gitleaks.toml'), `${recorded}\n[[allowlists]]\nregexes = ['''AKIA''']\n`)
       writeFileSync(path.join(dir, 'config.txt'), `aws = "${FAKE_KEY}"\n`)
       git(dir, ['add', 'config.txt'])
-      const r = spawnSync(GIT_BASH, [slash(path.join(dir, '.lefthook-scripts', 'run-secrets.sh'))], {
+      const r = spawnSyncOwned(GIT_BASH, [slash(path.join(dir, '.lefthook-scripts', 'run-secrets.sh'))], {
         cwd: dir,
         env: runEnv(),
         encoding: 'utf8',
         timeout: SPAWN_TIMEOUT_MS,
+        traceDir: dir,
+        returnOnTimeout: true,
       })
       const out = `${r.stdout}${r.stderr}`
       expect(r.status, out).not.toBe(0)

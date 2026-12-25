@@ -899,7 +899,9 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'O=$!',
       'trap \'kill -KILL "$O" 2>/dev/null\' EXIT',
       `"$BASH" "$REAPER" $O "$D/rd" "$D/store/reaper-last.txt" ${life} 2 2 </dev/null >/dev/null 2>&1 9<&- &`,
-      'n=0; until [[ -e "$D/rd/up" ]] || (( n >= 100 )); do sleep 0.2; n=$((n + 1)); done',
+      'RP=$!',
+      // Waits for the event the reaper writes (up) or for its death, never for a count of polls: a count expired under load before a slow start said it was up. The run's own spawn timeout bounds a reaper that never says either.
+      'until [[ -e "$D/rd/up" ]] || ! kill -0 "$RP" 2>/dev/null; do sleep 0.2; done',
       '[[ -e "$D/rd/up" ]] || exit 4',
       'read -r up_pid w <"$D/rd/up"; echo "$w" >"$D/reaper.winpid"',
       ...mid,
@@ -1115,6 +1117,21 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       expect(failure, 'the timed-out run did not name its surviving script').toMatch(/second\.sh/)
       expect(failure, 'the timed-out run did not carry a line of its trace file').toMatch(/second: started/)
       expect(processesCarrying(needle), 'the second bash outlived the timed-out run').toEqual([])
+    } finally {
+      killAllIfCommandLine(processesCarrying(needle), (c) => c.includes(needle), { tree: true })
+    }
+  })
+
+  // With returnOnTimeout the timed-out run comes back as a result, not a throw, and only once the grandchild it started is ended. The grandchild's trace line proves it started, so a pass cannot come from a run that never spawned it.
+  it.skipIf(!bashAvailable)('returns a timed-out result with its grandchild ended when returnOnTimeout is set', () => {
+    writeFileSync(file('grand.sh'), [`echo "grand: started" >>"${slash(file('grand.trace'))}"`, 'sleep 120', ''].join('\n'))
+    writeFileSync(file('parent.sh'), [`bash "${slash(file('grand.sh'))}"`, ''].join('\n'))
+    const needle = slash(file('grand.sh'))
+    try {
+      const r = spawnSyncOwned(GIT_BASH, [slash(file('parent.sh'))], { stdio: 'ignore', timeout: 15_000, traceDir: dir, returnOnTimeout: true })
+      expect((r.error as NodeJS.ErrnoException | undefined)?.code, 'the timed-out run did not return its ETIMEDOUT result').toBe('ETIMEDOUT')
+      expect(readFileSync(file('grand.trace'), 'utf8'), 'the grandchild never started, so the row proves nothing').toMatch(/grand: started/)
+      expect(processesCarrying(needle), 'the grandchild outlived the timed-out run').toEqual([])
     } finally {
       killAllIfCommandLine(processesCarrying(needle), (c) => c.includes(needle), { tree: true })
     }

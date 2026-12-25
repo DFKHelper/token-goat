@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { normalizePath } from '../../src/paths.js'
 import { resolveWindowsBash } from '../../src/shell.js'
 import { pinnedPopulation } from './population.js'
+import { spawnSyncOwned } from '../helpers/spawn_owned.js'
 import { hasUnparenthesizedCaseInCommandSubstitution } from '../helpers/shell_static.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -194,12 +195,15 @@ describe('cross-OS and polyglot static checks', () => {
 
   const hasCargoFmt = spawnSync('cargo', ['fmt', '--version'], { cwd: ROOT, encoding: 'utf8', timeout: 10_000, windowsHide: true }).status === 0
 
-  it.skipIf(!hasCargoFmt)('keeps native/tg-hook Rust sources formatted per rustfmt', () => {
-    const check = spawnSync('cargo', ['fmt', '--manifest-path', 'native/tg-hook/Cargo.toml', '--', '--check'], {
+  // cargo runs under a POSIX shell so spawnSyncOwned can end the rustfmt it starts when the bound ends the check; the shell is the one the owner-token reap needs.
+  const cargoBash = (process.platform === 'win32' ? resolveWindowsBash() : 'bash') ?? ''
+  it.skipIf(!hasCargoFmt || cargoBash === '')('keeps native/tg-hook Rust sources formatted per rustfmt', () => {
+    const check = spawnSyncOwned(cargoBash, ['-c', 'exec cargo "$@"', 'cargo', 'fmt', '--manifest-path', 'native/tg-hook/Cargo.toml', '--', '--check'], {
       cwd: ROOT,
       encoding: 'utf8',
       timeout: 15_000,
       windowsHide: true,
+      returnOnTimeout: true,
     })
     expect({ status: check.status, stdout: check.stdout, stderr: check.stderr }).toMatchObject({ status: 0 })
   })

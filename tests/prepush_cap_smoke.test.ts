@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HARD_STOP_DEFAULT_S, HARD_STOP_MAX_S, HOOK_LIMIT_S, STARTUP_RESERVE_S, STOP_CLEANUP_S, TERM_WAIT_S, hardStopOf, postStopOf, stopCleanupOf, termWaitOf } from '../scripts/prepush-budget.mjs'
 import { unfinishedFiles, writeOwed } from '../scripts/prepush-failed.mjs'
+import { spawnSyncOwned } from './helpers/spawn_owned.js'
 import { killAllIfCommandLine, killIfCommandLine, tiedToHandles } from './helpers/kill_if_command_line.js'
 import { reaperRecordPid } from './helpers/reaper_record.js'
 import { pause, processLinesCarrying, processesCarrying } from './helpers/process_listing.js'
@@ -15,14 +16,14 @@ import { pause, processLinesCarrying, processesCarrying } from './helpers/proces
 const SPAWN_TIMEOUT_MS = 60_000
 // One tag per run: the canary in the leftover check carries it, so the check proves the listing can see a process this run started.
 const RUN_TAG = String(100_000_000 + Math.floor(Math.random() * 900_000_000))
-// Runs one bash script under the spawn bound. A run the bound ends lost only its top bash on Windows, so the trees it left (recorded in its pid file, or naming the row's own directory) are ended with it.
+// Runs one bash script under the spawn bound. spawnSyncOwned ends every process the run started when the bound ends it (a timed-out run keeps its result only once the tree is verified ended); the run's pid file is ended too, but only when the helper throws, since a result it returns has nothing left to end.
 function runBashScript(script: string, owner: string): SpawnSyncReturns<string> {
-  const r = spawnSync(GIT_BASH, [slash(script), RUN_TAG], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
-  if (r.error) {
+  try {
+    return spawnSyncOwned(GIT_BASH, [slash(script), RUN_TAG], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, traceDir: owner, returnOnTimeout: true })
+  } catch (err) {
     endRecordedTrees([path.join(owner, 'bash.pid')], owner)
-    endTreesNamingDir(owner)
+    throw err
   }
-  return r
 }
 // True while the process that started this test worker (the vitest runner) answers a signal-0 probe.
 const runnerAlive = (): boolean => {
@@ -628,13 +629,11 @@ describe('the hard stop ends the legs of a real hook run', () => {
     // Output goes to a file, not a pipe: spawnSync on a pipe waits for every process that inherited it, so a stray survivor would turn the hook's own return time into a timeout; the file measures the hook's own exit.
     const outFile = path.join(dir, 'hook.out')
     const outFd = openSync(outFile, 'w')
-    const r = spawnSync(GIT_BASH, [slash(path.join(dir, '.lefthook-scripts', 'run-all-checks.sh'))], { cwd: dir, env, stdio: ['ignore', outFd, outFd], timeout: timeoutMs })
+    // spawnSyncOwned ends the hook's whole tree before it returns a timed-out result, so the row's cleanup below only has to note that legs may have been left.
+    const r = spawnSyncOwned(GIT_BASH, [slash(path.join(dir, '.lefthook-scripts', 'run-all-checks.sh'))], { cwd: dir, env, stdio: ['ignore', outFd, outFd], timeout: timeoutMs, traceDir: dir, returnOnTimeout: true })
     closeSync(outFd)
     const ended = Date.now()
-    if (r.error) {
-      leftLegs = true
-      endTreesNamingDir(dir)
-    }
+    if (r.error) leftLegs = true
     const firedFile = path.join(stubs, 'fired.epoch')
     const tailS = existsSync(firedFile) ? ended / 1000 - Number(readFileSync(firedFile, 'utf8').trim()) : null
     // With no fired.epoch the tail is unknown: lead the output with that and the stubs listing, so a failing row shows what the stubs did; prepended so the legs line stays last.
@@ -1144,11 +1143,6 @@ describe('the cleanup of recorded stub pids', () => {
   })
 })
 
-// Ends the process tree of each pid a test recorded in a pid file. A pid is ended only while its command line, read right now, is a bash that names the row's own temp directory (`owner`): a bash alone is not proof, since Windows hands a freed pid to the next process it starts and a recorded winpid goes stale when a forked bash execs, so a recorded pid can now be an unrelated session's bash. The tree goes with it, since a plain kill leaves the children behind on Windows. A hook run the spawn timeout ended lost only its top bash: every process still naming the row's unique directory in its command line is the row's own, and holds the directory (EPERM on removal). Windows only; elsewhere the process group ends with the spawn.
-function endTreesNamingDir(owner: string): void {
-  endTreesCarryingTag(path.basename(owner))
-}
-
 // Ends the process tree of every process whose live command line carries `tag`, so a stub a run tagged is ended even after its owner is gone; Windows only.
 function endTreesCarryingTag(tag: string): void {
   if (process.platform !== 'win32') return
@@ -1157,7 +1151,7 @@ function endTreesCarryingTag(tag: string): void {
   killAllIfCommandLine(pids, (commandLine) => commandLine.includes(tag), { tree: true })
 }
 
-// `held` are children the row itself spawned: when the command-line query fails under load, the live handle proves identity.
+// Ends the process tree of each pid a test recorded in a pid file. A pid is ended only while its command line, read right now, is a bash that names the row's own temp directory (`owner`): a bash alone is not proof, since Windows hands a freed pid to the next process it starts and a recorded winpid goes stale when a forked bash execs, so a recorded pid can now be an unrelated session's bash. The tree goes with it, since a plain kill leaves the children behind on Windows. A hook run the spawn timeout ended lost only its top bash: every process still naming the row's unique directory in its command line is the row's own, and holds the directory (EPERM on removal). Windows only; elsewhere the process group ends with the spawn. `held` are children the row itself spawned: when the command-line query fails under load, the live handle proves identity.
 function endRecordedTrees(pidFiles: string[], owner: string, held: ChildProcess[] = []): void {
   const tag = path.basename(owner)
   for (const file of pidFiles) {

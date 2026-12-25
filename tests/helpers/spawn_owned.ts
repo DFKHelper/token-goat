@@ -10,6 +10,8 @@ import { OWNER_VAR, reapOwned } from './shell_argv.js'
 export interface OwnedRunOptions {
   /** The run's own directory: after a timeout, the last lines of its regular files go into the thrown error. */
   traceDir?: string
+  /** On a timeout, return the result (its `error` is ETIMEDOUT) instead of throwing, once the whole tree is verified ended: no survivor, no failed sweep, no failed reap. Any other outcome still throws. A signal that is not a timeout still throws. */
+  returnOnTimeout?: boolean
 }
 
 const LISTING_TIMEOUT_MS = 30_000
@@ -110,12 +112,12 @@ function sweepRunDir(traceDir: string | undefined): { ended: string[]; left: num
   return { ended, left: processesCarrying(needle) }
 }
 
-/** Runs `shell args...` and returns its result unchanged when it ends by itself. On a timeout or a signal it lists the owned survivors with their evidence, ends them all, and throws naming the command, what survived, and the last lines of the run's files. */
+/** Runs `shell args...` and returns its result unchanged when it ends by itself. On a timeout or a signal it lists the owned survivors with their evidence, ends them all, and throws naming the command, what survived, and the last lines of the run's files; with `returnOnTimeout`, a timeout whose tree is verified ended returns its result instead. */
 export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding & OwnedRunOptions): SpawnSyncReturns<string>
 export function spawnSyncOwned(shell: string, args: readonly string[], options?: SpawnSyncOptions & OwnedRunOptions): SpawnSyncReturns<Buffer>
 export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptions & OwnedRunOptions = {}): SpawnSyncReturns<string | Buffer> {
   const token = randomBytes(16).toString('hex')
-  const { traceDir, ...spawnOptions } = options
+  const { traceDir, returnOnTimeout, ...spawnOptions } = options
   const r = spawnSync(shell, args, { ...spawnOptions, env: { ...(spawnOptions.env ?? process.env), [OWNER_VAR]: token } })
   if (errnoCode(r.error) !== 'ETIMEDOUT' && r.signal === null) return r
   listings += 1
@@ -145,6 +147,8 @@ export function spawnSyncOwned(shell: string, args: readonly string[], options: 
   } catch (err) {
     reapFailure = `${reapFailure ?? ''} ${err instanceof Error ? err.message : String(err)}`.trim()
   }
+  const verifiedEnded = reapFailure === null && leftover.length === 0 && swept.left.length === 0 && sweepFailure === null
+  if (returnOnTimeout === true && errnoCode(r.error) === 'ETIMEDOUT' && verifiedEnded) return r
   const tails = traceDir === undefined ? [] : fileTails(traceDir)
   const lines = [
     `spawnSyncOwned: ${shell} ${args.join(' ')} ${ended}${r.error ? ` (${r.error.message})` : ''}`,

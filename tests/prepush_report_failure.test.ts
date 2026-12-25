@@ -1,5 +1,5 @@
 // Runs the real report_failure from run-all-checks.sh over a written log, with the real cap_bounded.
-import { spawnSync } from 'node:child_process'
+import { spawnSyncOwned } from './helpers/spawn_owned.js'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -44,7 +44,7 @@ function runReport(lines: string[] | null): { out: string; status: number | null
       '',
     ].join('\n'),
   )
-  const run = spawnSync(GIT_BASH, [slash(driver)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS })
+  const run = spawnSyncOwned(GIT_BASH, [slash(driver)], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, traceDir: root, returnOnTimeout: true })
   return { out: `${run.stdout}${run.stderr}`, status: run.status }
 }
 
