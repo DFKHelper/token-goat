@@ -26,7 +26,7 @@ import {
   type WiredHookEntry,
 } from '../native_hook.js'
 import { buildGuidanceBlock } from './guidance_block.js'
-import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
+import { assertProjectScopeTarget, projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
 import { copilotCliCacheRoot, copilotCliMcpToolsDir, copilotCliUserRoot } from '../copilot_home.js'
 import { copilotHooksOwnersPath, HOOKS_CONFIG_FILE, readCopilotHooksOwners, type CopilotHooksOwner } from './copilot_hooks_owners.js'
@@ -422,6 +422,10 @@ function installCopilotCliScoped(opts: CopilotCliScopeOptions): CopilotCliInstal
   const instructionsPath = copilotCliInstructionsPath(opts)
   // First: removes a token-goat-written MCP entry; a foreign entry is left alone.
   const userScope = opts.local !== true
+  // A linked project .github is refused before the first write, so a refused install leaves no half-written hook or MCP entry.
+  const projectRoot = path.resolve(opts.projectRoot ?? process.cwd())
+  const projectInstructions = copilotCliInstructionsPath({ local: true, projectRoot })
+  if (userScope && fs.existsSync(projectInstructions)) assertProjectScopeTarget(projectInstructions, projectRoot)
   // Checked before the MCP step, which is the first write and makes the Copilot home when there is none.
   const scopeDir = path.dirname(instructionsPath)
   const scopeDirExisted = fs.existsSync(scopeDir)
@@ -433,8 +437,6 @@ function installCopilotCliScoped(opts: CopilotCliScopeOptions): CopilotCliInstal
 
   // In user scope, also synchronize an existing project-level instructions file if present in the workspace
   if (userScope) {
-    const projectRoot = path.resolve(opts.projectRoot ?? process.cwd())
-    const projectInstructions = copilotCliInstructionsPath({ local: true, projectRoot })
     if (fs.existsSync(projectInstructions)) {
       // The project file is confined to the project even in user scope, so a linked .github cannot redirect the write out of it.
       const projectChanged = withInstallScope(projectRoot, () => writeCopilotInstructionsBlock(projectInstructions))

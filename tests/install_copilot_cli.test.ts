@@ -1611,4 +1611,16 @@ describe('user-scope install keeps the project instructions file inside the proj
     expect(() => installCopilotCli()).toThrow(/refusing to touch/)
     expect(fs.readFileSync(outsideFile, 'utf8')).toBe(before)
   })
+
+  it.skipIf(!CAN_JUNCTION)('leaves no half install behind when the linked .github folder is refused', () => {
+    // HAND-DERIVED: the link alone decides the refusal, which must come before the first write: no ~/.copilot file.
+    const project = path.join(TMP, 'project')
+    const outside = path.join(TMP, 'outside')
+    fs.mkdirSync(outside, { recursive: true })
+    fs.writeFileSync(path.join(outside, 'copilot-instructions.md'), 'Outside notes, not ours.\n')
+    fs.symlinkSync(outside, path.join(project, '.github'), 'junction')
+
+    expect(() => installCopilotCli()).toThrow(/refusing to touch/)
+    expect(fs.existsSync(path.join(TMP, 'home', '.copilot'))).toBe(false)
+  })
 })
