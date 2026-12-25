@@ -220,9 +220,10 @@ export function functionMap(fns: readonly FnInfo[]): Map<string, string> {
 /** Direct callee names referenced in `body` (a superset of real calls -- good enough for BFS, since a false-positive edge can only make `reaches()` MORE permissive, matching the guards' conservative-toward-not-flagging design given the scope limit above). */
 export function calleeNames(body: string): string[] {
   const names: string[] = []
-  const callRe = /\b([A-Za-z_]\w*)\s*\(/g
+  // JSON.parse and JSON.stringify are the JSON global's calls, never a project method of the same name.
+  const callRe = /\bJSON\.(?:parse|stringify)\s*\(|\b([A-Za-z_]\w*)\s*\(/g
   let m: RegExpExecArray | null
-  while ((m = callRe.exec(body)) !== null) names.push(m[1]!)
+  while ((m = callRe.exec(body)) !== null) if (m[1] !== undefined) names.push(m[1])
   return names
 }
 

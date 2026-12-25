@@ -389,8 +389,64 @@ function decodeEscape(escape: string): string {
   return CONTROL_CHARACTER_OF_ESCAPE.get(escape) ?? (SURROGATE_ESCAPE.test(escape) ? String.fromCharCode(Number.parseInt(escape.slice(2), 16)) : escape)
 }
 
+/** One JSON string literal: an escape pair or one character that is neither a quote nor a backslash, between quotes. */
+const JSON_STRING_BODY = String.raw`"(?:\\[\s\S]|[^"\\])*"`
+
+/** An object member's key, separator and string or scalar value; or a bare string; or a key with a nested value. */
+const JSON_TOKEN = new RegExp(
+  String.raw`(${JSON_STRING_BODY})(\s*:\s*)(?:(${JSON_STRING_BODY})|([^\s,\]}"{[]+))?|(${JSON_STRING_BODY})`,
+  'g',
+)
+
 /** Redact a compact JSON serialization (JSON.stringify output with no indentation) as the text its strings hold. The patterns are written for raw text, and JSON spells every control character as an escape, so a line break reads as the two characters `\` and `n`: an assignment value ran on across it and took the lines after it, a pattern anchored on a word boundary missed a match at the start of a line, and strict mode's candidate run took in the escape's letter and left a lone backslash that made the whole document unparseable. A surrogate with no partner is written as a `\u` escape as well, whose letter and hex digits gave strict mode's run the same start. Each of those escapes is decoded before the patterns run and escaped again after, byte for byte, which is safe because JSON.stringify writes none of those characters raw, so each one in the result came from that decoding. */
-export function redactSerializedJson(json: string): RedactResult {
-  const result = redactSecrets(json.replace(JSON_ESCAPE, decodeEscape))
-  return { text: result.text.replace(DECODED_CHARACTER, (ch) => CONTROL_ESCAPES.get(ch) ?? JSON.stringify(ch).slice(1, -1)), count: result.count }
+export function redactSerializedJson(json: string, config: Config = loadConfigOrDefaults(loadConfig)): RedactResult {
+  // Re-escapes one decoded control character or lone surrogate the way JSON.stringify writes it.
+  const reEscapeCharacter = (ch: string): string => CONTROL_ESCAPES.get(ch) ?? JSON.stringify(ch).slice(1, -1)
+  try {
+    JSON.parse(json)
+  } catch {
+    const result = redactSecrets(json.replace(JSON_ESCAPE, decodeEscape))
+    return { text: result.text.replace(DECODED_CHARACTER, reEscapeCharacter), count: result.count }
+  }
+  let count = 0
+  let text = ''
+  let last = 0
+  for (const found of json.matchAll(JSON_TOKEN)) {
+    const [, key, sep, stringValue, scalarValue, standalone]: (string | undefined)[] = found
+    const start = found.index ?? 0
+    // Every token opens with the quote of a string literal, and the output re-opens and re-closes it with that same character.
+    const quote = json.charAt(start)
+    text += json.slice(last, start)
+    last = start + found[0].length
+    if (standalone !== undefined) {
+      // Each string is redacted alone or with its own key, so no match runs past a quote into the next string.
+      const result = redactSecrets(standalone.slice(1, -1).replace(JSON_ESCAPE, decodeEscape), config)
+      count += result.count
+      text += quote + result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote
+    } else if (key === undefined || sep === undefined) {
+      text += found[0]
+    } else if (stringValue === undefined && scalarValue === undefined) {
+      const result = redactSecrets(key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape), config)
+      count += result.count
+      text += quote + result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote + sep
+    } else {
+      const keyText = key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape)
+      const valueText =
+        stringValue === undefined ? (scalarValue ?? '') : stringValue.slice(1, -1).replace(JSON_ESCAPE, decodeEscape)
+      const pair = redactSecrets(`${keyText}:${valueText}`, config)
+      count += pair.count
+      const keyOnly = redactSecrets(keyText, config).text
+      if (!pair.text.startsWith(`${keyOnly}:`)) {
+        // A match that reached back over the key's colon hid the key too, so the member is emitted as one redacted key.
+        text += quote + pair.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote + sep + quote + quote
+      } else {
+        const value = pair.text.slice(keyOnly.length + 1)
+        const quoted = stringValue !== undefined || value !== valueText
+        text += quote + keyOnly.replace(DECODED_CHARACTER, reEscapeCharacter) + quote + sep
+        text += quoted ? quote + value.replace(DECODED_CHARACTER, reEscapeCharacter) + quote : value
+      }
+    }
+  }
+  text += json.slice(last)
+  return { text, count }
 }

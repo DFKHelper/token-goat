@@ -732,6 +732,60 @@ describe('redactSerializedJson', () => {
     const { text } = redactSerializedJson(JSON.stringify({ stdout: 'SECRET_FILE=C:\\new\\service.json' }))
     expect(JSON.parse(text)).toEqual({ stdout: 'SECRET_FILE=[REDACTED:generic_secret_assignment]' })
   })
+
+  // HAND-DERIVED: a string that ends in `password=` is followed by a sibling string holding ordinary words; the assignment pattern must stop at the closing quote. HAND-DERIVED: a quoted password value in one string and an apostrophe in the next; the next key must survive.
+  it('does not let a quoted secret-looking value run on into the next string value', () => {
+    const { text } = redactSerializedJson(JSON.stringify({ note: `password='abcdefgh`, other: `it's fine` }))
+    const parsed = JSON.parse(text) as Record<string, string>
+    expect(parsed['other']).toBe(`it's fine`)
+  })
+
+  // HAND-DERIVED: a key named password with its value in the next string; the value must stay hidden.
+  it('hides the value of a password key in a serialized object', () => {
+    const { text } = redactSerializedJson(JSON.stringify({ password: 'hunter2-long-value' }))
+    expect(text).not.toContain('hunter2-long-value')
+  })
+
+  // HAND-DERIVED: a bare numeric value under a password key is hidden, and the output still parses.
+  it('hides a numeric value under a password key and keeps the document parseable', () => {
+    const { text } = redactSerializedJson(JSON.stringify({ password: 12345678, after: 'kept' }))
+    expect(text).not.toContain('12345678')
+    expect((JSON.parse(text) as Record<string, string>)['after']).toBe('kept')
+  })
+
+  // HAND-DERIVED: an Authorization header carried as a key and a value in one object stays hidden.
+  it('hides a bearer token carried as the value of an Authorization key', () => {
+    const { text } = redactSerializedJson(JSON.stringify({ Authorization: 'Bearer abcdefghijklmnop' }))
+    expect(text).not.toContain('abcdefghijklmnop')
+  })
+
+  // HAND-DERIVED: a quoted value in one array element does not reach the apostrophe in the next element.
+  it('keeps each array element separate when a quoted secret-looking value precedes it', () => {
+    const { text } = redactSerializedJson(JSON.stringify([`password='abcdefgh`, `it's fine`]))
+    expect(JSON.parse(text) as string[]).toHaveLength(2)
+    expect((JSON.parse(text) as string[])[1]).toBe(`it's fine`)
+  })
+
+  // HAND-DERIVED: text that is not a JSON document keeps the whole-text redaction it had before.
+  it('redacts a password assignment in text that is not a JSON document', () => {
+    const { text } = redactSerializedJson('password=hunter2-long-value and more')
+    expect(text).not.toContain('hunter2-long-value')
+  })
+
+  // HAND-DERIVED: each sample is hidden as a string value, as an array item, as the value of a password key, and as JSON text nested in a string.
+  it.each(['sk-abcdefghijklmnopqrstuvwxyz012345', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'])(
+    'hides the secret sample %s in every serialized shape',
+    (secret) => {
+      const shapes = [
+        JSON.stringify({ note: `token ${secret}` }),
+        JSON.stringify([secret]),
+        JSON.stringify({ password: secret }),
+        JSON.stringify({ payload: JSON.stringify({ note: secret }) }),
+      ]
+      for (const json of shapes) expect(redactSerializedJson(json).text).not.toContain(secret)
+    },
+  )
+
 })
 
 // Provenance: HAND-DERIVED. Each expected string below is computed from the input by hand (one placeholder per non-empty line, every line break kept); none is read off the redactor. The marker lines are written the way the PEM spec (RFC 7468) spells them.
