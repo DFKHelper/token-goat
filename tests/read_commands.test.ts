@@ -106,6 +106,7 @@ vi.mock('../src/screenshot.js', () => ({
 import { runRead, runGrep, withPinnedReads, runScreenshot } from '../src/read_commands.js'
 import { answeringMcpToolCall } from '../src/mcp_client_text.js'
 import { runSymbol } from '../src/read_symbol.js'
+import { resolveSymbolSpecOrEmitError } from '../src/read_spec.js'
 import { INLINE_SYMBOL_MAX_BYTES } from '../src/inline_symbol_answer.js'
 import { runSection } from '../src/read_section.js'
 import { runSkeleton, runOutline } from '../src/read_outline.js'
@@ -1098,6 +1099,22 @@ describe('read_commands', () => {
       expect(code).toBe(1)
       expect(text).toContain('Symbol "missingSymbol" not found in "src/foo.ts"')
       expect(text).not.toContain('Invalid spec')
+    })
+
+    // Regression (da03029e2): resolveSymbolSpecOrEmitError (read_spec.ts) had the same joined near-name line as runRead.
+    it('prints each resolveSymbolSpecOrEmitError near-name candidate on its own line, with no literal backslash-n', () => {
+      let entry: unknown = 'unset'
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mockQuerySymbols.mockImplementation((opts?: any) => {
+        if (opts?.name !== undefined || opts?.filePath === undefined) return []
+        return [{ name: 'missingSymbol2', kind: 'function', filePath: 'src/foo.ts', lineStart: 1, lineEnd: 5, body: '', docstring: '', parent: '' }]
+      })
+      const { stderr } = capture(() => {
+        entry = resolveSymbolSpecOrEmitError('blame', 'src/foo.ts::missingSymbol', undefined)
+      })
+      expect(entry).toBeNull()
+      expect(stderr).toContain('Did you mean:\n  - missingSymbol2')
+      expect(stderr).not.toContain('\\n')
     })
 
     // Cross-file "did you mean": `walkProject` is guessed against the wrong file (`src/util.ts`) but is actually defined in `src/baseline.ts`. The new lead line must name that file and spec BEFORE the existing (unchanged) same-file "Did you mean" list.
@@ -8778,6 +8795,26 @@ describe('runZipRead — directory entry (regression: extractZipEntry decompress
       expect(stderr).toContain('Did you mean:')
       expect(stderr).toContain('sub/config.json')
       expect(stderr).not.toContain('unrelated_asset')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // Regression (da03029e2): the zip near-name list was one joined line, so the error printer wrote a literal backslash-n before each entry.
+  it('prints each zip near-entry candidate on its own line, with no literal backslash-n', async () => {
+    const { zipSync, strToU8 } = await import('fflate')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-zipread-test-'))
+    const zipPath = path.join(dir, 'archive.zip')
+    try {
+      const zip = zipSync({ 'sub/config.json': strToU8('{}') })
+      fs.writeFileSync(zipPath, zip)
+
+      const { stderr } = await captureAsync(async () => {
+        const code = await runZipRead({ file: zipPath, entry: 'sub/confi' })
+        expect(code).toBe(1)
+      })
+      expect(stderr).toContain('Did you mean:\n  - sub/config.json')
+      expect(stderr).not.toContain('\\n')
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
