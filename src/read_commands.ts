@@ -51,6 +51,10 @@ import {
   extractFileDiff,
   formatFilesSlice,
   formatCommentsSlice,
+  listCutNotice,
+  listMayBeCut,
+  PR_COMMENTS_PAGE_ROWS,
+  PR_FILES_LIST_ROWS,
   formatDescriptionSlice,
 } from './pr_slice.js'
 import { extractPdfMeta, extractPdfOutline, extractPdfText, locatePdfPages, readPdfFileWithinBounds, type PdfExtractResult, type PdfLocateResult, type PdfMeta, type PdfOutlineEntry } from './pdf_extract.js'
@@ -915,15 +919,17 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
         const files = fetchPrFiles(opts.pr, repo)
         // pr-slice carries a live entry in stats.ts's KIND_TO_SOURCE/COMMAND_KINDS registry (pr_slice), but nothing here ever called recordStat -- the pr-slice bucket in `token-goat stats --full` stayed permanently zero regardless of real usage, the same class of registry/producer desync previously fixed for map_lookup/changed_lookup/csv_query/brief_view/gdrive_sections (see project_runchanged_missing_stat memory). "Full source" is the raw fetched GH API payload (what a manual `gh pr view --json files` dump would be) vs the formatted/ guarded slice actually emitted, mirroring recordReadStat's convention elsewhere in this file.
         const fullSourceBytes = Buffer.byteLength(JSON.stringify(files), 'utf8')
+        const filesCut = listMayBeCut(files.length, PR_FILES_LIST_ROWS)
         if (opts.json === true) {
           const capped = guardJsonRows(files)
-          const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount }, 0)
+          const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated || filesCut, totalCount: capped.totalCount }, 0)
           emit(jsonText)
           recordReadStat('pr_slice', fullSourceBytes, jsonText, `${repo}#${opts.pr} files`)
         } else {
           // Changed-file paths are structured identifiers, not freeform prose, so they are not fenced here the way diff/comments/description text is -- see this file's guardAndFenceGithubText doc comment.
           const text = formatFilesSlice(files)
           emitGuarded(text, 'pr-slice')
+          if (filesCut) emit(listCutNotice('changed files', files.length))
           recordReadStat('pr_slice', fullSourceBytes, text, `${repo}#${opts.pr} files`)
         }
         return 0
@@ -959,6 +965,7 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
           body: redactSecrets(c.body).text,
           ...(c.diffHunk !== undefined ? { diffHunk: redactSecrets(c.diffHunk).text } : {}),
         }))
+        const commentsCut = listMayBeCut(comments.length, PR_COMMENTS_PAGE_ROWS)
         if (opts.json === true) {
           // The diff hunk GitHub quotes under a comment is the PR author's diff, as authorable as the body beside it.
           const fencedComments = comments.map((c) => ({
@@ -967,12 +974,13 @@ export function runPrSlice(opts: PrSliceCliOptions): number {
             ...(c.diffHunk !== undefined ? { diffHunk: fenceGithubFieldIfMatched(c.diffHunk) } : {}),
           }))
           const capped = guardJsonRows(fencedComments)
-          const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount }, 0)
+          const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated || commentsCut, totalCount: capped.totalCount }, 0)
           emit(jsonText)
           recordReadStat('pr_slice', fullSourceBytes, jsonText, `${repo}#${opts.pr} comments`)
         } else {
           const text = formatCommentsSlice(comments)
           emit(guardAndFenceGithubText(text))
+          if (commentsCut) emit(listCutNotice('review comments', comments.length))
           recordReadStat('pr_slice', fullSourceBytes, text, `${repo}#${opts.pr} comments`)
         }
         return 0

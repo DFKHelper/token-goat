@@ -220,6 +220,20 @@ export interface PrReviewComment {
   diffHunk?: string
 }
 
+/** Rows one request returns: a full first page of review comments, or a full read of changed files, may be a cut of a longer list. */
+export const PR_COMMENTS_PAGE_ROWS = 30
+export const PR_FILES_LIST_ROWS = 100
+
+/** Whether a list of `count` rows, read with a `rows` cap, may have been cut short. */
+export function listMayBeCut(count: number, rows: number): boolean {
+  return count >= rows
+}
+
+/** The line printed after a list that may be cut, naming how many rows were shown. */
+export function listCutNotice(noun: string, count: number): string {
+  return `Showing the first ${count} ${noun}; the list may be longer.`
+}
+
 /** Fetches review comments via `gh api repos/<repo>/pulls/<pr>/comments`. Returns gh's default first page (not paginated) -- a surgical slice, not a full comment-history dump. */
 export function fetchPrComments(pr: string, repo: string): PrReviewComment[] {
   const res = spawnSync(resolveSpawnTarget('gh'),['api', `repos/${repo}/pulls/${pr}/comments`], {
