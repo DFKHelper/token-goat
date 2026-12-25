@@ -134,11 +134,43 @@ function compressByPruningEmpty(parsed: unknown, resultText: string): string | n
   return compressed
 }
 
+/** JSON string literal; blanked before scanning so number-shaped text inside a string is never checked. */
+const JSON_STRING_LITERAL_RE = /"(?:\\.|[^"\\])*"/g
+
+/** JSON number literal as it appears in source text. */
+const JSON_NUMBER_LITERAL_RE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
+
+/** Sign, significant digits and decimal-point position of a decimal literal: `12.50` equals `12.5`, `-0` differs from `0`. */
+function canonicalDecimal(literal: string): string {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(literal)
+  if (m === null) return literal
+  const [, sign = '', intPart = '', fracPart = '', exp = '0'] = m
+  const allDigits = intPart + fracPart
+  const significant = allDigits.replace(/^0+/, '')
+  const leadingZeros = allDigits.length - significant.length
+  const digits = significant.replace(/0+$/, '')
+  if (digits === '') return `${sign}0`
+  return `${sign}${digits}e${intPart.length + Number(exp) - leadingZeros}`
+}
+
+/** Parse `text` as JSON, throwing when a number in it would change on a parse-and-stringify round trip (integers above 2^53, `1e400`, `-0`, long decimals). */
+export function parseRoundTrippingJson(text: string): unknown {
+  const value: unknown = JSON.parse(text)
+  const literals = text.replace(JSON_STRING_LITERAL_RE, '""').match(JSON_NUMBER_LITERAL_RE) ?? []
+  for (const literal of literals) {
+    const n = Number(literal)
+    if (!Number.isFinite(n) || canonicalDecimal(literal) !== canonicalDecimal(JSON.stringify(n))) {
+      throw new SyntaxError(`number ${literal} does not round-trip`)
+    }
+  }
+  return value
+}
+
 /** Compress `resultText` via whichever pass applies -- table-ify first, then prune-empty. Returns `null` when neither pass matches the shape (not JSON, or a shape both passes reject) or when neither compression pays off. */
 export function compressMcpResult(resultText: string): string | null {
   let parsed: unknown
   try {
-    parsed = JSON.parse(resultText)
+    parsed = parseRoundTrippingJson(resultText)
   } catch {
     return null
   }

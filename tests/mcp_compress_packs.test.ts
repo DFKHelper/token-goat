@@ -727,3 +727,13 @@ describe('MCP compression packs wired into postMcpHandler (real runHook dispatch
     expect(unfence(result.updatedOutput)).toBe(rawText)
   })
 })
+
+describe('a Gmail result whose id does not round-trip is left raw', () => {
+  // HAND-DERIVED: an id above 2^53 would be printed as a different number by the pack's re-render.
+  it('declines the pack rewrite when a message id is above 2^53', () => {
+    // The id is written as literal JSON text: a JS number literal would be rounded before the pack sees it.
+    const message = (i: number) => `{"id":12345678901234567890,"subject":"s${i}","plaintextBody":"${'x'.repeat(400)}","htmlBody":"<p>${'y'.repeat(400)}</p>"}`
+    const text = `{"messages":[${[0, 1, 2, 3].map(message).join(',')}]}`
+    expect(compressGWorkspaceMcpResult('mcp__gmail__search_messages', text)).toBeNull()
+  })
+})

@@ -1,6 +1,6 @@
 /** Schema-aware compression packs for two specific MCP servers, layered on top of {@link mcp_compress.ts}'s generic structural pass. The generic pass in `mcp_compress.ts` is deliberately blind: it table-ifies any homogeneous JSON array without knowing anything about what produced it. That is the right default for an unbounded set of MCP servers, but real GitHub API JSON and real browser-automation payloads both carry large, well-known sets of boilerplate fields (`_links`, `node_id`, `avatar_url`, `requestHeaders`, `stackTrace`, ...) that are almost never useful to a model driving an MCP tool, and stripping them first exposes far more constant-across-rows columns for the generic pass's header-hoisting to catch. These packs strip that known boilerplate, then hand the smaller, schema-cleaned JSON back to {@link compressMcpResult} for the actual table-ification -- reusing its logic rather than re-implementing it. Fails closed per pack: a tool name that does not match a pack's server prefix, or a body that is not JSON / does not match the pack's expected shape, returns `null` immediately so {@link hooks_mcp.ts}'s `postMcpHandler` falls through to the plain generic pass exactly as it does today for every other MCP server. */
 
-import { compressMcpResult } from './mcp_compress.js'
+import { compressMcpResult, parseRoundTrippingJson } from './mcp_compress.js'
 
 /** Mirrors `mcp_compress.ts`'s private `MIN_SAVINGS_RATIO` (0.15). Kept as a separate constant rather than importing it: that file is shipped and intentionally left untouched by this feature, and the two thresholds are meant to move together only by convention, not by a shared binding. */
 const PACK_MIN_SAVINGS_RATIO = 0.15
@@ -47,7 +47,7 @@ export function compressGithubMcpResult(toolName: string, resultText: string): s
   if (!GITHUB_TOOL_RE.test(toolName)) return null
   let parsed: unknown
   try {
-    parsed = JSON.parse(resultText)
+    parsed = parseRoundTrippingJson(resultText)
   } catch {
     return null
   }
@@ -332,7 +332,7 @@ export function compressAtlassianMcpResult(toolName: string, resultText: string)
   if (!ATLASSIAN_TOOL_RE.test(toolName)) return null
   let parsed: unknown
   try {
-    parsed = JSON.parse(resultText)
+    parsed = parseRoundTrippingJson(resultText)
   } catch {
     return null
   }
@@ -419,7 +419,7 @@ export function compressBrowserMcpResult(toolName: string, resultText: string): 
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(resultText)
+    parsed = parseRoundTrippingJson(resultText)
   } catch {
     return null
   }
@@ -524,7 +524,7 @@ export function compressGWorkspaceMcpResult(toolName: string, resultText: string
   if (!GWORKSPACE_TOOL_RE.test(toolName)) return null
   let parsed: unknown
   try {
-    parsed = JSON.parse(resultText)
+    parsed = parseRoundTrippingJson(resultText)
   } catch {
     return null
   }

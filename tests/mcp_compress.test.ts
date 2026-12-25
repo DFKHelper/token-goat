@@ -223,3 +223,22 @@ describe('compressMcpResult -- empty-value pruning path', () => {
     }
   })
 })
+
+describe('a number that does not round-trip declines the rewrite', () => {
+  // HAND-DERIVED: each literal is a JSON number that JSON.parse changes (rounded, overflowed to Infinity, sign lost, digits dropped).
+  it.each([
+    ['an integer above 2^53', '12345678901234567890'],
+    ['a literal that overflows to Infinity', '1e400'],
+    ['a negative zero', '-0'],
+    ['a decimal past float precision', '0.1000000000000000055511'],
+  ])('declines a table carrying %s', (_label, literal) => {
+    const rows = Array.from({ length: 6 }, (_, i) => `{"id":${literal},"name":"item-${i}","status":"active","url":"https://example.com/item-${i}"}`)
+    expect(compressMcpResult(`[${rows.join(',')}]`)).toBeNull()
+  })
+
+  // HAND-DERIVED: the same table with ordinary integers keeps compressing.
+  it('still compresses a table whose numbers round-trip exactly', () => {
+    const rows = Array.from({ length: 6 }, (_, i) => ({ id: 42, name: `item-${i}`, status: 'active', url: `https://example.com/item-${i}` }))
+    expect(compressMcpResult(JSON.stringify(rows))).not.toBeNull()
+  })
+})
