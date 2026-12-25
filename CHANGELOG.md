@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **The pre-push cleanup process ends as a whole when its deadline check runs inside a subshell.** Its exit used to end only that subshell, so the loop that called the check went on past the deadline; now the check also signals the process itself, so the whole process ends.
 - **A PowerShell `Get-Content | Select-Object -First N` with `-Skip`, `-Last` or `-Encoding` no longer marks lines as seen.** Before, a read with `-Skip 100` was recorded as lines 1 to N shown, so a later Read of those lines was refused although the model never saw them. Now such a read records nothing, and the plain `-First N` form is still recorded.
 - **The session-start cache folder no longer grows with every start.** Before, each start that saw a changed global database wrote a new cache file, and expired files stayed on disk. Now each write removes expired cache files, a bounded number at a time, so the folder stays small and an old pile drains over a few starts.
 - **Agent report size is now counted in bytes, not characters.** Before, a subagent report made of multi-byte characters such as euro signs could sit under the cache floor while holding more than the floor in bytes, so it was passed through uncached. Now the floor and the size in the notice both count UTF-8 bytes.

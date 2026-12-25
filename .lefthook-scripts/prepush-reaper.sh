@@ -95,12 +95,17 @@ tick() {
 # The reaper's own bounds, checked inside every loop and not only at the top of the main one: a pass that never reaches the main loop's life and grace tests (a stuck or runaway inner loop) must still end this process. The bound is the life limit plus the grace and the kill window plus slack, or, once the hook is gone, the grace plus the kill window plus slack from the stamp of its death.
 backstop() {
   [[ -z "$FINISHED" && -n "$START" ]] || return 0
-  (( SECONDS < DEADLINE )) || exit 0
+  (( SECONDS < DEADLINE )) || backstop_exit
   if [[ -n "$GONE_AT" ]]; then
-    (( SECONDS - GONE_AT < GRACE + WIN + 5 )) || { rec "backstop: the grace did not end this process"; exit 0; }
+    (( SECONDS - GONE_AT < GRACE + WIN + 5 )) || { rec "backstop: the grace did not end this process"; backstop_exit; }
   elif (( LIFE > 0 )); then
-    (( SECONDS - START < LIFE + GRACE + WIN + 5 )) || exit 0
+    (( SECONDS - START < LIFE + GRACE + WIN + 5 )) || backstop_exit
   fi
+}
+# In a subshell (BASH_SUBSHELL, set on bash 3.0 and later) its exit alone would leave the loop that called backstop running, so the copy's pid gets TERM first (its trap exits).
+backstop_exit() {
+  if (( BASH_SUBSHELL > 0 )); then kill -TERM "$$" 2>/dev/null || true; fi
+  exit 0
 }
 
 # msys exec keeps pid: same process if proven last tick, not Z/X, and its parent is the same or has exited.

@@ -629,12 +629,29 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // The absolute deadline is checked by backstop, which every loop calls: with no life limit and no hook gone, a process past its deadline ends, and one inside it keeps running.
   it.skipIf(!bashAvailable)('backstop ends a process past its absolute deadline, and not one inside it', () => {
+    // The past-deadline case ends the copy itself, which this harness cannot survive (it requires status 0); the subshell test below asserts it.
     const got = runLib([
-      '( START=$((SECONDS - 1000)); DEADLINE=$((SECONDS - 1)); LIFE=0; GONE_AT=""; backstop; echo past=survived )',
       '( START=$SECONDS; DEADLINE=$((SECONDS + 600)); LIFE=0; GONE_AT=""; backstop; echo inside=survived )',
     ])
-    expect(got.past, 'a process past its absolute deadline kept running inside a loop').toBeUndefined()
     expect(got.inside, 'a process inside its absolute deadline stopped itself').toBe('survived')
+  })
+
+  // A backstop reached inside a subshell past the deadline ends the whole copy: its exit alone would end only the subshell and leave the loop that called it running.
+  it.skipIf(!bashAvailable)('backstop past its deadline inside a subshell ends the copy, not only the subshell', () => {
+    mkdirSync(file('rd'), { recursive: true })
+    const script = [
+      'export REAP_SOURCE_ONLY=1',
+      `source "${slash(REAPER_SCRIPT)}" "$$" "$DRIVER_DIR/rd" "$DRIVER_DIR/sub-record.txt" 0 30 5`,
+      '( START=$((SECONDS - 1000)); DEADLINE=$((SECONDS - 1)); LIFE=0; GONE_AT=""; backstop; echo inner=survived )',
+      'echo outer=continued',
+      '',
+    ].join('\n')
+    writeFileSync(file('sub.sh'), script)
+    const out = openSync(file('sub.out'), 'w')
+    spawnSync(GIT_BASH, [slash(file('sub.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS })
+    closeSync(out)
+    const said = readFileSync(file('sub.out'), 'utf8')
+    expect(said, 'a subshell past the absolute deadline left the copy running its loop').not.toContain('outer=continued')
   })
 
   // finish ends the watchdog only while the start time recorded at its launch still matches: a pid reused since then is another process and is left alone, and a watchdog with its recorded identity is ended.
@@ -700,17 +717,36 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(Number(got.ticksecs), 'three ticks with a broken descriptor took under 3 s, so each returned at once and the loop would spin').toBeGreaterThanOrEqual(3)
   })
 
-  // The stated bounds hold from inside any loop: a pass that never reaches the main loop's life and grace tests still ends the process once the life limit plus grace plus kill window is over, or the grace plus kill window after the hook's death.
+  // The stated bounds hold from inside any loop: a pass that never reaches the main loop's life and grace tests still ends the process once the life limit plus grace plus kill window is over, or the grace plus kill window after the hook's death. The past cases end the copy itself (backstop_exit TERMs it), which this harness cannot survive, so each runs in its own spawned copy; only the case inside its bounds runs here.
   it.skipIf(!bashAvailable)('ends itself from inside a loop once its life limit or its grace after the hook is gone is far past', () => {
     const got = runLib([
       'K_N=1; K_PID[0]=$$; proc_id $$; K_START[0]=$SS; K_GONE[0]=""',
-      '( START=$((SECONDS - 1000)); LIFE=10; GRACE=30; WIN=5; ent_alive 0; echo life=survived )',
-      '( GONE_AT=$((SECONDS - 1000)); GRACE=30; WIN=5; ent_alive 0; echo gone=survived )',
       '( START=$((SECONDS - 1000)); LIFE=0; ent_alive 0; echo nolimit=survived )',
     ])
-    expect(got.life, 'a process far past its life limit kept running inside a loop').toBeUndefined()
-    expect(got.gone, 'a process far past its grace after the hook was gone kept running inside a loop').toBeUndefined()
     expect(got.nolimit, 'a run with no life limit and a live hook must not stop itself').toBe('survived')
+    const past: Array<[string, string, string]> = [
+      ['life', 'START=$((SECONDS - 1000)); LIFE=10; GRACE=30; WIN=5', 'a process far past its life limit kept running inside a loop'],
+      ['gone', 'GONE_AT=$((SECONDS - 1000)); GRACE=30; WIN=5', 'a process far past its grace after the hook was gone kept running inside a loop'],
+    ]
+    for (const [tag, setup, what] of past) {
+      mkdirSync(file(`past-${tag}`), { recursive: true })
+      const script = [
+        'export REAP_SOURCE_ONLY=1',
+        `source "${slash(REAPER_SCRIPT)}" "$$" "$DRIVER_DIR/past-${tag}" "$DRIVER_DIR/past-${tag}-record.txt" 0 30 5`,
+        'K_N=1; K_PID[0]=$$; proc_id $$; K_START[0]=$SS; K_GONE[0]=""',
+        'echo started=1',
+        `( ${setup}; ent_alive 0; echo ${tag}=survived )`,
+        'echo outer=continued',
+        '',
+      ].join('\n')
+      writeFileSync(file(`past-${tag}.sh`), script)
+      const out = openSync(file(`past-${tag}.out`), 'w')
+      spawnSync(GIT_BASH, [slash(file(`past-${tag}.sh`))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS })
+      closeSync(out)
+      const said = readFileSync(file(`past-${tag}.out`), 'utf8')
+      expect(said, 'the copy never started, so its exit proves nothing').toContain('started=1')
+      expect(said, what).not.toContain('outer=continued')
+    }
   })
 
   // A zombie read inside the settle window is a fork: the entry stays alive, not gone, and anchors on exec.
