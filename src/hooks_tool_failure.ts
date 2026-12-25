@@ -10,6 +10,7 @@ import { registerHook, type HookEvent } from './hook_registry.js'
 import type * as EditNearMiss from './edit_near_miss.js'
 import { buildLineIndex, offsetToLine } from './languages/common.js'
 import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, unwrapCompressCommand, writeScopeFor } from './hooks_bash_commands.js'
+import { forgetPersistedLineRangeReads } from './hooks_bash_post.js'
 import { noteFailedVerificationHandler } from './hooks_verification.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { contextOutput, getCwd, getFilePath, getToolInput, getToolName, passOutput, resolveEventPath } from './hooks_common.js'
@@ -397,9 +398,20 @@ function unbookFailedRead(event: HookEvent): void {
   unrecordFailedRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
 }
 
+/** A failed shell command showed the model no lines, so any line range the pre-hook recorded for it comes back out, as for a persisted output. */
+function unbookFailedBashRange(event: HookEvent): void {
+  if (getToolName(event) !== 'Bash') return
+  const command = getToolInput(event)['command']
+  if (typeof command !== 'string') return
+  const cwd = getCwd(event) ?? null
+  const { rawCmd, cmd } = resolveBashCall(command, cwd)
+  forgetPersistedLineRangeReads(rawCmd, cmd, cwd)
+}
+
 function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookOutput {
   try {
     unbookFailedRead(event)
+    unbookFailedBashRange(event)
     const errorText = extractFailureText(event.raw)
     if (errorText === '') return passOutput()
 
