@@ -112,4 +112,37 @@ describe('Windows hook command lines run in the host shell', () => {
     fs.writeFileSync(qwenSettingsPath(), JSON.stringify({ hooks: { PreToolUse: [{ matcher: '', hooks: [{ type: 'command', command: oldForm }] }] } }))
     expect(isQwenRewriteDue()).toBe(true)
   })
+
+  it('a Gemini hook line for a path with $, %, an apostrophe and a space is one PowerShell call on Windows', () => {
+    setPlatform('win32')
+    const base = path.join(TMP, "it's a $HOME %TEMP% dir")
+    const restore = pinInstalledEntry(base)
+    try {
+      installGemini()
+      const command = firstEntry(readJson(geminiSettingsPath()), 'BeforeTool').command
+      // Single quotes take $ and % literally and a doubled apostrophe is the only escape PowerShell needs here.
+      const entry = path.join(base, 'node_modules', 'token-goat', 'dist', 'token-goat.mjs').replace(/'/g, "''")
+      expect(command.startsWith("& '")).toBe(true)
+      expect(command).toContain(`'${entry}' hook pre_tool_use`)
+    } finally {
+      restore()
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')('a Gemini hook line for such a path runs in PowerShell and reaches the entry', () => {
+    const base = path.join(TMP, "it's a $HOME %TEMP% dir")
+    const restore = pinInstalledEntry(base)
+    try {
+      fs.mkdirSync(path.join(base, 'node_modules', 'token-goat', 'dist'), { recursive: true })
+      fs.writeFileSync(path.join(base, 'node_modules', 'token-goat', 'dist', 'token-goat.mjs'), STUB_SOURCE)
+      installGemini()
+      const command = firstEntry(readJson(geminiSettingsPath()), 'BeforeTool').command
+      const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: 20000 })
+      expect(run.stderr).not.toContain('Unexpected token')
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('STUB-RAN hook pre_tool_use')
+    } finally {
+      restore()
+    }
+  })
 })
