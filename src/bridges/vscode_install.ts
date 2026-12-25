@@ -259,10 +259,8 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
   const next = updateConfig(config.text, managedServer())
   // Migration, not an error, in the user -> project direction only. `install --vscode` defaults to project scope now, so the FIRST post-upgrade run of the same command every existing user already types lands here: refusing it would make the new default a wall rather than an upgrade. Walking the user-scope install back is also what keeps the two from double-firing -- VS Code runs every hooks file it discovers, in both scopes, confirmed live (see vscode_duplicate.ts's header). uninstallVscode() is the migration: it strips the user-scope MCP entry and guidance block and releases this install's claim on the shared `~/.copilot/hooks` files, leaving them in place when `install --copilot` still owns them.
   let migratedFromUserScope = false
-  if (scope === 'project' && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())) {
-    // keepBackups: this call is a migration STEP OF AN INSTALL, not an uninstall. It rewrites a user-scope file the user did not ask it to touch, so the recovery copies it makes on the way have to survive it -- uninstallVscode's own backup sweep would otherwise delete, seconds after creating it, the only copy of what that file held before this run.
-    migratedFromUserScope = uninstallVscode({ keepBackups: true })
-  } else if (otherScopeHasManagedServer(opts)) {
+  const needsMigration = scope === 'project' && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())
+  if (!needsMigration && otherScopeHasManagedServer(opts)) {
     const otherPath = otherScopeMcpPath(opts)
     throw new Error(
       `token-goat is already registered in VS Code project scope (${otherPath}). Installing into user scope too would register it twice and duplicate its tool schemas in this workspace. Run \`token-goat uninstall --vscode --project\` first if you want to move it, or drop --vscode from this run.`,
@@ -287,6 +285,11 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
     if (!guidanceExisted && fs.existsSync(instructionsPath)) recordCreatedConfig(instructionsPath)
   }
   if (scope === 'project') syncVisualStudioProjectGuidance(instructionsPath)
+  // Runs after the project writes: a failed write then leaves the user-scope install in place.
+  if (needsMigration) {
+    // keepBackups: this call is a migration STEP OF AN INSTALL, not an uninstall. It rewrites a user-scope file the user did not ask it to touch, so the recovery copies it makes on the way have to survive it -- uninstallVscode's own backup sweep would otherwise delete, seconds after creating it, the only copy of what that file held before this run.
+    migratedFromUserScope = uninstallVscode({ keepBackups: true })
+  }
   const hooks = installCopilotHooksFile(vscodeHooksDir(opts), 'vscode')
   // chat.useClaudeHooks is a user-wide setting covering every Claude hook in VS Code, so only a user-scope install, itself user-wide, changes it. A project-scope install writes only this workspace's .github/hooks and leaves it alone; install prints a note naming the setting instead.
   let disabledClaudeHooks = false
