@@ -213,7 +213,8 @@ export async function runPhpLint(paths: string[], opts: PhpLintOptions = {}): Pr
       throw new Error(`Cannot access PHP lint path ${JSON.stringify(absoluteRoot)}: ${message}`, { cause: error })
     }
     if (rootStats.isFile()) {
-      if (detectLanguage(absoluteRoot) === 'php') files.add(absoluteRoot)
+      if (detectLanguage(absoluteRoot) !== 'php') throw new Error(`PHP lint path is not a PHP file: ${JSON.stringify(absoluteRoot)}`)
+      files.add(absoluteRoot)
       continue
     }
     if (!rootStats.isDirectory()) {
