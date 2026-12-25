@@ -490,9 +490,9 @@ export function chunkFile(
       continue
     }
     if (i > 0) {
+      // The absorbing range already passed MIN_CHUNK_CHARS and only grows, so it is not re-measured.
       ranges[i - 1]!.end = r.end
       ranges.splice(i, 1)
-      i--
     } else if (ranges.length > 1) {
       ranges[i + 1]!.start = r.start
       ranges.splice(i, 1)
