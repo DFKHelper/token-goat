@@ -338,7 +338,7 @@ function uninstallVscodeScoped(opts: VscodeScopeOptions): boolean {
   if (stripDelimitedBlock(instructionsPath, BEGIN, END, opts.keepBackups === true)) {
     removed = true
     // The personal file is one install created: once its block is gone and only the frontmatter install wrote is left, it goes too.
-    if (opts.project !== true && fs.readFileSync(instructionsPath, 'utf8').trim() === USER_INSTRUCTIONS_FRONTMATTER.trim()) removeFileInScope(instructionsPath)
+    if (opts.project !== true && readUserConfigFile(instructionsPath).trim() === USER_INSTRUCTIONS_FRONTMATTER.trim()) removeFileInScope(instructionsPath)
   }
   // Outside the branch above: a Visual Studio block that leaned on this gate has to carry the full gate itself, and it is stale whether or not this run found a block of ours to strip. Running it only on the success path left an uninstall that did nothing unable to heal one.
   if (opts.project === true) syncVisualStudioProjectGuidance(instructionsPath)

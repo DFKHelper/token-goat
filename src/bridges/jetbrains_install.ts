@@ -53,7 +53,7 @@ export function isJetbrainsInstalled(options: JetbrainsScopeOptions = {}): boole
   const mcpPath = scope === 'project' ? jetbrainsProjectMcpPath(root) : jetbrainsUserMcpPath();
   if (!fs.existsSync(mcpPath)) return false;
   try {
-    const raw = fs.readFileSync(mcpPath, 'utf8');
+    const raw = readUserConfigFile(mcpPath);
     const parsed = JSON.parse(stripBom(raw));
     return Boolean(parsed.mcpServers?.['token-goat']);
   } catch {

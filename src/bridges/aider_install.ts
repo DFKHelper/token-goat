@@ -3,6 +3,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock } from '../util.js'
+import { readUserConfigFile } from '../util_config.js'
 import { buildGuidanceBlock } from './guidance_block.js'
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js'
 
@@ -103,7 +104,7 @@ function uninstallAiderScoped(options: AiderScopeOptions = {}): boolean {
   if (!removed) return false
 
   try {
-    if (fs.existsSync(conventionsPath) && fs.readFileSync(conventionsPath, 'utf8').trim().length === 0) {
+    if (fs.existsSync(conventionsPath) && readUserConfigFile(conventionsPath).trim().length === 0) {
       removeFileInScope(conventionsPath)
     }
   } catch {
@@ -128,7 +129,7 @@ export function isAiderInstalled(options: AiderScopeOptions = {}): boolean {
 
   if (!fs.existsSync(conventionsPath)) return false
   try {
-    const raw = fs.readFileSync(conventionsPath, 'utf8')
+    const raw = readUserConfigFile(conventionsPath)
     return raw.includes(AIDER_CONVENTIONS_BEGIN)
   } catch {
     return false

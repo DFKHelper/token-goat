@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { atomicWriteText, backupFile, ensureDirSync, removeFileInScope } from '../util.js';
 import { echoedValue } from '../hint_suggestion_guard.js';
+import { readUserConfigFile } from '../util_config.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
 
 export const NEOVIM_GUIDANCE_BEGIN = '-- [[ TOKEN_GOAT_NEOVIM_BEGIN ]]';
@@ -44,7 +45,7 @@ export function isNeovimInstalled(options: NeovimScopeOptions = {}): boolean {
   const cfgPath = scope === 'project' ? neovimProjectConfigPath(root) : neovimUserConfigPath();
   if (!fs.existsSync(cfgPath)) return false;
   try {
-    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const raw = readUserConfigFile(cfgPath);
     return raw.includes('TOKEN_GOAT_NEOVIM_BEGIN');
   } catch {
     return false;
@@ -102,7 +103,7 @@ function installNeovimScoped(options: NeovimScopeOptions = {}): NeovimInstallRes
 
   let alreadyInstalled = false;
   if (fs.existsSync(cfgPath)) {
-    const existing = fs.readFileSync(cfgPath, 'utf8');
+    const existing = readUserConfigFile(cfgPath);
     // A file without the marker is the user's own: refuse before any backup or write, so it stays as it was.
     if (!existing.includes(NEOVIM_GUIDANCE_BEGIN)) {
       throw new Error(`Neovim Lua file ${echoedValue(cfgPath)} was not written by token-goat: it has no token-goat marker. Install left it untouched; move it aside or remove it, then run install again.`);
@@ -142,7 +143,7 @@ function uninstallNeovimScoped(options: NeovimScopeOptions = {}): boolean {
   if (!fs.existsSync(cfgPath)) return false;
 
   try {
-    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const raw = readUserConfigFile(cfgPath);
     if (!raw.includes(NEOVIM_GUIDANCE_BEGIN)) {
       return false; // Not a token-goat managed file
     }

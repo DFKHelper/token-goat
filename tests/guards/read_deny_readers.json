@@ -29,11 +29,6 @@
     "accessors": 1,
     "reason": "count only: the file lines are counted to estimate savings and only numbers are shown"
   },
-  "bridges/aider_install.ts": {
-    "reads": 2,
-    "accessors": 0,
-    "reason": "own state: host and editor config files the installer or doctor edits, never project files"
-  },
   "bridges/antigravity_install.ts": {
     "reads": 2,
     "accessors": 0,
@@ -85,17 +80,12 @@
     "reason": "own state: the HERMES_HOME config.yaml the installer edits and the shim and plugin files it compares, never project files"
   },
   "bridges/jetbrains_install.ts": {
-    "reads": 3,
+    "reads": 2,
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/kimi_install.ts": {
     "reads": 1,
-    "accessors": 0,
-    "reason": "own state: host and editor config files the installer or doctor edits, never project files"
-  },
-  "bridges/neovim_install.ts": {
-    "reads": 3,
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
@@ -130,7 +120,7 @@
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
   "bridges/vscode_install.ts": {
-    "reads": 2,
+    "reads": 1,
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
