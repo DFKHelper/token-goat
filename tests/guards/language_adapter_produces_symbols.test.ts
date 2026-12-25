@@ -31,6 +31,8 @@ interface AdapterCase {
   readonly targetBasename: string
   /** Symbol names this fixture must resolve, asserted one by one. A bare "produced at least one symbol" floor is satisfied by whichever construct still works, so a construct that stopped resolving hides behind its siblings. Both adapters listed below shipped exactly that way: nginx emitted its `upstream` and `location` symbols while `http`, `events` and every `server` block were absent, and caddy emitted its site headers while the blocks nested inside them were dropped. Populate this for any adapter whose fixture covers more than one construct. */
   readonly mustResolve?: readonly string[]
+  /** Hand-written (name, first line, last line) of every symbol the fixture defines, sorted by first line, 1-based. Absent: not pinned. A body-less prototype is listed by no row. */
+  readonly spans?: readonly (readonly [string, number, number])[]
 }
 
 const CASES: readonly AdapterCase[] = [
@@ -101,7 +103,7 @@ const CASES: readonly AdapterCase[] = [
   { language: 'asm', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.s'), targetBasename: 'Sample.s' },
   { language: 'batch', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.bat'), targetBasename: 'Sample.bat' },
   { language: 'erlang', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.erl'), targetBasename: 'Sample.erl' },
-  { language: 'vhdl', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.vhd'), targetBasename: 'Sample.vhd' },
+  { language: 'vhdl', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.vhd'), targetBasename: 'Sample.vhd', spans: [['counter', 10, 19], ['rtl', 21, 34], ['math_pkg', 36, 39], ['math_pkg', 41, 57], ['saturate', 42, 49], ['clamp', 51, 56]] },
   { language: 'jinja2', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.j2'), targetBasename: 'Sample.j2' },
   { language: 'handlebars', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.hbs'), targetBasename: 'Sample.hbs' },
   { language: 'erb', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.erb'), targetBasename: 'Sample.erb' },
@@ -232,5 +234,47 @@ describe('every registered language adapter produces symbols on a real file, thr
         `'${c.language}' resolved no symbol named '${name}' in ${path.relative(REPO_ROOT, c.source)}, though the fixture defines one.`,
       ).toContain(name)
     }
+
+    if (c.spans) {
+      const got = hits.map((h) => [h.name, h.lineStart, h.lineEnd]).sort((a, b) => Number(a[1]) - Number(b[1]))
+      expect(
+        got,
+        `'${c.language}' symbol name/first-line/last-line in ${path.relative(REPO_ROOT, c.source)} differs from the hand-written table`,
+      ).toEqual(c.spans)
+    }
+  })
+
+  it('a VHDL pure or impure function with a body opens a span, and a body-less prototype opens none', () => {
+    // HAND-DERIVED from IEEE 1076-2008 subprogram_body and subprogram_declaration: the prototype on line 2 has no `is`.
+    const src = [
+      'package p is',
+      '  function pf(x : integer) return integer;',
+      'end package p;',
+      '',
+      'package body p is',
+      '  pure function pf(x : integer) return integer is',
+      '  begin',
+      '    return x;',
+      '  end function pf;',
+      '  impure function ig return integer is',
+      '  begin',
+      '    return 1;',
+      '  end function ig;',
+      'end package body p;',
+      '',
+    ].join('\n')
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-lang-adapter-vhdl-pure-'))
+    tmpDirs.push(tmpDir)
+    const file = path.join(tmpDir, 'pure.vhd')
+    fs.writeFileSync(file, src)
+    const dbPath = path.join(tmpDir, 'index.db')
+    indexFileSync(file, dbPath)
+    const got = querySymbols({ filePath: file }, dbPath).map((h) => [h.name, h.lineStart, h.lineEnd]).sort((a, b) => Number(a[1]) - Number(b[1]))
+    expect(got).toEqual([
+      ['p', 1, 3],
+      ['p', 5, 14],
+      ['pf', 6, 9],
+      ['ig', 10, 13],
+    ])
   })
 })

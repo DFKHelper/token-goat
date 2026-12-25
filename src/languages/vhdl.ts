@@ -3,7 +3,7 @@
 import { SpanCollector, type StatementAdapterResult } from './span_collector.js'
 import { buildLineIndex, offsetToLine, type AdapterImport } from './common.js'
 
-const HEADER_RE = /^\s*(ENTITY|ARCHITECTURE|PACKAGE(?:\s+BODY)?|FUNCTION|PROCEDURE)\b/i
+const HEADER_RE = /^\s*(?:(?:IMPURE|PURE)\s+)?(ENTITY|ARCHITECTURE|PACKAGE(?:\s+BODY)?|FUNCTION|PROCEDURE)\b/i
 const ENTITY_RE = /^\s*ENTITY\s+([A-Za-z_]\w*)\s+IS\s*$/i
 const ARCH_RE = /^\s*ARCHITECTURE\s+([A-Za-z_]\w*)\s+OF\s+([A-Za-z_]\w*)\s+IS\s*$/i
 const PKG_BODY_RE = /^\s*PACKAGE\s+BODY\s+([A-Za-z_]\w*)\s+IS\s*$/i
@@ -104,6 +104,11 @@ function maskVhdl(content: string): string {
 }
 
 /** Splits masked VHDL into `;`-terminated statements plus header statements ending in a standalone `is` after one of the five tracked opening keywords (paren-depth aware, so a parameter list's own `;`/`is` never fires early). */
+/** Offset of the first non-blank character of a statement, so a symbol starts on its keyword's line, not on the line of the `;` before it. */
+function contentStart(from: number, text: string): number {
+  return from + text.length - text.trimStart().length
+}
+
 function splitStatements(masked: string): Stmt[] {
   const stmts: Stmt[] = []
   const n = masked.length
@@ -124,7 +129,7 @@ function splitStatements(masked: string): Stmt[] {
       if (depth === 0 && word.length === 2 && /^is$/i.test(word)) {
         const headText = masked.slice(stmtStart, i)
         if (HEADER_RE.test(headText)) {
-          stmts.push({ text: headText, startOffset: stmtStart, endOffset: i })
+          stmts.push({ text: headText, startOffset: contentStart(stmtStart, headText), endOffset: i })
           stmtStart = i
         }
       }
@@ -133,7 +138,8 @@ function splitStatements(masked: string): Stmt[] {
     if (ch === '(') depth++
     else if (ch === ')') depth = Math.max(0, depth - 1)
     else if (ch === ';' && depth === 0) {
-      stmts.push({ text: masked.slice(stmtStart, i), startOffset: stmtStart, endOffset: i })
+      const text = masked.slice(stmtStart, i)
+      stmts.push({ text, startOffset: contentStart(stmtStart, text), endOffset: i })
       stmtStart = i + 1
     }
     i++
@@ -178,7 +184,8 @@ export function extractVhdl(content: string, filePath: string): StatementAdapter
   }
 
   for (const st of stmts) {
-    const frame = headerFrame(st.text)
+    // A header always ends at its `is`; a `;`-terminated subprogram declaration (a package prototype) has no body and opens no frame.
+    const frame = /\bis$/i.test(st.text) ? headerFrame(st.text) : undefined
     if (frame) {
       const index = spans.open(frame.name, frame.kind === 'package_body' ? 'package body' : frame.kind, lineOf(st.startOffset), owner())
       stack.push({ index, kind: frame.kind })
