@@ -17,7 +17,7 @@ import { emitErr } from './emit.js'
 import { assertReadAllowed, readDenial, ReadDeniedError } from './read_deny.js'
 import { FIND_SCAN_LIMIT } from './query_limits.js'
 import {
-  didYouMean,
+  didYouMeanLines,
   endsWithPathBoundary,
   formatCrossFileLead,
   rankSimilarNames,
@@ -635,7 +635,7 @@ export function resolveSymbolSpecOrEmitError(
     const methodPart = symbol.slice(symbol.lastIndexOf('.') + 1)
     const qualified = symbol.includes('.') ? qualifiedSpellings(resolved, methodPart) : []
     const closes = qualified.length > 0 ? qualified : rankSimilarNames(scanned, symbol)
-    if (closes.length > 0) messages.push(didYouMean(closes))
+    if (closes.length > 0) messages.push(...didYouMeanLines(closes))
     else if (scanned.length > 0) messages.push(`Try: token-goat outline ${quotedArg(file)}`)
     emitErr(formatCommandError(new CliError(messages)))
     return null

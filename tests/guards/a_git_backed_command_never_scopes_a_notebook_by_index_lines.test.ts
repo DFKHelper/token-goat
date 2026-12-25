@@ -104,4 +104,10 @@ describe('a git-backed command never scopes a notebook by its index line numbers
     // One line per file, not one per hit: a notebook with fifty matches must not repeat the sentence fifty times.
     expect(out.split(NOTE).length - 1).toBe(1)
   })
+
+  // The note is prose for a person reading the text listing; a --json caller parses stdout, so the note must not sit in front of the envelope.
+  it('grep --symbol --json keeps stdout a single parseable envelope for a notebook hit', () => {
+    const out = captureStdout(() => runGrep({ pattern: 'return 999', symbol: true, json: true, projectRoot: root, path: root }))
+    expect(() => JSON.parse(out) as unknown, 'stdout is not one JSON document').not.toThrow()
+  })
 })

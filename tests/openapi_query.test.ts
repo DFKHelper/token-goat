@@ -407,6 +407,8 @@ describe('runOpenApiOutline / runOpenApiOp', () => {
       expect(stderr).toContain('Operation "getUserBy" not found')
       expect(stderr).toContain('Did you mean:')
       expect(stderr).toContain('getUserById')
+      // A candidate list joined into one CliError line printed a literal backslash-n before each candidate.
+      expect(stderr).not.toContain('\\n')
     })
 
     // Defect fix: the suggestion list used to be every operation in the spec regardless of relevance to the query. An unrelated query now gets no list at all -- pointing at openapi-outline (the command that lists them all) instead of a dead end.

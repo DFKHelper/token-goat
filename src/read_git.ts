@@ -125,10 +125,24 @@ function newSidePath(line: string): string | null {
   return plain === null ? null : (plain[1] ?? null)
 }
 
+// Old-side and new-side line counts of a hunk header; git omits a count of 1. They size the hunk body, so a body line that reads like a file header is content.
+const HUNK_COUNTS_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/
+
 export function parseDiffHunks(diffText: string): Map<string, Array<{ start: number; end: number }>> {
   const hunksByFile = new Map<string, Array<{ start: number; end: number }>>()
   let currentFile: string | null = null
+  let oldLeft = 0
+  let newLeft = 0
   for (const line of diffText.split(/\r?\n/)) {
+    if (oldLeft > 0 || newLeft > 0) {
+      const marker = line.charAt(0)
+      if (marker === '\\') continue
+      if (marker !== '+') oldLeft -= 1
+      if (marker !== '-') newLeft -= 1
+      oldLeft = Math.max(oldLeft, 0)
+      newLeft = Math.max(newLeft, 0)
+      continue
+    }
     if (line.startsWith('+++ ') && line !== '+++ /dev/null') {
       currentFile = newSidePath(line)
       continue
@@ -138,6 +152,11 @@ export function parseDiffHunks(diffText: string): Map<string, Array<{ start: num
       continue
     }
     const hunkMatch = HUNK_HEADER_RE.exec(line)
+    if (hunkMatch !== null) {
+      const counts = HUNK_COUNTS_RE.exec(line)
+      oldLeft = Number(counts?.[1] ?? 1)
+      newLeft = Number(counts?.[2] ?? 1)
+    }
     if (hunkMatch !== null && currentFile !== null) {
       const range = hunkHeaderRange(hunkMatch)
       const existing = hunksByFile.get(currentFile)

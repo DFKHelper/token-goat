@@ -28,7 +28,7 @@ import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { parseYamlDocument, parseYamlDocumentAsWritten } from './read_structured_data.js'
 import { DELETED_TAG, emitGuarded, fileExists, fileIsGone, guardJsonRows, healStaleIndex, isValidUtf8, readFileBytes, readFileText, recordReadStat, resolveAgainstProjectRoot, sinkGoneRows, sumFileSizes, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
 import { capListField, guardAndFenceFileText, redactKeyedValue, redactReadJson, redactReadText } from './fence_cap.js'
-import { didYouMean, rankSimilarNames } from './read_suggest.js'
+import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { emit, emitErr } from './emit.js'
 import { assertReadAllowed } from './read_deny.js'
 import { deniedFileFilter, fileConfinementRefusal } from './read_spec.js'
@@ -153,7 +153,7 @@ export async function runZipRead(opts: ZipReadCliOptions): Promise<number> {
   if (content === undefined) {
     const messages = [`Entry ${echoedValue(opts.entry)} not found in ${echoedValue(opts.file)}`]
     const closes = rankSimilarNames(entries.map((e) => e.path), opts.entry)
-    if (closes.length > 0) messages.push(didYouMean(closes))
+    if (closes.length > 0) messages.push(...didYouMeanLines(closes))
     else if (entries.length > 0) messages.push(`Try: token-goat zip-list ${quotedArg(opts.file)}`)
     emitErr(formatCommandError(new CliError(messages)))
     return 1

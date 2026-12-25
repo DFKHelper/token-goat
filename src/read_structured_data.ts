@@ -24,7 +24,7 @@ import {
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
 import { guardAndFenceFileText, guardRedactAndFence, redactReadJson, redactReadTree } from './fence_cap.js'
-import { didYouMean, rankSimilarNames } from './read_suggest.js'
+import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
 import { headElidedNotice, traversalLimitNotice } from './query_notices.js'
@@ -932,7 +932,7 @@ export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
   if (match === undefined) {
     const messages = [`Operation ${echoedValue(opts.operation)} not found in ${echoedValue(opts.file)}`]
     const closes = rankSimilarNames(operations.map(operationLabel), opts.operation)
-    if (closes.length > 0) messages.push(didYouMean(closes))
+    if (closes.length > 0) messages.push(...didYouMeanLines(closes))
     else if (operations.length > 0) messages.push(`Try: token-goat openapi-outline ${quotedArg(opts.file)}`)
     emitErr(formatCommandError(new CliError(messages)))
     return 1

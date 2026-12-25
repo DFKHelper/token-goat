@@ -134,6 +134,14 @@ describe('parseDiffHunks reads the path git writes on a +++ line', () => {
     const hunks = parseDiffHunks(diff)
     expect(hunks.get('q"u\\o\tx.ts')).toEqual([{ start: 3, end: 6 }])
   })
+
+  // FORMAT-DERIVED: git-diff(1) unified format counts a hunk body by its `@@` header, so an added line `++ b/other.md` (diff line `+++ b/other.md`) is content, not the next file's header.
+  it('keeps an added line that reads like a +++ header inside its hunk', () => {
+    const diff = ['--- a/a.md', '+++ b/a.md', '@@ -1 +1,2 @@', '-x', '+y', '+++ b/other.md', '@@ -5 +6 @@', '-p', '+q'].join('\n')
+    const hunks = parseDiffHunks(diff)
+    expect([...hunks.keys()]).toEqual(['a.md'])
+    expect(hunks.get('a.md')).toEqual([{ start: 1, end: 2 }, { start: 6, end: 6 }])
+  })
 })
 
 describe('changed --symbol on a renamed and lightly edited file', () => {

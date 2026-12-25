@@ -63,7 +63,7 @@ import { recordStat, savedTokensFromBytes } from './stats.js'
 // ---- constants --------------------------------------------------------------
 
 import {
-  didYouMean,
+  didYouMeanLines,
   formatBareNameSpecError,
   formatCrossFileLead,
   rankSimilarNames,
@@ -723,7 +723,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
     const scanned = querySymbols({ filePath: resolved, limit: FIND_SCAN_LIMIT }).map((s) => s.name)
     const qualified = symbol.includes('.') ? qualifiedSpellings(resolved, symbol.slice(symbol.lastIndexOf('.') + 1)) : []
     const closes = qualified.length > 0 ? qualified : rankSimilarNames(scanned, symbol)
-    if (closes.length > 0) messages.push(didYouMean(closes))
+    if (closes.length > 0) messages.push(...didYouMeanLines(closes))
     // No candidate resembled the query -- point at the command that lists the file's real symbols instead of leaving the miss with no next step.
     else if (scanned.length > 0) {
       if (/\.(yaml|yml)$/i.test(file)) {
@@ -1414,8 +1414,9 @@ export function runGrep(opts: GrepOptions): number {
       hit.symbol = enc === null ? null : { name: enc.name, kind: enc.kind, lineStart: enc.lineStart, lineEnd: enc.lineEnd }
     }
     // One line per affected file rather than a tag on every hit: a notebook with fifty matches would otherwise repeat the same sentence fifty times.
+    const note = opts.json === true ? emitErr : emit // a --json caller parses stdout, so the note goes to stderr
     for (const file of new Set(hits.map((h) => h.file).filter(isVirtualIndexedPath))) {
-      emit(virtualIndexedScopeNote(displaySafeText(file), 'a match in it cannot be attributed to a symbol and these hits carry no label'))
+      note(virtualIndexedScopeNote(displaySafeText(file), 'a match in it cannot be attributed to a symbol and these hits carry no label'))
     }
   }
 
