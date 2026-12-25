@@ -744,6 +744,32 @@ describe('preBashHandler — unbalanced shell quoting false positives (detectUnb
     expect(result.hookType).toBe('pass')
   })
 
+  // HAND-DERIVED: valid bash. The case pattern's `)` closes the double-quoted substitution, which then must not leave the apostrophe in "it's" open.
+  it('does not false-positive on a case clause with a quote inside a double-quoted substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(case x in a) echo "it\'s";; esac)"'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  // HAND-DERIVED: `case` as an argument is not a clause list, so the substitution still closes at its `)`.
+  it('does not let a case word that is an argument hide a real unclosed quote', () => {
+    expect(preBashHandler(makeBashEvent('echo "$(echo case)"')).hookType).toBe('pass')
+    const result = preBashHandler(makeBashEvent('echo "$(case x in a) echo "unterminated;; esac)"'))
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') expect(result.context).toContain('unclosed double quote')
+  })
+
+  // HAND-DERIVED: valid bash. A backtick substitution holds its own quoting, and its apostrophe sits inside double quotes.
+  it('does not false-positive on a backtick substitution with a quoted apostrophe', () => {
+    const result = preBashHandler(makeBashEvent('echo `echo "it\'s"`'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  // HAND-DERIVED: valid bash. A comment line inside a multi-line substitution is text to the shell, apostrophe and all.
+  it('does not false-positive on an apostrophe in a comment line inside a multi-line substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(\n# don\'t quote this\necho x\n)"'))
+    expect(result.hookType).toBe('pass')
+  })
+
   it('still flags a genuinely unclosed double quote', () => {
     const result = preBashHandler(makeBashEvent('echo "unterminated'))
     expect(result.hookType).toBe('context')

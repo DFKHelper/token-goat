@@ -648,7 +648,7 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
   let inDouble = false
   let i = 0
   // Open groups: 'dq' is a `$(` begun inside double quotes, which resumes them at its `)`
-  const substStack: Array<'dq' | 'paren'> = []
+  const substStack: Array<'dq' | 'paren' | 'case'> = []
 
   // State machine: track whether we're inside single or double quotes
   while (i < cmd.length) {
@@ -705,6 +705,24 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
       continue
     }
 
+    // `case ... in` opens a clause list that `esac` closes, and inside it a `)` ends a pattern rather than the group around it. Only a keyword in command position counts, so `echo case` is an argument.
+    const atCommandStart = (): boolean => {
+      let j = i - 1
+      while (j >= 0 && (cmd[j] === ' ' || cmd[j] === '\t')) j--
+      return j < 0 || '(;&|\n{'.includes(cmd[j] ?? '')
+    }
+    const wordAt = (kw: string): boolean => cmd.startsWith(kw, i) && !/\w/.test(cmd[i - 1] ?? '') && !/\w/.test(cmd[i + kw.length] ?? '')
+    if (wordAt('case') && atCommandStart()) {
+      substStack.push('case')
+      i += 4
+      continue
+    }
+    if (wordAt('esac') && atCommandStart() && substStack[substStack.length - 1] === 'case') {
+      substStack.pop()
+      i += 4
+      continue
+    }
+
     // `$(` and `(` open a group; each `)` closes the innermost, resuming double quotes when it is a 'dq' one
     if (ch === '$' && cmd[i + 1] === '(') {
       substStack.push('paren')
@@ -717,6 +735,10 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
       continue
     }
     if (ch === ')') {
+      if (substStack[substStack.length - 1] === 'case') {
+        i++
+        continue
+      }
       if (substStack.pop() === 'dq') inDouble = true
       i++
       continue

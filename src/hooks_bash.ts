@@ -785,7 +785,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       markHintShown('cli_repeat::' + cliKey)
       notes.push('You already ran this exact `token-goat ' + tgRead.sub + '` query earlier this session — check your context above before re-running it.')
     }
-    if (tgRead.filePath !== null && wasFileFullyReadThisSession(tgRead.filePath) &&!wasHintShown('file_read_covered::' + quotedArg(tgRead.filePath))) {
+    if (tgRead.filePath !== null && wasFileFullyReadThisSession(tgRead.filePath) && !wasHintShown('file_read_covered::' + quotedArg(tgRead.filePath))) {
       markHintShown('file_read_covered::' + quotedArg(tgRead.filePath))
       notes.push(sentenceStart(fileSubject('', displaySafePath(tgRead.filePath))) + ' was already fully read via the Read tool this session — that content may already cover this.')
     }
