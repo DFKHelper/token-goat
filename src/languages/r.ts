@@ -28,6 +28,42 @@ const SETCLASS_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Ref)?Class
 // `setMethod("methodName", ...)` — S4 method definition; `setGeneric("name", ...)` (methods package, setGeneric) declares the generic those methods attach to, and had no pattern, so a file defining only generics indexed nothing.
 const SETMETHOD_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Method|Generic)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.]*|\[\[?)/
 
+// R reads `%any%` as one operator token, where `any` is every character but `%` and a newline, so a quote inside one opens no string. The walk tracks strings, comments and backtick names the way parenMatches does, and blanks only an operator's interior (same length, same line breaks, so offsets and line numbers hold).
+function maskRPercentOperators(source: string): string {
+  if (!source.includes('%')) return source
+  const out = source.split('')
+  let quote: string | null = null
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]
+    if (quote !== null) {
+      if (ch === '\\') { i++; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '#') {
+      while (i < source.length && source[i] !== '\n') i++
+      continue
+    }
+    const rOpen = matchRRawOpener(source, i)
+    if (rOpen !== null) {
+      const end = source.indexOf(rOpen.closer, rOpen.openerEnd)
+      if (end === -1) break
+      i = end + rOpen.closer.length - 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+    if (ch === '%') {
+      let j = i + 1
+      while (j < source.length && source[j] !== '%' && source[j] !== '\n') j++
+      if (j < source.length && source[j] === '%') {
+        for (let k = i + 1; k < j; k++) out[k] = '_'
+        i = j
+      }
+    }
+  }
+  return out.join('')
+}
+
 // Offset of the `)` closing each `(` reached in code state from `from`; null when it never closes. Quote-aware like findMatchingBraceEndLine: a bracket inside a string (`sep = ")"`) desyncs the walk. One pass answers every opener, so an unclosed signature no longer walks to end of file once per call.
 function parenMatches(content: string, from: number): Map<number, number | null> {
   const matches = new Map<number, number | null>()
@@ -112,11 +148,14 @@ function callEndLine(
 }
 
 export function extractR(
-  content: string,
+  source: string,
   filePath: string,
 ): { symbols: SymbolEntry[]; imports: AdapterImport[] } {
   const symbols: SymbolEntry[] = []
   const imports: AdapterImport[] = []
+  // The scans read `content`, with each custom operator's interior blanked; the stored body is cut from `sourceLines`, the text as written.
+  const content = maskRPercentOperators(source)
+  const sourceLines = source.split(/\r?\n/)
   const lines = content.split(/\r?\n/)
   // Offsets into the raw `content`, not into any per-line copy: a body span is the one thing here that cannot be decided from a single line.
   const lineIndex = buildLineIndex(content)
@@ -125,7 +164,7 @@ export function extractR(
   const totalLines = countContentLines(content)
   // The stored body is what `read` prints, so it has to be the whole span rather than the signature line: a span that says four lines and a body that holds one is worse than either.
   const spanBody = (startLine: number, endLine: number): string =>
-    lines.slice(startLine - 1, endLine).join('\n')
+    sourceLines.slice(startLine - 1, endLine).join('\n')
 
   // R character constants span lines, both the ordinary `"..."`/`'...'` form and the raw `r"(...)"` form, so a line inside one is string content and not code. Without this state a declaration-shaped line in a string body became a symbol for a function that does not exist.
   let stringState: MultilineStringState | null = null

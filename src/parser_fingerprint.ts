@@ -42,7 +42,7 @@ export const LANGUAGE_PARSER_FINGERPRINTS: ReadonlyMap<string, string> = new Map
   ['pli', '102dc934ba3b5ea0'],
   ['powershell', '1bb1e6c826e585e8'],
   ['proto', 'df748d89b0832e92'],
-  ['r', 'd6a0941777b34896'],
+  ['r', '1e537acaa76cd591'],
   ['racket', 'c1d0e534b15cd00c'],
   ['rpg', '081ea0c7fbca62bf'],
   ['salesforce_metadata', '23b33e4f0a259d77'],
