@@ -159,13 +159,21 @@ describe('postGrepHandler content-mode path folding', () => {
 
     // The negative half has to use a pass branch that occurs AFTER the redaction runs, or it proves nothing: `multiline` returns at the top of the handler before the text is ever read, so it stays green even when the stat is moved up to the entry point -- which is exactly the misplacement this assertion exists to catch. One match per file fails the `hasSharedFile` gate instead, which sits below the redaction, so here the redaction genuinely ran and its result genuinely was not emitted.
     vi.mocked(recordStat).mockClear()
-    const singles = ['src/a.ts', 'src/b.ts', 'src/c.ts'].map((f, i) => `${f}:${i + 1}:const key = "${secret}"`)
-    const passed = postGrepHandler(contentEvent(singles.join('\n')))
-    expect(passed.hookType).toBe('pass')
-    expect(
-      vi.mocked(recordStat).mock.calls.find((c) => c[0] === 'secret_redacted'),
-      'a pass branch must not claim a redaction the model never benefited from',
-    ).toBeUndefined()
+    // Pinned to vscode, which drops a rewrite: the raw output is what the model gets, so no count may be booked. Under any other harness these singles now emit a redacted rewrite (see the describe below).
+    const savedOverride = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'vscode'
+    try {
+      const singles = ['src/a.ts', 'src/b.ts', 'src/c.ts'].map((f, i) => `${f}:${i + 1}:const key = "${secret}"`)
+      const passed = postGrepHandler(contentEvent(singles.join('\n')))
+      expect(passed.hookType).toBe('pass')
+      expect(
+        vi.mocked(recordStat).mock.calls.find((c) => c[0] === 'secret_redacted'),
+        'a pass branch must not claim a redaction the model never benefited from',
+      ).toBeUndefined()
+    } finally {
+      if (savedOverride === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+      else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = savedOverride
+    }
   })
 
   it('bails unchanged when output_mode is not content', () => {
@@ -231,6 +239,64 @@ describe('postGrepHandler content-mode path folding', () => {
     const text = 'src/a.ts:1:x\nsrc/a.ts:2:y'
     const result = postGrepHandler(contentEvent(text))
     expect(result.hookType).toBe('pass')
+  })
+})
+
+describe('postGrepHandler redacts output that does not fold', () => {
+  // Fixture provenance: the `-C` shape is `rg` context output (`file-N-text` for context, `file:N:text` for a match), the shape Grep returns for `-C 2` on a `.env` file.
+  const SECRET = 'AKIAABCDEFGHIJKLMNOP'
+  let savedOverride: string | undefined
+  beforeEach(() => {
+    savedOverride = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+  })
+  afterEach(() => {
+    if (savedOverride === undefined) delete process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
+    else process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = savedOverride
+  })
+  function grepOutput(response: string, extraInput: Record<string, unknown>): HookEvent {
+    return makeHookEvent({
+      eventName: 'post_tool_use',
+      toolName: 'Grep',
+      toolInput: { pattern: 'API_KEY', path: '/project', output_mode: 'content', ...extraInput },
+      sessionId: 'test',
+      raw: { tool_response: response },
+    })
+  }
+  function emittedText(out: { hookType: string; updatedOutput?: string }): string {
+    expect(out.hookType).toBe('rewriteOutput')
+    return out.updatedOutput ?? ''
+  }
+
+  it('hides the value on a -C 2 result for a .env file and keeps its other lines', () => {
+    const response = ['.env-1-# staging', `.env:2:API_KEY=${SECRET}`, '.env-3-DEBUG=1'].join('\n')
+    const out = postGrepHandler(grepOutput(response, { '-C': 2 }))
+    const text = emittedText(out)
+    expect(text).not.toContain(SECRET)
+    expect(text).toContain('.env-3-DEBUG=1')
+    expect(vi.mocked(recordStat).mock.calls.find((c) => c[0] === 'secret_redacted')![2]).toBe(1)
+  })
+
+  it('hides the value under -A, -B and multiline, which never fold', () => {
+    const line = `.env:2:API_KEY=${SECRET}`
+    expect(emittedText(postGrepHandler(grepOutput(line, { '-A': 1 })))).not.toContain(SECRET)
+    expect(emittedText(postGrepHandler(grepOutput(line, { '-B': 1 })))).not.toContain(SECRET)
+    expect(emittedText(postGrepHandler(grepOutput(line, { multiline: true })))).not.toContain(SECRET)
+  })
+
+  it('hides the value when the output has no line numbers', () => {
+    const out = postGrepHandler(grepOutput(`.env:API_KEY=${SECRET}`, { '-n': false }))
+    expect(emittedText(out)).not.toContain(SECRET)
+  })
+
+  it('hides a single-match secret that the fold would have bailed on', () => {
+    const out = postGrepHandler(grepOutput(`src/a.ts:1:const key = "${SECRET}"`, {}))
+    expect(emittedText(out)).not.toContain(SECRET)
+  })
+
+  it('leaves -C output without a secret untouched, with no rewrite sent', () => {
+    const out = postGrepHandler(grepOutput(['.env-1-# staging', '.env:2:DEBUG=1', '.env-3-LEVEL=2'].join('\n'), { '-C': 2 }))
+    expect(out.hookType).toBe('pass')
   })
 })
 

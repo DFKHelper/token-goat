@@ -64,32 +64,34 @@ const { post: dedupPostHandler, pre: preGrepDedupHandler } = makeDedupHintHandle
 /** Strict `path:lineNo:` match-line shape required of every non-empty line before content-mode folding is attempted. One line failing this bails the whole rewrite (guard 5). */
 const CONTENT_LINE_RE = /^(.+?):(\d+):(.*)$/s
 
-/** Lossless re-layout of Grep `content`-mode output: groups consecutive-in-source match lines under a single `path:` header instead of repeating the path on every line, e.g. `src/a.ts:12:x` + `src/a.ts:40:y` -> `src/a.ts` + `  12: x` + `  40: y`. Every matched line and line number survives verbatim -- this only removes the repeated path prefix, never a match. Bails to passOutput() unchanged if any of the mandatory safety guards fails (see module docs / task spec): non-`content` output_mode, `multiline`, any context flag (`-A`/`-B`/`-C`/`context`), `-n: false`, an unparseable line, fewer than 2 lines sharing a file, or the net-benefit floor. */
+/** Lossless re-layout of Grep `content`-mode output: groups consecutive-in-source match lines under a single `path:` header instead of repeating the path on every line, e.g. `src/a.ts:12:x` + `src/a.ts:40:y` -> `src/a.ts` + `  12: x` + `  40: y`. Every matched line and line number survives verbatim -- this only removes the repeated path prefix, never a match. Bails to the redacted text (passOutput() unchanged when redaction changed nothing) if any of the mandatory safety guards fails (see module docs / task spec): non-`content` output_mode, `multiline`, any context flag (`-A`/`-B`/`-C`/`context`), `-n: false`, an unparseable line, fewer than 2 lines sharing a file, or the net-benefit floor. */
 function foldGrepContentHandler(event: HookEvent): HookOutput {
   try {
     if (getToolName(event) !== 'Grep') return passOutput()
-    const toolInput = getToolInput(event)
-    if (toolInput['output_mode'] !== 'content') return passOutput()
-    if (toolInput['multiline'] === true) return passOutput()
-    if (toolInput['-A'] !== undefined || toolInput['-B'] !== undefined || toolInput['-C'] !== undefined || toolInput['context'] !== undefined) {
-      return passOutput()
-    }
-    if (toolInput['-n'] === false) return passOutput()
 
     // Redact at the point the match text arrives, not beside the return that emits it. The fold below replaces the tool's own result with text this handler composes, and every sibling handler that rewrites (bashoutput, taskoutput, mcp, websearch, fetch, agent) already redacts what it composes -- a lone exception here is one a future reader would trust or copy. Placing it at the entry rather than next to the single `rewriteOutput` is the whole lesson of this defect class: a second emit branch added later inherits the redaction for free, whereas one attached to a branch is exactly how the same bug has now shipped seven times. Measured at ~19 us/KB, linear -- 0.4-1.6 ms on realistic grep output, against the ~250 ms of process startup a hook invocation already pays.
     const rawText = extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)
     if (!rawText) return passOutput()
     const text = redactSecrets(rawText).text
+    // Every branch that does not fold sends the redacted text instead, and only when redaction changed it: text without a secret is never rewritten. Context flags (-A/-B/-C), multiline and missing line numbers all reach the model through these branches, so a secret in their output was previously delivered raw.
+    const passRedacted = (): HookOutput => (text === rawText ? passOutput() : emitRewrite(text, 'grep'))
+    const toolInput = getToolInput(event)
+    if (toolInput['output_mode'] !== 'content') return passRedacted()
+    if (toolInput['multiline'] === true) return passRedacted()
+    if (toolInput['-A'] !== undefined || toolInput['-B'] !== undefined || toolInput['-C'] !== undefined || toolInput['context'] !== undefined) {
+      return passRedacted()
+    }
+    if (toolInput['-n'] === false) return passRedacted()
 
     const rawLines = text.split(/\r\n|\r|\n/)
     const parsed: Array<{ file: string; lineNo: string; rest: string }> = []
     for (const line of rawLines) {
       if (line.trim() === '') continue
       const m = CONTENT_LINE_RE.exec(line)
-      if (!m) return passOutput()
+      if (!m) return passRedacted()
       parsed.push({ file: m[1]!, lineNo: m[2]!, rest: m[3]! })
     }
-    if (parsed.length === 0) return passOutput()
+    if (parsed.length === 0) return passRedacted()
 
     // Group by file, preserving first-appearance order (never sorted).
     const order: string[] = []
@@ -105,7 +107,7 @@ function foldGrepContentHandler(event: HookEvent): HookOutput {
     }
 
     const hasSharedFile = order.some((f) => groups.get(f)!.length >= 2)
-    if (!hasSharedFile) return passOutput()
+    if (!hasSharedFile) return passRedacted()
 
     const foldedLines: string[] = []
     for (const f of order) {
@@ -126,10 +128,10 @@ function foldGrepContentHandler(event: HookEvent): HookOutput {
         minNetSavingsBytes: resolveMinNetSavingsBytes(),
       })
     ) {
-      return passOutput()
+      return passRedacted()
     }
 
-    // The redaction itself belongs at the entry point above, so a later branch inherits it. The COUNT belongs here, because whether a redaction actually protected anything is branch- dependent in a way the redaction is not: on the `pass` returns above, the harness's own raw output is what reaches the model, so crediting a redaction there would report a protection that did not apply to what was actually shown. Only this branch emits the redacted text. emitRewrite counts the placeholders in the emitted text rather than reusing `redacted.count`, which is the honest number when a rewrite drops lines.
+    // The redaction itself belongs at the entry point above, so a later branch inherits it. The COUNT belongs here, because whether a redaction actually protected anything is branch- dependent in a way the redaction is not: on a `pass` the harness's own raw output is what reaches the model, so crediting a redaction there would report a protection that did not apply to what was actually shown. Only the emitting branches send redacted text, and each books its own count through emitRewrite. emitRewrite counts the placeholders in the emitted text rather than reusing `redacted.count`, which is the honest number when a rewrite drops lines.
     return emitRewrite(rewritten, 'grep', { kind: 'grep:fold', originalBytes })
   } catch {
     return passOutput()
