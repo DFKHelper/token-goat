@@ -5330,6 +5330,30 @@ describe('read_commands', () => {
         expect(stdout).toContain('1,Alice')
       })
 
+      // HAND-DERIVED: a two-table join whose SELECT names the same column twice (a.id, b.id); the values are chosen by hand (1 and 2) so a lost column is visible.
+      it('prints both values when the SELECT names the same column twice', () => {
+        const f = path.join(tempDir, 'join-dup.db')
+        const db = new Database(f)
+        db.exec('CREATE TABLE a (id INTEGER); CREATE TABLE b (id INTEGER); INSERT INTO a VALUES (1); INSERT INTO b VALUES (2);')
+        db.close()
+        const { stdout } = capture(() => { runSqliteQuery({ file: f, sql: 'SELECT a.id, b.id FROM a JOIN b' }) })
+        const lines = unfence(stdout).split('\n')
+        expect(lines[0]).toBe('id,id')
+        expect(lines[1]).toBe('1,2')
+      })
+
+      // HAND-DERIVED: the same join as above, with --json; the expected keys follow csv-query's colN naming for a key collision.
+      it('keeps both values of a duplicated column name in --json, keyed by position', () => {
+        const f = path.join(tempDir, 'join-dup-json.db')
+        const db = new Database(f)
+        db.exec('CREATE TABLE a (id INTEGER); CREATE TABLE b (id INTEGER); INSERT INTO a VALUES (1); INSERT INTO b VALUES (2);')
+        db.close()
+        const { stdout } = capture(() => { runSqliteQuery({ file: f, sql: 'SELECT a.id, b.id FROM a JOIN b', json: true }) })
+        const body = JSON.parse(unfence(stdout)) as { columns: string[]; items: Array<Record<string, unknown>> }
+        expect(body.columns).toEqual(['id', 'id'])
+        expect(body.items).toEqual([{ col1: 1, col2: 2 }])
+      })
+
       it('resolves the session alias to the active Copilot session database', () => {
         const f = makeFixtureDb()
         const copilotHome = path.join(tempDir, 'copilot-home')

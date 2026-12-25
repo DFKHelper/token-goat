@@ -41,6 +41,8 @@ interface NodeStatementSync {
   iterate(...params: unknown[]): IterableIterator<unknown>
   columns(): SqliteColumn[]
   setReadBigInts(enabled: boolean): void
+  // Optional: Node builds that predate it cannot return positional rows, see SqliteStatement.returnArrays.
+  setReturnArrays?(enabled: boolean): void
   readonly sourceSQL: string
 }
 
@@ -154,6 +156,8 @@ export interface SqliteStatement {
   pluck(toggle?: boolean): SqliteStatement
   /** Read INTEGER columns as `bigint`, so a value above 2^53 is exact rather than rounded. */
   safeIntegers(toggle?: boolean): SqliteStatement
+  /** Return each row as an array of values in column order. Needed when two columns share a name: a row object keeps only one of them. Throws when this Node build lacks the option. Optional in the type so a better-sqlite3 statement still satisfies it; the facade always has it. */
+  returnArrays?(toggle?: boolean): SqliteStatement
   columns(): SqliteColumn[]
   /** True when this statement produces rows. `sqlite_query.ts` uses it as a security check. */
   readonly reader: boolean
@@ -249,6 +253,14 @@ class Statement implements SqliteStatement {
 
   safeIntegers(toggle = true): SqliteStatement {
     this.#stmt.setReadBigInts(toggle)
+    return this
+  }
+
+  returnArrays(toggle = true): SqliteStatement {
+    if (typeof this.#stmt.setReturnArrays !== 'function') {
+      throw new Error('this Node.js build cannot return SQLite rows as arrays, so duplicate column names cannot be read')
+    }
+    this.#stmt.setReturnArrays(toggle)
     return this
   }
 
