@@ -738,7 +738,9 @@ export function getOutstandingAgentSpawns(): ReadonlyArray<OutstandingAgentSpawn
 
 /** Remove the outstanding entry whose tracked prompt is a prefix of `finishedPrompt` -- prefix, not exact equality, because preAgentHandler's rewriteInput only ever appends text (briefing/advisory) after the original prompt tracked here, so a completed spawn's actual tool_input prompt always starts with the tracked original. Removes the oldest match first (the earliest still-outstanding entry with that prefix) and is a no-op if none match. */
 export function removeOutstandingAgentSpawn(finishedPrompt: string): void {
-  const idx = _outstandingAgentSpawns.findIndex((e) => finishedPrompt.startsWith(e.prompt))
+  // Match the redacted text, the form recordOutstandingAgentSpawn stored: a raw secret in the finished prompt is never a prefix of the stored entry, so the entry would never be removed.
+  const redacted = redactSecrets(finishedPrompt).text
+  const idx = _outstandingAgentSpawns.findIndex((e) => redacted.startsWith(e.prompt))
   if (idx !== -1) _outstandingAgentSpawns.splice(idx, 1)
 }
 
