@@ -447,10 +447,11 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const newest = a.lastReadAt >= b.lastReadAt ? a : b
   // readCount is reconciled, not maxed: b (this process's own in-memory view) may have started from a stale disk snapshot and incremented independently of whatever other concurrent processes already wrote into a (the freshest disk read, taken under the save lock in saveSessionState). Math.max(a, b) silently drops a concurrent process's distinct increment whenever the two counters happen to coincide. Instead, add only the reads this process genuinely made since its own load (b.readCount minus its baseline at hydration time) on top of the freshest disk count, so two processes that each record one real read from the same starting point sum to two instead of collapsing to one.
   const baseline = filesReadCountAtLoad().get(b.path) ?? 0
-  const newReadsThisProcess = Math.max(0, b.readCount - baseline)
+  // A negative delta is a read this process took back (unrecordFailedRead), so it is applied as well as a gain.
+  const newReadsThisProcess = b.readCount - baseline
   let merged: FileEntry = {
     path: a.path,
-    readCount: a.readCount + newReadsThisProcess,
+    readCount: Math.max(0, a.readCount + newReadsThisProcess),
     lastReadAt: Math.max(a.lastReadAt, b.lastReadAt),
     wasEdited: a.wasEdited || b.wasEdited,
     sizeBytes: newest.sizeBytes,
@@ -465,9 +466,9 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   if (lastFullReadAt > 0) merged = { ...merged, lastFullReadAt }
   // fullReadCount is reconciled the same way readCount is above, not maxed, for the same reason: Math.max would drop a concurrent process's own genuine full read whenever the two counters happen to coincide.
   const fullReadBaseline = filesFullReadCountAtLoad().get(b.path) ?? 0
-  const newFullReadsThisProcess = Math.max(0, (b.fullReadCount ?? 0) - fullReadBaseline)
-  const fullReadCount = (a.fullReadCount ?? 0) + newFullReadsThisProcess
-  if (fullReadCount > 0) merged = { ...merged, fullReadCount }
+  const newFullReadsThisProcess = (b.fullReadCount ?? 0) - fullReadBaseline
+  const fullReadCount = Math.max(0, (a.fullReadCount ?? 0) + newFullReadsThisProcess)
+  if (fullReadCount > 0 || a.fullReadCount !== undefined || b.fullReadCount !== undefined) merged = { ...merged, fullReadCount }
   const lastEditedAt = Math.max(a.lastEditedAt ?? 0, b.lastEditedAt ?? 0)
   if (lastEditedAt > 0) merged = { ...merged, lastEditedAt }
   const epochBase = mergeEpochBase(a.epochBase, b.epochBase)

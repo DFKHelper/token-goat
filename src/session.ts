@@ -265,6 +265,23 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
   })
 }
 
+/** Take back the one read {@link recordFileRead} booked for a Read the host failed: a failed Read hands the model nothing, so it must not count as "already read". Runs in the PostToolUseFailure process, which loaded the count the Read booked, so the decrement is a delta that session_store.ts's merge applies on top of the freshest disk count. `lastFullReadAt` stays; {@link hasDeliveredFullRead} reads a zero whole-file count as no whole-file read. */
+export function unrecordFailedRead(filePath: string, isFullRead: boolean): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const current = _files.get(key)
+  if (current === undefined || current.readCount === 0) return
+  _files.set(key, {
+    ...current,
+    readCount: current.readCount - 1,
+    ...(isFullRead && current.fullReadCount !== undefined ? { fullReadCount: Math.max(0, current.fullReadCount - 1) } : {}),
+  })
+}
+
+/** Whether `entry`'s latest whole-file read is at or after `since` and still delivered: an entry from before whole-file counts existed carries no count, and counts as delivered. */
+function hasDeliveredFullRead(entry: FileEntry, since: number): boolean {
+  return entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= since && (entry.fullReadCount ?? 1) > 0
+}
+
 /** Upper bound on distinct symbol tokens tracked per file, so a session that reads many symbols of one file can't grow its entry unboundedly. */
 export const MAX_SYMBOLS_PER_FILE = 25
 
@@ -362,14 +379,14 @@ export function wasFileReadThisSession(filePath: string): boolean {
 /** True if `filePath` had at least one whole-file (unranged) read this session that is still in context (same compaction-epoch rule as {@link wasFileReadThisSession}). A file read only via offset/limit/view-range slices returns false here even though `wasFileReadThisSession` returns true for it -- the model has only ever seen the requested windows, never the whole file, so any deny that claims "unchanged since last read" of the *whole file* must gate on this, not on `wasFileReadThisSession`. */
 export function wasFileFullyReadThisSession(filePath: string): boolean {
   const entry = _files.get(resolveFilesKey(normalizePath(filePath)))
-  return entry !== undefined && entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= _compactedAt
+  return entry !== undefined && hasDeliveredFullRead(entry, _compactedAt)
 }
 
 /** How many of `entry`'s reads, and of its whole-file reads, landed since the compaction stamped at `compactedAt` (default: this session's last one), i.e. are still in the model's context. Subtracts the {@link FileEntry.epochBase} taken at that epoch. An entry created after a known compaction carries a zero base for it, so one read inside the epoch with no base for it was recorded by a process that had not yet seen the compaction and could not tell how many of its counts came before: it counts as one read, which can let a re-read through but never refuses one. Whole-file reads count only while the latest one is inside the epoch. */
 export function epochReadCounts(entry: FileEntry, compactedAt: number = _compactedAt): { reads: number; fullReads: number } {
   if (entry.lastReadAt < compactedAt) return { reads: 0, fullReads: 0 }
   const base = entry.epochBase !== undefined && entry.epochBase.at === compactedAt ? entry.epochBase : undefined
-  const fullInEpoch = entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= compactedAt
+  const fullInEpoch = hasDeliveredFullRead(entry, compactedAt)
   if (base === undefined && compactedAt > 0) return { reads: Math.min(entry.readCount, 1), fullReads: fullInEpoch ? 1 : 0 }
   const reads = Math.max(0, entry.readCount - (base?.readCount ?? 0))
   const fullReads = fullInEpoch ? Math.max(0, (entry.fullReadCount ?? 0) - (base?.fullReadCount ?? 0)) : 0

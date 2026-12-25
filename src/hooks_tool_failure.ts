@@ -13,12 +13,13 @@ import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, unwrapCo
 import { noteFailedVerificationHandler } from './hooks_verification.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { contextOutput, getCwd, getFilePath, getToolInput, getToolName, passOutput, resolveEventPath } from './hooks_common.js'
+import { readRequestedSliceWindow } from './hooks_read_slice.js'
 import { displaySafeText, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { readDenial } from './read_deny.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, isWithinQuietHours } from './util.js'
 import { sessionSidecarPath } from './session_store.js'
-import { takeBashStartCwd } from './session.js'
+import { takeBashStartCwd, unrecordFailedRead } from './session.js'
 import { diagnoseSqlFailure } from './session_store_schema.js'
 import { recordStat } from './stats.js'
 import { classifyToolError } from './tool_error_class.js'
@@ -388,8 +389,17 @@ export async function postToolUseFailureWithExtras(event: HookEvent, now: number
   return withExtraLines(base, slot.lines)
 }
 
+/** A failed Read delivered no text, so the read the pre-hook booked for it is taken back: a later ranged read is not refused as already served. */
+function unbookFailedRead(event: HookEvent): void {
+  if (getToolName(event) !== 'Read') return
+  const filePath = getFilePath(event)
+  if (filePath === undefined) return
+  unrecordFailedRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
+}
+
 function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookOutput {
   try {
+    unbookFailedRead(event)
     const errorText = extractFailureText(event.raw)
     if (errorText === '') return passOutput()
 
