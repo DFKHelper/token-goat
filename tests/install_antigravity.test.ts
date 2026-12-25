@@ -1,6 +1,7 @@
 /** The Antigravity CLI (agy) installer writes a plugin directory of its own, `~/.gemini/config/plugins/token-goat/`, and nothing else under `~/.gemini`: the global hooks.json there belongs to the user and to other tools. These tests pin the on-disk shape, that a user's own entries and manifest survive both install and uninstall, and that uninstall takes back exactly what install created. Provenance: the hooks.json shape (`{ "<hook name>": { "<Event>": [{ "matcher", "hooks": [{ "type": "command", "command", "timeout" }] }] } }`) and the plugin.json `name` marker are FORMAT-DERIVED from https://atamel.dev/posts/2026/07-16_where_agy_hooks/ and were confirmed as a CAPTURE against agy 1.2.11 on Windows (a probe plugin in a workspace `.agents/plugins/` directory whose hooks fired). The Windows command form `.\token-goat-hook.cmd <event>` is also a CAPTURE from that probe: a quoted absolute path in the command string failed under agy's `cmd /c`, a bare `shim.cmd` failed, and `.\shim.cmd` ran with the plugin directory as its working directory. The "user's own" hooks and manifest values below are HAND-DERIVED. */
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 import type * as NodeFs from 'node:fs'
 import type * as NodeOs from 'node:os'
@@ -114,7 +115,10 @@ describe('installAntigravity', () => {
     installAntigravity()
 
     const shim = fs.readFileSync(shimPath(), 'utf8')
-    expect(shim).toBe(`@"${process.execPath.replace(/%/g, '%%')}" "${process.argv[1].replace(/%/g, '%%')}" hook %1 --harness antigravity\r\n@exit /b %ERRORLEVEL%\r\n`)
+    // The code-page switch lets cmd read a non-ASCII path, and the old page is put back before the exit code is returned.
+    expect(shim).toBe(`@for /f "tokens=2 delims=:" %%c in ('chcp') do @set "TG_CP=%%c"\r\n@chcp 65001 >nul\r\n` +
+      `@"${process.execPath.replace(/%/g, '%%')}" "${process.argv[1].replace(/%/g, '%%')}" hook %1 --harness antigravity\r\n` +
+      `@set "TG_RC=%ERRORLEVEL%"\r\n@chcp %TG_CP% >nul\r\n@exit /b %TG_RC%\r\n`)
     expect(shim).toContain('100%%dir')
   })
 
@@ -358,5 +362,28 @@ describe('isAntigravityInstalled', () => {
     fs.mkdirSync(antigravityPluginDir(), { recursive: true })
     fs.writeFileSync(antigravityHooksPath(), JSON.stringify({ mine: {} }))
     expect(isAntigravityInstalled()).toBe(false)
+  })
+})
+
+describe('the Windows shim under a non-ASCII home folder', () => {
+  it.skipIf(process.platform !== 'win32')('runs the shim from a plugin folder whose path holds non-ASCII letters', () => {
+    const home = path.join(TMP, 'Zoë ünïcode home')
+    ;(os.homedir as unknown as ReturnType<typeof vi.fn>).mockReturnValue(home)
+    const restore = pinInstalledEntry(home)
+    try {
+      fs.mkdirSync(path.dirname(process.argv[1] ?? ''), { recursive: true })
+      fs.writeFileSync(process.argv[1] ?? '', 'console.log("STUB-RAN", process.argv.slice(2).join(" "))\n')
+      installAntigravity()
+      const run = spawnSync('cmd.exe', ['/d', '/s', '/c', antigravityHookCommand('pre_tool_use', 'win32')], {
+        cwd: antigravityPluginDir(),
+        encoding: 'utf8',
+        input: '{}',
+        timeout: 20000,
+      })
+      expect(run.stderr).not.toContain('Cannot find module')
+      expect(run.stdout).toContain('STUB-RAN hook pre_tool_use')
+    } finally {
+      restore()
+    }
   })
 })

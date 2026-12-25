@@ -102,7 +102,9 @@ function shimContent(): string {
   const entryPath = process.argv[1]
   const escape = (value: string): string => quoteShellPath(value, 'batchFile').replace(/%/g, '%%')
   const invocation = entryPath ? `${escape(process.execPath)} ${escape(entryPath)}` : 'token-goat'
-  return `@${invocation} hook %1 ${SHIM_MARKER}\r\n@exit /b %ERRORLEVEL%\r\n`
+  // cmd reads lines in the console code page: switch to UTF-8 (65001) for the run, then restore.
+  return `@for /f "tokens=2 delims=:" %%c in ('chcp') do @set "TG_CP=%%c"\r\n@chcp 65001 >nul\r\n` +
+    `@${invocation} hook %1 ${SHIM_MARKER}\r\n@set "TG_RC=%ERRORLEVEL%"\r\n@chcp %TG_CP% >nul\r\n@exit /b %TG_RC%\r\n`
 }
 
 /** The command string written into hooks.json for `eventArg`. Windows: the relative shim, for the reasons in the file comment. Elsewhere: the absolute node and entry paths, same robustness rationale as qwenHookCommand -- no assumption that `token-goat` resolves on agy's subprocess PATH. `--harness antigravity` travels as a flag because agy sets no env var detectHarness() could read that the parent session's own vars do not shadow: its hooks inherit the launching shell's CLAUDE_CODE_* variables (CAPTURE, agy 1.2.11). */
