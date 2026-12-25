@@ -375,7 +375,9 @@ function calleeName(call: TsNode, language: Language): string | null {
         const m = call.childForFieldName('macro')
         return m !== null ? lastSegment(m.text) : null
       }
-      const fn = call.childForFieldName('function')
+      // `load::<Config>(path)`: the callee sits inside a generic_function node, whose `function` field is the path.
+      let fn = call.childForFieldName('function')
+      if (fn?.type === 'generic_function') fn = fn.childForFieldName('function')
       if (fn === null) return null
       if (fn.type === 'identifier') return fn.text
       if (fn.type === 'field_expression') return fn.childForFieldName('field')?.text ?? null

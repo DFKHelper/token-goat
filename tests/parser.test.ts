@@ -786,6 +786,26 @@ describe('parseFile', () => {
   })
 
 
+  it('records a turbofish call as a reference to the function it names', async () => {
+    const rustFile = write(
+      'turbofish.rs',
+      [
+        'fn load<T>(path: &str) -> T { unimplemented!() }',
+        'fn plain(path: &str) {}',
+        'fn run() {',
+        '    let config = load::<Config>("a.toml");',
+        '    plain("b.toml");',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    const result = await parseFile(rustFile)
+    const names = result.refs.map((r) => r.name)
+    // `load::<Config>(..)` wraps its callee in a generic_function node; a plain call beside it is the case that already worked.
+    expect(names).toContain('load')
+    expect(names).toContain('plain')
+  })
+
   it('indexes Rust impl blocks by their implemented type (name lives on the type field)', async () => {
     const rustFile = write(
       'sym.rs',
