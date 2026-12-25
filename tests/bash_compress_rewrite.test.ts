@@ -201,12 +201,27 @@ describe('preBashHandler: compression rewrite', () => {
     'builtin cd x',
     'FOO="a b" cd x',
     'FOO=1',
+    'CI=1 command cd x',
+    'command -p cd x',
+    'builtin export A=1',
+    'exec 3>file',
   ])('classifies a line whose shell state would die with the wrapper as state: %s', (line) => {
     expect(hasShellStateStatement(line)).toBe(true)
   })
 
-  // HAND-DERIVED. These lines change no shell state; they stay unflagged, so their build commands still wrap.
-  it.each(['FOO=1 npm test', 'FOO="a b" npm test', 'env FOO=1 cd x', 'echo cd', '(cd x && ls)'])(
+  // HAND-DERIVED. These lines change no shell state; they stay unflagged, so their build commands still wrap. `command` and `exec` run their operand in the same shell, so a plain operand, or a query with -v, does not flag them.
+  it.each([
+    'FOO=1 npm test',
+    'FOO="a b" npm test',
+    'env FOO=1 cd x',
+    'echo cd',
+    '(cd x && ls)',
+    'CI=1 command npm test',
+    'command npm test',
+    'builtin ls',
+    'exec npm test',
+    'command -v cd',
+  ])(
     'classifies a line with no shell state change as no state: %s',
     (line) => {
       expect(hasShellStateStatement(line)).toBe(false)

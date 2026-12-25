@@ -120,7 +120,7 @@ export function splitShellSegments(cmd: string): string[] {
 /** Words that change the shell itself; a wrapper's child shell takes such a change down with it. */
 const SHELL_STATE_WORDS = new Set([
   'cd', 'pushd', 'popd', 'export', 'source', '.', 'set', 'unset', 'alias', 'unalias', 'shopt', 'readonly',
-  'declare', 'typeset', 'eval', 'exec', 'builtin', 'command', 'umask', 'ulimit', 'trap',
+  'declare', 'typeset', 'eval', 'umask', 'ulimit', 'trap',
   'set-location', 'sl', 'push-location', 'pop-location',
 ])
 /** Keywords that only introduce a simple command, so the command behind one is judged on its own. */
@@ -134,12 +134,28 @@ export function hasShellStateStatement(cmd: string): boolean {
     if (/^\$[\w:]+\s*=/.test(body)) return true
     const words = shellWordValues(body)
     while (words.length > 0 && SHELL_LEAD_KEYWORDS.has(words[0]!)) words.shift()
-    // Assignment words prefix the command word: `FOO=1 cd x` changes the folder, `FOO=1` alone a variable.
-    const assignments = words.length
-    while (words.length > 0 && /^[A-Za-z_]\w*=/.test(words[0]!)) words.shift()
-    if (words.length === 0) return assignments > 0
-    return SHELL_STATE_WORDS.has(words[0]!.toLowerCase())
+    return commandChangesShell(words)
   })
+}
+
+/** Whether a command, given its words, changes the shell itself. */
+function commandChangesShell(words: string[]): boolean {
+  // Assignment words prefix the command word: `FOO=1 cd x` changes the folder, `FOO=1` alone a variable.
+  const assignments = words.length
+  while (words.length > 0 && /^[A-Za-z_]\w*=/.test(words[0]!)) words.shift()
+  if (words.length === 0) return assignments > 0
+  const head = words[0]!.toLowerCase()
+  // `exec` changes the shell only through a redirection such as `exec 3>file`; `exec npm test` replaces the child.
+  if (head === 'exec') return words.length > 1 && /^\d*[<>&]/.test(words[1]!)
+  // `command` and `builtin` run their operand in this shell, so they count only when the operand does.
+  if (head === 'command' || head === 'builtin') {
+    const operand = words.slice(1)
+    // `command -v` and `command -V` only report what a name is.
+    if (head === 'command' && (operand[0] === '-v' || operand[0] === '-V')) return false
+    while (operand.length > 0 && operand[0]!.startsWith('-')) operand.shift()
+    return commandChangesShell(operand)
+  }
+  return SHELL_STATE_WORDS.has(head)
 }
 
 /** One simple command's words as the shell reads them: quotes and backslashes drop out, so `"cd"` and `\cd` read as `cd`. */
