@@ -6,6 +6,7 @@ import type { ParseError } from 'jsonc-parser'
 import { jsonc, stripBom } from '../jsonc_text.js'
 import { hasCreatedConfig, recordCreatedRootKey, takeCreatedRootKey } from './created_configs.js'
 import { installNodePath } from '../process_util.js'
+import { readUserConfigFile } from '../util_config.js'
 
 /** Resolves the shipping `dist/token-goat.mjs` path from within a bridge module; shared with `./zed_install.ts`'s shim script, which needs the identical bundle path but cannot use `managedServer()`'s stdio-args shape (Zed shell-executes a single `command` string, not `command`+`args`). */
 export function bundledCliPath(): string {
@@ -46,7 +47,8 @@ export interface ServersJsonConfig {
 
 /** Reads an MCP JSON file (a missing one reads as `{}`); `label` names the host in the error, e.g. "VS Code". */
 export function readServersJson(filePath: string, label: string): ServersJsonConfig {
-  const text = fs.existsSync(filePath) ? stripBom(fs.readFileSync(filePath, 'utf8')) : '{}\n'
+  // Read in the file's own encoding (UTF-8 or Windows-1252); a file that is not text throws rather than being rewritten.
+  const text = fs.existsSync(filePath) ? stripBom(readUserConfigFile(filePath)) : '{}\n'
   const errors: ParseError[] = []
   const parsed = jsonc().parse(text, errors, { allowTrailingComma: true, disallowComments: false })
   if (errors.length > 0) {

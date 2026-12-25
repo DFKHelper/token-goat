@@ -94,11 +94,6 @@
     "accessors": 0,
     "reason": "own state: host and editor config files the installer or doctor edits, never project files"
   },
-  "bridges/mcp_servers_json.ts": {
-    "reads": 1,
-    "accessors": 0,
-    "reason": "own state: host and editor config files the installer or doctor edits, never project files"
-  },
   "bridges/neovim_install.ts": {
     "reads": 3,
     "accessors": 0,

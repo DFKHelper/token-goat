@@ -21,6 +21,7 @@ import { hermesConfigPath, installHermes, uninstallHermes } from '../src/bridges
 import { installGemini, geminiSettingsPath, uninstallGemini } from '../src/bridges/gemini_install.js'
 import { installOpenclaw, openclawConfigPath, uninstallOpenclaw } from '../src/bridges/openclaw_install.js'
 import { installQwen, qwenSettingsPath, uninstallQwen } from '../src/bridges/qwen_install.js'
+import { installVisualStudio, uninstallVisualStudio, visualStudioMcpPath } from '../src/bridges/visualstudio_install.js'
 
 // HAND-DERIVED: 0xE9 is "é" in Windows-1252 (cp1252 code table); U+FFFD is the UTF-8 bytes EF BF BD a lossy UTF-8 decode writes in its place.
 const E_ACUTE = Buffer.from([0xe9])
@@ -37,15 +38,20 @@ function legacyHermesConfig(): Buffer {
 }
 
 let TMP = ''
+// A temp working folder, so project-scope installers never touch the real cwd.
+let CWD = ''
+const projectScope = () => ({ project: true, projectRoot: CWD })
 
 beforeEach(() => {
   TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-user-bytes-'))
+  CWD = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-user-bytes-cwd-'))
   const homedirMock = os.homedir as unknown as ReturnType<typeof vi.fn>
   homedirMock.mockReturnValue(TMP)
 })
 
 afterEach(() => {
   fs.rmSync(TMP, { recursive: true, force: true })
+  fs.rmSync(CWD, { recursive: true, force: true })
 })
 
 describe.each([
@@ -54,6 +60,7 @@ describe.each([
   ['openclaw', openclawConfigPath, installOpenclaw, uninstallOpenclaw, legacyUserSettings],
   ['antigravity', antigravityHooksPath, installAntigravity, uninstallAntigravity, legacyUserSettings],
   ['hermes', hermesConfigPath, installHermes, uninstallHermes, legacyHermesConfig],
+  ['visualstudio', () => visualStudioMcpPath(projectScope()), () => installVisualStudio(projectScope()), () => uninstallVisualStudio(projectScope()), legacyUserSettings],
 ] as const)('%s settings file keeps the encoding of the user bytes', (_name, pathOf, install, uninstall, userBytes) => {
   it('install keeps the Windows-1252 byte of a user value', () => {
     const p = pathOf()

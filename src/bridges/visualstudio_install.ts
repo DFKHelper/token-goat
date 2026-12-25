@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { backupFile, ensureDirSync, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText } from '../util.js'
+import { userConfigText } from '../util_config.js'
 import { recordCreatedConfig, removeCreatedBackups, takeCreatedConfig } from './created_configs.js'
 import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
@@ -119,11 +120,16 @@ function hasBlock(text: string, begin: string, end: string): boolean {
 }
 
 function readText(filePath: string): string {
+  let bytes: Buffer
   try {
-    return fs.readFileSync(filePath, 'utf8')
+    bytes = fs.readFileSync(filePath)
   } catch {
     return ''
   }
+  // Decoded with the user's own encoding (UTF-8 or Windows-1252); a file that is not text is refused, never overwritten.
+  const text = userConfigText(bytes)
+  if (text === undefined) throw new Error(`${filePath} is unreadable as text, so it was left as it is`)
+  return text
 }
 
 function writeGuidance(filePath: string): boolean {
