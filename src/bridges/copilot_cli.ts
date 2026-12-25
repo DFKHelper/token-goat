@@ -585,12 +585,20 @@ async function main() {
     return
   }
 
-  process.stdout.write(JSON.stringify(translate(copilotEvent, resp, toolName, originalToolArgs)))
+  process.stdout.write(JSON.stringify(translate(copilotEvent, resp, toolName, originalToolArgs, rawResult)))
 }
 
 ${MATERIALIZE_SHRUNK_IMAGE_JS}
 
-function translate(copilotEvent, resp, toolName, originalToolArgs) {
+// A rewritten result keeps every field of Copilot's original toolResult (an image part, a field this shim does not know) and replaces only the text.
+function rewriteToolResult(original, text) {
+  const out = Object.assign({ resultType: 'success' }, original && typeof original === 'object' ? original : {})
+  out.textResultForLlm = text
+  if (typeof out.text_result_for_llm === 'string') out.text_result_for_llm = text
+  return out
+}
+
+function translate(copilotEvent, resp, toolName, originalToolArgs, originalToolResult) {
   if (copilotEvent === 'preToolUse') {
     const hso = resp && resp.hookSpecificOutput
     const denied = resp && (resp.decision === 'block' || (hso && hso.permissionDecision === 'deny'))
@@ -622,7 +630,7 @@ function translate(copilotEvent, resp, toolName, originalToolArgs) {
     const updatedToolOutput = hso && hso.updatedToolOutput
     const context = extractContext(resp)
     const out = {}
-    if (typeof updatedToolOutput === 'string') out.modifiedResult = { resultType: 'success', textResultForLlm: updatedToolOutput }
+    if (typeof updatedToolOutput === 'string') out.modifiedResult = rewriteToolResult(originalToolResult, updatedToolOutput)
     if (context) out.additionalContext = context
     return out
   }
