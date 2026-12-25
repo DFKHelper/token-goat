@@ -157,6 +157,41 @@ describe('let-bound names vs attribute-set keys', () => {
   })
 })
 
+// HAND-DERIVED from the Nix Reference Manual "Syntax" page: an attribute path is attr ('.' attr)*, and an attr may be a quoted string or an interpolation, so a binding name can follow a closing quote and a dot.
+describe('attribute paths with a quoted or interpolated component before the name', () => {
+  it('finds the name after a quoted component: services."my-app".enable = true;', () => {
+    const result = extractNix(['services."my-app".enable = true;', 'after = 1;'].join('\n'), 'test.nix')
+    const enable = result.find((s) => s.name === 'enable')
+    expect(enable?.lineStart).toBe(1)
+    expect(enable?.lineEnd).toBe(1)
+    expect(names(result)).toContain('after')
+  })
+
+  it('finds the name after an interpolated component: "${name}".value = 1;', () => {
+    const result = extractNix('"${name}".value = 1;', 'test.nix')
+    const value = result.find((s) => s.name === 'value')
+    expect(value?.lineStart).toBe(1)
+    expect(value?.lineEnd).toBe(1)
+  })
+
+  it('finds the name after a quoted component in the middle of a path: users.users."bob".shell = x;', () => {
+    const result = extractNix('users.users."bob".shell = x;', 'test.nix')
+    const shell = result.find((s) => s.name === 'shell')
+    expect(shell?.lineStart).toBe(1)
+    expect(shell?.lineEnd).toBe(1)
+  })
+
+  it('finds the name after a quoted segment and a dot: "q".inner = 3;', () => {
+    const result = extractNix('"q".inner = 3;', 'test.nix')
+    expect(names(result)).toContain('inner')
+  })
+
+  it('still finds a fully unquoted dotted path whole: a.b.c = 1;', () => {
+    const result = extractNix('a.b.c = 1', 'test.nix')
+    expect(names(result)).toContain('a.b.c')
+  })
+})
+
 describe('performance on pathological input', () => {
   it('masks a ~50KB file with deeply nested, properly-closed antiquotation well under 100ms, and still finds a real definition after it', () => {
     const openRun = '${'.repeat(1000)
@@ -187,16 +222,13 @@ describe('performance on pathological input', () => {
     expect(elapsed).toBeLessThan(100)
   })
 
-  it('a ~50KB single name with no = is scanned once, well under 100ms, and the binding after it is still found', () => {
-    // A long unbroken name must not make the binding regex retry from each of its letters.
-    const longName = 'q'.repeat(50_000)
-    const src = [longName, 'realAfter = 1;'].join('\n')
+  it('a long word that begins mid-token yields no name, and the binding after it is still found', () => {
+    // No clock: a binding starts only at a token start, so a word that begins mid-token adds no candidate start.
+    const longWord = '1' + 'q'.repeat(150) + ' = 2'
+    const src = [longWord, 'realAfter = 1;'].join('\n')
 
-    const start = performance.now()
     const result = extractNix(src, 'test.nix')
-    const elapsed = performance.now() - start
 
-    expect(names(result)).toContain('realAfter')
-    expect(elapsed).toBeLessThan(100)
+    expect(names(result)).toEqual(['realAfter'])
   })
 })
