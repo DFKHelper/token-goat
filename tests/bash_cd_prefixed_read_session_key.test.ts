@@ -101,7 +101,7 @@ describe('a cd-prefixed Bash read is recorded against the file the cd landed on'
     expect(subRead.hookType).toBe('deny')
   })
 
-  // HAND-DERIVED: the pipelines are written for this test from the Select-Object -First, -Skip, -Last and Get-Content -Encoding parameter names. The Copilot CLI row's tool shape is FORMAT-DERIVED from tests/fixtures/harness_hook_payloads.ts ("powershell, remapped to Bash").
+  // HAND-DERIVED pipelines; Copilot row shape is FORMAT-DERIVED from tests/fixtures/harness_hook_payloads.ts.
   it.each([
     ['-Skip after -First, Claude Code PowerShell tool', 'claude_code', 'cd sub; Get-Content x.ts | Select-Object -First 40 -Skip 100'],
     ['-Last after -First, Claude Code PowerShell tool', 'claude_code', 'cd sub; Get-Content x.ts | Select-Object -First 40 -Last 5'],

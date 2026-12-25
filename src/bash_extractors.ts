@@ -900,7 +900,7 @@ export function extractGetContentSelectFirst(cmd: string): { filePath: string; i
   const pipeIndex = cmd.indexOf('|')
   if (pipeIndex < 0) return null
   const source = /^(Get-Content|gc)\s+(.+)$/i.exec(cmd.slice(0, pipeIndex).trimEnd())
-  // -First N must be the whole selector: a later -Skip or -Last changes which lines are shown, so the claim 1..N would be false.
+  // -First N must be the whole selector: a later -Skip or -Last changes the shown lines.
   const selector = /^\s*(Select-Object|select)\s+(-First\s+(\d+))\s*(?:\||$)/i.exec(cmd.slice(pipeIndex + 1))
   if (!source || !selector) return null
   // A `-Path` flag names the very positional argument that follows it (e.g. `Get-Content -Path src/auth.ts | ...`); left unstripped it became a permanent prefix of the extracted path, matching the same fix in extractGetContentTail.
