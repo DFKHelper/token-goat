@@ -1,0 +1,158 @@
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { translateCopilotPayload } from '../src/bridges/copilot_cli.js'
+import type { HookEvent } from '../src/hook_registry.js'
+import { preReadHandler } from '../src/hooks_read.js'
+import { postReadHandler } from '../src/hooks_read_post.js'
+import { normalizePath } from '../src/paths.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import type { HookOutput } from '../src/types.js'
+
+// HAND-DERIVED: a markdown file of about 1600 headed sections, large enough that the truncated-read redirect applies.
+const SECTIONS = Array.from({ length: 1600 }, (_, i) => `## Section ${i}\n\nParagraph ${i} with enough text to make the document a realistic size.\n`)
+const DOC = SECTIONS.join('\n')
+// HAND-DERIVED: the first part of DOC a host delivers when it cuts a whole Read short.
+const CUT_TEXT = DOC.slice(0, 20000)
+
+const dirs: string[] = []
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+})
+
+/** Under the gitignored .scratch folder of the checkout, so the file is not treated as a temp path. */
+function makeDoc(): string {
+  const scratch = path.join(process.cwd(), '.scratch')
+  fs.mkdirSync(scratch, { recursive: true })
+  const root = normalizePath(fs.mkdtempSync(path.join(scratch, 'tg-cut-slice-')))
+  dirs.push(root)
+  const file = path.join(root, 'GUIDE.md')
+  fs.writeFileSync(file, DOC)
+  return file
+}
+
+function newSession(): string {
+  return `s-cut-slice-${process.pid}-${Math.random().toString(36).slice(2)}`
+}
+
+async function asHook<T>(sid: string, handle: () => T | Promise<T>): Promise<T> {
+  loadSessionState(sid)
+  try {
+    return await handle()
+  } finally {
+    saveSessionState(sid)
+  }
+}
+
+/** The text the model is shown when the hook refuses or hints at a read; empty when it hands the read over. */
+function shownText(out: HookOutput): string {
+  if (out.hookType === 'deny') return out.message
+  return out.hookType === 'context' ? out.context : ''
+}
+
+/** A read the hook hands over: not denied, and no refusal, unchanged or already-read wording in what the model sees. */
+function expectServed(out: HookOutput): void {
+  expect(out.hookType).not.toBe('deny')
+  expect(shownText(out)).not.toMatch(/Refused|already read|unchanged|truncated on last read/)
+}
+
+/** A read of a file changed outside: served, or denied only with a diff that shows the added line. */
+function expectChangeServed(out: HookOutput): void {
+  expect(shownText(out)).not.toMatch(/Refused|already read|unchanged/)
+  if (out.hookType === 'deny') expect(out.message).toContain('A line added outside the session.')
+}
+
+function readEvent(sid: string, filePath: string, offset?: number, limit?: number): HookEvent {
+  const toolInput: Record<string, unknown> = offset === undefined ? { file_path: filePath } : { file_path: filePath, offset, limit }
+  return { eventName: 'pre_tool_use', toolName: 'Read', toolInput, sessionId: sid, agentId: undefined, raw: { tool_name: 'Read', tool_input: toolInput } }
+}
+
+/** A Claude Code Read the host delivered; `cut` marks a whole Read it cut short at its token cap. */
+function readSuccess(sid: string, filePath: string, text: string, offset?: number, limit?: number, cut = false): HookEvent {
+  const toolInput: Record<string, unknown> = offset === undefined ? { file_path: filePath } : { file_path: filePath, offset, limit }
+  // FORMAT-DERIVED: truncatedByTokenCap is the flag isTruncatedReadDelivery reads from tool_response.file (src/hooks_read_slice.ts).
+  const file: Record<string, unknown> = cut ? { content: text, truncatedByTokenCap: true } : { content: text }
+  const raw: Record<string, unknown> = { tool_name: 'Read', tool_input: toolInput, tool_response: { type: 'text', file } }
+  return { eventName: 'post_tool_use', toolName: 'Read', toolInput, sessionId: sid, agentId: undefined, raw }
+}
+
+/** The same Read as Copilot CLI sends it: a `view` call with `path` and, for a range, `view_range`, translated the way the bridge does. */
+function copilotView(sid: string, filePath: string, viewRange?: [number, number]): HookEvent {
+  const toolArgs: Record<string, unknown> = viewRange === undefined ? { path: filePath } : { path: filePath, view_range: viewRange }
+  const translated = translateCopilotPayload({ event: 'preToolUse', tool_name: 'view', tool_input: toolArgs })
+  // The bridge's remapToolInput turns view_range into offset and limit (src/bridges/copilot_cli.ts:263-270).
+  const input: Record<string, unknown> = { ...translated.tool_input }
+  if (viewRange !== undefined) {
+    input['offset'] = viewRange[0]
+    input['limit'] = viewRange[1] - viewRange[0] + 1
+  }
+  return { eventName: 'pre_tool_use', toolName: 'Read', toolInput: input, sessionId: sid, agentId: undefined, raw: { tool_name: 'Read', tool_input: input } }
+}
+
+describe('a Read the host cut short leaves the rest readable (Claude Code payloads)', () => {
+  it('a cut-short whole Read, then a ranged Read of the rest, is allowed', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, CUT_TEXT, undefined, undefined, true)))
+    const rest = await asHook(sid, () => preReadHandler(readEvent(sid, file, 801, 200)))
+    expectServed(rest)
+  })
+
+  it('a cut-short whole Read, then a repeat whole Read, is still refused', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, CUT_TEXT, undefined, undefined, true)))
+    const repeat = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(repeat.hookType).toBe('deny')
+  })
+})
+
+describe('a file changed outside is served, not refused as unchanged (Claude Code payloads)', () => {
+  it('a whole Read, a ranged Read after a change, then a whole Read is served', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    fs.writeFileSync(file, DOC + '\nA line added outside the session.\n')
+    await asHook(sid, () => preReadHandler(readEvent(sid, file, 1, 50)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC.split('\n').slice(0, 50).join('\n'), 1, 50)))
+    const whole = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expectChangeServed(whole)
+  })
+
+  it('a whole Read of a large .md changed outside is served, not refused with the heading tree', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    fs.writeFileSync(file, DOC + '\nA line added outside the session.\n')
+    const again = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expectChangeServed(again)
+  })
+})
+
+describe('the same rows as Copilot CLI view calls (translated payloads)', () => {
+  it('a cut-short whole view, then a ranged view of the rest, is allowed', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(copilotView(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, CUT_TEXT, undefined, undefined, true)))
+    const rest = await asHook(sid, () => preReadHandler(copilotView(sid, file, [801, 1000])))
+    expectServed(rest)
+  })
+
+  it('a whole view of a large .md changed outside is served, not refused with the heading tree', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(copilotView(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    fs.writeFileSync(file, DOC + '\nA line added outside the session.\n')
+    const again = await asHook(sid, () => preReadHandler(copilotView(sid, file)))
+    expectChangeServed(again)
+  })
+})

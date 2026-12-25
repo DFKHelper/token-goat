@@ -1104,7 +1104,13 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
         const policyHeadingCount = policyEvidence !== null && !policyEvidence.isStale ? policyEvidence.headingCount : 0
         const firstReadSymbolDeny = policyHeadingCount > 0
         // A file read in full this session has served every line, so no slice of it is unseen: a re-read is denied whatever its size.
-        if (alreadyRead || tooLargeForFirstRead || firstReadSymbolDeny) {
+        const cutShortRest = readRequestedSliceWindow(event).isExplicitSlice && wasFileTruncatedThisSession(normalized)
+        // A cut-short whole read served only its head, so a ranged read of the rest is not already read.
+        const lastSize = getSessionFileEntry(normalized)?.sizeBytes
+        // A moved size proves a change even when the snapshot is over 50 KB and cannot be diffed.
+        const sizeMoved = lastSize !== undefined && (statSize(hostPathOfIndexKey(normalized)) ?? lastSize) !== lastSize
+        const changedSinceRead = alreadyRead && (sizeMoved || loadSnapshotDiff(sessionStateKey(event), normalized, basename).kind === 'diff')
+        if ((alreadyRead && !cutShortRest) || tooLargeForFirstRead || firstReadSymbolDeny) {
           if (firstReadSymbolDeny) {
             recordStat('session_hint', 0, 0)
             const safeHeading = headingTarget.real ? headingTarget.name : null
@@ -1137,6 +1143,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
                 return readDedupDeny(diffBody)
               }
             }
+            // A changed file that no diff can serve is handed over, not refused as already shown.
+            if (changedSinceRead) return passOutput()
             // No snapshot, a snapshot too large/truncated for loadSnapshotDiff to use (kind 'none'), or a diff that doesn't clear the savings floor -- fall back to the heading tree below, unchanged.
             recordActualRead(event, normalized)
             recordStat('session_hint', 0, 0)
@@ -1287,7 +1295,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     !isProtectedRecentRead(normalized, loadConfig().hints.protect_recent_reads)
   ) {
     // Truncation takes priority: redirect to skeleton/surgical reads, gated on hints.truncated_read_min_lines so a small file that happened to trip the token-based truncation marker doesn't get denied for a redirect that wouldn't help it.
-    if (wasFileTruncatedThisSession(normalized)) {
+    if (!readRequestedSliceWindow(event).isExplicitSlice && wasFileTruncatedThisSession(normalized)) {
       if (estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines) {
         recordActualRead(event, normalized)
         recordStat('session_hint', 0, 0)
@@ -1522,7 +1530,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     const knownChanged = rereadIdentity(sessionStateKey(event), normalized, entry).identity === 'changed'
     if (config.hints.reread_deny && !protectedRead && !knownChanged) {
       // Item 1: file was truncated on last read — surgical reads only, gated on hints.truncated_read_min_lines (same gate as the doc/source diff-on-reread branch above) so a small file that happened to trip the token-based truncation marker doesn't get denied for a redirect that wouldn't help it.
-      if (wasFileTruncatedThisSession(normalized)) {
+      if (!window.isExplicitSlice && wasFileTruncatedThisSession(normalized)) {
         if (estimateTruncatedLineCount(normalized) >= config.hints.truncated_read_min_lines) {
           recordStat('session_hint', rereadCredit, savedTokensFromBytes(rereadCredit), undefined, 'reread-truncated-deny')
           bookDenyIdentity('truncated')

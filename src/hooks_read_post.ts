@@ -93,7 +93,9 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   // Snapshot doc file content so the next re-read can inject a diff instead of the full file.
   const postBasename = path.basename(normalized)
   const diffSourcesEnabled = config.hints.serve_diff_on_reread
-  if (/\.(md|mdx|markdown|rst|txt)$/i.test(postBasename) || isSessionArtifactFile(normalized) || (diffSourcesEnabled && isDiffableSource(postBasename))) {
+  const deliveredWhole = !readRequestedSliceWindow(event).isExplicitSlice
+  // Only a whole read replaces the snapshot: a ranged read holds just its lines, so it keeps the old one.
+  if (deliveredWhole && (/\.(md|mdx|markdown|rst|txt)$/i.test(postBasename) || isSessionArtifactFile(normalized) || (diffSourcesEnabled && isDiffableSource(postBasename)))) {
     try {
       const sz = currentFileSize()
       if (sz !== null && sz <= 256 * 1024) {

@@ -224,11 +224,12 @@ export function recordFileRead(filePath: string, isFullRead: boolean = true): vo
   }
   // The first read since the last compaction snapshots the counts that compaction dropped from context, so the epoch's own reads can be told apart from them later.
   const opensEpoch = _compactedAt > 0 && prev.lastReadAt < _compactedAt && (prev.epochBase?.at ?? 0) < _compactedAt
+  // sizeBytes is the last whole read's size, what the model holds: a ranged read keeps the old one.
   _files.set(key, {
     ...prev,
     readCount: prev.readCount + 1,
     lastReadAt: now,
-    sizeBytes: size,
+    sizeBytes: isFullRead ? size : prev.sizeBytes,
     ...(isFullRead ? { lastFullReadAt: now, fullReadCount: (prev.fullReadCount ?? 0) + 1 } : {}),
     ...(opensEpoch ? { epochBase: { at: _compactedAt, readCount: prev.readCount, fullReadCount: prev.fullReadCount ?? 0 } } : {}),
   })
