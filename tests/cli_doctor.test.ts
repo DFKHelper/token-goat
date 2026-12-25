@@ -28,6 +28,7 @@ import { checkSymbolBodySize, OVERSIZED_BODY_PROBE_SQL } from '../src/symbol_bod
 import { PACKAGE_NAME, VERSION } from '../src/version.js'
 import { defaultConfig, invalidateConfigCache, loadConfig, saveConfig, type Config } from '../src/config.js'
 import { clearUpdateCheck, seedUpdateCheck } from './helpers/update-check.js'
+import { run } from '../src/cli.js'
 import type * as CliContextStats from '../src/cli_context_stats.js'
 import type * as EmbedModel from '../src/embed_model.js'
 import type * as ChildProcess from 'child_process'
@@ -2147,6 +2148,31 @@ describe('cli_doctor', () => {
         expect(mcp?.message, 'JSON message').toContain('not checked in --fast mode')
       } finally {
         logSpy.mockRestore()
+        Object.defineProperty(process, 'platform', { value: originalPlatform })
+      }
+    })
+
+    it('reports the MCP row as not checked when the real doctor --json --fast command runs on Windows', async () => {
+      const originalPlatform = process.platform
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const written: string[] = []
+      const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk))
+        return true
+      })
+      try {
+        try {
+          await run(['node', 'token-goat', 'doctor', '--json', '--fast'])
+        } catch (err) {
+          // A failing check throws this; the payload is still written, and this test asserts only the MCP row.
+          if (!(err instanceof Error) || err.message !== 'doctor checks failed') throw err
+        }
+        const results = JSON.parse(written.join('').trim()) as Array<{ name: string; status: string; message: string }>
+        const mcp = results.find((r) => r.name === 'MCP process health')
+        expect(mcp?.status, 'JSON status').toBe('ok')
+        expect(mcp?.message, 'JSON message').toContain('not checked in --fast mode')
+      } finally {
+        writeSpy.mockRestore()
         Object.defineProperty(process, 'platform', { value: originalPlatform })
       }
     })
