@@ -88,6 +88,16 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'capEntriesToBytes',
+    {
+      bucket: 'shortens-a-count-or-a-digest-not-free-text',
+      reason:
+        'Drops whole entries from a newest-first list once their stored bytes pass the cap; it never ' +
+        'cuts a string, so no cut point can split a credential. Entries reach it only after ' +
+        'recordEvidence has redacted their text (evidence_cache.ts recordEvidence, redactSecrets before the entry is built).',
+    },
+  ],
+  [
     'clipWideLines',
     {
       bucket: 'operates-on-already-redacted-input',
