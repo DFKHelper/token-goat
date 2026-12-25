@@ -637,7 +637,10 @@ export function runExports(opts: ImportsExportsOptions): number {
   }
 
   const diskPath = resolveAgainstProjectRoot(opts.file, opts.projectRoot)
-  const symbols = querySymbols({ filePath: resolveSpecPath(diskPath), limit: -1 })
+  const specPath = resolveSpecPath(diskPath)
+  healStaleIndex(specPath)
+  const symbols = querySymbols({ filePath: specPath, limit: -1 })
+  warnIfFilesStale([specPath], 'exports')
   const kindOf = (name: string): string => symbols.find((s: SymbolEntry) => s.name === name)?.kind ?? 'export'
   const locOf = (name: string): { lineStart: number; lineEnd: number } | null => {
     const s = symbols.find((sym: SymbolEntry) => sym.name === name)

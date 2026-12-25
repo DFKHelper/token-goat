@@ -3,7 +3,7 @@ import { executeParallelSearch } from './parallel_search.js';
 import { ALL_CHANNELS, type FusedSearchResult, type SearchChannel, type SearchExecutionSummary, type SearchOptions } from './types.js';
 import { displaySafeJson, displaySafeText } from '../paths.js';
 import { redactReadJson, redactReadText } from '../fence_cap.js';
-import { DELETED_TAG } from '../read_commands.js';
+import { DELETED_TAG, warnIfFilesStale } from '../read_commands.js';
 import { resolveProjectConfinement } from '../read_spec.js';
 import { globalDbPath } from '../constants.js';
 import { indexCoverageLine } from '../index_health.js';
@@ -134,6 +134,7 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
   }
 
   const { summary, answeredFrom, retries } = await searchWithNearRetry(options);
+  warnIfFilesStale(summary.results.map((r) => r.filePath), 'search');
 
   if (options.json) {
     const retryFields = { ...(answeredFrom !== null ? { answeredFrom } : {}), ...(retries > 0 ? { retries } : {}) };

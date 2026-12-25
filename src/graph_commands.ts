@@ -461,7 +461,7 @@ export function runImpact(opts: ImpactOptions): number {
 
   // Two distinct definitions can share a name; the key (file, parent, line) keeps their order stable.
   const rootFilePaths = rootRows.map((r) => r.filePath)
-  const allSorted = [...hops.entries()].sort((a, b) => compareImpactHops({ left: { key: a[0], ...a[1] }, right: { key: b[0], ...b[1] }, rootFilePaths })).map(([, v]): [string, number] => [v.name, v.hop])
+  const allSorted = [...hops.entries()].sort((a, b) => compareImpactHops({ left: { key: a[0], ...a[1] }, right: { key: b[0], ...b[1] }, rootFilePaths })).map(([, v]): [string, number, string] => [v.name, v.hop, v.filePath])
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   const grepped = matchesGrep !== undefined ? allSorted.filter(([symbol]) => matchesGrep(symbol)) : allSorted
   const sorted = grepped.slice(0, top)
@@ -521,6 +521,7 @@ export function runImpact(opts: ImpactOptions): number {
     return 1
   }
 
+  warnIfFilesStale(sorted.map(([, , file]) => file), 'impact')
   if (opts.json === true) {
     emit(redactReadJson(sorted.map(([symbol, h]) => ({ symbol, hops: h }))))
     return 0
