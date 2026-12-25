@@ -245,17 +245,7 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
   const scope: 'project' | 'user' = opts.project === true ? 'project' : 'user'
   const mcpPath = vscodeMcpPath(opts)
   const instructionsPath = vscodeInstructionsPath(opts)
-  // Migration, not an error, in the user -> project direction only. `install --vscode` defaults to project scope now, so the FIRST post-upgrade run of the same command every existing user already types lands here: refusing it would make the new default a wall rather than an upgrade. Walking the user-scope install back is also what keeps the two from double-firing -- VS Code runs every hooks file it discovers, in both scopes, confirmed live (see vscode_duplicate.ts's header). uninstallVscode() is the migration: it strips the user-scope MCP entry and guidance block and releases this install's claim on the shared `~/.copilot/hooks` files, leaving them in place when `install --copilot` still owns them.
-  let migratedFromUserScope = false
-  if (scope === 'project' && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())) {
-    // keepBackups: this call is a migration STEP OF AN INSTALL, not an uninstall. It rewrites a user-scope file the user did not ask it to touch, so the recovery copies it makes on the way have to survive it -- uninstallVscode's own backup sweep would otherwise delete, seconds after creating it, the only copy of what that file held before this run.
-    migratedFromUserScope = uninstallVscode({ keepBackups: true })
-  } else if (otherScopeHasManagedServer(opts)) {
-    const otherPath = otherScopeMcpPath(opts)
-    throw new Error(
-      `token-goat is already registered in VS Code project scope (${otherPath}). Installing into user scope too would register it twice and duplicate its tool schemas in this workspace. Run \`token-goat uninstall --vscode --project\` first if you want to move it, or drop --vscode from this run.`,
-    )
-  }
+  // Validate before migrating: a malformed project file must fail with the user-scope install intact.
   const config = readConfig(mcpPath)
   const existingServers = config.value['servers']
   if (existingServers !== undefined && (existingServers === null || typeof existingServers !== 'object' || Array.isArray(existingServers))) {
@@ -267,6 +257,17 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
     throw new Error(`VS Code MCP JSON at ${mcpPath} already has a non-token-goat-managed server named "token-goat"`)
   }
   const next = updateConfig(config.text, managedServer())
+  // Migration, not an error, in the user -> project direction only. `install --vscode` defaults to project scope now, so the FIRST post-upgrade run of the same command every existing user already types lands here: refusing it would make the new default a wall rather than an upgrade. Walking the user-scope install back is also what keeps the two from double-firing -- VS Code runs every hooks file it discovers, in both scopes, confirmed live (see vscode_duplicate.ts's header). uninstallVscode() is the migration: it strips the user-scope MCP entry and guidance block and releases this install's claim on the shared `~/.copilot/hooks` files, leaving them in place when `install --copilot` still owns them.
+  let migratedFromUserScope = false
+  if (scope === 'project' && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())) {
+    // keepBackups: this call is a migration STEP OF AN INSTALL, not an uninstall. It rewrites a user-scope file the user did not ask it to touch, so the recovery copies it makes on the way have to survive it -- uninstallVscode's own backup sweep would otherwise delete, seconds after creating it, the only copy of what that file held before this run.
+    migratedFromUserScope = uninstallVscode({ keepBackups: true })
+  } else if (otherScopeHasManagedServer(opts)) {
+    const otherPath = otherScopeMcpPath(opts)
+    throw new Error(
+      `token-goat is already registered in VS Code project scope (${otherPath}). Installing into user scope too would register it twice and duplicate its tool schemas in this workspace. Run \`token-goat uninstall --vscode --project\` first if you want to move it, or drop --vscode from this run.`,
+    )
+  }
   // Remembered before the write, because afterwards the file exists either way and nothing in it says who made it.
   const mcpExisted = fs.existsSync(mcpPath)
   ensureDirSync(path.dirname(mcpPath))
