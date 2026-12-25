@@ -7,7 +7,7 @@ import { displaySafeJson, displaySafeText, normalizePath, resolveIndexPath, toDi
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
-import { parseSourceSymbolsTreeSitterOnly } from './parser.js'
+import { parseSymbolsAsIndexed } from './parser.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { emitGuarded, guardJsonRows, guardText, healStaleIndex, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
@@ -840,8 +840,11 @@ function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string): { 
   const shown = displaySafeText(match.name)
   const show = runGit(['show', `${ref}:./${rel}`], { cwd })
   if (show.exitCode !== 0) return { error: `${echoedValue(match.filePath)} does not exist at ${echoedValue(ref)}` }
-  const symbols = parseSourceSymbolsTreeSitterOnly(show.stdout, match.filePath, detectLanguage(match.filePath))
-  if (symbols === null) return { error: `Cannot locate ${shown} at ${echoedValue(ref)}: no tree-sitter grammar for ${echoedValue(match.filePath)}` }
+  const symbols = parseSymbolsAsIndexed(show.stdout, match.filePath, detectLanguage(match.filePath))
+  if (symbols.length === 0) {
+    emitErr(`Could not read the symbols of ${echoedValue(match.name)} at ${echoedValue(ref)}; showing the index's lines ${match.lineStart}-${match.lineEnd}.`)
+    return { lineStart: match.lineStart, lineEnd: match.lineEnd }
+  }
   const candidates = symbols.filter((s) => s.name === match.name && s.parent === match.parent)
   const best = candidates.reduce<SymbolEntry | undefined>((a, b) => (a === undefined || Math.abs(b.lineStart - match.lineStart) < Math.abs(a.lineStart - match.lineStart) ? b : a), undefined)
   if (best === undefined) return { error: `Symbol ${shown} is not in ${echoedValue(match.filePath)} at ${echoedValue(ref)}` }
@@ -882,7 +885,7 @@ export function runLog(opts: LogOptions): number {
   const fileScoped = isVirtualIndexedPath(match.filePath)
   let span = { lineStart: match.lineStart, lineEnd: match.lineEnd }
   if (opts.ref !== undefined && !fileScoped) {
-    const atRef = symbolLinesAtRevision(match, opts.ref, cwd)
+    const atRef = symbolLinesAtRevision(match, rangeNewSide(opts.ref) ?? opts.ref, cwd)
     if ('error' in atRef) {
       return reportCommandError(atRef.error)
     }
