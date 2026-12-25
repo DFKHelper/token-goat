@@ -5,7 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-import { querySymbols, queryRefs, countRefs, searchSymbolsFts } from './index_reader.js'
+import { querySymbols, queryRefs, searchSymbolsFts } from './index_reader.js'
 import { toDisplayPath, displaySafeJson, displaySafeText } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -108,9 +108,11 @@ export function runCallers(opts: CallersOptions): number {
   const requestedLimit = opts.limit ?? DEFAULT_REF_QUERY_LIMIT
   const report = { scannedRows: 0 }
   const probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
-  // The probe count is taken before the read rules drop a denied file's rows, so a denied row in the window cannot hide that the list was cut.
-  const sqlTruncated = !unbounded && report.scannedRows > requestedLimit
-  const resolved = sqlTruncated ? probed.slice(0, requestedLimit) : probed
+  // Denied rows drop after the probe count, so a full window can hide allowed callers: count those in full.
+  const windowFull = !unbounded && report.scannedRows > requestedLimit
+  const allowedCallers = windowFull ? resolveCallers(name, undefined, fileHint, rootDir, true, def) : probed
+  const sqlTruncated = windowFull && allowedCallers.length > requestedLimit
+  const resolved = windowFull ? allowedCallers.slice(0, requestedLimit) : probed
 
   const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
   let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(toDisplayPath(rootDir, e.file))) : resolved
@@ -194,10 +196,10 @@ export function runCallers(opts: CallersOptions): number {
     emit(`${countNoun(entries.length, 'caller')} found (${excludeTestsHiddenNote(suppressed)})`)
   }
 
-  // Text mode used to stop dead at the bound -- exactly 500 rows by default, exactly --limit N otherwise -- with nothing saying anything was withheld, so a clipped page was indistinguishable from a symbol that genuinely has that many callers. Only `--json` ever carried the `truncated` flag computed above. Mirror `impact --top`'s stderr notice so stdout stays a pure row list (the JSON envelope and the text rows are unchanged), and name the exact total: in the bounded path the client-side filters are all off, so refs map 1:1 to callers and countRefs is that total; in the unbounded path `filtered` already holds every post-filter caller.
+  // Text mode: mirror impact --top's notice; a cut takes its total from allowedCallers, else filtered.
   const overflowed = sqlTruncated || entries.length < filtered.length
   if (overflowed) {
-    const totalCallers = sqlTruncated ? countRefs({ name, rootDir }) : filtered.length
+    const totalCallers = sqlTruncated ? allowedCallers.length : filtered.length
     emitErr(`Showing the first ${entries.length} of ${countNoun(totalCallers, 'caller')} (raise --limit to see the rest).`)
   }
 

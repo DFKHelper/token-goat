@@ -189,4 +189,25 @@ describe('callers cut at the limit with a denied row in the probe window', () =>
     // The [tg] omitted line (noteOmitted) names the denied path by existing contract; the cut notice itself must not.
     expect(r.err).not.toMatch(/Showing[^\n]*secret/)
   })
+
+  // Three allowed callers and one denied, which the probe window holds: the total must count only what the host shows.
+  it('names the allowed total when one more allowed caller is cut, not the raw total with the denied row', () => {
+    const r = capture(() => runCallers({ symbol: 'target', limit: 2 }))
+    expect(r.err).toContain('Showing the first 2 of 3 callers')
+    expect(r.err).not.toContain('of 4')
+  })
+
+  it('stays silent when the allowed callers exactly fill the limit, even with a denied row in the window', () => {
+    const r = capture(() => runCallers({ symbol: 'target', limit: 3 }))
+    expect(r.code).toBe(0)
+    expect(r.err).not.toContain('Showing the first')
+    expect(r.out).toContain('wc/c.ts')
+  })
+
+  it('counts the allowed callers past a denied row that a one-row page cuts', () => {
+    const r = capture(() => runCallers({ symbol: 'target', limit: 1 }))
+    expect(r.err).toContain('Showing the first 1 of 3 callers')
+    expect(r.out).toContain('wa/a.ts')
+    expect(r.out).not.toContain('secret')
+  })
 })
