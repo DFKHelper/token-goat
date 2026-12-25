@@ -70,9 +70,8 @@ function installAiderScoped(options: AiderScopeOptions = {}): AiderInstallResult
   }
 
   const alreadyInstalled = isAiderInstalled(options)
-  if (!alreadyInstalled) {
-    upsertDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END, buildAiderGuidanceBlock())
-  }
+  // Refreshes the block on a reinstall; upsertDelimitedBlock writes nothing when the block is already current.
+  upsertDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END, buildAiderGuidanceBlock())
 
   return {
     conventionsPath,
