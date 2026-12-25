@@ -107,6 +107,23 @@ describe('outlineJson', () => {
   });
 });
 
+// Fixture provenance: FORMAT-DERIVED. AKIAIOSFODNN7EXAMPLE is the access key id AWS publishes as its documentation example (AWS IAM documentation, "Identifiers for IAM entities"); the surrounding key names are written for this test.
+describe('outlineJson key redaction', () => {
+  it('redacts a key that is itself a secret and keeps ordinary key names', () => {
+    const outline = outlineJson({ AKIAIOSFODNN7EXAMPLE: 'x', api_key: 'y', name: 'z' });
+    const names = outline.kind === 'object' ? outline.fields.map((f) => f.name) : [];
+    expect(names).toContain('api_key');
+    expect(names).toContain('name');
+    expect(JSON.stringify(outline)).not.toContain('AKIAIOSFODNN7EXAMPLE');
+  });
+
+  it('redacts a secret-named key in an array sample', () => {
+    const outline = outlineJson([{ AKIAIOSFODNN7EXAMPLE: 1, id: 2 }]);
+    expect(JSON.stringify(outline)).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(JSON.stringify(outline)).toContain('"id"');
+  });
+});
+
 describe('formatJsonOutline', () => {
   it('renders array outline as a length/type header plus indented key lines', () => {
     const text = formatJsonOutline(outlineJson(PEOPLE.items));

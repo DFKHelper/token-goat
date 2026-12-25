@@ -1,5 +1,6 @@
 import { echoedValue } from './hint_suggestion_guard.js'
 import { displaySafeText } from './paths.js'
+import { redactSecrets } from './secret_redact.js'
 import { jsonType } from './json_path_eval.js'
 import type { JsonValueType } from './json_path_eval.js'
 
@@ -13,10 +14,12 @@ export interface JsonFieldSummary {
 }
 
 function fieldSummary(name: string, value: unknown): JsonFieldSummary {
+  // A key can itself be the secret (an API-key-keyed map): the outline prints key names, so each one goes through the same redactor as text. Ordinary names pass through unchanged.
+  const shown = redactSecrets(name).text
   const type = jsonType(value)
-  if (type === 'array') return { name, type, size: (value as unknown[]).length }
-  if (type === 'object') return { name, type, size: Object.keys(value as Record<string, unknown>).length }
-  return { name, type }
+  if (type === 'array') return { name: shown, type, size: (value as unknown[]).length }
+  if (type === 'object') return { name: shown, type, size: Object.keys(value as Record<string, unknown>).length }
+  return { name: shown, type }
 }
 
 export interface JsonOutlineArray {
