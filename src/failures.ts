@@ -4,6 +4,9 @@ import { stripAnsiEscapes } from './render/ansi.js';
 import { displaySafeJson } from './paths.js';
 import { allOfCount } from './filter_notice.js';
 import { countNoun } from './util.js'
+import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
+import { fenceUntrusted } from './untrusted_fence.js'
 
 /** A single failure block with name and body. */
 export interface FailureBlock {
@@ -27,8 +30,12 @@ export function getFailureCount(result: FailureResult): number {
 // ───────────────────────────────────────────────────────────────────────────── Regexes ─────────────────────────────────────────────────────────────────────────────
 
 const PYTEST_SECTION = /^=+ (.+?) =+$/;
+// Only these titles end a section; any other `=== x ===` line is output a test printed.
+const PYTEST_FLOW_TITLE = /^(?:FAILURES|ERRORS|.*short test summary.*|warnings summary|PASSES|test session starts|no tests ran\b.*|\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*)$/;
 const PYTEST_BLOCK_SEP = /^_+ (.+?) _+$/;
 const JEST_BLOCK_START = /^\s+● /;
+// jest's console section heading; the output under it is not a failure.
+const JEST_CONSOLE_HEADING = /^\s+● Console\s*$/;
 const GO_FAIL = /^--- FAIL:\s+(\S+)/;
 const CARGO_FAIL = /^test (\S+) \.\.\. FAILED/;
 const CARGO_SECTION = /^---- (\S+) (?:stdout|stderr) ----$/;
@@ -84,7 +91,7 @@ function extractPytest(lines: string[]): FailureResult {
     const s = line.trimEnd();
 
     const m = PYTEST_SECTION.exec(s);
-    if (m) {
+    if (m && PYTEST_FLOW_TITLE.test(m[1]!)) {
       const section = m[1]!;
       // Close any open block
       if (inBlock && currentName) {
@@ -163,6 +170,16 @@ function extractJest(lines: string[]): FailureResult {
 
   for (const line of lines) {
     const s = line.trimEnd();
+
+    if (JEST_CONSOLE_HEADING.test(s)) {
+      if (inBlock && currentName) {
+        result.blocks.push({ name: currentName, body: currentBody.join('\n') });
+        inBlock = false;
+        currentName = '';
+        currentBody = [];
+      }
+      continue;
+    }
 
     if (JEST_BLOCK_START.test(s)) {
       if (inBlock && currentName) {
@@ -413,19 +430,22 @@ export function formatFailuresText(result: FailureResult): string {
   const parts: string[] = [];
   const sep = '─'.repeat(60);
 
+  // Test output is third-party text: redact it, then fence it as tool output.
+  const safe = (text: string): string => fenceUntrusted(redactOrWithhold(text, false), UNTRUSTED_TOOL_TAG);
+
   for (const block of result.blocks) {
-    parts.push(sep, `FAIL  ${block.name}`, sep, block.body, '');
+    parts.push(sep, `FAIL  ${redactOrWithhold(block.name, false)}`, sep, safe(block.body), '');
   }
 
   if (result.summaryLines.length > 0) {
     if (parts.length > 0) {
       parts.push(sep);
     }
-    parts.push(...result.summaryLines);
+    parts.push(safe(result.summaryLines.join('\n')));
   }
 
   if (result.statsLine) {
-    parts.push(result.statsLine);
+    parts.push(safe(result.statsLine));
   }
 
   const n = getFailureCount(result);

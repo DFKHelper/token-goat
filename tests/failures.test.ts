@@ -554,4 +554,95 @@ short test summary info
       expect(parsed.newlyFailing).toEqual(['TestA']);
     });
   });
+
+  describe('Case 1: printed separator lines and jest console headings', () => {
+    // CAPTURE: real pytest 9.2.0 output for two failing tests, the first printing "=== helper ===" (python -m pytest, run this session).
+    const pytestCapture = [
+      '============================= test session starts =============================',
+      'platform win32 -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0',
+      'collected 2 items',
+      '',
+      'test_w135b_capture.py FF                                                 [100%]',
+      '',
+      '================================== FAILURES ===================================',
+      '___________________________________ test_a ____________________________________',
+      '',
+      '    def test_a():',
+      '        print("=== helper ===")',
+      '>       assert 1 == 2',
+      'E       assert 1 == 2',
+      '',
+      'test_w135b_capture.py:3: AssertionError',
+      '---------------------------- Captured stdout call -----------------------------',
+      '=== helper ===',
+      '___________________________________ test_b ____________________________________',
+      '',
+      '    def test_b():',
+      '>       assert 3 == 4',
+      'E       assert 3 == 4',
+      '',
+      'test_w135b_capture.py:7: AssertionError',
+      '=========================== short test summary info ===========================',
+      'FAILED test_w135b_capture.py::test_a - assert 1 == 2',
+      'FAILED test_w135b_capture.py::test_b - assert 3 == 4',
+      '============================== 2 failed in 0.04s ==============================',
+    ].join('\n');
+
+    it('keeps the failure after a printed === line and still lists both summary rows', () => {
+      const result = extractFailures(pytestCapture);
+      expect(result.runner).toBe('pytest');
+      expect(result.blocks.map((b) => b.name)).toEqual(['test_a', 'test_b']);
+      expect(result.summaryLines).toHaveLength(2);
+    });
+
+    // CAPTURE: real jest 29 output for two files; the first has a failing test, both files print console output (jest 29.7.0, run this session).
+    const jestCapture = [
+      'FAIL ./w135b.test.js',
+      '  ● Console',
+      '',
+      '    console.log',
+      '      hello from the test',
+      '',
+      '      at Object.log (w135b.test.js:6:11)',
+      '',
+      '  ● fails here',
+      '',
+      '    expect(received).toBe(expected) // Object.is equality',
+      '',
+      '    Expected: 3',
+      '    Received: 2',
+      '',
+      '      1 | test(\'fails here\', () => {',
+      '    > 2 |   expect(2).toBe(3);',
+      '        |             ^',
+      '      3 | });',
+      '',
+      '      at Object.toBe (w135b.test.js:2:13)',
+      '',
+      'PASS ./w135b_two.test.js',
+      '  ● Console',
+      '',
+      '    console.error',
+      '      warning from the second file',
+      '',
+      '',
+      'Test Suites: 1 failed, 1 passed, 2 total',
+      'Tests:       1 failed, 2 passed, 3 total',
+    ].join('\n');
+
+    it('does not report a jest Console heading as a failure', () => {
+      const result = extractFailures(jestCapture);
+      expect(result.runner).toBe('jest');
+      expect(result.blocks.map((b) => b.name)).toEqual(['fails here']);
+    });
+
+    it('fences the failure text and redacts a secret in it', () => {
+      const secret = 'AKIA' + 'ABCDEFGHIJKLMNOP';
+      const result = extractFailures(`=== FAILURES ===\n______ test_key _______\nkey ${secret}\n=== 1 failed ===`);
+      const text = formatFailuresText(result);
+      // FORMAT-DERIVED: the tool-output fence tag is UNTRUSTED_TOOL_TAG in src/injection_scan.ts.
+      expect(text).toContain('<untrusted-tool-output>');
+      expect(text).not.toContain(secret);
+    });
+  });
 });
