@@ -257,6 +257,32 @@ describe('first-read symbol policy on a large markdown file', () => {
     expect(out.hookType === 'deny' && out.message.includes('first_read_symbol_policy')).toBe(false)
   })
 
+  // The markdown deny (firstReadSymbolDeny in hooks_read.ts) is keyed on the index's heading count and the byte threshold; each row pins one side of that condition.
+  it('names a runnable section read of the first heading in the markdown deny', () => {
+    setPolicy('deny')
+    const filePath = writeLargeMarkdown()
+    indexFileSync(filePath, globalDbPath())
+
+    const out = firstRead(filePath, `policy-md-heading-${process.pid}-${Date.now()}`)
+    expect(out.hookType).toBe('deny')
+    if (out.hookType !== 'deny') return
+    expect(out.message).toContain('KB with 402 headings)')
+    expect(out.message).toMatch(/Run `token-goat section "[^"]*guide\.md::Section \d+" --_section-read-receipt [0-9a-f]{32}` to read surgically\./)
+  })
+
+  it('allows a markdown file one byte under first_read_symbol_bytes, where the deny does not apply', () => {
+    setPolicy('deny')
+    const filePath = writeLargeMarkdown()
+    const size = fs.statSync(filePath).size
+    expect(size).toBeLessThan(100_000)
+    vi.stubEnv('TOKEN_GOAT_FIRST_READ_SYMBOL_BYTES', String(size + 1))
+    invalidateConfigCache()
+    indexFileSync(filePath, globalDbPath())
+
+    const out = firstRead(filePath, `policy-md-under-${process.pid}-${Date.now()}`)
+    expect(out.hookType === 'deny' && out.message.includes('first_read_symbol_policy')).toBe(false)
+  })
+
   it('treats first_read_symbol_bytes = 0 as off, as the code policy does', () => {
     setPolicy('deny')
     vi.stubEnv('TOKEN_GOAT_FIRST_READ_SYMBOL_BYTES', '0')
