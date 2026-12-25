@@ -299,8 +299,12 @@ function runQueryCommand(
     const detail = opts.file === '-' ? '<stdin>' : opts.file
 
     if (!result.fanned) {
-      const value = redactReadTree(result.items[0], key)
-      if (Array.isArray(value) && head !== undefined && value.length > head) {
+      // Measured on the parsed node: shared anchors expand here. A bounded document is outlined from that node and never redacted, since redacting first expands every anchor.
+      const expansion = measureJsonExpansion(result.items[0])
+      const isRoot = opts.path === '$' || opts.path === '.'
+      const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
+      const value = bounded ? result.items[0] : redactReadTree(result.items[0], key)
+      if (!bounded && Array.isArray(value) && head !== undefined && value.length > head) {
         const limited = value.slice(0, head)
         if (opts.json === true) {
           const capped = guardJsonRows(limited)
@@ -319,10 +323,6 @@ function runQueryCommand(
         }
         return 0
       }
-      // Measured on the parsed node: shared anchors expand here, and redaction copies each reference away.
-      const expansion = measureJsonExpansion(result.items[0])
-      const isRoot = opts.path === '$' || opts.path === '.'
-      const bounded = expansion.bytes > PRINT_LIMIT_BYTES && (isRoot || expansion.shared)
       let valueText = bounded ? '' : opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
       let cut = bounded
       if (!bounded && isRoot && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true

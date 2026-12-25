@@ -77,7 +77,12 @@ function redactJsonLeaves(value: unknown, key: string): unknown {
     if (LINE_ARRAY_KEYS.has(key) && value.every((v) => typeof v === 'string')) return redactReadLines(value as string[])
     return value.map((v) => redactJsonLeaves(v, key))
   }
-  if (value instanceof LargeInteger) return value
+  if (value instanceof LargeInteger) {
+    // The digits the file wrote go through the key-anchored redaction a string leaf gets; the number is kept only when nothing matched.
+    const digits = JSON.stringify(value)
+    const hidden = redactKeyedValue(key, digits)
+    return hidden === digits ? value : hidden
+  }
   if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactJsonLeaves(v, k)]))
   return value
 }
