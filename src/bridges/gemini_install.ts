@@ -9,7 +9,8 @@ import { toolMatcherFor } from '../hook_registry.js'
 import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
 import type { HookEventName } from '../types.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
-import { extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
+import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
+import { POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
 import { parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { userConfigText } from '../util_config.js'
@@ -110,7 +111,20 @@ function readGeminiSettings(p: string, opts: { strict?: boolean; command?: 'inst
 const GEMINI_LEGACY_MARKER_PATTERN = anchoredMarkerPattern(GEMINI_LEGACY_COMMAND_MARKER)
 
 /** Shape of the current exec-path-hardened invocation {@link geminiHookCommand} writes: a quoted absolute Node binary, a quoted absolute token-goat entry path (captured), and a trailing `hook <event>` call for one of the events this bridge wires. Matching this shape alone is NOT sufficient to identify the command as token-goat's own -- see {@link GEMINI_ENTRY_PATH_MARKER_PATTERN}. */
-const GEMINI_COMMAND_PATTERN = /^"[^"]+"\s+"([^"]+)"\s+hook\s+(?:pre_tool_use|post_tool_use|pre_compact)$/
+const GEMINI_COMMAND_PATTERN = /^"([^"]+)"\s+"([^"]+)"\s+hook\s+(?:pre_tool_use|post_tool_use|pre_compact)$/
+
+/** The Windows form {@link geminiHookCommand} writes: a PowerShell call (`& '<node>' '<entry>' hook <event>`) plus the exit suffix, captured as node and entry. */
+const GEMINI_POWERSHELL_COMMAND_PATTERN = new RegExp(
+  `^& '((?:[^']|'')+)' '((?:[^']|'')+)' hook\\s+(?:pre_tool_use|post_tool_use|pre_compact)${escapeRegExp(POWERSHELL_EXIT_SUFFIX)}$`,
+)
+
+/** The node binary and entry script a Gemini hook command runs, in either form, or undefined for the legacy bare command. */
+function parseGeminiCommand(command: string): { node: string; entry: string; powershell: boolean } | undefined {
+  const ps = GEMINI_POWERSHELL_COMMAND_PATTERN.exec(command)
+  if (ps) return { node: ps[1]?.replace(/''/g, "'") ?? '', entry: ps[2]?.replace(/''/g, "'") ?? '', powershell: true }
+  const quoted = GEMINI_COMMAND_PATTERN.exec(command)
+  return quoted ? { node: quoted[1] ?? '', entry: quoted[2] ?? '', powershell: false } : undefined
+}
 
 /** Literal marker identifying token-goat's own entry path: this package's name (`package.json`'s `name`/`bin` key, e.g. `dist/token-goat.mjs`). Any install layout -- a local dev checkout, a global `npm install -g`, or an install as another project's dependency -- places the entry script under an npm `node_modules/token-goat/...` directory (or, in this repo's own checkout, a path that itself contains a `token-goat` segment), so requiring this substring in the captured entry-path segment (anchored the same way {@link GEMINI_LEGACY_MARKER_PATTERN} is, so it can't match as part of a longer unrelated word) distinguishes our own hook command from an unrelated tool's same-shape command -- e.g. `"C:/some/other/node.exe" "C:/some/other/tool.js" hook pre_tool_use` has the identical shape but no `token-goat` path segment and correctly does not match. */
 const GEMINI_ENTRY_PATH_MARKER_PATTERN = anchoredMarkerPattern('token-goat')
@@ -118,11 +132,8 @@ const GEMINI_ENTRY_PATH_MARKER_PATTERN = anchoredMarkerPattern('token-goat')
 /** True when `command` invokes token-goat's Gemini hook (current or legacy format) -- shape-matched AND, for the current format, checked for a token-goat-identifying entry-path segment, so a same-shape command from an unrelated tool can't false-positive. */
 function isGeminiTokenGoatCommand(command: string): boolean {
   if (typeof command !== 'string') return false
-  const match = GEMINI_COMMAND_PATTERN.exec(command)
-  if (match) {
-    const entryPath = match[1] ?? ''
-    return GEMINI_ENTRY_PATH_MARKER_PATTERN.test(entryPath)
-  }
+  const parsed = parseGeminiCommand(command)
+  if (parsed) return GEMINI_ENTRY_PATH_MARKER_PATTERN.test(parsed.entry)
   return GEMINI_LEGACY_MARKER_PATTERN.test(command)
 }
 
@@ -136,6 +147,8 @@ function isCurrentGeminiTokenGoatCommand(command: string, desiredCommand: string
 function geminiHookCommand(eventArg: string): string {
   const entryPath = process.argv[1]
   if (!entryPath) return `token-goat hook ${eventArg}`
+  // Gemini CLI runs hook lines in PowerShell on Windows, where two adjacent quoted paths are a parse error.
+  if (process.platform === 'win32') return powershellHookLine(`${quotePowershellPath(process.execPath)} ${quotePowershellPath(entryPath)} hook ${eventArg}`)
   return `${quoteShellPath(process.execPath)} ${quoteShellPath(entryPath)} hook ${eventArg}`
 }
 
@@ -236,10 +249,12 @@ export function isGeminiRewriteDue(): boolean {
   return false
 }
 
-/** True when `command` is the legacy bare form, or names an entry bundle that no longer exists. */
+/** True when `command` is the legacy bare form, a quoted form Windows no longer runs, or names a node binary or entry bundle that no longer exists. */
 function isStaleGeminiCommand(command: string): boolean {
-  const match = GEMINI_COMMAND_PATTERN.exec(command)
-  return match === null || !fs.existsSync(match[1] ?? '')
+  const parsed = parseGeminiCommand(command)
+  if (parsed === undefined) return true
+  if (process.platform === 'win32' && !parsed.powershell) return true
+  return !fs.existsSync(parsed.node) || !fs.existsSync(parsed.entry)
 }
 
 /** Is the Gemini CLI integration currently present? True only when every (event, matcher) pair {@link desiredMatchersFor} expects carries a token-goat hook entry. A partial install (e.g. one matcher group deleted by hand) reads as not installed, so {@link installGemini} will top up what's missing. */

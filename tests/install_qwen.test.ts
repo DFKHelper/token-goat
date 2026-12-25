@@ -38,6 +38,11 @@ interface QwenSettingsShape {
   [key: string]: unknown
 }
 
+// A hook line quotes a path for the host shell: a PowerShell call on win32, a double-quoted path elsewhere.
+function quotedHookPath(hookPath: string): string {
+  return process.platform === 'win32' ? `'${hookPath}'` : `"${hookPath}"`
+}
+
 function readSettings(): QwenSettingsShape {
   return JSON.parse(fs.readFileSync(qwenSettingsPath(), 'utf8')) as QwenSettingsShape
 }
@@ -86,11 +91,11 @@ describe('installQwen', () => {
       const commands = commandsFor(settings, event)
       expect(commands).toHaveLength(1)
       const command = commands[0] as string
-      expect(command).toContain(`"${process.execPath}"`)
+      expect(command).toContain(quotedHookPath(process.execPath))
       expect(command.startsWith('node ')).toBe(false)
-      expect(command).toContain(`"${process.argv[1]}"`)
+      expect(command).toContain(quotedHookPath(process.argv[1]!))
       expect(command).toContain(`hook ${QWEN_EVENT_ARG[event]} --harness qwen`)
-      expect(command.endsWith('--harness qwen')).toBe(true)
+      expect(command.includes('--harness qwen')).toBe(true)
     }
 
     expect(isQwenInstalled()).toBe(true)
@@ -103,7 +108,7 @@ describe('installQwen', () => {
       installQwen()
       const event = QWEN_EVENTS[0]!
       const command = commandsFor(readSettings(), event)[0] as string
-      expect(command, 'the plain drive path is written').toContain('"C:/tgwt/hooks/token-goat-shim.cjs"')
+      expect(command, 'the plain drive path is written').toContain(quotedHookPath('C:/tgwt/hooks/token-goat-shim.cjs'))
       expect(command, 'the forward-slash device prefix is gone').not.toContain('//?/')
     } finally {
       process.argv[1] = saved
@@ -137,7 +142,7 @@ describe('installQwen', () => {
     for (const event of QWEN_EVENTS) {
       for (const command of commandsFor(settings, event)) {
         expect(command).not.toContain('old-install-path')
-        expect(command).toContain(`"${process.argv[1]}"`)
+        expect(command).toContain(quotedHookPath(process.argv[1]!))
       }
     }
   })
@@ -235,8 +240,8 @@ describe('installQwen', () => {
     }
     for (const event of QWEN_EVENTS) {
       for (const command of commandsFor(settings, event)) {
-        expect(command).toContain(`"${process.execPath}"`)
-        expect(command).toContain(`"${process.argv[1]}"`)
+        expect(command).toContain(quotedHookPath(process.execPath))
+        expect(command).toContain(quotedHookPath(process.argv[1]!))
       }
     }
   })
@@ -264,7 +269,7 @@ describe('installQwen', () => {
       // Exactly one hook entry per event -- the stale pre-fix command was replaced, not duplicated.
       expect(commands).toHaveLength(1)
       expect(commands[0]).toContain('--harness qwen')
-      expect(commands[0]).toContain(`"${process.argv[1]}"`)
+      expect(commands[0]).toContain(quotedHookPath(process.argv[1]!))
     }
     expect(isQwenInstalled()).toBe(true)
   })
@@ -328,7 +333,7 @@ describe('isQwenInstalled / uninstallQwen', () => {
     expect(settings['theme']).toBe('dark')
     const beforeCommands = commandsFor(settings, 'PreToolUse')
     expect(beforeCommands).toContain('my-own-hook.sh')
-    expect(beforeCommands.some((c) => c.endsWith('hook pre_tool_use'))).toBe(false)
+    expect(beforeCommands.some((c) => c.includes('hook pre_tool_use'))).toBe(false)
   })
 
   it('does not strip an unrelated hook whose command merely contains "token-goat hook" as a substring inside a longer identifier', () => {

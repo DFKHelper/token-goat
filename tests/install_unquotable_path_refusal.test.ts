@@ -42,7 +42,6 @@ interface RefusedRow extends HostRow {
 }
 
 const DOLLAR_REFUSAL: readonly string[] = ['cannot be quoted', "'$'"]
-const PERCENT_REFUSAL: readonly string[] = ['cannot be quoted', '"%"']
 
 // Provenance: HAND-DERIVED: PowerShell and POSIX single quotes read $ and % literally; those hosts install.
 function singleQuotedPath(homeName: string): RegExp {
@@ -107,10 +106,6 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
 
   const refused: RefusedRow[] = [
     { host: 'antigravity', homeName: 'home$1', options: { antigravity: true }, refusals: DOLLAR_REFUSAL },
-    { host: 'gemini', homeName: 'home$1', options: { gemini: true }, refusals: DOLLAR_REFUSAL },
-    { host: 'qwen', homeName: 'home$1', options: { qwen: true }, refusals: DOLLAR_REFUSAL },
-    { host: 'gemini', homeName: 'home%1', options: { gemini: true }, refusals: PERCENT_REFUSAL },
-    { host: 'qwen', homeName: 'home%1', options: { qwen: true }, refusals: PERCENT_REFUSAL },
     // kimi's cmd.exe rewrite check refuses % before quoteShellPath runs, so its reason names no quoted character.
     { host: 'kimi', homeName: 'home%1', options: { kimi: true }, refusals: ['was not installed'] },
     // Provenance: HAND-DERIVED: grok_install.ts refuses a $NAME in a hook command; $TG is one.
@@ -165,6 +160,11 @@ describe.runIf(process.platform === 'win32')('cmdInstall for a home path that a 
     { host: 'grok', homeName: 'home%1', options: { grok: true } },
     { host: 'kimi', homeName: 'home$1', options: { kimi: true } },
     { host: 'hermes', homeName: 'home$1', options: { hermes: true } },
+    // Provenance: FORMAT-DERIVED: Gemini and Qwen run win32 hook lines in PowerShell, which reads $ and % literally in ''.
+    { host: 'gemini', homeName: 'home$1', options: { gemini: true } },
+    { host: 'qwen', homeName: 'home$1', options: { qwen: true } },
+    { host: 'gemini', homeName: 'home%1', options: { gemini: true } },
+    { host: 'qwen', homeName: 'home%1', options: { qwen: true } },
   ]
 
   it.each(safe)('installs $host under $homeName with its hook command path preserved', async ({ host, homeName, options }) => {

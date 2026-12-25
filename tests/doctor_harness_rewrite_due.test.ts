@@ -136,7 +136,7 @@ describe('isGeminiRewriteDue through repairHarnessHooks', () => {
     expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Gemini CLI hooks'])
     const wired = wiredCommands(geminiSettingsPath(), 'BeforeTool')
     expect(wired).not.toContain('token-goat hook pre_tool_use')
-    expect(wired.some((command) => command.endsWith(' hook pre_tool_use') && command.includes('token-goat.mjs'))).toBe(true)
+    expect(wired.some((command) => command.includes(' hook pre_tool_use') && command.includes('token-goat.mjs'))).toBe(true)
     expect(repairHarnessHooks(TMP).repairs).toEqual([])
   })
 })
