@@ -140,8 +140,10 @@ interface Def {
   readonly name: string
 }
 
-// Attribute path (`name`, or a dotted `a.b.c`) followed by a single `=` (the negative lookahead rejects `==`; `!=`/`<=`/`>=` never match since their extra operator char can't be part of the identifier class immediately before `=`).
-const BINDING_RE = /([A-Za-z_][\w'-]*(?:\.[A-Za-z_][\w'-]*)*)\s*=(?!=)/
+// Token-start lookbehind: unanchored, a long name was retried from each letter (quadratic).
+
+// Attribute path (`name`, or a dotted `a.b.c`) followed by a single `=` (the negative lookahead rejects `==`; `!=`/`<=`/`>=` never match since their extra operator char can't be part of the identifier class immediately before `=`). The lookbehind starts a match only at a token start: unanchored, a long name was retried from each of its letters, so one line of N letters cost about N squared steps.
+const BINDING_RE = /(?<![\w'.-])([A-Za-z_][\w'-]*(?:\.[A-Za-z_][\w'-]*)*)\s*=(?!=)/
 const LET_RE = /\blet\b/g
 const IN_RE = /\bin\b/g
 

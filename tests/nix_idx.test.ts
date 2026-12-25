@@ -186,4 +186,17 @@ describe('performance on pathological input', () => {
 
     expect(elapsed).toBeLessThan(100)
   })
+
+  it('a ~50KB single name with no = is scanned once, well under 100ms, and the binding after it is still found', () => {
+    // A long unbroken name must not make the binding regex retry from each of its letters.
+    const longName = 'q'.repeat(50_000)
+    const src = [longName, 'realAfter = 1;'].join('\n')
+
+    const start = performance.now()
+    const result = extractNix(src, 'test.nix')
+    const elapsed = performance.now() - start
+
+    expect(names(result)).toContain('realAfter')
+    expect(elapsed).toBeLessThan(100)
+  })
 })
