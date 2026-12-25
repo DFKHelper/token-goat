@@ -13,6 +13,7 @@ import {
 } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
 import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
+import { readUserConfigFile } from '../util_config.js'
 import { directHookGate, plainWindowsPath, powershellHookLine, unwrapDirectHookGate } from '../process_util.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './copilot_cli.js'
 import { guardVersionOf } from '../hook_guard.js'
@@ -331,10 +332,22 @@ export function installCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwn
   return result
 }
 
+/** Refuse, by file name, a hooks config that is present but not valid JSON; the install never replaces bytes it cannot parse. */
+function refuseMalformedHooksConfig(configPath: string): void {
+  const raw = readUserConfigFile(configPath)
+  if (raw === '') return
+  try {
+    JSON.parse(raw)
+  } catch {
+    throw new Error(`malformed Copilot hooks config at ${configPath}: refusing to overwrite it; fix or remove the file, then run the install again`)
+  }
+}
+
 function installCopilotHooksFileUnverified(hooksDir: string, owner: CopilotHooksOwner): CopilotHooksFileResult {
   const configPath = path.join(hooksDir, HOOKS_CONFIG_FILE)
   const scriptPath = path.join(hooksDir, HOOKS_SCRIPT_FILE)
   const legacyScriptPath = path.join(hooksDir, LEGACY_HOOKS_SCRIPT_FILE)
+  refuseMalformedHooksConfig(configPath)
   // Read before the config is written, so a legacy file with no sidecar is still credited to Copilot.
   const owners = readCopilotHooksOwners(hooksDir)
   owners.add(owner)
