@@ -265,9 +265,9 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "config_commands.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
-    "reason": "guarded at config_commands.ts:cmdCompactDoc: assertReadAllowed runs before both modes"
+    "reason": "guarded at config_commands.ts:cmdCompactDoc: assertReadAllowed runs before both modes; own state: the config.toml read for the comment check in saveConfigSafe"
   },
   "config_project.ts": {
     "reads": 1,

@@ -97,7 +97,17 @@ function mutatePersistedConfig<T>(
 /** Ensure the config parent directory exists then call saveConfig. */
 function saveConfigSafe(cfg: Parameters<typeof saveConfig>[0], explicitKeys: readonly string[] = []): void {
   ensureDirSync(path.dirname(configPath()))
+  warnIfSaveDropsComments()
   saveConfig(cfg, explicitKeys)
+}
+
+/** Approximate: a `#` after whitespace also matches inside a quoted value, so this can warn on a file that has no comment. */
+function warnIfSaveDropsComments(): void {
+  const p = configPath()
+  if (!fs.existsSync(p)) return
+  if (/^[ \t]*#|[ \t]#/m.test(fs.readFileSync(p, 'utf8'))) {
+    emitErr('config.toml: warning: comments in this file are not kept when it is saved; they are dropped')
+  }
 }
 
 function closestKeys(unknown: string, known: string[]): string[] {

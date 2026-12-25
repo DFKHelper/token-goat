@@ -75,3 +75,32 @@ describe('saveConfig writes sparsely', () => {
     expect(loadConfig().image_shrink.max_image_pixels).toBe(20_000_000)
   })
 })
+
+describe('saveConfig keeps the keys and sections this build does not model', () => {
+  beforeEach(() => {
+    invalidateConfigCache()
+    try { fs.unlinkSync(_testConfigPath) } catch { /* ok */ }
+  })
+  afterEach(() => {
+    invalidateConfigCache()
+    try { fs.unlinkSync(_testConfigPath) } catch { /* ok */ }
+  })
+
+  it('an unknown key in a known section and an unknown section survive a config set', () => {
+    fs.writeFileSync(_testConfigPath, '[compact_assist]\nfuture_key = "kept"\n\n[future_section]\nanswer = 42\n', 'utf8')
+    invalidateConfigCache()
+    cmdConfig({ action: 'set', key: 'bash_compress.max_lines', value: '200' })
+    const raw = parse(fs.readFileSync(_testConfigPath, 'utf8')) as Record<string, Record<string, unknown>>
+    expect(raw['compact_assist']?.['future_key']).toBe('kept')
+    expect(raw['future_section']).toEqual({ answer: 42 })
+    expect(raw['bash_compress']?.['max_lines']).toBe(200)
+  })
+
+  it('a retired key is still dropped on save, so carrying unknown keys does not revive it', () => {
+    fs.writeFileSync(_testConfigPath, '[stats]\nrecord_zero_savings = true\n', 'utf8')
+    invalidateConfigCache()
+    saveConfig(loadPersistedConfig())
+    const raw = parse(fs.readFileSync(_testConfigPath, 'utf8')) as Record<string, unknown>
+    expect(raw['stats']).toBeUndefined()
+  })
+})

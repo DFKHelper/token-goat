@@ -977,6 +977,21 @@ describe('cmdConfig set backs up a corrupt config.toml instead of silently clobb
   })
 })
 
+describe('config set says when a save drops comments from config.toml', () => {
+  it('warns once for a file with comments, and not at all for a file without them', () => {
+    fs.writeFileSync(_testConfigPath, '# my note about this machine\n[bash_compress]\nmax_lines = 100 # trimmed\n', 'utf8')
+    invalidateConfigCache()
+    cmdConfig({ action: 'set', key: 'bash_compress.max_lines', value: '200' })
+    const commentWarnings = (): string[] => capturedErr().split('\n').filter((l) => /comment/i.test(l))
+    expect(commentWarnings()).toHaveLength(1)
+
+    fs.writeFileSync(_testConfigPath, '[bash_compress]\nmax_lines = 100\n', 'utf8')
+    invalidateConfigCache()
+    cmdConfig({ action: 'set', key: 'bash_compress.max_lines', value: '300' })
+    expect(commentWarnings()).toHaveLength(1)
+  })
+})
+
 // ── config validate exit code (#249 regression) ──────────────────────────────
 
 describe('cmdConfig validate sets a non-zero exit code on findings', () => {
