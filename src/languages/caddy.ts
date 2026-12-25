@@ -37,9 +37,11 @@ export function extractCaddy(content: string, filePath: string): SymbolEntry[] {
     const depthAtLineStart = braceDepth
     const contentBeforeLine = sawContent
     let opensSeen = 0
+    // A placeholder such as {$DOMAIN} or {host} is one word, not a block: its braces are masked before the scan, so the block brace after it is the first one counted.
+    const scanned = codeLine.replace(/\{[^\s{}]+\}/g, (run) => ' '.repeat(run.length))
 
-    for (let c = 0; c < codeLine.length; c++) {
-      const char = codeLine[c]
+    for (let c = 0; c < scanned.length; c++) {
+      const char = scanned[c]
       if (char === '{') {
         const header = opensSeen === 0 ? codeLine.slice(0, c).trim() : ''
         if (opensSeen === 0 && depthAtLineStart === 0 && !contentBeforeLine && header === '') {
