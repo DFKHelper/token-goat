@@ -13,6 +13,18 @@ vi.mock('../src/constants.js', async (importOriginal) => {
   return { ...original, configPath: () => _testConfigPath }
 })
 
+const gitSeam = vi.hoisted(() => ({ canned: null as CannedGit | null }))
+vi.mock('../src/util.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof UtilModule>()
+  return {
+    ...actual,
+    runGit: (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => (gitSeam.canned === null ? actual.runGit(args, opts) : (cannedFingerprintAnswer(gitSeam.canned, opts?.cwd, args) ?? KILLED_GIT)),
+  }
+})
+afterEach(() => {
+  gitSeam.canned = null
+})
+
 import type { HookEvent } from '../src/hook_registry.js'
 import { serializeOutput } from '../src/hook_registry.js'
 import { preBashHandler } from '../src/hooks_bash.js'
@@ -22,24 +34,27 @@ import { invalidateConfigCache } from '../src/config.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 import { BUNDLE } from './helpers/bundle.js'
+import { KILLED_GIT, cannedFingerprintAnswer, cannedGit } from './helpers/canned_git.js'
+import type { CannedGit } from './helpers/canned_git.js'
+import type * as UtilModule from '../src/util.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
-function preEvent(toolInput: Record<string, unknown>): HookEvent {
+function preEvent(toolInput: Record<string, unknown>, cwd?: string): HookEvent {
   return makeHookEvent({
     toolName: 'Bash',
     toolInput,
     sessionId: 's',
-    raw: { tool_name: 'Bash', tool_input: toolInput },
+    raw: { tool_name: 'Bash', tool_input: toolInput, ...(cwd !== undefined ? { cwd } : {}) },
   })
 }
 
-function postEvent(command: string, output: string): HookEvent {
+function postEvent(command: string, output: string, cwd?: string): HookEvent {
   return makeHookEvent({
     eventName: 'post_tool_use',
     toolName: 'Bash',
     toolInput: { command },
     sessionId: 's',
-    raw: { tool_name: 'Bash', tool_input: { command }, tool_response: output },
+    raw: { tool_name: 'Bash', tool_input: { command }, tool_response: output, ...(cwd !== undefined ? { cwd } : {}) },
   })
 }
 
@@ -153,14 +168,108 @@ describe('preBashHandler: compression rewrite', () => {
     }
   })
 
-  it('preserves a cd prefix inside the wrapped command so it runs in the right cwd', () => {
+  it('keeps a cd prefix outside the wrapper, so the folder change reaches the next call', () => {
     const result = preBashHandler(preEvent({ command: 'cd /repo && cargo test' }))
     expect(result.hookType).toBe('rewriteInput')
     if (result.hookType === 'rewriteInput') {
-      // The compressor shell-runs the -c arg; the cd must survive so cargo runs in /repo.
-      expect(result.updatedInput['command']).toBe(
-        "token-goat compress -f cargo --timeout 600 -c 'cd /repo && cargo test'",
-      )
+      expect(result.updatedInput['command']).toBe('cd /repo && token-goat compress -f cargo --timeout 600 -c \'cargo test\'')
+    }
+  })
+
+  it('wraps a subshell cd, whose change does not leak out of the group', () => {
+    const result = preBashHandler(preEvent({ command: '(cd /repo && cargo test)' }))
+    expect(result.hookType).toBe('rewriteInput')
+  })
+
+  // HAND-DERIVED. A `cd`, `pushd` or `export` run inside the wrapper's child shell dies with it, so the next call on the harness shell stays in the old folder (tests/hooks_bash.test.ts:5115 records the main-thread shell moving on a cd).
+  it.each([
+    'export RUSTFLAGS=-Dwarnings && cargo test',
+    'cd /repo && export RUSTFLAGS=-Dwarnings && cargo test',
+  ])('does not wrap a line whose shell state would die with the wrapper: %s', (command) => {
+    expect(preBashHandler(preEvent({ command })).hookType).not.toBe('rewriteInput')
+  })
+
+  // HAND-DERIVED. Copilot CLI payload (tool_name powershell, _tg_harness copilot_cli). The location change stays in front of the wrapper, as on bash, so the next call keeps the folder.
+  it.skipIf(process.platform !== 'win32')('keeps a PowerShell location change in front of the wrapper, so the next call keeps it', () => {
+    const command = 'cd C:\\repo; Invoke-Pester -Path .\\tests\\x.Tests.ps1'
+    const event = makeHookEvent({
+      toolName: 'Bash',
+      toolInput: { command },
+      sessionId: 's',
+      raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+    })
+    const result = preBashHandler(event)
+    expect(result.hookType).toBe('rewriteInput')
+    if (result.hookType === 'rewriteInput') {
+      const rewritten = String(result.updatedInput['command'])
+      expect(rewritten).toMatch(/^cd C:\\repo; token-goat compress -f powershell --timeout 600 --shell pwsh --cmd-b64 [A-Za-z0-9+/=]+$/)
+      const b64 = /--cmd-b64 (\S+)$/.exec(rewritten)?.[1] ?? ''
+      expect(Buffer.from(b64, 'base64').toString('utf8')).toBe('Invoke-Pester -Path .\\tests\\x.Tests.ps1')
+    }
+  })
+
+  // HAND-DERIVED. A `Set-Location` head is the same folder change in PowerShell (Copilot CLI payload, as above).
+  it.skipIf(process.platform !== 'win32')('keeps a Set-Location head in front of the PowerShell wrapper', () => {
+    const command = 'Set-Location C:\\repo; Invoke-Pester -Path .\\tests\\x.Tests.ps1'
+    const event = makeHookEvent({
+      toolName: 'Bash',
+      toolInput: { command },
+      sessionId: 's',
+      raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+    })
+    const result = preBashHandler(event)
+    expect(result.hookType).toBe('rewriteInput')
+    if (result.hookType === 'rewriteInput') {
+      expect(String(result.updatedInput['command']).startsWith('Set-Location C:\\repo; token-goat compress -f powershell')).toBe(true)
+    }
+  })
+
+  // HAND-DERIVED. A capped interpreter read (`python -c` opening a file) keeps a PowerShell Set-Location head in front of its wrapper, so the folder change survives the read.
+  it.skipIf(process.platform !== 'win32')('keeps a PowerShell Set-Location head in front of a capped interpreter read', () => {
+    const command = `Set-Location C:\\repo; python -c "import json; print(json.load(open('r.json')))"`
+    const event = makeHookEvent({
+      toolName: 'Bash',
+      toolInput: { command },
+      sessionId: 's',
+      raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+    })
+    const result = preBashHandler(event)
+    expect(result.hookType).toBe('rewriteInput')
+    if (result.hookType === 'rewriteInput') {
+      expect(String(result.updatedInput['command']).startsWith('Set-Location C:\\repo; token-goat compress -f passthrough')).toBe(true)
+    }
+  })
+
+  // HAND-DERIVED. Runs the rewritten line in real Windows PowerShell with a stub `token-goat` on PATH: the folder change must survive the call, and the stub (the wrapper) must run.
+  it.skipIf(process.platform !== 'win32')('runs a rewritten PowerShell location change in real PowerShell, keeping the folder', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pwsh-head-'))
+    try {
+      const stubDir = path.join(scratch, 'bin')
+      const target = path.join(scratch, 'target')
+      fs.mkdirSync(stubDir)
+      fs.mkdirSync(target)
+      fs.writeFileSync(path.join(stubDir, 'token-goat.cmd'), '@echo off\r\necho STUB-RAN\r\n')
+      const command = `cd "${target}"; Invoke-Pester -Path x`
+      const event = makeHookEvent({
+        toolName: 'Bash',
+        toolInput: { command },
+        sessionId: 's',
+        raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+      })
+      const result = preBashHandler(event)
+      expect(result.hookType).toBe('rewriteInput')
+      if (result.hookType !== 'rewriteInput') return
+      const script = `${String(result.updatedInput['command'])}\n(Get-Location).Path`
+      const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+      const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+        env: { ...process.env, [pathKey]: `${stubDir};${process.env[pathKey] ?? ''}` },
+        encoding: 'utf8',
+        timeout: 60000,
+      })
+      expect(run.stdout).toContain('STUB-RAN')
+      expect(run.stdout.trim().split(/\r?\n/).pop()).toBe(target)
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true })
     }
   })
 
@@ -336,6 +445,14 @@ describe('rewrite ↔ recall interaction', () => {
     expect(unwrapCompressCommand(`token-goat compress -f powershell --timeout 600 --shell pwsh --cmd-b64 ${payload}`)).toBe(original)
   })
 
+  // HAND-DERIVED. The rewritten line keeps its Set-Location head in front of the wrapper; the post hook recovers the original line with that head.
+  it('recovers the original line behind a PowerShell Set-Location head', () => {
+    const original = 'Invoke-Pester -Path tests\\CapMvrisPipeline.Tests.ps1'
+    const payload = Buffer.from(original, 'utf8').toString('base64')
+
+    expect(unwrapCompressCommand(`Set-Location C:\\repo; token-goat compress -f powershell --timeout 600 --shell pwsh --cmd-b64 ${payload}`)).toBe(`Set-Location C:\\repo; ${original}`)
+  })
+
   it.skipIf(process.platform !== 'win32')('wraps a PowerShell harness command on Windows with --shell pwsh and base64 payload', () => {
     const original = 'Invoke-Pester -Path .\\tests\\CapMvris.Tests.ps1'
     const payload = Buffer.from(original, 'utf8').toString('base64')
@@ -367,15 +484,22 @@ describe('rewrite ↔ recall interaction', () => {
     expect(result.hookType).not.toBe('rewriteInput')
   })
 
+  // HAND-DERIVED. The wrapper keeps its leading `cd DIR &&` outside itself, so the post hook must restore that head to the original command.
+  it('unwraps a compress wrapper behind a cd head back to the full original command', () => {
+    expect(unwrapCompressCommand("cd /repo && token-goat compress -f cargo --timeout 600 -c 'cargo test'")).toBe('cd /repo && cargo test')
+  })
+
   it('post-hook unwraps the compress wrapper so recall keys on the original command', async () => {
+    // A build entry is recalled only when its git fingerprint is known; the canned state gives it one.
+    gitSeam.canned = cannedGit()
     const original = 'cargo build'
     const wrapped = "token-goat compress -f generic -c 'cargo build'"
     // Simulate the harness running the *rewritten* command and the post-hook seeing the wrapper with the compressed output.
     const compressedOutput = 'Compiling foo v0.1.0\n' + 'x'.repeat(800) + '\n'
-    await postBashHandler(postEvent(wrapped, compressedOutput))
+    await postBashHandler(postEvent(wrapped, compressedOutput, process.cwd()))
 
     // A later run of the ORIGINAL command must find the cached output and recall it — proving the post-hook keyed on `cargo build`, not the wrapper.
-    const result = preBashHandler(preEvent({ command: original }))
+    const result = preBashHandler(preEvent({ command: original }, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')

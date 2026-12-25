@@ -214,6 +214,9 @@ function readHead(onDisk: string): string {
   }
 }
 
+/** The index lookups the hint compute in progress made: whether one ran, and whether one found a name. A surgical-hint memo entry is kept only when no lookup ran or one found a row, so a hint made before indexing is recomputed. */
+export const hintIndexProbe = { attempted: false, rowFound: false }
+
 /** Index-held names for this slice, in line order, or null when the index cannot vouch for the file as it is on disk (a stale name would print a command that runs and returns the wrong thing). */
 function indexedCandidates(
   resolved: string,
@@ -221,6 +224,7 @@ function indexedCandidates(
   slice: HintSlice,
   fileStat: Stats,
 ): HintTargetCandidate[] | null {
+  hintIndexProbe.attempted = true
   const entry = matchingFileEntry(resolved)
   if (entry === null) return null
   const cacheKey = JSON.stringify([
@@ -236,7 +240,10 @@ function indexedCandidates(
     fileStat.ctimeMs,
   ])
   const cached = getHintTargetCandidates(cacheKey)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {
+    if (cached.length > 0) hintIndexProbe.rowFound = true
+    return cached
+  }
 
   const kinds = slice === 'symbol' ? null : SLICE_KINDS[slice]
   const rows = querySymbols({ filePath: resolved, limit: HINT_TARGET_INDEX_ROWS }).filter((s) => kinds === null || kinds.has(s.kind))
@@ -245,6 +252,7 @@ function indexedCandidates(
   const candidates = rows
     .filter((s) => s.lineStart > metaEnd)
     .map((s) => ({ name: s.name, level: s.kind === 'heading' ? headingLevel(s.body) : 0 }))
+  if (candidates.length > 0) hintIndexProbe.rowFound = true
   setHintTargetCandidates(cacheKey, candidates)
   return candidates
 }

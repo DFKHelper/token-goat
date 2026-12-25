@@ -595,7 +595,7 @@ function buildGhApiHint(cmd: string, stdout: string, exitCode: number | null): s
 }
 
 /** Drop the line ranges the pre-hook recorded for a line-range read whose result the harness persisted, keyed the way the pre-hook keyed them. It records before the output exists, so it cannot know the model will see a 2 KB preview; left in place, those ranges make a later Read of the same lines a refusal for lines the model never saw. The whole file's ranges go, not just this read's: session_store.ts merges ranges as a union and only a file-level removal survives the merge. */
-function forgetPersistedLineRangeReads(rawCmd: string, cmd: string, cwd: string | null): void {
+export function forgetPersistedLineRangeReads(rawCmd: string, cmd: string, cwd: string | null): void {
   const hintCwd = cwd ?? process.cwd()
   const single = extractLineRangeRead(cmd)
   for (const { filePath } of single !== null ? [single] : extractLineRangeReadsCompound(cmd) ?? []) {
@@ -613,14 +613,15 @@ function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null):
     if (isFileAtIndexKey(file)) put(file)
   }
 
+  // A tail shows the end of the file only, so it is never a whole-file read: booked with isFullRead false, the later Read is not refused as already read.
   const gcTail = extractGetContentTail(cmd)
   if (gcTail !== null) {
-    record(gcTail.filePath, markFileTruncated)
+    record(gcTail.filePath, (file) => markFileTruncated(file, false))
     return
   }
   const tail = extractTailFile(cmd)
   if (tail !== null) {
-    record(tail.filePath, markFileTruncated)
+    record(tail.filePath, (file) => markFileTruncated(file, false))
     return
   }
   const gcSelect = extractGetContentSelectFirst(cmd)
@@ -792,9 +793,9 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       }
     }
 
-    // Feed the pre-hook's own file-path extractors into the session read-cache so a file dumped through Bash (cat/head/Get-Content) is no longer invisible to a later Read's dedup hint. Whole-file dumps record a full read; partial dumps (head/tail/-Tail/-First) record only what was actually shown, so a later Read is never falsely told the whole file was already seen. A persisted result reached the model as a 2 KB preview, so it records no read at all, and the ranges the pre-hook recorded for it come back out.
-    if (persisted) forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
-    else if (exitCode === null || exitCode === 0) recordBashFileReadsForSessionCache(cmd, runDir)
+    // Feed the pre-hook's own file-path extractors into the session read-cache so a file dumped through Bash (cat/head/Get-Content) is no longer invisible to a later Read's dedup hint. Whole-file dumps record a full read; partial dumps (head/tail/-Tail/-First) record only what was actually shown, so a later Read is never falsely told the whole file was already seen. A persisted result reached the model as a 2 KB preview, so it records no read at all, and the ranges the pre-hook recorded for it come back out. A range whose command failed or printed nothing showed the model no lines: drop its record too.
+    if (persisted || (exitCode !== null && exitCode !== 0) || output.trim() === '') forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
+    if (!persisted && (exitCode === null || exitCode === 0)) recordBashFileReadsForSessionCache(cmd, runDir)
 
     // `gh api` advisory hints: scope/permission nudge and large-JSON --jq nudge. These commands are not cached (not build/monitoring/curl-GET), so emit the hint and return here.
 

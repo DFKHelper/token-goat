@@ -9,6 +9,7 @@ import { neutralizeOutsideFences } from './injection_scan.js'
 import { displaySafeText, resolveToolPath } from './paths.js'
 import { detectHarness } from './bridges/registry.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { getCompactedAt } from './session.js'
 
 /** Return the event's tool name, or `undefined` for non-tool events. */
 export function getToolName(event: HookEvent): string | undefined {
@@ -26,6 +27,19 @@ export function getFilePath(event: HookEvent): string | undefined {
   if (typeof value === 'string' && value !== '') return resolveEventPath(event, value)
   const notebookValue = event.toolInput['notebook_path']
   return typeof notebookValue === 'string' && notebookValue !== '' ? resolveEventPath(event, notebookValue) : undefined
+}
+
+/** True for a read the pre hook books: Claude Code's `Read`, or Copilot CLI's `view`, which reaches the hooks under its own name. */
+export function isReadEvent(event: HookEvent): boolean {
+  return event.toolName === 'Read' || event.toolName === 'view'
+}
+
+/** The file a read event names: `file_path`, or for `view` the `path` key that preReadHandler reads. */
+export function getReadTarget(event: HookEvent): string | undefined {
+  const fromFilePath = getFilePath(event)
+  if (fromFilePath !== undefined || event.toolName !== 'view') return fromFilePath
+  const viewPath = event.toolInput['path']
+  return typeof viewPath === 'string' && viewPath !== '' ? resolveEventPath(event, viewPath) : undefined
 }
 
 /** Resolve a path taken from the tool input against the payload's `cwd` when it is relative; an absolute path comes back unchanged. See {@link resolveToolPath}. */
@@ -324,13 +338,17 @@ export function makeDedupHintHandlers(opts: {
   getMatchCount: (signature: string) => number | null
   minMatchesConfigKey: 'grep_dedup_min_matches' | 'glob_dedup_min_matches'
   statName: string
+  /** The (sub)agent scope of a hook event, normally sessionStateKey: an agent never sees another agent's result, so its repeat is not a repeat for the agent that ran it. */
+  scopeKey: (event: HookEvent) => string
 }): { post: (event: HookEvent) => HookOutput; pre: (event: HookEvent) => HookOutput } {
+  // The stored key carries the compaction epoch and the agent: a compaction takes the earlier result out of the model's context, so a repeat after it must not be reported as already run.
+  const scopedSignature = (event: HookEvent, signature: string): string => JSON.stringify([getCompactedAt(), opts.scopeKey(event), signature])
   const post = (event: HookEvent): HookOutput => {
     try {
       if (getToolName(event) !== opts.toolName) return passOutput()
       const signature = opts.buildSignature(getToolInput(event))
       if (signature === null) return passOutput()
-      opts.recordQuery(signature, structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
+      opts.recordQuery(scopedSignature(event, signature), structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
       return passOutput()
     } catch {
       return passOutput()
@@ -343,7 +361,7 @@ export function makeDedupHintHandlers(opts: {
       const toolInput = getToolInput(event)
       const signature = opts.buildSignature(toolInput)
       if (signature === null) return passOutput()
-      const priorCount = opts.getMatchCount(signature)
+      const priorCount = opts.getMatchCount(scopedSignature(event, signature))
       if (priorCount === null) return passOutput()
       if (priorCount < loadConfig().hints[opts.minMatchesConfigKey]) return passOutput()
 

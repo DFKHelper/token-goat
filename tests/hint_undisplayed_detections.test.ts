@@ -22,10 +22,10 @@ import { defaultConfig, saveConfig } from '../src/config.js'
 import { clearModuleCaches } from '../src/reset.js'
 import type { HookEvent } from '../src/hook_registry.js'
 import type * as UtilModule from '../src/util.js'
-import { KILLED_GIT, cannedFingerprintAnswer, cannedNoRepository } from './helpers/canned_git.js'
+import { KILLED_GIT, cannedFingerprintAnswer, cannedGit } from './helpers/canned_git.js'
 import type { CannedGit } from './helpers/canned_git.js'
 
-// Seam over the two git calls that fingerprint a directory (src/bash_output_cache.ts::gitStateFingerprintSync): while `canned` holds a state they are answered as git answers outside any repository, which is where the recall rows run (a fresh directory under the temp dir), and every other git call is answered as killed. A real git that outlives GIT_STATE_TIMEOUT_MS reads as 'unknown', and so as stale, which dropped the stored run before the recall gate under test was reached. With `canned` unset every call runs for real.
+// Seam over the two git fingerprint calls: `canned` answers them from a known repository state, else killed.
 const seam = vi.hoisted(() => ({ canned: null as CannedGit | null }))
 
 vi.mock('../src/util.js', async (importOriginal) => {
@@ -226,7 +226,7 @@ describe('the other net-benefit gates record their declines too', () => {
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-decline-'))
-    git = cannedNoRepository()
+    git = cannedGit()
     seam.canned = git
   })
 

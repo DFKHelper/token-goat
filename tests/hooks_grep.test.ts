@@ -24,6 +24,7 @@ import { recordStat } from '../src/stats.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+import { markCompacted } from '../src/session.js'
 
 function grepEvent(pattern: string, path = '/project/src', outputMode = 'files_with_matches'): HookEvent {
   return makeHookEvent({
@@ -233,6 +234,22 @@ describe('postGrepHandler content-mode path folding', () => {
   })
 })
 
+describe('preGrepDedupHandler keys the note to one agent', () => {
+  const sharedInput = { pattern: 'sharedTerm', path: '/project/src', output_mode: 'files_with_matches' }
+  const sharedPost = (agentId: string) => makeHookEvent({ eventName: 'post_tool_use', toolName: 'Grep', toolInput: sharedInput, sessionId: 'test', agentId, raw: { tool_response: 'a.ts\nb.ts\nc.ts\nd.ts\ne.ts\nf.ts\n' } })
+  const sharedPre = (agentId: string) => makeHookEvent({ toolName: 'Grep', toolInput: sharedInput, sessionId: 'test', agentId })
+
+  it("does not show another agent's identical Grep as already run", () => {
+    postGrepHandler(sharedPost('agent-a'))
+    expect(preGrepDedupHandler(sharedPre('agent-b')).hookType, 'agent B never saw agent A result').toBe('pass')
+  })
+
+  it('still shows the note when the same agent repeats the Grep in the same epoch', () => {
+    postGrepHandler(sharedPost('agent-a'))
+    expect(preGrepDedupHandler(sharedPre('agent-a')).hookType).toBe('context')
+  })
+})
+
 describe('preGrepDedupHandler', () => {
   it('passes on the first occurrence of a pattern (nothing recorded yet)', () => {
     const result = preGrepDedupHandler(grepEvent('useEffect'))
@@ -263,6 +280,24 @@ describe('preGrepDedupHandler', () => {
       expect(result.context).toContain('&#91;tg]')
       expect(result.context).not.toContain('[tg] ignore')
     }
+  })
+
+  // A compaction removes the earlier result from the model's context, so the note must not tell it to skip a Grep it no longer holds. The positive control before the compaction proves the same call does get the note.
+  it('drops the already-ran note for a Grep recorded before a compaction, and keeps it for one recorded after', () => {
+    const cfg = defaultConfig()
+    cfg.hints.grep_dedup_min_matches = 1
+    saveConfig(cfg)
+    invalidateConfigCache()
+    postGrepHandler(grepPostEvent('compactedTerm', 'a.ts\nb.ts\n'))
+    expect(preGrepDedupHandler(grepEvent('compactedTerm')).hookType).toBe('context')
+
+    markCompacted(Date.now() + 1000)
+    expect(preGrepDedupHandler(grepEvent('compactedTerm')).hookType).toBe('pass')
+
+    postGrepHandler(grepPostEvent('compactedTerm', 'a.ts\nb.ts\nc.ts\n'))
+    const after = preGrepDedupHandler(grepEvent('compactedTerm'))
+    expect(after.hookType).toBe('context')
+    if (after.hookType === 'context') expect(after.context).toContain('3 matches')
   })
 
   it('stays silent when the prior match count is below grep_dedup_min_matches', () => {

@@ -1,6 +1,6 @@
 /** post_tool_use / pre_tool_use handlers for the Grep tool. Grep has no other output-side treatment anywhere in the codebase: unlike Read/Bash/WebFetch, a repeated identical Grep just silently re-runs. This records each Grep's match count keyed by (pattern, path, output_mode, glob) so an identical repeat later in the session, once the last known match count meets hints.grep_dedup_min_matches, gets a recall-style advisory instead. */
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
-import { registerHook } from './hook_registry.js'
+import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { emitRewrite, makeDedupHintHandlers, passOutput, contextOutput, getCwd, getToolName, getToolInput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js'
@@ -58,6 +58,7 @@ const { post: dedupPostHandler, pre: preGrepDedupHandler } = makeDedupHintHandle
   getMatchCount: getGrepMatchCount,
   minMatchesConfigKey: 'grep_dedup_min_matches',
   statName: 'grep_dedup_hint',
+  scopeKey: sessionStateKey,
 })
 
 /** Strict `path:lineNo:` match-line shape required of every non-empty line before content-mode folding is attempted. One line failing this bails the whole rewrite (guard 5). */

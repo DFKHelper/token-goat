@@ -403,6 +403,22 @@ describe('installHermes / uninstallHermes', () => {
     expect(fs.readFileSync(configPath, 'utf8')).toBe(original)
   })
 
+  // provenance: HAND-DERIVED: quoted yes, no, on, off and numbers in a config the user edits after install, then uninstalls.
+  it('U1: uninstall after a user edit keeps the quoted scalars and the backup of the original', () => {
+    fs.mkdirSync(home, { recursive: true })
+    const original = "plugins:\n  enabled:\n    - tgprobe\nsettings:\n  mode: 'no'\n  flag: 'on'\n  off_flag: 'off'\n  yes_flag: 'yes'\n  count: 3\n  version: '1.10'\n"
+    fs.writeFileSync(configPath, original)
+    installHermes()
+    fs.writeFileSync(configPath, `${fs.readFileSync(configPath, 'utf8')}user_key: added later\n`)
+    uninstallHermes()
+    const kept = readYaml(configPath)
+    expect(kept['user_key']).toBe('added later')
+    expect(kept['settings']).toEqual({ mode: 'no', flag: 'on', off_flag: 'off', yes_flag: 'yes', count: 3, version: '1.10' })
+    const backups = createdBackupsFor(configPath)
+    expect(backups.length).toBeGreaterThan(0)
+    expect(backups.some((b) => fs.existsSync(b) && fs.readFileSync(b, 'utf8') === original)).toBe(true)
+  })
+
   // provenance: HAND-DERIVED: PROBE_CONFIG with its LF endings rewritten to CRLF, under one LF comment line.
   it('S4-13: install keeps each original line\'s own line ending', () => {
     fs.mkdirSync(home, { recursive: true })

@@ -1,9 +1,10 @@
 /** BashOutput poll-delta caching hook, and the poll pipeline hooks_taskoutput.ts runs TaskOutput through. `BashOutput` polls the accumulated stdout/stderr of a `run_in_background` Bash command by `bash_id`. Each poll typically re-emits the ENTIRE output captured so far, not just what's new since the previous poll -- the caller already saw the earlier prefix on the prior poll, so repeating it is pure waste for a long-running or chatty background command. post_tool_use only: caches the last-seen output per `(sessionId, bash_id)` in the shared bash-output blob store (same disk-backed store `mcp_cache.ts` uses for the same reason -- each hook invocation is a fresh process, so only a cross-process store lets a later poll see what an earlier poll cached). On a repeat poll where the new output is the old output plus a suffix, rewrites the tool result to just that suffix via `rewriteOutput` -- mirroring `hooks_mcp.ts`'s compression rewrite, not `hooks_bash_post.ts`'s `summarizeOutputDelta` (that one emits an additive line-count *summary* alongside the untouched full text, because a rerun command's earlier output is a distinct, still-relevant prior result; here the accumulated prefix is the SAME text the caller already received, so it is genuinely redundant and safe to replace rather than merely annotate). No pre_tool_use handler: BashOutput's `tool_input` carries only `bash_id` (and an optional output-size-limiting `filter`), nothing worth denying or annotating before the poll runs -- the only useful work happens once the fresh output is known, in the post handler. */
 
-import { registerHook, type HookEvent } from './hook_registry.js'
+import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { getToolName, getToolInput, passOutput, extractToolResultText, emitRewrite } from './hooks_common.js'
 import { shortFingerprint } from './fingerprint.js'
+import { getCompactedAt } from './session.js'
 import { storeBlob } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { loadConfig } from './config.js'
@@ -24,9 +25,9 @@ interface PollToolShape {
 /** A background-output poller run through {@link rewritePoll}. `channel` is the stat channel, and also the fingerprint tag and command prefix of the stored snapshot. Only TaskOutput compacts a first poll, the one poll with no snapshot to diff against, so only it carries `compactFirst`. */
 export type PollTool = (PollToolShape & { readonly channel: 'bashoutput' }) | (PollToolShape & { readonly channel: 'taskoutput'; readonly compactFirst: (output: string) => string })
 
-/** Deterministic, session-scoped recall id for a poll snapshot -- mirrors `mcpOutputId` in mcp_cache.ts. Fingerprinting `${sessionId}\x00${channel}\x00${pollId}` keeps the id within the blob store's id budget and scopes the cache per session, so two sessions polling the same id never cross-pollinate. */
+/** Deterministic recall id for a poll snapshot -- mirrors `mcpOutputId` in mcp_cache.ts. The key is the session state key (a subagent has its own) plus the compaction epoch, so a poll after a compaction starts from no snapshot: the model no longer holds the text the last poll showed. */
 function pollCacheId(tool: PollTool, sessionId: string, pollId: string): string {
-  return `${tool.blobPrefix}_${shortFingerprint(`${sessionId}\x00${tool.channel}\x00${pollId}`)}`
+  return `${tool.blobPrefix}_${shortFingerprint(`${sessionId}\x00${tool.channel}\x00${pollId}\x00${getCompactedAt()}`)}`
 }
 
 /** Persist `output` as the last-seen snapshot under `id`. */
@@ -74,7 +75,7 @@ export function rewritePoll(tool: PollTool, sessionId: string, pollId: string, r
 
   if (output === prior.output) {
     // Unchanged since the last poll: the caller gains nothing from seeing the same accumulated text again, so it becomes a short no-new-output marker instead -- see the module docstring for why replacing (not just annotating) is safe here.
-    const unchangedNotice = `[token-goat: ${tool.idArg} ${pollId} unchanged since last poll -- no new output]`
+    const unchangedNotice = `[token-goat: ${tool.idArg} ${pollId} unchanged since last poll -- no new output; recall: token-goat bash-output ${id}]`
     // Net-benefit gate (tool_filters/base.ts::isRewriteWorthwhile, shared with bash_runner's filter pipeline): cache_min_bytes above only answers "is the input big enough to bother" -- this separately confirms the marker itself doesn't eat the whole saving before shipping the rewrite.
     if (!isRewriteWorthwhile({ originalBytes: outputBytes, rewrittenBytes: 0, noticeBytes: Buffer.byteLength(unchangedNotice, 'utf-8'), minNetSavingsBytes: resolveMinNetSavingsBytes() })) return passOutput()
     // Each kind is spelled out whole at its emit site, which is where the stat-kind guards read it.
@@ -117,7 +118,7 @@ export function postBashOutputHandler(event: HookEvent): HookOutput {
     if (getToolName(event) !== 'BashOutput' || !event.sessionId) return passOutput()
     const bashId = getBashId(getToolInput(event))
     if (bashId === undefined) return passOutput()
-    return rewritePoll(BASH_OUTPUT_POLL, event.sessionId, bashId, extractToolResultText(event.raw))
+    return rewritePoll(BASH_OUTPUT_POLL, sessionStateKey(event), bashId, extractToolResultText(event.raw))
   } catch {
     return passOutput()
   }

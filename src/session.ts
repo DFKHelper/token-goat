@@ -48,6 +48,16 @@ export function onceCurrentFileHash(filePath: string): OnceFileHash {
   return current
 }
 
+/** The read the Read pre-hook booked and the host has not yet confirmed. `open` until PostToolUse marks it `delivered`, or PostToolUseFailure takes it back (`taken`). `at` is the booking's `lastReadAt`, which identifies it across processes. */
+export interface OpenBooking {
+  readonly at: number
+  readonly status: 'open' | 'delivered' | 'taken'
+  /** Whether the booked read was a whole-file read. */
+  readonly full: boolean
+  /** `lastFullReadAt` before the booking, restored when a whole-file booking is taken back. */
+  readonly priorLastFullReadAt?: number
+}
+
 /** Tracks reads/edits of a single file within the session. Mirrors the load-bearing fields of `session.py::FileEntry` used by the re-read dedup hint: read count, last-read timestamp, whether the file was edited (which invalidates any cached read window), and its size at last read. */
 export interface FileEntry {
   /** Normalized absolute path, case-preserved -- also the literal `_files` map key for this entry's first-seen casing. See {@link resolveFilesKey} for how a later read of the same physical file under different casing (case-insensitive filesystems) still resolves to this same entry. */
@@ -64,6 +74,10 @@ export interface FileEntry {
   readonly wasEdited: boolean
   /** Unix-ms of the most recent Write/Edit, so the compact manifest can tell an edit still in context from one an earlier compaction dropped. Absent on an entry saved before this field existed, which is then treated as edited in the current epoch. */
   readonly lastEditedAt?: number
+  /** The pre-hook booking of the last Read, kept until the host confirms or fails it. Persisted, so a PostToolUseFailure in another process can find it. */
+  readonly openBooking?: OpenBooking
+  /** Reads this process took back for failed Reads since it loaded the file. In-process only: the merge applies the takeback as a delta and saveSessionState strips it before writing. */
+  readonly failedTakebacks?: { readonly reads: number; readonly fullReads: number }
   /** File size in bytes captured at the last read (0 if unreadable). */
   readonly sizeBytes: number
   /** True when the session saw this file's content delivered incompletely: a Read result carrying a `[Truncated:` marker, or a tail-style shell dump whose shown lines cannot be placed against the file. */
@@ -139,6 +153,8 @@ let _curlDownloads = new Map<string, string>()
 
 // Snapshot of `_curlDownloads` at hydration time, so `consumedCurlDownloadKeys` can tell "this process explicitly cleared it" apart from "this process never saw it" -- mirrors `_pendingLargeFileHintsAtLoad`/`_outstandingAgentSpawnsAtLoad`'s role for the same removal-is-not-a-union-op reason: clearCurlDownload's deletion must actually stick, so session_store.ts's merge needs this to avoid resurrecting a cleared entry from a stale disk read.
 let _curlDownloadsAtLoad = new Map<string, string>()
+// Keys (see curlDownloadKey) cleared by clearCurlDownload since hydration, whether or not they were present at load: a download this process recorded and cleared is a removal a pending snapshot must not undo.
+let _curlDownloadsCleared = new Set<string>()
 
 // path (as written on the sed command line) -> served inclusive line ranges this session, for overlap detection across repeated `sed -n 'N,Mp'` reads.
 let _fileLineRanges = new Map<string, Array<[number, number]>>()
@@ -224,11 +240,12 @@ export function recordFileRead(filePath: string, isFullRead: boolean = true): vo
   }
   // The first read since the last compaction snapshots the counts that compaction dropped from context, so the epoch's own reads can be told apart from them later.
   const opensEpoch = _compactedAt > 0 && prev.lastReadAt < _compactedAt && (prev.epochBase?.at ?? 0) < _compactedAt
+  // sizeBytes is the last whole read's size, what the model holds: a ranged read keeps the old one.
   _files.set(key, {
     ...prev,
     readCount: prev.readCount + 1,
     lastReadAt: now,
-    sizeBytes: size,
+    sizeBytes: isFullRead ? size : prev.sizeBytes,
     ...(isFullRead ? { lastFullReadAt: now, fullReadCount: (prev.fullReadCount ?? 0) + 1 } : {}),
     ...(opensEpoch ? { epochBase: { at: _compactedAt, readCount: prev.readCount, fullReadCount: prev.fullReadCount ?? 0 } } : {}),
   })
@@ -256,13 +273,67 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
     return
   }
   // The epoch base stays as the refused read left it: either the one `before` carried, or the one that read opened from `before`'s own counts, which nets the restored counts to nothing in the epoch.
-  const { fullReadCount: _fullReadCount, lastFullReadAt: _lastFullReadAt, ...rest } = current
+  const { fullReadCount: _fullReadCount, lastFullReadAt: _lastFullReadAt, openBooking: _openBooking, ...rest } = current
   _files.set(key, {
     ...rest,
     readCount: before.readCount,
     ...(before.fullReadCount !== undefined ? { fullReadCount: before.fullReadCount } : {}),
     ...(before.lastFullReadAt !== undefined ? { lastFullReadAt: before.lastFullReadAt } : {}),
+    ...(before.openBooking !== undefined ? { openBooking: before.openBooking } : {}),
   })
+}
+
+/** Record a Read the Read pre-hook let through. Unlike {@link recordFileRead} alone, it leaves the booking open, so a PostToolUseFailure can take back exactly this read and nothing else. Only the Read pre-hook calls it: a booking from another path (an image probe, a Bash dump) must never be taken back by a failed Read it did not make. */
+export function bookFileRead(filePath: string, isFullRead: boolean): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const priorLastFullReadAt = _files.get(key)?.lastFullReadAt
+  recordFileRead(filePath, isFullRead)
+  const booked = _files.get(key)
+  if (booked === undefined) return
+  _files.set(key, {
+    ...booked,
+    openBooking: {
+      at: booked.lastReadAt,
+      status: 'open',
+      full: isFullRead,
+      ...(priorLastFullReadAt !== undefined ? { priorLastFullReadAt } : {}),
+    },
+  })
+}
+
+/** Mark the open booking of a Read the host delivered. A later failure then has nothing to take back. */
+export function confirmFileReadDelivered(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const current = _files.get(key)
+  if (current?.openBooking?.status !== 'open') return
+  _files.set(key, { ...current, openBooking: { ...current.openBooking, status: 'delivered' } })
+}
+
+/** Take back the read {@link bookFileRead} left open for a Read the host failed: a failed Read hands the model nothing, so it must not count as "already read". With no open booking (the pre-hook booked nothing, or the read was already delivered or taken back) it changes nothing. Runs in the PostToolUseFailure process, so the decrement is recorded as a delta that session_store.ts's merge applies on top of the freshest disk count. `lastReadAt` keeps the attempt, as in {@link unrecordRefusedRead}; a whole-file booking also restores `lastFullReadAt`, so {@link hasDeliveredFullRead} does not see a whole-file read the model never got. */
+export function unrecordFailedRead(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const current = _files.get(key)
+  const booking = current?.openBooking
+  if (current === undefined || booking?.status !== 'open' || current.readCount === 0) return
+  const restoredLastFullReadAt = booking.full ? booking.priorLastFullReadAt : current.lastFullReadAt
+  const { lastFullReadAt: _lastFullReadAt, ...rest } = current
+  const takenFull = booking.full ? 1 : 0
+  _files.set(key, {
+    ...rest,
+    readCount: current.readCount - 1,
+    ...(takenFull && current.fullReadCount !== undefined ? { fullReadCount: Math.max(0, current.fullReadCount - 1) } : {}),
+    ...(restoredLastFullReadAt !== undefined ? { lastFullReadAt: restoredLastFullReadAt } : {}),
+    openBooking: { ...booking, status: 'taken' },
+    failedTakebacks: {
+      reads: (current.failedTakebacks?.reads ?? 0) + 1,
+      fullReads: (current.failedTakebacks?.fullReads ?? 0) + takenFull,
+    },
+  })
+}
+
+/** Whether `entry`'s latest whole-file read is at or after `since` and still delivered: an entry from before whole-file counts existed carries no count, and counts as delivered. */
+function hasDeliveredFullRead(entry: FileEntry, since: number): boolean {
+  return entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= since && (entry.fullReadCount ?? 1) > 0
 }
 
 /** Upper bound on distinct symbol tokens tracked per file, so a session that reads many symbols of one file can't grow its entry unboundedly. */
@@ -362,14 +433,14 @@ export function wasFileReadThisSession(filePath: string): boolean {
 /** True if `filePath` had at least one whole-file (unranged) read this session that is still in context (same compaction-epoch rule as {@link wasFileReadThisSession}). A file read only via offset/limit/view-range slices returns false here even though `wasFileReadThisSession` returns true for it -- the model has only ever seen the requested windows, never the whole file, so any deny that claims "unchanged since last read" of the *whole file* must gate on this, not on `wasFileReadThisSession`. */
 export function wasFileFullyReadThisSession(filePath: string): boolean {
   const entry = _files.get(resolveFilesKey(normalizePath(filePath)))
-  return entry !== undefined && entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= _compactedAt
+  return entry !== undefined && hasDeliveredFullRead(entry, _compactedAt)
 }
 
 /** How many of `entry`'s reads, and of its whole-file reads, landed since the compaction stamped at `compactedAt` (default: this session's last one), i.e. are still in the model's context. Subtracts the {@link FileEntry.epochBase} taken at that epoch. An entry created after a known compaction carries a zero base for it, so one read inside the epoch with no base for it was recorded by a process that had not yet seen the compaction and could not tell how many of its counts came before: it counts as one read, which can let a re-read through but never refuses one. Whole-file reads count only while the latest one is inside the epoch. */
 export function epochReadCounts(entry: FileEntry, compactedAt: number = _compactedAt): { reads: number; fullReads: number } {
   if (entry.lastReadAt < compactedAt) return { reads: 0, fullReads: 0 }
   const base = entry.epochBase !== undefined && entry.epochBase.at === compactedAt ? entry.epochBase : undefined
-  const fullInEpoch = entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= compactedAt
+  const fullInEpoch = hasDeliveredFullRead(entry, compactedAt)
   if (base === undefined && compactedAt > 0) return { reads: Math.min(entry.readCount, 1), fullReads: fullInEpoch ? 1 : 0 }
   const reads = Math.max(0, entry.readCount - (base?.readCount ?? 0))
   const fullReads = fullInEpoch ? Math.max(0, (entry.fullReadCount ?? 0) - (base?.fullReadCount ?? 0)) : 0
@@ -669,7 +740,9 @@ export function getOutstandingAgentSpawns(): ReadonlyArray<OutstandingAgentSpawn
 
 /** Remove the outstanding entry whose tracked prompt is a prefix of `finishedPrompt` -- prefix, not exact equality, because preAgentHandler's rewriteInput only ever appends text (briefing/advisory) after the original prompt tracked here, so a completed spawn's actual tool_input prompt always starts with the tracked original. Removes the oldest match first (the earliest still-outstanding entry with that prefix) and is a no-op if none match. */
 export function removeOutstandingAgentSpawn(finishedPrompt: string): void {
-  const idx = _outstandingAgentSpawns.findIndex((e) => finishedPrompt.startsWith(e.prompt))
+  // Match the redacted text, the form recordOutstandingAgentSpawn stored: a raw secret in the finished prompt is never a prefix of the stored entry, so the entry would never be removed.
+  const redacted = redactSecrets(finishedPrompt).text
+  const idx = _outstandingAgentSpawns.findIndex((e) => redacted.startsWith(e.prompt))
   if (idx !== -1) _outstandingAgentSpawns.splice(idx, 1)
 }
 
@@ -712,6 +785,7 @@ export function getCurlDownloadPath(url: string): string | null {
 /** Forget a recorded curl -o download for `url` (e.g. its saved file is gone). */
 export function clearCurlDownload(url: string): void {
   _curlDownloads.delete(curlDownloadKey(url))
+  _curlDownloadsCleared.add(curlDownloadKey(url))
 }
 
 /** Snapshot of curl-download entries exactly as they were at hydration time, before this process made any changes. session_store.ts's merge uses this to compute which entries this process explicitly cleared (see {@link consumedCurlDownloadKeys}). */
@@ -719,13 +793,16 @@ export function curlDownloadsAtLoad(): ReadonlyMap<string, string> {
   return _curlDownloadsAtLoad
 }
 
-/** URLs present at load but cleared (consumed by {@link clearCurlDownload}) since -- tombstones for session_store.ts's merge, mirroring {@link consumedPendingLargeFileHintKeys} for the same removal-is-not-a-union-op reason. */
+/** URLs present at load, or recorded and then cleared since (consumed by {@link clearCurlDownload}) and not recorded again -- tombstones for session_store.ts's merge, mirroring {@link consumedPendingLargeFileHintKeys} for the same removal-is-not-a-union-op reason. */
 export function consumedCurlDownloadKeys(): string[] {
-  const consumed: string[] = []
+  const consumed = new Set<string>()
   for (const url of _curlDownloadsAtLoad.keys()) {
-    if (!_curlDownloads.has(url)) consumed.push(url)
+    if (!_curlDownloads.has(url)) consumed.add(url)
   }
-  return consumed
+  for (const url of _curlDownloadsCleared) {
+    if (!_curlDownloads.has(url)) consumed.add(url)
+  }
+  return [...consumed]
 }
 
 /** Folded file paths present at load but cleared (consumed by {@link recordFileEdit}) since, plus every path {@link resetFileLineRanges} cleared whether or not a range was recorded for it again afterwards -- tombstones for session_store.ts's merge, same removal-is-not-a-union-op reason as {@link consumedCurlDownloadKeys}: a per-file deletion must actually stick instead of being resurrected by a plain disk/mem union. */
@@ -1049,6 +1126,7 @@ export function importSessionState(s: SerializedSession): void {
   _bashReruns = new Set(s.bashReruns ?? [])
   _curlDownloads = new Map(s.curlDownloads)
   _curlDownloadsAtLoad = new Map(_curlDownloads)
+  _curlDownloadsCleared = new Set()
   _fileLineRanges = new Map(s.fileLineRanges ?? [])
   _fileLineRangesAtLoad = new Map(_fileLineRanges)
   _fileLineRangesReset = new Set()
@@ -1085,6 +1163,7 @@ registerReset(() => {
   _bashReruns = new Set()
   _curlDownloads = new Map()
   _curlDownloadsAtLoad = new Map()
+  _curlDownloadsCleared = new Set()
   _fileLineRanges = new Map()
   _fileLineRangesAtLoad = new Map()
   _fileLineRangesReset = new Set()

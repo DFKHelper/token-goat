@@ -56,9 +56,13 @@ function readResult(sid: string, root: string, file: string, body: string): Hook
   }
 }
 
-/** A first Hermes read, then the pre hook of the second read: the answer the model gets for the re-read. */
-function secondReadPre(name: string, body: string): ReturnType<typeof preReadHandler> {
+/** A first Hermes read, then the pre hook of the second read: the answer the model gets for the re-read. `writtenSecondsAgo` backdates the file's mtime; a file written within one timestamp tick of its read has no snapshot to prove it unchanged, so it is treated as changed (rereadIdentity, hooks_read_slice.ts). */
+function secondReadPre(name: string, body: string, writtenSecondsAgo = 0): ReturnType<typeof preReadHandler> {
   const { root, file } = project(name, body)
+  if (writtenSecondsAgo > 0) {
+    const past = Date.now() / 1000 - writtenSecondsAgo
+    fs.utimesSync(file, past, past)
+  }
   const sid = newSession()
   asHook(sid, () => preReadHandler(readEvent(sid, root, file)))
   asHook(sid, () => postReadHandler(readResult(sid, root, file, body)))
@@ -87,7 +91,8 @@ describe('Hermes re-reads take the pass answer on every refusal branch (Ruling 2
   })
 
   it('a .env re-read passes instead of denying', () => {
-    expect(secondReadPre('.env', 'TOKEN_A=1\n').hookType).toBe('pass')
+    // A .env last written a minute before the session reads it, as on a real host: the same-second case is a different row of the stat fallback, not this one.
+    expect(secondReadPre('.env', 'TOKEN_A=1\n', 60).hookType).toBe('pass')
   })
 
   it('a structured .json of 8 KB or more re-read passes instead of denying', () => {

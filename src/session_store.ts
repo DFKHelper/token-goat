@@ -9,7 +9,7 @@ import { ensureDirSync, atomicWriteText, foldPath, sanitizeIdForFilename, withFi
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
-import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type SerializedSession, type VerificationRun } from './session.js'
+import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
 import { MAX_SYMBOLS_PER_FILE } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
@@ -103,18 +103,21 @@ export function normalizeImageProbePath(filePath: string): string {
   }
 }
 
-function readImageProbeLedger(filePath: string): Map<string, Set<ImageProbeKind>> {
+/** Ledger tokens per path: a probe kind, or refused:<stateKey>:<identity> (see recordImageRefusal). */
+const IMAGE_REFUSAL_PREFIX = 'refused:'
+
+function readImageProbeLedger(filePath: string): Map<string, Set<string>> {
   try {
     const raw: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'))
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return new Map()
-    const probes = new Map<string, Set<ImageProbeKind>>()
+    const probes = new Map<string, Set<string>>()
     for (const [imagePath, value] of Object.entries(raw)) {
       if (!Array.isArray(value)) continue
-      const kinds = new Set<ImageProbeKind>()
+      const tokens = new Set<string>()
       for (const item of value) {
-        if (item === 'image-meta' || item === 'image-text') kinds.add(item)
+        if (typeof item === 'string') tokens.add(item)
       }
-      if (kinds.size > 0) probes.set(imagePath, kinds)
+      if (tokens.size > 0) probes.set(imagePath, tokens)
     }
     return probes
   } catch {
@@ -122,15 +125,15 @@ function readImageProbeLedger(filePath: string): Map<string, Set<ImageProbeKind>
   }
 }
 
-function writeImageProbeLedger(ledgerPath: string, probes: Map<string, Set<ImageProbeKind>>): void {
+function writeImageProbeLedger(ledgerPath: string, probes: Map<string, Set<string>>): void {
   const serialized = Object.fromEntries(
     [...probes.entries()].map(([imagePath, values]) => [imagePath, [...values].sort()]),
   )
   atomicWriteText(ledgerPath, JSON.stringify(serialized))
 }
 
-/** Record a successful image-meta/image-text run for this session and path. */
-export function recordImageProbe(sessionId: string, filePath: string, kind: ImageProbeKind): boolean {
+/** Adds one token under the ledger lock; false when the ledger cannot take the write. */
+function addImageLedgerToken(sessionId: string, filePath: string, token: string): boolean {
   const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
   if (ledgerPath === null) return false
   try {
@@ -138,9 +141,9 @@ export function recordImageProbe(sessionId: string, filePath: string, kind: Imag
     const write = (): boolean => {
       const probes = readImageProbeLedger(ledgerPath)
       const key = normalizeImageProbePath(filePath)
-      const kinds = probes.get(key) ?? new Set<ImageProbeKind>()
-      kinds.add(kind)
-      probes.set(key, kinds)
+      const tokens = probes.get(key) ?? new Set<string>()
+      tokens.add(token)
+      probes.set(key, tokens)
       writeImageProbeLedger(ledgerPath, probes)
       return true
     }
@@ -150,12 +153,30 @@ export function recordImageProbe(sessionId: string, filePath: string, kind: Imag
   }
 }
 
+/** Record a successful image-meta/image-text run for this session and path. */
+export function recordImageProbe(sessionId: string, filePath: string, kind: ImageProbeKind): boolean {
+  return addImageLedgerToken(sessionId, filePath, kind)
+}
+
+/** Record that a state key was refused this file identity at path, so its next Read passes. */
+export function recordImageRefusal(sessionId: string, stateKey: string, filePath: string, identity: string): boolean {
+  return addImageLedgerToken(sessionId, filePath, `${IMAGE_REFUSAL_PREFIX}${stateKey}:${identity}`)
+}
+
+/** Whether a state key was already refused this file identity at path. */
+export function hasImageRefusal(sessionId: string, stateKey: string, filePath: string, identity: string): boolean {
+  const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
+  if (ledgerPath === null) return false
+  const tokens = readImageProbeLedger(ledgerPath).get(normalizeImageProbePath(filePath))
+  return tokens?.has(`${IMAGE_REFUSAL_PREFIX}${stateKey}:${identity}`) === true
+}
+
 /** Whether this session recorded either supported image inspection for path. */
 export function hasImageProbe(sessionId: string, filePath: string): boolean {
   const ledgerPath = sessionSidecarPath(sessionId, IMAGE_PROBE_SUFFIX)
   if (ledgerPath === null) return false
-  const probes = readImageProbeLedger(ledgerPath)
-  return (probes.get(normalizeImageProbePath(filePath))?.size ?? 0) > 0
+  const tokens = readImageProbeLedger(ledgerPath).get(normalizeImageProbePath(filePath))
+  return tokens?.has('image-meta') === true || tokens?.has('image-text') === true
 }
 
 /** Whether this session's probe ledger accepts a write now: it rewrites the current contents under a lock that is not waited for, so a held lock answers no and no read waits on it. */
@@ -208,6 +229,8 @@ function asFileEntry(raw: unknown): FileEntry | null {
   // Preserve the whole-file-read markers so a re-read's "unchanged since last read" denies survive a save -> load round-trip; without this a process boundary (every hook is a fresh process) silently drops them and a ranged-only read looks indistinguishable from a full one on the very next process, or vice versa.
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
+  const booking = parseOpenBooking(o['openBooking'])
+  if (booking !== undefined) entry = { ...entry, openBooking: booking }
   if (typeof o['lastEditedAt'] === 'number') entry = { ...entry, lastEditedAt: o['lastEditedAt'] }
   // Preserve the surgical-read tokens so compact.ts's symbolsBonus survives a save -> load round-trip; without this the field is silently dropped and the bonus is always zero.
   if (Array.isArray(o['symbols_read'])) {
@@ -253,6 +276,19 @@ function asFileEntry(raw: unknown): FileEntry | null {
     }
   }
   return entry
+}
+
+function isBookingStatus(value: unknown): value is OpenBooking['status'] {
+  return value === 'open' || value === 'delivered' || value === 'taken'
+}
+
+/** Parse a persisted booking marker. A malformed one is dropped, so the file reads as having no open booking and a failure takes back nothing. */
+function parseOpenBooking(raw: unknown): OpenBooking | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const o = raw as Record<string, unknown>
+  if (typeof o['at'] !== 'number' || typeof o['full'] !== 'boolean' || !isBookingStatus(o['status'])) return undefined
+  const prior = o['priorLastFullReadAt']
+  return { at: o['at'], status: o['status'], full: o['full'], ...(typeof prior === 'number' ? { priorLastFullReadAt: prior } : {}) }
 }
 
 /** Parse one entry from a Python-format `files` dict value into a {@link FileEntry}. Returns null for any malformed entry so the caller can skip it safely. Python fields: rel_or_abs (string), read_count (int), last_read_ts (float seconds), read_size (bytes), last_edit_ts (float seconds, may be absent). The dict key itself is used as the path fallback when rel_or_abs is missing. */
@@ -421,15 +457,33 @@ function coerce(raw: unknown): SerializedSession {
   }
 }
 
+const BOOKING_RANK: Record<OpenBooking['status'], number> = { open: 0, delivered: 1, taken: 2 }
+
+/** The newer of two bookings by `at`. For the same read, the one further along (taken over delivered over open) wins, so a confirmation or takeback in one process is not undone by the other's stale open marker. */
+function pickOpenBooking(a: OpenBooking | undefined, b: OpenBooking | undefined): OpenBooking | undefined {
+  if (a === undefined || b === undefined) return a ?? b
+  if (a.at !== b.at) return a.at > b.at ? a : b
+  return BOOKING_RANK[b.status] > BOOKING_RANK[a.status] ? b : a
+}
+
+/** The in-process takeback delta is the one FileEntry field that must never reach disk; the merge has already applied it. */
+function stripInProcessFields(entry: FileEntry): FileEntry {
+  const { failedTakebacks: _takebacks, ...persisted } = entry
+  return persisted
+}
+
 /** Combine two views of one file: keep every read/edit/truncation signal and the size from the more recent read. Never loses a positive flag. */
 function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const newest = a.lastReadAt >= b.lastReadAt ? a : b
   // readCount is reconciled, not maxed: b (this process's own in-memory view) may have started from a stale disk snapshot and incremented independently of whatever other concurrent processes already wrote into a (the freshest disk read, taken under the save lock in saveSessionState). Math.max(a, b) silently drops a concurrent process's distinct increment whenever the two counters happen to coincide. Instead, add only the reads this process genuinely made since its own load (b.readCount minus its baseline at hydration time) on top of the freshest disk count, so two processes that each record one real read from the same starting point sum to two instead of collapsing to one.
   const baseline = filesReadCountAtLoad().get(b.path) ?? 0
-  const newReadsThisProcess = Math.max(0, b.readCount - baseline)
+  // The only negative delta is a read this process took back for a failed Read (failedTakebacks). A lower count without one means the entry was dropped and re-created here, which must not erase a count another process saved.
+  const takenReads = b.failedTakebacks?.reads ?? 0
+  const newReadsThisProcess = Math.max(0, b.readCount - baseline + takenReads) - takenReads
+  const booking = pickOpenBooking(a.openBooking, b.openBooking)
   let merged: FileEntry = {
     path: a.path,
-    readCount: a.readCount + newReadsThisProcess,
+    readCount: Math.max(0, a.readCount + newReadsThisProcess),
     lastReadAt: Math.max(a.lastReadAt, b.lastReadAt),
     wasEdited: a.wasEdited || b.wasEdited,
     sizeBytes: newest.sizeBytes,
@@ -440,15 +494,24 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
     .sort((left, right) => (right.epoch - left.epoch) || (right.recordedAt - left.recordedAt))[0]
   if (markdownHint) merged = { ...merged, markdownHeadingHint: markdownHint }
   if (a.wasTruncated || b.wasTruncated) merged = { ...merged, wasTruncated: true }
-  const lastFullReadAt = Math.max(a.lastFullReadAt ?? 0, b.lastFullReadAt ?? 0)
+  // A taken whole-file booking restores the time it replaced. The max would keep the booking's own time while the other side still holds it, so the revert applies only while that is the value on the table.
+  const newestFullReadAt = Math.max(a.lastFullReadAt ?? 0, b.lastFullReadAt ?? 0)
+  const revertsTakenRead = booking?.status === 'taken' && booking.full && newestFullReadAt === booking.at
+  const lastFullReadAt = revertsTakenRead ? (booking?.priorLastFullReadAt ?? 0) : newestFullReadAt
   if (lastFullReadAt > 0) merged = { ...merged, lastFullReadAt }
   // fullReadCount is reconciled the same way readCount is above, not maxed, for the same reason: Math.max would drop a concurrent process's own genuine full read whenever the two counters happen to coincide.
   const fullReadBaseline = filesFullReadCountAtLoad().get(b.path) ?? 0
-  const newFullReadsThisProcess = Math.max(0, (b.fullReadCount ?? 0) - fullReadBaseline)
-  const fullReadCount = (a.fullReadCount ?? 0) + newFullReadsThisProcess
-  if (fullReadCount > 0) merged = { ...merged, fullReadCount }
+  const takenFullReads = b.failedTakebacks?.fullReads ?? 0
+  const newFullReadsThisProcess = Math.max(0, (b.fullReadCount ?? 0) - fullReadBaseline + takenFullReads) - takenFullReads
+  const fullReadCount = Math.max(0, (a.fullReadCount ?? 0) + newFullReadsThisProcess)
+  if (fullReadCount > 0 || a.fullReadCount !== undefined || b.fullReadCount !== undefined) merged = { ...merged, fullReadCount }
   const lastEditedAt = Math.max(a.lastEditedAt ?? 0, b.lastEditedAt ?? 0)
   if (lastEditedAt > 0) merged = { ...merged, lastEditedAt }
+  if (booking !== undefined) merged = { ...merged, openBooking: booking }
+  // A takeback merged from a skipped save must keep its delta, or the disk merge reads the lowered count as a dropped entry.
+  if (a.failedTakebacks || b.failedTakebacks) {
+    merged = { ...merged, failedTakebacks: { reads: (a.failedTakebacks?.reads ?? 0) + (b.failedTakebacks?.reads ?? 0), fullReads: (a.failedTakebacks?.fullReads ?? 0) + (b.failedTakebacks?.fullReads ?? 0) } }
+  }
   const epochBase = mergeEpochBase(a.epochBase, b.epochBase)
   if (epochBase !== undefined) merged = { ...merged, epochBase }
   // Union the surgical-read tokens from both views so a concurrent process's symbol reads are not clobbered by whichever save lands last.
@@ -457,9 +520,17 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   return merged
 }
 
-/** "mem overlays disk" merge: the current process's view is at least as fresh. Shared by every pure-append/overwrite disk/mem pair-list field with no removal path (webFetches, bashOutputs, grepQueries, globQueries). curlDownloads has one (clearCurlDownload) and uses {@link mergeCurlDownloads} instead so a clearing deletion actually sticks. */
-function mergePairs<V>(disk: Array<[string, V]>, mem: Array<[string, V]>): Array<[string, V]> {
-  return Array.from(new Map([...disk, ...mem]).entries())
+/** The pair maps as the last disk read left them. A mem pair whose value still equals this baseline was only carried from load, so a newer disk value for that key wins over it (see {@link mergePairs}). Set only by loadSessionState, never by the merge of unsaved writes, so this process's own unsaved changes never count as carried. */
+let _pairsAtLoad = { webFetches: new Map<string, string>(), bashOutputs: new Map<string, string>(), grepQueries: new Map<string, number>(), globQueries: new Map<string, number>() }
+
+/** "mem overlays disk" merge: the current process's view is at least as fresh. Shared by every pure-append/overwrite disk/mem pair-list field with no removal path. With `atLoad`, a mem pair whose value still equals the load-time value (merely carried) does not overwrite a disk value that changed since, because that other write is newer. curlDownloads has one (clearCurlDownload) and uses {@link mergeCurlDownloads} instead so a clearing deletion actually sticks. */
+function mergePairs<V>(disk: Array<[string, V]>, mem: Array<[string, V]>, atLoad?: ReadonlyMap<string, V>): Array<[string, V]> {
+  const merged = new Map(disk)
+  for (const [key, value] of mem) {
+    if (atLoad && merged.has(key) && atLoad.get(key) === value) continue
+    merged.set(key, value)
+  }
+  return Array.from(merged.entries())
 }
 
 /** Merge monotonically increasing counters so stale hook processes cannot lower an occurrence. */
@@ -625,8 +696,8 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     files: Array.from(byPath.values()),
     hintsShown: Array.from(hintsByScope.values()),
     scheduledPromptCounts: mergeMaxNumberPairs(disk.scheduledPromptCounts ?? [], mem.scheduledPromptCounts ?? []),
-    webFetches: mergePairs(disk.webFetches, mem.webFetches),
-    bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs),
+    webFetches: mergePairs(disk.webFetches, mem.webFetches, _pairsAtLoad.webFetches),
+    bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs, _pairsAtLoad.bashOutputs),
     curlDownloads: mergeCurlDownloads(disk.curlDownloads, mem.curlDownloads),
     fileLineRanges,
     readRangeEvasion: mergeReadRangeEvasion(diskRangeEvasion, memRangeEvasion),
@@ -638,8 +709,8 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     bashReruns: Array.from(new Set([...(disk.bashReruns ?? []), ...(mem.bashReruns ?? [])])),
     pendingLargeFileHints: mergePendingLargeFileHints(disk.pendingLargeFileHints ?? [], mem.pendingLargeFileHints ?? []),
     bashStartCwds: mergeBashStartCwds(disk.bashStartCwds ?? [], mem.bashStartCwds ?? []),
-    grepQueries: mergePairs(disk.grepQueries ?? [], mem.grepQueries ?? []),
-    globQueries: mergePairs(disk.globQueries ?? [], mem.globQueries ?? []),
+    grepQueries: mergePairs(disk.grepQueries ?? [], mem.grepQueries ?? [], _pairsAtLoad.grepQueries),
+    globQueries: mergePairs(disk.globQueries ?? [], mem.globQueries ?? [], _pairsAtLoad.globQueries),
     outstandingAgentSpawns: mergeOutstandingAgentSpawns(disk.outstandingAgentSpawns ?? [], mem.outstandingAgentSpawns ?? []),
     // An accumulating collection, so union rather than pick a winner: two hook processes can each see a screenshot the other never did. Disk first, then mem, so the order stays oldest-to-newest and the cap evicts the oldest -- the same policy recordSeenImage applies in memory, applied again here because a union of two capped lists can exceed the cap.
     seenImageHashes: mergeSeenImageHashes(disk.seenImageHashes ?? [], mem.seenImageHashes ?? []),
@@ -758,6 +829,7 @@ export function loadSessionState(sessionId: string): void {
   const p = sessionPath(sessionId)
   const disk = (p ? readDiskState(p) : null) ?? EMPTY_SESSION
   const pending = sessionId ? _pendingUnsavedBySession.get(sessionId) : undefined
+  _pairsAtLoad = { webFetches: new Map(disk.webFetches), bashOutputs: new Map(disk.bashOutputs), grepQueries: new Map(disk.grepQueries ?? []), globQueries: new Map(disk.globQueries ?? []) }
   importSessionState(pending ? capFiles(mergeSessionState(disk, pending), MAX_FILES) : disk)
   applySessionCompaction(sessionId)
 }
@@ -799,7 +871,7 @@ export function saveSessionState(sessionId: string): void {
       // Defense-in-depth backstop, not the primary control: individual fields (e.g. recordOutstandingAgentSpawn in session.ts) redact at their own write sites, but CLAUDE.arch.md documents that this file is the one place a *new* SerializedSession field does not automatically inherit redaction -- relying on every future field's author to remember a redactSecrets() call is exactly the gap that shipped outstandingAgentSpawns unredacted. Sweeping the fully-serialized JSON here, at the sole place this state ever reaches disk, means a future field is covered whether or not its author remembered. Fail-safe like storeBlob(): if redaction itself throws, skip this write rather than risk persisting unredacted content -- the next successful save still merges from disk.
       let json: string
       try {
-        json = redactSerializedJson(JSON.stringify(merged)).text
+        json = redactSerializedJson(JSON.stringify({ ...merged, files: merged.files.map(stripInProcessFields) })).text
       } catch {
         return true
       }

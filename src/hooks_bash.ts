@@ -6,7 +6,7 @@ import { leadWithCommand, docSectionHint, fileSubject, nameSubject, quotedArg, q
 import { contextOutput, denyOutput, passOutput, getCwd } from './hooks_common.js'
 import { applyHintTracking, classifyBashHint, meetsSavingsFloor, logSuppressedDetection } from './hint_stats.js'
 import type { HookOutput } from './types.js'
-import { getBashOutputId, getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileReadThisSession } from './session.js'
+import { getBashOutputId, getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
 import { resolveIndexPath, displaySafePath, hostPathOfTypedPath, isFileAtIndexKey } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
@@ -40,6 +40,9 @@ import {
   extractCommand,
   detectUnbalancedShellSyntax,
   commandHead,
+  CD_PREFIX_RE,
+  PWSH_LOCATION_PREFIX_RE,
+  stripPwshLocationHead,
 } from './hooks_bash_commands.js'
 
 import {
@@ -90,6 +93,7 @@ import {
   isCompressibleSingleCommand,
   classifyCatPath,
   compressionOptedOut,
+  hasShellStateStatement,
 } from './bash_extractors.js'
 import { countTextLines, SLICE_ESTIMATE_SCAN_CAP_BYTES } from './hooks_read_slice.js'
 import { findShellSafetyViolation } from './write_guards.js'
@@ -135,6 +139,9 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   if (compressionOptedOut(rawCmd)) return null
   // VS Code's run_in_terminal runs the command in whatever shell the user's terminal uses, and its payload does not say which one, so no quoting of the wrapped command is safe in every one of them: the command is never rewritten there.
   if (event.raw['_tg_harness'] === 'vscode') return null
+  // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
+  const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
+  if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
   // No usable shell to run the wrapper under (Windows with no Git-Bash): leave the command to run normally in the harness bash, uncompressed, rather than wrapping it into a cmd.exe execution. Off Windows the only wrapper built is quoted for bash, which the PowerShell tool does not run.
   if (isPwshHarness(event) ? !canRunPowerShell() : isPs(event) || !canRunWrappedShell()) return null
 
@@ -159,7 +166,7 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
     if (hasBareBackground(cmd)) return null
     filterName = 'passthrough'
   } else {
-    const gateCmd = stripTrailingStderrRedirect(cmd)
+    const gateCmd = stripTrailingStderrRedirect(cdHead === '' ? cmd : stripCommandPrefix(rawCmd.slice(cdHead.length)))
     // A package-manager script is looked up in the directory the command runs in, where preBashHandlerInner keys its cached output, not the hook's cwd a cd prefix leaves behind: a workspace's packages can name different runners for one `npm test`.
     const detected = detectFromCommand(gateCmd, commandRunDir(rawCmd, getCwd(event) ?? null) ?? undefined)
     if (detected !== null) {
@@ -176,17 +183,18 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
 
   if (isPwshHarness(event)) {
     // For PowerShell harnesses on Windows (Codex, Copilot CLI), avoid shell quoting pitfalls (backslashes, quotes, operators) by using base64. Skip wrapping if the base64 representation does not round-trip exactly.
-    const b64 = Buffer.from(rawCmd, 'utf8').toString('base64')
-    if (Buffer.from(b64, 'base64').toString('utf8') !== rawCmd) return null
+    const body = rawCmd.slice(cdHead.length)
+    const b64 = Buffer.from(body, 'utf8').toString('base64')
+    if (Buffer.from(b64, 'base64').toString('utf8') !== body) return null
 
-    const wrapped = `token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} --shell pwsh --cmd-b64 ${b64}`
+    const wrapped = `${cdHead}token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} --shell pwsh --cmd-b64 ${b64}`
     // Guard against Windows CreateProcess 32,767 character command-line limit
     if (wrapped.length > 24000) return null
 
     return counted(shellRewrite(event, 'shell-wrap', rawCmd, wrapped))
   }
 
-  const wrapped = `token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} -c ${shellQuoteSingle(rawCmd)}`
+  const wrapped = `${cdHead}token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} -c ${shellQuoteSingle(rawCmd.slice(cdHead.length))}`
   // A heredoc script can run to kilobytes, and single-quoting spends four characters on each quote it holds; past the same ceiling the pwsh branch keeps, the refusal is the safer answer than a command line Windows may cut.
   if (cap !== undefined && wrapped.length > 24000) return null
   return counted(shellRewrite(event, 'shell-wrap', rawCmd, wrapped))
@@ -233,7 +241,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       `Safety violation (${violation.rule}) at line ${violation.line}, column ${violation.column}, token ${JSON.stringify(violation.token)}: ${violation.message}`,
     ))
   }
-  const cmd = stripCommandPrefix(rawCmd)
+  const cmd = stripCommandPrefix(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // Only a stripped `cd` moves the directory a relative path resolves against; a stripped assignment or subshell group does not, though a `cd` inside the group does.
   const grouped = stripGroupAndExports(rawCmd)
   const cdStripped = stripCdPrefix(grouped) !== grouped
@@ -777,7 +785,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       markHintShown('cli_repeat::' + cliKey)
       notes.push('You already ran this exact `token-goat ' + tgRead.sub + '` query earlier this session — check your context above before re-running it.')
     }
-    if (tgRead.filePath !== null && wasFileReadThisSession(tgRead.filePath) && !wasHintShown('file_read_covered::' + quotedArg(tgRead.filePath))) {
+    if (tgRead.filePath !== null && wasFileFullyReadThisSession(tgRead.filePath) && !wasHintShown('file_read_covered::' + quotedArg(tgRead.filePath))) {
       markHintShown('file_read_covered::' + quotedArg(tgRead.filePath))
       notes.push(sentenceStart(fileSubject('', displaySafePath(tgRead.filePath))) + ' was already fully read via the Read tool this session — that content may already cover this.')
     }
@@ -812,7 +820,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // A cached prior run wins: recall it instead of re-running (and re-compressing). Guard on the content blob and its freshness — a pruned id would make `bash-output <id>` error, and a stale fingerprint means the source changed since the output was cached.
   const entryRaw = outputId !== null ? getBashOutput(outputId) : null
   const entry = entryRaw !== null && !isBashEntryStale(entryRaw, cmd, runDir) ? entryRaw : null
-  if (outputId !== null && entry !== null && recallWorthShowing(outputId, entry)) {
+  const recallable = entry !== null && cachedRunCoversCommand(entry.command, cmd)
+  if (outputId !== null && recallable && recallWorthShowing(outputId, entry)) {
     const bytes = entry.sizeBytes
     recordStat('bash_compress:recall', bytes, savedTokensFromBytes(bytes))
     return contextOutput(buildRecallHint(cmd, outputId))

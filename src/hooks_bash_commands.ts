@@ -34,7 +34,15 @@ import {
 import type { HookEvent } from './hook_registry.js'
 import type { WriteScope } from './shell_writes.js'
 
-const CD_PREFIX_RE = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)[ \t]*(?:&&|;|\r?\n)\s*)+/
+export const CD_PREFIX_RE = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)[ \t]*(?:&&|;|\r?\n)\s*)+/
+
+// The location heads of a PowerShell line: `cd`, `sl` and `Set-Location`. A `;` or newline head runs in every PowerShell; a `&&` head fails there with or without a wrapper.
+export const PWSH_LOCATION_PREFIX_RE = /^(?:(?:cd|sl|Set-Location)\s+(?:"[^"]*"|'[^']*'|\S+)[ \t]*(?:&&|;|\r?\n)\s*)+/i
+
+/** `rawCmd` without its leading PowerShell location head, or `rawCmd` itself when it has none. */
+export function stripPwshLocationHead(rawCmd: string): string {
+  return rawCmd.replace(PWSH_LOCATION_PREFIX_RE, '').trim() || rawCmd
+}
 
 // A value that expands to nothing but itself: bare word characters, or a quote holding no `$`, backtick or backslash. Anything else (`$(cmd)`, `$VAR`, a backtick) can run or read something, so it is not peeled.
 const EXPORT_VALUE = String.raw`(?:[\w./:@%+,=-]*|"[^"$\`\\\r\n]*"|'[^'\r\n]*')`
@@ -609,19 +617,23 @@ export function isWholeFileDump(cmd: string, extractedPath: string): boolean {
 /** Unwrap a `token-goat compress -c "<cmd>"` wrapper command to find the underlying command being executed. Used by the post-hook to key the bash output cache on the original command — identical to the hash the pre-hook computed before the rewrite. Returns null for any non-wrapper command. */
 export function unwrapCompressCommand(executed: string): string | null {
   const t = executed.trim()
-  if (!/^(?:token-goat|tg)\s+compress\b/.test(t)) return null
+  // The leading `cd DIR &&` run stays outside the wrapper, so it goes back in front of the command the wrapper ran.
+  const head = (t.match(CD_PREFIX_RE) ?? t.match(PWSH_LOCATION_PREFIX_RE))?.[0] ?? ''
+  const wrapper = t.slice(head.length)
+  if (!/^(?:token-goat|tg)\s+compress\b/.test(wrapper)) return null
   let argv: string[]
   try {
-    argv = shlexSplit(t)
+    argv = shlexSplit(wrapper)
   } catch {
     return null
   }
   for (let i = 0; i + 1 < argv.length; i++) {
     const tok = argv[i]
-    if (tok === '-c' || tok === '--cmd') return argv[i + 1] ?? null
+    const next = argv[i + 1]
+    if (tok === '-c' || tok === '--cmd') return next === undefined ? null : head + next
     if (tok === '--cmd-b64') {
       try {
-        return Buffer.from(argv[i + 1] ?? '', 'base64').toString('utf8')
+        return head + Buffer.from(next ?? '', 'base64').toString('utf8')
       } catch {
         return null
       }
@@ -635,6 +647,8 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
   let inSingle = false
   let inDouble = false
   let i = 0
+  // Open groups: 'dq' is a `$(` begun inside double quotes, which resumes them at its `)`
+  const substStack: Array<'dq' | 'paren' | 'case'> = []
 
   // State machine: track whether we're inside single or double quotes
   while (i < cmd.length) {
@@ -653,6 +667,13 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
       // Inside double quotes: " toggles unless it's escaped with \
       if (ch === '\\' && i + 1 < cmd.length) {
         // Skip the next character (it's escaped)
+        i += 2
+        continue
+      }
+      // A `$(` inside double quotes starts a substitution whose body is shell text, with its own quotes
+      if (ch === '$' && cmd[i + 1] === '(' && cmd[i + 2] !== '(') {
+        substStack.push('dq')
+        inDouble = false
         i += 2
         continue
       }
@@ -681,6 +702,45 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
         j++
       }
       i = j
+      continue
+    }
+
+    // `case ... in` opens a clause list that `esac` closes, and inside it a `)` ends a pattern rather than the group around it. Only a keyword in command position counts, so `echo case` is an argument.
+    const atCommandStart = (): boolean => {
+      let j = i - 1
+      while (j >= 0 && (cmd[j] === ' ' || cmd[j] === '\t')) j--
+      return j < 0 || '(;&|\n{'.includes(cmd[j] ?? '')
+    }
+    const wordAt = (kw: string): boolean => cmd.startsWith(kw, i) && !/\w/.test(cmd[i - 1] ?? '') && !/\w/.test(cmd[i + kw.length] ?? '')
+    if (wordAt('case') && atCommandStart()) {
+      substStack.push('case')
+      i += 4
+      continue
+    }
+    if (wordAt('esac') && atCommandStart() && substStack[substStack.length - 1] === 'case') {
+      substStack.pop()
+      i += 4
+      continue
+    }
+
+    // `$(` and `(` open a group; each `)` closes the innermost, resuming double quotes when it is a 'dq' one
+    if (ch === '$' && cmd[i + 1] === '(') {
+      substStack.push('paren')
+      i += 2
+      continue
+    }
+    if (ch === '(') {
+      substStack.push('paren')
+      i++
+      continue
+    }
+    if (ch === ')') {
+      if (substStack[substStack.length - 1] === 'case') {
+        i++
+        continue
+      }
+      if (substStack.pop() === 'dq') inDouble = true
+      i++
       continue
     }
 
@@ -809,7 +869,7 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
   if (inSingle) {
     return 'an unclosed single quote'
   }
-  if (inDouble) {
+  if (inDouble || substStack.includes('dq')) {
     return 'an unclosed double quote'
   }
 

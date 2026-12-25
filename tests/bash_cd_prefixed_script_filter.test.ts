@@ -107,8 +107,8 @@ describe('a cd-prefixed package script is matched to a filter through the packag
   it('the pre hook wraps each package test run under the runner that package names', async () => {
     const { root, pkgA } = workspace()
     const sid = newSession()
-    expect(await wrapped(sid, root, 'cd packages/a && npm test')).toBe("token-goat compress -f jest --timeout 600 -c 'cd packages/a && npm test'")
-    expect(await wrapped(sid, root, 'cd packages/b && npm test')).toBe("token-goat compress -f vitest --timeout 600 -c 'cd packages/b && npm test'")
+    expect(await wrapped(sid, root, 'cd packages/a && npm test')).toBe("cd packages/a && token-goat compress -f jest --timeout 600 -c 'npm test'")
+    expect(await wrapped(sid, root, 'cd packages/b && npm test')).toBe("cd packages/b && token-goat compress -f vitest --timeout 600 -c 'npm test'")
     // Positive control: with no cd, the hook's own cwd is where the script runs, so it still decides.
     expect(await wrapped(sid, pkgA, 'npm test')).toBe("token-goat compress -f jest --timeout 600 -c 'npm test'")
   })

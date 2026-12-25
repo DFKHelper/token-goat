@@ -66,6 +66,11 @@ async function partialRead(sid: string, filePath: string): Promise<void> {
   await asHook(sid, () => postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: filePath, offset: 50, limit: 15 }, sessionId: sid, agentId: undefined, raw: { tool_response: { type: 'text', file: { filePath, content: window.join('\n'), numLines: window.length, startLine: 50, totalLines: LINES.length } } } }))
 }
 
+async function fullRead(sid: string, filePath: string): Promise<void> {
+  expect((await asHook(sid, () => preReadHandler({ eventName: 'pre_tool_use', toolName: 'Read', toolInput: { file_path: filePath }, sessionId: sid, agentId: undefined, raw: {} }))).hookType).not.toBe('deny')
+  await asHook(sid, () => postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: filePath }, sessionId: sid, agentId: undefined, raw: { tool_response: { type: 'text', file: { filePath, content: LINES.join('\n'), numLines: LINES.length, startLine: 1, totalLines: LINES.length } } } }))
+}
+
 function text(result: HookOutput): string {
   return result.hookType === 'context' ? result.context : ''
 }
@@ -97,7 +102,7 @@ describe('a cd-prefixed token-goat surgical read is keyed on the file the cd lan
     // Positive control: a Read of the file the command names is still reported.
     const readSub = newSession()
     const subFile = normalizePath(path.join(sub, 'x.ts'))
-    await partialRead(readSub, subFile)
+    await fullRead(readSub, subFile)
     const hint = await pre(readSub, root, 'cd sub && token-goat read x.ts::foo')
     expect(hint).toContain(READ_NOTE)
     expect(hint).toContain(subFile)

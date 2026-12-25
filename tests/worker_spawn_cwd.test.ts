@@ -58,6 +58,7 @@ describe('startDetachedWorker working directory', () => {
     expect(opts.cwd).toBe(os.tmpdir())
     expect(opts.cwd).not.toBe(process.cwd())
     expect(opts.env?.['TG_WORKER_DATA_DIR']).toBe(dataDir)
+    expect(opts.env?.['TOKEN_GOAT_DATA_DIR']).toBe(dataDir)
   })
 
   // A spawn into a directory that does not exist starts nothing, so a stale TEMP must not cost the user their worker.

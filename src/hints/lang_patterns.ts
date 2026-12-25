@@ -63,7 +63,7 @@ const MANIFEST_BASENAME_PATTERNS: ReadonlyArray<RegExp> = [
   /^tsconfig(\..+)?\.json$/i,
 ]
 
-/** Build output directory segment names (lowercased). pre_read denies any path whose segments contain one of these names. node_modules is already handled in hooks_read.ts — excluded here to avoid a duplicate deny with a different message. */
+/** Build output directory segment names (lowercased). pre_read denies any path whose segments contain one of these names, except `pkg` without an `<os>_<arch>` folder below it. node_modules is already handled in hooks_read.ts — excluded here to avoid a duplicate deny with a different message. */
 const BUILD_DIR_NAMES: ReadonlySet<string> = new Set([
   'dist',
   'target',
@@ -79,6 +79,9 @@ const BUILD_DIR_NAMES: ReadonlySet<string> = new Set([
   'pkg',
   'obj',
 ])
+
+/** Go's compiled package archive folder names, e.g. `linux_amd64`, that sit under `pkg/`. */
+const GO_PKG_ARCH_DIR = /^[a-z0-9]+_[a-z0-9]+$/i
 
 /** Extensions that are always generated and never useful to read. Note: .map (source maps) and .d.ts (type declarations) are only generated inside build/dist dirs; they are handled by isGeneratedFile() rather than by an unconditional extension check. */
 const ALWAYS_GENERATED_EXTS: ReadonlySet<string> = new Set([
@@ -184,7 +187,10 @@ export function isInBuildDir(filePath: string): boolean {
   // Check all segments except the last (filename).
   for (let i = 0; i < segments.length - 1; i++) {
     const seg = segments[i]
-    if (seg !== undefined && BUILD_DIR_NAMES.has(seg.toLowerCase())) return true
+    if (seg === undefined || !BUILD_DIR_NAMES.has(seg.toLowerCase())) continue
+    // A plain `pkg/` folder is Go source; only the compiled `pkg/<os>_<arch>/` archive folder is build output.
+    if (seg.toLowerCase() === 'pkg' && !(i + 1 < segments.length - 1 && GO_PKG_ARCH_DIR.test(segments[i + 1] ?? ''))) continue
+    return true
   }
   return false
 }

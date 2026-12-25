@@ -8,6 +8,7 @@ import { YAML11_SCHEMA, dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
 import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type WiredHookEntry, refreshHookPointer, splitHookCommand } from '../native_hook.js'
 import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
+import { displaySafeText } from '../paths.js'
 import { UnquotablePathError } from '../process_util.js'
 import {
   atomicWriteBytes,
@@ -392,7 +393,8 @@ export function installHermes(): HermesInstallResult {
 function removeCreatedFile(file: string): boolean {
   if (!hasCreatedConfig(file)) return false
   const removed = fs.existsSync(file) && removeFileInScope(file)
-  takeCreatedConfig(file)
+  // The created record stays while the file is there, so a retry after a refused delete still removes it.
+  if (!fs.existsSync(file)) takeCreatedConfig(file)
   return removed
 }
 
@@ -422,6 +424,13 @@ function removePluginCache(pluginDir: string): boolean {
   return removed
 }
 
+/** Leave every backup of an unrestored config in place and name them on stderr, so the user can put the original back by hand. */
+function keepConfigBackups(configPath: string): void {
+  const kept = createdBackupsFor(configPath).filter((b) => fs.existsSync(b))
+  if (kept.length === 0) return
+  process.stderr.write(`Hermes config ${displaySafeText(configPath)} was not restored to its pre-install bytes; uninstall kept its backups: ${kept.map(displaySafeText).join(', ')}\n`)
+}
+
 /** Remove the Hermes integration. config.yaml returns to its pre-install bytes only when it still holds exactly what install wrote; otherwise only token-goat's entries are stripped, so keys the user added after install stay. */
 export function uninstallHermes(): boolean {
   const paths = hermesPaths()
@@ -430,10 +439,12 @@ export function uninstallHermes(): boolean {
     : createdBackupsFor(paths.configPath).find((b) => fs.existsSync(b))
   const current = fs.existsSync(paths.configPath) ? readConfigText(paths.configPath) : undefined
   let configChanged = false
+  let configRestored = false
   if (backup !== undefined && current !== undefined && current === installedConfigText(paths, backup)) {
     const restored = fs.readFileSync(backup)
     configChanged = !restored.equals(Buffer.from(current, 'utf8'))
     atomicWriteBytes(paths.configPath, restored)
+    configRestored = true
   } else if (fs.existsSync(paths.configPath)) {
     const config = readConfig(paths.configPath)
     const ours = tokenGoatEntries(paths.configPath, config, paths.shimPath)
@@ -450,7 +461,9 @@ export function uninstallHermes(): boolean {
   removeHookShimPointer([paths.shimPath])
   const yamlRemoved = removeCreatedFile(paths.pluginYamlPath)
   const initRemoved = removeCreatedFile(paths.pluginInitPath)
-  removeCreatedBackups(paths.configPath)
+  // A config that was not restored keeps its backups: the first one holds the user's pre-install bytes, the only copy once the config is stripped.
+  if (backup !== undefined && !configRestored) keepConfigBackups(paths.configPath)
+  else removeCreatedBackups(paths.configPath)
   const cacheRemoved = removePluginCache(paths.pluginDir)
   removeCreatedTree([paths.configPath, paths.pluginDir, path.dirname(paths.shimPath)])
   return configChanged || shimRemoved || yamlRemoved || initRemoved || cacheRemoved

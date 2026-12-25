@@ -68,14 +68,38 @@ function devShmCwdDataDir(): string | undefined {
   }
   if (!isUnderDevShm(cwd)) return undefined
 
+  const dir = devShmEphemeralDir()
+  return devShmDirUsable(dir) ? dir : undefined
+}
+
+function devShmEphemeralDir(): string {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
   return path.join('/dev/shm', `token-goat-ephemeral-${uid}`)
 }
 
-function defaultDataDir(): string {
-  const ephemeral = devShmCwdDataDir()
-  if (ephemeral !== undefined) return ephemeral
+type DevShmStat = { isDirectory: () => boolean; isSymbolicLink: () => boolean; mode: number; uid: number }
 
+/** Absent, or a real directory this user owns with no group or other write bit; decided from lstat alone. */
+// limit: a link made after this check is not seen; revisit-when: ensureDataDirPrivate re-checks after mkdir
+export function devShmDirUsable(
+  dir: string,
+  lstat: (p: string) => DevShmStat = fs.lstatSync,
+  ownUid: number | undefined = process.getuid?.(),
+): boolean {
+  let st: DevShmStat
+  try {
+    st = lstat(dir)
+  } catch (err) {
+    return err instanceof Error && 'code' in err && err.code === 'ENOENT'
+  }
+  return st.isDirectory() && !st.isSymbolicLink() && st.uid === ownUid && (st.mode & 0o022) === 0
+}
+
+function defaultDataDir(): string {
+  return devShmCwdDataDir() ?? platformDataDir()
+}
+
+function platformDataDir(): string {
   const explicit = process.env['TOKEN_GOAT_DATA_DIR']?.trim()
   if (explicit) {
     return path.resolve(explicit)

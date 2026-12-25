@@ -10,15 +10,16 @@ import { registerHook, type HookEvent } from './hook_registry.js'
 import type * as EditNearMiss from './edit_near_miss.js'
 import { buildLineIndex, offsetToLine } from './languages/common.js'
 import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, unwrapCompressCommand, writeScopeFor } from './hooks_bash_commands.js'
+import { forgetPersistedLineRangeReads } from './hooks_bash_post.js'
 import { noteFailedVerificationHandler } from './hooks_verification.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
-import { contextOutput, getCwd, getFilePath, getToolInput, getToolName, passOutput, resolveEventPath } from './hooks_common.js'
+import { contextOutput, getCwd, getFilePath, getReadTarget, getToolInput, getToolName, isReadEvent, passOutput, resolveEventPath } from './hooks_common.js'
 import { displaySafeText, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { readDenial } from './read_deny.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, isWithinQuietHours } from './util.js'
 import { sessionSidecarPath } from './session_store.js'
-import { takeBashStartCwd } from './session.js'
+import { takeBashStartCwd, unrecordFailedRead } from './session.js'
 import { diagnoseSqlFailure } from './session_store_schema.js'
 import { recordStat } from './stats.js'
 import { classifyToolError } from './tool_error_class.js'
@@ -388,8 +389,28 @@ export async function postToolUseFailureWithExtras(event: HookEvent, now: number
   return withExtraLines(base, slot.lines)
 }
 
+/** A failed Read delivered no text, so the read the pre-hook booked for it is taken back: a later ranged read is not refused as already served. */
+function unbookFailedRead(event: HookEvent): void {
+  if (!isReadEvent(event)) return
+  const filePath = getReadTarget(event)
+  if (filePath === undefined) return
+  unrecordFailedRead(filePath)
+}
+
+/** A failed shell command showed the model no lines, so any line range the pre-hook recorded for it comes back out, as for a persisted output. */
+function unbookFailedBashRange(event: HookEvent): void {
+  if (getToolName(event) !== 'Bash') return
+  const command = getToolInput(event)['command']
+  if (typeof command !== 'string') return
+  const cwd = getCwd(event) ?? null
+  const { rawCmd, cmd } = resolveBashCall(command, cwd)
+  forgetPersistedLineRangeReads(rawCmd, cmd, cwd)
+}
+
 function adviseOnFailure(event: HookEvent, slot: AdviceSlot, now: number): HookOutput {
   try {
+    unbookFailedRead(event)
+    unbookFailedBashRange(event)
     const errorText = extractFailureText(event.raw)
     if (errorText === '') return passOutput()
 

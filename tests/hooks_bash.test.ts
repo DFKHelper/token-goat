@@ -499,8 +499,13 @@ describe('postBashHandler', () => {
 })
 
 describe('pipe/redirect-insensitive cache keying', () => {
+  // A test-run or build entry is recalled only when its git fingerprint is known; the canned state gives every row one.
   beforeEach(() => {
     clearModuleCaches()
+    gitSeam.canned = cannedGit()
+  })
+  afterEach(() => {
+    gitSeam.canned = null
   })
 
   it('pipe variant hits cache: same jest command with narrower head filter', async () => {
@@ -510,10 +515,10 @@ describe('pipe/redirect-insensitive cache keying', () => {
     const largeOutput = 'PASSED tests/unit/foo.test.js\n'.repeat(200)
 
     // Post: run with first pipe variant
-    await postBashHandler(makePostBashEvent(firstCmd, largeOutput))
+    await postBashHandler(makePostBashEvent(firstCmd, largeOutput, process.cwd()))
 
     // Pre: run with different pipe variant — should hit cache
-    const result = preBashHandler(makeBashEvent(secondCmd))
+    const result = preBashHandler(makeBashEvent(secondCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
@@ -527,10 +532,10 @@ describe('pipe/redirect-insensitive cache keying', () => {
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
     // Post: run with redirect
-    await postBashHandler(makePostBashEvent(firstCmd, largeOutput))
+    await postBashHandler(makePostBashEvent(firstCmd, largeOutput, process.cwd()))
 
     // Pre: run with redirect + tail — should hit cache
-    const result = preBashHandler(makeBashEvent(secondCmd))
+    const result = preBashHandler(makeBashEvent(secondCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
@@ -739,12 +744,57 @@ describe('preBashHandler — unbalanced shell quoting false positives (detectUnb
     expect(result.hookType).toBe('pass')
   })
 
+  // HAND-DERIVED: valid bash. The case pattern's `)` closes the double-quoted substitution, which then must not leave the apostrophe in "it's" open.
+  it('does not false-positive on a case clause with a quote inside a double-quoted substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(case x in a) echo "it\'s";; esac)"'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  // HAND-DERIVED: `case` as an argument is not a clause list, so the substitution still closes at its `)`.
+  it('does not let a case word that is an argument hide a real unclosed quote', () => {
+    expect(preBashHandler(makeBashEvent('echo "$(echo case)"')).hookType).toBe('pass')
+    const result = preBashHandler(makeBashEvent('echo "$(case x in a) echo "unterminated;; esac)"'))
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') expect(result.context).toContain('unclosed double quote')
+  })
+
+  // HAND-DERIVED: valid bash. A backtick substitution holds its own quoting, and its apostrophe sits inside double quotes.
+  it('does not false-positive on a backtick substitution with a quoted apostrophe', () => {
+    const result = preBashHandler(makeBashEvent('echo `echo "it\'s"`'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  // HAND-DERIVED: valid bash. A comment line inside a multi-line substitution is text to the shell, apostrophe and all.
+  it('does not false-positive on an apostrophe in a comment line inside a multi-line substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(\n# don\'t quote this\necho x\n)"'))
+    expect(result.hookType).toBe('pass')
+  })
+
   it('still flags a genuinely unclosed double quote', () => {
     const result = preBashHandler(makeBashEvent('echo "unterminated'))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('unclosed double quote')
     }
+  })
+
+  // HAND-DERIVED: a heredoc inside a double-quoted command substitution; a quote in its body is literal text.
+  it('does not false-positive on a heredoc body inside a double-quoted command substitution', () => {
+    const result = preBashHandler(makeBashEvent(`git commit -m "$(cat <<'EOF'
+fix the 5" gap
+EOF
+)"`))
+    expect(result.hookType).toBe('pass')
+  })
+
+  it('does not false-positive on a nested quoted string inside a double-quoted substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(echo "inner")"'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  it('does not false-positive on an arithmetic shift inside a double-quoted substitution', () => {
+    const result = preBashHandler(makeBashEvent('echo "$(echo $((1 << 2)))"'))
+    expect(result.hookType).toBe('pass')
   })
 
   it('still flags a genuinely unclosed single quote', () => {
@@ -964,8 +1014,13 @@ describe('preBashHandler — subshell group stripping', () => {
 })
 
 describe('preBashHandler — cat source file recall', () => {
+  // A test-run entry is recalled only when its git fingerprint is known; the canned state gives it one.
   beforeEach(() => {
     clearModuleCaches()
+    gitSeam.canned = cannedGit()
+  })
+  afterEach(() => {
+    gitSeam.canned = null
   })
 
   it('emits token-goat read suggestion when cat output is cached', async () => {
@@ -979,7 +1034,7 @@ describe('preBashHandler — cat source file recall', () => {
       toolInput: { command: cmd },
       sessionId: 's',
       agentId: undefined,
-      raw: { tool_response: largeOutput },
+      raw: { tool_response: largeOutput, cwd: process.cwd() },
     })
 
     // Pre handler should emit the tailored recall message
@@ -989,7 +1044,7 @@ describe('preBashHandler — cat source file recall', () => {
       toolInput: { command: cmd },
       sessionId: 's',
       agentId: undefined,
-      raw: {},
+      raw: { cwd: process.cwd() },
     })
 
     expect(result.hookType).toBe('context')
@@ -3085,6 +3140,51 @@ describe('preBashHandler — stale cache recall by fingerprint (M44 regression)'
   })
 })
 
+describe('preBashHandler — cached recall covers only what it ran', () => {
+  beforeEach(() => {
+    clearModuleCaches()
+  })
+
+  it('does not recall a cached tail of a command as the output of the full command', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'tg-c5-tail-'))
+    writeFileSync(join(tmpDir, 'requirements.txt'), 'requests==2.0.0\n')
+    gitSeam.canned = cannedNoRepository()
+    try {
+      const largeOutput = 'requests==2.0.0\n'.repeat(100)
+      await postBashHandler(makePostBashEvent('pip freeze | tail -5', largeOutput, tmpDir))
+
+      // The same tail is still recalled, so the cached entry is live.
+      const tailAgain = preBashHandler(makeBashEvent('pip freeze | tail -5', tmpDir))
+      expect(tailAgain.hookType === 'context' ? tailAgain.context : '').toContain('is cached')
+
+      // Five lines of the run are not the whole run: the full command must not be told its output is cached.
+      const full = preBashHandler(makeBashEvent('pip freeze', tmpDir))
+      expect(full.hookType === 'context' ? full.context : '').not.toContain('is cached')
+    } finally {
+      gitSeam.canned = null
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not recall a cached build run outside git, which stores no fingerprint to check', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'tg-c5-nogit-'))
+    gitSeam.canned = cannedNoRepository()
+    try {
+      await postBashHandler(makePostBashEvent('npm run build', 'built dist/app.js\n'.repeat(100), tmpDir))
+      // Before any edit: a build run outside git has no fingerprint, so its freshness is unknown and it is not recalled.
+      const before = preBashHandler(makeBashEvent('npm run build', tmpDir))
+      expect(before.hookType === 'context' ? before.context : '').not.toContain('is cached')
+      // An edit after the run: nothing in the cache records it, so the rerun must run again.
+      writeFileSync(join(tmpDir, 'index.js'), 'module.exports = 2\n')
+      const rerun = preBashHandler(makeBashEvent('npm run build', tmpDir))
+      expect(rerun.hookType === 'context' ? rerun.context : '').not.toContain('is cached')
+    } finally {
+      gitSeam.canned = null
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('preBashHandler/postBashHandler — scoped git status/diff --stat recall (Bug D regression)', () => {
   beforeEach(() => {
     clearModuleCaches()
@@ -3312,6 +3412,29 @@ describe('extractCurlDownload', () => {
 
   it('returns null for curl with auth and -o', () => {
     expect(extractCurlDownload('curl -H "Authorization: Bearer tok" https://example.com -o /tmp/out')).toBeNull()
+  })
+
+  // HAND-DERIVED: a request that sends data or changes state, in the attached and long spellings curl also accepts; a repeat is never a recall.
+  it.each([
+    'curl -XPOST https://example.com/api -o out.json',
+    'curl --json payload https://example.com/api -o out.json',
+    'curl -T up.txt https://example.com/api -o out.json',
+    'curl --upload-file up.txt https://example.com/api -o out.json',
+  ])('returns null for a state-changing request: %s', (cmd) => {
+    expect(extractCurlDownload(cmd)).toBeNull()
+  })
+
+  // HAND-DERIVED: a local server answers differently after each change to it, so its response is never recalled.
+  it.each([
+    'curl -o out.json http://localhost:3000/api',
+    'curl -o out.json http://127.0.0.1:8080/api',
+    'curl -o out.json http://[::1]:3000/api',
+  ])('returns null for a loopback request: %s', (cmd) => {
+    expect(extractCurlDownload(cmd)).toBeNull()
+  })
+
+  it('still records a remote host whose name only starts with localhost', () => {
+    expect(extractCurlDownload('curl -o out.json http://localhost.example.com/api')?.url).toBe('http://localhost.example.com/api')
   })
 
   // A URL is a perfectly ordinary thing to put in a Referer or User-Agent header, and neither makes the request unsafe to cache, so curlHasUnsafeFlags lets these through. Reading the target as "first https:// in the string" then picked the header's URL instead of the file being downloaded -- so two different downloads got the same key and the second was refused as already done. Each case below names the URL that curl actually fetches.
@@ -3595,6 +3718,13 @@ describe('preBashHandler — token-goat CLI surgical-read dedup', () => {
 
   it('does not cross-reference an unrelated file', () => {
     recordFileRead('src/other.ts')
+    const result = preBashHandler(makeBashEvent('token-goat read "src/foo.ts::bar"'))
+    expect(result.hookType).toBe('pass')
+  })
+
+  it('does not call a file read only in part fully read', () => {
+    // A ranged Read books a partial read (isFullRead false); the note says the whole file was read, so it must not appear.
+    recordFileRead(resolveIndexPath('src/foo.ts'), false)
     const result = preBashHandler(makeBashEvent('token-goat read "src/foo.ts::bar"'))
     expect(result.hookType).toBe('pass')
   })
@@ -3937,8 +4067,13 @@ describe('preBashHandler — SQL file cat hint', () => {
 
 // Regression (e3fb46e): redirect to a quoted filename must be stripped for cache keying
 describe('postBashHandler — redirect to quoted filename is stripped for cache keying', () => {
+  // A build entry is recalled only when its git fingerprint is known; the canned state gives it one.
   beforeEach(() => {
     clearModuleCaches()
+    gitSeam.canned = cannedGit()
+  })
+  afterEach(() => {
+    gitSeam.canned = null
   })
 
   it('hits cache when command is rerun with a double-quoted redirect target added', async () => {
@@ -3948,10 +4083,10 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
     // Post: run with quoted redirect — must be stored under the base command key.
-    await postBashHandler(makePostBashEvent(withRedirect, largeOutput))
+    await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
 
     // Pre: same base command without redirect — must hit cache.
-    const result = preBashHandler(makeBashEvent(baseCmd))
+    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
@@ -3963,9 +4098,9 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     const withRedirect = baseCmd + " > 'tsc.log'"
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
-    await postBashHandler(makePostBashEvent(withRedirect, largeOutput))
+    await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
 
-    const result = preBashHandler(makeBashEvent(baseCmd))
+    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')

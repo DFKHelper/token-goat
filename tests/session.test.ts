@@ -480,6 +480,15 @@ describe('outstanding agent spawn tracking (mutation-testing gap)', () => {
     expect(getOutstandingAgentSpawns().length).toBe(0)
   })
 
+  it('removeOutstandingAgentSpawn removes a finished spawn whose prompt held a secret, matching the redacted record', () => {
+    // Synthetic AWS-shaped key (AKIA plus 16 characters), not a real credential.
+    const secretPrompt = 'deploy with key AKIAABCDEFGHIJKLMNOP and report back'
+    recordOutstandingAgentSpawn(secretPrompt)
+    expect(getOutstandingAgentSpawns()[0].prompt).not.toContain('AKIAABCDEFGHIJKLMNOP')
+    removeOutstandingAgentSpawn(`${secretPrompt} Briefing: keep it short.`)
+    expect(getOutstandingAgentSpawns().length).toBe(0)
+  })
+
   it('removeOutstandingAgentSpawn is a no-op when no recorded prompt is a prefix of the finished prompt', () => {
     recordOutstandingAgentSpawn('summarize the file')
     removeOutstandingAgentSpawn('unrelated finished prompt')

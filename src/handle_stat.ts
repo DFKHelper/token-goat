@@ -13,3 +13,8 @@ export function statThroughHandle(p: string): fs.BigIntStats {
     fs.closeSync(fd)
   }
 }
+
+/** dev:ino identity of a bigint stat; bigint because NTFS file indexes exceed 2^53. */
+export function fileIdentity(st: { readonly dev: bigint; readonly ino: bigint }): string {
+  return `${st.dev}:${st.ino}`
+}

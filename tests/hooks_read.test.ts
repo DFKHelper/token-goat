@@ -16,6 +16,15 @@ vi.mock('../src/constants.js', async (importOriginal) => {
   }
 })
 
+// Pass-through spy: lets a test count the index queries a hint makes, without changing what they return.
+vi.mock('../src/index_reader.js', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>()
+  return {
+    ...original,
+    querySymbols: vi.fn(original['querySymbols'] as (...args: unknown[]) => unknown),
+  }
+})
+
 const _testConfigPath = tempConfigPath('tg-hooks-read-config-test.toml')
 
 import type { HookEvent } from '../src/hook_registry.js'
@@ -41,6 +50,7 @@ import { normalizePayload } from '../src/hooks_cli.js'
 import { buildEvent } from '../src/relay.js'
 import { getDb } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
+import { querySymbols } from '../src/index_reader.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
 const tmpFiles: string[] = []
@@ -1828,6 +1838,31 @@ Examples here`
     expect(JSON.stringify(again)).not.toContain('already shown')
   })
 
+  // HAND-DERIVED: a five-heading markdown tree written for this test, independent of the hint code.
+  it('an allowed second partial read gets a note, not a "Refused:" hint', () => {
+    const tree = `# Title
+Some content here
+
+## Installation
+Instructions here
+
+### Quick Start
+More details
+
+## Usage
+How to use this
+
+### Examples
+Examples here`
+    const p = _makeTmpMdFile(tree + 'x'.repeat(10000))
+    // Lines 1-5 show the heading tree; the second read covers lines 6-10 and is allowed.
+    expect(preReadHandler(readEventWithRange(p, 1, 5)).hookType).toBe('context')
+    const second = preReadHandler(readEventWithRange(p, 6, 5))
+    expect(second.hookType).toBe('context')
+    expect(JSON.stringify(second)).not.toContain('Refused:')
+    expect(JSON.stringify(second)).toContain('The heading tree for this file was already shown')
+  })
+
   it('an unchanged large markdown re-read gets the short "unchanged" deny, not the heading tree (regression: the heading-tree intercept used to return before isDocDiffable/loadSnapshotDiff ever ran, so a snapshot was never consulted for large markdown)', () => {
     pinProtectRecentReadsToZero()
     const mdContent = `# Title
@@ -2359,20 +2394,22 @@ Some content that makes the file large enough`
 
   it('denies the first Read/view of an image and allows it after image-meta or image-text is recorded', () => {
     const imagePath = makeTmpFileNamed('image-gate.png', 'pixels')
-    const viewEvent = () => makeHookEvent({
+    const viewPath = makeTmpFileNamed('image-gate-view.png', 'pixels')
+    const viewEvent = (filePath: string) => makeHookEvent({
       toolName: 'view',
-      toolInput: { path: imagePath },
+      toolInput: { path: filePath },
       sessionId: 'test',
     })
 
-    for (const result of [preReadHandler(readEvent(imagePath)), preReadHandler(viewEvent())]) {
+    for (const result of [preReadHandler(readEvent(imagePath)), preReadHandler(viewEvent(viewPath))]) {
       expect(result.hookType).toBe('deny')
       if (result.hookType === 'deny') expect(result.message).toContain('[tg] Image gate')
     }
 
     expect(recordTestImageProbe(imagePath, 'image-meta')).toBe(true)
     expect(preReadHandler(readEvent(imagePath)).hookType).not.toBe('deny')
-    expect(preReadHandler(viewEvent()).hookType).not.toBe('deny')
+    expect(recordTestImageProbe(viewPath, 'image-meta')).toBe(true)
+    expect(preReadHandler(viewEvent(viewPath)).hookType).not.toBe('deny')
 
     const ocrPath = makeTmpFileNamed('image-gate-ocr.png', 'pixels')
     expect(recordTestImageProbe(ocrPath, 'image-text')).toBe(true)
@@ -4300,6 +4337,32 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       if (result.hookType === 'deny') {
         expect(result.message).toContain(`token-goat read "${normalizePath(p)}::indexedHintTarget"`)
       }
+    })
+
+    it('does not remember a surgical hint computed before the file has an index row', () => {
+      // HAND-DERIVED: a hand-written TypeScript file, over the large-file size gate, whose one named function is the only symbol; the large-file denial names it only once it is indexed. Every read is a denial (no already-read state), so the hint comes from the surgical-hint memo each time.
+      const p = path.join(os.tmpdir(), `tg-hint-memo-${process.pid}-${Math.random().toString(36).slice(2)}.ts`)
+      // The function sits past the head a text scan reads, so only the index can name it before the file is indexed.
+      const content = ['// ' + 'x'.repeat(600 * 1024), 'export function memoRaceTarget(): number {', '  return 7', '}'].join('\n')
+      fs.writeFileSync(p, content)
+      tmpFiles.push(p)
+
+      const beforeIndex = preReadHandler(readEvent(p))
+      expect(beforeIndex.hookType).toBe('deny')
+      if (beforeIndex.hookType === 'deny') expect(beforeIndex.message).not.toContain('memoRaceTarget')
+
+      indexFileSync(normalizePath(p), globalDbPath())
+      indexedFiles.push(p)
+      vi.mocked(querySymbols).mockClear()
+
+      const afterIndex = preReadHandler(readEvent(p))
+      expect(afterIndex.hookType).toBe('deny')
+      if (afterIndex.hookType === 'deny') expect(afterIndex.message).toContain('memoRaceTarget')
+
+      // The row-exists compute is remembered: a repeat read of the unchanged file makes no index query.
+      vi.mocked(querySymbols).mockClear()
+      preReadHandler(readEvent(p))
+      expect(vi.mocked(querySymbols).mock.calls.length).toBe(0)
     })
 
     it('uses an indexed document heading in a large-file denial without in-memory file content', () => {

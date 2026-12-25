@@ -54,11 +54,10 @@ function bashEvent(sid: string, cwd: string, command: string, eventName: 'pre_to
   return { eventName, toolName: 'Bash', toolInput: { command }, sessionId: sid, agentId: undefined, raw }
 }
 
-// CAPTURE: a ranged Read's tool_response { type: 'text', file: { filePath, content, numLines, startLine, totalLines } }, the envelope tests/code_fold.test.ts's `rangedEvent` documents from 798 ranged Read results in real Claude Code transcripts.
-async function partialRead(sid: string, filePath: string): Promise<void> {
-  const window = LINES.slice(49, 64)
-  await asHook(sid, () => preReadHandler({ eventName: 'pre_tool_use', toolName: 'Read', toolInput: { file_path: filePath, offset: 50, limit: 15 }, sessionId: sid, agentId: undefined, raw: {} }))
-  await asHook(sid, () => postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: filePath, offset: 50, limit: 15 }, sessionId: sid, agentId: undefined, raw: { tool_response: { type: 'text', file: { filePath, content: window.join('\n'), numLines: window.length, startLine: 50, totalLines: LINES.length } } } }))
+// CAPTURE: a Read's tool_response { type: 'text', file: { filePath, content, numLines, startLine, totalLines } }, the envelope tests/code_fold.test.ts's `rangedEvent` documents from 798 ranged Read results in real Claude Code transcripts; a whole-file Read is the same envelope with startLine 1 and numLines equal to totalLines. A ranged read books only its lines (hooks_bash.test.ts "does not call a file read only in part fully read"), so the note these rows assert needs the whole file read.
+async function fullRead(sid: string, filePath: string): Promise<void> {
+  await asHook(sid, () => preReadHandler({ eventName: 'pre_tool_use', toolName: 'Read', toolInput: { file_path: filePath }, sessionId: sid, agentId: undefined, raw: {} }))
+  await asHook(sid, () => postReadHandler({ eventName: 'post_tool_use', toolName: 'Read', toolInput: { file_path: filePath }, sessionId: sid, agentId: undefined, raw: { tool_response: { type: 'text', file: { filePath, content: LINES.join('\n'), numLines: LINES.length, startLine: 1, totalLines: LINES.length } } } }))
 }
 
 function text(out: HookOutput): string {
@@ -79,7 +78,7 @@ describe('a Bash hook names a file in its own sentence the way its commands quot
     const file = `${root}/plain.ts`
     fs.writeFileSync(file, LINES.join('\n'))
     const sid = newSession()
-    await partialRead(sid, file)
+    await fullRead(sid, file)
     const hint = text(await asHook(sid, () => preBashHandler(bashEvent(sid, root, 'token-goat read plain.ts::foo', 'pre_tool_use'))))
     expect(hint).toContain(`"${file}" ${READ_NOTE}`)
   })
@@ -90,7 +89,7 @@ describe('a Bash hook names a file in its own sentence the way its commands quot
     const file = `${root}/a\`b.ts`
     fs.writeFileSync(file, LINES.join('\n'))
     const sid = newSession()
-    await partialRead(sid, file)
+    await fullRead(sid, file)
     const hint = text(await asHook(sid, () => preBashHandler(bashEvent(sid, root, "token-goat read 'a`b.ts::foo'", 'pre_tool_use'))))
     expect(hint).toContain(`This file ${READ_NOTE}`)
     expect(prose(hint)).not.toContain('a`b.ts')
