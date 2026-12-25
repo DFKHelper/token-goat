@@ -75,6 +75,22 @@ describe('confirmAndApply', () => {
     expect(fs.readFileSync(change.path, 'utf-8')).toBe(change.after)
   })
 
+  it('refuses to write when the file changed while the prompt waited, and keeps the other edit', async () => {
+    const change = mkChange('edited.md', 'one\ntwo\n', 'one\n')
+    const result = await confirmAndApply([change], {
+      isTTY: true,
+      write: () => {},
+      confirm: async () => {
+        fs.writeFileSync(change.path, 'someone else wrote this\n', 'utf-8')
+        return true
+      },
+    })
+
+    expect(fs.readFileSync(change.path, 'utf-8')).toBe('someone else wrote this\n')
+    expect(result.applied).toEqual([])
+    expect(result.skipped).toEqual([change])
+  })
+
   it('handles an empty change list as a no-op', async () => {
     const result = await confirmAndApply([], { yes: true, write: () => {} })
     expect(result).toEqual({ applied: [], skipped: [], dryRun: false })
