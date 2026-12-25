@@ -107,6 +107,20 @@ describe('runSemantic --grep (embeddings branch)', () => {
     expect(text).not.toContain('tests/t0.ts')
   })
 
+  it('fetches enough candidates for --grep to reach a match ranked past the --limit over-fetch', async () => {
+    // HAND-DERIVED: the mock returns the top k hits it is asked for, as the database does; 12 tests/ hits outrank the one src/ hit. --limit 1 asks for 4 candidates, which are all under tests/.
+    const hits: SearchHit[] = Array.from({ length: 12 }, (_, i) => hit(join(root, 'tests', `t${i}.ts`), 1 + i * 600, 5 + i * 600, 0.01 + i * 0.01))
+    hits.push(hit(join(root, 'src', 'late.ts'), 9000, 9005, 0.9))
+    searchSemanticMock.mockImplementation(async (_db: unknown, _query: unknown, k: number) => hits.slice(0, k))
+    searchSymbolsFtsMock.mockReturnValue([])
+
+    const { text, code } = await runSemantic('q', { projectRoot: root, grep: '^src/', limit: 1 })
+
+    expect(code).toBe(0)
+    expect(text).toContain('src/late.ts')
+    expect(text).not.toContain('filtered out by --grep')
+  })
+
   it('renders a filtered-to-empty notice, distinguishable from a genuinely empty search, when --grep matches none of the real hits (text and --json)', async () => {
     searchSemanticMock.mockResolvedValue([hit(join(root, 'tests', 'only.ts'), 1, 5, 0.1)])
     searchSymbolsFtsMock.mockReturnValue([])

@@ -241,7 +241,8 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
       `Matching on meaning is degraded (${preflight.summary}); these results come from keyword search alone.${preflight.actionRequired ? ` Action: ${preflight.actionRequired}` : ''}`,
     )
   }
-  const overFetchForMerge = Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
+  // --grep drops hits after the fetch, so a grep run fetches the full bound rather than n times the factor.
+  const overFetchForMerge = opts.grep !== undefined ? MAX_OVER_FETCH : Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
   // The dense half is best-effort, and this catch is the whole of what makes that true. The package being absent is handled inside searchSemantic (it returns no hits), but the model files are a separate thing that can be missing on their own: the runtime installs fine and then the weights cannot be fetched -- offline mode, no cache yet, a network failure, a digest that does not match. That throws out of embedTexts, and before this catch it escaped runSemantic entirely, so `semantic` exited non-zero with nothing on stdout at the exact moment it was supposed to degrade to keyword search. Same treatment as the absent package: say what is missing, then carry on with the BM25 pass below, which is the half that still works.
   let rawHits: SearchHit[] = []
   let searchSemanticError: string | null = null
