@@ -228,10 +228,25 @@ export function isAntigravityInstalled(): boolean {
   return readShim()?.includes(SHIM_MARKER) === true
 }
 
-/** Is an installed Antigravity integration incomplete (hook event or manifest missing)? Read-only. */
+/** Does a non-Windows hook command run a Node binary that is no longer on disk? The command leads with the quoted node path. Pure apart from the existence check. */
+export function isAntigravityNodeMissing(command: string): boolean {
+  const quoted = /^"((?:[^"\\]|\\.)*)"/.exec(command)
+  return quoted !== null && !fs.existsSync((quoted[1] ?? '').replace(/\\(.)/g, '$1'))
+}
+
+function hookCommands(groups: unknown): string[] {
+  if (!Array.isArray(groups)) return []
+  return groups
+    .flatMap((group: { hooks?: ({ command?: unknown } | null)[] } | null) => (group?.hooks ?? []).map((hook) => hook?.command))
+    .filter((command): command is string => typeof command === 'string')
+}
+
+/** Is an installed Antigravity integration incomplete (hook event or manifest missing), or does it name a Node binary or, on Windows, a shim that is gone? Read-only. */
 export function isAntigravityRewriteDue(): boolean {
   if (!isAntigravityInstalled()) return false
   const wired = readJsonObject(antigravityHooksPath(), 'plugin hooks file')?.[HOOK_NAME] as Partial<Record<AntigravityHookEvent, unknown>> | undefined
   const complete = ANTIGRAVITY_HOOK_EVENTS.every((event) => Array.isArray(wired?.[event]))
-  return !complete || readJsonObject(pluginManifestPath(), 'plugin manifest') === undefined
+  const nodeGone = ANTIGRAVITY_HOOK_EVENTS.some((event) => hookCommands(wired?.[event]).some(isAntigravityNodeMissing))
+  const shimGone = process.platform === 'win32' && readShim() === undefined
+  return !complete || nodeGone || shimGone || readJsonObject(pluginManifestPath(), 'plugin manifest') === undefined
 }

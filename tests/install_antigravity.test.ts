@@ -40,6 +40,7 @@ import {
   antigravityPluginDir,
   installAntigravity,
   isAntigravityInstalled,
+  isAntigravityNodeMissing,
   uninstallAntigravity,
 } from '../src/bridges/antigravity_install.js'
 import { takeFailedRemovals } from '../src/util.js'
@@ -362,6 +363,24 @@ describe('isAntigravityInstalled', () => {
     fs.mkdirSync(antigravityPluginDir(), { recursive: true })
     fs.writeFileSync(antigravityHooksPath(), JSON.stringify({ mine: {} }))
     expect(isAntigravityInstalled()).toBe(false)
+  })
+})
+
+describe('isAntigravityNodeMissing reads the quoted Node path a non-Windows hook command leads with', () => {
+  const absent = path.join(os.tmpdir(), 'tg-no-such-node-dir', 'node')
+  // The POSIX quoting the installer writes (backslash, dollar, backtick and quote escaped), whatever host runs the test.
+  const posixQuoted = (value: string): string => `"${value.replace(/[\\$`"]/g, '\\$&')}"`
+
+  it('reports a leading node path that is not on disk', () => {
+    expect(isAntigravityNodeMissing(`${posixQuoted(absent)} "/x/token-goat.mjs" hook pre_tool_use`)).toBe(true)
+  })
+
+  it('reports a leading node path that exists as present', () => {
+    expect(isAntigravityNodeMissing(`${posixQuoted(process.execPath)} "/x/token-goat.mjs" hook pre_tool_use`)).toBe(false)
+  })
+
+  it('reports a command with no quoted node path as present, since the shim is checked separately', () => {
+    expect(isAntigravityNodeMissing('token-goat hook pre_tool_use')).toBe(false)
   })
 })
 
