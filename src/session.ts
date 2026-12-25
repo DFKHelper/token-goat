@@ -113,6 +113,14 @@ export interface EpochBase {
   readonly fullReadCount: number
 }
 
+/** The merged wasTruncated flag: the side with the newer whole read decides it, and equal stamps keep either side's flag. */
+export function mergedWholeReadFlag(a: Pick<FileEntry, 'lastFullReadAt' | 'wasTruncated'>, b: Pick<FileEntry, 'lastFullReadAt' | 'wasTruncated'>): boolean {
+  const aFullAt = a.lastFullReadAt ?? 0
+  const bFullAt = b.lastFullReadAt ?? 0
+  if (aFullAt === bFullAt) return a.wasTruncated === true || b.wasTruncated === true
+  return (aFullAt > bFullAt ? a : b).wasTruncated === true
+}
+
 // path -> entry. The key is the normalized absolute path so a file referenced via different relative strings collapses to one entry.
 let _files = new Map<string, FileEntry>()
 

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { resolveOnPath, spawnResolvedSync } from './process_util.js'
 
 import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
+import { mergedWholeReadFlag } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
@@ -59,9 +60,7 @@ export function mergeManifestFiles(parent: FileEntry[], siblingFiles: FileEntry[
     const epochBase = mergeEpochBase(prev.epochBase, f.epochBase)
     const lastEditedAt = Math.max(prev.lastEditedAt ?? 0, f.lastEditedAt ?? 0)
     // The flag describes the latest whole read, so the side with the newer full-read stamp decides it; equal stamps keep the either-side rule (same rule as session_store.ts mergeFileEntry).
-    const prevFullAt = prev.lastFullReadAt ?? 0
-    const fFullAt = f.lastFullReadAt ?? 0
-    const truncated = prevFullAt === fFullAt ? prev.wasTruncated === true || f.wasTruncated === true : (prevFullAt > fFullAt ? prev : f).wasTruncated === true
+    const truncated = mergedWholeReadFlag(prev, f)
     byPath.set(key, {
       path: prev.path,
       readCount: Math.max(prev.readCount, f.readCount),

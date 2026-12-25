@@ -11,7 +11,7 @@ import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
 import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
-import { MAX_SYMBOLS_PER_FILE } from './session.js'
+import { MAX_SYMBOLS_PER_FILE, mergedWholeReadFlag } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
 import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from './shared_memory_db.js'
 
@@ -506,11 +506,11 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
     .sort((left, right) => (right.epoch - left.epoch) || (right.recordedAt - left.recordedAt))[0]
   if (markdownHint) merged = { ...merged, markdownHeadingHint: markdownHint }
   // The flag describes the latest whole read, so the side with the newer full-read stamp decides it; equal stamps keep the either-side rule.
-  const aFullAt = a.lastFullReadAt ?? 0
-  const bFullAt = b.lastFullReadAt ?? 0
-  const truncated = aFullAt === bFullAt ? a.wasTruncated === true || b.wasTruncated === true : (aFullAt > bFullAt ? a : b).wasTruncated === true
+  const truncated = mergedWholeReadFlag(a, b)
   if (truncated) merged = { ...merged, wasTruncated: true }
   // The count belongs to the whole read that decides the flag, so the same side decides it.
+  const aFullAt = a.lastFullReadAt ?? 0
+  const bFullAt = b.lastFullReadAt ?? 0
   const repeatsSide = aFullAt >= bFullAt ? a : b
   if (repeatsSide.truncatedRepeats !== undefined) merged = { ...merged, truncatedRepeats: repeatsSide.truncatedRepeats }
   // A taken whole-file booking restores the time it replaced. The max would keep the booking's own time while the other side still holds it, so the revert applies only while that is the value on the table.
