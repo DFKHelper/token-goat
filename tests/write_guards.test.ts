@@ -122,6 +122,26 @@ describe('negative-constraint and shell safety guards', () => {
     expect(findShellSafetyViolation(command)?.rule).toBe(rule)
   })
 
+  // Provenance: HAND-DERIVED: the shapes follow POSIX sh quoting; a data command prints its quoted argument and runs nothing.
+  it('allows git reset --hard quoted as data for a search or print command', () => {
+    expect(findShellSafetyViolation('rg "git reset --hard" docs')).toBeNull()
+    expect(findShellSafetyViolation("grep -rn 'git reset --hard' docs")).toBeNull()
+    expect(findShellSafetyViolation('echo "git reset --hard is blocked" && ls')).toBeNull()
+  })
+
+  it.each([
+    'git reset --hard',
+    'bash -c "git reset --hard"',
+    "sh -c 'git reset --hard'",
+    'pwsh -Command "git reset --hard"',
+    'echo "$(git reset --hard)"',
+    'rg x && git reset --hard',
+    'rg --pre "git reset --hard" docs',
+    'rg \\"x\\"; git reset --hard',
+  ])('still refuses git reset --hard reached through %s', (command) => {
+    expect(findShellSafetyViolation(command)?.rule).toBe('destructive-git-reset')
+  })
+
   it('allows ordinary shell commands', () => {
     expect(findShellSafetyViolation('npm test')).toBeNull()
   })

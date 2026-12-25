@@ -11,6 +11,7 @@ import { displaySafePath } from './paths.js'
 import { echoedValue, fencedCommand, fileSubject, quotedArg } from './hint_suggestion_guard.js'
 import { runGit } from './util.js'
 import { jsonc } from './jsonc_text.js'
+import { spanEnd } from './hooks_bash_commands.js'
 import type { ParseError } from 'jsonc-parser'
 
 const ELLIPSIS = String.raw`(?:\.{3}|…)`
@@ -393,7 +394,7 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   },
   {
     rule: 'destructive-git-reset',
-    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+reset\s+--hard(?:\s|$)/i,
+    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+reset\s+--hard(?=[\s"'`;&|)]|$)/i,
     token: 'git reset --hard',
     message: 'git reset --hard can discard uncommitted changes and is blocked.',
   },
@@ -534,10 +535,53 @@ export function findCommitMessageViolation(command: string): SafetyViolation | n
   return null
 }
 
+/** Commands that print or search their quoted arguments and never run them. */
+const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat'])
+
+/** Blanks quoted arguments of data-only commands to spaces (same length) so rules scan what the shell runs. */
+function commandWithDataQuotesBlanked(command: string): string {
+  // --pre and --pager name a program to run, so the command stays whole.
+  if (command.includes('--pre') || command.includes('--pager')) return command
+  let view = ''
+  let head: string | null = null
+  let i = 0
+  while (i < command.length) {
+    const c = command[i]!
+    if (c === '\\') {
+      view += command.slice(i, i + 2)
+      i += 2
+    } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === '\n') {
+      head = null
+      view += c
+      i++
+    } else if (c === "'" || c === '"' || c === '`') {
+      const end = spanEnd(command, i)
+      const span = command.slice(i, end)
+      // A span holding a substitution is kept as written, so its inner command is still scanned.
+      const data = head !== null && DATA_ARGUMENT_COMMANDS.has(head) && !span.includes('$(') && !span.includes('`')
+      view += data ? ' '.repeat(end - i) : span
+      i = end
+    } else if (/\s/.test(c)) {
+      view += c
+      i++
+    } else {
+      if (head === null) {
+        let j = i
+        while (j < command.length && !/[\s;&|()'"`\\]/.test(command[j]!)) j++
+        head = command.slice(i, j).split(/[\\/]/).pop()!.toLowerCase()
+      }
+      view += c
+      i++
+    }
+  }
+  return view
+}
+
 /** Return the first high-confidence shell or commit-message safety violation. */
 export function findShellSafetyViolation(command: string): SafetyViolation | null {
   for (const rule of DANGEROUS_SHELL_PATTERNS) {
-    const match = rule.pattern.exec(command)
+    const text = rule.rule === 'destructive-git-reset' ? commandWithDataQuotesBlanked(command) : command
+    const match = rule.pattern.exec(text)
     if (match !== null) {
       return safetyViolation(rule.rule, rule.message, command, match.index ?? 0, rule.token)
     }
