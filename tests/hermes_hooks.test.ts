@@ -1,8 +1,12 @@
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 
+import { HERMES_HOOK_SCRIPT } from '../src/bridges/hermes.js'
 import { hermesPromptInput } from '../src/bridges/hermes_hooks.js'
 import { runAdapter } from '../src/hook_adapters.js'
 import { normalizePayload } from '../src/hooks_cli.js'
@@ -88,17 +92,27 @@ describe('Hermes mapping rows without a CAPTURE (HAND-DERIVED from findings.md t
 })
 
 describe('Hermes answers through the hook entry', () => {
-  it('a deny is exit 2 with the reason as the answer text', async () => {
+  it('a deny is exit 2 with the reason as a block JSON line on stdout', async () => {
     const { io } = relayReturning(JSON.stringify({ decision: 'block', reason: DENY_REASON }))
     const out = await runAdapter('hermes', { event: 'pre_tool_use', input: capture('pre_tool_call-1'), scriptDir: '' }, io)
-    expect(out).toEqual({ stdout: DENY_REASON, exit: 2 })
+    expect(out).toEqual({ stdout: JSON.stringify({ action: 'block', message: DENY_REASON }), exit: 2 })
+  })
+
+  // Provenance: HAND-DERIVED; the reason is an arbitrary string chosen to carry quotes, a newline and non-ASCII text.
+  it('a deny reason with quotes, a newline and non-ASCII stays one stdout JSON line that reads back whole', async () => {
+    const reason = 'say "no"\nline two: é 漢'
+    const { io } = relayReturning(JSON.stringify({ decision: 'block', reason }))
+    const out = await runAdapter('hermes', { event: 'pre_tool_use', input: capture('pre_tool_call-1'), scriptDir: '' }, io)
+    expect(out.exit).toBe(2)
+    expect(out.stdout).not.toContain('\n')
+    expect(JSON.parse(out.stdout)).toEqual({ action: 'block', message: reason })
   })
 
   it('a permission deny from the hook specific output is also exit 2', async () => {
     const reply = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'no' } })
     const { io } = relayReturning(reply)
     const out = await runAdapter('hermes', { event: 'pre_tool_use', input: capture('pre_tool_call-1'), scriptDir: '' }, io)
-    expect(out).toEqual({ stdout: 'no', exit: 2 })
+    expect(out).toEqual({ stdout: JSON.stringify({ action: 'block', message: 'no' }), exit: 2 })
   })
 
   it('a rewrite becomes the modify directive with Hermes argument names', async () => {
@@ -176,6 +190,60 @@ describe('Hermes answers through the hook entry', () => {
   })
 })
 
+describe('Hermes deny answers through the shim', () => {
+  const dirs: string[] = []
+  afterAll(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+  })
+
+  // The shim spawns its entry as `<entry> hook <event>`; a fake entry prints the reply the resident server would return.
+  function shimRun(reply: string) {
+    const dir = mkdtempSync(join(tmpdir(), 'tg hermes shim '))
+    dirs.push(dir)
+    const shim = join(dir, 'shim.cjs')
+    const entry = join(dir, 'entry.cjs')
+    writeFileSync(shim, HERMES_HOOK_SCRIPT)
+    writeFileSync(entry, `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(reply)}))\n`)
+    return spawnSync(process.execPath, [shim, 'pre_tool_call', entry], { input: capture('pre_tool_call-1'), encoding: 'utf8' })
+  }
+
+  it('a deny is exit 2 with block JSON on stdout and the plain reason on stderr', () => {
+    const run = shimRun(JSON.stringify({ decision: 'block', reason: DENY_REASON }))
+    expect(run.error).toBeUndefined()
+    expect(run.status).toBe(2)
+    expect(JSON.parse(run.stdout)).toEqual({ action: 'block', message: DENY_REASON })
+    expect(run.stderr).toBe(DENY_REASON)
+  })
+
+  // Provenance: HAND-DERIVED; the same arbitrary reason as the adapter row above, so both copies are compared on one input.
+  it('a deny reason with quotes, a newline and non-ASCII matches the resident-server answer byte for byte', async () => {
+    const reason = 'say "no"\nline two: é 漢'
+    const reply = JSON.stringify({ decision: 'block', reason })
+    const run = shimRun(reply)
+    expect(run.status).toBe(2)
+    expect(run.stdout).not.toContain('\n')
+    expect(JSON.parse(run.stdout)).toEqual({ action: 'block', message: reason })
+    expect(run.stderr).toBe(reason)
+    const { io } = relayReturning(reply)
+    const out = await runAdapter('hermes', { event: 'pre_tool_use', input: capture('pre_tool_call-1'), scriptDir: '' }, io)
+    expect(run.stdout).toBe(out.stdout)
+  })
+
+  it('an allow is silent on both streams with exit 0', () => {
+    const run = shimRun('{}')
+    expect(run.status).toBe(0)
+    expect(run.stdout).toBe('')
+    expect(run.stderr).toBe('')
+  })
+
+  it('a rewrite stays a modify directive on stdout with exit 0 and no stderr', () => {
+    const run = shimRun(JSON.stringify({ hookSpecificOutput: { updatedInput: { file_path: 'other.txt' } } }))
+    expect(run.status).toBe(0)
+    expect(run.stdout).toBe('{"action":"modify","args":{"path":"other.txt"}}')
+    expect(run.stderr).toBe('')
+  })
+})
+
 describe('Hermes terminal root walk through the real relay', () => {
   const savedOverride = process.env['TOKEN_GOAT_HARNESS_OVERRIDE']
   afterEach(() => {
@@ -184,12 +252,13 @@ describe('Hermes terminal root walk through the real relay', () => {
   })
 
   // Provenance: the payload is the CAPTURE pre_tool_call-2 (a Hermes terminal call) with its command replaced by a root walk; the command is HAND-DERIVED and is only analysed, never run.
-  it('a find from the filesystem root reaches Hermes as exit 2 with the refusal on stderr', async () => {
+  it('a find from the filesystem root reaches Hermes as exit 2 with the refusal as block JSON on stdout', async () => {
     const payload = JSON.parse(capture('pre_tool_call-2')) as Record<string, unknown>
     payload['tool_input'] = { command: 'find / -name x' }
     const io = { early: () => 0, relay: (event: string, body: unknown, wait?: number) => relayInProcess(event, body, wait) }
     const out = await runAdapter('hermes', { event: 'pre_tool_use', input: JSON.stringify(payload), scriptDir: '' }, io)
     expect(out.exit).toBe(2)
+    expect(JSON.parse(out.stdout)).toMatchObject({ action: 'block' })
     expect(out.stdout).toMatch(/starts at a filesystem root/)
   })
 })
