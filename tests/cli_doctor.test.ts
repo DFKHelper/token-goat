@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
-import { checkConfigValid, checkInstall, checkDiskSpace, checkCopilotCli, checkHookShim, checkCompactionChannel, checkHookLatency, checkTsCompiler, checkTreeSitter, runDoctor, runDoctorAndExit } from '../src/cli_doctor.js'
+import { checkConfigValid, checkInstall, checkDiskSpace, checkCopilotCli, checkHookShim, checkCompactionChannel, checkHookLatency, checkTsCompiler, checkTreeSitter, runDoctor, runDoctorAndExit, runDoctorChecks } from '../src/cli_doctor.js'
 import { checkDbExists, checkSymbolCount, checkEmbeddingCoverage, checkParserFreshness, checkDirtyQueueHealth, dbCategoryBreakdown } from '../src/cli_doctor_index.js'
 import { checkMcpProcessHealth, isTokenGoatResidentProcess, processListOutput, readWindowsProcesses, type ProcessInfo } from '../src/cli_doctor_process.js'
 import { checkGlobalMcpConfig } from '../src/cli_doctor_platforms.js'
@@ -2124,6 +2124,30 @@ describe('cli_doctor', () => {
         expect(code).toBe(0)
       } finally {
         process.chdir(originalCwd)
+      }
+    })
+
+    it('says the MCP row was not checked under --fast on Windows, in text and JSON, instead of reporting no duplicates', async () => {
+      const originalPlatform = process.platform
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const logged: string[] = []
+      const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+        logged.push(args.map(String).join(' '))
+      })
+      try {
+        // Text: runDoctorAndExit passes an empty list under --fast, as the real command does.
+        await runDoctorAndExit({ dataDir: tempDir, rootDir: tempDir, fast: true })
+        const text = logged.join('\n')
+        expect(text, 'text output').toContain('not checked in --fast mode')
+        expect(text, 'text output').not.toContain('no duplicate MCP launchers')
+        // JSON: the --json branch of the CLI calls runDoctorChecks with the same empty list.
+        const results = await runDoctorChecks(tempDir, path.join(tempDir, 'config.toml'), tempDir, [], { fast: true })
+        const mcp = results.find((r) => r.name === 'MCP process health')
+        expect(mcp?.status, 'JSON status').toBe('ok')
+        expect(mcp?.message, 'JSON message').toContain('not checked in --fast mode')
+      } finally {
+        logSpy.mockRestore()
+        Object.defineProperty(process, 'platform', { value: originalPlatform })
       }
     })
   })

@@ -1055,7 +1055,15 @@ function collectDoctorRows(
   // The Defender row goes at this index once its query answers (see runDoctorChecks).
   const antivirusAt = results.length
   results.push(checkGlobalMcpConfig())
-  if (process.platform === 'win32') results.push(checkMcpProcessHealth(processes ?? liveProcesses ?? readWindowsProcesses()))
+  // --fast passes an empty list (runDoctorAndExit and the --json branch both do) and reads no table, so an empty list there is not a result.
+  const fastSkipsMcp = opts?.fast === true && (processes === undefined || processes.length === 0)
+  if (process.platform === 'win32') {
+    results.push(
+      fastSkipsMcp
+        ? { name: 'MCP process health', status: 'ok', message: 'not checked in --fast mode; run doctor without --fast to read the process list' }
+        : checkMcpProcessHealth(processes ?? liveProcesses ?? readWindowsProcesses()),
+    )
+  }
 
   return { results, antivirusAt }
 }
