@@ -141,7 +141,8 @@ describe('search retries near-word names on a miss', () => {
       out.summary.results.some((result) => normalizePath(result.filePath) === normalizePath(guidePath)),
       'the retry used cached text after the file exceeded the scan size limit',
     ).toBe(false)
-    expect(textReadState.reads).toBe(1)
+    // d8ddfaf62 reads a file over 200,000 bytes inside the scan budget, so the changed file is read again, not skipped.
+    expect(textReadState.reads).toBe(2)
   })
 
   it('does not use cached text after its path escapes project confinement before a near retry', async () => {

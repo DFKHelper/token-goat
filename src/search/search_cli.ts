@@ -1,5 +1,5 @@
 import { nearSymbolNames } from '../read_suggest.js';
-import { executeParallelSearch } from './parallel_search.js';
+import { executeParallelSearch, type TextSearchCache } from './parallel_search.js';
 import { ALL_CHANNELS, type FusedSearchResult, type SearchChannel, type SearchExecutionSummary, type SearchOptions } from './types.js';
 import { displaySafeJson, displaySafeText } from '../paths.js';
 import { redactReadJson, redactReadText } from '../fence_cap.js';
@@ -108,7 +108,7 @@ export interface NearRetryOutcome {
 
 /** Runs the search and, on a miss, retries the near-word names {@link nearSymbolNames} ranks, stopping at the first that hits. */
 export async function searchWithNearRetry(options: SearchOptions): Promise<NearRetryOutcome> {
-  const searchContext = { textCache: new Map<string, string>() };
+  const searchContext: { textCache: TextSearchCache } = { textCache: new Map() };
   const first = await executeParallelSearch(options, searchContext);
   if (first.totalHits > 0 || options.limit === 0) return { summary: first, answeredFrom: null, retries: 0 };
 

@@ -27,7 +27,8 @@ const MAX_TEXT_SCAN_BYTES = 64 * 1024 * 1024;
 const MAX_TEXT_CACHE_ESTIMATED_BYTES = 2 * MAX_TEXT_SCAN_BYTES;
 const TEXT_CACHE_ENTRY_OVERHEAD_BYTES = 64;
 
-type TextSearchCache = Map<string, string>;
+/** Text read during one search request, with the size and mtime it was read at; a hit is served only while both still match the file. */
+export type TextSearchCache = Map<string, { content: string; size: number; mtimeMs: number }>;
 
 const textSearchCacheSizes = new WeakMap<TextSearchCache, number>();
 
@@ -56,12 +57,12 @@ function matchPreview(line: string, lowerQuery: string): string {
   return snippetAround(text, Math.max(0, text.toLowerCase().indexOf(lowerQuery)), 114);
 }
 
-function cacheTextIfWithinBudget(cache: TextSearchCache, filePath: string, content: string): void {
-  if (cache.has(filePath)) return;
+// limit: the cache key is size and mtime, not a hash of the bytes, so a same-size edit inside one mtime tick is served from cache. revisit-when: the cache keys on a content hash.
+function cacheTextIfWithinBudget(cache: TextSearchCache, filePath: string, content: string, stat: { size: number; mtimeMs: number }): void {
   const estimatedBytes = 2 * (filePath.length + content.length) + TEXT_CACHE_ENTRY_OVERHEAD_BYTES;
   const cachedBytes = textSearchCacheSizes.get(cache) ?? 0;
   if (cachedBytes + estimatedBytes > MAX_TEXT_CACHE_ESTIMATED_BYTES) return;
-  cache.set(filePath, content);
+  cache.set(filePath, { content, size: stat.size, mtimeMs: stat.mtimeMs });
   textSearchCacheSizes.set(cache, cachedBytes + estimatedBytes);
 }
 
@@ -152,13 +153,13 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
         totalBytesScanned += stat.size;
 
         // Through the reader seam, not a plain utf-8 read: the matching line is printed as the preview, so a dotenv value has to come back masked the way `read` shows it, and a UTF-16 file has to be decoded before a query can match it.
-        const cachedContent = textCache?.get(fullPath)
+        const cached = textCache?.get(fullPath);
         let content: string | null;
-        if (cachedContent !== undefined) {
-          content = cachedContent;
+        if (cached !== undefined && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+          content = cached.content;
         } else {
           content = readFileText(fullPath);
-          if (content !== null && textCache) cacheTextIfWithinBudget(textCache, fullPath, content);
+          if (content !== null && textCache) cacheTextIfWithinBudget(textCache, fullPath, content, stat);
         }
         if (content === null) {
           unreadableCount++;
