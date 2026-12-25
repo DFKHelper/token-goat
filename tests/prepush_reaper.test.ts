@@ -1110,6 +1110,75 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(said, 'the wait ran on to its 40-turn stop, so the reused pid held it').not.toContain('trace:')
   })
 
+  // A tick of the cap's loop waits one second whether or not its fifo opens: a read that returns at once would spin the loop until the hard stop. The sleep stand-in logs each second it is asked for, so the count is an event, not a clock.
+  const runTicks = (failFifo: boolean, ticks: number): number => {
+    const bin = file(failFifo ? 'tick-bin-fail' : 'tick-bin-ok')
+    mkdirSync(bin)
+    if (failFifo) writeFileSync(path.join(bin, 'mkfifo'), '#!/usr/bin/env bash\nexit 1\n')
+    writeFileSync(path.join(bin, 'sleep'), `#!/usr/bin/env bash\necho "$1" >>"${slash(file('tick-sleeps.log'))}"\n`)
+    chmodSync(path.join(bin, 'sleep'), 0o755)
+    if (failFifo) chmodSync(path.join(bin, 'mkfifo'), 0o755)
+    writeFileSync(
+      file('tick.sh'),
+      [
+        'D="$DRIVER_DIR"',
+        'ROOT_DIR="$DRIVER_ROOT"',
+        'LOG_DIR="$D/log"',
+        'FAILED_STORE="$D/store/last-failed.json"',
+        'PIDS=()',
+        'HARD_FLAG=""',
+        'if command -v cygpath >/dev/null 2>&1; then STUB_BIN=$(cygpath -u "$STUB_BIN"); fi',
+        'PATH="$STUB_BIN:$PATH"',
+        `source "${slash(CAP_SCRIPT)}"`,
+        `for i in $(seq 1 ${ticks}); do cap_tick; done`,
+        'echo "ticks done"',
+        '',
+      ].join('\n'),
+    )
+    const out = openSync(file('driver.out'), 'w')
+    const r = spawnSyncOwned(GIT_BASH, [slash(file('tick.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), DRIVER_ROOT: slash(REPO), STUB_BIN: slash(bin), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
+    closeSync(out)
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(r.status, said).toBe(0)
+    expect(said).toContain('ticks done')
+    return existsSync(file('tick-sleeps.log')) ? readFileSync(file('tick-sleeps.log'), 'utf8').trim().split('\n').length : 0
+  }
+
+  it.skipIf(!bashAvailable)('a tick whose fifo cannot be made sleeps its second instead of spinning', () => {
+    expect(runTicks(true, 5), 'five ticks with no fifo did not each wait a second, so the loop would spin until the hard stop').toBe(5)
+  })
+
+  it.skipIf(!bashAvailable)('a tick whose fifo opens waits on the fifo and does not sleep', () => {
+    expect(runTicks(false, 2), 'a timed-out tick also slept, so each normal second is doubled').toBe(0)
+  })
+
+  // A second call with the same out file must not take the first call's end marker as its own exit: the hard stop still ends its long step.
+  it.skipIf(!bashAvailable)('a second bounded call with one out file is still ended by the hard stop', () => {
+    runDriver([
+      'cap_run_stoppable "$D" "$D/second.out" true',
+      'HARD_FLAG="$D/hard"',
+      'TICKS=0',
+      'cap_tick() { TICKS=$((TICKS + 1)); if (( TICKS == 3 )); then : >"$HARD_FLAG"; fi; }',
+      `cap_run_stoppable "$D" "$D/second.out" sleep 20.${tag}`,
+      'echo "second: rc=$? ticks=$TICKS"',
+    ])
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'the second step ran to its own end, so the first call\'s end marker ended the wait').toContain('second: rc=125 ticks=3')
+  })
+
+  // A step whose subshell is ended by a signal before it writes its end marker still ends the wait, with the status of the signal.
+  it.skipIf(!bashAvailable)('a step killed before it writes its end marker ends the wait', () => {
+    runDriver([
+      'HARD_FLAG="$D/hard-unused"',
+      'TICKS=0',
+      'cap_tick() { TICKS=$((TICKS + 1)); kill -KILL "${PIDS[${#PIDS[@]}-1]}" 2>/dev/null || true; }',
+      `cap_run_stoppable "$D" "$D/signalled.out" sleep 20.${tag}`,
+      'echo "signalled: rc=$? ticks=$TICKS"',
+    ])
+    const said = readFileSync(file('driver.out'), 'utf8')
+    expect(said, 'the wait did not end after the step was killed').toContain('signalled: rc=137')
+  })
+
   // Each bounded call replays its own output file: a shared file let a call that ran nothing replay the previous call's output.
   it.skipIf(!bashAvailable)('gives every bounded call its own output file', () => {
     writeFileSync(

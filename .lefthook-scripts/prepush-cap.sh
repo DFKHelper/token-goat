@@ -250,8 +250,11 @@ cap_tick_open() {
 }
 
 cap_tick() {
+  local rc=0
   cap_tick_open
-  read -r -t 1 -u 9 _ || true
+  read -r -t 1 -u 9 _ 2>/dev/null || rc=$?
+  # A read that returns at once (no fifo, a closed descriptor) would spin the caller's loop until the hard stop, so any status but a timeout (above 128) sleeps the second instead.
+  if (( rc <= 128 )); then sleep 1 </dev/null 9<&- 2>/dev/null || true; fi
 }
 
 # Sends TERM to one leg's process and waits up to TERM_WAIT_S seconds on the hook's clock for it to exit, so a leg whose own trap ends a Linux-side tree (wsl-test.sh) can do it; the caller then ends the whole tree with kill_tree. $1: the leg's pid.
@@ -334,6 +337,8 @@ cap_run_stoppable() {
   local dir=$1 out=$2 p rc=0 done
   shift 2
   done="${out%/*}/end.${out##*/}"
+  # A marker an earlier call left for this out file would end the wait before the step starts, so it is cleared first.
+  rm -f -- "$done"
   # The subshell writes $done when the step exits, so the wait ends on that event. A pid left behind by the exited step can be reused, and an identity check alone then reads the reuser as the step still running until the hard stop.
   ( s=0; (cd "$dir" && "$@") >"$out" 2>/dev/null || s=$?; : >"$done"; exit "$s" ) 9<&- &
   p=$!
