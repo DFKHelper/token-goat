@@ -16,8 +16,8 @@ const FILLER_ROWS = 20_001
 /** More than the one reference each filler file holds, so counting ranks the target first. */
 const TARGET_REFS = 4
 const SYMBOL = 'quokkaFanout'
-/** More than the 143,666 rows at which `push(...rows)` threw "Maximum call stack size exceeded" on Node 26. */
-const SPREAD_ROWS = 200_000
+/** Round margin above the 143,666 rows at which `push(...rows)` threw on Node 26. */
+const SPREAD_ROWS = 150_000
 
 function capture(fn: () => void): { stdout: string; stderr: string } {
   let stdout = ''
