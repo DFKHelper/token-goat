@@ -52,6 +52,8 @@ const KNOWN_DATA_NAME_SUFFIXES: readonly string[] = ['-wal', '-shm', '-journal',
 export function isKnownDataName(name: string): boolean {
   if (KNOWN_DATA_NAMES.has(name)) return true
   if (KNOWN_DATA_NAME_PREFIXES.some((prefix) => name.startsWith(prefix))) return true
+  if (/^hooks-[0-9a-f]{16}-\d+\.sock$/.test(name)) return true
+  // The hook server socket is hooks-<endpoint id>-<slot>.sock; a bare hooks- prefix would take a user's hooks-notes.txt.
   return KNOWN_DATA_NAME_SUFFIXES.some((suffix) => name.endsWith(suffix) && KNOWN_DATA_NAMES.has(name.slice(0, -suffix.length)))
 }
 

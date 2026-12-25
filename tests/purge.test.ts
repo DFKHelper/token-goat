@@ -196,6 +196,18 @@ describe('purgeDataDirectories with a root from a variable', () => {
     expect(fs.readdirSync(data)).toEqual(['worker-notes.txt'])
   })
 
+  // HAND-DERIVED: the name endpointFor writes under the data directory in src/hook_ipc.ts, `hooks-<16 hex>-<slot>.sock`.
+  it('removes the hook server socket from the data directory and keeps a user file named hooks-', () => {
+    const { data } = variableRoots()
+    seed(data, 'global.db', 30)
+    seed(data, 'hooks-0123456789abcdef-0.sock', 1)
+    seed(data, 'hooks-notes.txt', 10)
+
+    purgeDataDirectories({ configs: [], ambiguous: [] })
+
+    expect(fs.readdirSync(data)).toEqual(['hooks-notes.txt'])
+  })
+
   it('names at most five kept entries, then a count of the rest', () => {
     const { data } = variableRoots()
     seed(data, 'global.db', 30)
