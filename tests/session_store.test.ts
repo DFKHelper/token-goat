@@ -361,6 +361,28 @@ describe('case-insensitive filesystem path matching (#48)', () => {
   })
 })
 
+describe('wasTruncated merge-on-save follows the newer whole read on disk', () => {
+  it('drops a cut whole read this process holds when the disk copy has a newer full read', () => {
+    fs.mkdirSync(path.join(tmpHome, 'sessions'), { recursive: true })
+    fs.writeFileSync(sessionFile('sid-trunc-newer-disk'),JSON.stringify({ ...empty(), files: [file('/c.ts', 200, { lastFullReadAt: 200 })] }))
+    importSessionState({ ...empty(), files: [file('/c.ts', 100, { lastFullReadAt: 100, wasTruncated: true })] })
+    saveSessionState('sid-trunc-newer-disk')
+
+    const disk = JSON.parse(fs.readFileSync(sessionFile('sid-trunc-newer-disk'), 'utf8')) as SerializedSession
+    expect(disk.files.find((f) => f.path === '/c.ts')?.wasTruncated).toBeUndefined()
+  })
+
+  it('keeps the cut when this process holds the newer whole read and the disk copy is older', () => {
+    fs.mkdirSync(path.join(tmpHome, 'sessions'), { recursive: true })
+    fs.writeFileSync(sessionFile('sid-trunc-newer-mem'),JSON.stringify({ ...empty(), files: [file('/c.ts', 100, { lastFullReadAt: 100 })] }))
+    importSessionState({ ...empty(), files: [file('/c.ts', 200, { lastFullReadAt: 200, wasTruncated: true })] })
+    saveSessionState('sid-trunc-newer-mem')
+
+    const disk = JSON.parse(fs.readFileSync(sessionFile('sid-trunc-newer-mem'), 'utf8')) as SerializedSession
+    expect(disk.files.find((f) => f.path === '/c.ts')?.wasTruncated).toBe(true)
+  })
+})
+
 describe('pendingLargeFileHints merge (consumed hints stay consumed)', () => {
   it('does not resurrect a hint this process consumed, even though a fresh disk read at save time still has it (fail-on-buggy: a plain union-of-entries merge restores the deleted key)', () => {
     // Process A: a pre-read hook fires a pending hint for a large file and saves.
