@@ -102,7 +102,7 @@ const MAX_EDIT_FILES_CHECKED = 20
 
 function syntaxIssueOutput(filePath: string, issue: SyntaxIssue): HookOutput {
   return denyOutput(
-    `Syntax error in ${displaySafePath(filePath)} at line ${issue.line}, column ${issue.column}, token ${JSON.stringify(issue.token)}: ${issue.message}`,
+    `Syntax error in ${displaySafePath(filePath)} at line ${issue.line}, column ${issue.column}, token ${JSON.stringify(issue.token)}: ${issue.message}; an identical retry of this write passes`,
   )
 }
 
@@ -116,7 +116,15 @@ export function preWriteContentGuard(filePath: string, content: string): HookOut
   const violation = findWriteSafetyViolation(filePath, content)
   if (violation !== null) return safetyViolationOutput(filePath, violation)
   const issue = findSyntaxError(filePath, content)
-  return issue === null || alreadyBrokenOnDisk(filePath) ? passOutput() : syntaxIssueOutput(filePath, issue)
+  return issue === null || alreadyBrokenOnDisk(filePath) ? passOutput() : syntaxIssueOnce(filePath, content, issue)
+}
+
+/** A syntax refusal lands once per file and text: an identical retry passes, so no write stays blocked for good. */
+function syntaxIssueOnce(filePath: string, content: string, issue: SyntaxIssue): HookOutput {
+  const key = guardKey('syntax', filePath, content)
+  if (wasHintShown(key)) return passOutput()
+  markHintShown(key)
+  return syntaxIssueOutput(filePath, issue)
 }
 
 /** True only when the file on disk is text that already fails to parse: the edit did not add the error. */

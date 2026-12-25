@@ -10,6 +10,8 @@ import { splitLines } from './line_diff.js'
 import { displaySafePath } from './paths.js'
 import { echoedValue, fencedCommand, fileSubject, quotedArg } from './hint_suggestion_guard.js'
 import { runGit } from './util.js'
+import { jsonc } from './jsonc_text.js'
+import type { ParseError } from 'jsonc-parser'
 
 const ELLIPSIS = String.raw`(?:\.{3}|…)`
 const COMMENT_LEAD = String.raw`(?:/{2,}|#+|/\*+|\*+|<!--|--|;+|%+|"""|''')`
@@ -221,7 +223,24 @@ function syntaxIssueAt(content: string, offset: number, message: string, length?
   }
 }
 
-function jsonSyntaxIssue(content: string): SyntaxIssue | null {
+/** Config files tooling reads as JSONC, where comments and trailing commas are valid (jsonc_text.ts header). */
+function allowsJsonComments(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/')
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1)
+  return /^(?:tsconfig|jsconfig)(?:\.[^/]+)?\.json$/i.test(base) ||
+    /^devcontainer\.json$/i.test(base) ||
+    /(?:^|\/)\.vscode\/[^/]+\.json$/i.test(normalized)
+}
+
+function parsesAsJsonc(content: string): boolean {
+  const errors: ParseError[] = []
+  jsonc().parse(content, errors, { allowTrailingComma: true, disallowComments: false, allowEmptyContent: true })
+  return errors.length === 0
+}
+
+function jsonSyntaxIssue(filePath: string, content: string): SyntaxIssue | null {
+  if (content.trim() === '') return null
+  if (allowsJsonComments(filePath) && parsesAsJsonc(content)) return null
   try {
     JSON.parse(content)
     return null
@@ -309,7 +328,7 @@ function pythonSyntaxIssue(content: string): SyntaxIssue | null {
 /** Return the first immediate syntax error for a supported source extension. */
 export function findSyntaxError(filePath: string, content: string): SyntaxIssue | null {
   const extension = path.extname(filePath).toLowerCase()
-  if (extension === '.json') return jsonSyntaxIssue(content)
+  if (extension === '.json') return jsonSyntaxIssue(filePath, content)
   if (extension === '.py') return pythonSyntaxIssue(content)
   const javascript = ['.js', '.jsx', '.mjs', '.cjs'].includes(extension)
   const typescript = ['.ts', '.tsx', '.mts', '.cts'].includes(extension)
@@ -398,7 +417,7 @@ function safetyViolation(
 
 function isTestOrFixturePath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/')
-  return /(?:^|\/)(?:__tests__|tests?|fixtures?)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i.test(normalized)
+  return /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$/i.test(normalized)
 }
 
 // Refs that name the default branch, in order; the first one that resolves wins.

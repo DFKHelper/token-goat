@@ -81,6 +81,15 @@ describe('findSyntaxError', () => {
   it('ignores unsupported file types', () => {
     expect(findSyntaxError('notes.md', '{ this is not source code')).toBeNull()
   })
+
+  // Provenance: FORMAT-DERIVED: tsconfig.json, jsconfig.json, VS Code settings and devcontainer.json are JSONC (src/jsonc_text.ts header); package.json is strict JSON.
+  it('accepts comments in a JSONC config and an empty .json, and still refuses a commented package.json', () => {
+    expect(findSyntaxError('tsconfig.json', '{\n  // target\n  "compilerOptions": {},\n}\n')).toBeNull()
+    expect(findSyntaxError('.vscode/settings.json', '{\n  /* tab */ "a": 1\n}\n')).toBeNull()
+    expect(findSyntaxError('data.json', '')).toBeNull()
+    expect(findSyntaxError('package.json', '{\n  // note\n  "name": "x"\n}\n')).toMatchObject({ line: 2 })
+    expect(findSyntaxError('tsconfig.json', '{ "compilerOptions": ')).not.toBeNull()
+  })
 })
 
 describe('negative-constraint and shell safety guards', () => {
@@ -92,6 +101,11 @@ describe('negative-constraint and shell safety guards', () => {
 
   it('does not treat test fixtures as production mock-data leaks', () => {
     expect(findWriteSafetyViolation('tests/fixtures/config.ts', 'const API_KEY = "mock-placeholder"\n')).toBeNull()
+    // Provenance: HAND-DERIVED: the directory and story names are the ones the rule's comment lists, chosen by hand.
+    for (const file of ['src/mocks/api.ts', 'src/__mocks__/api.ts', 'src/button.stories.tsx', 'e2e/login.ts']) {
+      expect(findWriteSafetyViolation(file, 'const API_KEY = "mock-placeholder"\n'), file).toBeNull()
+    }
+    expect(findWriteSafetyViolation('src/mockery/api.ts', 'const API_KEY = "mock-placeholder"\n')).toMatchObject({ rule: 'mock-data-leak' })
   })
 
   it('rejects model identifiers in git commit messages only', () => {
