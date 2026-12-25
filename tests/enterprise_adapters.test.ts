@@ -384,4 +384,20 @@ describe('extension mapping and imports', () => {
     // A Pascal `.p` is not ABL, so its `{...}` comment is not an include.
     expect(extractImports('program x;\n{ a comment }\nbegin end.', '.p')).toEqual([])
   })
+
+  // FORMAT-DERIVED: SAP ABAP keyword docs, METHOD ... BY DATABASE PROCEDURE (SQLScript bodies end statements with `;`); cited from memory, not re-read this run.
+  it('an SQLScript method body that ends its statements with ; still closes at ENDMETHOD', () => {
+    const src = [
+      'CLASS zcl_sql IMPLEMENTATION.',
+      '  METHOD get_rows BY DATABASE PROCEDURE FOR HDB LANGUAGE SQLSCRIPT OPTIONS READ-ONLY.',
+      '    lt_rows = SELECT 1 AS id FROM dummy;',
+      '  ENDMETHOD.',
+      '  METHOD after_it.',
+      '  ENDMETHOD.',
+      'ENDCLASS.',
+    ].join('\n')
+    const syms = extractAbap(src, 'zcl_sql.abap').symbols
+    expect(syms.find((s) => s.name === 'get_rows')?.lineEnd).toBe(4)
+    expect(syms.find((s) => s.name === 'after_it')?.lineStart).toBe(5)
+  })
 })

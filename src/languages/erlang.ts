@@ -45,6 +45,16 @@ function formsOf(content: string): Form[] {
       i += content[i + 1] === '\\' ? 2 : 1
       continue
     }
+    if (ch === '"' && content.startsWith('"""', i)) {
+      // An OTP 27 triple-quoted string runs to a `"""` that starts its own line, after blanks; quotes inside it are text.
+      const closer = /\n[ \t]*"""/g
+      closer.lastIndex = i + 3
+      const found = closer.exec(content)
+      const end = found ? found.index + found[0].length : content.length
+      for (let k = i; k < end; k++) if (content[k] === '\n') line++
+      i = end - 1
+      continue
+    }
     if (ch === '"' || ch === "'") {
       const close = ch
       i++

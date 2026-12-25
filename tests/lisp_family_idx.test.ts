@@ -167,6 +167,16 @@ describe('Racket here-strings and byte strings', () => {
   })
 })
 
+describe('a definer word inside a vector is not a definition head', () => {
+  // HAND-DERIVED: the source is a two-form Clojure fragment written for this test; a definer is a list head, so `[ns sym]` is a parameter vector.
+  it('a parameter vector that starts with ns names no namespace, and the next defn is still found', () => {
+    const src = '(defn lookup [ns sym]\n  (get ns sym))\n(defn after [x] x)\n'
+    const names = extractClojure(src, 'lookup.clj').symbols.map((s) => s.name)
+    expect(names).not.toContain('sym')
+    expect(names).toContain('after')
+  })
+})
+
 describe('define shorthand reports a different kind than plain define', () => {
   it('Scheme: (define (f x) ...) is a function, (define x val) is a variable', () => {
     const src = '(define (f x) (+ x 1))\n(define y 42)\n'

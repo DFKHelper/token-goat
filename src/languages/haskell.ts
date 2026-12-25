@@ -184,6 +184,12 @@ function classify(line: string, continued = false): Def[] | undefined {
   // `(op) :: Type` -- an operator's own signature.
   if ((m = /^\(([^()]+)\)\s*::/.exec(line))) return [{ kind: 'function', name: m[1]!.trim() }]
 
+  // `x <op> y = ...` -- an infix definition names its operator, never its left operand; reserved operators are not definitions.
+  if ((m = /^[a-z_][A-Za-z0-9_']*\s+([!#$%&*+./<>?^|:~=-]+)\s+[a-z_([]/.exec(line)) &&!['=', '|', '->', '<-', '::', '=>', '@', '~', '!'].includes(m[1]!)) {
+    if (continued || hasTopLevelEquals(line)) return [{ kind: 'function', name: m[1]! }]
+    return undefined
+  }
+
   // `name args... = ...` / `name = ...` -- a prefix equation.
   if ((m = /^([a-z_][A-Za-z0-9_']*)\b/.exec(line))) {
     const name = m[1]!

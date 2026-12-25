@@ -136,7 +136,7 @@ function classify(line: string): Def | undefined {
   let m: RegExpExecArray | null
 
   if ((m = /^module\s+type\s+([A-Z][A-Za-z0-9_']*)/.exec(line))) return { kind: 'module_type', name: m[1]! }
-  if ((m = /^module\s+([A-Z][A-Za-z0-9_']*)/.exec(line))) return { kind: 'module', name: m[1]! }
+  if ((m = /^module\s+(?:rec\s+)?([A-Z][A-Za-z0-9_']*)/.exec(line))) return { kind: 'module', name: m[1]! }
 
   if (/^type\s/.test(line)) {
     const rest = line.slice('type'.length).replace(/^\s*nonrec\s+/, '')
@@ -148,6 +148,10 @@ function classify(line: string): Def | undefined {
   if ((m = /^class\s+(?:virtual\s+)?([a-z_][A-Za-z0-9_']*)/.exec(line))) return { kind: 'class', name: m[1]! }
 
   if ((m = /^external\s+([a-z_][A-Za-z0-9_']*)/.exec(line))) return { kind: 'function', name: m[1]! }
+
+  // `val name : type` (an .mli or a signature) -- a value specification, or a parenthesized operator.
+  if ((m = /^val\s+([a-z_][A-Za-z0-9_']*)/.exec(line))) return { kind: 'function', name: m[1]! }
+  if ((m = /^val\s+\(([^()]+)\)/.exec(line))) return { kind: 'function', name: m[1]!.trim() }
 
   // `let` / `let rec` -- a prefix binding or a parenthesized-operator binding. `and`-continuations of a mutually-recursive group are deliberately not classified here (see module doc).
   if (/^let\s+/.test(line)) {
