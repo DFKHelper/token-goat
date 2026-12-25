@@ -197,19 +197,30 @@ function declaratorNames(list: string): string[] {
 /** True when `code` contains a multi-line lambda header: `Sub(...)`/`Function(...)` whose closing parenthesis ends the statement (optionally followed by `As Type`), leaving the body for the following lines. */
 function opensMultilineLambda(code: string): 'sub' | 'function' | null {
   const re = /\b(Sub|Function)\s*\(/gi
+  // Pairs every "(" with its ")" in one pass, so a run of unclosed headers costs one walk, not one walk each.
+  let closeOf: Map<number, number> | null = null
   let m: RegExpExecArray | null
   while ((m = re.exec(code)) !== null) {
-    let depth = 0
-    let i = m.index + m[0].length - 1
-    for (; i < code.length; i++) {
-      if (code[i] === '(') depth++
-      else if (code[i] === ')') { depth--; if (depth === 0) break }
-    }
-    if (depth !== 0) continue
-    const after = code.slice(i + 1)
-    if (/^\s*(?:As\s+\S.*)?$/i.test(after)) return m[1]!.toLowerCase() as 'sub' | 'function'
+    if (closeOf === null) closeOf = matchingCloseParens(code)
+    const close = closeOf.get(m.index + m[0].length - 1)
+    if (close === undefined) continue
+    afterLambdaHeader.lastIndex = close + 1
+    if (afterLambdaHeader.test(code)) return m[1]!.toLowerCase() as 'sub' | 'function'
   }
   return null
+}
+
+const afterLambdaHeader = /\s*(?:As\s+\S.*)?$/iy
+
+/** Each "(" index in `code` mapped to the index of the ")" that closes it; unclosed openers and stray ")" are left out. */
+function matchingCloseParens(code: string): Map<number, number> {
+  const pairs = new Map<number, number>()
+  const open: number[] = []
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === '(') open.push(i)
+    else if (code[i] === ')' && open.length > 0) pairs.set(open.pop()!, i)
+  }
+  return pairs
 }
 
 /** Blanks a VB6 file header (`VERSION x.xx` then the `Begin ... End` designer block of a form, or the `BEGIN ... END` block of a class module) so its property lines are never read as code. A header that never closes blanks to end of file. */

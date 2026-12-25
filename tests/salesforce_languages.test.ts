@@ -371,6 +371,15 @@ public class MyTestClass {
     )
     expect(symbols.map((s) => s.name)).toEqual(expect.arrayContaining(['Guarded', 'go', 'coversIt']))
   })
+
+  // Provenance: HAND-DERIVED, a synthetic unclosed parameter list; Apex method syntax per the Apex Developer Guide, "Methods".
+  it('still indexes the method after one whose unclosed parameter list runs past the bound', () => {
+    const run = '  Integer argument,\n'.repeat(200)
+    const content = `public class RunOn {\n  public void first(\n${run}  public void second() {\n  }\n}\n`
+    const { symbols } = extractApex(content, 'RunOn.cls')
+    expect(symbols.map((s) => s.name)).toEqual(expect.arrayContaining(['RunOn', 'second']))
+    expect(symbols.map((s) => s.name)).not.toContain('first')
+  })
 })
 
 describe('salesforce metadata adapter', () => {

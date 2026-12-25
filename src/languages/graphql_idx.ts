@@ -5,7 +5,6 @@ import type { MiniSection, MultilineStringState, AdapterImport } from './common.
 import {
   assignFlatEndLines,
   buildLineIndex,
-  isInsideStringLiteral,
   makeSymbolEmitter,
   offsetToLine,
   propagateEndLinesToSymbols,
@@ -18,8 +17,19 @@ import { countContentLines } from '../util.js'
 
 // Finds the index of the first `#` on `line` that isn't sitting inside an open single- or double-quoted string literal on that same line - i.e. a real line-comment start. Used by `stripGraphqlDescriptions` to decide, when not already inside an open block description, whether a `#` or a `"""` description opener comes first on the line: whichever comes first wins, since a `#` before any opener starts a real comment (and any `"""`-looking text after it is just comment prose, not a real opener), while an opener before any `#` means the rest of the line - `#` included - is description content, not a comment.
 function findUnquotedHash(line: string): number {
+  // One pass tracking the open quote: a run of "#" inside an open string costs a step each, not a line rescan.
+  let openQuote: '"' | "'" | null = null
   for (let i = 0; i < line.length; i++) {
-    if (line[i] === '#' && !isInsideStringLiteral(line, i)) return i
+    const ch = line[i]
+    if (openQuote === null && ch === '#') return i
+    if (openQuote !== null && ch === '\\' && i + 1 < line.length) {
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      if (openQuote === null) openQuote = ch
+      else if (openQuote === ch) openQuote = null
+    }
   }
   return -1
 }

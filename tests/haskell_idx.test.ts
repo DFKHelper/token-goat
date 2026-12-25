@@ -185,3 +185,13 @@ describe('an infix operator definition does not invent its left operand as a nam
     expect(names(r)).toContain('after')
   })
 })
+
+describe('a line inside a block comment is not indexed as a definition', () => {
+  // HAND-DERIVED from Haskell 2010 Report section 2.3: text between `{-` and `-}` is a comment, so `hidden` on its own column-0 line is not a declaration.
+  it('a column-0 definition inside an open block comment is skipped, and the definition after it is found', () => {
+    const src = ['{- outer', 'hidden :: Int', 'hidden = 1', '-}', 'after :: Int', 'after = 2', ''].join('\n')
+    const r = extractHaskell(src, 'Cmt.hs')
+    expect(names(r)).not.toContain('hidden')
+    expect(r.filter((s) => s.name === 'after').map((s) => [s.lineStart, s.lineEnd])).toEqual([[5, 6]])
+  })
+})
