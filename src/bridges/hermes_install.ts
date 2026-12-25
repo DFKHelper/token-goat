@@ -1,6 +1,5 @@
 /** Hermes Agent install and uninstall writer: shell hooks and the token-goat plugin under Hermes's home. */
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -10,6 +9,9 @@ import { type HookShell, HookCommandRewriteError, hookCommandRewrittenSpan, type
 import { registerHookShim, removeHookShimPointer } from '../hook_pointer.js'
 import { UnquotablePathError } from '../process_util.js'
 import { userConfigText, writeConfigText } from '../util_config.js'
+import { hermesConfigPath, hermesHomeDir } from '../purge.js'
+// The Hermes home and config paths live in purge.ts beside the other hosts' config paths; re-exported for existing callers.
+export { hermesConfigPath, hermesHomeDir }
 import {
   atomicWriteBytes,
   backupFile,
@@ -77,22 +79,6 @@ export class HermesConfigRefusedError extends Error {
     this.name = 'HermesConfigRefusedError'
     this.snippet = snippet
   }
-}
-
-/** Hermes home as upstream v0.23.5 resolves it (hermes_constants.py:71-78), with HERMES_HOME taking precedence. */
-export function hermesHomeDir(): string {
-  const override = process.env['HERMES_HOME']
-  if (override) return path.resolve(override)
-  if (process.platform === 'win32') {
-    const localAppData = process.env['LOCALAPPDATA']?.trim()
-    return path.join(localAppData || path.join(os.homedir(), 'AppData', 'Local'), 'hermes')
-  }
-  return path.join(os.homedir(), '.hermes')
-}
-
-/** Absolute path to `config.yaml` in the Hermes home, the file its hook entries are registered in. */
-export function hermesConfigPath(): string {
-  return path.join(hermesHomeDir(), 'config.yaml')
 }
 
 /** Absolute path the Hermes hook shim script is installed to. */

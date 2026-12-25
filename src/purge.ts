@@ -186,6 +186,22 @@ export function kimiConfigPath(): string {
   return path.join(kimiHome(), 'config.toml')
 }
 
+/** Hermes home as upstream v0.23.5 resolves it (hermes_constants.py:71-78), with HERMES_HOME taking precedence. */
+export function hermesHomeDir(): string {
+  const override = process.env['HERMES_HOME']
+  if (override) return path.resolve(override)
+  if (process.platform === 'win32') {
+    const localAppData = process.env['LOCALAPPDATA']?.trim()
+    return path.join(localAppData || path.join(os.homedir(), 'AppData', 'Local'), 'hermes')
+  }
+  return path.join(os.homedir(), '.hermes')
+}
+
+/** Absolute path to `config.yaml` in the Hermes home, the file its hook entries are registered in. */
+export function hermesConfigPath(): string {
+  return path.join(hermesHomeDir(), 'config.yaml')
+}
+
 /** The Copilot CLI hook config of the user scope and of the project at `projectRoot`. */
 export function copilotHookConfigPaths(projectRoot: string): string[] {
   return [path.join(copilotCliUserRoot(), 'hooks', HOOKS_CONFIG_FILE), path.join(projectRoot, '.github', 'hooks', HOOKS_CONFIG_FILE)]
@@ -225,6 +241,7 @@ function hostConfigPaths(cwd: string): string[] {
     codexConfigPath(),
     grokConfigPath(),
     kimiConfigPath(),
+    hermesConfigPath(),
     ...copilotHookConfigPaths(cwd),
   ]
 }
