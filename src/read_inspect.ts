@@ -596,6 +596,21 @@ export interface ImportsExportsOptions {
   json?: boolean
   projectRoot?: string
   grep?: string
+  jsonSink?: (rows: unknown) => void // multi-file --json collects each file's rows instead of printing them
+}
+
+function runPerFileJson(files: string[], run: (file: string, sink: (rows: unknown) => void) => number): number {
+  const docs: Record<string, unknown> = {}
+  let anyOk = false
+  for (const file of files) {
+    let rows: unknown = []
+    if (run(file, (value) => { rows = value }) === 0) {
+      anyOk = true
+      docs[file] = rows
+    }
+  }
+  emit(displaySafeJson(docs))
+  return anyOk ? 0 : 1
 }
 
 function runPerFileEmitting(files: string[], label: string, run: (file: string) => number): number {
@@ -610,6 +625,9 @@ function runPerFileEmitting(files: string[], label: string, run: (file: string) 
 
 export function runExports(opts: ImportsExportsOptions): number {
   const multiFiles = opts.file.split(',').map((f) => f.trim()).filter(Boolean)
+  if (multiFiles.length > 1 && opts.json === true) {
+    return runPerFileJson(multiFiles, (file, sink) => runExports({ ...opts, file, jsonSink: sink }))
+  }
   if (multiFiles.length > 1) return runPerFileEmitting(multiFiles, 'Exports', (file) => runExports({ ...opts, file }))
 
   const confined = fileConfinementRefusal('This file', opts.file, opts.projectRoot)
@@ -646,6 +664,10 @@ export function runExports(opts: ImportsExportsOptions): number {
   }
 
   if (names.length === 0) {
+    if (opts.jsonSink !== undefined) {
+      opts.jsonSink([])
+      return 0
+    }
     emit(`No exported symbols found in ${echoedValue(opts.file)}`)
     return 0
   }
@@ -658,7 +680,8 @@ export function runExports(opts: ImportsExportsOptions): number {
   if (filteredNames.length === 0) {
     if (opts.json === true) {
       const jsonText = displaySafeJson([])
-      emit(jsonText)
+      if (opts.jsonSink !== undefined) opts.jsonSink([])
+      else emit(jsonText)
       recordReadStat('exports', fullSourceBytes, jsonText, opts.file)
       return 0
     }
@@ -669,12 +692,13 @@ export function runExports(opts: ImportsExportsOptions): number {
   }
 
   if (opts.json === true) {
-    const jsonText = displaySafeJson(
-      filteredNames.map((n) => {
-        const loc = locOf(n)
-        return { name: redactReadText(n), kind: kindOf(n), lineStart: loc?.lineStart ?? null, lineEnd: loc?.lineEnd ?? null }
-      }))
-    emit(jsonText)
+    const rows = filteredNames.map((n) => {
+      const loc = locOf(n)
+      return { name: redactReadText(n), kind: kindOf(n), lineStart: loc?.lineStart ?? null, lineEnd: loc?.lineEnd ?? null }
+    })
+    const jsonText = displaySafeJson(rows)
+    if (opts.jsonSink !== undefined) opts.jsonSink(rows)
+    else emit(jsonText)
     recordReadStat('exports', fullSourceBytes, jsonText, opts.file)
     return 0
   }

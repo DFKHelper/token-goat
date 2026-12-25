@@ -5762,6 +5762,40 @@ describe('read_commands', () => {
       expect(stdout).toContain('pubFn')
       expect(stderr).not.toContain('Could not read')
     })
+
+    // HAND-DERIVED: symbol rows built by hand in this file; the JSON shape is the one runExports emits for a single file today.
+    it('prints one valid JSON object keyed by file for a comma-separated --json run', () => {
+      const rowsA: MockSymbol[] = [
+        { name: 'pubA', kind: 'function', filePath: 'a.ts', lineStart: 1, lineEnd: 3, body: 'export function pubA() {}', docstring: '' },
+      ]
+      const rowsB: MockSymbol[] = [
+        { name: 'pubB', kind: 'function', filePath: 'b.ts', lineStart: 2, lineEnd: 4, body: 'export function pubB() {}', docstring: '' },
+      ]
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mockQuerySymbols.mockImplementation((q) => (String(q?.filePath).endsWith('a.ts') ? rowsA : rowsB) as any)
+      const { stdout } = capture(() => {
+        const code = runExports({ file: 'a.ts,b.ts', json: true })
+        expect(code).toBe(0)
+      })
+      const parsed = JSON.parse(stdout) as Record<string, Array<{ name: string }>>
+      expect(Object.keys(parsed).sort()).toEqual(['a.ts', 'b.ts'])
+      expect(parsed['a.ts']?.map((r) => r.name)).toEqual(['pubA'])
+      expect(parsed['b.ts']?.map((r) => r.name)).toEqual(['pubB'])
+      expect(stdout).not.toContain('# Exports:')
+    })
+
+    it('keeps the single-file --json shape: a bare array of name, kind and line range rows', () => {
+      const syms: MockSymbol[] = [
+        { name: 'pubFn', kind: 'function', filePath: 'a.ts', lineStart: 1, lineEnd: 5, body: 'export function pubFn() {}', docstring: '' },
+      ]
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mockQuerySymbols.mockReturnValue(syms as any)
+      const { stdout } = capture(() => {
+        const code = runExports({ file: 'a.ts', json: true })
+        expect(code).toBe(0)
+      })
+      expect(JSON.parse(stdout)).toEqual([{ name: 'pubFn', kind: 'function', lineStart: 1, lineEnd: 5 }])
+    })
   })
 
   describe('runExports --grep', () => {
