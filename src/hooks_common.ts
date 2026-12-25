@@ -9,6 +9,7 @@ import { neutralizeOutsideFences } from './injection_scan.js'
 import { displaySafeText, resolveToolPath } from './paths.js'
 import { detectHarness } from './bridges/registry.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { getCompactedAt } from './session.js'
 
 /** Return the event's tool name, or `undefined` for non-tool events. */
 export function getToolName(event: HookEvent): string | undefined {
@@ -338,12 +339,14 @@ export function makeDedupHintHandlers(opts: {
   minMatchesConfigKey: 'grep_dedup_min_matches' | 'glob_dedup_min_matches'
   statName: string
 }): { post: (event: HookEvent) => HookOutput; pre: (event: HookEvent) => HookOutput } {
+  // The stored key carries the compaction epoch: a compaction takes the earlier result out of the model's context, so a repeat after it must not be reported as already run.
+  const scopedSignature = (signature: string): string => JSON.stringify([getCompactedAt(), signature])
   const post = (event: HookEvent): HookOutput => {
     try {
       if (getToolName(event) !== opts.toolName) return passOutput()
       const signature = opts.buildSignature(getToolInput(event))
       if (signature === null) return passOutput()
-      opts.recordQuery(signature, structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
+      opts.recordQuery(scopedSignature(signature), structuredResultCount(event.raw) ?? estimateResultCount(extractToolResponseField(event.raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)))
       return passOutput()
     } catch {
       return passOutput()
@@ -356,7 +359,7 @@ export function makeDedupHintHandlers(opts: {
       const toolInput = getToolInput(event)
       const signature = opts.buildSignature(toolInput)
       if (signature === null) return passOutput()
-      const priorCount = opts.getMatchCount(signature)
+      const priorCount = opts.getMatchCount(scopedSignature(signature))
       if (priorCount === null) return passOutput()
       if (priorCount < loadConfig().hints[opts.minMatchesConfigKey]) return passOutput()
 
