@@ -126,6 +126,25 @@ async function pagingReason(d: string): Promise<string> {
   return last
 }
 
+/** Writes a file, reads it, optionally rewrites it, reads four other files so it leaves the recent-read window, then reads it again. */
+const rereadAfterFillers = (name: string, session: string, content: string, changed?: string) => async (d: string): Promise<string> => {
+  fs.mkdirSync(path.dirname(path.join(d, name)), { recursive: true })
+  // Backdated, so the first read's stat identity is outside the coarse mtime tick and the re-read compares a settled file.
+  const settled = new Date(Date.now() - 60_000)
+  fs.writeFileSync(path.join(d, name), content)
+  fs.utimesSync(path.join(d, name), settled, settled)
+  await readFile(d, session, name)
+  if (changed !== undefined) fs.writeFileSync(path.join(d, name), changed)
+  for (let i = 0; i < 4; i++) {
+    const filler = 'filler-w115h/f' + i + '.txt'
+    fs.mkdirSync(path.join(d, 'filler-w115h'), { recursive: true })
+    fs.writeFileSync(path.join(d, filler), 'filler ' + i + '\n')
+    fs.utimesSync(path.join(d, filler), settled, settled)
+    await readFile(d, session, filler)
+  }
+  return readFile(d, session, name)
+}
+
 const COVERED: Row[] = [
   { site: 'isNodeModulesPath(normalized) => denyOutput', label: 'a Read under node_modules is refused as noise', expect: 'node_modules is typically noise', run: readOf('node_modules/left-pad/index.js', 'refusal-sites-nm') },
   { site: 'isLockFile(basename) && !exemptFromEarlyRefusal(event, normalized) => denyOutput', label: 'a first Read of a lock file is refused', expect: 'Lock files are rarely useful', run: readOf('package-lock.json', 'refusal-sites-lock') },
@@ -215,35 +234,45 @@ const COVERED: Row[] = [
     expect: 'Here is what changed',
     run: rereadOf('tasks/w115hd.output', 'refusal-sites-task-diff', Array.from({ length: 400 }, (_, i) => 'output line ' + i).join('\n') + '\n', Array.from({ length: 400 }, (_, i) => 'output line ' + (i === 200 ? 'CHANGED' : i)).join('\n') + '\n'),
   },
+  {
+    site: "snapDiff.kind === 'unchanged' => readDedupDeny [3]",
+    label: 'a re-read of an unchanged small markdown file is refused as unchanged, once it has left the recent-read window',
+    expect: 'unchanged',
+    run: rereadAfterFillers('notes-w115h.md', 'refusal-sites-md-unchanged', '# Notes\n\nA short note that stays the same.\n'),
+  },
+  {
+    site: "diffCredit !== null => readDedupDeny",
+    label: 'a re-read of a markdown file that changed by one line is served as a diff, once it has left the recent-read window',
+    expect: 'Here is what changed',
+    run: rereadAfterFillers('plan-w115h.md', 'refusal-sites-md-diff', Array.from({ length: 300 }, (_, i) => '- step ' + i + ': do the thing number ' + i).join('\n') + '\n', Array.from({ length: 300 }, (_, i) => '- step ' + i + ': do the thing number ' + (i === 150 ? 'CHANGED' : i)).join('\n') + '\n'),
+  },
 ]
 
 /** Sites found in the source with no row yet. Each entry says why it is not covered, so the list can only shrink. */
 const NOT_YET_COVERED: Record<string, string> = {
   // BEGIN NOT_YET_COVERED
   "hasReadRangeDenials(rangeKey) => denyOutput": "range-lock, overlap or containing-range refusal; needs a prior served range and an overlapping slice",
-  "event.toolName !== 'Grep' && isBuildArtifactPath(normalized) => denyOutput": "refusal by a compact, notebook, artifact or file-type gate; needs a row that names the gate",
-  "compactBody !== null => denyOutput": "refusal by a compact, notebook, artifact or file-type gate; needs a row that names the gate",
-  "savedBytes >= NB_STRIP_MIN_SAVINGS => denyOutput": "refusal by a compact, notebook, artifact or file-type gate; needs a row that names the gate",
-  "firstReadSymbolDeny => denyOutput": "first-read refusal by size, kind or symbol; needs only the row that says why it is right",
-  "snapDiff.kind === 'unchanged' => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "diffHintCredit(snapDiff.currentContent.length, diffBody) !== null => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "(alreadyRead && !cutShortRest) || tooLargeForFirstRead || firstReadSymbolDeny => denyOutput": "first-read refusal by size, kind or symbol; needs only the row that says why it is right",
-  "loadConfig().hints.subagent_markdown_first_read_deny && event.agentId !== undefined && unrangedRead && SUBAGENT_MD_FIRST_READ_DENY_EXT_RE.test(basename) && markdownSize !== null && markdownSize >= SUBAGENT_MD_FIRST_READ_DENY_BYTES => denyOutput": "first-read refusal by size, kind or symbol; needs only the row that says why it is right",
-  "wasFileTruncatedThisSession(normalized) && !artifactKnownChanged => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "!artifactKnownChanged => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "outputSize !== null && outputSize >= TASK_OUTPUT_DENY_BYTES && (windowBytes === undefined || windowBytes >= TASK_OUTPUT_DENY_BYTES) => denyOutput": "first-read refusal by size, kind or symbol; needs only the row that says why it is right",
-  "estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "snapDiff.kind === 'unchanged' => readDedupDeny [3]": "refusal by a session-state or artifact condition; needs a row that names it",
-  "diffCredit !== null => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "snapDiff.kind === 'unchanged' => denyRangeReread": "refuses a repeated ranged read of an unchanged or same-content range; needs a served-range row pair",
-  "rangeContentVerdict(normalized, hashNow) === 'same' => denyRangeReread": "refuses a repeated ranged read of an unchanged or same-content range; needs a served-range row pair",
-  "rangeSpan !== undefined && evaluateRangeEvasion({ span: [rangeSpan.start, rangeSpan.end], served: recentRanges, denied: getReadRangeDenials(rangeKey), }) !== null => denyOutput": "range-lock, overlap or containing-range refusal; needs a prior served range and an overlapping slice",
-  "estimateTruncatedLineCount(normalized) >= config.hints.truncated_read_min_lines => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "!window.isExplicitSlice && fullReads >= 1 && /\\.(md|mdx|markdown|rst)$/i.test(basename) => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "!window.isExplicitSlice && fullReads >= 1 && /\\.(json|jsonc|html|htm)$/i.test(basename) && rereadBytes >= 8192 => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "isSourceExt && fullReads >= 2 && !fileAlreadyDenied => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "config.hints.reread_deny && !protectedRead && !knownChanged && !isSmallUnseenSlice && ((fullReads >= 1 && rereadBytes >= config.hints.reread_deny_min_bytes) || fullReads >= 2) && !fileAlreadyDenied => readDedupDeny": "refuses a re-read of a file this session already read; can wrongly refuse a changed or ranged read, so it needs a read, edit, re-read row",
-  "ftResult?.shouldBlock && !readOverridesFileTypeDeny(event, fileTypeExt, TEXT_FILE_TYPE_EXTS.has(fileTypeExt), onDisk) => denyOutput": "refusal by a compact, notebook, artifact or file-type gate; needs a row that names the gate",
+  "event.toolName !== 'Grep' && isBuildArtifactPath(normalized) => denyOutput": "kind B: a build-cache path (name only); test file tests/deny_outcomes.test.ts (matched by the helper name, not run for this row)",
+  "compactBody !== null => denyOutput": "kind B: a compact body that clears the savings floor; decided by the file's content alone; test file tests/deny_outcomes.test.ts (matched by the helper name, not run for this row)",
+  "savedBytes >= NB_STRIP_MIN_SAVINGS => denyOutput": "kind B: a notebook whose output stripping clears NB_STRIP_MIN_SAVINGS; decided by the file alone; test file tests/deny_outcomes.test.ts (matched by the helper name, not run for this row)",
+  "firstReadSymbolDeny => denyOutput": "kind B: first read of a large doc, decided by its index heading count; no existing test found for this row by grep (follow-up)",
+  "snapDiff.kind === 'unchanged' => readDedupDeny": "kind A: whole re-read of a large markdown file whose first whole read was served; the large-markdown first read is refused by heading tree, so this needs a served first-read fixture (not driven this run)",
+  "diffHintCredit(snapDiff.currentContent.length, diffBody) !== null => readDedupDeny": "kind A: same large-markdown path as the line above, for a changed file; not driven this run (needs the same served first-read fixture)",
+  "(alreadyRead && !cutShortRest) || tooLargeForFirstRead || firstReadSymbolDeny => denyOutput": "mixed: alreadyRead heading-tree refusal (kind A, not driven this run) or tooLargeForFirstRead (kind B, decided by file size alone)",
+  "loadConfig().hints.subagent_markdown_first_read_deny && event.agentId !== undefined && unrangedRead && SUBAGENT_MD_FIRST_READ_DENY_EXT_RE.test(basename) && markdownSize !== null && markdownSize >= SUBAGENT_MD_FIRST_READ_DENY_BYTES => denyOutput": "kind B: first unranged read of a markdown file by a subagent at or over 30 KB, behind an opt-in flag that defaults off; test file tests/subagent_markdown_first_read_deny.test.ts (matched by the flag name, not run for this row)",
+  "wasFileTruncatedThisSession(normalized) && !artifactKnownChanged => readDedupDeny": "kind A: artifact whose earlier read was truncated; needs a truncation marker on the first read (not driven this run)",
+  "!artifactKnownChanged => readDedupDeny": "kind A: artifact re-read with no snapshot (generic denial); needs an artifact the snapshot store does not hold (not driven this run)",
+  "outputSize !== null && outputSize >= TASK_OUTPUT_DENY_BYTES && (windowBytes === undefined || windowBytes >= TASK_OUTPUT_DENY_BYTES) => denyOutput": "kind B: first read of a tasks/*.output at or over 20 KB with no window; decided by file size alone; test file tests/deny_outcomes.test.ts (matched by the constant name, not run for this row)",
+  "estimateTruncatedLineCount(normalized) >= loadConfig().hints.truncated_read_min_lines => readDedupDeny": "kind A: markdown re-read after an earlier truncated read; needs a truncation marker (not driven this run)",
+  "snapDiff.kind === 'unchanged' => denyRangeReread": "kind A: repeated ranged read of an unchanged file, reached only when the served-bytes check does not match; needs a served-range fixture (not driven this run)",
+  "rangeContentVerdict(normalized, hashNow) === 'same' => denyRangeReread": "kind A: repeated ranged read whose content hash matches the served range; needs a served-range fixture (not driven this run)",
+  "rangeSpan !== undefined && evaluateRangeEvasion({ span: [rangeSpan.start, rangeSpan.end], served: recentRanges, denied: getReadRangeDenials(rangeKey), }) !== null => denyOutput": "kind A: range-lock after an earlier denied range; needs a denied-range state (not driven this run)",
+  "estimateTruncatedLineCount(normalized) >= config.hints.truncated_read_min_lines => readDedupDeny": "kind A: config-gated truncated re-read; needs a truncation marker (not driven this run)",
+  "!window.isExplicitSlice && fullReads >= 1 && /\\.(md|mdx|markdown|rst)$/i.test(basename) => readDedupDeny": "kind A: markdown re-read reached only with no snapshot; the post-read writes one, so a fixture must remove it (not driven this run)",
+  "!window.isExplicitSlice && fullReads >= 1 && /\\.(json|jsonc|html|htm)$/i.test(basename) && rereadBytes >= 8192 => readDedupDeny": "kind A: reached only after the served-bytes check passes; the post-read records a whole first read as served, so a first read with no served record is needed (not driven this run)",
+  "isSourceExt && fullReads >= 2 && !fileAlreadyDenied => readDedupDeny": "kind A: third whole read of a source file; the served-bytes check refuses the second read first, so this needs the same no-served-record fixture as the json line (not driven this run)",
+  "config.hints.reread_deny && !protectedRead && !knownChanged && !isSmallUnseenSlice && ((fullReads >= 1 && rereadBytes >= config.hints.reread_deny_min_bytes) || fullReads >= 2) && !fileAlreadyDenied => readDedupDeny": "kind A: generic whole re-read floor (51200 bytes default); same no-served-record fixture as the json line (not driven this run)",
+  "ftResult?.shouldBlock && !readOverridesFileTypeDeny(event, fileTypeExt, TEXT_FILE_TYPE_EXTS.has(fileTypeExt), onDisk) => denyOutput": "kind B: a file-type gate decided by the file's extension and content; test file tests/file_type_handler.test.ts (matched by the helper name, not run for this row)",
   // END NOT_YET_COVERED
 }
 
