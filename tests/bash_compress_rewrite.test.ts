@@ -189,16 +189,88 @@ describe('preBashHandler: compression rewrite', () => {
     expect(preBashHandler(preEvent({ command })).hookType).not.toBe('rewriteInput')
   })
 
-  // HAND-DERIVED. Same loss on the PowerShell path (Copilot CLI payload: tool_name powershell, _tg_harness copilot_cli).
-  it.skipIf(process.platform !== 'win32')('does not wrap a PowerShell line that changes the location, so the next call keeps it', () => {
-    const command = 'cd C:\\repo && Invoke-Pester -Path .\\tests\\x.Tests.ps1'
+  // HAND-DERIVED. Copilot CLI payload (tool_name powershell, _tg_harness copilot_cli). The location change stays in front of the wrapper, as on bash, so the next call keeps the folder.
+  it.skipIf(process.platform !== 'win32')('keeps a PowerShell location change in front of the wrapper, so the next call keeps it', () => {
+    const command = 'cd C:\\repo; Invoke-Pester -Path .\\tests\\x.Tests.ps1'
     const event = makeHookEvent({
       toolName: 'Bash',
       toolInput: { command },
       sessionId: 's',
       raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
     })
-    expect(preBashHandler(event).hookType).toBe('pass')
+    const result = preBashHandler(event)
+    expect(result.hookType).toBe('rewriteInput')
+    if (result.hookType === 'rewriteInput') {
+      const rewritten = String(result.updatedInput['command'])
+      expect(rewritten).toMatch(/^cd C:\\repo; token-goat compress -f powershell --timeout 600 --shell pwsh --cmd-b64 [A-Za-z0-9+/=]+$/)
+      const b64 = /--cmd-b64 (\S+)$/.exec(rewritten)?.[1] ?? ''
+      expect(Buffer.from(b64, 'base64').toString('utf8')).toBe('Invoke-Pester -Path .\\tests\\x.Tests.ps1')
+    }
+  })
+
+  // HAND-DERIVED. A `Set-Location` head is the same folder change in PowerShell (Copilot CLI payload, as above).
+  it.skipIf(process.platform !== 'win32')('keeps a Set-Location head in front of the PowerShell wrapper', () => {
+    const command = 'Set-Location C:\\repo; Invoke-Pester -Path .\\tests\\x.Tests.ps1'
+    const event = makeHookEvent({
+      toolName: 'Bash',
+      toolInput: { command },
+      sessionId: 's',
+      raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+    })
+    const result = preBashHandler(event)
+    expect(result.hookType).toBe('rewriteInput')
+    if (result.hookType === 'rewriteInput') {
+      expect(String(result.updatedInput['command']).startsWith('Set-Location C:\\repo; token-goat compress -f powershell')).toBe(true)
+    }
+  })
+
+  // HAND-DERIVED. A capped interpreter read (`python -c` opening a file) keeps a PowerShell Set-Location head in front of its wrapper, so the folder change survives the read.
+  it.skipIf(process.platform !== 'win32')('keeps a PowerShell Set-Location head in front of a capped interpreter read', () => {
+    const command = `Set-Location C:\\repo; python -c "import json; print(json.load(open('r.json')))"`
+    const event = makeHookEvent({
+      toolName: 'Bash',
+      toolInput: { command },
+      sessionId: 's',
+      raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+    })
+    const result = preBashHandler(event)
+    expect(result.hookType).toBe('rewriteInput')
+    if (result.hookType === 'rewriteInput') {
+      expect(String(result.updatedInput['command']).startsWith('Set-Location C:\\repo; token-goat compress -f passthrough')).toBe(true)
+    }
+  })
+
+  // HAND-DERIVED. Runs the rewritten line in real Windows PowerShell with a stub `token-goat` on PATH: the folder change must survive the call, and the stub (the wrapper) must run.
+  it.skipIf(process.platform !== 'win32')('runs a rewritten PowerShell location change in real PowerShell, keeping the folder', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pwsh-head-'))
+    try {
+      const stubDir = path.join(scratch, 'bin')
+      const target = path.join(scratch, 'target')
+      fs.mkdirSync(stubDir)
+      fs.mkdirSync(target)
+      fs.writeFileSync(path.join(stubDir, 'token-goat.cmd'), '@echo off\r\necho STUB-RAN\r\n')
+      const command = `cd "${target}"; Invoke-Pester -Path x`
+      const event = makeHookEvent({
+        toolName: 'Bash',
+        toolInput: { command },
+        sessionId: 's',
+        raw: { tool_name: 'powershell', tool_input: { command }, _tg_harness: 'copilot_cli' },
+      })
+      const result = preBashHandler(event)
+      expect(result.hookType).toBe('rewriteInput')
+      if (result.hookType !== 'rewriteInput') return
+      const script = `${String(result.updatedInput['command'])}\n(Get-Location).Path`
+      const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+      const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+        env: { ...process.env, [pathKey]: `${stubDir};${process.env[pathKey] ?? ''}` },
+        encoding: 'utf8',
+        timeout: 60000,
+      })
+      expect(run.stdout).toContain('STUB-RAN')
+      expect(run.stdout.trim().split(/\r?\n/).pop()).toBe(target)
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true })
+    }
   })
 
   it('does not wrap a piped command (only single commands are compressible)', () => {
@@ -371,6 +443,14 @@ describe('rewrite ↔ recall interaction', () => {
     const payload = Buffer.from(original, 'utf8').toString('base64')
 
     expect(unwrapCompressCommand(`token-goat compress -f powershell --timeout 600 --shell pwsh --cmd-b64 ${payload}`)).toBe(original)
+  })
+
+  // HAND-DERIVED. The rewritten line keeps its Set-Location head in front of the wrapper; the post hook recovers the original line with that head.
+  it('recovers the original line behind a PowerShell Set-Location head', () => {
+    const original = 'Invoke-Pester -Path tests\\CapMvrisPipeline.Tests.ps1'
+    const payload = Buffer.from(original, 'utf8').toString('base64')
+
+    expect(unwrapCompressCommand(`Set-Location C:\\repo; token-goat compress -f powershell --timeout 600 --shell pwsh --cmd-b64 ${payload}`)).toBe(`Set-Location C:\\repo; ${original}`)
   })
 
   it.skipIf(process.platform !== 'win32')('wraps a PowerShell harness command on Windows with --shell pwsh and base64 payload', () => {

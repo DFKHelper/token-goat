@@ -41,6 +41,8 @@ import {
   detectUnbalancedShellSyntax,
   commandHead,
   CD_PREFIX_RE,
+  PWSH_LOCATION_PREFIX_RE,
+  stripPwshLocationHead,
 } from './hooks_bash_commands.js'
 
 import {
@@ -137,11 +139,9 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   if (compressionOptedOut(rawCmd)) return null
   // VS Code's run_in_terminal runs the command in whatever shell the user's terminal uses, and its payload does not say which one, so no quoting of the wrapped command is safe in every one of them: the command is never rewritten there.
   if (event.raw['_tg_harness'] === 'vscode') return null
-  // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped.
-  const cdHead = cap === undefined ? (rawCmd.match(CD_PREFIX_RE)?.[0] ?? '') : ''
+  // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
+  const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
-  // PowerShell 5.1 has no `&&`, so a PowerShell line with a cd head runs unwrapped.
-  if (cdHead !== '' && isPwshHarness(event)) return null
   // No usable shell to run the wrapper under (Windows with no Git-Bash): leave the command to run normally in the harness bash, uncompressed, rather than wrapping it into a cmd.exe execution. Off Windows the only wrapper built is quoted for bash, which the PowerShell tool does not run.
   if (isPwshHarness(event) ? !canRunPowerShell() : isPs(event) || !canRunWrappedShell()) return null
 
@@ -166,7 +166,7 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
     if (hasBareBackground(cmd)) return null
     filterName = 'passthrough'
   } else {
-    const gateCmd = stripTrailingStderrRedirect(cmd)
+    const gateCmd = stripTrailingStderrRedirect(cdHead === '' ? cmd : stripCommandPrefix(rawCmd.slice(cdHead.length)))
     // A package-manager script is looked up in the directory the command runs in, where preBashHandlerInner keys its cached output, not the hook's cwd a cd prefix leaves behind: a workspace's packages can name different runners for one `npm test`.
     const detected = detectFromCommand(gateCmd, commandRunDir(rawCmd, getCwd(event) ?? null) ?? undefined)
     if (detected !== null) {
@@ -183,10 +183,11 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
 
   if (isPwshHarness(event)) {
     // For PowerShell harnesses on Windows (Codex, Copilot CLI), avoid shell quoting pitfalls (backslashes, quotes, operators) by using base64. Skip wrapping if the base64 representation does not round-trip exactly.
-    const b64 = Buffer.from(rawCmd, 'utf8').toString('base64')
-    if (Buffer.from(b64, 'base64').toString('utf8') !== rawCmd) return null
+    const body = rawCmd.slice(cdHead.length)
+    const b64 = Buffer.from(body, 'utf8').toString('base64')
+    if (Buffer.from(b64, 'base64').toString('utf8') !== body) return null
 
-    const wrapped = `token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} --shell pwsh --cmd-b64 ${b64}`
+    const wrapped = `${cdHead}token-goat compress -f ${filterName} --timeout ${cfg.timeout_seconds}${capArgs} --shell pwsh --cmd-b64 ${b64}`
     // Guard against Windows CreateProcess 32,767 character command-line limit
     if (wrapped.length > 24000) return null
 
@@ -240,7 +241,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       `Safety violation (${violation.rule}) at line ${violation.line}, column ${violation.column}, token ${JSON.stringify(violation.token)}: ${violation.message}`,
     ))
   }
-  const cmd = stripCommandPrefix(rawCmd)
+  const cmd = stripCommandPrefix(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // Only a stripped `cd` moves the directory a relative path resolves against; a stripped assignment or subshell group does not, though a `cd` inside the group does.
   const grouped = stripGroupAndExports(rawCmd)
   const cdStripped = stripCdPrefix(grouped) !== grouped

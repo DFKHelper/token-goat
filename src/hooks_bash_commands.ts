@@ -36,6 +36,14 @@ import type { WriteScope } from './shell_writes.js'
 
 export const CD_PREFIX_RE = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)[ \t]*(?:&&|;|\r?\n)\s*)+/
 
+// The location heads of a PowerShell line: `cd`, `sl` and `Set-Location`. A `;` or newline head runs in every PowerShell; a `&&` head fails there with or without a wrapper.
+export const PWSH_LOCATION_PREFIX_RE = /^(?:(?:cd|sl|Set-Location)\s+(?:"[^"]*"|'[^']*'|\S+)[ \t]*(?:&&|;|\r?\n)\s*)+/i
+
+/** `rawCmd` without its leading PowerShell location head, or `rawCmd` itself when it has none. */
+export function stripPwshLocationHead(rawCmd: string): string {
+  return rawCmd.replace(PWSH_LOCATION_PREFIX_RE, '').trim() || rawCmd
+}
+
 // A value that expands to nothing but itself: bare word characters, or a quote holding no `$`, backtick or backslash. Anything else (`$(cmd)`, `$VAR`, a backtick) can run or read something, so it is not peeled.
 const EXPORT_VALUE = String.raw`(?:[\w./:@%+,=-]*|"[^"$\`\\\r\n]*"|'[^'\r\n]*')`
 // A name that changes what runs (see CHANGES_WHAT_RUNS) is not a plain export either: `export PATH=/tmp/x; cat f` runs another `cat`.
@@ -610,7 +618,7 @@ export function isWholeFileDump(cmd: string, extractedPath: string): boolean {
 export function unwrapCompressCommand(executed: string): string | null {
   const t = executed.trim()
   // The leading `cd DIR &&` run stays outside the wrapper, so it goes back in front of the command the wrapper ran.
-  const head = t.match(CD_PREFIX_RE)?.[0] ?? ''
+  const head = (t.match(CD_PREFIX_RE) ?? t.match(PWSH_LOCATION_PREFIX_RE))?.[0] ?? ''
   const wrapper = t.slice(head.length)
   if (!/^(?:token-goat|tg)\s+compress\b/.test(wrapper)) return null
   let argv: string[]
