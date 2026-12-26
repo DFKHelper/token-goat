@@ -51,22 +51,22 @@ Shell binaries and editor programs are commands run through the shell tool, neve
 Exemptions (gate passes, read directly): file under ~200 lines (tokens <file>) and need all of it; unindexed (new/untracked); opaque binary (not image); target has no symbol handle.
 
 Failure shapes to catch yourself in, and the command that replaces each:
-- not knowing which command answers a question you can already state in words → run token-goat answer "<question>" before asking for a command choice; it selects a command and refuses rather than guess
-- a shell text search with context flags to find a function body → read "file" "symbol"
-- paging a function/file or receiving a [tg] range denial → stop range reads; run its exact command, read "file" "symbol" for a definition, read "file" "start-end" for a window, skeleton file for structure, or grep "<pattern>" file -C 15 --symbol for an excerpt
-- reading a symbol plus chasing its callers and containing doc section as separate reads → brief "file::symbol"
-- reading one heading of a large doc → section "file" "Heading"
-- searching for a symbol's callers → refs "file::symbol" --callers
-- searching across symbols, headings, text, and concepts concurrently → search "<query>"
-- searching for a *concept* rather than a literal string → semantic "description"
-- re-reading output you already captured → bash-output/web-output/mcp-output by ID
-- a directory listing or recursive wildcard walk to orient in an unfamiliar repo → map --compact
-- pulling one value or subtree out of a JSON/YAML/XML file (manifest, lockfile, spec, config) → json-query file 'a.b.c' / yaml-query file 'a.b.c' / xml-query file 'a.b.c'
-- opening an image for dimensions/format/size → image-meta file
-- opening a screenshot, diagram, or scan to read the text in it → image-text file
-- running tests immediately on edited code without fast static validation → run language validator first (e.g. ruff check --select F821 <file>, node --check, tsc --noEmit) to catch missing imports and syntax errors before test execution
-- checking file size/lines before reading → tokens <file>
-- passing concatenated or unquoted paths to shell tools → verify whitespace and argument separation in multi-path commands (e.g. git add path1 path2, never git add path1path2)
+- not knowing which command answers a question you can already state in words -> run token-goat answer "<question>" before asking for a command choice; it selects a command and refuses rather than guess
+- a shell text search with context flags to find a function body -> read "file" "symbol"
+- paging a function/file or receiving a [tg] range denial -> stop range reads; run its exact command, read "file" "symbol" for a definition, read "file" "start-end" for a window, skeleton file for structure, or grep "<pattern>" file -C 15 --symbol for an excerpt
+- reading a symbol plus chasing its callers and containing doc section as separate reads -> brief "file::symbol"
+- reading one heading of a large doc -> section "file" "Heading"
+- searching for a symbol's callers -> refs "file::symbol" --callers
+- searching across symbols, headings, text, and concepts concurrently -> search "<query>"
+- searching for a *concept* rather than a literal string -> semantic "description"
+- re-reading output you already captured -> bash-output/web-output/mcp-output by ID
+- a directory listing or recursive wildcard walk to orient in an unfamiliar repo -> map --compact
+- pulling one value or subtree out of a JSON/YAML/XML file (manifest, lockfile, spec, config) -> json-query file 'a.b.c' / yaml-query file 'a.b.c' / xml-query file 'a.b.c'
+- opening an image for dimensions/format/size -> image-meta file
+- opening a screenshot, diagram, or scan to read the text in it -> image-text file
+- running tests immediately on edited code without fast static validation -> run language validator first (e.g. ruff check --select F821 <file>, node --check, tsc --noEmit) to catch missing imports and syntax errors before test execution
+- checking file size/lines before reading -> tokens <file>
+- passing concatenated or unquoted paths to shell tools -> verify whitespace and argument separation in multi-path commands (e.g. git add path1 path2, never git add path1path2)
 
 Commands: symbol NAME, answer "<question>", tokens <file>, outline <file>, changed --symbol, config-get file KEY, json-outline/yaml-outline/xml-outline, gdrive-sections <file-id>, and token-goat --help for the rest.
 
