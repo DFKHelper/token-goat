@@ -271,6 +271,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Security
 
 - **`fetch-image` writes only a recognised image.** A reply that is not a PNG, JPEG, WebP, GIF or other supported image (an HTML page, a script, an SVG, an empty body) is refused with a "not an image" error and nothing is written. An `--out` name without an image extension is refused before the request is sent; SVG is still not accepted.
+- **An OCR language model download is refused when it unzips past the largest pinned model size.** A download over 6065224 bytes is dropped before it is written and is treated like a failed checksum; the other language models are unchanged.
 - **Copilot CLI project instructions are written only inside the project.** A user-scope Copilot CLI install refuses a `.github` link that points outside the project before anything is written.
 - **Strings under a secret-named array or object are hidden.** A JSON document under such a key keeps none of its secrets. Plural or descriptive keys such as `password_rules` or `token_count` are not treated as containers.
 - **Stored JSON keeps each string's own redaction.** A quoted secret-looking value no longer runs into the next string, and a password key hides its value even when the value is a number.

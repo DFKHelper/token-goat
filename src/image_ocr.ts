@@ -13,6 +13,9 @@ import { DEFAULT_OCR_LANG, isSupportedOcrLang, resolveOcrLangs, type SupportedOc
 import { SUPPORTED_OCR_LANGS, getOcrLangSpec, type OcrLangSpec } from './ocr_hashes.js'
 import { ensureDirSync } from './util.js'
 
+// limit: unzipped model cap; largest pinned nld is 6065224 bytes. revisit-when: a pinned language exceeds it
+const OCR_LANG_MAX_UNZIPPED_BYTES = 6065224
+
 export { DEFAULT_OCR_LANG, SUPPORTED_OCR_LANGS, getOcrLangSpec, isSupportedOcrLang, resolveOcrLangs, type OcrLangSpec, type SupportedOcrLang }
 
 /** Result of a successful OCR pass. `confidence` is Tesseract's own 0-100 mean-word-confidence score. */
@@ -227,14 +230,16 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
           const res = await fetch(getOcrLangSpec(l).langPath + `/${l}.traineddata.gz`)
           if (!res.ok) return null
           const gz = Buffer.from(await res.arrayBuffer())
-          const unzipped = (await import('node:zlib')).gunzipSync(gz)
+          const unzipped = (await import('node:zlib')).gunzipSync(gz, { maxOutputLength: OCR_LANG_MAX_UNZIPPED_BYTES })
           if (createHash('sha256').update(unzipped).digest('hex') !== getOcrLangSpec(l).sha256) {
             _ocrIntegrityFailed = true
             return null
           }
           ensureOcrCacheDir()
           fs.writeFileSync(file, unzipped)
-        } catch {
+        } catch (err) {
+          // An over-cap payload is treated like a bad hash: the pinned bytes cannot be this file.
+          if ((err as { code?: unknown } | null)?.code === 'ERR_BUFFER_TOO_LARGE') _ocrIntegrityFailed = true
           return null
         }
       }

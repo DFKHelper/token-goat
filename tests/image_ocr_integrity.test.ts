@@ -3,6 +3,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import type * as ChildProcess from 'node:child_process'
+import type * as Zlib from 'node:zlib'
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
@@ -16,6 +17,14 @@ vi.mock('node:child_process', async (importOriginal) => {
 import { spawn } from 'node:child_process'
 
 import { createHash } from 'node:crypto'
+
+// Wraps gunzipSync the same way: the real inflate runs, and its arguments become observable for the unzipped-size cap.
+vi.mock('node:zlib', async (importOriginal) => {
+  const actual = await importOriginal<typeof Zlib>()
+  return { ...actual, gunzipSync: vi.fn(actual.gunzipSync) }
+})
+
+import { gunzipSync, gzipSync } from 'node:zlib'
 
 import { tokenGoatHome } from '../src/disk_cache.js'
 import { OCR_LANG_HASHES } from '../src/ocr_hashes.js'
@@ -251,5 +260,28 @@ describe('multilingual language-model verification', () => {
     expect(verifyOcrLangCache('fra')).toBe('mismatch')
     quarantineOcrLangCache('fra')
     expect(fs.existsSync(fraCache)).toBe(false)
+  })
+})
+
+describe('the unzipped size of a downloaded language model is capped', () => {
+  allowNetworkInDescribe()
+  it('refuses a payload past the largest pinned model before anything is written', async () => {
+    // Measured: the largest pinned best_int model, nld.traineddata from @tesseract.js-data/nld@1.0.0, unzips to 6065224 bytes.
+    const fraFile = path.join(tokenGoatHome(), 'ocr-cache', 'fra.traineddata')
+    fs.rmSync(fraFile, { force: true })
+    const gz = gzipSync(Buffer.alloc(6065225))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(gz, { status: 200 }))
+    try {
+      setTesseractEntryForTesting(writeRecordingStub(path.join(TMP, `cap-fra-${Math.random().toString(36).slice(2)}.json`)))
+
+      const result = await ocrImage(Buffer.from('image bytes'), 'fra')
+
+      expect(result).toBeNull()
+      expect(vi.mocked(gunzipSync)).toHaveBeenLastCalledWith(expect.any(Buffer), { maxOutputLength: 6065224 })
+      expect(fs.existsSync(fraFile)).toBe(false)
+      expect(ocrIntegrityFailed()).toBe(true)
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 })
