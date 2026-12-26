@@ -439,14 +439,14 @@ function installCopilotCliScoped(opts: CopilotCliScopeOptions): CopilotCliInstal
   const projectRoot = path.resolve(opts.projectRoot ?? process.cwd())
   const projectInstructions = copilotCliInstructionsPath({ local: true, projectRoot })
   if (userScope && fs.existsSync(projectInstructions)) assertProjectScopeTarget(projectInstructions, projectRoot)
-  // Checked before the MCP step, which is the first write and makes the Copilot home when there is none.
+  // Checked before the first write, which is the hooks file (it may refuse a malformed config), so a refused install leaves the MCP entry alone.
   const scopeDir = path.dirname(instructionsPath)
   const scopeDirExisted = fs.existsSync(scopeDir)
+  const { hooks, instructionsChanged: scopeInstructionsChanged } = syncCopilotHooksAndInstructions(opts)
+  let instructionsChanged = scopeInstructionsChanged
   // Copilot CLI has native hooks available, so token-goat does not load or install MCP for it. If an MCP entry was previously installed, remove it so Copilot CLI uses hooks instead of MCP.
   const mcpChanged = userScope && isCopilotMcpServerInstalled() ? uninstallCopilotMcpServer() : false
   if (!scopeDirExisted && fs.existsSync(scopeDir)) recordCreatedConfig(scopeDir)
-  const { hooks, instructionsChanged: scopeInstructionsChanged } = syncCopilotHooksAndInstructions(opts)
-  let instructionsChanged = scopeInstructionsChanged
 
   // In user scope, also synchronize an existing project-level instructions file if present in the workspace
   if (userScope) {
