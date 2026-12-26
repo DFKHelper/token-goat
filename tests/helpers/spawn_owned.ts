@@ -12,6 +12,8 @@ export interface OwnedRunOptions {
   traceDir?: string
   /** On a timeout, return the result (its `error` is ETIMEDOUT) instead of throwing, once the whole tree is verified ended: no survivor, no failed sweep, no failed reap. Any other outcome still throws. A signal that is not a timeout still throws. */
   returnOnTimeout?: boolean
+  /** A signal the caller ends its run with on purpose (for example a backstop that signals its own shell). A death by exactly this signal returns the result once the tree is verified ended, as `returnOnTimeout` does for a timeout; a death by any other signal still throws. POSIX reports a signal death here; Windows reports an exit status, so this never applies there. */
+  expectSignal?: NodeJS.Signals
 }
 
 const LISTING_TIMEOUT_MS = 30_000
@@ -117,7 +119,7 @@ export function spawnSyncOwned(shell: string, args: readonly string[], options: 
 export function spawnSyncOwned(shell: string, args: readonly string[], options?: SpawnSyncOptions & OwnedRunOptions): SpawnSyncReturns<Buffer>
 export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptions & OwnedRunOptions = {}): SpawnSyncReturns<string | Buffer> {
   const token = randomBytes(16).toString('hex')
-  const { traceDir, returnOnTimeout, ...spawnOptions } = options
+  const { traceDir, returnOnTimeout, expectSignal, ...spawnOptions } = options
   const r = spawnSync(shell, args, { ...spawnOptions, env: { ...(spawnOptions.env ?? process.env), [OWNER_VAR]: token } })
   if (errnoCode(r.error) !== 'ETIMEDOUT' && r.signal === null) return r
   listings += 1
@@ -148,13 +150,24 @@ export function spawnSyncOwned(shell: string, args: readonly string[], options: 
     reapFailure = `${reapFailure ?? ''} ${err instanceof Error ? err.message : String(err)}`.trim()
   }
   const verifiedEnded = reapFailure === null && leftover.length === 0 && swept.left.length === 0 && sweepFailure === null
-  if (returnOnTimeout === true && errnoCode(r.error) === 'ETIMEDOUT' && verifiedEnded) return r
+  const expectedEnd = (returnOnTimeout === true && errnoCode(r.error) === 'ETIMEDOUT') || (expectSignal !== undefined && r.signal === expectSignal)
+  if (expectedEnd && verifiedEnded) return r
   const tails = traceDir === undefined ? [] : fileTails(traceDir)
   const lines = [
     `spawnSyncOwned: ${shell} ${args.join(' ')} ${ended}${r.error ? ` (${r.error.message})` : ''}`,
     `owned processes before the reap:\n${evidence}`,
     leftover.length === 0 ? 'owned processes left after the reap: none' : `owned processes left after the reap: ${leftover.join(', ')}`,
   ]
+  // The survivors the reap could not end, named with their own evidence (parent, state, command line) so a failure on a host without the row's evidence still says what stayed.
+  if (leftover.length > 0) {
+    let leftEvidence: string
+    try {
+      leftEvidence = survivorLines(shell, leftover)
+    } catch (err) {
+      leftEvidence = `the survivor listing failed: ${err instanceof Error ? err.message : String(err)}`
+    }
+    lines.push(`evidence for the survivors left after the reap:\n${leftEvidence}`)
+  }
   if (swept.ended.length > 0) lines.push(`run-directory processes ended (Windows):\n${swept.ended.join('\n')}`)
   if (swept.left.length > 0) lines.push(`run-directory processes left after the sweep: ${swept.left.join(', ')}`)
   if (sweepFailure !== null) lines.push(sweepFailure)

@@ -135,7 +135,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
   }
 
   // Runs one driver: it sources the cap, starts the leg through cap_register, waits until the leg's sleep exists, runs `extra`, writes the cleanup process's Windows pid and returns, which is the hook's exit. Returns once the driver has exited.
-  const driverState = (): string => `\ndriver turns: ${existsSync(file('turns')) ? readFileSync(file('turns'), 'utf8').trim() : 'none'}\nreaper record:\n${record()}`
+  const driverState = (): string => `\ndriver turns: ${existsSync(file('turns')) ? readFileSync(file('turns'), 'utf8').trim() : 'none'}\ndriver last step: ${existsSync(file('step')) ? readFileSync(file('step'), 'utf8').trim() : 'none'}\nreaper record:\n${record()}`
   const runDriver = (extra: string[], env: Record<string, string> = {}, graceS?: number, status = 0): void => {
     writeLeg()
     // With EXEC_AFTER_ANCHOR the fork execs once the leg is anchored, and ends when the driver exits.
@@ -147,6 +147,9 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       'FAILED_STORE="$D/store/last-failed.json"',
       'PIDS=()',
       'HARD_FLAG=""',
+      // Each step writes its name to $D/step before it runs, so a driver that ends or stalls names the statement it stood on in the failure text. It hands back the status it was called with, so an extra line that reads $? after its own step still sees the status of the command before the step.
+      'step() { local rc=$?; printf "%s\\n" "$1" >"$D/step"; return "$rc"; }',
+      'step source-cap',
       `source "${slash(CAP_SCRIPT)}"`,
       `REAP_GRACE_S=${graceS ?? REAP_GRACE_S}`,
       // A stub directory holding its own prepush-reaper.sh stands in for the cleanup process the cap starts.
@@ -158,10 +161,13 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       // With TICK_GO_AT set, the driver counts its turns into $D/turns and, on turn TICK_GO_AT, writes $REAP_DIR/go and waits for the cleanup process to write up or to be gone. A stand-in that waits on go is then up after exactly that many turns: the count proves it outlasted the turn limit, with no clock.
       'if [[ -n "${TICK_GO_AT:-}" ]]; then cap_tick() { cap_tick_open; read -r -t 1 -u 9 _ || true; TICKS=$((${TICKS:-0} + 1)); echo "$TICKS" >"$D/turns"; if (( TICKS == TICK_GO_AT )); then : >"$REAP_DIR/go"; until [[ -e "$REAP_DIR/up" ]] || ! kill -0 "$REAP_PID" 2>/dev/null; do sleep 0.05; done; fi; }; fi',
       // The hook starts no leg before the cleanup process is up, so the driver starts it first too.
+      'step cap-reaper-start',
       'cap_reaper_start',
+      'step leg-start',
       legStart,
       'LEG=$!',
       'PIDS+=("$LEG")',
+      'step cap-register',
       'cap_register "$LEG"',
       ...(env.EXEC_AFTER_ANCHOR
         ? [
@@ -170,8 +176,10 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
             ': >"$D/exec-leg"',
           ]
         : []),
+      'step wait-sleep-pid',
       't0=$SECONDS; until [[ -s "$D/sleep.pid" ]] || (( SECONDS - t0 >= 30 )); do sleep 0.1; done',
-      ...extra,
+      ...extra.map((l, i) => `step "extra line ${String(i + 1)} of ${String(extra.length)}"; ${l}`),
+      'step record-reaper',
       'w=$REAP_PID; if [[ -r "/proc/$REAP_PID/winpid" ]]; then read -r w <"/proc/$REAP_PID/winpid"; fi',
       'echo "$w" >"$D/reaper.winpid"',
       'echo "$LEG" >"$D/leg.pid"',
@@ -204,6 +212,17 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(r.error, `${said}${state}`).toBeUndefined()
     expect(r.status, `${said}${state}`).toBe(status)
   }
+
+  // A driver that ends early names the statement it was on, so a run that stops partway says where it stood without a rerun.
+  it('names the driver step it was on when the driver ends early', () => {
+    let msg = ''
+    try {
+      runDriver(['exit 7'])
+    } catch (e) {
+      msg = (e as Error).message
+    }
+    expect(msg, 'the driver ended with status 7 and the failure text did not name the step it was on').toContain('driver last step: extra line 1 of 1')
+  })
 
   // A cleanup process stand-in: it waits delayS seconds before it runs the real one (which writes `up`), or exits at once when delayS is empty.
   const writeStubReaper = (delayS: number | 'gate' | null): string => {
@@ -669,7 +688,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     ].join('\n')
     writeFileSync(file('sub.sh'), script)
     const out = openSync(file('sub.out'), 'w')
-    spawnSyncOwned(GIT_BASH, [slash(file('sub.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
+    // The backstop ends the copy with SIGTERM on purpose (POSIX); that signal is the one expected, and the output below decides the row.
+    spawnSyncOwned(GIT_BASH, [slash(file('sub.sh'))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir, expectSignal: 'SIGTERM' })
     closeSync(out)
     const said = readFileSync(file('sub.out'), 'utf8')
     expect(said, 'a subshell past the absolute deadline left the copy running its loop').not.toContain('outer=continued')
@@ -762,7 +782,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       ].join('\n')
       writeFileSync(file(`past-${tag}.sh`), script)
       const out = openSync(file(`past-${tag}.out`), 'w')
-      spawnSyncOwned(GIT_BASH, [slash(file(`past-${tag}.sh`))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir })
+      // The backstop ends the copy with SIGTERM on purpose (POSIX); that signal is the one expected, and the output below decides the row.
+      spawnSyncOwned(GIT_BASH, [slash(file(`past-${tag}.sh`))], { env: { ...process.env, DRIVER_DIR: slash(dir), TMPDIR: slash(file('tmp')) }, stdio: ['ignore', out, out], timeout: SPAWN_TIMEOUT_MS, traceDir: dir, expectSignal: 'SIGTERM' })
       closeSync(out)
       const said = readFileSync(file(`past-${tag}.out`), 'utf8')
       expect(said, 'the copy never started, so its exit proves nothing').toContain('started=1')
@@ -1254,6 +1275,20 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     } finally {
       killAllIfCommandLine(processesCarrying(needle), (c) => c.includes(needle), { tree: true })
     }
+  })
+
+  // A signal death is returned only when the caller named that signal: the test that ends its own shell with SIGTERM on purpose gets the result back, and any other signal still throws with the process table. Windows has no signal in a spawn result, so this is POSIX only.
+  it.skipIf(process.platform === 'win32' || !bashAvailable)('returns a signal death the caller named, and still throws for any other signal', () => {
+    const named = spawnSyncOwned('bash', ['-c', 'kill -TERM $$'], { stdio: 'ignore', timeout: 15_000, traceDir: dir, expectSignal: 'SIGTERM' })
+    expect(named.signal, 'the named signal did not come back as the result').toBe('SIGTERM')
+    let thrown: string | null = null
+    try {
+      spawnSyncOwned('bash', ['-c', 'kill -TERM $$'], { stdio: 'ignore', timeout: 15_000, traceDir: dir, expectSignal: 'SIGKILL' })
+    } catch (err) {
+      thrown = err instanceof Error ? err.message : String(err)
+    }
+    expect(thrown, 'a SIGTERM the caller did not name was returned instead of thrown').not.toBeNull()
+    expect(thrown ?? '', 'the thrown error does not say what ended the run').toMatch(/killed by signal SIGTERM/)
   })
 
   it.skipIf(!bashAvailable)('takes no process listing for a run that ends normally', () => {

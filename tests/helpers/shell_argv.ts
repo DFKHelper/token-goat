@@ -127,6 +127,9 @@ const KIN_SH = 'tg_seeds=" $tg_found $tg_all "; tg_lead=" $tg_leaders "; while r
 /** Stops then kills every process whose environment carries `${OWNER_VAR}=$TG_REAP_TOKEN`, rescanning so a child forked between scan and stop is caught, and exits 1 naming any it killed that are still alive ten seconds later, each with its process state and Windows pid and with what `kill -f` printed, so a failure explains itself (a zombie awaiting its reaper counts as gone, so does a pid with no /proc entry where /proc exists, and the report lists only pids still alive when it is written, since under load a killed process can finish exiting just after the deadline). A survivor at two seconds is killed again, under MSYS through the Win32 interface (`kill -f`), since a loaded Windows machine left a signalled Git Bash process running past five seconds; the CONT after the KILL wakes a stopped process that would otherwise sit on its pending signal. Matching the token instead of a recorded pid finds the chunk subshell a timeout orphaned and everything it started, reparented or not, and cannot hit an unrelated process that reused a dead one's pid. One `grep -z` pass over every /proc/<pid>/environ on Linux and under MSYS (a pass that grep did not finish, killed by a signal, is repeated and never read as finding nothing, since an earlier report had it die with SIGHUP and the empty answer ended the reap with the run still alive, a signal this round could not reproduce; the failure message now lists each attempt's exit status), since bash's `read` pulls a /proc file a byte at a time and that took a loaded Windows machine past a minute; `ps -E` on macOS. Once everything found is dead the scan runs once more and exits 0 only when it finds no live owned process outside the killed set, since a process forked after the last scan (a stop signal can land after a fork already began, and a loaded machine stretches the gap between scan and kill) would otherwise outlive the reap unseen; a process that scan finds is killed and the check repeats. Every scan, with or without /proc, also adds the kin found by KIN_SH, because the token scan alone cannot see an MSYS child in the seconds between its parent starting it and its environment becoming readable (a child started just before its parent was killed outlived the reap that way); the reap exits 0 only after two consecutive scans find nothing live outside the killed set, survivors are sent KILL again every second, and a run that keeps producing new processes fails after 20 rounds instead of looping. The kill's own argument list also stops the seeds and lists their descendants once more (tg_kids), because on Linux and macOS a child a seed forked after the last listing is handed to init or a subreaper the moment the seed dies, so a listing taken after the KILL cannot name it by parentage. The scan runs only after a failed run, so its cost never lands on a passing one. */
 export const REAP_SCRIPT = [
   TICK_FN,  `tg_needle="${OWNER_VAR}=$TG_REAP_TOKEN"`,
+  // The step the reap is on is written to the file the caller names in TG_REAP_STEP, so a reap that is ended for silence reports where it stood; unset, it writes nothing.
+  'tg_at() { [ -z "$TG_REAP_STEP" ] || printf "%s\\n" "$1" >"$TG_REAP_STEP"; }',
+  'tg_at start',
   // The kin listing is taken by a command substitution whose only command is the listing (bash runs it in place, one fork) and read by builtins from a here-document, so a scan forks only the listing itself and leaves no file to remove at exit (a pipe, an awk and an exit-time rm each cost a fork, and a fork took seconds on a loaded Git Bash).
   'tg_leaders=; tg_listed=; tg_lastsig=',
   SH_LIVE,
@@ -134,6 +137,7 @@ export const REAP_SCRIPT = [
   'case $OSTYPE in msys* | cygwin*) tg_ps() { ps -e; } ;; *) tg_ps() { ps -A -o pid=,ppid=,pgid=,stat=; } ;; esac',
   'tg_ps_env() { ps -wwAE -o pid= -o command= 2>/dev/null | while read -r tg_p tg_rest; do case " $tg_rest " in (*" $tg_needle "*) echo "$tg_p" ;; esac; done | xargs; }',
   `tg_kin() {`,
+  '  tg_at kin-listing',
   `  tg_tbl=$(tg_ps); ${KIN_SH}`,
   '}',
   // Run inside the kill's own argument list, so its listing is the last one taken before the KILL: it stops the seeds, then lists every descendant of them and stops those too. A child forked after the loop's last listing has the seed as its parent only until the seed dies, since the kernel hands it to init or a subreaper at that instant (a zombie seed no longer owns it), so only a listing taken before the KILL can name it by parentage. It prints the pids found, which the kill ends with the seeds.',
@@ -156,6 +160,7 @@ export const REAP_SCRIPT = [
   '}',
   'tg_kidset=',
   'tg_owned() {',
+  '  tg_at owned-scan',
   '  echo scan',
   '  tg_found=',
   '  if [ -r /proc/self/environ ]; then',
@@ -206,6 +211,7 @@ export const REAP_SCRIPT = [
   'tg_all="$tg_all$tg_kidset"',
   // dash and other shells without $SECONDS count seconds from the clock instead, so every bound below still advances there.
   'if [ -n "$BASH_VERSION" ]; then tg_clock() { tg_t=$SECONDS; }; else tg_clock() { tg_t=$(date +%s); }; fi',
+  'tg_at kill-wait',
   'tg_clock; tg_start=$tg_t',
   'tg_begin=$tg_t',
   'tg_forced=',
@@ -333,9 +339,20 @@ export function probeAlive(sh: string, script: string): boolean {
 }
 
 /** Kill whatever a failed run left behind, returning why that failed or null when nothing of the run survives. A reap that prints nothing for sixty seconds has stopped advancing and is ended. */
-export function reapOwned(sh: string, token: string, script: string = REAP_SCRIPT): string | null {
-  const res = runInWorker(sh, ['-c', script], { ...process.env, TG_REAP_TOKEN: token }, { quietTicks: 60_000 / RUN_TICK_MS })
-  return res.error || res.signal || res.status !== 0 ? spawnFailure(res) : null
+export function reapOwned(sh: string, token: string, script: string = REAP_SCRIPT, quietTicks: number = 60_000 / RUN_TICK_MS): string | null {
+  // The script names its step in this file, so a reap that fails, or is ended for silence, says where it stood.
+  const stepFile = path.join(os.tmpdir(), `tg-reap-step-${token}`)
+  const res = runInWorker(sh, ['-c', script], { ...process.env, TG_REAP_TOKEN: token, TG_REAP_STEP: stepFile.replace(/\\/g, '/') }, { quietTicks })
+  let step: string
+  try {
+    step = fs.readFileSync(stepFile, 'utf8').trim()
+  } catch {
+    step = ''
+  } finally {
+    fs.rmSync(stepFile, { force: true })
+  }
+  if (!(res.error || res.signal || res.status !== 0)) return null
+  return `${spawnFailure(res)}; it was on step: ${step === '' ? 'none (it had not written a step)' : step}`
 }
 
 
