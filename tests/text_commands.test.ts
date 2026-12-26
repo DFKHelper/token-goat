@@ -475,6 +475,70 @@ describe('trace command', () => {
     expect(r2.stdout).not.toContain('elided')
   })
 
+  // CAPTURE: `node main.js` on node v26.13.1 for a throw in inner(), called from middle(), called from main(); frames are listed innermost first, so --keep must keep the throw site.
+  const NODE_THREE_FRAMES = [
+    'TypeError: boom inner',
+    '    at inner (main.js:2:9)',
+    '    at middle (main.js:5:3)',
+    '    at main (main.js:8:3)',
+  ].join('\n')
+
+  it('keeps the throw site (innermost frame) under --keep for a Node stack, not the outermost frame', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: NODE_THREE_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "main.js", line 2, in inner')
+    expect(r.stdout).not.toContain('line 8, in main')
+    expect(r.stdout).toContain('...(2 more frames elided; use a higher --keep to see more)')
+    expect(r.stdout).toContain('TypeError: boom inner')
+  })
+
+  // FORMAT-DERIVED: Rust std backtrace layout, frame 0 is the innermost call (the panic site); the same two-frame shape SAMPLE_RUST_WITH_BACKTRACE already parses.
+  const RUST_TWO_FRAMES = [
+    "thread 'main' panicked at src/main.rs:4:5:",
+    'boom',
+    'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace',
+    'stack backtrace:',
+    '   0: my_crate::helper',
+    '             at src/helper.rs:20:5',
+    '   1: my_crate::main',
+    '             at src/main.rs:10:5',
+  ].join('\n')
+
+  it('keeps the innermost Rust backtrace frame under --keep', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: RUST_TWO_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "src/helper.rs", line 20, in my_crate::helper')
+    expect(r.stdout).not.toContain('my_crate::main')
+  })
+
+  // FORMAT-DERIVED: the JDK Throwable.printStackTrace layout, innermost frame first, as the JVM shape test below parses it.
+  const JVM_TWO_FRAMES = [
+    'Exception in thread "main" java.lang.IllegalStateException: boom',
+    '\tat com.example.Inner.run(Inner.java:12)',
+    '\tat com.example.Main.main(Main.java:4)',
+  ].join('\n')
+
+  it('keeps the innermost JVM frame under --keep', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: JVM_TWO_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "Inner.java", line 12, in com.example.Inner.run')
+    expect(r.stdout).not.toContain('com.example.Main.main')
+  })
+
+  // FORMAT-DERIVED: the .NET exception stack layout (innermost frame first), as the .NET shape test below parses it.
+  const DOTNET_TWO_FRAMES = [
+    'Unhandled exception. System.InvalidOperationException: boom',
+    '   at MyApp.Inner.Run() in src/Inner.cs:line 12',
+    '   at MyApp.Program.Main() in src/Program.cs:line 4',
+  ].join('\n')
+
+  it('keeps the innermost .NET frame under --keep', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: DOTNET_TWO_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "src/Inner.cs", line 12, in MyApp.Inner.Run()')
+    expect(r.stdout).not.toContain('MyApp.Program.Main')
+  })
+
   // The elision notice is a plain-text-renderer concern only; --json is frozen this cycle, so the payload must stay byte-identical to what the same input produced before the notice existed.
   it('leaves --json output unchanged when --keep truncates', async () => {
     const r = await run(['trace', '--keep', '2', '--json'], { input: SIX_PROJECT_FRAMES, cwd: tmpDir })

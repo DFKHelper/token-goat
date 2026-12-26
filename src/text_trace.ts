@@ -22,6 +22,8 @@ interface TraceFrame {
 interface TraceBlock {
   frames: TraceFrame[]
   exception: string
+  // Set when frames[0] is the throw site (Node, Rust, JVM, .NET); Python lists the innermost frame last.
+  innermostFirst?: boolean
 }
 
 interface TraceParseResult {
@@ -106,7 +108,7 @@ function parseNodeBlock(lines: string[], start: number): TraceParseResult | null
     frames.push(f)
     i++
   }
-  return { block: { frames, exception: header }, nextIndex: i }
+  return { block: { frames, exception: header, innermostFirst: true }, nextIndex: i }
 }
 
 const RUST_PANIC_HEADER_RE = /^thread '[^']*' panicked at ([^:\r\n]+):(\d+):(\d+):\s*$/
@@ -147,10 +149,10 @@ function parseRustBlock(lines: string[], start: number): TraceParseResult | null
       i += 2
     }
     if (frames.length > 0) {
-      return { block: { frames, exception }, nextIndex: i }
+      return { block: { frames, exception, innermostFirst: true }, nextIndex: i }
     }
   }
-  return { block: { frames: [panicFrame], exception }, nextIndex: i }
+  return { block: { frames: [panicFrame], exception, innermostFirst: true }, nextIndex: i }
 }
 
 // The header's `: message` is absent when the throwable's message is null (the JDK prints only the class name, e.g. `Caused by: java.lang.reflect.InvocationTargetException`); the frame's trailing `~[jar:version]` / `[na:na]` is logback packaging data, which Spring Boot enables by default.
@@ -186,7 +188,7 @@ function parseJvmBlock(lines: string[], start: number): TraceParseResult | null 
     frames.push(f)
     i++
   }
-  return { block: { frames, exception: header.trim() }, nextIndex: i }
+  return { block: { frames, exception: header.trim(), innermostFirst: true }, nextIndex: i }
 }
 
 const DOTNET_HEADER_RE = /^(?:Unhandled exception\. )?((?:[A-Za-z_][\w]*\.)+[A-Za-z_][\w]*): (.*)$/
@@ -218,7 +220,7 @@ function parseDotnetBlock(lines: string[], start: number): TraceParseResult | nu
     frames.push(f)
     i++
   }
-  return { block: { frames, exception: header.trim() }, nextIndex: i }
+  return { block: { frames, exception: header.trim(), innermostFirst: true }, nextIndex: i }
 }
 
 function parseTracebacks(text: string): TraceBlock[] {
@@ -306,8 +308,10 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
 
   const filtered = blocks.map((b) => {
     let frames = b.frames.filter((f) => isProjectFrame(f.file, cwd))
-    if (keepN > 0 && frames.length > keepN) frames = frames.slice(frames.length - keepN)
-    return { ...b, frames }
+    if (keepN > 0 && frames.length > keepN) {
+      frames = b.innermostFirst === true ? frames.slice(0, keepN) : frames.slice(frames.length - keepN)
+    }
+    return { frames, exception: b.exception }
   })
 
   if (opts.bodies === true) {
