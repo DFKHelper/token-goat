@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { parse } from 'smol-toml'
 
@@ -405,6 +406,12 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
         if (allowed !== undefined) {
           throw new Error(`config set: ${key} = ${echoedValue(coercedValue)} is not valid; must be one of: ${allowed.join(', ')}`)
         }
+      }
+      // The loader decides what a key holds: a value it would not keep as set (a fraction for a whole-number key, a value its table-array parser drops) is refused here, not saved and changed at load.
+      const loaded = walkGet(buildPersistedConfig(cfg) as unknown as Record<string, unknown>, parts)
+      if (!loaded.found || !isDeepStrictEqual(loaded.value, coercedValue)) {
+        const loadsAs = loaded.found ? displaySafeJson(loaded.value, 0) : 'nothing'
+        throw new Error(`config set: ${key} = ${displaySafeJson(coercedValue, 0)} is not kept as set (the loader reads it as ${loadsAs}); rejected`)
       }
       return { changed: true, result: coercedValue }
     })

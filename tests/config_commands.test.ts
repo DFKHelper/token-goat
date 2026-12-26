@@ -581,6 +581,20 @@ describe('cmdConfig layer attribution', () => {
 // ── config set → get round-trip (mutation-verify target) ─────────────────────
 
 describe('cmdConfig set', () => {
+  it('refuses a fraction for a whole-number key, names the key, and saves nothing', () => {
+    const before = fs.existsSync(_testConfigPath) ? fs.readFileSync(_testConfigPath, 'utf8') : ''
+    expect(() => cmdConfig({ action: 'set', key: 'indexing.max_db_size_mb', value: '60.5' })).toThrow(/indexing\.max_db_size_mb/)
+    expect(fs.existsSync(_testConfigPath) ? fs.readFileSync(_testConfigPath, 'utf8') : '').toBe(before)
+  })
+
+  it('accepts a whole value for a whole-number key and a fraction for a float key', () => {
+    cmdConfig({ action: 'set', key: 'indexing.max_db_size_mb', value: '60.0' })
+    cmdConfig({ action: 'set', key: 'compact_assist.auto_trigger_multiplier', value: '2.5' })
+    invalidateConfigCache()
+    expect(loadPersistedConfig().indexing.max_db_size_mb).toBe(60)
+    expect(loadPersistedConfig().compact_assist.auto_trigger_multiplier).toBe(2.5)
+  })
+
   it('warns that a project .token-goat.toml shadows the key it just saved', () => {
     inProjectDir('[compact_assist]\nmax_manifest_chars = 500\n', () => {
       cmdConfig({ action: 'set', key: 'compact_assist.max_manifest_chars', value: '77' })

@@ -24,6 +24,7 @@ import {
   getProjectConfigInfo,
   invalidateConfigCache,
   isAutoTriggerMultiplierExplicit,
+  lastProjectConfigLockedKeys,
   loadConfig,
   loadConfigOrDefaults,
   loadPersistedConfig,
@@ -986,6 +987,28 @@ describe('per-project .token-goat.toml override', () => {
     const cfg = loadConfig()
     expect(cfg.compact_assist.max_manifest_chars).toBe(4)
     expect(getLastConfigParseError()).toBeNull()
+    expect(getLastProjectConfigParseError()).not.toBeNull()
+  })
+
+  it('a cache hit restores the locked keys its miss found, after a persisted-config load reset them', () => {
+    fs.writeFileSync(_testProjectConfigPath, '[hints]\nmcp_dedup_ttl_secs = 77\n\n[hooks]\nnative = "off"\n', 'utf8')
+    loadConfig()
+    expect(lastProjectConfigLockedKeys()).toEqual(['hooks.native'])
+    loadPersistedConfig()
+    expect(lastProjectConfigLockedKeys()).toEqual([])
+    loadConfig()
+    expect(lastProjectConfigLockedKeys()).toEqual(['hooks.native'])
+  })
+
+  it('reports each project file its own parse error across a broken file, a clean one, and the broken one again', () => {
+    fs.writeFileSync(_testProjectConfigPath, 'this is not [ valid toml ===\n', 'utf8')
+    loadConfig('/proj/a')
+    expect(getLastProjectConfigParseError()).not.toBeNull()
+    fs.writeFileSync(_testProjectConfigPath, '[hints]\nmcp_dedup_ttl_secs = 77\n', 'utf8')
+    loadConfig('/proj/b')
+    expect(getLastProjectConfigParseError()).toBeNull()
+    fs.writeFileSync(_testProjectConfigPath, 'this is not [ valid toml ===\n', 'utf8')
+    loadConfig('/proj/a')
     expect(getLastProjectConfigParseError()).not.toBeNull()
   })
 

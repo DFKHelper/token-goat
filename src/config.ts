@@ -259,6 +259,7 @@ const ENUM_FIELD_VALUES: Record<string, string[]> = {
   'compression.profile': [...COMPRESSION_PROFILE_SETTINGS],
   'compact_assist.harness': ['auto', ...KNOWN_HARNESS_NAMES],
   'image_shrink.ocr_lang': [...SUPPORTED_OCR_LANG_CODES],
+  'image_shrink.vision_tier': ['standard', 'high'],
   // Deliberately has no entry above `normal`. This table is what `config set` checks; a hand-edited TOML bypasses it, which is why resolveWorkerPriority (process_priority.ts) maps an unrecognized value back to the default rather than trusting whatever the file said.
   'worker.priority': ['below_normal', 'low', 'normal'],
   'hooks.native': ['auto', 'off'],
@@ -349,6 +350,9 @@ interface CacheEntry {
   envFp: string
   projectRoot: string
   projectContentFp: string
+  // The per-project read and lock results are part of what a hit must restore: loadConfig() returns early, so without these a hit would report no parse error and no ignored keys for a file that has them.
+  projectParseError: string | null
+  projectLockedKeys: string[]
 }
 
 let _cached: CacheEntry | null = null
@@ -518,6 +522,8 @@ export function loadConfig(projectRoot?: string): Config {
     _cached.projectRoot === root &&
     _cached.projectContentFp === projectContentFp
   ) {
+    _lastProjectConfigParseError = _cached.projectParseError
+    setLastProjectConfigLockedKeys(_cached.projectLockedKeys)
     return _cached.config
   }
 
@@ -548,7 +554,15 @@ export function loadConfig(projectRoot?: string): Config {
 
   const cfg = deepFreeze(_buildConfig(raw, projectRaw))
 
-  _cached = { config: cfg, contentFp, envFp, projectRoot: root, projectContentFp }
+  _cached = {
+    config: cfg,
+    contentFp,
+    envFp,
+    projectRoot: root,
+    projectContentFp,
+    projectParseError: _lastProjectConfigParseError,
+    projectLockedKeys: stripLockedProjectKeys(projectRaw).dropped,
+  }
   return cfg
 }
 
@@ -1300,6 +1314,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
     },
     mcp: {
       confine_reads_to_project_root: config.mcp.confine_reads_to_project_root,
+      allowed_roots: config.mcp.allowed_roots,
     },
     hint_stats: {
       suppress_threshold_pct: config.hint_stats.suppress_threshold_pct,
