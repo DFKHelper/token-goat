@@ -2,12 +2,14 @@
 
 import * as fs from 'node:fs'
 import { createRequire } from 'node:module'
+import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import Database from './sqlite_driver.js'
 import type { SqliteDatabase } from './sqlite_driver.js'
 
-import { dataDir, globalDbPath, MAX_FULL_SCAN_BYTES, SYMBOL_BODY_CHAR_CAP } from './constants.js'
+import { dataDir, dataDirForHome, globalDbPath, MAX_FULL_SCAN_BYTES, SYMBOL_BODY_CHAR_CAP } from './constants.js'
 import { isDotenvPath } from './dotenv_redact.js'
 import { isLockContention, withDbWriteMark } from './db_write_marks.js'
 import { mtimeProvesUnchanged } from './fingerprint.js'
@@ -592,6 +594,8 @@ function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolea
 
   // Only run DDL when the database is uninitialized (storedVersion < SCHEMA_VERSION) or upgrading. Skipping DDL on the hot path eliminates schema-lock contention and speeds up hook connections by >80%.
   if (storedVersion < SCHEMA_VERSION) {
+    const refusal = linkedWorktreeRaiseRefusal(conn, storedVersion)
+    if (refusal !== null) throw new Error(refusal)
     conn.exec(SCHEMA_SQL)
 
     try {
@@ -650,6 +654,33 @@ function newerSchemaError(storedVersion: number): Error {
   return new Error(
     `db: index schema version ${storedVersion} is newer than this token-goat build supports (expected ${SCHEMA_VERSION}). ` +
       `Update token-goat, or delete the stale index database and let it rebuild.`,
+  )
+}
+
+/** The package root of the code running here: the nearest ancestor of this module holding a package.json, six levels at most. */
+function runningPackageRoot(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  let dir = here
+  for (let i = 0; i < 6; i++) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) return dir
+    const up = path.dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  return path.dirname(path.dirname(here))
+}
+
+/** A build run from a linked worktree (its package root holds a `.git` file) must not raise the default index: the installed release refuses any index newer than its own schema. Returns the one-line refusal, or null when the raise may run. Called only where a raise is about to happen, so a call that finds the index current does no file access here. */
+function linkedWorktreeRaiseRefusal(conn: SqliteDatabase, storedVersion: number): string | null {
+  const relative = path.relative(path.resolve(dataDirForHome(os.homedir())), path.resolve(conn.name))
+  if (relative === '' || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return null
+  if (conn.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get() === undefined) return null
+  const root = runningPackageRoot()
+  const dotGit = fs.statSync(path.join(root, '.git'), { throwIfNoEntry: false })
+  if (dotGit === undefined || !dotGit.isFile()) return null
+  return (
+    `token-goat: this build runs from a linked worktree (${root}) and will not raise the default index from schema ${storedVersion} to ${SCHEMA_VERSION}, ` +
+    'since the installed release refuses that index. Run the installed token-goat, or set TOKEN_GOAT_DATA_DIR to a scratch folder.'
   )
 }
 

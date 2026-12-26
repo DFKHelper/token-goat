@@ -184,6 +184,7 @@ const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
   'src/constants.ts': 6, // Includes the distinct TOKEN_GOAT_HOME fallback; explicit TOKEN_GOAT_DATA_DIR and /dev/shm routing remain unchanged.
   'src/copilot_home.ts': 4,
   'src/copilot_skill_path.ts': 4,
+  'src/db.ts': 1, // linkedWorktreeRaiseRefusal: the platform default data folder, to tell the default index from one elsewhere; setup redirects it like the other defaults.
   'src/hooks_bash.ts': 2,
   'src/hooks_bash_commands.ts': 2,
   'src/mcp_server.ts': 2,
