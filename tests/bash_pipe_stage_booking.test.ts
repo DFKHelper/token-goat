@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -8,7 +9,9 @@ import type { HookEvent } from '../src/hook_registry.js'
 import { preBashHandler } from '../src/hooks_bash.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { normalizePath } from '../src/paths.js'
+import { getFileLineRanges } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
+import { POSIX_SH } from './helpers/shell_argv.js'
 
 const LINES = Array.from({ length: 300 }, (_, i) => `export const value${i} = ${i} * 2`)
 const dirs: string[] = []
@@ -90,5 +93,54 @@ describe('a read whose output reaches the model whole keeps its booking', () => 
     const sid = newSession()
     await runBash(sid, cwd, "sed -n '1,160p' sample.ts | cat", FIRST_160)
     expect(await preHookType(sid, cwd, LATER_RANGE)).not.toBe('pass')
+  })
+})
+
+describe('a read whose lines never reached the model books nothing', () => {
+  // HAND-DERIVED: the 300 lines of sample.ts are the stdout of a two-sed compound; the output is what a shell would print, not an extractor's view.
+  it('a redirect to a file leaves no booking, so the later read passes', async () => {
+    const cwd = project()
+    const sid = newSession()
+    await runBash(sid, cwd, "sed -n '1,160p' sample.ts > copy.txt", '')
+    expect(await preHookType(sid, cwd, LATER_RANGE)).toBe('pass')
+  })
+
+  it('a compound the compressor rewrites books only what the rewrite shows', async () => {
+    const cwd = project()
+    const sid = newSession()
+    const big = Array.from({ length: 4000 }, (_, i) => `export const value${i} = ${i} * 2 // padding so the output is long enough to compress`)
+    fs.writeFileSync(path.join(cwd, 'big.ts'), big.join('\n'))
+    fs.writeFileSync(path.join(cwd, 'other.ts'), big.join('\n'))
+    const command = "sed -n '1,2000p' big.ts && sed -n '1,2000p' other.ts"
+    await asHook(sid, () => preBashHandler(bashEvent(sid, cwd, command, 'pre_tool_use')))
+    const post = await asHook(sid, () => postBashHandler(bashEvent(sid, cwd, command, 'post_tool_use', shown(big.join('\n')))))
+    expect(post.hookType).not.toBe('pass')
+    expect(await preHookType(sid, cwd, "sed -n '60,90p' big.ts")).toBe('pass')
+  })
+})
+
+describe('every line a shell read books is in the output a real shell printed', () => {
+  // HAND-DERIVED: the printed output comes from running each command in the real POSIX shell on a ten-line file, not from an extractor.
+  const readers = ["sed -n '2,6p' f.txt", "head -n 4 f.txt", "tail -n 3 f.txt", "cat f.txt"]
+  const stages = ['', ' | head -n 2', ' | tail -n 2', ' | grep 3', ' | cut -c1-6', ' | wc -l', ' > out.txt', ' | cat', ' | sed -n 2,3p']
+  const table = readers.flatMap((r) => stages.map((s) => [r + s] as const))
+
+  it('has a POSIX shell to run them in', () => {
+    expect(POSIX_SH).not.toBeNull()
+  })
+
+  it.each(table)('%s', async (command) => {
+    const root = normalizePath(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-pipe-prop-')))
+    dirs.push(root)
+    const file = path.join(root, 'f.txt')
+    fs.writeFileSync(file, Array.from({ length: 10 }, (_, i) => `line-${i + 1}`).join('\n') + '\n')
+    const run = spawnSync(POSIX_SH ?? 'sh', ['-c', command], { cwd: root, encoding: 'utf-8', timeout: 20_000 })
+    expect(run.error).toBeUndefined()
+    const sid = newSession()
+    await runBash(sid, root, command, run.stdout)
+    const printed = new Set(run.stdout.split('\n'))
+    for (const [start, end] of getFileLineRanges(normalizePath(file))) {
+      for (let n = start; n <= end; n++) expect(printed.has(`line-${n}`), `line ${n} booked by \`${command}\``).toBe(true)
+    }
   })
 })
