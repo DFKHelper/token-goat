@@ -1575,7 +1575,7 @@ describe('token-goat CLI', () => {
     }
   })
 
-  it.skipIf(process.platform === 'win32')('write-file replaces symlink at dest rather than writing through it', async function () {
+  it.skipIf(process.platform === 'win32')('write-file writes through a symlink at dest and keeps the link', async function () {
     const tmpDir = os.tmpdir()
     const target = path.join(tmpDir, `tg-wf-target-${Date.now()}.txt`)
     const link = path.join(tmpDir, `tg-wf-link-${Date.now()}.txt`)
@@ -1585,9 +1585,9 @@ describe('token-goat CLI', () => {
     try {
       const r = await run(['write-file', link, '--b64', b64])
       expect(r.status).toBe(0)
-      expect(fs.lstatSync(link).isSymbolicLink()).toBe(false)
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true)
       expect(fs.readFileSync(link, 'utf8')).toBe('new content')
-      expect(fs.readFileSync(target, 'utf8')).toBe('original')
+      expect(fs.readFileSync(target, 'utf8')).toBe('new content')
     } finally {
       fs.rmSync(link, { force: true })
       fs.rmSync(target, { force: true })
