@@ -227,3 +227,49 @@ describe('write guards through the Codex shim (real CODEX_HOOK_SCRIPT in front o
     expect(patchCall('wg-x2', 'c').decision).toBeUndefined()
   })
 })
+
+describe('quoted hard-reset text through the Claude Code and Copilot CLI hooks (real bundle)', () => {
+  // PROVENANCE: FORMAT-DERIVED. Claude Code envelope (tool_name Bash, tool_input.command) as in the VS Code block above; Copilot CLI payload {sessionId, cwd, toolName, toolArgs.command} as in the Copilot CLI block above.
+  let base: string
+  let claudeEnv: NodeJS.ProcessEnv
+  let copilotEnv: NodeJS.ProcessEnv
+
+  beforeAll(() => {
+    base = mkIsolated('tg-wg-quoted-')
+    claudeEnv = hostEnv('claude', base)
+    copilotEnv = hostEnv('copilot_cli', base)
+  })
+
+  const claudeBash = (id: string, command: string): HookOut => {
+    const payload = { timestamp: '2026-09-11T00:00:00.000Z', hook_event_name: 'PreToolUse', session_id: id, cwd: base, tool_name: 'Bash', tool_input: { command } }
+    const r = runBundle('pre_tool_use', payload, claudeEnv, base)
+    expect(r.status, r.stderr).toBe(0)
+    return JSON.parse(r.stdout || '{}') as HookOut
+  }
+  const copilotBash = (toolName: string, command: string): HookOut => {
+    const r = runShim(COPILOT_CLI_HOOK_SCRIPT, base, 'preToolUse', { sessionId: `wg-q-${toolName}`, cwd: base, toolName, toolArgs: { command } }, copilotEnv)
+    expect(r.status, r.stderr).toBe(0)
+    return r.stdout.trim() === '' ? {} : (JSON.parse(r.stdout) as HookOut)
+  }
+  // Claude Code's bundle refuses as {decision:"block"}; Copilot CLI's shim refuses as {permissionDecision:"deny"}.
+  const denied = (out: HookOut): boolean => out.decision === 'block' || out.hookSpecificOutput?.permissionDecision === 'deny' || out.permissionDecision === 'deny'
+
+  it('Claude Code: a search for the quoted hard-reset text is not denied', () => {
+    expect(denied(claudeBash('wg-q-claude-rg', 'rg "git reset --hard" docs'))).toBe(false)
+    expect(denied(claudeBash('wg-q-claude-pipe', 'docker logs app | grep "git reset --hard"'))).toBe(false)
+  })
+
+  it('Claude Code: a file written with the hard reset and then run is denied', () => {
+    const out = claudeBash('wg-q-claude-state', 'echo "git reset --hard" > run.sh && bash run.sh')
+    expect(denied(out)).toBe(true)
+  })
+
+  it('Copilot CLI bash and powershell: a search for the quoted hard-reset text is not denied', () => {
+    expect(denied(copilotBash('bash', 'rg "git reset --hard" docs'))).toBe(false)
+    expect(denied(copilotBash('powershell', 'grep "git reset --hard" notes.txt'))).toBe(false)
+  })
+
+  it('Copilot CLI bash: a file written with the hard reset and then run is denied', () => {
+    expect(denied(copilotBash('bash', 'echo "git reset --hard" > run.sh && bash run.sh'))).toBe(true)
+  })
+})

@@ -592,75 +592,199 @@ const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh
 /** Words that may precede a command word without being one (`while read …; do $c; done`). */
 const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', 'time', '!', 'exec', 'builtin', 'command'])
 
-/** True when the line can run a quoted argument: a process substitution, a running word, or a path or `.` command word. */
-function canRunQuotedText(command: string): boolean {
-  if (/[<>]\(/.test(command)) return true
-  let bare = ''
+/** Builtins that change the shell itself, so a quoted argument on the same line may be run by a function they define. */
+const SHELL_STATE_WORDS = new Set(['.', 'source', 'eval', 'exec'])
+
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/** How a simple command's effective command word runs: `shell` changes the shell or runs a variable or quoted word, `running` starts a child that runs its quoted arguments, `data` only prints or searches them. */
+type CommandKind = 'running' | 'shell' | 'data' | 'other'
+
+/** One word of a simple command: its unquoted text, and whether any part of it is quoted. */
+interface ShellWord {
+  text: string
+  quoted: boolean
+}
+
+/** A quoted span of a line: its offsets, and whether it holds a substitution that runs. */
+interface QuotedSpan {
+  start: number
+  end: number
+  substitutes: boolean
+}
+
+/** A simple command of a line: its words and its quoted spans. */
+interface SimpleCommand {
+  words: ShellWord[]
+  spans: QuotedSpan[]
+}
+
+/** A wrapper's option grammar: a `flag` takes no value and a `value` takes one; any other option fails closed. */
+interface WrapperGrammar {
+  short: Record<string, 'flag' | 'value'>
+  long: Record<string, 'flag' | 'value'>
+  /** Positional words before the command, such as timeout's DURATION. */
+  leading: number
+  /** True for `nice -N`, where a digit-only option is a niceness. */
+  legacyNumber: boolean
+  /** True when NAME=VALUE words may precede the command, as with env. */
+  assignments: boolean
+}
+
+function wrapper(grammar: Partial<WrapperGrammar>): WrapperGrammar {
+  return { short: {}, long: {}, leading: 0, legacyNumber: false, assignments: false, ...grammar }
+}
+
+/** Wrappers that run their command word; each option grammar lets the command word be found. */
+const WRAPPER_GRAMMARS = new Map<string, WrapperGrammar>([
+  ['sudo', wrapper({ short: { n: 'flag', E: 'flag', H: 'flag', b: 'flag', k: 'flag', K: 'flag', S: 'flag', A: 'flag', P: 'flag', u: 'value', g: 'value', p: 'value', C: 'value', D: 'value', r: 'value', t: 'value', U: 'value', T: 'value' }, long: { 'non-interactive': 'flag', stdin: 'flag', 'set-home': 'flag', 'preserve-groups': 'flag', askpass: 'flag', background: 'flag', user: 'value', group: 'value', chdir: 'value', prompt: 'value', role: 'value', type: 'value', 'other-user': 'value', 'close-from': 'value', 'command-timeout': 'value' } })],
+  ['doas', wrapper({ short: { n: 'flag', u: 'value', C: 'value' } })],
+  ['env', wrapper({ short: { i: 'flag', '0': 'flag', v: 'flag', u: 'value', C: 'value' }, long: { 'ignore-environment': 'flag', null: 'flag', debug: 'flag', unset: 'value', chdir: 'value', 'block-signal': 'flag', 'default-signal': 'flag', 'ignore-signal': 'flag', 'list-signal-handling': 'flag' }, assignments: true })],
+  ['timeout', wrapper({ short: { v: 'flag', k: 'value', s: 'value' }, long: { 'preserve-status': 'flag', foreground: 'flag', verbose: 'flag', 'kill-after': 'value', signal: 'value' }, leading: 1 })],
+  ['nice', wrapper({ short: { n: 'value' }, long: { adjustment: 'value' }, legacyNumber: true })],
+  ['nohup', wrapper({})],
+])
+
+/** Index of the command word after a wrapper's options, or null when an option is unknown or a value is missing. */
+function skipWrapperArguments(words: ShellWord[], start: number, grammar: WrapperGrammar): number | null {
+  let i = start
+  while (i < words.length) {
+    const word = words[i]!
+    if (word.quoted) return null
+    const text = word.text
+    if (text === '--') {
+      i++
+      break
+    }
+    if (text.startsWith('--')) {
+      const kind = grammar.long[text.slice(2).split('=')[0]!]
+      if (kind === undefined) return null
+      i += kind === 'value' && !text.includes('=') ? 2 : 1
+    } else if (grammar.legacyNumber && /^-\d+$/.test(text)) {
+      i++
+    } else if (text === '-') {
+      return null
+    } else if (text.startsWith('-')) {
+      let step = 1
+      for (let j = 1; j < text.length; j++) {
+        const kind = grammar.short[text[j]!]
+        if (kind === undefined) return null
+        if (kind === 'value') {
+          if (j === text.length - 1) step = 2
+          break
+        }
+      }
+      i += step
+    } else if (grammar.assignments && ASSIGNMENT.test(text)) {
+      i++
+    } else {
+      break
+    }
+  }
+  const command = i + grammar.leading
+  return command <= words.length ? command : null
+}
+
+/** Drop redirections (`>`, `2>`, `<file`) and the target word of a bare operator, so they never read as the command. */
+function dropRedirections(words: ShellWord[]): ShellWord[] {
+  const kept: ShellWord[] = []
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    const match = word.quoted ? null : /^\d*[<>]+/.exec(word.text)
+    if (match === null) {
+      kept.push(word)
+    } else if (match[0].length === word.text.length) {
+      i++
+    }
+  }
+  return kept
+}
+
+/** Classify a simple command by the word that runs it, skipping keywords, assignments, redirections and wrapper options. */
+function classifyCommand(words: ShellWord[]): CommandKind {
+  const args = dropRedirections(words)
+  let i = 0
+  while (i < args.length && !args[i]!.quoted && (SHELL_KEYWORDS.has(args[i]!.text) || ASSIGNMENT.test(args[i]!.text))) i++
+  const word = args[i]
+  if (word === undefined) return 'other'
+  if (word.quoted || word.text.startsWith('$')) return 'shell'
+  if (/[\\/]/.test(word.text)) return 'running'
+  const name = word.text.toLowerCase().replace(/\.exe$/, '')
+  const grammar = WRAPPER_GRAMMARS.get(name)
+  if (grammar !== undefined) {
+    const next = skipWrapperArguments(args, i + 1, grammar)
+    return next === null ? 'running' : classifyCommand(args.slice(next))
+  }
+  if (SHELL_STATE_WORDS.has(name)) return 'shell'
+  if (RUNNING_WORDS.has(name)) return 'running'
+  return DATA_ARGUMENT_COMMANDS.has(name) ? 'data' : 'other'
+}
+
+function extendWord(word: ShellWord | null, text: string, quoted: boolean): ShellWord {
+  return { text: (word?.text ?? '') + text, quoted: (word?.quoted ?? false) || quoted }
+}
+
+/** Split a line into simple commands at `;`, `&`, `|`, parentheses and newlines, keeping each quoted span whole. */
+function simpleCommands(command: string): SimpleCommand[] {
+  const commands: SimpleCommand[] = []
+  let words: ShellWord[] = []
+  let spans: QuotedSpan[] = []
+  let word: ShellWord | null = null
   let i = 0
   while (i < command.length) {
     const c = command[i]!
-    if (c === '\\') {
-      bare += command.slice(i, i + 2)
+    if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')' || c === '\n') {
+      if (word !== null) words.push(word)
+      word = null
+      commands.push({ words, spans })
+      words = []
+      spans = []
+      i++
+    } else if (/\s/.test(c)) {
+      if (word !== null) words.push(word)
+      word = null
+      i++
+    } else if (c === '\\') {
+      word = extendWord(word, command.slice(i, i + 2), false)
       i += 2
     } else if (c === "'" || c === '"' || c === '`') {
       const end = spanEnd(command, i)
       const span = command.slice(i, end)
-      bare += span.includes('$(') || span.includes('`') ? span : ' '.repeat(end - i)
+      spans.push({ start: i, end, substitutes: span.includes('$(') || span.includes('`') })
+      word = extendWord(word, '', true)
       i = end
     } else {
-      bare += c
+      word = extendWord(word, c, false)
       i++
     }
   }
-  for (const segment of bare.split(/[;&|()\n]/)) {
-    const words = segment.trim().split(/\s+/)
-    if (words[0] === '.' || /[\\/]/.test(words[0] ?? '')) return true
-    // A variable in command position runs whatever it holds.
-    if ((words.find((word) => !SHELL_KEYWORDS.has(word)) ?? '').startsWith('$')) return true
-    // Only the command word runs: a running word later in the segment is an argument (`grep node`, `cat bash`).
-    const command = words.find((word) => !SHELL_KEYWORDS.has(word) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
-    if (command !== undefined && RUNNING_WORDS.has(command.split(/[\\/]/).pop()!.replace(/["'`]/g, '').replace(/\.exe$/i, '').toLowerCase())) return true
-  }
-  return false
+  if (word !== null) words.push(word)
+  commands.push({ words, spans })
+  return commands
+}
+
+/** True when a later simple command runs a child or a substitution that could carry this command's quoted text. */
+function runsLater(commands: SimpleCommand[], kinds: CommandKind[], k: number): boolean {
+  return commands.some((simple, j) => j > k && (kinds[j] === 'running' || simple.spans.some((span) => span.substitutes)))
 }
 
 /** Blanks quoted arguments of data-only commands to spaces (same length) so rules scan what the shell runs. */
 function commandWithDataQuotesBlanked(command: string): string {
-  // --pre and --pager name a program to run, so the command stays whole.
-  if (command.includes('--pre') || command.includes('--pager') || canRunQuotedText(command)) return command
-  let view = ''
-  let head: string | null = null
-  let i = 0
-  while (i < command.length) {
-    const c = command[i]!
-    if (c === '\\') {
-      view += command.slice(i, i + 2)
-      i += 2
-    } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === '\n') {
-      head = null
-      view += c
-      i++
-    } else if (c === "'" || c === '"' || c === '`') {
-      const end = spanEnd(command, i)
-      const span = command.slice(i, end)
-      // A span holding a substitution is kept as written, so its inner command is still scanned.
-      const data = head !== null && DATA_ARGUMENT_COMMANDS.has(head) && !span.includes('$(') && !span.includes('`')
-      view += data ? ' '.repeat(end - i) : span
-      i = end
-    } else if (/\s/.test(c)) {
-      view += c
-      i++
-    } else {
-      if (head === null) {
-        let j = i
-        while (j < command.length && !/[\s;&|()'"`\\]/.test(command[j]!)) j++
-        head = command.slice(i, j).split(/[\\/]/).pop()!.toLowerCase()
-      }
-      view += c
-      i++
+  // --pre and --pager name a program to run, and a process substitution runs its inner text, so the command stays whole.
+  if (command.includes('--pre') || command.includes('--pager') || /[<>]\(/.test(command)) return command
+  const commands = simpleCommands(command)
+  const kinds = commands.map((simple) => classifyCommand(simple.words))
+  // A shell-state builtin or a variable command can define a function that runs a data command's quoted argument.
+  if (kinds.includes('shell')) return command
+  const view = command.split('')
+  for (const [k, simple] of commands.entries()) {
+    if (kinds[k] !== 'data' || runsLater(commands, kinds, k)) continue
+    for (const span of simple.spans) {
+      if (span.substitutes) continue
+      for (let p = span.start; p < span.end; p++) view[p] = ' '
     }
   }
-  return view
+  return view.join('')
 }
 
 /** Return the first high-confidence shell or commit-message safety violation. */

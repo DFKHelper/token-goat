@@ -55,3 +55,40 @@ describe('a word that is not in command position does not make quoted data run',
     expect(findShellSafetyViolation(command)).toBeNull()
   })
 })
+
+describe('a search for a quoted hard reset is allowed when no later part runs it', () => {
+  it.each([
+    `docker logs app | grep "${HARD_RESET}"`,
+    `timeout 10 rg "${HARD_RESET}" docs`,
+    `sudo grep "${HARD_RESET}" notes.txt`,
+    `env LC_ALL=C grep "${HARD_RESET}" notes.txt`,
+    `kubectl logs p | grep "${HARD_RESET}"`,
+    `node x.js | grep "${HARD_RESET}"`,
+    `python3 -c "print(1)" && grep "${HARD_RESET}" notes.txt`,
+  ])('allows %s', (command) => {
+    expect(findShellSafetyViolation(command)).toBeNull()
+  })
+})
+
+describe('a quoted hard reset stays refused when a wrapper or later part runs it', () => {
+  it.each([
+    `timeout 10 bash -c "${HARD_RESET}"`,
+    `sudo -u root bash -c "${HARD_RESET}"`,
+    `env A=1 sh -c "${HARD_RESET}"`,
+    `docker exec a sh -c "${HARD_RESET}"`,
+    `kubectl exec p -- sh -c "${HARD_RESET}"`,
+    `ssh h "${HARD_RESET}"`,
+    `echo "${HARD_RESET}" | sudo bash`,
+    `echo "${HARD_RESET}" | timeout 5 sh`,
+    `echo "${HARD_RESET}" | xargs -0 sh -c`,
+    `echo "${HARD_RESET}" | docker exec -i a sh`,
+    `grep "x" f; bash -c "${HARD_RESET}"`,
+    `bash -c "${HARD_RESET}" | grep x`,
+    `grep x <(echo "${HARD_RESET}")`,
+    `$c "${HARD_RESET}"`,
+    `. ./x "${HARD_RESET}"`,
+    `echo "${HARD_RESET}" > run.sh && bash run.sh`,
+  ])('refuses %s', (command) => {
+    expect(findShellSafetyViolation(command)?.rule).toBe('destructive-git-reset')
+  })
+})
