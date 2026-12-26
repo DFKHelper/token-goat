@@ -3,7 +3,7 @@ import * as path from 'node:path'
 
 import { formatConflicts, formatConflictSummaries, parseConflicts, summarizeFileConflicts } from './conflict_query.js'
 import { querySymbols } from './index_reader.js'
-import { displaySafeJson, displaySafeText, normalizePath, resolveIndexPath, toDisplayPath } from './paths.js'
+import { displaySafeJson, displaySafeText, normalizePath, realSpelling, resolveIndexPath, toDisplayPath } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { formatSymbolLocation, isVirtualIndexedPath, virtualIndexedScopeNote } from './indexed_source.js'
 import { detectLanguage, type SymbolEntry } from './parser_types.js'
@@ -327,10 +327,10 @@ function renameSourceOf(ref: string | undefined, filePath: string, cwd: string):
   const listing = runGit(['diff', ...(ref !== undefined ? [ref] : []), '--name-status', '-M'], { cwd })
   if (listing.exitCode !== 0) return null
   const root = resolveProjectRoot({ project: cwd })
-  const want = foldPath(normalizePath(filePath))
+  const want = foldPath(realSpelling(filePath))
   const { files, renamedFrom } = parseNameStatus(listing.stdout)
   for (const file of files) {
-    if (foldPath(normalizePath(path.resolve(root, file))) !== want) continue
+    if (foldPath(realSpelling(path.resolve(root, file))) !== want) continue
     const from = renamedFrom.get(file)
     return from === undefined ? null : path.resolve(root, from)
   }
@@ -855,7 +855,7 @@ function parseLogDashLOutput(stdout: string): LogEntry[] {
 
 // The line range `match` had at `ref`, read from that revision's own text. `log -L` traces history from `ref`, so the range must be where the symbol sat there, not where the index places it now.
 function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string): { lineStart: number; lineEnd: number } | { error: string } {
-  const rel = path.relative(cwd, match.filePath).split(path.sep).join('/')
+  const rel = path.relative(realSpelling(cwd), realSpelling(match.filePath)).split(path.sep).join('/')
   const shown = displaySafeText(match.name)
   const show = runGit(['show', `${ref}:./${rel}`], { cwd })
   if (show.exitCode !== 0) return { error: `${echoedValue(match.filePath)} does not exist at ${echoedValue(ref)}` }

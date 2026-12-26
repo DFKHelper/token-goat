@@ -21,6 +21,8 @@ vi.mock('../src/read_deny.js', async (importOriginal) => {
       isDenied(target) ? `read refused: ${target}` : actual.readDenial(target, ctx),
     dropDeniedRows: <T>(rows: readonly T[], fileOf: (row: T) => string): T[] =>
       rows.filter((row) => !isDenied(fileOf(row))),
+    keepAllowedRows: <T>(rows: readonly T[], fileOf: (row: T) => string): T[] =>
+      rows.filter((row) => !isDenied(fileOf(row))),
   }
 })
 

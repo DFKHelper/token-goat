@@ -380,9 +380,9 @@
     "reason": "no source path: the read-looking text is a regex, a label or a comment, not a file read"
   },
   "fingerprint.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
-    "reason": "count only: file bytes are fingerprinted and only the digest is kept"
+    "reason": "count only: file bytes are fingerprinted and only the digest is kept; the open is O_NONBLOCK and a non-regular file is refused at fstat before any read"
   },
   "fold_delivery.ts": {
     "reads": 1,

@@ -319,7 +319,9 @@ describe('preBashHandler: compression rewrite', () => {
         timeout: 60000,
       })
       expect(run.stdout).toContain('STUB-RAN')
-      expect(run.stdout.trim().split(/\r?\n/).pop()).toBe(target)
+      // A CI temp path can print as an 8.3 short name (RUNNER~1): compare what each spelling names.
+      const printed = run.stdout.trim().split(/\r?\n/).pop() ?? ''
+      expect(fs.realpathSync.native(printed)).toBe(fs.realpathSync.native(target))
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true })
     }

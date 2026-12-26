@@ -1214,16 +1214,35 @@ describe('fetched text reaches the model on every host, or the host text stays',
     expect(out.hookType).toBe('pass');
   });
 
-  it('passes a Hermes error result through as the host sent it (FORMAT-DERIVED)', async () => {
+  it('fences a Hermes error result with no body, so its error text is untrusted content (FORMAT-DERIVED)', async () => {
+    const errorText = 'Content was inaccessible or not found';
     const out = await postFetchHandler({
       eventName: 'post_tool_use',
       toolName: 'WebFetch',
       toolInput: { url: 'https://example.com/refused' },
       sessionId: 'hermes-error-session',
       agentId: undefined,
-      raw: { tool_response: { error: 'Content was inaccessible or not found' } },
+      raw: { tool_response: { error: errorText } },
     });
-    expect(out.hookType).toBe('pass');
+    expect(out.hookType).toBe('rewriteOutput');
+    if (out.hookType !== 'rewriteOutput') throw new Error('unreachable');
+    expect(unfence(out.updatedOutput)).toBe(errorText);
+  });
+
+  it('redacts a secret inside a Hermes error result with no body before it is fenced (FORMAT-DERIVED)', async () => {
+    const AWS_KEY = 'AKIAABCDEFGHIJKLMNOP';
+    const out = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { url: 'https://example.com/refused-secret' },
+      sessionId: 'hermes-error-secret-session',
+      agentId: undefined,
+      raw: { tool_response: { error: `refused, key ${AWS_KEY}` } },
+    });
+    expect(out.hookType).toBe('rewriteOutput');
+    if (out.hookType !== 'rewriteOutput') throw new Error('unreachable');
+    expect(out.updatedOutput).not.toContain(AWS_KEY);
+    expect(out.updatedOutput).toContain('[REDACTED:aws_access_key]');
   });
 
   it('keys a multi-URL call by its whole URL set, so a different set is not refused as already fetched', async () => {

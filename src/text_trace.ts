@@ -133,6 +133,8 @@ function parseRustBlock(lines: string[], start: number): TraceParseResult | null
     if (l.trim() === '') { i++; break }
     if (RUST_BACKTRACE_NOTE_RE.test(l)) { i++; break }
     if (l.trim() === 'stack backtrace:') break
+    // The next panic starts its own block; a message never runs into it.
+    if (RUST_PANIC_HEADER_RE.test(l)) break
     msgLines.push(l.trim())
     i++
   }
@@ -248,6 +250,8 @@ function parseTracebacks(text: string): TraceBlock[] {
 export function isPathUnderRoot(normalPath: string, normalRoot: string): boolean {
   if (!normalPath.startsWith(normalRoot)) return false
   if (normalPath === normalRoot) return true
+  // A root that already ends in a separator (a drive or POSIX root) is itself the boundary.
+  if (normalRoot.endsWith('/') || normalRoot.endsWith('\\')) return true
   const nextChar = normalPath[normalRoot.length]
   return nextChar === '/' || nextChar === '\\'
 }

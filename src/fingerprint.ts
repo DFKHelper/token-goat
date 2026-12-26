@@ -31,14 +31,23 @@ export function statIndexedFile(filePath: string): fs.Stats | 'gone' | null {
 
 /** Read the raw bytes at `filePath` once and return both them and their hex-encoded SHA-256, or `null` if the file cannot be read. Never throws: any read failure collapses to `null` so callers on the hot hook path can branch without a try/catch. */
 export function fingerprintFileWithBytes(filePath: string): { sha: string; bytes: Buffer } | null {
-  let bytes: Buffer
+  // Open without blocking and check the open handle before reading: a FIFO with no writer would otherwise hang the read forever.
+  let fd: number
   try {
-    bytes = fs.readFileSync(filePath)
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
   } catch {
     // Missing file, permission error, directory, or transient lock — the caller treats "no fingerprint" the same regardless of the cause.
     return null
   }
-  return { sha: fingerprintContent(bytes), bytes }
+  try {
+    if (!fs.fstatSync(fd).isFile()) return null
+    const bytes = fs.readFileSync(fd)
+    return { sha: fingerprintContent(bytes), bytes }
+  } catch {
+    return null
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
 /** Return the hex-encoded SHA-256 of the file at `filePath`, or `null` if the file cannot be read. Hashes the raw bytes verbatim, so the digest matches a content fingerprint computed over the same bytes. */
