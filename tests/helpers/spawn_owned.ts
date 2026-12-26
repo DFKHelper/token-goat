@@ -14,6 +14,8 @@ export interface OwnedRunOptions {
   returnOnTimeout?: boolean
   /** A signal the caller ends its run with on purpose (for example a backstop that signals its own shell). A death by exactly this signal returns the result once the tree is verified ended, as `returnOnTimeout` does for a timeout; a death by any other signal still throws. POSIX reports a signal death here; Windows reports an exit status, so this never applies there. */
   expectSignal?: NodeJS.Signals
+  /** Start the run without the owner token, so no sweep or reap can end its processes; the caller then checks each process's end itself, for a run whose cleanup process must end by its own rule. */
+  untagged?: boolean
 }
 
 const LISTING_TIMEOUT_MS = 30_000
@@ -125,8 +127,11 @@ export function spawnSyncOwned(shell: string, args: readonly string[], options: 
 export function spawnSyncOwned(shell: string, args: readonly string[], options?: SpawnSyncOptions & OwnedRunOptions): SpawnSyncReturns<Buffer>
 export function spawnSyncOwned(shell: string, args: readonly string[], options: SpawnSyncOptions & OwnedRunOptions = {}): SpawnSyncReturns<string | Buffer> {
   const token = randomBytes(16).toString('hex')
-  const { traceDir, returnOnTimeout, expectSignal, ...spawnOptions } = options
-  const r = spawnSync(shell, args, { ...spawnOptions, env: { ...(spawnOptions.env ?? process.env), [OWNER_VAR]: token } })
+  const { traceDir, returnOnTimeout, expectSignal, untagged, ...spawnOptions } = options
+  const env: NodeJS.ProcessEnv = { ...(spawnOptions.env ?? process.env) }
+  if (untagged === true) delete env[OWNER_VAR]
+  else env[OWNER_VAR] = token
+  const r = spawnSync(shell, args, { ...spawnOptions, env })
   if (errnoCode(r.error) !== 'ETIMEDOUT' && r.signal === null) return r
   listings += 1
   const ended = describeEnd(r, spawnOptions.timeout)

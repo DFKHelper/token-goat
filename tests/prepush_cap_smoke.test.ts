@@ -601,7 +601,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
   // What the firing stub saw of the watchdog pid it signalled: live, gone, or absent when the stub never reached that line.
   const watchdogState = (): string => (existsSync(path.join(stubs, 'watchdog.state')) ? readFileSync(path.join(stubs, 'watchdog.state'), 'utf8').trim() : 'absent')
   // `expectSignal` names a signal death the row causes on purpose (a hook killed outright); any other signal still throws from spawnSyncOwned.
-  const runHook = (extra: Record<string, string>, timeoutMs: number = HOOK_ROW_TIMEOUT_MS, expectSignal?: NodeJS.Signals): { status: number | null; out: string; elapsedS: number; tailS: number | null; timedOut: boolean } => {
+  const runHook = (extra: Record<string, string>, timeoutMs: number = HOOK_ROW_TIMEOUT_MS, expectSignal?: NodeJS.Signals, untagged?: boolean): { status: number | null; out: string; elapsedS: number; tailS: number | null; timedOut: boolean } => {
     const env: Record<string, string | undefined> = {}
     for (const [k, v] of Object.entries(process.env)) {
       if (!/^(PREPUSH_|TG_PREPUSH_|STUB_)/.test(k) && !(extra.PATH !== undefined && /^path$/i.test(k))) env[k] = v
@@ -631,7 +631,7 @@ describe('the hard stop ends the legs of a real hook run', () => {
     const outFile = path.join(dir, 'hook.out')
     const outFd = openSync(outFile, 'w')
     // spawnSyncOwned ends the hook's whole tree before it returns a timed-out result, so the row's cleanup below only has to note that legs may have been left.
-    const r = spawnSyncOwned(GIT_BASH, [slash(path.join(dir, '.lefthook-scripts', 'run-all-checks.sh'))], { cwd: dir, env, stdio: ['ignore', outFd, outFd], timeout: timeoutMs, traceDir: dir, returnOnTimeout: true, expectSignal })
+    const r = spawnSyncOwned(GIT_BASH, [slash(path.join(dir, '.lefthook-scripts', 'run-all-checks.sh'))], { cwd: dir, env, stdio: ['ignore', outFd, outFd], timeout: timeoutMs, traceDir: dir, returnOnTimeout: true, expectSignal, untagged })
     closeSync(outFd)
     const ended = Date.now()
     if (r.error) leftLegs = true
@@ -996,8 +996,8 @@ describe('the hard stop ends the legs of a real hook run', () => {
         '',
       ].join('\n'),
     )
-    // The stub kills the hook with SIGKILL on purpose, so that signal death is the one this row expects.
-    const r = runHook({}, HOOK_ROW_TIMEOUT_MS, 'SIGKILL')
+    // The stub kills the hook with SIGKILL on purpose, so that signal death is the one this row expects; the run is untagged so the reap does not end the cleanup process before its own grace.
+    const r = runHook({}, HOOK_ROW_TIMEOUT_MS, 'SIGKILL', true)
     leftLegs = true
     const pids = ['tests.pid', 'tests-child.pid'].map((n) => Number(readFileSync(path.join(stubs, n), 'utf8').trim()))
     for (const pid of pids) expect(goneWithin(pid, REAP_GRACE_S + 5), `leg process ${pid} outlived the hook\n${r.out}`).toBe(true)
