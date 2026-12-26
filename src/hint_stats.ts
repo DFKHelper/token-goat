@@ -9,6 +9,7 @@ import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.j
 import { passOutput } from './hooks_common.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import type { HookOutput } from './types.js'
+import { normalizePathForwardSlash } from './util.js'
 
 export const HINT_CATEGORIES = [
   'bash_redirect',
@@ -303,11 +304,18 @@ function eventTargetText(event: HookEvent): string {
   return ''
 }
 
-/** True when this event re-reads the very path a suppression hint just said was already in hand, by a route that costs the full file. A token-goat invocation is excluded: taking the surgical route is following the hint, not defying it. */
-function isDefiance(correlator: string, target: string): boolean {
+/** Fold every drive-letter path token inside a shell command with normalizePathForwardSlash, so `cat C:/x` and `cat C:\x` both read as `c:/x`. */
+function foldPathTokens(command: string): string {
+  return command.replace(/(^|[\s'"=(])([A-Za-z]:[\\/][^\s'"]*)/g, (_m, pre: string, p: string) => pre + normalizePathForwardSlash(p))
+}
+
+/** True when this event re-reads the very path a suppression hint just said was already in hand, by a route that costs the full file. Only a Read or a Bash command counts: an Edit or Write of that path is not a re-read. Both sides go through normalizePathForwardSlash, so `C:\x` from the host and `c:/x` stored by the hint match. A token-goat invocation is excluded: taking the surgical route is following the hint, not defying it. */
+function isDefiance(event: HookEvent, correlator: string): boolean {
+  if (event.toolName !== 'Read' && event.toolName !== 'Bash') return false
+  const target = event.toolName === 'Bash' ? foldPathTokens(eventTargetText(event)) : normalizePathForwardSlash(eventTargetText(event))
   if (target === '') return false
   if (TOKEN_GOAT_INVOCATION_RE.test(target)) return false
-  return splitCorrelators(correlator).some((c) => commandMentionsCorrelator(target, c))
+  return splitCorrelators(correlator).some((c) => commandMentionsCorrelator(target, normalizePathForwardSlash(c)))
 }
 
 /** True when a subsequent Bash `command` honestly demonstrates the agent followed this specific hint's pointer: it invokes token-goat AND mentions any one of the correlators the hint carried (see {@link joinCorrelators} for why a row can carry several). */
@@ -323,7 +331,6 @@ export function resolvePendingHintsForEvent(event: HookEvent): void {
   try {
     const db = getDb(globalDbPath())
     const command = event.toolName === 'Bash' && typeof event.toolInput['command'] === 'string' ? event.toolInput['command'] : ''
-    const target = eventTargetText(event)
     const pending = db
       .prepare(`SELECT id, category, correlator, calls_remaining FROM hint_emissions WHERE session_id = ? AND resolved = 0`)
       .all(event.sessionId) as Array<{ id: number; category: string; correlator: string | null; calls_remaining: number }>
@@ -336,8 +343,9 @@ export function resolvePendingHintsForEvent(event: HookEvent): void {
         continue
       }
       if (isSuppressionCategory(row.category)) {
-        // Inverted polarity: a re-read of the named path is the only thing that counts against this hint. Anything else -- including the window simply running out because the agent read nothing -- is the compliance the hint asked for.
-        if (isDefiance(row.correlator, target)) {
+        // Inverted polarity: a re-read of the named path is the only thing that counts against this hint. Anything else -- including the window simply running out because the agent read nothing -- is the compliance the hint asked for. A row still at its pre-emitted window has seen no event yet, so this event is the hinted call's own post event, which is not a re-read.
+        const ownPostEvent = row.calls_remaining === ACTED_ON_WINDOW + 1
+        if (!ownPostEvent && isDefiance(event, row.correlator)) {
           db.prepare(`UPDATE hint_emissions SET acted_on = 0, resolved = 1 WHERE id = ?`).run(row.id)
           continue
         }
