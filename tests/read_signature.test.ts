@@ -77,6 +77,33 @@ describe('extractSignature', () => {
     expect(extractSignature('const config = {\n  a: 1\n}')).toBe('const config =')
   })
 
+  it('keeps an object type that a function-type return type opens as signature text', () => {
+    expect(extractSignature('function make(): () => { id: string } {\n  return () => ({ id: "x" })\n}'))
+      .toBe('function make(): () => { id: string }')
+    expect(extractSignature('const f = (): () => { a: number } => {\n  return null as never\n}'))
+      .toBe('const f = (): () => { a: number } =>')
+  })
+
+  it('keeps every member of a union of object types as signature text', () => {
+    const union = "type Shape =\n  | { kind: 'circle'; r: number }\n  | { kind: 'square'; s: number }"
+    expect(extractSignature(union)).toBe(union)
+  })
+
+  it('keeps a logical-or object default as its first line, not as a union', () => {
+    expect(extractSignature('const cfg = base || {\n  a: 1,\n}')).toBe('const cfg = base || {')
+  })
+
+  it('still cuts at the body of an arrow that is a ternary arm', () => {
+    expect(extractSignature('const x = a ? b : (c) => {\n  return c\n}')).toBe('const x = a ? b : (c) =>')
+  })
+
+  it('still cuts at the body of an arrow whose parameters or return type hold a parenthesized type', () => {
+    expect(extractSignature('const make = (a: number) => {\n  return { id: a }\n}')).toBe('const make = (a: number) =>')
+    expect(extractSignature('const make = (): { id: string } => {\n  return { id: "x" }\n}')).toBe('const make = (): { id: string } =>')
+    expect(extractSignature('const make = (a: number): ((x: number) => number) => {\n  return (x: number) => x + a\n}'))
+      .toBe('const make = (a: number): ((x: number) => number) =>')
+  })
+
   it('works end-to-end via runRead with sig: true', async () => {
     const { runRead } = await import('../src/read_commands.js')
     const res = runRead({ spec: 'src/read_signature.ts::extractSignature', sig: true })

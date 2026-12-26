@@ -268,6 +268,7 @@ export function extractSignature(body: string, kind?: string, filePath?: string)
   let braceDepth = 0
   let bracketDepth = 0
   let inString: string | null = null
+  let unionMember = false
 
   for (let i = 0; i < cleanBody.length; i++) {
     const ch = cleanBody[i]
@@ -300,6 +301,8 @@ export function extractSignature(body: string, kind?: string, filePath?: string)
         const sig = cleanBody.slice(0, i).trimEnd()
         if (sig.length > 0) return sig
       }
+      // A single `|` before the brace marks a union member: the whole union is the signature.
+      if (parenDepth === 0 && bracketDepth === 0 && /(?:^|[^|])\|$/.test(cleanBody.slice(0, i).trimEnd())) unionMember = true
       braceDepth++
     } else if (ch === '}') {
       braceDepth = Math.max(0, braceDepth - 1)
@@ -314,12 +317,17 @@ export function extractSignature(body: string, kind?: string, filePath?: string)
     }
   }
 
+  // A union of object types is a declaration, so every member stays in the signature.
+  if (unionMember) return cleanBody.trimEnd()
   // Fallback to firstBodyLine if no opening block was found (e.g. interfaces, type aliases)
   return firstBodyLine(cleanBody)
 }
 
+// A function type after a return-type colon, `): (...) =>`, also opens a type literal.
+const FUNCTION_TYPE_ARROW = /\)\s*:\s*\((?:[^()=]|\([^()=]*\))*\)\s*=>$/
 // True when the `{` at `brace` opens a type literal (after `:`, `<`, `,`, `|`, `&` or `extends`), not a body.
 function opensTypeLiteral(text: string, brace: number): boolean {
   const before = text.slice(0, brace).trimEnd()
-  return /[:<,|&]$/.test(before) || /(?:^|[^\w$])extends$/.test(before)
+  // limit: `f() ? x : (c) => {` also matches; revisit-when: --sig cuts a ternary arm's body.
+  return /[:<,|&]$/.test(before) || /(?:^|[^\w$])extends$/.test(before) || FUNCTION_TYPE_ARROW.test(before)
 }
