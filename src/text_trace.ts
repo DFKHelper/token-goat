@@ -250,6 +250,8 @@ function parseTracebacks(text: string): TraceBlock[] {
 export function isPathUnderRoot(normalPath: string, normalRoot: string): boolean {
   if (!normalPath.startsWith(normalRoot)) return false
   if (normalPath === normalRoot) return true
+  // A root that already ends in a separator (a drive or POSIX root) is itself the boundary.
+  if (normalRoot.endsWith('/') || normalRoot.endsWith('\\')) return true
   const nextChar = normalPath[normalRoot.length]
   return nextChar === '/' || nextChar === '\\'
 }
