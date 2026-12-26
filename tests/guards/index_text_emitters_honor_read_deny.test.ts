@@ -46,7 +46,21 @@ function declarationsNamed(sf: ts.SourceFile, name: string): ts.Node[] {
 }
 
 /** Whether a deny helper is called inside the body of a declaration named `name` (comments never count). */
+const denyVerdicts = new Map<string, Map<string, 'absent' | 'no call' | 'ok'>>()
+/** The deny verdict for `name` in `source`, computed once per distinct source: violations() asks for the same file's symbols on every call, and each call used to parse them again. */
 export function symbolCallsDenyHelper(source: string, name: string): 'absent' | 'no call' | 'ok' {
+  let byName = denyVerdicts.get(source)
+  if (byName === undefined) {
+    byName = new Map()
+    denyVerdicts.set(source, byName)
+  }
+  const known = byName.get(name)
+  if (known !== undefined) return known
+  const verdict = symbolCallsDenyHelperUncached(source, name)
+  byName.set(name, verdict)
+  return verdict
+}
+function symbolCallsDenyHelperUncached(source: string, name: string): 'absent' | 'no call' | 'ok' {
   const sf = ts.createSourceFile('guard.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const decls = declarationsNamed(sf, name)
   if (decls.length === 0) return 'absent'
