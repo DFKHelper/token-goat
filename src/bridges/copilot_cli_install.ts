@@ -240,7 +240,7 @@ export function wiredCopilotHookWords(opts: CopilotCliScopeOptions = {}): WiredH
           args.every((arg, index) => arg === expectedDirect.args[index])
         const gate = unwrapDirectHookGate(h.exec, args ?? [])
         const words = gate === undefined ? [h.exec, ...(args ?? [])] : [gate.program, ...gate.argv]
-        out.push({ words, current, guarded: false })
+        out.push({ words, current, guarded: gate !== undefined })
         continue
       }
       const own =

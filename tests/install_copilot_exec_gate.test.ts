@@ -138,6 +138,34 @@ describe('Copilot CLI hook entries by owner set', () => {
     expect(preToolUseEntry().exec).toBe(GATE_EXEC)
   })
 
+  it('counts an installed direct gate as guarded on every platform', () => {
+    installCopilotHooksFile(copilotCliUserHooksDir(), 'copilot')
+    const entries = wiredCopilotHookWords()
+    expect(entries.length).toBeGreaterThan(0)
+    expect(entries.every((e) => e.guarded === true)).toBe(true)
+  })
+
+  it('does not count a bare exec entry as guarded', () => {
+    installCopilotHooksFile(copilotCliUserHooksDir(), 'copilot')
+    const config = JSON.parse(fs.readFileSync(copilotCliConfigPath(), 'utf8')) as { hooks: Record<string, HookEntry[]> }
+    for (const event of Object.keys(config.hooks)) {
+      config.hooks[event] = [{ type: 'command', exec: plainWindowsPath(process.execPath), args: [plainWindowsPath(copilotCliScriptPath()), event] }]
+    }
+    fs.writeFileSync(copilotCliConfigPath(), JSON.stringify(config, null, 2) + '\n')
+    expect(wiredCopilotHookWords().some((e) => e.guarded === true)).toBe(false)
+  })
+
+  it('does not count a direct gate whose text was altered as guarded', () => {
+    installCopilotHooksFile(copilotCliUserHooksDir(), 'copilot')
+    const config = JSON.parse(fs.readFileSync(copilotCliConfigPath(), 'utf8')) as { hooks: Record<string, HookEntry[]> }
+    for (const entries of Object.values(config.hooks)) {
+      const entry = entries[0]
+      if (entry?.args !== undefined) entry.args = [...entry.args, 'altered']
+    }
+    fs.writeFileSync(copilotCliConfigPath(), JSON.stringify(config, null, 2) + '\n')
+    expect(wiredCopilotHookWords().some((e) => e.guarded === true)).toBe(false)
+  })
+
   it('reads the gate back as the program and argv it runs, so the doctor can find the program', () => {
     installCopilotHooksFile(copilotCliUserHooksDir(), 'copilot')
     const [entry] = wiredCopilotHookWords()
