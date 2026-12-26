@@ -563,7 +563,7 @@ export function findCommitMessageViolation(command: string): SafetyViolation | n
 const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat'])
 
 /** Shells, eval-like words and interpreters that run the text a quoted argument carries. */
-const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh'])
+const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh', 'ash', 'mksh', 'busybox', 'csh', 'tcsh', 'nu', 'deno', 'bun', 'tclsh', 'osascript', 'wsl', 'su', 'sudo', 'doas', 'env', 'nohup', 'timeout', 'nice', 'docker', 'podman', 'kubectl'])
 
 /** Words that may precede a command word without being one (`while read …; do $c; done`). */
 const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', 'time', '!', 'exec', 'builtin', 'command'])
@@ -593,7 +593,9 @@ function canRunQuotedText(command: string): boolean {
     if (words[0] === '.' || /[\\/]/.test(words[0] ?? '')) return true
     // A variable in command position runs whatever it holds.
     if ((words.find((word) => !SHELL_KEYWORDS.has(word)) ?? '').startsWith('$')) return true
-    if (words.some((word) => RUNNING_WORDS.has(word.split(/[\\/]/).pop()!.replace(/["'`]/g, '').replace(/\.exe$/i, '').toLowerCase()))) return true
+    // Only the command word runs: a running word later in the segment is an argument (`grep node`, `cat bash`).
+    const command = words.find((word) => !SHELL_KEYWORDS.has(word) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
+    if (command !== undefined && RUNNING_WORDS.has(command.split(/[\\/]/).pop()!.replace(/["'`]/g, '').replace(/\.exe$/i, '').toLowerCase())) return true
   }
   return false
 }
