@@ -396,8 +396,13 @@ export function plainText(text: string, max = 200): string {
 
 /** Returns unless the host denies `target`, else throws ReadDeniedError; bad settings or rules refuse too. */
 export function assertReadAllowed(target: string, ctx: ReadDenyContext = {}): void {
+  judgeFor(ctx)(target)
+}
+
+/** The check for `ctx` with the host rules loaded once: a caller that judges many paths reads the settings once, not per path. */
+function judgeFor(ctx: ReadDenyContext): (target: string) => void {
   const enabled = ctx.enabled ?? loadConfig().reads?.honor_host_deny !== false
-  if (!enabled) return
+  if (!enabled) return () => undefined
   const cwd = path.resolve(ctx.cwd ?? process.cwd())
   const projectDir = ctx.projectDir ?? process.env['CLAUDE_PROJECT_DIR']
   const home = ctx.home ?? os.homedir()
@@ -406,26 +411,28 @@ export function assertReadAllowed(target: string, ctx: ReadDenyContext = {}): vo
   const bases = realCwd === null || realCwd === cwd ? [cwd] : [cwd, realCwd]
   const platform = ctx.platform ?? process.platform
   const compiled = load(cwd, projectDir, home, bases, ctx, platform)
-  if (compiled.failure !== null) {
-    throw new ReadDeniedError(
-      `read refused: ${target}: ${plainText(compiled.failure, 400)}; ` +
-        'fix that setting or set reads.honor_host_deny to false',
-      true,
-    )
-  }
-  if (compiled.groups.length === 0) return
-  const abs = path.resolve(cwd, target)
-  // An open follows a link before a `..`, which path.resolve collapsed: judge the raw spelling's file too.
-  const raw = path.isAbsolute(target) ? target : `${cwd}${path.sep}${target}`
-  const candidates = [abs]
-  for (const real of [realOf(abs, realpath), raw === abs ? null : realOf(raw, realpath)]) {
-    if (real !== null && !candidates.includes(real)) candidates.push(real)
-  }
-  const hit = firstHit(compiled, candidates, platform)
-  if (hit !== null) {
-    throw new ReadDeniedError(
-      `read refused: ${target} is denied by ${plainText(hit.source)}: ${plainText(hit.rule)}`,
-    )
+  return (target: string) => {
+    if (compiled.failure !== null) {
+      throw new ReadDeniedError(
+        `read refused: ${target}: ${plainText(compiled.failure, 400)}; ` +
+          'fix that setting or set reads.honor_host_deny to false',
+        true,
+      )
+    }
+    if (compiled.groups.length === 0) return
+    const abs = path.resolve(cwd, target)
+    // An open follows a link before a `..`, which path.resolve collapsed: judge the raw spelling's file too.
+    const raw = path.isAbsolute(target) ? target : `${cwd}${path.sep}${target}`
+    const candidates = [abs]
+    for (const real of [realOf(abs, realpath), raw === abs ? null : realOf(raw, realpath)]) {
+      if (real !== null && !candidates.includes(real)) candidates.push(real)
+    }
+    const hit = firstHit(compiled, candidates, platform)
+    if (hit !== null) {
+      throw new ReadDeniedError(
+        `read refused: ${target} is denied by ${plainText(hit.source)}: ${plainText(hit.rule)}`,
+      )
+    }
   }
 }
 
@@ -443,6 +450,30 @@ export function readDenial(target: string, ctx: ReadDenyContext = {}): string | 
   } catch (err) {
     if (err instanceof ReadDeniedError) return err.message
     return `read refused: ${target}: the Read rules could not be checked`
+  }
+}
+
+/** Whether the host denies a file a project map of `root` would name. Judged from the root's own settings, so the map builder, the spawn briefing and the worker agree. A check that cannot run denies too. */
+export function mapDenies(root: string): (file: string) => boolean {
+  const ctx: ReadDenyContext = { cwd: root, projectDir: root }
+  // Loaded on the first file, so a map that names no file reads no settings. null: the rules could not be loaded.
+  let judge: ((target: string) => void) | null | undefined
+  return (file) => {
+    if (judge === undefined) {
+      try {
+        judge = judgeFor(ctx)
+      } catch {
+        judge = null
+      }
+    }
+    // Every file is denied when the rules cannot be loaded, as readDenial denies a failed check.
+    if (judge === null) return true
+    try {
+      judge(file)
+      return false
+    } catch {
+      return true
+    }
   }
 }
 

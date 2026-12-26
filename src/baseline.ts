@@ -20,7 +20,7 @@ import { redactReadText } from './fence_cap.js'
 import { quotedArg, fencedCommand } from './hint_suggestion_guard.js'
 import { findClaudeMdFiles } from './cli_context_stats.js'
 import { hasSkipSegmentBelowRoot } from './skip_scope.js'
-import { noteOmitted, readDenial } from './read_deny.js'
+import { mapDenies, noteOmitted, readDenial } from './read_deny.js'
 
 /** Summary of a project's shape: file/language counts and headline symbols. */
 export interface ProjectMap {
@@ -419,28 +419,37 @@ export function buildProjectMap(
   const compact = opts.compact === true || files.length > config.repomap.compact_file_threshold
   const symbolLimit = compact ? 10 : 30
   const topSymbolsRead = fetchTopSymbols(symbolLimit, globalDbPath(), root)
+  // A file a read rule denies is left out of both lists, so the map never names it.
+  const denied = mapDenies(root)
 
-  // Recent files: most-recently-modified source files, capped for the summary.
-  const recentFiles = compact && opts.emitsJson !== true ? [] : files
-    .map((f) => {
-      let mtime: number
-      try {
-        mtime = fs.statSync(f).mtimeMs
-      } catch {
-        mtime = 0
-      }
-      return { f, mtime }
-    })
-    .sort((a, b) => b.mtime - a.mtime)
-    .slice(0, compact ? 5 : 15)
-    .map((x) => path.relative(root, x.f).split(path.sep).join('/'))
+  // Recent files: most-recently-modified source files, capped for the summary. A denied file is passed over, so the cap fills from allowed ones.
+  const recentFiles: string[] = []
+  if (!(compact && opts.emitsJson !== true)) {
+    const byRecency = files
+      .map((f) => {
+        let mtime: number
+        try {
+          mtime = fs.statSync(f).mtimeMs
+        } catch {
+          mtime = 0
+        }
+        return { f, mtime }
+      })
+      .sort((a, b) => b.mtime - a.mtime)
+    const limit = compact ? 5 : 15
+    for (const x of byRecency) {
+      if (recentFiles.length >= limit) break
+      if (denied(x.f)) continue
+      recentFiles.push(path.relative(root, x.f).split(path.sep).join('/'))
+    }
+  }
 
   return {
     rootDir: root,
     fileCount: files.length,
     fileCountTruncated: truncated,
     languages,
-    topSymbols: topSymbolsRead.symbols,
+    topSymbols: topSymbolsRead.symbols.filter((s) => !denied(s.filePath)),
     topSymbolsFailed: topSymbolsRead.failed,
     recentFiles,
     compact,

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { mapDenies } from './read_deny.js'
 import { ensureDirSync } from './util.js'
 
 /** An entry younger than this is served as it is. */
@@ -146,6 +147,18 @@ export function requestProjectMapIfStale(dataRoot: string, root: string, now: nu
   requestProjectMap(dataRoot, root, now)
 }
 
+/** `text` without the lines that name a file the host denies now. A map line names its file as `- <name> (<kind>) — <file>:<lines>`, or as `- <file>` in the recent-files list. */
+function withoutDeniedLines(text: string, root: string): string {
+  const denied = mapDenies(root)
+  return text
+    .split(String.fromCharCode(10))
+    .filter((line) => {
+      const named = /^- (?:.* — )?(.+?)(?::\d+(?:-\d+)?)?$/.exec(line)
+      return named === null || !denied(path.resolve(root, named[1] as string))
+    })
+    .join(String.fromCharCode(10))
+}
+
 function ageText(ageMs: number): string {
   const minutes = Math.round(ageMs / 60_000)
   if (minutes < 120) return `${Math.max(1, minutes)} min`
@@ -158,10 +171,12 @@ function ageText(ageMs: number): string {
 export function projectMapBriefingText(dataRoot: string, root: string, now: number = Date.now()): string {
   const saved = loadSavedProjectMap(dataRoot, root)
   const ageMs = saved === undefined ? -1 : now - saved.createdAt
-  if (saved !== undefined && ageMs >= 0 && ageMs < PROJECT_MAP_FRESH_MS) return saved.text
+  // A read rule added after the entry was saved still applies, so its denied lines are dropped here.
+  const savedText = saved === undefined ? '' : withoutDeniedLines(saved.text, root)
+  if (saved !== undefined && ageMs >= 0 && ageMs < PROJECT_MAP_FRESH_MS) return savedText
   requestProjectMap(dataRoot, root, now)
   if (saved !== undefined && ageMs >= 0 && ageMs < PROJECT_MAP_SAVED_MAX_MS) {
-    return `${saved.text}\nSaved project map is ${ageText(ageMs)} old; run \`${PROJECT_MAP_COMMAND}\` for a fresh one.`
+    return `${savedText}\nSaved project map is ${ageText(ageMs)} old; run \`${PROJECT_MAP_COMMAND}\` for a fresh one.`
   }
   if (saved !== undefined && ageMs >= 0) {
     return `Saved project map is older than 7 days and is not shown; run \`${PROJECT_MAP_COMMAND}\` for a current one.`

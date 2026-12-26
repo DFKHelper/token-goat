@@ -1,0 +1,86 @@
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { buildProjectMap, formatProjectMap } from '../src/baseline.js'
+import { globalDbPath } from '../src/constants.js'
+import { getDb } from '../src/db.js'
+import { normalizePath } from '../src/paths.js'
+import { projectMapBriefingText, writeSavedProjectMap } from '../src/project_map_briefing.js'
+
+// Every project here is a fresh temp folder; the symbol rows go into the isolated global index the run already points at.
+let roots: string[] = []
+
+function makeProject(denyRules: string[] | undefined): string {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-map-deny-')))
+  roots.push(root)
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'src', 'secret.ts'), 'export function secretFn() { return 1 }\n')
+  fs.writeFileSync(path.join(root, 'src', 'open.ts'), 'export function openFn() { return 2 }\n')
+  if (denyRules !== undefined) {
+    fs.mkdirSync(path.join(root, '.claude'), { recursive: true })
+    fs.writeFileSync(path.join(root, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: denyRules } }))
+  }
+  for (const [name, file] of [
+    ['secretFn', 'secret.ts'],
+    ['openFn', 'open.ts'],
+  ] as const) {
+    getDb(globalDbPath())
+      .prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(`${normalizePath(root)}/src/${file}`, name, 'function', 1, 1, `export function ${name}() { return 1 }`, '')
+  }
+  return root
+}
+
+beforeEach(() => {
+  roots = []
+})
+
+afterEach(() => {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true })
+})
+
+describe('the project map leaves out files a read rule denies', () => {
+  it('drops a denied file from the symbol list and from the recent files, and keeps the allowed one', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    const map = buildProjectMap(root, { compact: false, emitsJson: true })
+    const names = map.topSymbols.map((s) => s.name)
+    expect(names).toContain('openFn')
+    expect(names).not.toContain('secretFn')
+    expect(map.recentFiles).toContain('src/open.ts')
+    expect(map.recentFiles).not.toContain('src/secret.ts')
+    const text = formatProjectMap(map, false)
+    expect(text).not.toContain('secretFn')
+    expect(text).not.toContain('src/secret.ts')
+  })
+
+  it('a project with no read rules keeps the denied-looking file in its map', () => {
+    const root = makeProject(undefined)
+    const map = buildProjectMap(root, { compact: false, emitsJson: true })
+    expect(map.topSymbols.map((s) => s.name)).toEqual(expect.arrayContaining(['secretFn', 'openFn']))
+    expect(map.recentFiles).toEqual(expect.arrayContaining(['src/secret.ts', 'src/open.ts']))
+  })
+
+  it('a spawn briefing served from a map saved before the rule names neither the symbol nor the file', () => {
+    const root = makeProject(undefined)
+    const dataRoot = path.join(root, 'data')
+    const now = Date.now()
+    const savedText = [
+      '# Project map: root',
+      '## Top symbols',
+      '- secretFn (function) — src/secret.ts:1-1',
+      '- openFn (function) — src/open.ts:1-1',
+      '## Recent files',
+      '- src/secret.ts',
+      '- src/open.ts',
+    ].join('\n')
+    writeSavedProjectMap(dataRoot, root, { createdAt: now, text: savedText })
+    fs.mkdirSync(path.join(root, '.claude'), { recursive: true })
+    fs.writeFileSync(path.join(root, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Read(src/secret.ts)'] } }))
+    const briefing = projectMapBriefingText(dataRoot, root, now + 1_000)
+    expect(briefing).toContain('openFn (function) — src/open.ts:1-1')
+    expect(briefing).toContain('- src/open.ts')
+    expect(briefing).not.toContain('secretFn')
+    expect(briefing).not.toContain('src/secret.ts')
+  })
+})

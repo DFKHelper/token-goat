@@ -51,6 +51,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **The project map leaves out files a host Read rule denies, including a map saved before the rule was added.** A denied file's symbols and its recent-file line are dropped from `map` and from the spawn briefing; a file the rules cannot be checked for is dropped too. Files the rules do not deny are still listed as before.
 - **Uninstalling the JetBrains integration removes the `.idea/mcp.json` the install created when token-goat was its only entry.** A file holding any other server is still kept, and a file you wrote yourself is never removed.
 - **An uninstall, or a session start, that cannot remove a file token-goat created now names that file on stderr and carries on.** The Kimi and JetBrains uninstalls, the Copilot session-start claim, the pi extension and image-shrink sweeps, and the created-configs ledger report it; a file already gone stays silent, and a failure to list a folder during the sweeps is still not reported.
 - **A failed write of the created-configs ledger is reported on stderr as a possibly stale record.** A ledger that cannot be read is still not reported.

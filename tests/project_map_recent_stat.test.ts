@@ -23,6 +23,8 @@ vi.mock('node:fs', async (importOriginal) => {
 vi.mock('../src/config.js', () => ({ loadConfig: vi.fn() }))
 
 const FILES = ['a.ts', 'b.ts', 'sub/c.py', 'sub/deep/d.go']
+// A map that names files checks them against the read-deny rules, which stamp the root's two settings files once per build (a per-build cost, not per file).
+const RULE_STAMPS = 2
 
 beforeEach(() => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-maprecent-'))
@@ -69,7 +71,7 @@ describe('buildProjectMap recent files', () => {
   it('keeps recent files for a compact map the caller prints as JSON', () => {
     const map = buildProjectMap(statCounter.root, { compact: true, emitsJson: true })
 
-    expect(statCounter.calls).toBe(FILES.length)
+    expect(statCounter.calls).toBe(FILES.length + RULE_STAMPS)
     expect([...map.recentFiles].sort()).toEqual([...FILES].sort())
   })
 
@@ -77,7 +79,7 @@ describe('buildProjectMap recent files', () => {
     const map = buildProjectMap(statCounter.root)
 
     expect(map.compact).toBe(false)
-    expect(statCounter.calls).toBe(FILES.length)
+    expect(statCounter.calls).toBe(FILES.length + RULE_STAMPS)
     expect([...map.recentFiles].sort()).toEqual([...FILES].sort())
     expect(formatProjectMap(map, map.compact)).toContain('## Recent files')
   })
