@@ -317,8 +317,10 @@ function pruneMaterializedShrinks(): void {
       try {
         const st = fs.statSync(full);
         if (st.isFile() && now - st.mtimeMs > MATERIALIZED_SHRINK_MAX_AGE_MS) fs.unlinkSync(full);
-      } catch {
-        // Best-effort per-file cleanup; one bad stat/unlink must not abort the sweep.
+      } catch (err) {
+        // One bad stat/unlink must not abort the sweep; a file already gone is fine, anything else is reported on stderr.
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT") process.stderr.write("token-goat: could not clean up " + full + " (" + (code || String(err)) + "); the sweep carries on.\\n");
       }
     }
   } catch {

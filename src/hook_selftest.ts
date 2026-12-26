@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import type { CopilotHooksOwner } from './bridges/copilot_hooks_owners.js'
+import { reportRemovalFailure } from './bridges/created_configs.js'
 import {
   buildGuardedCommand,
   GUARD_VERSION,
@@ -16,6 +17,7 @@ import {
 } from './hook_guard.js'
 import { killProcessTree, type KillResult } from './process_tree.js'
 import { unwrapDirectHookGate } from './process_util.js'
+import { sessionSidecarPath } from './session_store.js'
 import { resolveWindowsBash } from './shell.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import { atomicWriteBytes, withStagedWrites } from './util.js'
@@ -102,6 +104,33 @@ const PROBE_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, [HOOK_PROBE_ENV]: 
 /** Opens one of directShellRun's own scratch files (the shell's stdin, stdout and stderr), never a project file, so read-deny does not apply. */
 function openScratch(file: string, flag: 'r' | 'w'): number {
   return fs.openSync(file, flag)
+}
+
+/** The session id every self-test probe runs under; the session files it leaves are removed once the probe has finished. */
+const PROBE_SESSION_ID = 'tg-selftest'
+
+/** Removes the session files a probe left under `sessionId` in the sessions dir, whatever their suffix. A file already gone is fine; any other failure is reported on stderr and the self-test carries on. */
+export function removeProbeSessionFiles(sessionId: string): void {
+  const sidecar = sessionSidecarPath(sessionId, '.json')
+  if (sidecar === null) return
+  const dir = path.dirname(sidecar)
+  const stem = path.basename(sidecar, '.json')
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch (err) {
+    reportRemovalFailure(dir, err)
+    return
+  }
+  for (const name of names) {
+    if (!name.startsWith(`${stem}.`)) continue
+    const full = path.join(dir, name)
+    try {
+      fs.rmSync(full, { force: true })
+    } catch (err) {
+      reportRemovalFailure(full, err)
+    }
+  }
 }
 
 /** One direct run in the host shell; a timeout ends only the shell: the fallback if the helper fails. */
@@ -353,7 +382,7 @@ function assertRegisteredDirectExecEntriesWork(
   if (registered.length === 0) return
 
   const input = JSON.stringify({
-    sessionId: 'tg-selftest',
+    sessionId: PROBE_SESSION_ID,
     timestamp: '2000-01-01T00:00:00.000Z',
     cwd: process.cwd(),
     toolName: 'view',
@@ -509,7 +538,7 @@ export function selftestRegisteredCommands(commands: readonly string[]): Selftes
       const nodeArgv = parsed.native.includes('--') ? wrappedNodeArgv(parsed.native) : parsed.native
       const event = flagValue(parsed.native, '--event') ?? nodeArgv[2] ?? 'unknown'
       // A tool name keeps a tool event's payload well formed, so a clean route has nothing to warn about.
-      const probe = { hook_event_name: event, session_id: 'tg-selftest', tool_name: 'tg-selftest' }
+      const probe = { hook_event_name: event, session_id: PROBE_SESSION_ID, tool_name: 'tg-selftest' }
       const input = JSON.stringify(probe)
       const exeMarker = path.join(scratch, `exe-marker-${String(plans.length)}`)
       const exeCommand = buildGuardedCommand({
@@ -591,6 +620,7 @@ export function selftestRegisteredCommands(commands: readonly string[]): Selftes
     }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true })
+    removeProbeSessionFiles(PROBE_SESSION_ID)
   }
   return { failures, tested, skipped }
 }
@@ -759,7 +789,11 @@ function installRound<T>(
     if (directExecEntriesInText !== undefined && commands.length === 0 && directExecEntries.length === 0) {
       throw new HookSelftestError(`no shell or direct exec hook command was found in ${files.join(', ')}`)
     }
-    assertRegisteredDirectExecEntriesWork(directExecEntries, files.join(', '))
+    try {
+      assertRegisteredDirectExecEntriesWork(directExecEntries, files.join(', '))
+    } finally {
+      removeProbeSessionFiles(PROBE_SESSION_ID)
+    }
   } catch (e) {
     files.forEach((f, i) => {
       // A held write was never published, so there is nothing of this install on disk to take back.

@@ -153,7 +153,7 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
     },
   };
 
-  writeJsonSettings(mcpPath, { ...currentConfig, mcpServers });
+  recordCreatedBy([mcpPath], () => writeJsonSettings(mcpPath, { ...currentConfig, mcpServers }));
 
   // Update or write JetBrains Copilot instructions
   const instrDir = path.dirname(instrPath);
@@ -229,6 +229,8 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
     if (servers && typeof servers === 'object' && !Array.isArray(servers) && isJetbrainsManagedServer(servers['token-goat'])) {
       delete servers['token-goat'];
       writeJsonSettings(mcpPath, parsed);
+      // A file install created that now holds only the empty mcpServers stub is removed; the ledger, not emptiness, decides.
+      removeCreatedIfEmpty(mcpPath);
       uninstalled = true;
     }
   }

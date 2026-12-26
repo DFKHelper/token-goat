@@ -458,6 +458,10 @@ jobs:
         run: npm run vec0:check
       - name: Build
         run: npm run build
+      # The gate reads its labelled files from the commit pinned in evals/retrieval/baseline.json; the shallow checkout lacks it, so fetch that one commit.
+      - name: Fetch the pinned retrieval corpus commit
+        shell: bash
+        run: git fetch --no-tags --depth=1 origin "$(jq -r .corpus_commit evals/retrieval/baseline.json)"
       - name: Retrieval gate
         shell: bash
         run: npm run eval:gate -- --home "${RUNNER_TEMP}/eval-gate-home"

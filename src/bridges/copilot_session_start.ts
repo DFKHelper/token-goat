@@ -156,7 +156,15 @@ function stampSessionStartOwedFiles(payload, dropClaim) {
     const stem = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
     if (stem === '') return
     // The claim goes, and the settle file is rewritten as a begun stamp: only a begun, unsettled start is owed.
-    if (dropClaim) require('node:fs').rmSync(require('node:path').join(home, 'sessions', stem + '.session-start-owed'), { force: true })
+    if (dropClaim) {
+      const claim = require('node:path').join(home, 'sessions', stem + '.session-start-owed')
+      try {
+        require('node:fs').rmSync(claim, { force: true })
+      } catch (err) {
+        // Stderr, never stdout: stdout carries the hook's JSON answer. Already gone stays silent.
+        if (err && err.code !== 'ENOENT') process.stderr.write('token-goat: could not remove ' + claim + ' (' + (err.code || 'unknown error') + ')\\n')
+      }
+    }
     require('node:fs').mkdirSync(require('node:path').join(home, 'sessions'), { recursive: true })
     require('node:fs').writeFileSync(require('node:path').join(home, 'sessions', stem + '.session-start'), JSON.stringify({ begunAtMs: Date.now() }), 'utf8')
   } catch {

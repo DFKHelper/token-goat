@@ -1651,7 +1651,7 @@ export async function runWorkerLoop(
       retireWithCooldown('cpu-saturation', CPU_SATURATION_RETIRE_COOLDOWN_MS)
       break
     }
-    // A capped cycle that left queued paths behind takes the next cycle without the poll wait (the rest-throttle still applies), so the cap costs no files per minute; the event-loop turn the sleep yields is what lets the last batch's native trees be freed.
+    // A capped cycle that left queued paths behind takes the next cycle without the poll wait (the rest-throttle still applies), yet the cap still costs about a fifth of files per minute (87 s to 109 s on the same corpus, CHANGELOG.md); the event-loop turn the sleep yields is what lets the last batch's native trees be freed.
     const moreQueuedAfterCycle = processed > 0 && hasRemainingWorkerWork()
     await waker.sleep(Math.max(cpuSample.action === 'yield' ? cpuSample.sleepMs : moreQueuedAfterCycle ? 0 : pollIntervalMs, activeDrainSleepMs))
   }

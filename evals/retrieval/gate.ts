@@ -12,6 +12,11 @@ export interface Baseline {
   readonly arms: Readonly<Record<string, Readonly<Record<string, number | null>>>>
 }
 
+/** The committed baseline with the commit whose files it was recorded on. Recording a baseline writes both, so the pin and its ranks move together. */
+export interface PinnedBaseline extends Baseline {
+  readonly corpus_commit: string
+}
+
 export interface RunRow {
   readonly id: string
   readonly kind: string

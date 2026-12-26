@@ -10,6 +10,7 @@ import {
   recordCreatedBy,
   removeCreatedBackups,
   removeCreatedTree,
+  reportRemovalFailure,
   undoCreatedOnFailure,
 } from './created_configs.js'
 import { kimiHome, kimiConfigPath, removeHookTargetFile } from '../purge.js'
@@ -350,15 +351,16 @@ export function uninstallKimi(): boolean {
       fs.rmSync(kimiSkillDir(), { recursive: true, force: true })
       removed = true
     }
-  } catch {
-    // best-effort: a locked skill directory must not fail the whole uninstall
+  } catch (err) {
+    // A locked skill directory must not fail the whole uninstall: the failure is reported and the rest runs.
+    reportRemovalFailure(kimiSkillDir(), err)
   }
 
   for (const p of [kimiHookScriptPath(), kimiLegacyHookScriptPath()]) {
     try {
       if (removeHookTargetFile(p)) removed = true
-    } catch {
-      // best-effort, same rationale as the skill directory above
+    } catch (err) {
+      reportRemovalFailure(p, err)
     }
   }
   removeHookShimPointer([kimiHookScriptPath(), kimiLegacyHookScriptPath()])

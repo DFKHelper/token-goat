@@ -1,4 +1,4 @@
-/** Golden retrieval eval: runs the real `search`, `semantic` and `answer` commands over the labelled queries in evals/retrieval and reports hit@k, MRR@10 and bytes per correct hit, each with a bootstrap interval, separately for the train and test splits. Usage: npx tsx scripts/eval-retrieval.ts --home <dir> [--bin token-goat] [--root .] [--reindex] [--out report.json] [--baseline old.json] [--arms fused,semantic,...] [--distractors N] [--limit N] `--home` is required and every child runs with HOME, USERPROFILE, TOKEN_GOAT_HOME, LOCALAPPDATA, APPDATA and XDG_DATA_HOME pointed inside it, because `answer` and the search commands write to the savings ledger and an eval run must never land in the user's real one. `--reindex` builds that home's index first. `--baseline` takes an earlier report and prints the paired per-query delta for each arm, which is how a change is judged: keep it only when both splits improve past the interval. Queries of kind `absent` have no answer in the repo. They are left out of every hit-rate line and scored instead on whether each arm abstains: `search` by returning nothing, `semantic` by flagging its closest match as weak. For `semantic` the report also fits the weak-match line on the train split and scores it on the test split beside the line the eval home has configured, read back with `config get` rather than assumed to be the default. `--distractors N` swaps the repo for a scratch project under `<home>/corpus` holding only the files the golden set labels plus N seeded distractor files (placeholder stubs, near-duplicate names, boilerplate; see evals/retrieval/distractors.ts), so `--distractors 0` is the control and any N is the same labelled files drowned in noise; the `answer` arm is skipped there because its expectations are repo-wide. Every run excludes evals/retrieval from that home's index and refuses to score a hit inside it, because the golden file holds every query's own text. */
+/** Golden retrieval eval: runs the real `search`, `semantic` and `answer` commands over the labelled queries in evals/retrieval and reports hit@k, MRR@10 and bytes per correct hit, each with a bootstrap interval, separately for the train and test splits. Usage: npx tsx scripts/eval-retrieval.ts --home <dir> [--bin token-goat] [--root .] [--reindex] [--out report.json] [--baseline old.json] [--arms fused,semantic,...] [--distractors N] [--pin <commit>] [--limit N] `--home` is required and every child runs with HOME, USERPROFILE, TOKEN_GOAT_HOME, LOCALAPPDATA, APPDATA and XDG_DATA_HOME pointed inside it, because `answer` and the search commands write to the savings ledger and an eval run must never land in the user's real one. `--reindex` builds that home's index first. `--baseline` takes an earlier report and prints the paired per-query delta for each arm, which is how a change is judged: keep it only when both splits improve past the interval. Queries of kind `absent` have no answer in the repo. They are left out of every hit-rate line and scored instead on whether each arm abstains: `search` by returning nothing, `semantic` by flagging its closest match as weak. For `semantic` the report also fits the weak-match line on the train split and scores it on the test split beside the line the eval home has configured, read back with `config get` rather than assumed to be the default. `--distractors N` swaps the repo for a scratch project under `<home>/corpus` holding only the files the golden set labels plus N seeded distractor files (placeholder stubs, near-duplicate names, boilerplate; see evals/retrieval/distractors.ts), so `--distractors 0` is the control and any N is the same labelled files drowned in noise; the `answer` arm is skipped there because its expectations are repo-wide. Every run excludes evals/retrieval from that home's index and refuses to score a hit inside it, because the golden file holds every query's own text. */
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -23,6 +23,7 @@ import {
   type RankedHit,
   type RelevantSpan,
 } from '../evals/retrieval/metrics.js'
+import { readPinnedFile } from '../evals/retrieval/pinned_corpus.js'
 import { isMainModule } from './is-main-module.mjs'
 
 const K = 10
@@ -104,16 +105,20 @@ export function parseDistractorCount(raw: string | undefined): number | null {
 }
 
 /** Builds the distractor arm's project: the labelled files copied from `repoRoot` at the same relative paths, `count` seeded distractors beside them, committed to a fresh git repo so `index .` tracks them. Replaces whatever `dest` held; `dest` lives under the eval home and holds no links. */
-export function materializeCorpus(repoRoot: string, golden: readonly GoldenQuery[], dest: string, count: number): void {
+export function materializeCorpus(repoRoot: string, golden: readonly GoldenQuery[], dest: string, count: number, pin?: string): void {
   rmSync(dest, { recursive: true, force: true })
   const labelled = [...new Set(golden.flatMap((g) => g.relevant.map((l) => l.file)))]
-  const write = (rel: string, from: string | null, content = ''): void => {
+  const write = (rel: string, from: string | null, content: string | Buffer = ''): void => {
     const to = path.join(dest, rel)
     mkdirSync(path.dirname(to), { recursive: true })
     if (from === null) writeFileSync(to, content)
     else copyFileSync(from, to)
   }
-  for (const f of labelled) write(f, path.join(repoRoot, f))
+  // With a pin, the labelled files are the bytes git holds at that commit, so an edit to the checkout cannot move the ranks.
+  for (const f of labelled) {
+    if (pin === undefined) write(f, path.join(repoRoot, f))
+    else write(f, null, readPinnedFile(repoRoot, pin, f))
+  }
   const names = [...new Set(golden.flatMap((g) => g.relevant.flatMap((l) => (l.symbol === undefined ? [] : [l.symbol]))))]
   for (const d of generateDistractors(count, names, DISTRACTOR_SEED)) write(d.path, null, d.content)
   const ident = ['-c', 'user.name=eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgsign=false']
@@ -379,13 +384,16 @@ async function main(): Promise<void> {
   const bin = arg('bin') ?? 'token-goat'
   const golden = readJsonl<GoldenQuery>(path.join(repoRoot, FIXTURE_DIR, 'golden.jsonl'))
   const distractors = parseDistractorCount(arg('distractors'))
+  // `--pin` reads the labelled files from that commit; without it the checkout is searched, as before.
+  const pin = arg('pin')
+  if (pin !== undefined && distractors === null) throw new Error('--pin takes effect only with --distractors: the pinned files form the corpus')
   const limitArg = arg('limit')
   if (limitArg !== undefined) {
     if (!/^[1-9][0-9]*$/.test(limitArg)) throw new Error(`--limit takes a whole number of hits, one or more, got ${JSON.stringify(limitArg)}`)
     listDepth = Math.max(K, Number(limitArg))
   }
   const root = distractors === null ? repoRoot : path.join(path.resolve(home), 'corpus')
-  if (distractors !== null) materializeCorpus(repoRoot, golden, root, distractors)
+  if (distractors !== null) materializeCorpus(repoRoot, golden, root, distractors, pin)
   const env = isolatedEnv(home)
   const exec = runner(bin, root, env)
   const armFilter = arg('arms')?.split(',')
