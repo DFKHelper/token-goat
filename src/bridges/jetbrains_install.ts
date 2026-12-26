@@ -233,6 +233,7 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
     }
   }
 
+  let instructionsError: unknown;
   if (fs.existsSync(instrPath)) {
     try {
       const raw = readUserConfigFile(instrPath);
@@ -247,14 +248,18 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
         }
         uninstalled = true;
       }
-    } catch {
-      // Ignore file errors
+    } catch (err: unknown) {
+      // Held until the MCP entry and backups are handled below, then thrown, so a failure here is reported rather than read as nothing to remove.
+      instructionsError = err;
     }
   }
 
   // The timestamped backups install and this uninstall made of mcp.json are token-goat's own litter, so they leave with it, as every other bridge's config backups do.
   removeCreatedBackups(mcpPath);
 
+  if (instructionsError !== undefined) {
+    throw new Error(`JetBrains Copilot instructions ${echoedValue(instrPath)} could not be updated: ${extractErrorMessage(instructionsError)}`);
+  }
   return uninstalled;
 }
 
