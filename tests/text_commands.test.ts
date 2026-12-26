@@ -566,6 +566,121 @@ describe('trace command', () => {
     ])
   })
 
+  // CAPTURE: node v26.13.1, the `at Array.map (<anonymous>)` frame sits mid-stack; the paths are shortened to main.js. A frame with no location must not end the block: the frames after it belong to the same traceback.
+  const NODE_ANON_MID_STACK = [
+    'TypeError: boom inner',
+    '    at inner (main.js:2:9)',
+    '    at middle (main.js:5:3)',
+    '    at main (main.js:8:3)',
+    '    at Array.map (<anonymous>)',
+    '    at Object.<anonymous> (main.js:7:5)',
+    '    at Module._compile (node:internal/modules/cjs/loader:1968:14)',
+  ].join('\n')
+
+  it('keeps the frames after a Node frame with no location in the same traceback', async () => {
+    const r = await run(['trace', '--json'], { input: NODE_ANON_MID_STACK, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.exception).toBe('TypeError: boom inner')
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([
+      { file: 'main.js', lineNo: 2 },
+      { file: 'main.js', lineNo: 5 },
+      { file: 'main.js', lineNo: 8 },
+      { file: 'main.js', lineNo: 7 },
+    ])
+  })
+
+  // CAPTURE: node v26.13.1, a JSON.parse of invalid text, so the top frame is a builtin with no location; paths shortened to main.js.
+  const NODE_ANON_FIRST_FRAME = [
+    "SyntaxError: Unexpected token 'x', \"x\" is not valid JSON",
+    '    at JSON.parse (<anonymous>)',
+    '    at Object.<anonymous> (main.js:3:9)',
+    '    at Module._compile (node:internal/modules/cjs/loader:1968:14)',
+  ].join('\n')
+
+  it('reads a Node stack whose first frame has no location, keeping the error header', async () => {
+    const r = await run(['trace', '--json'], { input: NODE_ANON_FIRST_FRAME, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.exception).toBe(NODE_ANON_FIRST_FRAME.split('\n')[0])
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'main.js', lineNo: 3 }])
+  })
+
+  // FORMAT-DERIVED: the JDK Throwable.printStackTrace layout; a lambda frame reports `(<generated>)` where a source line would be. The frames after it are the caller's and must be kept.
+  const JVM_GENERATED_MID_STACK = [
+    'Exception in thread "main" java.lang.IllegalStateException: boom',
+    '\tat com.example.Inner.run(Inner.java:12)',
+    '\tat com.example.Main.lambda$main$0(<generated>)',
+    '\tat com.example.Main.main(Main.java:4)',
+  ].join('\n')
+
+  it('keeps the JVM frames after a <generated> frame in the same traceback', async () => {
+    const r = await run(['trace', '--json'], { input: JVM_GENERATED_MID_STACK, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([
+      { file: 'Inner.java', lineNo: 12 },
+      { file: 'Main.java', lineNo: 4 },
+    ])
+  })
+
+  // Guard rows: these shapes already pass; they pin that the frame-without-location fix does not change them.
+  it('keeps the .NET frames after a frame with no line number in the same traceback', async () => {
+    const dotnet = [
+      'Unhandled exception. System.InvalidOperationException: boom',
+      '   at MyApp.Inner.Run() in src/Inner.cs:line 12',
+      '   at System.Threading.Tasks.Task.Wait()',
+      '   at MyApp.Program.Main() in src/Program.cs:line 4',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: dotnet, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'src/Inner.cs', lineNo: 12 }, { file: 'src/Program.cs', lineNo: 4 }])
+  })
+
+  it('keeps the Python frames after a <string> frame in the same traceback', async () => {
+    const py = [
+      'Traceback (most recent call last):',
+      '  File "main.py", line 3, in <module>',
+      '    run()',
+      '  File "<string>", line 1, in <module>',
+      '  File "main.py", line 6, in run',
+      '    raise ValueError("boom")',
+      'ValueError: boom',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: py, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.exception).toBe('ValueError: boom')
+    const frames = parsed.tracebacks[0]?.frames ?? []
+    expect(frames[0]).toMatchObject({ file: 'main.py', lineNo: 3 })
+    expect(frames[frames.length - 1]).toMatchObject({ file: 'main.py', lineNo: 6 })
+  })
+
+  it('keeps the Rust frames after a std frame with no column in the same backtrace', async () => {
+    const rust = [
+      "thread 'main' panicked at src/main.rs:4:5:",
+      'boom',
+      'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace',
+      'stack backtrace:',
+      '   0: my_crate::helper',
+      '             at src/helper.rs:20:5',
+      '   1: std::panicking::begin_panic',
+      '             at /rustc/abc/library/std/src/panicking.rs:676',
+      '   2: my_crate::main',
+      '             at src/main.rs:10:5',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: rust, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'src/helper.rs', lineNo: 20 }, { file: 'src/main.rs', lineNo: 10 }])
+  })
+
   // The elision notice is a plain-text-renderer concern only; --json is frozen this cycle, so the payload must stay byte-identical to what the same input produced before the notice existed.
   it('leaves --json output unchanged when --keep truncates', async () => {
     const r = await run(['trace', '--keep', '2', '--json'], { input: SIX_PROJECT_FRAMES, cwd: tmpDir })

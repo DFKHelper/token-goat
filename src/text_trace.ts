@@ -95,19 +95,22 @@ function parseNodeFrameLine(line: string): TraceFrame | null {
   return null
 }
 
+// A frame line with no location (`at Array.map (<anonymous>)`) is skipped; it does not end the block.
+const FRAME_SHAPE_RE = /^\s+at\s/
+
 function parseNodeBlock(lines: string[], start: number): TraceParseResult | null {
   const header = (lines[start] ?? '').trim()
   if (header === '') return null
-  const firstFrame = parseNodeFrameLine(lines[start + 1] ?? '')
-  if (firstFrame === null) return null
-  const frames: TraceFrame[] = [firstFrame]
-  let i = start + 2
+  const frames: TraceFrame[] = []
+  let i = start + 1
   while (i < lines.length) {
-    const f = parseNodeFrameLine(lines[i] ?? '')
-    if (f === null) break
-    frames.push(f)
+    const line = lines[i] ?? ''
+    const f = parseNodeFrameLine(line)
+    if (f !== null) frames.push(f)
+    else if (!FRAME_SHAPE_RE.test(line)) break
     i++
   }
+  if (frames.length === 0) return null
   return { block: { frames, exception: header, innermostFirst: true }, nextIndex: i }
 }
 
@@ -142,7 +145,8 @@ function parseRustBlock(lines: string[], start: number): TraceParseResult | null
       if (numMatch === null) break
       const atMatch = RUST_BACKTRACE_AT_RE.exec(lines[i + 1] ?? '')
       if (atMatch === null) {
-        i += 1
+        // A std frame's `at` line has no column; skip the pair rather than end the backtrace.
+        i += FRAME_SHAPE_RE.test(lines[i + 1] ?? '') ? 2 : 1
         continue
       }
       frames.push({ file: atMatch[1] ?? '', lineNo: Number.parseInt(atMatch[2] ?? '0', 10), func: (numMatch[1] ?? '').trim() })
@@ -176,18 +180,17 @@ function parseJvmFrameLine(line: string): TraceFrame | null {
 function parseJvmBlock(lines: string[], start: number): TraceParseResult | null {
   const header = lines[start] ?? ''
   if (JVM_HEADER_RE.exec(header) === null) return null
-  const firstFrame = parseJvmFrameLine(lines[start + 1] ?? '')
-  if (firstFrame === null) return null
-  const frames: TraceFrame[] = [firstFrame]
-  let i = start + 2
+  const frames: TraceFrame[] = []
+  let i = start + 1
   while (i < lines.length) {
     const l = lines[i] ?? ''
     if (JVM_MORE_RE.test(l)) { i++; break }
     const f = parseJvmFrameLine(l)
-    if (f === null) break
-    frames.push(f)
+    if (f !== null) frames.push(f)
+    else if (!FRAME_SHAPE_RE.test(l)) break
     i++
   }
+  if (frames.length === 0) return null
   return { block: { frames, exception: header.trim(), innermostFirst: true }, nextIndex: i }
 }
 
