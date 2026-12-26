@@ -455,6 +455,58 @@ describe('write_blind_drop guard', () => {
     })
   })
 
+  describe('the four write guards reached with each host payload shape', () => {
+    // Claude Code sends Write as {file_path, content}; Copilot CLI sends create as {path, file_text} (FORMAT-DERIVED, the create rows above). Each row sends the same content through both shapes.
+    const copilotCreate = (filePath: string | undefined, fileText: string): HookEvent => {
+      const toolInput = filePath === undefined ? { file_text: fileText } : { path: filePath, file_text: fileText }
+      const normalized = normalizePayload({ tool_name: 'create', tool_input: toolInput }, 'copilot_cli') as { tool_name: string; tool_input: Record<string, unknown> }
+      return editEvent(normalized.tool_name, normalized.tool_input)
+    }
+
+    it('syntax: denies invalid JSON from both hosts, and passes a Copilot create that names no path', async () => {
+      const claude = await preWriteRewriteHandler(writeEvent(path.join(FILES_DIR, 'shape-bad.json'), '{"value": }\n'))
+      expect(claude.hookType).toBe('deny')
+      if (claude.hookType === 'deny') expect(claude.message).toMatch(/line 1, column \d+.*token/)
+      const copilot = await preWriteRewriteHandler(copilotCreate(path.join(FILES_DIR, 'shape-bad-cp.json'), '{"value": }\n'))
+      expect(copilot.hookType).toBe('deny')
+      if (copilot.hookType === 'deny') expect(copilot.message).toMatch(/line 1, column \d+.*token/)
+      expect((await preWriteRewriteHandler(copilotCreate(undefined, '{"value": }\n'))).hookType).toBe('pass')
+    })
+
+    it('safety: denies a mock credential from both hosts', async () => {
+      const content = 'const API_KEY = "mock-placeholder";\n'
+      const claude = await preWriteRewriteHandler(writeEvent(path.join(FILES_DIR, 'shape-config.ts'), content))
+      expect(claude.hookType).toBe('deny')
+      if (claude.hookType === 'deny') expect(claude.message).toContain('mock-data-leak')
+      const copilot = await preWriteRewriteHandler(copilotCreate(path.join(FILES_DIR, 'shape-config-cp.ts'), content))
+      expect(copilot.hookType).toBe('deny')
+      if (copilot.hookType === 'deny') expect(copilot.message).toContain('mock-data-leak')
+    })
+
+    it('elision: denies a placeholder line on an existing file from both hosts', async () => {
+      // Two files, one per host: an identical retry on the same file is allowed through, so a shared file would let the second host pass.
+      const content = 'line 0\n' + PLACEHOLDER + '\n'
+      const claudeTarget = path.join(FILES_DIR, 'shape-elide-cc.txt')
+      fs.writeFileSync(claudeTarget, makeLines(50))
+      expect((await preWriteRewriteHandler(writeEvent(claudeTarget, content))).hookType).toBe('deny')
+      const copilotTarget = path.join(FILES_DIR, 'shape-elide-cp.txt')
+      fs.writeFileSync(copilotTarget, makeLines(50))
+      expect((await preWriteRewriteHandler(copilotCreate(copilotTarget, content))).hookType).toBe('deny')
+    })
+
+    it('blind drop: denies a whole-file write from both hosts after a partial read', async () => {
+      // Two seeds, one per host: an identical retry is allowed through, so a shared file would let the second host pass.
+      const claudeSeed = seedPartialRead('shape-bd-cc.txt', 'partial', [[1, 40]])
+      const claude = await preWriteRewriteHandler(writeEvent(claudeSeed.target, claudeSeed.lines.slice(0, 40).join('\n') + '\nnew tail\n'))
+      expect(claude.hookType).toBe('deny')
+      if (claude.hookType === 'deny') expect(claude.message).toContain('60 lines')
+      const copilotSeed = seedPartialRead('shape-bd-cp.txt', 'partial', [[1, 40]])
+      const copilot = await preWriteRewriteHandler(copilotCreate(copilotSeed.target, copilotSeed.lines.slice(0, 40).join('\n') + '\nnew tail\n'))
+      expect(copilot.hookType).toBe('deny')
+      if (copilot.hookType === 'deny') expect(copilot.message).toContain('60 lines')
+    })
+  })
+
   describe('hints.write_blind_drop', () => {
     it('warn adds a note instead of refusing, and quiet hours silence it', async () => {
       setPolicy('warn')
