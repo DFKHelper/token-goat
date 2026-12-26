@@ -66,6 +66,9 @@ export function hasRecentForegroundActivity(now = Date.now(), sessDir: string = 
 /** How many {@link drainOnce} cycles to skip between opportunistic {@link pruneDeletedFiles} sweeps. A `git mv`, directory rename, `git checkout <branch>`, or `git clean` never fires an Edit hook for the paths it touches, so a plain dirty-queue drain (which only reconciles a deletion when the exact old path was enqueued) never notices those rows are gone and they orphan in the index forever. `pruneDeletedFiles` walks every indexed path under a project root and stats each one to catch this — too expensive to repeat on every ~2s poll tick, so it only runs every Nth cycle (mirrors SNAPSHOT_CLEANUP_INTERVAL_MS's throttling above, keyed on drain-cycle count here instead of wall time since the trigger is "enough drain activity", not "enough time elapsed"). */
 const PRUNE_EVERY_N_DRAINS = 30
 
+/** Most queued paths one {@link drainOnce} cycle hands to processing. A cycle's claimed queue used to go through one synchronous batch, so a 2,700-path queue held every tree-sitter tree it produced until the event loop turned: RSS rose to about 2.5 GB in one cycle (mem_probe runs, sync whole-set parse 2557 MB vs 286 MB with a yield every 100 files). The remainder goes back to the live queue before the claimed file is cleared, and the loop takes the next cycle without its poll sleep, so no path is lost and throughput is unchanged. */
+const DRAIN_BATCH_MAX_PATHS = 100
+
 /** How often a drain in progress re-reads the pid file to see whether its daemon must retire. A drain runs synchronously and can take far longer than the startup grace, so the retirement check has to happen inside it, not only between cycles; this bounds the reads to a few per second however many paths the batch holds. */
 const RETIRE_PROBE_INTERVAL_MS = 100
 const RETIRE_PROBE_PATH_INTERVAL = 25
@@ -919,8 +922,11 @@ export function drainOnce(
         // read failure is fail-soft: leave the claimed file in place; the next cycle's stage (a) crash recovery will pick it up.
       }
       if (readOk) {
+        // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): the paths past the cap go back to the live queue before this batch runs, so a crash in between leaves them queued (a duplicate of the claimed file's tail is harmless, since an unchanged sha is skipped). A failed append hands the claimed file back to the next cycle instead of clearing it.
+        const claimedPaths = parseDirtyQueueLines(claimedContent)
+        if (claimedPaths.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, ...claimedPaths.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
-        processed += processDirtyBatch(parseDirtyQueueLines(claimedContent), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+        processed += processDirtyBatch(claimedPaths.slice(0, DRAIN_BATCH_MAX_PATHS), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
         try {
           const recheck = fs.readFileSync(claimTarget, 'utf8')
@@ -1638,7 +1644,9 @@ export async function runWorkerLoop(
       retireWithCooldown('cpu-saturation', CPU_SATURATION_RETIRE_COOLDOWN_MS)
       break
     }
-    await waker.sleep(Math.max(cpuSample.action === 'yield' ? cpuSample.sleepMs : pollIntervalMs, activeDrainSleepMs))
+    // A capped cycle that left queued paths behind takes the next cycle without the poll wait (the rest-throttle still applies), so the cap costs no files per minute; the event-loop turn the sleep yields is what lets the last batch's native trees be freed.
+    const moreQueuedAfterCycle = processed > 0 && hasRemainingWorkerWork()
+    await waker.sleep(Math.max(cpuSample.action === 'yield' ? cpuSample.sleepMs : moreQueuedAfterCycle ? 0 : pollIntervalMs, activeDrainSleepMs))
   }
   retireCheckForDrain = null
   memoryRetireCheckForDrain = null
