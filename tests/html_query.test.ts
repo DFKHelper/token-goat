@@ -8,6 +8,7 @@ import {
   serializeHtmlNode,
   extractNodeText,
   MAX_HTML_NESTING,
+  type HtmlParseOptions,
 } from '../src/html_query.js'
 
 describe('HTML5 Parser (parseHtml)', () => {
@@ -401,5 +402,77 @@ describe('HTML nesting depth', () => {
     const lint = lintHtml(html)
     expect([...lint.errors, ...lint.warnings].some((issue) => issue.rule === 'nesting-depth')).toBe(true)
     expect(() => queryHtml(html, 'div')).not.toThrow()
+  })
+})
+
+describe('entity decoding in extractNodeText is one pass', () => {
+  // HAND-DERIVED: each expected string is the source text after one decoding pass over its character references.
+  const textOf = (html: string, selector: string): string => extractNodeText(queryHtml(html, selector).elements[0]!, html)
+
+  it('decodes &amp;lt; to the literal text &lt;, not to <', () => {
+    expect(textOf('<p>&amp;lt;</p>', 'p')).toBe('&lt;')
+  })
+
+  it('decodes &amp;#39; to the literal text &#39;, not to an apostrophe', () => {
+    expect(textOf('<p>&amp;#39;</p>', 'p')).toBe('&#39;')
+  })
+
+  it('decodes a plain &amp; to a single ampersand', () => {
+    expect(textOf('<p>a &amp; b</p>', 'p')).toBe('a & b')
+  })
+
+  it('still decodes &lt;b&gt; to <b>', () => {
+    expect(textOf('<p>&lt;b&gt;</p>', 'p')).toBe('<b>')
+  })
+})
+
+describe('a selector this engine cannot read is refused by queryHtml', () => {
+  const page = '<div><p>x</p></div>'
+
+  for (const selector of ['div >', '> p', 'div > > p', 'div,,p', 'div,', ',p']) {
+    it(`refuses ${JSON.stringify(selector)} instead of answering with every div or p`, () => {
+      expect(() => queryHtml(page, selector)).toThrow(/unsupported selector/)
+    })
+  }
+
+  it('still answers a valid child selector, div > p', () => {
+    expect(queryHtml(page, 'div > p').elements.map((node) => node.tag)).toEqual(['p'])
+  })
+})
+
+describe('a slash on a tag is a self-close only where the document allows it', () => {
+  // HAND-DERIVED: each expected count follows from the HTML rule that a slash on a standard non-void element is ignored.
+  const countOf = (html: string, selector: string, options?: HtmlParseOptions): number =>
+    queryHtml(html, selector, options).elements.length
+
+  it('ignores the slash on a standard HTML element, so <div/> stays open and p nests in it', () => {
+    expect(countOf('<div/><p>x</p>', 'div > p')).toBe(1)
+  })
+
+  it('keeps the slash on a custom element, which closes itself', () => {
+    expect(parseHtml('<my-card/><p>x</p>').root.children).toHaveLength(2)
+    expect(countOf('<my-card/><p>x</p>', 'my-card > p')).toBe(0)
+  })
+
+  it('keeps the slash on a PascalCase component name', () => {
+    expect(countOf('<Button/><p>x</p>', 'button > p')).toBe(0)
+  })
+
+  it('keeps the slash inside svg, so a path after a self-closed circle stays its sibling', () => {
+    expect(countOf('<svg><circle r="1"/><path d="M0"/></svg>', 'svg > path')).toBe(1)
+  })
+
+  it('keeps the slash in an XML document marked by its declaration', () => {
+    expect(countOf('<?xml version="1.0"?><div/><p>x</p>', 'div > p')).toBe(0)
+  })
+
+  it('keeps the slash in an XHTML document marked by its doctype', () => {
+    const xhtml = '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "x.dtd"><html><body><div/><p>x</p></body></html>'
+    expect(countOf(xhtml, 'div > p')).toBe(0)
+  })
+
+  it('ignores the slash in plain HTML but keeps it when the caller marks Vue, Svelte or Astro content', () => {
+    expect(countOf('<div/><p>x</p>', 'div > p')).toBe(1)
+    expect(countOf('<div/><p>x</p>', 'div > p', { componentSyntax: true })).toBe(0)
   })
 })

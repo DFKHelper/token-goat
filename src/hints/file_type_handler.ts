@@ -103,10 +103,14 @@ export function handleHtml(filePath: string, content: string, contentLengthHint?
   if (length < FILE_TYPE_THRESHOLDS.html) return { shouldBlock: false, message: '' }
 
   const quotedPath = quotedArg(displaySafePath(filePath))
-  const htmlQueryHints =
-    `Use ${fencedCommand(`token-goat html-outline ${quotedPath}`)} for structure, or extract inline JavaScript ` +
-    `with ${fencedCommand(`token-goat html-query ${quotedPath} script --content`)}, or CSS with ` +
-    `${fencedCommand(`token-goat html-query ${quotedPath} style --content`)}`
+  // Each query is offered only when the page holds that element: a printed command must answer, and html-query exits 1 on no match.
+  const extraHtmlQueries = [
+    ...(/<script[\s>]/i.test(content)
+      ? [`extract inline JavaScript with ${fencedCommand(`token-goat html-query ${quotedPath} script --content`)}`]
+      : []),
+    ...(/<style[\s>]/i.test(content) ? [`CSS with ${fencedCommand(`token-goat html-query ${quotedPath} style --content`)}`] : []),
+  ]
+  const htmlQueryHints = `Use ${fencedCommand(`token-goat html-outline ${quotedPath}`)} for structure${extraHtmlQueries.map((q) => `, or ${q}`).join('')}`
 
   if (previewUnavailable(content, length)) {
     return {

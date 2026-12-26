@@ -52,6 +52,33 @@ export const HTML_VOID_TAGS = new Set([
   'link', 'meta', 'param', 'source', 'track', 'wbr',
 ])
 
+// Standard HTML elements that are not void: a slash on one of these is ignored, so <div/> opens a div
+const STANDARD_HTML_ELEMENTS = new Set([
+  'a', 'abbr', 'address', 'article', 'aside', 'audio', 'b', 'bdi', 'bdo', 'blockquote', 'body', 'button',
+  'canvas', 'caption', 'cite', 'code', 'colgroup', 'data', 'datalist', 'dd', 'del', 'details', 'dfn', 'dialog',
+  'div', 'dl', 'dt', 'em', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'head', 'header', 'hgroup', 'html', 'i', 'iframe', 'ins', 'kbd', 'label', 'legend', 'li', 'main', 'map', 'mark',
+  'menu', 'meter', 'nav', 'noscript', 'object', 'ol', 'optgroup', 'option', 'output', 'p', 'picture', 'pre',
+  'progress', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'script', 'section', 'select', 'slot', 'small', 'span',
+  'strong', 'style', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th',
+  'thead', 'time', 'title', 'tr', 'u', 'ul', 'var', 'video',
+])
+
+export interface HtmlParseOptions {
+  /** Vue, Svelte or Astro content: a slash on any tag closes it, as in component templates. */
+  componentSyntax?: boolean
+}
+
+/** Options for a file: component templates (.vue, .svelte, .astro) keep the slash-closes-tag reading. */
+export function htmlParseOptionsFor(file: string): HtmlParseOptions {
+  return { componentSyntax: /\.(vue|svelte|astro)$/i.test(file) }
+}
+
+// An XML declaration or an XHTML doctype makes the document XML, where a slash always closes the tag
+function isXmlDocument(html: string): boolean {
+  return /^\s*<\?xml[\s?]/i.test(html) || /^\s*<!DOCTYPE[^>]*XHTML/i.test(html)
+}
+
 // Elements whose contents are raw text, not tags
 const RAW_TEXT_TAGS = new Set(['script', 'style'])
 // limit: element nesting kept as a tree; deeper elements are leaves, so the recursive walkers stay bounded. revisit-when: a real page needs deeper nesting
@@ -96,7 +123,7 @@ function findRawTextEnd(html: string, startPos: number, tag: string): number {
 }
 
 /** Tokenize and parse HTML into a DOM tree while tracking line numbers. */
-export function parseHtml(html: string): {
+export function parseHtml(html: string, options: HtmlParseOptions = {}): {
   root: HtmlNode
   issues: HtmlLintIssue[]
   tagCounts: Record<string, { open: number; close: number; diff: number }>
@@ -122,6 +149,7 @@ export function parseHtml(html: string): {
   let pos = 0
   const len = html.length
 
+  const slashClosesAnyTag = options.componentSyntax === true || isXmlDocument(html)
   const seenIds = new Map<string, number>()
   // Tree depth of each element (the root is 0), so the nesting cap is checked without walking parents.
   const depthOf = new Map<HtmlNode, number>()
@@ -251,14 +279,13 @@ export function parseHtml(html: string): {
 
       // Opening tag: <tag ...>
       let inner = tagSlice.slice(1, -1).trim()
-      let selfClosing = false
-      if (inner.endsWith('/')) {
-        selfClosing = true
-        inner = inner.slice(0, -1).trim()
-      }
+      const slashed = inner.endsWith('/')
+      if (slashed) inner = inner.slice(0, -1).trim()
       const spaceIdx = inner.search(/\s/)
       const rawTagName = spaceIdx === -1 ? inner : inner.slice(0, spaceIdx)
       const attrStr = spaceIdx === -1 ? '' : inner.slice(spaceIdx + 1)
+      // HTML ignores the slash on a standard non-void element; svg, math, components and XML keep it
+      const selfClosing = slashed && (slashClosesAnyTag || !STANDARD_HTML_ELEMENTS.has(rawTagName))
 
       if (/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(rawTagName)) {
         const tagName = rawTagName.toLowerCase()
@@ -378,8 +405,8 @@ export function parseHtml(html: string): {
 }
 
 /** Perform full linting on HTML text, calculating tag counts and structural errors. */
-export function lintHtml(htmlText: string): HtmlLintResult {
-  const { issues, tagCounts } = parseHtml(htmlText)
+export function lintHtml(htmlText: string, options: HtmlParseOptions = {}): HtmlLintResult {
+  const { issues, tagCounts } = parseHtml(htmlText, options)
   const errors = issues.filter((i) => i.type === 'error')
   const warnings = issues.filter((i) => i.type === 'warning')
 
@@ -392,8 +419,8 @@ export function lintHtml(htmlText: string): HtmlLintResult {
 }
 
 /** Generates a structural outline of an HTML file. */
-export function outlineHtml(htmlText: string): HtmlOutlineSummary {
-  const { root } = parseHtml(htmlText)
+export function outlineHtml(htmlText: string, options: HtmlParseOptions = {}): HtmlOutlineSummary {
+  const { root } = parseHtml(htmlText, options)
 
   let title: string | null = null
   let doctype: string | null = null
@@ -748,8 +775,9 @@ export interface HtmlQueryResult {
 export function queryHtml(
   htmlText: string,
   selectorStr: string,
+  options: HtmlParseOptions = {},
 ): HtmlQueryResult {
-  const { root } = parseHtml(htmlText)
+  const { root } = parseHtml(htmlText, options)
 
   let selector = selectorStr.trim()
   let targetAttr: string | undefined
@@ -763,12 +791,17 @@ export function queryHtml(
   }
 
   // Handle multiple comma-separated selectors (respecting quotes/brackets)
-  const rawSubSelectors = splitTopLevel(selector, ',').map((s) => s.trim()).filter(Boolean)
+  const rawSubSelectors = splitTopLevel(selector, ',').map((s) => s.trim())
   const matchedSet = new Set<HtmlNode>()
 
   for (const subSel of rawSubSelectors) {
+    if (subSel === '') unsupportedSelector(selectorStr.trim())
     // Parse combinators: split by '>' or space respecting quotes and brackets
     const tokens = tokenizeSelector(subSel)
+    // A combinator needs a compound on each side: a leading, trailing or doubled '>' selects nothing it names
+    if (tokens[0] === '>' || tokens[tokens.length - 1] === '>' || tokens.some((t, i) => t === '>' && tokens[i + 1] === '>')) {
+      unsupportedSelector(subSel)
+    }
     // Parse every compound now: matching reads only the tokens a candidate reaches
     for (const token of tokens) if (token !== '>') parseCompoundSelector(token)
 
@@ -876,19 +909,16 @@ export function stripMarkupForText(raw: string): string {
   return out + blocks.slice(pos)
 }
 
+/** The named references extractNodeText decodes, each to its character. One replace pass decodes them, so a decoded `&` never starts a second reference. */
+const TEXT_ENTITIES: Readonly<Record<string, string>> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }
+
 /** Extract clean, readable in-order text from an HtmlNode. Strips script/style blocks, comments, and tags, decoding standard HTML entities. */
 export function extractNodeText(node: HtmlNode, sourceHtml?: string): string {
   if (RAW_TEXT_TAGS.has(node.tag.toLowerCase())) return ''
 
   if (sourceHtml && node.startOffset !== undefined && node.endOffset !== undefined) {
     const raw = sourceHtml.slice(node.startOffset, node.endOffset)
-    const clean = stripMarkupForText(raw)
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
+    const clean = stripMarkupForText(raw).replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (_ref, name: string) => TEXT_ENTITIES[name] ?? '')
     return clean.replace(/\s+/g, ' ').trim()
   }
 
