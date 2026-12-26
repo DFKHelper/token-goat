@@ -695,21 +695,42 @@ export function readSection(
 }
 
 // Finds the tightest (innermost) heading section whose line range contains a symbol's [lineStart, lineEnd] (1-based, inclusive) -- mirrors enclosingSymbol's containment/tie-break approach in graph_commands.ts, but over heading ranges instead of symbol ranges. Returns null when the file has no heading structure enclosing the symbol, which is the common case for source files without markdown-style doc comments.
-export function findContainingSection(
-  filePath: string,
-  lineStart: number,
-  lineEnd: number,
-  readFn?: (p: string) => string | null,
-): SectionResult | null {
+function parseForContaining(filePath: string, readFn?: (p: string) => string | null) {
   const text = readTextForSections(filePath, readFn)
   if (text === null) return null
 
   const language = refineLanguageByContent(filePath, detectLanguage(filePath), text)
   const { headers, kind } = findHeaders(text, language)
   if (headers.length === 0) return null
+  return { headers, kind, lines: text.split('\n') }
+}
 
-  const lines = text.split('\n')
+/** A resolver for {@link findContainingSection} over many line ranges of one file: the file is read and its headers parsed on the first call only, so answering each withheld run of a long document costs a lookup instead of a full parse. */
+export function containingSectionLocator(
+  filePath: string,
+  readFn?: (p: string) => string | null,
+): (lineStart: number, lineEnd: number) => SectionResult | null {
+  let parsed: ReturnType<typeof parseForContaining> | undefined
+  return (lineStart, lineEnd) => {
+    if (parsed === undefined) parsed = parseForContaining(filePath, readFn)
+    return parsed === null ? null : containingSectionIn(parsed, lineStart, lineEnd)
+  }
+}
 
+export function findContainingSection(
+  filePath: string,
+  lineStart: number,
+  lineEnd: number,
+  readFn?: (p: string) => string | null,
+): SectionResult | null {
+  return containingSectionLocator(filePath, readFn)(lineStart, lineEnd)
+}
+
+function containingSectionIn(
+  { headers, kind, lines }: NonNullable<ReturnType<typeof parseForContaining>>,
+  lineStart: number,
+  lineEnd: number,
+): SectionResult | null {
   let bestPos = -1
   let bestHeaderLine = -1
   for (let i = 0; i < headers.length; i++) {
