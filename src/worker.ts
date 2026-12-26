@@ -880,7 +880,13 @@ export function drainOnce(
       for (const p of parseDirtyQueueLines(recovered.content)) freshPaths.add(p)
     }
   }
-  if (freshPaths.size > 0) processed += processDirtyBatch([...freshPaths], indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+  // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): paths past the cap go to the live queue before the batch runs and before the recovered files are cleared, so a crash in between leaves them queued. A failed append keeps the recovered files for the next cycle.
+  const freshList = [...freshPaths]
+  if (freshList.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, ...freshList.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
+  const freshBatch = freshList.slice(0, DRAIN_BATCH_MAX_PATHS)
+  if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+  // Stage (b) gets only what this cycle has left, so both stages together never exceed DRAIN_BATCH_MAX_PATHS.
+  const stageBBudget = DRAIN_BATCH_MAX_PATHS - freshBatch.length
   for (const { drainingFile, content: drainingContent } of recoveredDraining) {
     // Only clear the recovered file now that its batch has been durably processed (or recognized above as already processed) -- never before -- so a crash partway through processDirtyBatch leaves the file in place for the next startup to recover, instead of deleting it up front and losing every path it named.
     if (handBackPersistenceFailed) continue
@@ -899,7 +905,7 @@ export function drainOnce(
   }
 
   // (b) Atomically claim the live queue. A concurrent appendDirtyPath either landed before the rename (its line travels in .draining) or recreates a fresh dirty.txt after it (next cycle) — it can never be deleted unindexed. On Windows a concurrent open-for-append can make rename fail with EPERM/ EBUSY/EEXIST; retry a few times, then defer (return 0 = retry next poll). A leaving daemon claims nothing new: whatever is queued stays in the live queue for the next daemon.
-  if (batchCpuSample === undefined && !drainShouldHandBack() && !handBackPersistenceFailed && fs.existsSync(queuePath)) {
+  if (stageBBudget > 0 && batchCpuSample === undefined && !drainShouldHandBack() && !handBackPersistenceFailed && fs.existsSync(queuePath)) {
     // If the primary `.draining` name is still occupied by a file the loop above could not clean up (both rmSync and rename-to-corrupt failed -- typically a Windows sharing violation from something else holding it open), claiming into that same name would collide forever and starve the live queue indefinitely. Claim into a distinct `.alt-<ts>` name instead; listDrainingFiles recovers it on a future cycle.
     const claimTarget = fs.existsSync(draining) ? `${draining}.alt-${Date.now()}` : draining
     let claimed = false
@@ -924,9 +930,9 @@ export function drainOnce(
       if (readOk) {
         // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): the paths past the cap go back to the live queue before this batch runs, so a crash in between leaves them queued (a duplicate of the claimed file's tail is harmless, since an unchanged sha is skipped). A failed append hands the claimed file back to the next cycle instead of clearing it.
         const claimedPaths = parseDirtyQueueLines(claimedContent)
-        if (claimedPaths.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, ...claimedPaths.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
+        if (claimedPaths.length > stageBBudget && !appendToDirtyQueue(dir, ...claimedPaths.slice(stageBBudget))) handBackPersistenceFailed = true
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
-        processed += processDirtyBatch(claimedPaths.slice(0, DRAIN_BATCH_MAX_PATHS), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
+        processed += processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
         try {
           const recheck = fs.readFileSync(claimTarget, 'utf8')
