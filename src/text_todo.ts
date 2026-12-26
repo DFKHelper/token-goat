@@ -5,7 +5,7 @@ import { redactReadText } from './fence_cap.js'
 import { displaySafeText, displaySafeJson } from './paths.js'
 import { pushAll, decodeSource, escapeRegExp } from './util.js'
 import { sourceLines } from './source_lines.js'
-import { noteOmitted, readDenial } from './read_deny.js'
+import { noteUnsearchedDenied, readDenial } from './read_deny.js'
 
 const DEFAULT_KINDS = ['TODO', 'FIXME', 'HACK', 'XXX', 'NOTE']
 
@@ -42,16 +42,12 @@ function isMarkerOccurrence(matched: string, hasColon: boolean): boolean {
 }
 
 function scanFileForTodos(filePath: string, kindSet: Set<string>): TodoItem[] {
-  const denial = readDenial(filePath)
+  // A denied file's text is never read; cmdTodo says how many were left out, once, whatever the file holds.
+  if (readDenial(filePath) !== null) return []
   let text: string
   try {
     text = decodeSource(fs.readFileSync(filePath))
   } catch {
-    return []
-  }
-  if (denial !== null) {
-    // Ruling 74: a denied file is said once, and only when it had a marker; no marker text leaves here.
-    if (scanTextForTodos(filePath, text, kindSet).length > 0) noteOmitted(denial)
     return []
   }
   const found = scanTextForTodos(filePath, text, kindSet)
@@ -113,6 +109,7 @@ export function cmdTodo(
   const kindSet = new Set<string>(requested.length > 0 ? requested : DEFAULT_KINDS)
   const { files, missing } = collectTodoFiles(patterns)
   const items: TodoItem[] = []
+  noteUnsearchedDenied(files.filter((f) => readDenial(f) !== null).length)
   for (const f of files) {
     pushAll(items, scanFileForTodos(f, kindSet))
   }

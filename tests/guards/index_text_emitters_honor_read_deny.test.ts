@@ -16,6 +16,8 @@ const CONFIG_TABLE_JSON = path.join(HERE, 'read_config_callers.json')
 
 const DENY_HELPERS: ReadonlySet<string> = new Set([
   'dropDeniedRows',
+  // filters rows through readDenial for each file (read_deny.ts:keepAllowedRows)
+  'keepAllowedRows',
   'readDenial',
   'assertReadAllowed',
   'indexVerdict',

@@ -460,8 +460,13 @@ export function indexVerdict(target: string, ctx: ReadDenyContext = {}): IndexVe
   }
 }
 
-/** The rows of files the host does not deny; each denied path is said once on stderr, never its text. */
+/** The rows of files the host does not deny; each denied path is said once on stderr, never its text. Only for rows an exact name asked for: a line that appears only when a free-text query matches reveals what the denied text holds. */
 export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string): T[] {
+  return keepAllowedRows(rows, fileOf, noteOmitted)
+}
+
+/** The rows of files the host does not deny, with nothing on stderr; for rows that matched a free-text query. */
+export function keepAllowedRows<T>(rows: readonly T[], fileOf: (row: T) => string, onDenied: (refusal: string) => void = () => undefined): T[] {
   const verdicts = new Map<string, boolean>()
   const kept: T[] = []
   for (const row of rows) {
@@ -471,7 +476,7 @@ export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string
       const refusal = readDenial(file)
       ok = refusal === null
       verdicts.set(file, ok)
-      if (refusal !== null) noteOmitted(refusal)
+      if (refusal !== null) onDenied(refusal)
     }
     if (ok) kept.push(row)
   }
@@ -481,4 +486,9 @@ export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string
 /** Says on stderr, in one `[tg]` line, that a denied file's results were left out; names path and rule only. */
 export function noteOmitted(refusal: string): void {
   emitErr(`[tg] omitted: ${refusal.replace(/^read refused: /, '')}`)
+}
+
+/** Says on stderr, in one `[tg]` line, how many denied files a command did not read. The caller counts over every file before any query, budget or walk order applies, so the line never names a file or changes with the query. */
+export function noteUnsearchedDenied(count: number): void {
+  if (count > 0) emitErr(`[tg] omitted: ${count} denied ${count === 1 ? 'file' : 'files'} not searched`)
 }

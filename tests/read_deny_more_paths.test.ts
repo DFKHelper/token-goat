@@ -108,9 +108,13 @@ describe('text-channel search notice: one line per denied file that had a match'
     expect(omittedLines(run.stderr).some((l) => l.includes('b.md'))).toBe(false)
   })
 
-  it('prints exactly one line for a denied file with three matches', () => {
+  // Case F: one count line for the command, the same for every query; it names no file, so a query cannot reveal one.
+  it('prints one count line whatever the query, and the same line for a query in no file', () => {
     const run = tg(['search', WORD])
-    expect(omittedLines(run.stderr).filter((l) => l.includes('a.md'))).toHaveLength(1)
+    const other = tg(['search', 'zzznotinanyfile'])
+    expect(omittedLines(run.stderr)).toHaveLength(1)
+    expect(omittedLines(run.stderr)[0]).toMatch(/denied files? not searched$/)
+    expect(omittedLines(other.stderr)).toEqual(omittedLines(run.stderr))
     expect(run.stdout).not.toContain('one')
   })
 
@@ -172,17 +176,19 @@ describe('file readers that print or summarize the text they read', () => {
     const run = tg(['todo'])
     expect(text(run)).not.toContain('SECRETTODOX')
     expect(run.stdout).toContain('OPENTODOY')
-    expect(omittedLines(run.stderr).some((l) => l.includes('secrets'))).toBe(true)
+    // Case F: the denied file is counted, never named.
+    expect(omittedLines(run.stderr).filter((l) => /denied files? not searched$/.test(l))).toHaveLength(1)
+    expect(run.stderr).not.toContain('secrets')
   })
 
-  it('todo says a denied file once, only when it had a marker (Ruling 74)', () => {
+  // Case F replaces Ruling 74: a denied file's text is not read, so the count line does not depend on what it holds.
+  it('todo prints one count line whatever a denied file holds, and never its name', () => {
     put(project, 'secrets/two.py', '# TODO: FIRSTMARKERX\n# FIXME: SECONDMARKERX\n')
     put(project, 'secrets/none.py', 'x = 1  # nothing to flag NOMARKERX\n')
     const run = tg(['todo'])
     expect(text(run)).not.toContain('MARKERX')
-    const lines = omittedLines(run.stderr)
-    expect(lines.filter((l) => l.includes('two.py'))).toHaveLength(1)
-    expect(lines.some((l) => l.includes('none.py'))).toBe(false)
+    expect(omittedLines(run.stderr).filter((l) => /denied files? not searched$/.test(l))).toHaveLength(1)
+    expect(run.stderr).not.toContain('two.py')
   })
 
   it('baseline --suggest-mem skips a denied CLAUDE.md and counts an allowed one', () => {

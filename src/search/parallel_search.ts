@@ -11,14 +11,13 @@ import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
 import { fileIsGone, readFileText, sinkGoneRows } from '../read_commands.js';
 import { collapseIdenticalCopies, fuseChannelHits } from './rrf.js';
-import { dropDeniedRows, noteOmitted, readDenial, ReadDeniedError } from '../read_deny.js';
+import { dropDeniedRows, keepAllowedRows, noteUnsearchedDenied, readDenial, ReadDeniedError } from '../read_deny.js';
 import { countNoun } from '../util.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
 import { loadConfig } from '../config.js';
 import { redactReadText } from '../fence_cap.js';
 import { sourceLines } from '../source_lines.js';
-import { decodeSource } from '../encoding.js';
 import { snippetAround } from '../snippet_window.js';
 import { assessDenseRelevance, floorEmptiedPhrase, weakMatchPhrase } from '../semantic_relevance.js';
 import { ALL_CHANNELS, type ChannelHit, type FusedSearchResult, type SearchChannel, type SearchExecutionSummary, type SearchLowConfidence, type SearchOptions } from './types.js';
@@ -43,15 +42,6 @@ export function symbolPreview(sym: { name: string; docstring?: string | null; bo
 }
 
 /** A text hit's preview: a window of its line around the match, sized to fit the terminal's 120-character preview, so a match past the line's opening columns is still in what gets printed. */
-// Whether a host-denied file mentions the query; the text is compared in memory and never printed or cached.
-function deniedFileMentions(filePath: string, lowerQuery: string): boolean {
-  try {
-    return decodeSource(fs.readFileSync(filePath)).toLowerCase().includes(lowerQuery);
-  } catch {
-    return false;
-  }
-}
-
 function matchPreview(line: string, lowerQuery: string): string {
   const text = line.trim();
   return snippetAround(text, Math.max(0, text.toLowerCase().indexOf(lowerQuery)), 114);
@@ -124,6 +114,10 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
   try {
     const fileEntries = getOwnProjectFileEntries(rootDir ?? process.cwd());
     const lowerQuery = query.toLowerCase();
+    // Counted over every project file before any budget or query applies, so the line is the same whatever the query and never names a file.
+    noteUnsearchedDenied(
+      [...fileEntries.values()].filter((file) => projectPathIsConsultable(file.filePath, rootDir ?? process.cwd()) && fs.existsSync(file.filePath) && readDenial(file.filePath) !== null).length,
+    );
     let totalBytesScanned = 0;
     let filesScanned = 0;
     let visited = 0;
@@ -146,12 +140,8 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
       try {
         if (!projectPathIsConsultable(fullPath, rootDir ?? process.cwd())) continue;
         if (!fs.existsSync(fullPath)) continue;
-        // Before the budget check: a refused file is never read, so it is never named as skipped for size either.
-        const refusal = readDenial(fullPath);
-        if (refusal !== null) {
-          if (deniedFileMentions(fullPath, lowerQuery)) noteOmitted(refusal);
-          continue;
-        }
+        // Before the budget check: a refused file is never read, so it is never named as skipped for size either; its count is said above.
+        if (readDenial(fullPath) !== null) continue;
         const stat = fs.statSync(fullPath);
         if (totalBytesScanned + stat.size > scanBudgetBytes) {
           overBudgetFiles.push(fullPath);
@@ -189,10 +179,8 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
         }
         if (found.count > 0) matched.push(found);
       } catch (err: unknown) {
-        // A denied file is left out and said so only when it matched, once; it is not a read error.
-        if (err instanceof ReadDeniedError) {
-          if (deniedFileMentions(fullPath, lowerQuery)) noteOmitted(err.message);
-        } else unreadableCount++;
+        // A denied file is left out and counted above; a refusal raised here is not a read error.
+        if (!(err instanceof ReadDeniedError)) unreadableCount++;
       }
     }
 
@@ -346,8 +334,8 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
   for (const res of settled) {
     if (res.status === 'fulfilled') {
       const { channel, hits, degradedReason, note, lowConfidence: channelLowConfidence } = res.value;
-      // Every channel's preview is file text, so one filter here covers all four channels.
-      channelHitsMap.set(channel, dropDeniedRows(hits, (h) => h.filePath));
+      // Every channel's preview is file text, so one filter here covers all four channels. Silent: the exact-name channels already said their denied rows in rowsToShow, and a free-text match must not print a line.
+      channelHitsMap.set(channel, keepAllowedRows(hits, (h) => h.filePath));
       if (degradedReason) {
         degradedChannels.push({ channel, reason: degradedReason });
       }

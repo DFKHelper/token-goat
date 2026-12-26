@@ -662,7 +662,7 @@
   "read_semantic.ts": {
     "reads": 0,
     "accessors": 5,
-    "reason": "guarded at read_semantic.ts:runSemantic: deniedFileFilter drops hits silently before any diagnostic, dropDeniedRows is the checked backstop"
+    "reason": "guarded at read_semantic.ts:runSemantic: deniedFileFilter drops hits silently before any diagnostic, keepAllowedRows (readDenial per file) is the checked backstop"
   },
   "read_shape.ts": {
     "reads": 1,
@@ -725,9 +725,9 @@
     "reason": "own state: token-goat pid, lock, shim and config files"
   },
   "search/parallel_search.ts": {
-    "reads": 1,
+    "reads": 0,
     "accessors": 3,
-    "reason": "in-process: a denied file is compared in memory and its text is never printed or cached"
+    "reason": "in-process: readDenial skips a denied file before its text is read, so no denied text is printed or cached"
   },
   "search/symbol_fts.ts": {
     "reads": 0,

@@ -89,7 +89,8 @@ const ROWS: Row[] = [
   ),
 ]
 
-describe.each(ROWS)('$name', (row) => {
+// Case F: a free-text row (semantic, text search) no longer names its denied file; it has its own rows below.
+describe.each(ROWS.filter((r) => r.name !== 'semantic' && r.name !== 'search text channel'))('$name', (row) => {
   it('never prints the denied text and says so in one [tg] line naming the rule source', () => {
     const run = cli(row.denied)
     expect(`${run.stdout}${run.stderr}`).not.toContain(SECRET)
@@ -105,6 +106,22 @@ describe.each(ROWS)('$name', (row) => {
     // A whole-index search may still omit the other directory's hits; it never names the allowed one.
     expect(run.stderr).not.toMatch(/omitted:.*[/\\]open[/\\]/)
     expect(run.stdout).toContain(row.shows)
+  })
+})
+
+// Case F: a free-text query prints nothing for a denied row, and the text search prints one count line naming no file, whatever the query.
+describe('free-text denied rows name no file (Case F)', () => {
+  it('semantic prints no line naming the denied file and never its text', () => {
+    const run = cli(['semantic', 'hiddenFn'])
+    expect(`${run.stdout}${run.stderr}`).not.toContain(SECRET)
+    expect(run.stderr).not.toContain('secrets')
+  })
+
+  it('search text channel prints one count line and never the denied file name', () => {
+    const run = cli(['search', 'vault'])
+    expect(`${run.stdout}${run.stderr}`).not.toContain(SECRET)
+    expect(run.stderr).toMatch(/\[tg\] omitted: \d+ denied files? not searched/)
+    expect(run.stderr).not.toContain('secrets')
   })
 })
 
