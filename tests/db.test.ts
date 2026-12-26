@@ -223,6 +223,23 @@ describe('getDb schema version', () => {
     expect(row.one).toBe(1)
   })
 
+  it('migrates a v18 DB by adding hint_emissions.tool_call_id up to SCHEMA_VERSION', () => {
+    const p = tmpDbPath()
+    getDb(p)
+    closeDb(p)
+
+    // Simulate a v18 file: a hint_emissions table without tool_call_id, stamped user_version = 18, written directly against the raw file.
+    const raw = new Database(p)
+    raw.exec('ALTER TABLE hint_emissions DROP COLUMN tool_call_id')
+    raw.pragma('user_version = 18')
+    raw.close()
+
+    const db = getDb(p)
+    const cols = (db.prepare('PRAGMA table_info(hint_emissions)').all() as Array<{ name: string }>).map((c) => c.name)
+    expect(cols).toContain('tool_call_id')
+    expect(Number(db.pragma('user_version', { simple: true }))).toBe(SCHEMA_VERSION)
+  })
+
   it('migrates a v8 DB (symbols table without the parent column) up to SCHEMA_VERSION, adding symbols.parent', () => {
     const p = tmpDbPath()
 

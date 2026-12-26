@@ -28,8 +28,9 @@ function rowFor(sessionId: string): RowState | undefined {
     .get(sessionId) as RowState | undefined
 }
 
-function claudeEvent(eventName: 'pre_tool_use' | 'post_tool_use', toolName: string, filePath: string, sessionId: string): HookEvent {
-  const raw = { tool_name: toolName, tool_input: { file_path: filePath }, session_id: sessionId, tool_response: { content: 'stub' } }
+// Claude Code sends the same tool_use_id on a call's pre and post events, so a hinted call's own post event can be told apart from a parallel call's.
+function claudeEvent(eventName: 'pre_tool_use' | 'post_tool_use', toolName: string, filePath: string, sessionId: string, toolUseId?: string): HookEvent {
+  const raw = { tool_name: toolName, tool_input: { file_path: filePath }, session_id: sessionId, tool_response: { content: 'stub' }, ...(toolUseId === undefined ? {} : { tool_use_id: toolUseId }) }
   return buildEvent(eventName, normalizePayload(raw, 'claude'))
 }
 
@@ -67,6 +68,36 @@ describe('suppression-hint scoring: the hinted call own post event', () => {
     expect(rowFor(sid)).toMatchObject({ resolved: 0, acted_on: 0 })
   })
 
+  it('Claude Code: the id on the pre event reaches the row, so its own post event is skipped by id', () => {
+    const sid = nonce()
+    emitReread(claudeEvent('pre_tool_use', 'Read', HINT_PATH, sid, 'toolu_own_05'))
+    resolvePendingHintsForEvent(claudeEvent('post_tool_use', 'Read', HINT_PATH, sid, 'toolu_own_05'))
+    expect(rowFor(sid)).toMatchObject({ resolved: 0, acted_on: 0 })
+  })
+
+  it('Claude Code: the id on the pre event lets a re-read after a refused call count, through applyHintTracking', () => {
+    const sid = nonce()
+    emitReread(claudeEvent('pre_tool_use', 'Read', HINT_PATH, sid, 'toolu_refused_03'))
+    resolvePendingHintsForEvent(claudeEvent('post_tool_use', 'Read', HINT_PATH, sid, 'toolu_next_04'))
+    expect(rowFor(sid)).toMatchObject({ resolved: 1, acted_on: 0 })
+  })
+
+  it('Claude Code: a re-read right after a refused hinted call counts as defiance', () => {
+    const sid = nonce()
+    // The hinted call was refused, so no post event of its own follows; the next call re-reads the file.
+    logHintEmission('read_reread_dedup', sid, HINT_PATH, true, null, 'toolu_refused_01')
+    resolvePendingHintsForEvent(claudeEvent('post_tool_use', 'Read', HINT_PATH, sid, 'toolu_next_02'))
+    expect(rowFor(sid)).toMatchObject({ resolved: 1, acted_on: 0 })
+  })
+
+  it('Claude Code: with two calls in flight, only the hinted call own post event is skipped', () => {
+    const sid = nonce()
+    logHintEmission('read_reread_dedup', sid, HINT_PATH, true, null, 'toolu_hinted_01')
+    resolvePendingHintsForEvent(claudeEvent('post_tool_use', 'Read', 'c:/tgwt/r394d/fixtures/own-post/other.ts', sid, 'toolu_parallel_02'))
+    resolvePendingHintsForEvent(claudeEvent('post_tool_use', 'Read', HINT_PATH, sid, 'toolu_hinted_01'))
+    expect(rowFor(sid)).toMatchObject({ resolved: 0, acted_on: 0 })
+  })
+
   it('a later Read of the same path after the own post event is still defiance', () => {
     const sid = nonce()
     emitReread(claudeEvent('pre_tool_use', 'Read', HINT_PATH, sid))
@@ -90,6 +121,22 @@ describe('suppression-hint defiance: path folding and tool kind', () => {
     const sid = nonce()
     logHintEmission('read_reread_dedup', sid, HINT_PATH, false)
     resolvePendingHintsForEvent(bashEvent(sid, 'type C:\\tgwt\\r394d\\fixtures\\own-post\\big.ts'))
+    expect(rowFor(sid)).toMatchObject({ resolved: 1, acted_on: 0 })
+  })
+
+  it('a double-quoted Windows path with a space in backslash form is defiance', () => {
+    const sid = nonce()
+    const spaced = 'c:/tgwt/r394d/fixtures/own-post/my dir/big.ts'
+    logHintEmission('read_reread_dedup', sid, spaced, false)
+    resolvePendingHintsForEvent(bashEvent(sid, 'type "C:\\tgwt\\r394d\\fixtures\\own-post\\my dir\\big.ts"'))
+    expect(rowFor(sid)).toMatchObject({ resolved: 1, acted_on: 0 })
+  })
+
+  it('a single-quoted path with a space in slash form is defiance', () => {
+    const sid = nonce()
+    const spaced = 'c:/tgwt/r394d/fixtures/own-post/my dir/big.ts'
+    logHintEmission('read_reread_dedup', sid, spaced, false)
+    resolvePendingHintsForEvent(bashEvent(sid, "type 'c:/tgwt/r394d/fixtures/own-post/my dir/big.ts'"))
     expect(rowFor(sid)).toMatchObject({ resolved: 1, acted_on: 0 })
   })
 
