@@ -380,7 +380,8 @@ jobs:
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           timeout_minutes: 10
-          max_attempts: 3
+          # Two attempts of 10 minutes fit the 25-minute job limit, so a hung run still reaches the log upload; a third would be cut off by the limit and leave no log.
+          max_attempts: 2
           retry_wait_seconds: 30
           command: |
             set -o pipefail
