@@ -14,6 +14,20 @@ export function statThroughHandle(p: string): fs.BigIntStats {
   }
 }
 
+/** Text of the regular file at `p` when it is no larger than `maxBytes`; undefined for a directory, a FIFO or an oversized file. The open is non-blocking, so a FIFO is refused without waiting for a writer. Throws what the open throws. */
+export function readRegularFileBounded(p: string, maxBytes: number): string | undefined {
+  const fd = fs.openSync(p, OPEN_FOR_STAT)
+  try {
+    const st = fs.fstatSync(fd)
+    if (!st.isFile() || st.size > maxBytes) return undefined
+    const buf = Buffer.alloc(st.size)
+    const read = fs.readSync(fd, buf, 0, st.size, 0)
+    return buf.subarray(0, read).toString('utf8')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 /** dev:ino identity of a bigint stat; bigint because NTFS file indexes exceed 2^53. */
 export function fileIdentity(st: { readonly dev: bigint; readonly ino: bigint }): string {
   return `${st.dev}:${st.ino}`

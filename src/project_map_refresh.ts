@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { buildProjectMap, formatProjectMap } from './baseline.js'
+import { readRegularFileBounded } from './handle_stat.js'
 import {
   PROJECT_MAP_FRESH_MS,
   isProjectMapRoot,
@@ -17,6 +18,8 @@ const REQUEST_NAME = /^([0-9a-f]{32})\.request\.json$/
 const REQUEST_MAX_AGE_MS = 60 * 60 * 1000
 // limit: 16 requests kept, the oldest dropped; revisit-when more than 16 projects are opened within an hour.
 const REQUEST_KEEP = 16
+// limit: request files over 32 KiB are refused, a request is a root of up to 4096 characters plus three fields; revisit-when: a root longer than 8192 characters is accepted.
+const REQUEST_MAX_BYTES = 32 * 1024
 
 interface ProjectMapRequest {
   file: string
@@ -40,7 +43,9 @@ function removeFile(file: string): void {
 /** A request is valid only when its root hashes to the key in its file name; anything else is dropped. */
 function readRequest(file: string, key: string): ProjectMapRequest | undefined {
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { v?: unknown; root?: unknown; requestedAt?: unknown }
+    const text = readRegularFileBounded(file, REQUEST_MAX_BYTES)
+    if (text === undefined) return undefined
+    const parsed = JSON.parse(text) as { v?: unknown; root?: unknown; requestedAt?: unknown }
     if (parsed.v !== 1 || typeof parsed.root !== 'string' || typeof parsed.requestedAt !== 'number' || !Number.isFinite(parsed.requestedAt)) {
       return undefined
     }

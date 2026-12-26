@@ -1,7 +1,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildProjectMap, formatProjectMap } from '../src/baseline.js'
 import { globalDbPath } from '../src/constants.js'
 import { getDb } from '../src/db.js'
@@ -82,5 +82,49 @@ describe('the project map leaves out files a read rule denies', () => {
     expect(briefing).toContain('- src/open.ts')
     expect(briefing).not.toContain('secretFn')
     expect(briefing).not.toContain('src/secret.ts')
+  })
+})
+
+// Inserts symbols with long bodies into one file, so they rank ahead of the short-bodied symbols in the other file.
+function insertSymbols(root: string, file: string, names: string[], bodyLength: number): void {
+  const body = `function x() { ${'y'.repeat(bodyLength)} }`
+  for (const name of names) {
+    getDb(globalDbPath())
+      .prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(`${normalizePath(root)}/src/${file}`, name, 'function', 1, 1, body, '')
+  }
+}
+
+describe('a read rule that drops symbols does not shorten the symbol list', () => {
+  it('fills the top-symbol list from allowed files when denied symbols rank first', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    insertSymbols(root, 'secret.ts', ['deniedAlphaFn', 'deniedBetaFn', 'deniedGammaFn'], 5000)
+    insertSymbols(root, 'open.ts', Array.from({ length: 12 }, (_, i) => `allowedFn${String(i).padStart(2, '0')}`), 10)
+    const map = buildProjectMap(root, { compact: true, emitsJson: true })
+    expect(map.topSymbols).toHaveLength(10)
+    expect(map.topSymbols.every((s) => !s.filePath.endsWith('secret.ts'))).toBe(true)
+  })
+
+  it('runs one ranking query when no read rule is set', () => {
+    const root = makeProject(undefined)
+    insertSymbols(root, 'open.ts', ['allowedFn00', 'allowedFn01'], 10)
+    const db = getDb(globalDbPath())
+    const spy = vi.spyOn(db, 'prepare')
+    buildProjectMap(root, { compact: true, emitsJson: true })
+    const ranking = spy.mock.calls.filter(([sql]) => String(sql).includes('ROW_NUMBER() OVER'))
+    expect(ranking).toHaveLength(1)
+    spy.mockRestore()
+  })
+
+  it('runs a second ranking query only when a denied symbol was dropped', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    insertSymbols(root, 'secret.ts', ['deniedAlphaFn'], 5000)
+    insertSymbols(root, 'open.ts', ['allowedFn00', 'allowedFn01'], 10)
+    const db = getDb(globalDbPath())
+    const spy = vi.spyOn(db, 'prepare')
+    buildProjectMap(root, { compact: true, emitsJson: true })
+    const ranking = spy.mock.calls.filter(([sql]) => String(sql).includes('ROW_NUMBER() OVER'))
+    expect(ranking).toHaveLength(2)
+    spy.mockRestore()
   })
 })

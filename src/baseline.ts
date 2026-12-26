@@ -418,9 +418,12 @@ export function buildProjectMap(
   // Auto-switch to the compact rendering once a project's file count crosses repomap.compact_file_threshold, even when the caller didn't pass --compact -- keeps the default `map`/`baseline` output within a sane token budget on large repos without requiring every large-project user to remember the flag.
   const compact = opts.compact === true || files.length > config.repomap.compact_file_threshold
   const symbolLimit = compact ? 10 : 30
-  const topSymbolsRead = fetchTopSymbols(symbolLimit, globalDbPath(), root)
   // A file a read rule denies is left out of both lists, so the map never names it.
   const denied = mapDenies(root)
+  let topSymbolsRead = fetchTopSymbols(symbolLimit, globalDbPath(), root)
+  // Denied symbols are dropped after the query has cut the list, so one refetch past the dropped count fills it from allowed files. limit: one refetch of symbolLimit plus the dropped count; revisit-when: a map shows fewer symbols than its limit while a read rule denies symbols.
+  const dropped = topSymbolsRead.symbols.filter((s) => denied(s.filePath)).length
+  if (dropped > 0 && !topSymbolsRead.failed) topSymbolsRead = fetchTopSymbols(symbolLimit + dropped, globalDbPath(), root)
 
   // Recent files: most-recently-modified source files, capped for the summary. A denied file is passed over, so the cap fills from allowed ones.
   const recentFiles: string[] = []
@@ -449,7 +452,7 @@ export function buildProjectMap(
     fileCount: files.length,
     fileCountTruncated: truncated,
     languages,
-    topSymbols: topSymbolsRead.symbols.filter((s) => !denied(s.filePath)),
+    topSymbols: topSymbolsRead.symbols.filter((s) => !denied(s.filePath)).slice(0, symbolLimit),
     topSymbolsFailed: topSymbolsRead.failed,
     recentFiles,
     compact,

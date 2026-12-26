@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { readRegularFileBounded } from './handle_stat.js'
 import { isNetworkPath } from './path_containment.js'
 import { mapDenies } from './read_deny.js'
 import { atomicWriteText, ensureDirSync } from './util.js'
@@ -49,15 +50,9 @@ export function projectMapRequestFile(dataRoot: string, root: string): string {
 // limit: 256 KiB per saved entry, a compact map is a few KB; revisit-when: a saved map carries more than a compact map's text.
 const SAVED_ENTRY_MAX_BYTES = 256 * 1024
 
-/** The entry file's text, or undefined when it is larger than the limit; the size is checked before any read. */
+/** The entry file's text, or undefined when it is not a regular file or is larger than the limit; the size is checked before any read. */
 function readBoundedText(file: string): string | undefined {
-  const fd = fs.openSync(file, 'r')
-  try {
-    if (fs.fstatSync(fd).size > SAVED_ENTRY_MAX_BYTES) return undefined
-    return fs.readFileSync(fd, 'utf8')
-  } finally {
-    fs.closeSync(fd)
-  }
+  return readRegularFileBounded(file, SAVED_ENTRY_MAX_BYTES)
 }
 
 function readEntryFile(file: string): SavedProjectMap | undefined {
@@ -112,7 +107,10 @@ export function writeSavedProjectMap(dataRoot: string, root: string, entry: Save
   }
 }
 
-/** Drops saved entries that are damaged, future-dated or older than PROJECT_MAP_SAVED_MAX_MS, from memory and disk. */
+// Where the next pruning starts in each directory's sorted entry names, so successive calls reach every entry.
+const pruneCursors = new Map<string, number>()
+
+/** Drops saved entries that are damaged, future-dated or older than PROJECT_MAP_SAVED_MAX_MS, from memory and disk. Each call inspects at most SAVED_SCAN_LIMIT entries, continuing from where the previous call stopped. */
 export function pruneSavedProjectMaps(dataRoot: string, nowMs: number): void {
   const dir = projectMapCacheDir(dataRoot)
   let names: string[]
@@ -121,8 +119,15 @@ export function pruneSavedProjectMaps(dataRoot: string, nowMs: number): void {
   } catch {
     return
   }
-  // limit: 32 saved entries inspected per pruning; revisit-when: more than 32 projects keep saved maps in one data directory.
-  for (const name of names.filter((n) => SAVED_ENTRY_NAME.test(n)).slice(0, SAVED_SCAN_LIMIT)) {
+  // limit: 32 saved entries inspected per pruning call; revisit-when: one pruning call must reach more than 32 entries before the next.
+  const entries = names.filter((n) => SAVED_ENTRY_NAME.test(n)).sort()
+  if (entries.length === 0) return
+  const count = Math.min(SAVED_SCAN_LIMIT, entries.length)
+  const cursor = pruneCursors.get(dir) ?? 0
+  pruneCursors.set(dir, (cursor + count) % entries.length)
+  for (let i = 0; i < count; i++) {
+    const name = entries[(cursor + i) % entries.length]
+    if (name === undefined) continue
     const file = path.join(dir, name)
     const entry = readEntryFile(file)
     const stale = entry === undefined || entry.createdAt > nowMs || nowMs - entry.createdAt > PROJECT_MAP_SAVED_MAX_MS

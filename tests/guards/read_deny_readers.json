@@ -415,9 +415,9 @@
     "reason": "names only: symbol names and locations, no stored file text"
   },
   "handle_stat.ts": {
-    "reads": 1,
+    "reads": 3,
     "accessors": 0,
-    "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
+    "reason": "own state: statThroughHandle reads only its own marker, stat and stats files and the stats database; readRegularFileBounded reads a saved project-map entry or map request under the token-goat data directory, and its callers pass no other path"
   },
   "hint_target.ts": {
     "reads": 2,
@@ -620,14 +620,9 @@
     "reason": "in-process: the text is parsed, hashed or listed in memory and never printed"
   },
   "project_map_briefing.ts": {
-    "reads": 3,
-    "accessors": 0,
-    "reason": "own state: openSync and readFileSync read the saved project-map entry under the token-goat data directory, the file read only after an fstat size check against 256 KiB, and readSync counts at most 65 entry names of the project root; no file text is read from the project"
-  },
-  "project_map_refresh.ts": {
     "reads": 1,
     "accessors": 0,
-    "reason": "own state: readFileSync reads a map request file under the token-goat cache directory, never a project file"
+    "reason": "own state: readdirSync lists the saved project-map entry names under the token-goat data directory, and each entry is read through readRegularFileBounded in handle_stat.ts; opendirSync and readSync count at most 65 entry names of the project root, and no file text is read from the project"
   },
   "project_memory.ts": {
     "reads": 1,
