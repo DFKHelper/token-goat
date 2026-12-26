@@ -232,8 +232,16 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   const lines: string[] = []
   const refRows: RefEntry[] = []
   for (const { file, symbol, key } of targets) {
-    const { queryOpts, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows } = settledRefs(() => collectRefs(symbol, file, opts), opts)
+    const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows } = settledRefs(() => collectRefs(symbol, file, opts), opts)
     if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symbol)))
+    // The reason a name has no references, the one the single form gives: only for a plain miss, since a grep-filtered or test-only zero already has its own notice.
+    const plainMiss = results.length === 0 && !(opts.grep !== undefined && preGrepCount > 0) && !(opts.excludeTests === true && suppressed > 0)
+    const missReasons: string[] = []
+    if (plainMiss) {
+      const verdict = zeroRefsReason(symbol, file !== undefined, queryOpts, defFileHint, opts)
+      missReasons.push(verdict.message)
+      if (verdict.partialNote !== undefined) missReasons.push(verdict.partialNote)
+    }
     if (results.length > 0) anyFound = true
     else if (opts.grep !== undefined && preGrepCount > 0) anyFilteredByGrep = true
     // A loop, not a spread: spreading a row-count-sized array into push throws past ~140k rows.
@@ -244,6 +252,8 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       const withHidden = <T extends object>(payload: T): T => ({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}) })
       if (opts.top !== undefined) {
         jsonOut[key] = withHidden(topFilesJsonPayload(results, opts.top))
+      } else if (missReasons.length > 0) {
+        jsonOut[key] = { items: [], truncated: false, totalCount: 0, reason: missReasons.join('; ') }
       } else {
         // `results` is already truncated by queryRefs's own SQL `LIMIT` (opts.limit, or the default 100) before guardJsonRows ever sees it, so capped.totalCount (== results.length) is not the real number of matching refs -- countRefs reruns the same filters with no LIMIT to report an honest total (same fix as runSymbol's countSymbols call). Under --exclude-tests or --grep, countRefs has no way to rerun that filter, so filteredTotal (the pre-slice filtered count, already scanned with full headroom above) is the honest total.
         const capped = guardJsonRows(results)
@@ -260,6 +270,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       }
       // A symbol referenced only from tests must not read as unreferenced here either -- same reasoning as the single-spec path above. Flag-absent output is untouched: suppressed is always 0 then.
       lines.push(opts.excludeTests === true && suppressed > 0 ? `${key}: (no non-test references found; ${excludeTestsHiddenNote(suppressed)})` : `${key}: (no references found)`)
+      for (const reason of missReasons) lines.push(`  ${reason}`)
       continue
     }
     lines.push(`${key}:`)
@@ -355,6 +366,34 @@ function runRefsCrossFile(pairs: { file: string; symbol: string }[], opts: RefsO
   )
 }
 
+type ZeroRefsVerdict = { kind: 'unknown' | 'blind' | 'none'; message: string; partialNote?: string; rootDir: string }
+
+/** Why a name came back with no references and nothing was filtered away: it is not indexed, its language or kind is never traced, or it is indexed and unreferenced. Shared by the single form, which prints it as the error, and the multi-name form, which prints it under each such name. Resolved only once the query already came back empty. */
+function zeroRefsReason(symName: string, hasFile: boolean, queryOpts: { rootDir?: string | undefined }, defFileHint: string | undefined, opts: RefsOptions): ZeroRefsVerdict {
+  // Distinguish "not indexed at all" from "indexed, genuinely zero references" -- the latter keeps its message byte-identical (see unknownSymbolSuggestion's own doc comment for why this matters).
+  const rootDir = (hasFile ? queryOpts.rootDir : undefined) ?? opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() })
+  // Fetched as rows rather than as a bare existence count, because the defining file's LANGUAGE decides whether an empty result is an answer at all: parser.ts's REF_LANGUAGES walks call sites for nine tree-sitter languages only, and for a file outside that set the refs table is empty by construction.
+  const defRows = querySymbols({ name: symName, rootDir, limit: REF_BLIND_DEF_PROBE_LIMIT })
+  if (defRows.length === 0) return { kind: 'unknown', message: `Symbol not found: ${echoedValue(symName)}${unknownSymbolSuggestion(symName, rootDir)}`, rootDir }
+  // When EVERY file defining this name is in a language whose call sites are never indexed, "No references found" is a statement about token-goat's index that reads as a statement about the code, so say which it is.
+  const defPaths = defFileHint !== undefined ? [defFileHint] : defRows.map((r) => r.filePath)
+  const firstDefPath = defPaths[0]
+  if (firstDefPath !== undefined && defPaths.every((fp) => !isRefIndexedFile(fp))) {
+    return { kind: 'blind', message: refBlindLanguageNotice(symName, detectLanguageOfFile(firstDefPath), refsDisplayPath(firstDefPath)), rootDir }
+  }
+  // The kind half of the same gate, the one that fires in TypeScript, where an interface is annotated everywhere and referenced nowhere as a value.
+  const kindRows = defFileHint !== undefined ? querySymbols({ name: symName, filePath: defFileHint, rootDir, limit: REF_BLIND_DEF_PROBE_LIMIT }) : defRows
+  const kindVerdict = refBlindKindVerdict(kindRows)
+  if (kindVerdict.allBlind) return { kind: 'blind', message: refBlindKindNotice(symName, kindVerdict.blindKinds), rootDir }
+  // A partial answer presented as a whole one is the same defect as a refusal that was not needed: the other definitions were genuinely searched, so the message stands, but the ref-blind ones it cannot speak for are named rather than dropped.
+  return {
+    kind: 'none',
+    message: `No references found for ${echoedValue(symName)}`,
+    ...(kindVerdict.blindCount > 0 ? { partialNote: refBlindKindPartialNote(symName, kindVerdict.blindKinds, kindVerdict.blindCount, kindRows.length) } : {}),
+    rootDir,
+  }
+}
+
 /** Handle ``token-goat refs file::symbol``. */
 function runRefsSingle(opts: RefsOptions): number {
   const { file, symbol } = parseReadSpec(opts.spec)
@@ -388,33 +427,13 @@ function runRefsSingle(opts: RefsOptions): number {
       emitErr(formatCommandError(`No non-test references found for ${echoedValue(symName)} (${excludeTestsHiddenNote(suppressed)})`))
       return 1
     }
-    // Distinguish "not indexed at all" from "indexed, genuinely zero references" -- the latter keeps today's message byte-identical (see unknownSymbolSuggestion's own doc comment for why this matters). Resolved here rather than hoisted to the top of the function since it's only ever paid once the query already came back empty.
-    const rootDir = (symbol !== undefined ? queryOpts.rootDir : undefined) ?? opts.projectRoot ?? resolveProjectRoot({ project: process.cwd() })
-    // Fetched as rows rather than as a bare existence count, because the defining file's LANGUAGE decides whether an empty result is an answer at all: parser.ts's REF_LANGUAGES walks call sites for nine tree-sitter languages only, and for a file outside that set the refs table is empty by construction. Capped rather than unbounded -- this only needs to know whether every definition of the name sits in a ref-blind language, and a name with more definitions than this cap in a single project is not a case where one more row changes that verdict.
-    const defRows = querySymbols({ name: symName, rootDir, limit: REF_BLIND_DEF_PROBE_LIMIT })
-    if (defRows.length === 0) {
-      emitErr(formatCommandError(`Symbol not found: ${echoedValue(symName)}${unknownSymbolSuggestion(symName, rootDir)}`))
-      // Same empty-index note as the "No references found" branch below -- an empty project index makes EVERY symbol look unindexed, so this must still surface the real cause instead of leaving the caller staring at a suggestion-free "not found" for a project that was simply never indexed.
-      if (opts.json !== true && isIndexEmptyForProject(globalDbPath(), rootDir)) emitErr(emptyIndexMessage(rootDir))
-      return 1
-    }
-    // The honesty gate for Bug B: when EVERY file defining this name is in a language whose call sites are never indexed, "No references found" is a statement about token-goat's index that reads as a statement about the code, and agents delete code on the strength of it. Say which it is. Requires all definitions to be ref-blind: a name also defined in TypeScript has had its call sites genuinely searched, so the ordinary message is still the honest one there.
-    const defPaths = defFileHint !== undefined ? [defFileHint] : defRows.map((r) => r.filePath)
-    const firstDefPath = defPaths[0]
-    if (firstDefPath !== undefined && defPaths.every((fp) => !isRefIndexedFile(fp))) {
-      emitErr(formatCommandError(refBlindLanguageNotice(symName, detectLanguageOfFile(firstDefPath), refsDisplayPath(firstDefPath))))
-      return 1
-    }
-    // The kind half of the same gate, and the one that fires in TypeScript, where the language half correctly never does: `refs` on an interface returns "No references found" today no matter how many files annotate with it, because extractRefs walks value positions only. Checked after the language half so a symbol blind both ways gets the language message, which names a file and is the more actionable of the two. All-or-nothing, and exit 1, matching both the language gate and the ordinary empty result beside it.
-    const kindRows = defFileHint !== undefined ? querySymbols({ name: symName, filePath: defFileHint, rootDir, limit: REF_BLIND_DEF_PROBE_LIMIT }) : defRows
-    const kindVerdict = refBlindKindVerdict(kindRows)
-    if (kindVerdict.allBlind) {
-      emitErr(formatCommandError(refBlindKindNotice(symName, kindVerdict.blindKinds)))
-      return 1
-    }
-    emitErr(formatCommandError(`No references found for ${echoedValue(symName)}`))
-    // A partial answer presented as a whole one is the same defect as a refusal that was not needed: the other definitions were genuinely searched, so the message above stands, but the ref-blind ones it cannot speak for are named rather than dropped.
-    if (kindVerdict.blindCount > 0) emitErr(refBlindKindPartialNote(symName, kindVerdict.blindKinds, kindVerdict.blindCount, kindRows.length))
+    const verdict = zeroRefsReason(symName, symbol !== undefined, queryOpts, defFileHint, opts)
+    emitErr(formatCommandError(verdict.message))
+    // An empty project index makes EVERY symbol look unindexed, so the real cause is surfaced instead of leaving a suggestion-free "not found" for a project that was simply never indexed.
+    const { rootDir } = verdict
+    if (verdict.kind === 'unknown' && opts.json !== true && isIndexEmptyForProject(globalDbPath(), rootDir)) emitErr(emptyIndexMessage(rootDir))
+    if (verdict.kind !== 'none') return 1
+    if (verdict.partialNote !== undefined) emitErr(verdict.partialNote)
     // Only paid after the query already came back empty, and only in text mode -- this branch already emits plain prose regardless of --json (there's no separate opts.json check here), so there's no JSON envelope to protect either way.
     if (opts.json !== true) {
       const indexNote = isIndexEmptyForProject(globalDbPath(), rootDir) ? emptyIndexMessage(rootDir) : indexCoverageLine(globalDbPath(), rootDir)
@@ -512,7 +531,7 @@ function topFilesJsonPayload(refs: RefEntry[], topN: number): RefsTopJsonEntry {
   return { fileCounts: shown.map((g) => ({ ...g, file: refsDisplayPath(g.file), ...(fileIsGone(g.file) ? { deleted: true } : {}) })), totalFiles: grouped.length, totalRefs: refs.length, shown: shown.length }
 }
 
-type RefsJsonEntry = { items: RefEntry[]; truncated: boolean; totalCount: number } | RefsTopJsonEntry
+type RefsJsonEntry = { items: RefEntry[]; truncated: boolean; totalCount: number; reason?: string } | RefsTopJsonEntry
 
 function renderCallerGroups(refs: RefEntry[], contextLines = 0): string[] {
   const byFile = new Map<string, RefEntry[]>()

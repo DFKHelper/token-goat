@@ -7556,12 +7556,13 @@ describe('runRefs — multi-symbol merged references (#89 gap A)', () => {
   // HAND-DERIVED: an exit 1 is a failure, so its reason goes to stderr as one token-goat: error, the way the single-symbol miss and writeCommandFailure's text mode report it; stdout carrying the reason under exit 1 was the defect.
   it('returns exit 1 when no symbol in a multi-spec has any references, with the reason on stderr and nothing on stdout', () => {
     mockQueryRefs.mockReturnValue([])
+    mockQuerySymbols.mockReturnValue([])
     const { stdout, stderr } = capture(() => {
       const code = runRefs({ spec: 'nope1,nope2' })
       expect(code).toBe(1)
     })
     expect(stdout).toBe('')
-    expect(stderr).toBe('token-goat: nope1: (no references found)\nnope2: (no references found)\n')
+    expect(stderr).toBe('token-goat: nope1: (no references found)\n  Symbol not found: "nope1"\nnope2: (no references found)\n  Symbol not found: "nope2"\n')
   })
 
   // HAND-DERIVED: the cross-file pair form renders through the same loop, so an all-miss there fails the same way.
@@ -7574,6 +7575,29 @@ describe('runRefs — multi-symbol merged references (#89 gap A)', () => {
     expect(stdout).toBe('')
     expect(stderr.startsWith('token-goat: ')).toBe(true)
     expect(stderr).toContain('nope2: (no references found)')
+  })
+
+  // HAND-DERIVED: each zero-result name in a multi-name refs gives the single form's reason for it.
+  it('gives each zero-result name in a multi-name refs the reason the single form gives', () => {
+    mockQueryRefs.mockReturnValue([])
+    mockQuerySymbols.mockReturnValue([])
+    const { stderr } = capture(() => {
+      runRefs({ spec: 'nope1,nope2' })
+    })
+    expect(stderr).toContain('nope1: (no references found)')
+    expect(stderr).toContain('Symbol not found: "nope1"')
+    expect(stderr).toContain('Symbol not found: "nope2"')
+  })
+
+  // HAND-DERIVED: under --json each zero-result name carries its reason as a field.
+  it('carries the reason for each zero-result name as a field under --json', () => {
+    mockQueryRefs.mockReturnValue([])
+    mockQuerySymbols.mockReturnValue([])
+    const { stdout } = capture(() => {
+      runRefs({ spec: 'nope1,nope2', json: true })
+    })
+    const parsed = JSON.parse(stdout) as Record<string, { reason?: string }>
+    expect(parsed.nope1?.reason).toContain('Symbol not found: "nope1"')
   })
 
   // HAND-DERIVED: under --json the per-symbol map stays the stdout answer so it still parses, as writeCommandFailure's --json mode keeps its body there.
@@ -7656,7 +7680,7 @@ describe('runRefs — cross-file multi-spec (a.ts::x,b.ts::y)', () => {
       const code = runRefs({ spec: 'src/read_commands.ts::runSection,src/install.ts::installHooks' })
       expect(code).toBe(0)
     })
-    expect(stdout).not.toContain('No references found')
+    expect(stdout).not.toContain('No references found for "installHooks"')
     expect(stdout).not.toContain('installHooks: (no references found)')
     expect(stdout).toContain('installHooks:')
     expect(stdout).toContain('src/cli.ts:491: installHooks()')

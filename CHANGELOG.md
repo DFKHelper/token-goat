@@ -57,6 +57,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **`refs "a,b"` gives each name without references the reason `refs "a"` gives.** The reasons are an unknown symbol, a language or kind that is not traced, or an indexed symbol with no callers, in the text and as a `reason` field under `--json`; the exit code is unchanged, and a name whose references `--grep` or `--exclude-tests` hid still prints its own notice.
+
 - **The project map leaves out files a host Read rule denies, including a map saved before the rule was added.** A denied file's symbols and its recent-file line are dropped from `map` and from the spawn briefing, and the symbol list is refilled from allowed files. Files the rules do not deny are still listed as before.
 - **An agent spawn no longer waits on a project map build.** The background worker rebuilds the saved map only while no foreground turn runs. The briefing says how old the map is.
 - **The spawn briefing skips the project map for a network folder given as a UNC path.** A network folder mapped to a drive letter is not detected.
