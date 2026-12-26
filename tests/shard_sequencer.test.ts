@@ -64,7 +64,7 @@ describe('no file dropped or doubled', () => {
   })
 
   for (const [label, table] of tables) {
-    for (const count of [6, 12, 16]) {
+    for (const count of [6, 10, 16]) {
       it(`covers the list exactly once over ${count} shards with ${label}`, () => {
         const got: string[] = []
         for (let index = 1; index <= count; index++) got.push(...namesOf(specsForShard(realSpecs, ROOT, index, count, table)))
