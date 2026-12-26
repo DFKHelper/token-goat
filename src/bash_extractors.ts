@@ -147,8 +147,8 @@ function commandChangesShell(words: string[]): boolean {
   const head = words[0]!.toLowerCase()
   // `exec>file` with no space is one word: the redirection still rebinds the shell's own descriptor.
   if (/^exec\d*[<>&]/.test(head)) return true
-  // `exec` changes the shell only through a redirection such as `exec 3>file`; `exec npm test` replaces the child.
-  if (head === 'exec') return words.length > 1 && /^\d*[<>&]/.test(words[1]!)
+  // `exec` changes the shell via a redirect only (`exec {fd}>f`); `exec npm test` replaces the child.
+  if (head === 'exec') return words.length > 1 && /^(?:\d+|\{[A-Za-z_]\w*\})?[<>&]/.test(words[1]!)
   // `command` and `builtin` run their operand in this shell, so they count only when the operand does.
   if (head === 'command' || head === 'builtin') {
     const operand = words.slice(1)

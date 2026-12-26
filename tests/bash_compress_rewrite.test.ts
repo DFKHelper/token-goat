@@ -209,6 +209,10 @@ describe('preBashHandler: compression rewrite', () => {
     'exec 3<in && npm test',
     'exec >>log && npm test',
     'exec>>log; npm test',
+    'exec {fd}>file',
+    'exec {fd}<in && npm test',
+    'exec {fd}>>log; npm test',
+    'exec {fd}<>file && npm test',
   ])('classifies a line whose shell state would die with the wrapper as state: %s', (line) => {
     expect(hasShellStateStatement(line)).toBe(true)
   })
@@ -227,6 +231,9 @@ describe('preBashHandler: compression rewrite', () => {
     'command -v cd',
     'node exec>file',
     'docker exec x ls',
+    'exec {a,b}>file',
+    'exec {1x}>file',
+    'exec {fd} npm test',
   ])(
     'classifies a line with no shell state change as no state: %s',
     (line) => {
