@@ -740,6 +740,27 @@ describe('trace command', () => {
     expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
   })
 
+  // A trace file saved as UTF-16LE with a byte-order mark is decoded, not read as UTF-8 bytes with NULs between every character.
+  it('reads a trace file saved as UTF-16LE with a byte-order mark', async () => {
+    const file = path.join(tmpDir, 'utf16_trace.txt')
+    const text = 'Traceback (most recent call last):\n  File "main.py", line 3, in <module>\n    run()\nValueError: boom\n'
+    fs.writeFileSync(file, Buffer.from(`\uFEFF${text}`, 'utf16le'))
+    const r = await run(['trace', file, '--json'], { cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'main.py', lineNo: 3 }])
+    expect(parsed.tracebacks[0]?.exception).toBe('ValueError: boom')
+  })
+
+  it('folds a log file saved as UTF-16LE with a byte-order mark', async () => {
+    const file = path.join(tmpDir, 'utf16_log.txt')
+    fs.writeFileSync(file, Buffer.from(`\uFEFF${'connecting to the cache\n'.repeat(3)}done\n`, 'utf16le'))
+    const r = await run(['logfold', file], { cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('connecting to the cache  (x3)')
+    expect(r.stdout).toContain('done')
+  })
+
   // The elision notice is a plain-text-renderer concern only; --json is frozen this cycle, so the payload must stay byte-identical to what the same input produced before the notice existed.
   it('leaves --json output unchanged when --keep truncates', async () => {
     const r = await run(['trace', '--keep', '2', '--json'], { input: SIX_PROJECT_FRAMES, cwd: tmpDir })

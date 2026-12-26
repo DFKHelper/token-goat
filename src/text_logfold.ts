@@ -3,7 +3,7 @@ import { redactReadText } from './fence_cap.js'
 import { FILTERS } from './filters.js'
 import { assertReadAllowed } from './read_deny.js'
 import { displaySafeText, displaySafeJson } from './paths.js'
-import { requireNonNegativeStrictInt } from './util.js'
+import { decodeSource, requireNonNegativeStrictInt } from './util.js'
 
 const VOLATILE_SUBS: Array<{ re: RegExp; placeholder: string }> = [
   { re: /\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, placeholder: '[HH:MM:SS]' },
@@ -79,9 +79,9 @@ function applyFiltersAndFold(lines: string[], noNormalize: boolean, foldRepeats:
 function readInput(src: string | undefined): string {
   if (src !== undefined) {
     assertReadAllowed(src)
-    return fs.readFileSync(src, 'utf8')
+    return decodeSource(fs.readFileSync(src))
   }
-  return fs.readFileSync(0, 'utf8')
+  return decodeSource(fs.readFileSync(0))
 }
 
 function splitLines(text: string): string[] {

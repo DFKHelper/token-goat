@@ -1,3 +1,7 @@
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 import {
   buildTranscriptOutline,
@@ -5,6 +9,7 @@ import {
   formatTimestamp,
   parseSliceOptions,
   parseTranscript,
+  readTranscript,
   sliceTranscript,
 } from '../src/transcript_extract.js'
 
@@ -40,6 +45,17 @@ describe('parseTranscript', () => {
     expect(cues[0]?.startSeconds).toBe(1)
     expect(cues[0]?.endSeconds).toBe(5)
     expect(cues[2]?.startSeconds).toBe(300)
+  })
+
+  it('reads a transcript file saved as UTF-16LE with a byte-order mark', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-transcript-utf16-'))
+    try {
+      const file = path.join(dir, 'talk.vtt')
+      fs.writeFileSync(file, Buffer.from(`\uFEFF${VTT}`, 'utf16le'))
+      expect(readTranscript(file)).toEqual(parseTranscript(VTT))
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('reads the speaker from a <v> tag carrying more than one class name', () => {

@@ -8,7 +8,7 @@ import { redactReadJson, redactReadText } from './fence_cap.js'
 import { canonicalize } from './project.js'
 import { resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatSymbolLocation } from './indexed_source.js'
-import { countNoun, foldPath, requireNonNegativeStrictInt } from './util.js'
+import { countNoun, decodeSource, foldPath, requireNonNegativeStrictInt } from './util.js'
 import { filteredSubject } from './filter_notice.js'
 import { assertReadAllowed } from './read_deny.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -35,9 +35,9 @@ interface TraceParseResult {
 function readInput(src: string | undefined): string {
   if (src !== undefined) {
     assertReadAllowed(src)
-    return fs.readFileSync(src, 'utf8')
+    return decodeSource(fs.readFileSync(src))
   }
-  return fs.readFileSync(0, 'utf8')
+  return decodeSource(fs.readFileSync(0))
 }
 
 function splitLines(text: string): string[] {

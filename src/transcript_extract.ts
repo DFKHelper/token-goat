@@ -2,6 +2,7 @@
 
 import * as fs from 'node:fs'
 import { compileGuardedRegex } from './regex_guard.js'
+import { decodeSource } from './util.js'
 
 export interface TranscriptCue {
   index: number
@@ -80,7 +81,7 @@ export function parseTranscript(content: string): TranscriptCue[] {
 }
 
 export function readTranscript(filePath: string): TranscriptCue[] {
-  const content = fs.readFileSync(filePath, 'utf8')
+  const content = decodeSource(fs.readFileSync(filePath))
   return parseTranscript(content)
 }
 
