@@ -160,7 +160,8 @@ describe('Copilot CLI hook entries by owner set', () => {
     const config = JSON.parse(fs.readFileSync(copilotCliConfigPath(), 'utf8')) as { hooks: Record<string, HookEntry[]> }
     for (const entries of Object.values(config.hooks)) {
       const entry = entries[0]
-      if (entry?.args !== undefined) entry.args = [...entry.args, 'altered']
+      // The guard text is the -c script on POSIX, where a trailing word is only one more hook argument, and the final `exit 0` on Windows.
+      if (entry?.args !== undefined) entry.args = process.platform === 'win32' ? [...entry.args.slice(0, -1), '1'] : entry.args.map((word, i) => (i === 1 ? word + ' ' : word))
     }
     fs.writeFileSync(copilotCliConfigPath(), JSON.stringify(config, null, 2) + '\n')
     expect(wiredCopilotHookWords().some((e) => e.guarded === true)).toBe(false)
