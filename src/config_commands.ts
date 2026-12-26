@@ -88,7 +88,11 @@ function mutatePersistedConfig<T>(
     return outcome
   }
   // Same reasoning and value as session_store.ts's saveSessionState (see LOCK_WAIT_MS_HARDENED's docstring in util.ts): the default withFileLock budget can plausibly be missed under real machine load with no lock holder actually stuck, and falling back to an unprotected write on that miss would reintroduce the exact clobber this lock exists to prevent.
-  const lockResult = withFileLock(lockPath, applyUnderLock, { waitMs: LOCK_WAIT_MS_HARDENED })
+  let heldByAnother = false
+  const lockResult = withFileLock(lockPath, applyUnderLock, { waitMs: LOCK_WAIT_MS_HARDENED, onContended: () => { heldByAnother = true } })
+  if (lockResult === undefined && heldByAnother) {
+    throw new CliError(`${displaySafeText(opts.label)}: another token-goat process is changing settings; nothing was changed. Run this again once it finishes.`)
+  }
   const outcome = lockResult === undefined ? applyUnderLock() : lockResult
   invalidateConfigCache()
   return outcome.result
