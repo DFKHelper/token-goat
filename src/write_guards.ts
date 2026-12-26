@@ -558,12 +558,35 @@ function stdinMessageIn(args: string): { text: string; start: number } {
   return { text: args.slice(newline + 1), start: newline + 1 }
 }
 
+/** Every git commit invocation in a line, each judged on its own arguments. */
+const GIT_COMMIT_INVOCATIONS = new RegExp(GIT_COMMIT_INVOCATION.source, 'gi')
+
 /** Find a model identifier in an explicit `git commit` message: -m/--message/--trailer arguments, or the stdin message of -F -. */
 export function findCommitMessageViolation(command: string): SafetyViolation | null {
-  const invocation = GIT_COMMIT_INVOCATION.exec(command)
-  if (invocation === null) return null
-  const argsStart = (invocation.index ?? 0) + invocation[0].length
-  const args = command.slice(argsStart)
+  let prose: SafetyViolation | null = null
+  for (const invocation of command.matchAll(GIT_COMMIT_INVOCATIONS)) {
+    const found = commitMessageViolationAt(command, (invocation.index ?? 0) + invocation[0].length)
+    if (found === null) continue
+    if (found.trailer) return found.violation
+    prose ??= found.violation
+  }
+  return prose
+}
+
+/** One git command's own arguments: up to the first unquoted separator, or the whole tail after a heredoc. */
+function ownSimpleCommandArgs(rest: string): string {
+  if (HEREDOC_OPENER.test(rest)) return rest
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest.charAt(i)
+    if (c === '"' || c === "'" || c === '`' || (c === '$' && rest.charAt(i + 1) === '(')) i = spanEnd(rest, i) - 1
+    else if (';&|()\n'.includes(c)) return rest.slice(0, i)
+  }
+  return rest
+}
+
+/** The first model identifier in one git commit's message arguments, and whether it is a trailer. */
+function commitMessageViolationAt(command: string, argsStart: number): { violation: SafetyViolation; trailer: boolean } | null {
+  const args = ownSimpleCommandArgs(command.slice(argsStart))
   const messages: Array<{ text: string; start: number; trailerOption: boolean }> = []
   for (const match of args.matchAll(GIT_MESSAGE_ARGUMENT)) {
     const message = match[2] ?? match[3] ?? match[4]
@@ -572,13 +595,13 @@ export function findCommitMessageViolation(command: string): SafetyViolation | n
     messages.push({ text: message, start: (match.index ?? 0) + Math.max(0, messageStart), trailerOption: (match[1] ?? '').toLowerCase() === '--trailer' })
   }
   if (GIT_MESSAGE_FROM_STDIN.test(args)) messages.push({ ...stdinMessageIn(args), trailerOption: false })
-  let prose: SafetyViolation | null = null
+  let prose: { violation: SafetyViolation; trailer: boolean } | null = null
   for (const message of messages) {
     const mention = commitMentionIn(message.text, message.trailerOption)
     if (mention === null) continue
     const offset = argsStart + message.start + mention.index
-    if (mention.trailer) return commitModelViolation(command, offset, mention.token, true)
-    if (prose === null) prose = commitModelViolation(command, offset, mention.token, false)
+    if (mention.trailer) return { violation: commitModelViolation(command, offset, mention.token, true), trailer: true }
+    if (prose === null) prose = { violation: commitModelViolation(command, offset, mention.token, false), trailer: false }
   }
   return prose
 }

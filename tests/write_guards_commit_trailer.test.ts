@@ -37,3 +37,32 @@ describe('a model name on a commit trailer, in every message-option shape', () =
     expect(findCommitMessageViolation("git commit -F - <<'EOF'\nfeat: x\nEOF\ngit push origin claude-sonnet-4")).toBeNull()
   })
 })
+
+describe('a -m of another command after the git commit is not its message', () => {
+  // HAND-DERIVED: shell forms the brief names; each git commit is judged on its own simple command.
+  const allowed: Array<[string, string]> = [
+    ['an llm -m after &&', 'git commit -m "x" && llm -m gpt-4o hi'],
+    ['a tee -m after a pipe', 'git commit -m "x" | tee -m gpt-4o'],
+    ['an echo --trailer after ;', 'git commit -m "x"; echo --trailer gpt-4o'],
+  ]
+  for (const [shape, command] of allowed) {
+    it(`allows ${shape}`, () => {
+      expect(findCommitMessageViolation(command)).toBeNull()
+    })
+  }
+
+  const refused: Array<[string, string]> = [
+    ['a second -m in the same commit', 'git commit -m "x" -m "gpt-4o"'],
+    ['-am with a model in prose', 'git commit -am "fix gpt-4o"'],
+    ['--message= with a model in prose', 'git commit --message="gpt-4o"'],
+    ['a quoted message holding &&', 'git commit -m "x && gpt-4o"'],
+    ['a quoted message holding ; and |', 'git commit -m "x; gpt-4o | y"'],
+    ['a second git commit later in the line', 'git commit -m "x" && git commit -m "gpt-4o"'],
+    ['a trailer on a second git commit', `git commit -m "x" && git commit --trailer "${TRAILER}"`],
+  ]
+  for (const [shape, command] of refused) {
+    it(`still refuses ${shape}`, () => {
+      expect(findCommitMessageViolation(command)).not.toBeNull()
+    })
+  }
+})
