@@ -565,7 +565,7 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "notes.ts": {
-    "reads": 2,
+    "reads": 4,
     "accessors": 3,
     "reason": "count only: the note body and the bytes of a symbol-less file are hashed into a staleness fingerprint and never printed"
   },

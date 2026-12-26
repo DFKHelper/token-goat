@@ -1,5 +1,6 @@
 /** Architecture-notes storage layer. The `notes` table (schema in db.ts) holds free-text Markdown notes attached either to a whole file or to one specific indexed symbol within it, plus a fingerprint captured at write time of exactly what the note describes. This module owns the raw SQL and row-shape translation for that table -- the same role index_reader.ts plays for symbols/refs -- so CLI-facing command handlers (note-add in cli.ts, note-get/note-list in read_commands.ts) never touch raw rows or SQL directly. Staleness detection (isNoteStale) is the mechanical half of the feature: it recomputes the same fingerprint against the CURRENT index and compares. It never mutates or deletes a note -- a note whose fingerprint no longer matches is only flagged (via `note-list --stale-only`), never silently rewritten or discarded, so a human/agent decides whether the stale prose is still worth keeping. */
 
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { globalDbPath } from './constants.js'
 import { getDb } from './db.js'
@@ -129,18 +130,43 @@ export function symbolNamesInFile(filePath: string, dbPath: string = globalDbPat
   return [...new Set(symbols.map((s) => s.name))].sort()
 }
 
+/** Chunk size for digesting a whole file: bounded memory, whatever the file's size. */
+const WHOLE_FILE_READ_CHUNK_BYTES = 64 * 1024
+
+/** Never equal to a hex digest, so a note fingerprinted on a non-regular path reads as stale once that path changes. */
+const NON_REGULAR_FILE_FINGERPRINT = 'not-a-regular-file'
+
+/** SHA-256 of a regular file's bytes, streamed in chunks. A FIFO or device is never read: an open with O_NONBLOCK returns at once and fstat refuses it. */
+function fingerprintWholeFile(filePath: string): string {
+  let fd: number
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+  } catch {
+    return NON_REGULAR_FILE_FINGERPRINT
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) return NON_REGULAR_FILE_FINGERPRINT
+    const hash = createHash('sha256')
+    const chunk = Buffer.alloc(WHOLE_FILE_READ_CHUNK_BYTES)
+    let n = fs.readSync(fd, chunk, 0, chunk.length, null)
+    while (n > 0) {
+      hash.update(chunk.subarray(0, n))
+      n = fs.readSync(fd, chunk, 0, chunk.length, null)
+    }
+    return hash.digest('hex')
+  } catch {
+    return NON_REGULAR_FILE_FINGERPRINT
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 /** Fingerprint anchor for a whole-file note: a digest of every currently indexed symbol's name/kind/line-range for `filePath`, sorted for determinism. Adding, removing, or moving any symbol in the file changes this digest even when no single symbol's own body changed -- that is the "did the code shift under this note" signal a file-scoped note is checked against. */
 export function computeFileFingerprint(filePath: string, dbPath: string = globalDbPath()): string {
   // Unbounded (-1), not a finite cap: same bare-filePath-query shape as symbolNamesInFile above, and a truncated manifest would make a symbol added or moved past the cutoff invisible to the fingerprint, so a genuinely-stale note would report as fresh.
   const symbols = querySymbols({ filePath, limit: -1 }, dbPath)
   // No symbols means an empty manifest that never changes, so digest the bytes instead or a rewrite would leave the note fresh.
-  if (symbols.length === 0) {
-    try {
-      return fingerprintContent(fs.readFileSync(filePath))
-    } catch {
-      return fingerprintContent('')
-    }
-  }
+  if (symbols.length === 0) return fingerprintWholeFile(filePath)
   const manifest = symbols
     .map((s) => `${s.name}:${s.kind}:${s.lineStart}-${s.lineEnd}`)
     .sort()

@@ -205,6 +205,39 @@ describe('computeFileFingerprint / computeSymbolFingerprint', () => {
     expect(computeFileFingerprint(file, dbPath)).not.toBe(fp1)
   })
 
+  // A multi-chunk file must digest to the same value as its whole bytes, so notes saved before chunked hashing stay fresh.
+  it('digests a file larger than one read chunk to the same value as its whole content', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-notes-src-'))
+    tmpDirs.push(dir)
+    const file = path.join(dir, 'big.txt')
+    const content = Buffer.alloc(3 * 1024 * 1024 + 17)
+    for (let i = 0; i < content.length; i++) content[i] = (i * 31) % 256
+    fs.writeFileSync(file, content)
+    expect(computeFileFingerprint(file, tmpDbPath())).toBe(fingerprintContent(content))
+  })
+
+  // Two same-size rewrites that share one mtime must still differ: the digest is over content, never over size and time.
+  it('digests two same-size rewrites at one mtime to different values', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-notes-src-'))
+    tmpDirs.push(dir)
+    const file = path.join(dir, 'same.txt')
+    const dbPath = tmpDbPath()
+    const mtime = new Date('2020-01-01T00:00:00Z')
+    fs.writeFileSync(file, 'aaaa\n')
+    fs.utimesSync(file, mtime, mtime)
+    const fp1 = computeFileFingerprint(file, dbPath)
+    fs.writeFileSync(file, 'bbbb\n')
+    fs.utimesSync(file, mtime, mtime)
+    expect(computeFileFingerprint(file, dbPath)).not.toBe(fp1)
+  })
+
+  // A directory is not a file we can read, so it must not digest like an empty file that a note could have recorded.
+  it('does not digest a directory like an empty file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-notes-src-'))
+    tmpDirs.push(dir)
+    expect(computeFileFingerprint(dir, tmpDbPath())).not.toBe(fingerprintContent(''))
+  })
+
   it('changes when a symbol past the old 1,000,000-row cap is removed (HAND-DERIVED: 1,000,001 generated symbols, one past the removed limit)', () => {
     const dbPath = tmpDbPath()
     seedManySymbols(dbPath, 'a.ts', 1_000_001)

@@ -5,9 +5,13 @@ import * as path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
+import { execFileSync } from 'node:child_process'
+
 import { normalizePath } from '../src/paths.js'
+
 import type { RunResult } from './helpers/bundle.js'
 import { runBatched, stopBatchCli } from './helpers/batch-cli.js'
+import { runBundle } from './helpers/bundle.js'
 
 function b64(s: string): string {
   return Buffer.from(s, 'utf8').toString('base64')
@@ -17,6 +21,21 @@ function b64(s: string): string {
 async function runCli(args: string[]): Promise<RunResult> {
   return runBatched(args)
 }
+
+// A FIFO read with no writer blocks forever, so the bundle runs under spawnSync's timeout: a hang fails here rather than stalling the suite.
+describe('note-add on a non-regular path', () => {
+  it.skipIf(process.platform === 'win32')('returns instead of blocking when the path is a FIFO', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-note-fifo-'))
+    try {
+      const fifo = path.join(dir, 'pipe')
+      execFileSync('mkfifo', [fifo])
+      const r = runBundle(['note-add', fifo, '--content-b64', b64('x')], { timeout: 20000 })
+      expect(r.status).toBe(0)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30000)
+})
 
 describe('note-add / note-get / note-list', () => {
   afterAll(stopBatchCli)
