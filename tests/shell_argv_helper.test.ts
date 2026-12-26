@@ -559,6 +559,14 @@ describe.skipIf(POSIX_SH === null)('shRunAll', () => {
     expect(failure, 'the failure does not name the signal that ended the reap shell').toMatch(/SIGHUP/)
   })
 
+  // Provenance: HAND-DERIVED, the step name is the one this script writes; the silent stand-in below is a stall on a named step, and the 1 s silence bound is passed in so the row does not wait out the 60 s limit.
+  it('names the step a cleanup was on when it is ended for silence', () => {
+    const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+    const failure = reapOwned(sh, token, 'printf "%s\\n" "owned scan" >"$TG_REAP_STEP"; exec sleep 30', 20)
+    expect(failure, 'a silent cleanup was not reported as ended').toMatch(/printed nothing/)
+    expect(failure, 'the ended cleanup did not name the step it was on').toMatch(/on step: owned scan/)
+  })
+
   // Provenance: CAPTURE, the w143b run of the fixture row "names the kill when the shell is ended before every command ran": its outer shell was ended, its chunk subshell and FIFO reader survived holding the output pipe, the worker waited for a close event that never came, and vitest hung in the synchronous call. This row makes a shell exit while a background grandchild holds its output, and asserts the run returns and that grandchild is ended.
   it('returns a run whose shell exited while a grandchild still held its output, and ends that grandchild', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-shheld-'))
