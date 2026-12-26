@@ -23,7 +23,7 @@ function extractToolResponse(raw: Record<string, unknown>): string {
   return field !== '' ? field : hermesResultsBody(raw);
 }
 
-/** The page text of a Hermes web_extract result, `{"results":[{url,title,content,error}]}`. One entry yields its `content` alone; with none it is named as one of several, so the host's title, url and error never pass through unfenced. Several entries are each named: `url - title` above a page's content, or `url failed: error` for a page with none. FORMAT-DERIVED from Hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results. */
+/** The page text of a Hermes web_extract result, `{"results":[{url,title,content,error}]}`. One entry yields its `content` alone; with none it is named with its error, so the host's title, url and error never pass through unfenced. Several entries are each named: `url - title` above a page's content, or `url - title failed: error` for a page with none, where the error is the host's reason or `no content`. FORMAT-DERIVED from Hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results. */
 function hermesResultsBody(raw: Record<string, unknown>): string {
   const resp = raw['tool_response'];
   if (resp === null || typeof resp !== 'object') return '';
