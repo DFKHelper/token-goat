@@ -61,3 +61,44 @@ describe('a container under a key whose last word is not a credential stays read
     })
   }
 })
+
+// A number that is the value of a key at any depth inside a secret container is hidden, while the literals true, false and null stay.
+describe('a number under a key inside a secret container is hidden', () => {
+  it('hides a number under a key nested in a secret-named object', () => {
+    const { text, count } = redactSerializedJson('{"secrets":{"pin":4921}}')
+    expect(text).not.toContain('4921')
+    expect(count).toBeGreaterThan(0)
+    expect(() => JSON.parse(text)).not.toThrow()
+  })
+
+  it('hides a number at depth beneath a secret-named object', () => {
+    const { text } = redactSerializedJson('{"password":{"value":12345}}')
+    expect(text).not.toContain('12345')
+    expect(() => JSON.parse(text)).not.toThrow()
+  })
+
+  it('hides a number under a key inside an object inside a list under a secret key', () => {
+    const { text } = redactSerializedJson('{"secrets":[{"a":{"code":77}}]}')
+    expect(text).not.toContain('77')
+    expect(() => JSON.parse(text)).not.toThrow()
+  })
+
+  it('keeps true, false and null under a key inside a secret container', () => {
+    const { text } = redactSerializedJson('{"secrets":{"enabled":true,"off":false,"none":null}}')
+    expect(text).toContain('"enabled":true')
+    expect(text).toContain('"off":false')
+    expect(text).toContain('"none":null')
+  })
+
+  for (const key of READABLE_CONTAINER_KEYS) {
+    it(`keeps a number under a key inside ${key} readable in a JSON document`, () => {
+      const { text } = redactSerializedJson(JSON.stringify({ [key]: { value: 12345 } }))
+      expect(text).toContain('12345')
+    })
+  }
+
+  it('keeps a number under a key outside any secret container readable', () => {
+    const { text } = redactSerializedJson('{"count":{"value":4921}}')
+    expect(text).toContain('4921')
+  })
+})

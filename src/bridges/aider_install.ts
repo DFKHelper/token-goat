@@ -2,8 +2,9 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock } from '../util.js'
+import { stripDelimitedBlock, upsertDelimitedBlock } from '../util.js'
 import { readUserConfigFile } from '../util_config.js'
+import { recordCreatedBy, removeCreatedIfEmpty } from './created_configs.js'
 import { buildGuidanceBlock } from './guidance_block.js'
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js'
 
@@ -71,7 +72,7 @@ function installAiderScoped(options: AiderScopeOptions = {}): AiderInstallResult
 
   const alreadyInstalled = isAiderInstalled(options)
   // Refreshes the block on a reinstall; upsertDelimitedBlock writes nothing when the block is already current.
-  upsertDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END, buildAiderGuidanceBlock())
+  recordCreatedBy([conventionsPath], () => upsertDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END, buildAiderGuidanceBlock()))
 
   return {
     conventionsPath,
@@ -102,13 +103,8 @@ function uninstallAiderScoped(options: AiderScopeOptions = {}): boolean {
   const removed = stripDelimitedBlock(conventionsPath, AIDER_CONVENTIONS_BEGIN, AIDER_CONVENTIONS_END)
   if (!removed) return false
 
-  try {
-    if (fs.existsSync(conventionsPath) && readUserConfigFile(conventionsPath).trim().length === 0) {
-      removeFileInScope(conventionsPath)
-    }
-  } catch {
-    // Ignore cleanup error
-  }
+  // Deleted only when this machine's install created the file and nothing but whitespace is left; a file the user already had stays.
+  removeCreatedIfEmpty(conventionsPath)
   return true
 }
 

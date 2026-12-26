@@ -717,11 +717,11 @@ export async function cmdUninstall(opts: {
     { flag: opts.visualstudio === true, run: () => uninstallVisualStudio({ project: opts.project === true }), label: 'Visual Studio MCP integration' },
     { flag: opts.zed === true, run: uninstallZed, label: 'Zed MCP context-server integration' },
     { flag: opts.cursor === true, run: () => uninstallCursor({ project: opts.project === true }), label: 'Cursor MCP integration' },
-    { flag: opts.jetbrains === true, run: () => uninstallJetbrains({ project: opts.project === true }), label: 'JetBrains MCP integration' },
+    { flag: opts.jetbrains === true, run: () => uninstallJetbrains({ project: opts.project === true }), label: 'JetBrains MCP integration', failure: 'report' },
     { flag: opts.neovim === true, run: () => uninstallNeovim({ project: opts.project === true }), label: 'Neovim Lua integration' },
     { flag: opts.aider === true, run: () => uninstallAider({ project: opts.project === true }), label: 'Aider coding conventions' },
   ]
-  // Hermes, OpenClaw and Grok are reported, not aborted: a refused rewrite must not stop the rest of the uninstall. Other removals still throw.
+  // Hermes, OpenClaw, Grok and JetBrains are reported, not aborted: a refused rewrite must not stop the rest of the uninstall. Other removals still throw.
   for (const removal of removals) {
     if (!removal.flag) continue
     let removed = false

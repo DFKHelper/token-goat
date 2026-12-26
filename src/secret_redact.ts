@@ -569,6 +569,10 @@ export function redactSerializedJson(
     } else if (inScope && stringValue !== undefined) {
       count++
       text += found[0].slice(0, -stringValue.length) + quote + '[REDACTED:generic_secret_assignment]' + quote
+    } else if (inScope && scalarValue !== undefined && /^-?\d/.test(scalarValue)) {
+      // A number is a JSON scalar that starts with a digit or a minus sign; true, false and null are left as written.
+      count++
+      text += found[0].slice(0, -scalarValue.length) + quote + '[REDACTED:generic_secret_assignment]' + quote
     } else if (embedded !== undefined) {
       count += embedded.count
       text += found[0].slice(0, -(stringValue ?? '').length) + quote + embedded.text + quote
