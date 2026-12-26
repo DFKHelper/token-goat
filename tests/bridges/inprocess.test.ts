@@ -80,6 +80,9 @@ function setupPoisonedEntryWithRealHookLib(_cwd: string): { entryPath: string; m
 function makeEnvFixture(cwd: string): string {
   const envPath = join(cwd, '.env')
   writeFileSync(envPath, 'FOO=bar\n', 'utf8')
+  // Aged past the two-second tick so the first read is not racy: a file written moments before its first read counts as changed.
+  const old = new Date(Date.now() - 60 * 1000)
+  utimesSync(envPath, old, old)
   return envPath
 }
 
