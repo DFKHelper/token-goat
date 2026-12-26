@@ -148,14 +148,18 @@ function testSources(dir: string, out: string[] = []): string[] {
   return out
 }
 
+let liveSitesCache: Site[] | undefined
+/** Every site under tests/, scanned once and shared: each row below asks for the whole list, and a sweep per row parsed the same ~2100 scripts three times. */
 function liveSites(): Site[] {
+  if (liveSitesCache !== undefined) return liveSitesCache
   const files = pinnedPopulation({
     what: 'script files under tests/',
     items: testSources(TESTS).map((f) => path.relative(TESTS, f).split(path.sep).join('/')),
     floor: 400,
     mustInclude: ['session_persistence_e2e.test.ts', 'setup/isolate-home.ts', 'helpers/sqlite_busy_trace.ts', 'guards/a_spawn_env_never_replaces_node_options.test.ts'],
   })
-  return files.flatMap((rel) => scanSource(readFileSync(path.join(TESTS, rel), 'utf8'), `tests/${rel}`))
+  liveSitesCache = files.flatMap((rel) => scanSource(readFileSync(path.join(TESTS, rel), 'utf8'), `tests/${rel}`))
+  return liveSitesCache
 }
 
 describe('a spawn env that sets NODE_OPTIONS keeps the inherited value', () => {
