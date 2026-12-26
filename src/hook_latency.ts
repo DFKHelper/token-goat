@@ -41,8 +41,10 @@ export interface HookLatencyRow {
 }
 
 /** Per-(event, harness, tool) latency: count, median, p95, max, recency, worst p95 first. Never throws. */
-export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string, nowTs: number = Math.floor(Date.now() / 1000)): HookLatencyRow[] {
+export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string, nowTs: number = Math.floor(Date.now() / 1000), windowDays: number = HOOK_STATS_RETENTION_DAYS): HookLatencyRow[] {
   try {
+    // Rows older than the retention are pruned, so a wider window than it shows the same rows; 0 means all the retained rows.
+    const spanDays = windowDays > 0 ? Math.min(windowDays, HOOK_STATS_RETENTION_DAYS) : HOOK_STATS_RETENTION_DAYS
     const db = testDb ?? readGlobalDb(homeDir)
     if (!statsHasDurationColumn(db)) return []
     const harnessExpr = statsHasHarnessColumn(db) ? "COALESCE(harness, '')" : "''"
@@ -54,7 +56,7 @@ export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string, 
         `SELECT kind, ${harnessExpr} AS harness, ${toolExpr} AS tool, ${queueExpr} AS queue_ms, duration_ms, ts FROM stats
          WHERE kind LIKE 'hook:%' AND duration_ms IS NOT NULL AND ts >= ? ORDER BY ts DESC`,
       )
-      .all(nowTs - HOOK_STATS_RETENTION_DAYS * 86400) as Array<{ kind: string; harness: string; tool: string; queue_ms: number | null; duration_ms: number; ts: number }>
+      .all(nowTs - spanDays * 86400) as Array<{ kind: string; harness: string; tool: string; queue_ms: number | null; duration_ms: number; ts: number }>
     const grouped = new Map<
       string,
       {
@@ -119,13 +121,14 @@ export function hookLatencyBreakdown(testDb?: SqliteDatabase, homeDir?: string, 
 }
 
 /** Plain-text hook latency breakdown for `token-goat stats --hooks`, worst p95 first. Always plain, with no rich/box variant to fall back from: an agent piping this must see the same text a human sees at a terminal, which is the plain-output-when-not-a-TTY rule this repo's other renderers gate on -- there is simply nothing to gate here. */
-export function renderHookLatencyStats(testDb?: SqliteDatabase, homeDir?: string): void {
-  const rows = hookLatencyBreakdown(testDb, homeDir)
+export function renderHookLatencyStats(testDb?: SqliteDatabase, homeDir?: string, windowDays: number = HOOK_STATS_RETENTION_DAYS): void {
+  const spanDays = windowDays > 0 ? Math.min(windowDays, HOOK_STATS_RETENTION_DAYS) : HOOK_STATS_RETENTION_DAYS
+  const rows = hookLatencyBreakdown(testDb, homeDir, undefined, windowDays)
   if (rows.length === 0) {
-    console.log(`No hook latency recorded in the last ${countNoun(HOOK_STATS_RETENTION_DAYS, 'day')} (or this database predates the duration_ms column).`)
+    console.log(`No hook latency recorded in the last ${countNoun(spanDays, 'day')} (or this database predates the duration_ms column).`)
   } else {
     const nowTs = Math.floor(Date.now() / 1000)
-    console.log(`Hook latency, last ${countNoun(HOOK_STATS_RETENTION_DAYS, 'day')} (worst p95 first):`)
+    console.log(`Hook latency, last ${countNoun(spanDays, 'day')} (worst p95 first):`)
     for (const r of rows) {
       const age = formatAgeSeconds(Math.max(0, nowTs - r.newest_ts))
       const queue = r.queue_p95_ms === null || r.queue_max_ms === null ? 'queue -' : `queue p95 ${r.queue_p95_ms} ms max ${r.queue_max_ms} ms`

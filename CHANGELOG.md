@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **`token-goat stats --hooks --window-days N` limits the hook latency breakdown to the last N days.** Before, the option was ignored and the breakdown always covered the whole 7-day retention. A window longer than the retention shows the retained rows, and the default output is unchanged.
 - **The retrieval gate scores its labelled files from the commit `evals/retrieval/baseline.json` pins, so an unrelated edit to a labelled file no longer moves the gate.** A pinned commit missing from the clone stops the gate and prints the `git fetch` command; a ranking fault in the code under test still fails it, but the golden queries are still read from the checkout.
 - **The index worker handles at most 100 queued files per drain cycle, including files it recovers from an interrupted drain.** On a 2,700-file backlog, peak resident memory fell from 686 MB to 435 MB. A cycle that leaves files queued takes the next one without the poll wait, and the duty-cycle rest still applies, so a backlog indexes about a fifth slower than before.
 - **Each deliberate worker stop writes one log line naming its reason and pid, and the RSS handoff limit is reported by `token-goat doctor`.** When the worker stops at the RSS handoff limit with files still queued, the dirty-queue check says indexing is paused, until when automatic restarts wait, and that `token-goat worker start` restarts it now.

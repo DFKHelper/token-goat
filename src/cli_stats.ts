@@ -195,7 +195,7 @@ export function runStats(opts: StatsOptions = {}): void {
   // Scan before any holder is read, the --hooks view included: a reused pid's marker goes first.
   const lock_holder_marks = scanWriteMarks(opts.homeDir, queryProcessStartTime)
   if (opts.hooks === true) {
-    renderHookLatencyStats(undefined, opts.homeDir)
+    renderHookLatencyStats(undefined, opts.homeDir, opts.windowDays)
     return
   }
   const window = opts.windowDays ?? 30

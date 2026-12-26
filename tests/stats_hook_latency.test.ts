@@ -192,6 +192,24 @@ describe('stats duration_ms column and hook latency (Batch S)', () => {
     db.close()
   })
 
+  it('applies a one-day window to the breakdown, leaving out a record two days old', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-duration-user-window-')), 'g.db')
+    const db = new Database(dbPath)
+    db.exec(GLOBAL_SCHEMA_SQL)
+    const now = Math.floor(Date.now() / 1000)
+    // HAND-DERIVED: one record two days old (900 ms), one a minute old (40 ms); both inside the 7-day retention.
+    db.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, duration_ms) VALUES (?, 'hook:pre_tool_use', 0, 0, 900)`).run(now - 2 * 86400)
+    db.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved, duration_ms) VALUES (?, 'hook:pre_tool_use', 0, 0, 40)`).run(now - 60)
+
+    const windowed = hookLatencyBreakdown(db, undefined, now, 1)
+    expect(windowed).toHaveLength(1)
+    expect(windowed[0]!.count).toBe(1)
+    expect(windowed[0]!.max_ms).toBe(40)
+    // Without a window the breakdown keeps the whole retention, as before.
+    expect(hookLatencyBreakdown(db, undefined, now)[0]!.count).toBe(2)
+    db.close()
+  })
+
   it('prunes hook: rows older than the retention window, leaving recent hook rows and same-age non-hook rows untouched', () => {
     const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-duration-prune-')), 'g.db')
     const db = new Database(dbPath)
