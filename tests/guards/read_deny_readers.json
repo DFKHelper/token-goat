@@ -840,7 +840,7 @@
     "reason": "in-process: the text is parsed, hashed or listed in memory and never printed"
   },
   "util.ts": {
-    "reads": 7,
+    "reads": 8,
     "accessors": 0,
     "reason": "own state: token-goat pid, lock, shim and config files"
   },

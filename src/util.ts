@@ -631,9 +631,10 @@ function lockHolderAlive(token: string): boolean {
   }
 }
 
-/** Whether the lock file at `lockPath` was left by a holder that crashed: older than `staleMs` with its holder gone, or older than LOCK_LIVE_HOLDER_MAX_MS whoever holds it. Throws what statSync or readFileSync throws. */
+/** Whether the lock file at `lockPath` was left by a holder that crashed: older than `staleMs` with its holder gone, or older than LOCK_LIVE_HOLDER_MAX_MS whoever holds it. A lock dated more than `staleMs` in the future has no age to judge by, so only its holder counts. Throws what statSync or readFileSync throws. */
 function lockAbandoned(lockPath: string, staleMs: number): boolean {
   const age = Date.now() - statSync(lockPath).mtimeMs
+  if (age < -staleMs) return !lockHolderAlive(readFileSync(lockPath, 'utf8'))
   return age > staleMs && (age > Math.max(staleMs, LOCK_LIVE_HOLDER_MAX_MS) || !lockHolderAlive(readFileSync(lockPath, 'utf8')))
 }
 
