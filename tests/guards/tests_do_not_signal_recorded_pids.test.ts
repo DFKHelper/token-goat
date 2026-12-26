@@ -62,11 +62,18 @@ function textOf(line: string): string {
   return halvesOf(line).text
 }
 
+/** The halves of the file `flaggedSites` is scanning, keyed by line text. Every helper asks for the halves of the same lines again (the same line is read by handle, kill, spawn and call-text passes), so each distinct line is stripped once per file. Unset outside `flaggedSites`, where it computes on each call. */
+let halfMemo: Map<string, CodeHalf> | undefined
+
 /** Both halves of a line with comments cut and spellings folded; a whole-line comment has neither half. */
 function halvesOf(line: string): CodeHalf {
   const trimmed = line.trim()
   if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return { code: '', text: '', live: '' }
-  return codeHalf(normalizeSpelling(line))
+  const known = halfMemo?.get(line)
+  if (known !== undefined) return known
+  const half = codeHalf(normalizeSpelling(line))
+  halfMemo?.set(line, half)
+  return half
 }
 
 /** Spellings that reach the same member without changing what is called: `globalThis.process`, a parenthesised cast `(process as X)` or `(<X>process)`, a non-null `(process!)`, and optional chaining (`process?.kill`, `process.kill?.(...)`). They are folded onto the plain form, so every rule below sees one spelling. */
@@ -360,6 +367,15 @@ function callRunsKill(text: string): boolean {
 
 /** One entry per site in `source` that signals a pid which is not a handle's own: `file:line: text`. */
 function flaggedSites(file: string, source: string): string[] {
+  halfMemo = new Map()
+  try {
+    return flaggedSitesScan(file, source)
+  } finally {
+    halfMemo = undefined
+  }
+}
+
+function flaggedSitesScan(file: string, source: string): string[] {
   const lines = source.split(/\r?\n/)
   const handles = handleNames(lines)
   const procs = processNames(lines)
