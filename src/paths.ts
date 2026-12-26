@@ -161,6 +161,21 @@ export function normalizePath(p: string): string {
   return s
 }
 
+/** `p` as the filesystem spells it: links and 8.3 names in its existing prefix resolved, absent tail kept. */
+export function realSpelling(p: string): string {
+  return resolveExistingPrefix(normalizePath(p))
+}
+
+function resolveExistingPrefix(p: string): string {
+  try {
+    return normalizePath(fs.realpathSync.native(p))
+  } catch {
+    const up = path.dirname(p)
+    if (up === p) return p
+    return normalizePath(path.join(resolveExistingPrefix(up), path.basename(p)))
+  }
+}
+
 /** Normalize macOS's public `/var` alias to its physical `/private/var` path. `os.tmpdir()` commonly returns `/var/...`, while `process.cwd()` returns `/private/var/...` after chdir. Keep this lexical so deleted/future paths normalize too, without resolving arbitrary user symlinks. */
 export function normalizeDarwinSystemAlias(p: string): string {
   if (process.platform !== 'darwin') return p
@@ -242,7 +257,7 @@ export function toDisplayPath(root: string | undefined, target: string): string 
   // No root means the caller has none it can name without resolving one itself. Return the absolute path rather than falling back to process.cwd(): a cwd-relative path renders the SAME query differently depending on where it was run from, is ambiguous once printed, and cannot be resolved from anywhere else -- strictly worse than the absolute path it replaced.
   if (root === undefined) return target
   // Normalize BOTH sides first. Indexed paths are stored normalized, but a root reaches here however its caller spelled it, and path.relative compares text: a Windows 8.3 segment (RUNNER~1) against its long form, or macOS /var against /private/var, share no prefix, so the relative walk escapes upward and the whole absolute path gets printed instead of a location you can feed back to `read`. Both spellings are what normalizePath exists to collapse.
-  const rel = path.relative(normalizePath(root), normalizePath(target)).replace(/\\/g, '/')
+  const rel = path.relative(realSpelling(root), realSpelling(target)).replace(/\\/g, '/')
   if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
     return rel === '' ? '.' : target
   }
