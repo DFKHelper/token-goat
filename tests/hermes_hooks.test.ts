@@ -84,6 +84,16 @@ describe('Hermes mapping rows without a CAPTURE (HAND-DERIVED from findings.md t
     expect(out['tool_input']).toEqual({ urls: ['a'], url: 'a' })
   })
 
+  it('web_extract with two URLs sends both as urls and no url, which the WebFetch readers key on', () => {
+    const out = normalizePayload({ tool_name: 'web_extract', tool_input: { urls: ['a', 'b'] } }, 'hermes')
+    expect(out['tool_input']).toEqual({ urls: ['a', 'b'] })
+  })
+
+  it('web_extract with no URL sends an empty urls list and no url, so no WebFetch reader finds one', () => {
+    const out = normalizePayload({ tool_name: 'web_extract', tool_input: { urls: [] } }, 'hermes')
+    expect(out['tool_input']).toEqual({ urls: [] })
+  })
+
   it('write_file path and content become Write file_path and content', () => {
     const out = normalizePayload({ tool_name: 'write_file', tool_input: { path: 'p.txt', content: 'c' } }, 'hermes')
     expect(out['tool_name']).toBe('Write')
