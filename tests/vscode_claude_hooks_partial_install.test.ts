@@ -38,7 +38,8 @@ afterEach(() => {
   process.chdir(originalCwd)
   vi.unstubAllEnvs()
   fs.rmSync(home, { recursive: true, force: true })
-  fs.rmSync(project, { recursive: true, force: true })
+  // Windows may briefly retain a handle to a project inspected by doctor; let Node retry transient EBUSY/EPERM failures instead of failing teardown.
+  fs.rmSync(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
 /** Keep only the named event keys in the scope's settings.json, as a hand edit or an older release leaves them. */

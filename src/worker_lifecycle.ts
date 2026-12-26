@@ -666,7 +666,7 @@ function createPidFileExclusive(
   }
 }
 
-/** Atomically claim the worker pid file for `pid`, closing the TOCTOU race where two near-simultaneous `worker start` invocations could otherwise both pass an {@link isWorkerRunning} pre-check and then unconditionally overwrite each other's pid file -- orphaning whichever daemon lost, with no pid file left pointing at it for a later {@link stopWorker} to find. Uses exclusive-create (`wx`) so only one writer can ever create the file fresh; a losing writer sees `EEXIST` instead of silently clobbering the winner's entry, and then checks whether the pid already recorded there is a live process: - alive: refuse -- a real daemon already holds the slot. Returns false. - dead/stale/unreadable: safe to reclaim -- under a `worker.pid.reclaim` lock, remove the stale file and retry the exclusive create once; a claimer that finds the lock held refuses. Exported for tests; the boolean return lets {@link startDetachedWorker} decide whether to kill the child process it just spawned when it loses the race. */
+/** Atomically claim the worker pid file, preventing concurrent starts from overwriting each other. A matching PID is idempotent because the daemon may claim before its parent does post-spawn. A live different owner is refused; dead, stale or unreadable owners are reclaimed under a lock. A claimer that finds the reclaim lock held loses. The boolean tells {@link startDetachedWorker} whether to discard the child it spawned. */
 export function claimWorkerPidFile(dir: string, pid: number): boolean {
   const pidPath = workerPidPath(dir)
   const created = createPidFileExclusive(dir, pid)
@@ -682,7 +682,12 @@ export function claimWorkerPidFile(dir: string, pid: number): boolean {
   }
 
   // The judgement and the remove-and-recreate run under one lock: two claimers that both judged the same pid stale would otherwise each remove the file, and the second remove would land on the pid file the first had just written, so both would win and the loser's daemon, never having seen its own pid on disk, would never retire. A claimer that finds the lock held loses, since whoever holds it is reclaiming the same slot.
-  return withFileLock(`${pidPath}.reclaim`, () => reclaimStalePidFile(dir, pid), { waitMs: 0 }) ?? false
+  const reclaimed = withFileLock(
+    `${pidPath}.reclaim`,
+    () => (readPidFile(dir) === pid ? true : reclaimStalePidFile(dir, pid)),
+    { waitMs: 0 },
+  )
+  return reclaimed ?? readPidFile(dir) === pid
 }
 
 /** Re-claim the pid file this daemon removed on a ceiling retire; false when another claimant holds it. */
@@ -697,7 +702,6 @@ export function reclaimWorkerPidFile(dir: string, pid: number, writePid?: PidFil
 
 /** An outer startup owner launches the daemon itself, without a bootstrap. */
 export function claimCurrentWorker(dir: string): boolean {
-  if (process.env['TOKEN_GOAT_NO_WORKER_SPAWN'] === '1') return false
   ensureDirSync(dir)
   if (!claimWorkerPidFile(dir, process.pid)) return false
   try {
@@ -894,7 +898,7 @@ function workerBundleMatches(dir: string): boolean {
 /** Spawn the drain loop as a detached child process and record its pid. The child runs `node <CLI entry> --worker-daemon` (see {@link daemonEntryScript}) with the poll interval and data dir passed via env (a detached process cannot share `workerData`). The child is `unref`'d so the launching CLI can exit immediately. Returns the child pid (or throws if the spawn itself fails synchronously). The pid file is claimed via {@link claimWorkerPidFile} AFTER the child is spawned (a detached child's real pid can't be known beforehand) but BEFORE it is `unref`'d or returned to the caller: if the claim loses the race to an already-running daemon, the just-spawned duplicate child is killed immediately and {@link WorkerAlreadyRunningError} is thrown, so no orphaned second daemon is ever left running. */
 export function startDetachedWorker(opts?: WorkerOptions): number {
   const pollIntervalMs = resolvePollIntervalMs(opts?.pollIntervalMs)
-  // Absolute, because the daemon is not started in this process's directory: a relative TG_WORKER_DATA_DIR would name a different directory there from the one it names here.
+  // The default singleton dir is global.db; explicit dataDir overrides keep their own pid file.
   const dir = path.resolve(opts?.dataDir ?? dataDir())
   try {
     ensureDirSync(dir)
