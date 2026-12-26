@@ -51,12 +51,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
-- **The project map leaves out files a host Read rule denies, including a map saved before the rule was added.** A denied file's symbols and its recent-file line are dropped from `map` and from the spawn briefing; a file the rules cannot be checked for is dropped too. Files the rules do not deny are still listed as before.
-- **The worker builds a saved project map only while you are idle.** A map build that starts during a foreground turn waits for the next idle cycle, so a build never competes with the turn you are waiting on. A request is served from the saved map when one is fresh, as before.
-- **An agent spawn no longer waits on a project map build.** The background worker saves and rebuilds the map only while you are idle, and it rests after a build as it does after indexing a batch of files.
-- **A saved project map larger than 256 KiB is not served, and a failed write of one is not remembered.** The next spawn asks for a fresh map instead. Saved maps older than seven days, dated in the future, or unreadable are pruned when the worker serves a request.
-- **A project's saved map is keyed by its normalized folder spelling.** `C:/Proj/app` and `c:/Proj/app` share one entry. Maps saved under the earlier spelling are rebuilt once.
-- **A network share is never mapped for the spawn briefing.** A UNC root is refused before its folder is opened.
+- **The project map leaves out files a host Read rule denies, including a map saved before the rule was added.** A denied file's symbols and its recent-file line are dropped from `map` and from the spawn briefing, and the symbol list is refilled from allowed files. Files the rules do not deny are still listed as before.
+- **An agent spawn no longer waits on a project map build.** The background worker rebuilds the saved map only while no foreground turn runs. The briefing says how old the map is.
+- **The spawn briefing skips the project map for a network folder given as a UNC path.** A network folder mapped to a drive letter is not detected.
 - **Uninstalling the JetBrains integration removes the `.idea/mcp.json` the install created when token-goat was its only entry.** A file holding any other server is still kept, and a file you wrote yourself is never removed.
 - **An uninstall, or a session start, that cannot remove a file token-goat created now names that file on stderr and carries on.** The Kimi and JetBrains uninstalls, the Copilot session-start claim, the pi extension and image-shrink sweeps, and the created-configs ledger report it; a file already gone stays silent, and a failure to list a folder during the sweeps is still not reported.
 - **A failed write of the created-configs ledger is reported on stderr as a possibly stale record.** A ledger that cannot be read is still not reported.

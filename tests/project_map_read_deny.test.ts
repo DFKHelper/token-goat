@@ -95,6 +95,38 @@ describe('the project map leaves out files a read rule denies', () => {
     expect(briefing).toContain('- src/open.ts')
     expect(briefing).not.toContain('src/secret.ts')
   })
+
+  it('leaves out a line whose denied file name holds a spaced em dash, and keeps an allowed one with that sequence', () => {
+    const root = makeProject(['Read(src/a — b.txt)'])
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-map-deny-data-'))
+    roots.push(dataRoot)
+    const now = Date.now()
+    const savedText = [
+      '## Top symbols',
+      '- sym (function) — src/a — b.txt:1-1',
+      '- keep (function) — src/a — c.ts:1-1',
+      '## Recent files',
+      '- src/a — b.txt',
+      '- src/open.ts',
+    ].join('\n')
+    writeSavedProjectMap(dataRoot, root, { createdAt: now, text: savedText })
+    const briefing = projectMapBriefingText(dataRoot, root, now + 1_000)
+    expect(briefing).not.toContain('src/a — b.txt')
+    expect(briefing).toContain('- src/open.ts')
+    expect(briefing).toContain('keep (function) — src/a — c.ts:1-1')
+  })
+
+  it('leaves out a line with more em-dash segments than the check reads, and keeps the short lines', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-map-deny-data-'))
+    roots.push(dataRoot)
+    const now = Date.now()
+    const manySegments = `- sym (function) — ${'x — '.repeat(40)}src/open.ts:1-1`
+    writeSavedProjectMap(dataRoot, root, { createdAt: now, text: ['## Recent files', manySegments, '- src/open.ts'].join('\n') })
+    const briefing = projectMapBriefingText(dataRoot, root, now + 1_000)
+    expect(briefing).not.toContain('x — x — x')
+    expect(briefing).toContain('- src/open.ts')
+  })
 })
 
 // Inserts symbols with long bodies into one file, so they rank ahead of the short-bodied symbols in the other file.
@@ -131,12 +163,44 @@ describe('a read rule that drops symbols does not shorten the symbol list', () =
   it('runs a second ranking query only when a denied symbol was dropped', () => {
     const root = makeProject(['Read(src/secret.ts)'])
     insertSymbols(root, 'secret.ts', ['deniedAlphaFn'], 5000)
-    insertSymbols(root, 'open.ts', ['allowedFn00', 'allowedFn01'], 10)
+    // Ten allowed rows make the first query full, which the refetch now requires (the brief's case A rule).
+    insertSymbols(root, 'open.ts', Array.from({ length: 10 }, (_, i) => `allowedFn${String(i).padStart(2, '0')}`), 10)
     const db = getDb(globalDbPath())
     const spy = vi.spyOn(db, 'prepare')
     buildProjectMap(root, { compact: true, emitsJson: true })
     const ranking = spy.mock.calls.filter(([sql]) => String(sql).includes('ROW_NUMBER() OVER'))
     expect(ranking).toHaveLength(2)
+    spy.mockRestore()
+  })
+
+  it('keeps refetching while the rows are denied, until the allowed symbols fill the compact list', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    insertSymbols(root, 'secret.ts', Array.from({ length: 25 }, (_, i) => `deniedFn${String(i).padStart(2, '0')}`), 5000)
+    insertSymbols(root, 'open.ts', Array.from({ length: 12 }, (_, i) => `allowedFn${String(i).padStart(2, '0')}`), 10)
+    const map = buildProjectMap(root, { compact: true, emitsJson: true })
+    expect(map.topSymbols).toHaveLength(10)
+    expect(map.topSymbols.every((s) => !s.filePath.endsWith('secret.ts'))).toBe(true)
+  })
+
+  it('says nothing is indexed only when the table is empty, never when every ranked row up to the bound is denied', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    // Bodies longer than makeProject's openFn (about 38 characters) so every denied row ranks above it.
+    insertSymbols(root, 'secret.ts', Array.from({ length: 700 }, (_, i) => `deniedFn${String(i).padStart(3, '0')}`), 100)
+    insertSymbols(root, 'open.ts', ['allowedFn00'], 1)
+    const map = buildProjectMap(root, { compact: true, emitsJson: true })
+    expect(map.topSymbols).toHaveLength(0)
+    expect(formatProjectMap(map, true)).not.toContain('no files indexed')
+  })
+
+  it('runs no second ranking query when the table holds fewer rows than the limit', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    insertSymbols(root, 'secret.ts', ['deniedAlphaFn', 'deniedBetaFn'], 5000)
+    insertSymbols(root, 'open.ts', ['allowedFn00'], 10)
+    const db = getDb(globalDbPath())
+    const spy = vi.spyOn(db, 'prepare')
+    buildProjectMap(root, { compact: true, emitsJson: true })
+    const ranking = spy.mock.calls.filter(([sql]) => String(sql).includes('ROW_NUMBER() OVER'))
+    expect(ranking).toHaveLength(1)
     spy.mockRestore()
   })
 })

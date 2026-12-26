@@ -14,8 +14,24 @@ import { recordIndexedRoot } from '../src/indexed_roots.js'
 import { runWorkerLoop } from '../src/worker.js'
 import { type CpuClock, DutyCycleThrottle } from '../src/duty_cycle.js'
 import { sessionsDir } from '../src/sessions_dir.js'
-import { loadSavedProjectMap, projectMapKey, writeSavedProjectMap } from '../src/project_map_briefing.js'
+import { loadSavedProjectMap, projectMapKey, pruneSavedProjectMaps, writeSavedProjectMap } from '../src/project_map_briefing.js'
 import { servePendingProjectMapRequests } from '../src/project_map_refresh.js'
+
+// Names one saved-entry path whose next open fails with EBUSY; every other open is the real one.
+let failOpenOf: string | null = null
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>()
+  return {
+    ...actual,
+    openSync: (...args: Parameters<typeof actual.openSync>) => {
+      if (failOpenOf !== null && String(args[0]) === failOpenOf) {
+        failOpenOf = null
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      }
+      return actual.openSync(...args)
+    },
+  }
+})
 
 // Counts every map build in this file. A spawn must never build one; only the worker's cycle does.
 let _buildCalls = 0
@@ -219,14 +235,23 @@ describe('a saved map build waits for the CPU and counts as worker work', () => 
     await spawnBrief('Agent', 'prompt', 'Look at the repo.')
     setForegroundMtime(60_000)
     const throttle = new DutyCycleThrottle(1)
-    const restSpy = vi.spyOn(throttle, 'restMs')
-    let reads = 0
-    await runWorkerLoop(dataDir(), 1, () => {
-      reads += 1
-      return reads > 1
-    }, { drainThrottle: throttle })
-    expect(_buildCalls).toBe(1)
-    expect(restSpy).toHaveBeenCalled()
+    const REST_MS = 7
+    const restSpy = vi.spyOn(throttle, 'restMs').mockReturnValue(REST_MS)
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      // Stops once the loop has scheduled a sleep (or after a bounded number of checks), so the sleep is observed.
+      let reads = 0
+      await runWorkerLoop(dataDir(), 1, () => {
+        reads += 1
+        return timerSpy.mock.calls.some((args) => args[1] === REST_MS) || reads > 20
+      }, { drainThrottle: throttle })
+      expect(_buildCalls).toBe(1)
+      expect(restSpy).toHaveBeenCalled()
+      // The cycle's sleep waits out the rest the build returned, not the poll interval alone.
+      expect(timerSpy.mock.calls.some((args) => args[1] === REST_MS)).toBe(true)
+    } finally {
+      timerSpy.mockRestore()
+    }
   })
 })
 
@@ -287,6 +312,22 @@ describe('saved map entries: bounds, failed writes, pruning, keys', () => {
     expect(fs.existsSync(path.join(cacheDir(), `${keyOf('/tg-prune/future')}.json`))).toBe(false)
     expect(fs.existsSync(path.join(cacheDir(), `${keyOf('/tg-prune/damaged')}.json`))).toBe(false)
     expect(fs.existsSync(path.join(cacheDir(), `${keyOf('/tg-prune/fresh')}.json`))).toBe(true)
+  })
+
+  it('a saved entry that fails to open once is kept, and a later pass still serves it', () => {
+    const now = Date.now()
+    const day = 24 * 3_600_000
+    const root = '/tg-prune/busy'
+    seedEntry(root, now - day, 'busy text')
+    const file = path.join(cacheDir(), `${keyOf(root)}.json`)
+    failOpenOf = file
+    // Pruning runs from the serve path only with a pending request, so the test calls the pruning function itself.
+    pruneSavedProjectMaps(dataDir(), now)
+    expect(failOpenOf).toBeNull()
+    expect(fs.existsSync(file)).toBe(true)
+    pruneSavedProjectMaps(dataDir(), now)
+    expect(fs.existsSync(file)).toBe(true)
+    expect(loadSavedProjectMap(dataDir(), root)?.text).toBe('busy text')
   })
 })
 

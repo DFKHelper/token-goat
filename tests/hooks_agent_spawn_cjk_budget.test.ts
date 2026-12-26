@@ -3,8 +3,10 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { dataDir } from '../src/constants.js'
+import { writeSavedProjectMap } from '../src/project_map_briefing.js'
 import { buildEvent } from '../src/relay.js'
 import { runHook } from '../src/hook_registry.js'
 import { importSessionState } from '../src/session.js'
@@ -16,11 +18,6 @@ const PATHS = Array.from({ length: 30 }, (_, i) => `src/模块/${CJK}${String(i)
 const MAP = ['# Project map: cjk-app', 'Files: 30', '', '## Files', ...PATHS.map((p) => `- ${p}`)].join('\n')
 const BRIEFING_TARGET_TOKENS = 550
 
-vi.mock('../src/baseline.js', async (importOriginal) => {
-  const original = await importOriginal<Record<string, unknown>>()
-  return { ...original, formatProjectMap: () => MAP }
-})
-
 let tmpHome = ''
 let prevHome: string | undefined
 
@@ -29,6 +26,8 @@ beforeEach(() => {
   prevHome = process.env['TOKEN_GOAT_HOME']
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-agent-cjk-'))
   process.env['TOKEN_GOAT_HOME'] = tmpHome
+  // A spawn serves the map the worker saved and never builds one, so the row saves the entry first. The tool-call hook maps its own working directory, as the host starts it there.
+  writeSavedProjectMap(dataDir(), process.cwd(), { createdAt: Date.now(), text: MAP })
 })
 
 afterEach(() => {

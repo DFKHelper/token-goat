@@ -31,6 +31,8 @@ export interface ProjectMap {
   readonly languages: Record<string, number>
   // True when the top-symbols read failed: an empty topSymbols is then a fault, not an unindexed project.
   readonly topSymbolsFailed?: boolean
+  // Set only when a read rule withheld ranked symbols and none were left to show, so the empty list is not read as an unindexed project.
+  readonly topSymbolsWithheld?: number
   readonly topSymbols: SymbolEntry[]
   // Empty when the map is compact and the caller only renders it as text: the compact rendering never shows recent files, so {@link buildProjectMap} skips the per-file stat that would rank them.
   readonly recentFiles: string[]
@@ -420,10 +422,18 @@ export function buildProjectMap(
   const symbolLimit = compact ? 10 : 30
   // A file a read rule denies is left out of both lists, so the map never names it.
   const denied = mapDenies(root)
-  let topSymbolsRead = fetchTopSymbols(symbolLimit, globalDbPath(), root)
-  // Denied symbols are dropped after the query has cut the list, so one refetch past the dropped count fills it from allowed files. limit: one refetch of symbolLimit plus the dropped count; revisit-when: a map shows fewer symbols than its limit while a read rule denies symbols.
-  const dropped = topSymbolsRead.symbols.filter((s) => denied(s.filePath)).length
-  if (dropped > 0 && !topSymbolsRead.failed) topSymbolsRead = fetchTopSymbols(symbolLimit + dropped, globalDbPath(), root)
+  // A denied row drops after the cut, so the cut is refetched at 4x the limit while rows stay full and short.
+  let topSymbolsLimit = symbolLimit
+  let topSymbolsRead = fetchTopSymbols(topSymbolsLimit, globalDbPath(), root)
+  // limit: three refetches at most, 640 compact or 1920 full rows; revisit-when: a read rule hides more.
+  for (let round = 0; round < 3; round += 1) {
+    const shown = topSymbolsRead.symbols.filter((s) => !denied(s.filePath)).length
+    const full = topSymbolsRead.symbols.length === topSymbolsLimit
+    if (topSymbolsRead.failed || !full || shown >= symbolLimit) break
+    topSymbolsLimit *= 4
+    topSymbolsRead = fetchTopSymbols(topSymbolsLimit, globalDbPath(), root)
+  }
+  const withheld = topSymbolsRead.symbols.filter((s) => denied(s.filePath)).length
 
   // Recent files: most-recently-modified source files, capped for the summary. A denied file is passed over, so the cap fills from allowed ones.
   const recentFiles: string[] = []
@@ -454,6 +464,7 @@ export function buildProjectMap(
     languages,
     topSymbols: topSymbolsRead.symbols.filter((s) => !denied(s.filePath)).slice(0, symbolLimit),
     topSymbolsFailed: topSymbolsRead.failed,
+    ...(withheld > 0 ? { topSymbolsWithheld: withheld } : {}),
     recentFiles,
     compact,
   }
@@ -488,6 +499,10 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
     // A failed read says nothing about the index, so it must not send the reader off to reindex.
     lines.push('')
     lines.push('## Top symbols: unavailable — the index could not be read just now; retry with `token-goat map --compact`')
+  } else if (map.topSymbolsWithheld !== undefined) {
+    // A read rule hid every ranked row the map looked at, so the list is empty for that reason and not for want of an index.
+    lines.push('')
+    lines.push(`## Top symbols: none shown — a read rule withheld the ${map.topSymbolsWithheld} top-ranked rows it reached`)
   } else {
     // Reuses checkSymbolCount's wording (cli_doctor_index.ts) for the same empty-index condition, so a `map` against an unindexed project says so instead of silently omitting the whole section -- otherwise the missing heading reads as "this project has no notable symbols" rather than "this project has never been indexed". The command is built by suggestedIndexCommand rather than hardcoded: a bare `token-goat index .` refuses outright in a non-git folder, which is exactly the case this branch fires in most, so the hardcoded form printed a command that could not run as shown.
     lines.push('')

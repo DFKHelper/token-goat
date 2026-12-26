@@ -50,20 +50,31 @@ export function projectMapRequestFile(dataRoot: string, root: string): string {
 // limit: 256 KiB per saved entry, a compact map is a few KB; revisit-when: a saved map carries more than a compact map's text.
 const SAVED_ENTRY_MAX_BYTES = 256 * 1024
 
-/** The entry file's text, or undefined when it is not a regular file or is larger than the limit; the size is checked before any read. */
+/** The entry file's text, or undefined when it is not a regular file or is larger than the limit; the size is checked before any read. An open or read error throws. */
 function readBoundedText(file: string): string | undefined {
   return readRegularFileBounded(file, SAVED_ENTRY_MAX_BYTES)
 }
 
+/** The parsed entry, or undefined when the text is damaged or not an entry; errors reading the file propagate. */
+function readEntry(file: string): SavedProjectMap | undefined {
+  const text = readBoundedText(file)
+  if (text === undefined) return undefined
+  let parsed: { v?: unknown; createdAt?: unknown; text?: unknown }
+  try {
+    parsed = JSON.parse(text) as { v?: unknown; createdAt?: unknown; text?: unknown }
+  } catch {
+    // Damaged JSON is no entry: pruning removes it and the spawn asks for a fresh map.
+    return undefined
+  }
+  if (parsed.v !== 1 || typeof parsed.createdAt !== 'number' || !Number.isFinite(parsed.createdAt) || typeof parsed.text !== 'string') {
+    return undefined
+  }
+  return { createdAt: parsed.createdAt, text: parsed.text }
+}
+
 function readEntryFile(file: string): SavedProjectMap | undefined {
   try {
-    const text = readBoundedText(file)
-    if (text === undefined) return undefined
-    const parsed = JSON.parse(text) as { v?: unknown; createdAt?: unknown; text?: unknown }
-    if (parsed.v !== 1 || typeof parsed.createdAt !== 'number' || !Number.isFinite(parsed.createdAt) || typeof parsed.text !== 'string') {
-      return undefined
-    }
-    return { createdAt: parsed.createdAt, text: parsed.text }
+    return readEntry(file)
   } catch {
     // A missing or unreadable entry is no entry: the spawn asks for a fresh map instead.
     return undefined
@@ -129,7 +140,13 @@ export function pruneSavedProjectMaps(dataRoot: string, nowMs: number): void {
     const name = entries[(cursor + i) % entries.length]
     if (name === undefined) continue
     const file = path.join(dir, name)
-    const entry = readEntryFile(file)
+    let entry: SavedProjectMap | undefined
+    try {
+      entry = readEntry(file)
+    } catch {
+      // An open or read error (EBUSY, EACCES) is not damage: the entry stays for a later pass.
+      continue
+    }
     const stale = entry === undefined || entry.createdAt > nowMs || nowMs - entry.createdAt > PROJECT_MAP_SAVED_MAX_MS
     if (!stale) continue
     memory.delete(file)
@@ -203,16 +220,31 @@ export function requestProjectMapIfStale(dataRoot: string, root: string, now: nu
   requestProjectMap(dataRoot, root, now)
 }
 
+/** Longest map line the deny check reads; a longer line is dropped whole. limit: 4096 characters per line; revisit-when: a real map line is longer. */
+const DENY_CHECK_MAX_LINE = 4096
+/** Most separator-split segments the deny check reads on one line; a line with more is dropped whole. limit: 16 segments; revisit-when: a real map line has more. */
+const DENY_CHECK_MAX_SEGMENTS = 16
+
 /** `text` without the lines that name a file the host denies now. A map line names its file as `- <name> (<kind>) — <file>:<lines>`, or as `- <file>` in the recent-files list. */
 function withoutDeniedLines(text: string, root: string): string {
   const denied = mapDenies(root)
   return text
     .split(String.fromCharCode(10))
-    .filter((line) => {
-      const named = /^- (?:.* — )?(.+?)(?::\d+(?:-\d+)?)?$/.exec(line)
-      return named === null || !denied(path.resolve(root, named[1] as string))
-    })
+    .filter((line) => !namesDeniedFile(line, root, denied))
     .join(String.fromCharCode(10))
+}
+
+/** True when any tail of a `- ` line after a ` — ` separator, with its `:line` suffix removed, is a denied path; a file name may itself hold the separator. */
+function namesDeniedFile(line: string, root: string, denied: ReturnType<typeof mapDenies>): boolean {
+  if (!line.startsWith('- ')) return false
+  if (line.length > DENY_CHECK_MAX_LINE) return true
+  const parts = line.slice(2).split(' — ')
+  if (parts.length > DENY_CHECK_MAX_SEGMENTS) return true
+  for (let i = 0; i < parts.length; i += 1) {
+    const candidate = parts.slice(i).join(' — ').replace(/:\d+(?:-\d+)?$/, '')
+    if (denied(path.resolve(root, candidate))) return true
+  }
+  return false
 }
 
 function ageText(ageMs: number): string {
