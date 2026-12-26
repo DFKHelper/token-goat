@@ -7,6 +7,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - **A Read you decline, or that another hook blocks, no longer counts as already read, so the same Read can be run again.** A line range of a declined Read is also not booked, and only a Read whose result arrived counts toward a refusal; two identical Reads sent in one batch both pass.
+- **The whole-file first-read refusal no longer prints `replace` and `write-file` commands with a `<base64>` placeholder; it names `token-goat replace --help` and `token-goat write-file --help` and lists the flags in prose.** The other refusals that advise an edit still print the placeholder form. On Hermes, which does not reliably send a post event for a Read (it skips a result over 1 MiB), a Read counts at once, as before; on every other host with hooks it counts when the post event arrives.
 - **The compact copy of a document that a refused whole Read serves no longer books a read, so the offset and limit Read it advises is not refused as already read.**
 - **A piped `sed` read counts only when every line was shown; a screenshot and a fetched page can be shown again after compaction.**
 - **A shell read whose output token-goat shortened no longer counts as already read.** A chained `sed` over two files that token-goat compressed left both ranges booked, so a later read of lines the model never saw was refused; the booking is now taken back. A read the model really saw whole still refuses a repeat.

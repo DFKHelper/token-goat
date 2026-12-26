@@ -40,6 +40,7 @@ import {
   countTextLines,
   estimateTruncatedLineCount,
   editAnywayHint,
+  editAnywayHelpHint,
   truncatedReadDenyMessage,
   readWindowFromDisk,
   SLICE_ESTIMATE_SCAN_CAP_BYTES,
@@ -616,7 +617,12 @@ function recordActualRead(event: HookEvent, filePath: string): void {
   if (recordedReadEvents.has(event)) return
   recordedReadEvents.add(event)
   bookFileRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
+  // A host that sends no post event for its Read would leave the booking open for good, and every repeat read would pass; there the pre event is the only confirmation there is.
+  if (HOSTS_WITHOUT_READ_POST_EVENT.has(detectHarness())) confirmFileReadDelivered(filePath)
 }
+
+// Hermes answers post events only through its transform_tool_result plugin, which skips a non-string result and one over 1 MiB (bridges/hermes_plugin.ts); every other host with hooks wires a post event for its read tool (install.ts toolMatcherFor, the per-host install writers), and the hostless installs (Cursor, JetBrains, Zed, Neovim, Visual Studio) have no hooks at all.
+const HOSTS_WITHOUT_READ_POST_EVENT: ReadonlySet<string> = new Set(['hermes'])
 
 /** Turns the first-read policy's decision into hook output, booking the same stats at both call sites. A deny withholds a whole-file read, so it books the counterfactual credit the large-file deny books for the same withheld read. A warn on a file under LARGE_FILE_BYTES lets the read proceed and leaves the pending large-file hint for hint-stats; a bigger file returns null so the large-file gate below advises on it. */
 function firstReadSymbolOutput(decision: ReadPolicyDecision, policyContext: ReadPolicyContext, hints: HintsConfig, recordRead: boolean, hashNow?: CurrentFileHash): HookOutput | null {
@@ -1180,7 +1186,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
             const safeSectionCommand = safeHeading === null ? null : addSectionReadReceipt(sliceCommand(shown, headingTarget))
             return denyOutput(
                 (safeSectionCommand !== null ? leadWithCommand(safeSectionCommand, 'to read surgically', explanation) : explanation) +
-              '\n' + editAnywayHint(normalized)
+              '\n' + editAnywayHelpHint()
             )
           }
           // A genuinely-first read that's blocked outright (tooLargeForFirstRead, not alreadyRead) never actually happened, so don't record it against re-read dedup -- mirrors the generic large-file path's same rule further below. Otherwise a retry (offset/limit) on the same file hits the "already read this session" 2nd-read deny instead of this same heading-tree guidance, which a genuinely-unread file should still get. A deny that IS because of a real prior read (alreadyRead) still records, same as every other re-read-deny branch in this file, and preReadHandler takes that record back when the deny hands over neither the file nor a diff of it.
