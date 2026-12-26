@@ -129,4 +129,24 @@ describe('indexer r10a: JSX refs, Java generic instantiations, Lua receivers, Da
     }
     expect(querySymbols({ name: 'scale', filePath: file }, dbPath).map((s) => s.lineStart)).toEqual([11])
   })
+
+  describe('findSymbolCandidates stays in the named file', () => {
+    it('does not borrow a same-named symbol from another file when the named file is indexed', () => {
+      fs.mkdirSync(path.join(dir, 'pkg', 'src'), { recursive: true })
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+      index('pkg/src/utils.ts', ['export function formatDate(d: Date): string {', '  return d.toISOString()', '}'])
+      const named = index('src/utils.ts', ['export function trimText(s: string): string {', '  return s.trim()', '}'])
+      expect(findSymbolCandidates('src/utils.ts', named, 'formatDate', dir, dbPath).candidates).toEqual([])
+      expect(findSymbolCandidates('src/utils.ts', named, 'formatDate', undefined, dbPath).candidates).toEqual([])
+    })
+
+    it('still resolves a symbol the named file holds, and a path with no indexed rows by suffix', () => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+      const named = index('src/utils.ts', ['export function trimText(s: string): string {', '  return s.trim()', '}'])
+      const lineOf = (resolved: string): number[] =>
+        findSymbolCandidates('src/utils.ts', resolved, 'trimText', dir, dbPath).candidates.map((c) => c.lineStart)
+      expect(lineOf(named)).toEqual([1])
+      expect(lineOf(normalizePath(path.join(dir, 'mirror', 'src', 'utils.ts')))).toEqual([1])
+    })
+  })
 })

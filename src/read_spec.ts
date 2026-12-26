@@ -505,7 +505,8 @@ export function findSymbolCandidates(
   const lookupName = methodName ?? symBase
   // The name is scanned in full and the qualifier narrows it below; a cap here would drop the matching class before it is tested.
   let candidates = query({ name: lookupName, filePath: resolved, limit: FIND_SCAN_LIMIT })
-  if (candidates.length === 0) {
+  // Basename fallback only for a path with no indexed rows; an indexed file lacking the symbol is a miss.
+  if (candidates.length === 0 && query({ filePath: resolved, limit: 1 }).length === 0) {
     const foldedFile = foldPath(file)
     const baseName = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1)
     candidates = query({

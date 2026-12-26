@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `read FILE::SYMBOL` reports a symbol the named file lacks as not found, instead of printing a same-named symbol from another indexed file.
 - `refs`, `callers`, `callchain`, `impact`, `brief` and `dead` keep a call made through a base class or interface type when it binds to the base method an override replaces, and print a stderr note when the type checker sets other same-name reference rows aside.
 - A subagent spawn no longer builds the project map inside the hook; it shows the saved map with its age, and a saved map older than 7 days is not shown.
 - The worker builds the project map after a spawn asks for one, so the next spawn in that project gets a fresh map, and no map is built for a folder with more than 64 top-level entries, the home folder, or a drive root.
