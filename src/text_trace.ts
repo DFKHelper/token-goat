@@ -133,6 +133,8 @@ function parseRustBlock(lines: string[], start: number): TraceParseResult | null
     if (l.trim() === '') { i++; break }
     if (RUST_BACKTRACE_NOTE_RE.test(l)) { i++; break }
     if (l.trim() === 'stack backtrace:') break
+    // The next panic starts its own block; a message never runs into it.
+    if (RUST_PANIC_HEADER_RE.test(l)) break
     msgLines.push(l.trim())
     i++
   }

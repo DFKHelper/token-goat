@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **`trace` lists two Rust panics printed back to back as two blocks.** A panic message ends at the next panic header, and a multi-line message stays whole. Output for a single Rust panic is unchanged.
 - **Copilot CLI hook entries that only Copilot CLI reads are written as direct gates.** Each entry runs through cmd.exe on Windows or /bin/sh elsewhere, and it runs the hook program only when that program exists. A missing install no longer denies tool calls. A hook file that VS Code also reads, a path the gate cannot quote, or a home path with a cmd metacharacter keeps the guarded bash and PowerShell pair.
 - **Install rewrites a bare exec hook entry to the gate, and doctor reports the bare form as outdated.** VS Code ignores `exec`, so a file that VS Code reads keeps the shell pair, and a direct gate is written only to a file that only Copilot CLI reads.
 - **An upgrade keeps the settings you chose.** The repair that runs during an upgrade no longer turns off read confinement, turns on semantic embeddings, or changes cross-project symbol search or network offline mode, and it skips the model fetch those settings depend on. An explicit `token-goat doctor --repair` still makes those changes.
