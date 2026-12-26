@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const cli = resolve(root, "dist", "token-goat.mjs");
+// The bundle runs against a scratch data folder, never the developer's real index: its data dir comes from LOCALAPPDATA or XDG_DATA_HOME.
+const dataHome = mkdtempSync(join(tmpdir(), "tg-demo-data-"));
 
 const categoryByCommand = new Map([
   ["symbol", "Find and read code"], ["read", "Find and read code"], ["brief", "Find and read code"],
@@ -59,11 +62,13 @@ const categoryByCommand = new Map([
 const commands = JSON.parse(execFileSync(process.execPath, [cli, "commands", "--json"], {
   cwd: root,
   encoding: "utf8",
+  env: { ...process.env, TOKEN_GOAT_HOME: dataHome, LOCALAPPDATA: dataHome, XDG_DATA_HOME: dataHome },
 })).map(({ name, description }) => ({
   category: categoryByCommand.get(name) ?? "Other registered features",
   name,
   description,
 })).sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+rmSync(dataHome, { recursive: true, force: true });
 
 writeFileSync(
   resolve(root, "demo", "features.js"),
