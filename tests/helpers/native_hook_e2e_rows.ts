@@ -334,7 +334,7 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
 /** A home with no GATE_UNSAFE_WORD character, so install writes the direct gate, not the shell pair. */
 const GATE_HOME = `tg 'gate' é`
 
-/** Copilot's direct gate entries under GATE_HOME: served, fall back, and doctor flags them unguarded. */
+/** Copilot's direct gate entries under GATE_HOME: served, fall back, and doctor counts them guarded, since the gate exits 0 when the client is gone. */
 export function registerGateHomeRow(): void {
   describe.runIf(NATIVE)('copilot_cli: direct gate entries under a plain home path', () => {
     let sb: Sandbox
@@ -343,7 +343,7 @@ export function registerGateHomeRow(): void {
       await startServer(sb)
     }, 120_000)
 
-    it('writes the direct gate for every event, serves each way through it, and doctor warns it is not the guarded form', async () => {
+    it('writes the direct gate for every event, serves each way through it, and doctor reports it as healthy', async () => {
       install(sb, INSTALL_FLAG.copilot_cli, { [SESSION_START_TEST_BUDGET_ENV]: String(SESSION_START_TEST_BUDGET_MIN_MS) })
       const file = CONFIG_FILE.copilot_cli(sb)
       const entries = tokenGoatEntries(file)
@@ -356,9 +356,9 @@ export function registerGateHomeRow(): void {
       expect(counts['native-fallback:server-off']).toBe(got.fallback)
       const row = doctorRows(sb).find((r) => r.name === 'Native hooks (Copilot CLI (user))')
       expect(row, 'no Native hooks (Copilot CLI (user)) row').toBeDefined()
-      expect(row!.status, row!.message).toBe('warn')
-      expect(row!.message).toContain('hook entries are not the guarded form')
-      expect(row!.message).toContain('a missing native client breaks them instead of falling back to Node')
+      expect(row!.status, row!.message).toBe('ok')
+      expect(row!.message).toContain('self-test passed')
+      expect(row!.message).not.toContain('not the guarded form')
     }, 240_000)
   })
 }

@@ -142,7 +142,7 @@ describe('the worker error log for a run of refused idle reclaims', () => {
   })
 
   // Provenance: HAND-DERIVED. The reader opens a snapshot and then the writer commits one more row, so the log holds a frame the reader has not seen and a truncating checkpoint is refused until the reader closes; the fake sleep closes it after the third cycle. Cycle 1 is inside the idle cooldown, so cycles 2 and 3 are the two refused polls and cycle 4 settles.
-  it('reaches the log from the real loop: two lines for two refused polls and the poll that settled', async () => {
+  it('reaches the log from the real loop: two lines for two refused polls and the poll that settled, then the ending', async () => {
     const dir = logDir()
     const dbPath = path.join(dir, 'global.db')
     const db = getDb(dbPath)
@@ -171,9 +171,10 @@ describe('the worker error log for a run of refused idle reclaims', () => {
     }
 
     const lines = errorLogLines(dir)
-    expect(lines, 'two refused polls and the settling one wrote two lines').toHaveLength(2)
+    expect(lines, 'two refused polls and the settling one wrote two lines, and the stop wrote one').toHaveLength(3)
     expect(lines[0], 'the first refusal is logged').toContain('was refused')
     expect(lines[1], 'the settling poll logs the count').toContain('after 2 refused polls')
+    expect(lines[2], 'the last line names the ending').toContain('stop requested')
   })
 
   // Provenance: HAND-DERIVED. A directory where global.db belongs exists, so the loop's existence check passes, and opening it as a database throws (the error text "unable to open database file" is CAPTURE from a run of this row on Windows, SQLite's own CANTOPEN message), the pass the loop's catch arm answers; no clock is involved, the fake sleep only counts cycles. Cycle 1 is inside the idle cooldown, so cycles 2 and 3 are the thrown passes and only the first writes a line.
