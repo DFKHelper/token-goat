@@ -375,7 +375,9 @@ const MOCK_SECRET_VALUE = /^(?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY|[Ss]ampl
 const MOCK_DATA_DECLARATION = /^\s*(?:export\s+)?(?:const|let|var)\s+((?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY)(?:[A-Z_\d][A-Za-z\d_]*)?)(?![A-Za-z\d_])(?:\s*:[^=\r\n]+)?\s*=/
 const MODEL_IDENTIFIER = /\b(?:gpt-(?:\d+(?:\.\d+)?|[a-z0-9]+)(?:-[a-z0-9.]+)*|claude-(?:\d+(?:\.\d+)?|[a-z][a-z0-9]*)(?:-[a-z0-9.]+)*|gemini-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|grok-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|kimi-[a-z0-9]+(?:-[a-z0-9.]+)*|llama-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|mistral-[a-z0-9]+(?:-[a-z0-9.]+)*|qwen-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|deepseek-(?:r|v)?\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|hydrafusion(?:-[a-z0-9.]+)*|mai-code-[a-z0-9.]+)\b/i
 const GIT_COMMIT_INVOCATION = /\bgit(?:\.exe)?(?:(?:\s+-[cC]\s+\S+)|(?:\s+--[a-z-]+(?:=\S+)?))*\s+commit\b/i
-const GIT_MESSAGE_ARGUMENT = /(?:^|\s)(-m|--message|--trailer)(?:=|\s+)(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s;&|]+))/gi
+const GIT_MESSAGE_ARGUMENT = /(?:^|\s)(-[a-z]*m|--message|--trailer)(?:=|\s*)(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s;&|]+))/gi
+const GIT_MESSAGE_FROM_STDIN = /(?:^|\s)(?:-F\s*|--file(?:=|\s+))-(?=\s|$|<)/
+const HEREDOC_OPENER = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/
 const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
@@ -539,20 +541,42 @@ export function findWriteSafetyViolation(filePath: string, content: string): Saf
   return null
 }
 
-/** Find a model identifier in an explicit `git commit -m/--message` argument. */
+/** The text `-F -` reads from stdin: its heredoc body up to the delimiter, or all of args when no heredoc is named (fail closed). */
+function stdinMessageIn(args: string): { text: string; start: number } {
+  const opener = HEREDOC_OPENER.exec(args)
+  if (opener === null) return { text: args, start: 0 }
+  const newline = args.indexOf('\n', (opener.index ?? 0) + opener[0].length)
+  if (newline < 0) return { text: '', start: args.length }
+  const delimiter = opener[2] ?? ''
+  for (let lineStart = newline + 1; lineStart <= args.length;) {
+    const next = args.indexOf('\n', lineStart)
+    const lineEnd = next < 0 ? args.length : next
+    if (args.slice(lineStart, lineEnd).trim() === delimiter) return { text: args.slice(newline + 1, lineStart), start: newline + 1 }
+    if (next < 0) break
+    lineStart = next + 1
+  }
+  return { text: args.slice(newline + 1), start: newline + 1 }
+}
+
+/** Find a model identifier in an explicit `git commit` message: -m/--message/--trailer arguments, or the stdin message of -F -. */
 export function findCommitMessageViolation(command: string): SafetyViolation | null {
   const invocation = GIT_COMMIT_INVOCATION.exec(command)
   if (invocation === null) return null
   const argsStart = (invocation.index ?? 0) + invocation[0].length
   const args = command.slice(argsStart)
-  let prose: SafetyViolation | null = null
+  const messages: Array<{ text: string; start: number; trailerOption: boolean }> = []
   for (const match of args.matchAll(GIT_MESSAGE_ARGUMENT)) {
     const message = match[2] ?? match[3] ?? match[4]
     if (message === undefined) continue
-    const mention = commitMentionIn(message, (match[1] ?? '').toLowerCase() === '--trailer')
-    if (mention === null) continue
     const messageStart = match[0].indexOf(message)
-    const offset = argsStart + (match.index ?? 0) + Math.max(0, messageStart) + mention.index
+    messages.push({ text: message, start: (match.index ?? 0) + Math.max(0, messageStart), trailerOption: (match[1] ?? '').toLowerCase() === '--trailer' })
+  }
+  if (GIT_MESSAGE_FROM_STDIN.test(args)) messages.push({ ...stdinMessageIn(args), trailerOption: false })
+  let prose: SafetyViolation | null = null
+  for (const message of messages) {
+    const mention = commitMentionIn(message.text, message.trailerOption)
+    if (mention === null) continue
+    const offset = argsStart + message.start + mention.index
     if (mention.trailer) return commitModelViolation(command, offset, mention.token, true)
     if (prose === null) prose = commitModelViolation(command, offset, mention.token, false)
   }
