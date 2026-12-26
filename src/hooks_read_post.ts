@@ -67,7 +67,9 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
   if (isTruncatedReadDelivery(event, respText)) {
     markFileTruncated(normalized, !readRequestedSliceWindow(event).isExplicitSlice)
     // A cut-short whole Read delivered the file's first lines: book them as line ranges, so a ranged read inside them is refused and the rest stays unseen.
-    const lastServed = parseReadDelivery(event, respText)?.rows.at(-1)?.no
+    const lastRow = parseReadDelivery(event, respText)?.rows.at(-1)
+    // Plain text (Claude Code) parses its empty text after a final newline as a row: that is no line of the file, so it is not served.
+    const lastServed = lastRow === undefined ? undefined : lastRow.text === '' && respText.endsWith('\n') && harnessNumbersReadContent(event) ? lastRow.no - 1 : lastRow.no
     if (!readRequestedSliceWindow(event).isExplicitSlice && lastServed !== undefined && lastServed >= 1) recordFileLineRange(normalized, 1, lastServed)
   } else if (!readRequestedSliceWindow(event).isExplicitSlice) {
     clearFileTruncated(normalized)

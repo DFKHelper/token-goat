@@ -110,6 +110,38 @@ describe('a Read the host cut short leaves the rest readable (Claude Code payloa
     const repeat = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
     expect(repeat.hookType).toBe('deny')
   })
+
+  // HAND-DERIVED: 800 lines of DOC, each ending in a newline. The host's text after the last newline is not a line of the file (cat -n numbers 800 lines here), so line 801 was never delivered.
+  const CUT_LINES_800 = DOC.split('\n').slice(0, 800).join('\n') + '\n'
+
+  it('a cut-short whole Read ending in a newline leaves the next line readable', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, CUT_LINES_800, undefined, undefined, true)))
+    const next = await asHook(sid, () => preReadHandler(readEvent(sid, file, 801, 1)))
+    expectServed(next)
+  })
+
+  it('a cut-short whole Read ending in a newline, then a repeat whole Read, is still refused', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, CUT_LINES_800, undefined, undefined, true)))
+    const repeat = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(repeat.hookType).toBe('deny')
+  })
+
+  it('a cut-short whole Read whose last delivered line is empty still books that empty line as seen', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, CUT_LINES_800 + '\n', undefined, undefined, true)))
+    const emptyLine = await asHook(sid, () => preReadHandler(readEvent(sid, file, 801, 1)))
+    expect(emptyLine.hookType).toBe('deny')
+    const after = await asHook(sid, () => preReadHandler(readEvent(sid, file, 802, 1)))
+    expectServed(after)
+  })
 })
 
 describe('a file changed outside is served, not refused as unchanged (Claude Code payloads)', () => {
