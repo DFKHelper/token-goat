@@ -23,7 +23,7 @@ function extractToolResponse(raw: Record<string, unknown>): string {
   return field !== '' ? field : hermesResultsBody(raw);
 }
 
-/** The page text of a Hermes web_extract result, `{"results":[{url,title,content,error}]}`. One entry yields its `content`, or '' when it has none (an error body or an unreadable page), so the host's own text is left as sent. Several entries are each named: `url - title` above a page's content, or `url failed: error` for a page with none. FORMAT-DERIVED from Hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results. */
+/** The page text of a Hermes web_extract result, `{"results":[{url,title,content,error}]}`. One entry yields its `content` alone; with none it is named as one of several, so the host's title, url and error never pass through unfenced. Several entries are each named: `url - title` above a page's content, or `url failed: error` for a page with none. FORMAT-DERIVED from Hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results. */
 function hermesResultsBody(raw: Record<string, unknown>): string {
   const resp = raw['tool_response'];
   if (resp === null || typeof resp !== 'object') return '';
@@ -34,15 +34,11 @@ function hermesResultsBody(raw: Record<string, unknown>): string {
   for (const entry of entries) {
     const content = entry['content'];
     const hasContent = typeof content === 'string' && content !== '';
-    if (entries.length === 1) {
-      if (hasContent) parts.push(content);
-      continue;
-    }
     const url = typeof entry['url'] === 'string' ? entry['url'] : '';
     const title = typeof entry['title'] === 'string' ? entry['title'] : '';
     const head = [url, title].filter((s) => s !== '').join(' - ') || '(no url)';
     if (hasContent) {
-      parts.push(`${head}\n${content}`);
+      parts.push(entries.length === 1 ? content : `${head}\n${content}`);
     } else {
       const error = typeof entry['error'] === 'string' && entry['error'] !== '' ? entry['error'] : 'no content';
       parts.push(`${head} failed: ${error}`);

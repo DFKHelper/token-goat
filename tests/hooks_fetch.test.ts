@@ -1165,6 +1165,20 @@ describe('fetched text reaches the model on every host, or the host text stays',
     expect(unfence(out.updatedOutput)).toContain(page);
   });
 
+  it('fences a single Hermes result with no content by its title, url and error, never passing it through', async () => {
+    const out = await postFetchHandler({
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { urls: ['https://example.com/blocked'] },
+      sessionId: 'hermes-blocked-session',
+      agentId: undefined,
+      raw: { tool_response: { results: [{ url: 'https://example.com/blocked', title: 'Blocked Page', content: '', error: 'Content was inaccessible or not found' }] } },
+    });
+    expect(out.hookType).toBe('rewriteOutput');
+    if (out.hookType !== 'rewriteOutput') throw new Error('unreachable');
+    expect(unfence(out.updatedOutput)).toContain('https://example.com/blocked - Blocked Page failed: Content was inaccessible or not found');
+  });
+
   it('names each page of a multi-page Hermes result and reports a failed page by its url and error', async () => {
     const out = await postFetchHandler({
       eventName: 'post_tool_use',
