@@ -16,7 +16,7 @@ import {
   runPdfMeta,
   runPdfOutline,
 } from './read_commands.js'
-import { guardAndFenceFileText } from './fence_cap.js'
+import { guardAndFenceFileText, redactReadText } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
 import { parseShareUrl, resolveLocalPath } from './sharepoint_resolve.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -28,7 +28,7 @@ import {
   readTranscript,
   sliceTranscript,
 } from './transcript_extract.js'
-import { fenceFileFieldIfMatched } from './untrusted_fence.js'
+import { fenceFileFieldIfMatched, fenceJsonStrings } from './untrusted_fence.js'
 import { cappedSourceBytesSaved, countNoun, redactUrlQuery } from './util.js'
 import { extractVideoChapters } from './video_chapters.js'
 import {
@@ -134,19 +134,28 @@ export async function cmdPdfOutline(file: string, opts: { json?: boolean }): Pro
   recordStat('pdf_outline', bytesSaved, savedTokensFromBytes(bytesSaved))
 }
 
+/** A string a document or subtitle file supplied, redacted and then fenced when it reads as an injection, for one field of a `--json` payload. */
+function redactFileField(value: string): string {
+  return fenceFileFieldIfMatched(redactReadText(value))
+}
+
 export async function cmdPdfMeta(file: string, opts: { json?: boolean } = {}): Promise<void> {
   assertReadAllowed(file)
   const meta = await runPdfMeta(file)
-  const safeField = (v: string | null): string | null => (v === null ? null : fenceFileFieldIfMatched(v))
   const lines = [
     `Pages: ${meta.pageCount}`,
-    `Title: ${safeField(meta.title) ?? '(none)'}`,
-    `Author: ${safeField(meta.author) ?? '(none)'}`,
+    `Title: ${meta.title ?? '(none)'}`,
+    `Author: ${meta.author ?? '(none)'}`,
     `Text layer: ${meta.hasTextLayer ? 'yes' : 'no (likely scanned/image-only; pdf-extract will return little or no text)'}`,
   ]
   const text = opts.json === true
-    ? displaySafeJson({ pageCount: meta.pageCount, title: safeField(meta.title), author: safeField(meta.author), hasTextLayer: meta.hasTextLayer })
-    : lines.join('\n')
+    ? displaySafeJson({
+        pageCount: meta.pageCount,
+        title: meta.title === null ? null : redactFileField(meta.title),
+        author: meta.author === null ? null : redactFileField(meta.author),
+        hasTextLayer: meta.hasTextLayer,
+      })
+    : guardAndFenceFileText(lines.join('\n'), 'pdf-meta')
   out(text)
   const fullSourceBytes = fileSizeOrZero(file)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(text, 'utf8'))
@@ -182,7 +191,7 @@ export function cmdVideoChapters(file: string): void {
     }
     lines.push('(extract a subtitle stream to .vtt/.srt with ffmpeg, then use transcript/transcript-outline on it)')
   }
-  const text = lines.join('\n')
+  const text = guardAndFenceFileText(lines.join('\n'), 'video-chapters')
   out(text)
   const fullSourceBytes = fileSizeOrZero(file)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(text, 'utf8'))
@@ -414,14 +423,14 @@ export function cmdTranscriptOutline(file: string, opts: { json?: boolean }): vo
   const outline = buildTranscriptOutline(cues)
   let text: string
   if (opts.json === true) {
-    text = displaySafeJson(outline)
+    text = displaySafeJson(fenceJsonStrings(outline, redactFileField))
   } else {
     const lines = [`Duration: ${formatTimestamp(outline.durationSeconds)}  (${cues.length} cues)`]
     if (outline.speakers.length > 0) {
       lines.push('', 'Speakers:', ...outline.speakers.map((s) => `  ${displaySafeText(s.name)}  (${s.cueCount} cues)`))
     }
     lines.push('', 'Markers:', ...outline.markers.map((m) => `  [${m.timestamp}] ${displaySafeText(m.preview)}`))
-    text = lines.join('\n')
+    text = guardAndFenceFileText(lines.join('\n'), 'transcript-outline')
   }
   out(text)
   recordDocStat('transcript_outline', file, text)
