@@ -2,6 +2,7 @@
 
 import type { SymbolEntry } from '../parser_types.js'
 import {
+  ANNOTATION_ARGS,
   GENERIC_CLAUSE,
   stripLineComment,
   stripMultilineStringSpan,
@@ -35,9 +36,8 @@ function unquoteIdent(name: string): string {
 // An optional generic clause. Swift 5.7's primary associated types put a generic inside a generic constraint routinely (`func f<C: Collection<Int>>(...)`), and a flat `<[^>]*>` stops at the inner `>` and then fails to reach the parameter list, dropping the declaration. GENERIC_CLAUSE is the shared nesting-aware form; this file's own copy of it, capped at one level, is what the other regex adapters were missing entirely.
 const GENERIC = '(?:' + GENERIC_CLAUSE + ')?'
 
-// Attributes may appear inline before a declaration. The argument list gets one level of nesting for the same reason as GENERIC: `@available(*, deprecated, renamed: "replacement()")` is ordinary deprecation markup, and a flat `\([^()]*\)` cannot span the parentheses inside the message.
-const LEADING_ATTRIBUTE_RE =
-  /^\s*(?:@[A-Za-z_][A-Za-z0-9_.]*(?:\((?:[^()]|\([^()]*\))*\))?\s+)+/
+// Attributes may appear inline before a declaration. The argument list is ANNOTATION_ARGS, the shared nesting-aware form: `@available(*, deprecated, renamed: "replacement()")` is ordinary deprecation markup, and a string's parentheses must not close the list.
+const LEADING_ATTRIBUTE_RE = new RegExp('^\\s*(?:@[A-Za-z_][A-Za-z0-9_.]*' + ANNOTATION_ARGS + '?\\s+)+')
 export function stripLeadingAttributes(s: string): string {
   return s.replace(LEADING_ATTRIBUTE_RE, '')
 }

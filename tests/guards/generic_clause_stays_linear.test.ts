@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { extractDart } from '../../src/languages/dart.js'
 import { extractKotlin } from '../../src/languages/kotlin.js'
+import { extractScala } from '../../src/languages/scala.js'
 import { extractSwift } from '../../src/languages/swift.js'
 
 const BUDGET_MS = 2000
@@ -32,12 +33,39 @@ const LINES: ReadonlyArray<readonly [string, (clause: string) => readonly [strin
 const EXTRACT: Record<string, (content: string, filePath: string) => unknown> = {
   '.dart': extractDart,
   '.kt': extractKotlin,
+  '.scala': extractScala,
   '.swift': extractSwift,
 }
 
 describe('the shared generic clause stays linear on input no static rule is checking any more', () => {
   it.each(
     LINES.flatMap(([lineName, make]) => SHAPES.map(([shapeName, clause]) => [`${lineName} / ${shapeName}`, make(clause)] as const)),
+  )('finishes %s well inside the budget', (_name, [content, filePath]) => {
+    const extract = EXTRACT[filePath.slice(filePath.lastIndexOf('.'))]!
+    const started = Date.now()
+    extract(content, filePath)
+    expect(Date.now() - started).toBeLessThan(BUDGET_MS)
+  })
+})
+
+/** The annotation argument list shared by the Scala, Kotlin and Swift adapters, unclosed in each way its alternatives can fail. */
+const ANNOTATION_SHAPES: ReadonlyArray<readonly [string, string]> = [
+  ['unclosed argument list', '(' + 'a, '.repeat(N) + 'b'],
+  ['nothing but openers', '('.repeat(N)],
+  ['unterminated nested calls', '(' + 'f('.repeat(N) + 'x'],
+  ['unterminated plain strings', '(' + '"ab" "cd'.repeat(N)],
+  ['unterminated triple quotes', '("""' + 'a'.repeat(N)],
+]
+
+const ANNOTATION_LINES: ReadonlyArray<readonly [string, (args: string) => readonly [string, string]]> = [
+  ['scala annotation', (a) => [`@A${a} def f(x: Int) = x\n`, 'main.scala']],
+  ['kotlin annotation', (a) => [`@A${a} fun f(x: Int) {}\n`, 'main.kt']],
+  ['swift attribute', (a) => [`@A${a} func f(x: Int) {}\n`, 'main.swift']],
+]
+
+describe('the shared annotation argument list stays linear on an unclosed argument list', () => {
+  it.each(
+    ANNOTATION_LINES.flatMap(([lineName, make]) => ANNOTATION_SHAPES.map(([shapeName, args]) => [`${lineName} / ${shapeName}`, make(args)] as const)),
   )('finishes %s well inside the budget', (_name, [content, filePath]) => {
     const extract = EXTRACT[filePath.slice(filePath.lastIndexOf('.'))]!
     const started = Date.now()
