@@ -8,7 +8,7 @@ import { displaySafeText } from './paths.js'
 import { isUnderSystemTemp } from './project.js'
 import { projectScopeClause } from './sql_path.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
-import { isWorkerRunning } from './worker_lifecycle.js'
+import { isWorkerRunning, readWorkerCooldown } from './worker_lifecycle.js'
 import { emptyIndexMessage, suggestedIndexCommand, getProjectIndexCounts, getEmbeddingCoverage, getParserFreshness } from './index_health.js'
 import { loadConfig } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
@@ -487,9 +487,29 @@ export function checkParserFreshness(dbPath: string, rootDir?: string): DoctorRe
 /** Backlog size above which a nonzero dirty-queue is worth flagging even when the worker is running -- large enough that normal churn (a big rebase, a branch switch) never trips it, small enough to catch a genuinely stalled drain before every surgical-read command in the project is serving stale data. */
 const DIRTY_QUEUE_BACKLOG_WARN_THRESHOLD = 500
 
+/** The unexpired worker cooldown when it is the RSS-handoff hold, else null (also null when the cooldown file cannot be read, so the check reads as before). */
+function activeRssHandoffHold(dataDir: string): { untilMs: number } | null {
+  try {
+    const cooldown = readWorkerCooldown(dataDir)
+    return cooldown?.reason === 'repeated-rss-handoff' ? { untilMs: cooldown.untilMs } : null
+  } catch {
+    return null
+  }
+}
+
 /** Check the health of the dirty-reindex queue: how many files are pending, counted the way the worker drains them (deduplicated), and whether the backlog is large enough to suggest a stalled drain. Whether the worker is alive and still draining is isWorkerRunning's heartbeat lease, which the 'Worker' check reports too: a loop that stops completing drain cycles lets its lease lapse, so it reads as not running here rather than as a separate stuck state. */
 export function checkDirtyQueueHealth(dataDir: string): DoctorResult {
   const pendingCount = getDirtyPathsFor(dataDir).length
+
+  // The RSS handoff limit stops the worker without starting a successor and leaves this cooldown behind (worker.ts::maybeSpawnRssSuccessor): with paths still queued, indexing is paused until the hold ends and something starts a worker again.
+  const hold = activeRssHandoffHold(dataDir)
+  if (pendingCount > 0 && hold !== null) {
+    return {
+      name: 'Dirty queue',
+      status: 'warn',
+      message: `${countNoun(pendingCount, 'file')} pending, indexing paused: the worker exceeded its RSS ceiling too often (the RSS handoff limit) and stopped without starting a successor; automatic restarts by an edit wait until ${new Date(hold.untilMs).toISOString()}; \`token-goat worker start\` restarts indexing now`,
+    }
+  }
 
   if (pendingCount > DIRTY_QUEUE_BACKLOG_WARN_THRESHOLD) {
     return {

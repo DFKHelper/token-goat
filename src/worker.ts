@@ -1276,6 +1276,8 @@ export async function runWorkerLoop(
   let lastMemoryRetireProbeMs = 0
   let lastLockSummaryMs = 0
   let retirementLogged = false
+  // The deliberate ending this loop is taking, set at each exit that writes no line of its own; logged once after the loop (see the worker-ending line below).
+  let endingReason = ''
   // Caps the idle backlog walk's average CPU: inference runs on this thread and its native threads, and an uncapped walk held several cores for hours. See duty_cycle.ts.
   const backlogThrottle = installDaemonCpuThrottle(new DutyCycleThrottle(resolveBacklogMaxCores()))
   // Active queue drains get a separate, stricter budget; the first drain always runs before this budget can ask for a rest.
@@ -1383,7 +1385,7 @@ export async function runWorkerLoop(
     if (hardRssRetirementStarted) return
     hardRssRetirementStarted = true
     memoryRetirementLatched = true
-    appendWorkerErrorLog(dir, `${new Date().toISOString()} worker exceeded hard RSS ceiling (${currentRssBytes} > ${maxRssBytes}); handing off before exit\n`)
+    appendWorkerErrorLog(dir, `${new Date().toISOString()} worker exceeded hard RSS ceiling (${currentRssBytes} > ${maxRssBytes}); handing off before exit; pid ${process.pid}\n`)
     if (hardExit === undefined) return
     let resolveCompletion!: () => void
     hardRssRetirementCompletion = new Promise<void>((resolve) => { resolveCompletion = resolve })
@@ -1446,11 +1448,16 @@ export async function runWorkerLoop(
     }
   }
   retireCheckForDrain = retiringNow
-  while (!shouldStop()) {
+  const stopRequestedAtTop = (): boolean => {
+    if (!shouldStop()) return false
+    endingReason = 'stop requested'
+    return true
+  }
+  while (!stopRequestedAtTop()) {
     // Self-terminate once this daemon's own data dir no longer exists: a caller that spawned a detached daemon against an ephemeral/scratch data dir (e.g. `token-goat index --walk` in a temp directory during dogfooding or a test run) and then deletes that directory without an explicit `worker stop` leaves the daemon with nothing left to poll -- `dirty.txt`/the pid file/global.db are all gone, so every subsequent drainOnce/cleanup call below is pure wasted work against a directory that will never come back. Without this check the daemon runs forever (confirmed in practice: 524 stray `--worker-daemon` processes accumulated over two weeks of dogfooding/test scratch-dir cleanup with no corresponding `worker stop`).
-    if (!fs.existsSync(dir)) break
+    if (!fs.existsSync(dir)) { endingReason = 'data dir removed'; break }
     // Self-terminate once another daemon has taken over this data dir's pid file. claimWorkerPidFile's reclaim path takes the pid file from a daemon whose heartbeat lease lapsed without signalling it (by then the pid may name an unrelated process), so this check is what retires a superseded daemon that is still running: without it that daemon keeps draining the same queue forever, because the existsSync check above never fires while the shared data dir still exists -- exactly how several stray daemons accumulate over successive sessions. Once we have observed the pid file naming our own pid, a later poll that finds it naming a *different* pid means we lost ownership, so exit and leave the current owner as the sole drainer. We only act on a concrete different pid, never on readPidFile returning null: null also covers a transient read failure or a mid-write empty file (pid-file replacement is not atomic to a concurrent reader), and treating that as lost ownership would let a single filesystem hiccup terminate the sole legitimate daemon -- a self-inflicted version of the very leak this check exists to stop. A genuinely removed pid file leaves us running until either fs.existsSync(dir) fires or a real successor writes its own pid, which is the safe direction.
-    if (pidFileSaysRetire()) break
+    if (pidFileSaysRetire()) { endingReason = 'pid file taken over or gone past its grace'; break }
     // The two cases the takeover check above cannot see, both of which strand a daemon that nothing can then find or stop. A pid file that is gone for longer than the grace: `stopWorker` and a `rm -rf` of the data dir both remove it, and on Windows the second cannot remove the rest (this daemon holds global.db and a watch on queue/ open), so the directory-gone exit never fires; a single missing read is still ignored, since a successor claiming the slot removes and recreates the file. And a pid file naming another process after a whole grace in which it never named us: the daemon it was handed to lost the slot before it ever owned it.
     let processed = 0
     let sweepQueued = false
@@ -1517,7 +1524,7 @@ export async function runWorkerLoop(
     } catch {
       // The sweep never throws; a request it left claimed is swept again next cycle.
     }
-    if (retiringNow()) break
+    if (retiringNow()) { endingReason = 'pid file taken over or gone past its grace'; break }
     const foregroundBusy = hasRecentForegroundActivity()
     backlogThrottle.sample()
     if (processed > 0) {
@@ -1602,7 +1609,7 @@ export async function runWorkerLoop(
         appendWorkerErrorLog(dir, `${new Date().toISOString()} stats maintenance failed: ${extractErrorMessage(err)}`)
       }
     }
-    if (shouldStop()) break
+    if (shouldStop()) { endingReason = 'stop requested'; break }
     memoryRetireCheckForDrain?.(true)
     if (memoryRetirementLatched) {
       memoryRetirement = { hasRemainingWork: hasRemainingWorkerWork() }
@@ -1632,12 +1639,12 @@ export async function runWorkerLoop(
       } catch (err) {
         appendWorkerErrorLog(dir, `${new Date().toISOString()} retire could not re-claim the pid file: ${extractErrorMessage(err)}\n`)
       }
-      if (!reclaimed) break
+      if (!reclaimed) { endingReason = 'pid file lost and not re-claimable'; break }
       // The re-claimed edit drains at the top of the loop before the idle check below may exit it.
       continue
     }
     // Nothing to drain, nothing to embed, for the whole idle period: leave. The exit handler removes the pid file, and the next enqueue's ensureWorkerAlive starts a fresh daemon, so an abandoned data dir stops costing a process while a live one loses nothing but its housekeeping.
-    if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) break // queued files drain first
+    if (Date.now() - lastBusyMs >= idleExitMs && !sweepQueued) { endingReason = `idle for ${idleExitMs}ms with nothing queued`; break } // queued files drain first
     // limit: an append after this idle exit waits for the next enqueue revisit-when: a path sits unindexed
     const cpuSample = cpuSaturationGuard.sample()
     if (cpuSample.action === 'retire') {
@@ -1653,6 +1660,13 @@ export async function runWorkerLoop(
   clearInterval(hardRssGuard)
   activeLockStorm = null
   waker.close()
+  // One line naming every deliberate ending that writes none of its own. A hard-ceiling handoff already logged its line (with the pid) when it started, so only a soft memory handoff logs here.
+  if (memoryRetirement !== undefined && !hardRssRetirementStarted) {
+
+    appendWorkerErrorLog(dir, `${new Date().toISOString()} worker ending: memory handoff at the RSS ceiling; pid ${process.pid}; ${memoryRetirement.hasRemainingWork ? 'queued work remains for a successor' : 'no queued work remains'}\n`)
+  } else if (endingReason !== '') {
+    appendWorkerErrorLog(dir, `${new Date().toISOString()} worker ending: ${endingReason}; pid ${process.pid}\n`)
+  }
   if (memoryRetirement !== undefined) {
     try {
       removeOwnWorkerPidFile(dir)
