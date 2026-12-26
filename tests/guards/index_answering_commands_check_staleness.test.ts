@@ -83,8 +83,8 @@ const CLASSIFICATION: ReadonlyMap<string, { bucket: Bucket; reason: string }> = 
   [
     'graph_commands.ts::runImpact',
     {
-      bucket: 'metadata-only-output-no-body-content-rendered',
-      reason: 'emits the set of symbols/files impacted by a change as file:line/symbol-name entries only, no body content.',
+      bucket: 'checks-staleness-itself',
+      reason: 'emits the set of symbols/files impacted by a change as file:line/symbol-name entries only, no body content; it warns through warnIfFilesStale on the files it names.',
     },
   ],
   [

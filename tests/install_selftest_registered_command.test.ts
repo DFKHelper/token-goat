@@ -311,7 +311,7 @@ describe.runIf(NATIVE)('the other hosts: self-test, migration and rollback', () 
     })
   }
 
-  it('copilot: installs native direct-exec entries without shell fields and is byte-stable on rerun', () => {
+  it('copilot: installs direct gate entries without shell fields and is byte-stable on rerun', () => {
     const hooksDir = path.join(root, 'copilot-hooks')
     const configPath = path.join(hooksDir, HOOKS_CONFIG_FILE)
     installCopilotHooksFile(hooksDir, 'copilot')
@@ -320,8 +320,8 @@ describe.runIf(NATIVE)('the other hosts: self-test, migration and rollback', () 
     expect(entries.length).toBeGreaterThan(0)
     expect(entries.every((entry) =>
       entry.type === 'command' &&
-      path.basename(entry.exec) === (WIN ? 'tg-hook.exe' : 'tg-hook') &&
-      entry.args.length > 0 &&
+      path.basename(entry.exec) === (WIN ? 'cmd.exe' : 'sh') &&
+      entry.args.some((word) => path.basename(word) === (WIN ? 'tg-hook.exe' : 'tg-hook')) &&
       entry.command === undefined &&
       entry.bash === undefined &&
       entry.powershell === undefined,
@@ -334,7 +334,7 @@ describe.runIf(NATIVE)('the other hosts: self-test, migration and rollback', () 
     const plainDir = path.join(root, 'ext-drive-ws', '.github', 'hooks')
     fs.mkdirSync(plainDir, { recursive: true })
     const extendedDir = `\\\\?\\${plainDir}`
-    installCopilotHooksFile(extendedDir, 'vscode')
+    installCopilotHooksFile(extendedDir, 'copilot')
     const written = fs.readFileSync(path.join(extendedDir, HOOKS_CONFIG_FILE), 'utf8')
     const entries = directExecEntriesInText(written)
     expect(entries.length).toBeGreaterThan(0)

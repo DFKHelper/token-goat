@@ -1,4 +1,4 @@
-import type { Command } from 'commander'
+import { Option, type Command } from 'commander'
 
 type GuardFn = (fn: (...a: never[]) => void | Promise<void>) => (...args: unknown[]) => Promise<void>
 type GuardedAction = Parameters<GuardFn>[0]
@@ -56,6 +56,7 @@ export function registerIntegrationCommands(
     .option('--local', 'with --pi or --copilot, install the project-local config instead of the global one (<project>/.pi/extensions/token-goat.ts, <project>/.github/hooks/token-goat.json); the same as -p/--project')
     .option('--dev', 'register a git checkout build as the hook entry; refused by default because a checkout-pinned hook drifts from the installed build')
     .option('--no-index', 'do not queue the project in the current directory for its first index (TOKEN_GOAT_INSTALL_INDEX=0 does the same)')
+    .addOption(new Option('--sync-installed').hideHelp())
     .action(guard(handlers.cmdInstall))
 
   program

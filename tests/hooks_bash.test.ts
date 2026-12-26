@@ -949,6 +949,20 @@ describe('preBashHandler — leading environment assignment stripping', () => {
     expect(preBashHandler(makeBashEvent('FOO=1 cat src/auth.ts')).hookType).toBe('deny')
   })
 
+  // HAND-DERIVED: a commit message that names a model in prose is refused once, and its identical retry passes.
+  it('refuses a model name in a commit message once, and lets the identical retry through', () => {
+    const command = 'git commit -m "feat: support gpt-4o"'
+    expect(preBashHandler(makeBashEvent(command)).hookType).toBe('deny')
+    expect(preBashHandler(makeBashEvent(command)).hookType).toBe('pass')
+  })
+
+  // HAND-DERIVED: a model name on an attribution trailer is refused on every retry.
+  it('keeps refusing a model name on an attribution trailer, retry or not', () => {
+    const command = 'git commit -m "fix: a thing" -m "Co-Authored-By: claude-sonnet-4 <noreply@example.invalid>"'
+    expect(preBashHandler(makeBashEvent(command)).hookType).toBe('deny')
+    expect(preBashHandler(makeBashEvent(command)).hookType).toBe('deny')
+  })
+
   it('an assignment-prefixed sed read meets the overlap dedup of an earlier bare one', () => {
     const cwd = projectWith('src/paging_env_demo.ts')
     preBashHandler(makeBashEvent("sed -n '10,60p' src/paging_env_demo.ts", cwd))

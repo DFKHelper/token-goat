@@ -45,6 +45,21 @@ describe('php-lint command', () => {
     }
   })
 
+  // HAND-DERIVED: a named notes.txt is not PHP, so the run must refuse it rather than report zero files checked.
+  it('refuses a named file that is not PHP instead of passing with nothing checked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'token-goat-php-lint-'))
+    try {
+      const file = join(root, 'notes.txt')
+      writeFileSync(file, 'not PHP')
+
+      await expect(runPhpLint([file], { php: 'php8.3', jobs: '1', runProcess: async () => ({ exitCode: 0, stdout: '', stderr: '' }) })).rejects.toThrow(
+        /not a PHP file/,
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('accepts a single PHP file path', async () => {
     const root = mkdtempSync(join(tmpdir(), 'token-goat-php-lint-'))
     try {

@@ -965,7 +965,7 @@ function extractSimpleSymbols(
   kindByType: ReadonlyMap<string, string>,
   lines: readonly string[],
   style: DocCommentStyle,
-  nameFor: (node: TsNode) => string | null = nodeName,
+  nameFor: (node: TsNode) => string | readonly string[] | null = nodeName,
   parentFor?: (node: TsNode) => string,
 ): SymbolEntry[] {
   const out: SymbolEntry[] = []
@@ -973,11 +973,15 @@ function extractSimpleSymbols(
   const visit = (node: TsNode): void => {
     const kind = kindByType.get(node.type)
     if (kind !== undefined) {
-      const name = nameFor(node)
-      if (name !== null && name !== '') {
-        const sym = makeSymbol(filePath, name, kind, node, lines, style)
-        const parent = parentFor === undefined ? '' : parentFor(node)
-        out.push(parent !== '' ? { ...sym, parent } : sym)
+      const found = nameFor(node)
+      // One node may name several things (a C typedef with several declarators); each name gets its own symbol.
+      const names: readonly (string | null)[] = typeof found === 'object' && found !== null ? found : [found]
+      for (const name of names) {
+        if (name !== null && name !== '') {
+          const sym = makeSymbol(filePath, name, kind, node, lines, style)
+          const parent = parentFor === undefined ? '' : parentFor(node)
+          out.push(parent !== '' ? { ...sym, parent } : sym)
+        }
       }
     }
 
@@ -1039,7 +1043,7 @@ export function extractCppSymbols(root: TsNode, filePath: string, lines: readonl
       node.type === 'function_definition'
         ? cFunctionName(node)
         : node.type === 'type_definition'
-          ? cTypedefAliasName(node)
+          ? cTypedefAliasNames(node)
           : node.type === 'declaration'
             ? cFunctionPrototypeName(node)
             : C_TAG_SPECIFIER_TYPES.has(node.type) && node.childForFieldName('body') === null
@@ -1100,9 +1104,19 @@ function cFunctionPrototypeName(node: TsNode): string | null {
   return null
 }
 
-/** Descend a C/C++ `type_definition`'s `declarator` chain to the aliased `type_identifier`. */
-function cTypedefAliasName(node: TsNode): string | null {
-  let cur: TsNode | null = node.childForFieldName('declarator')
+/** The aliased name of every declarator of a C/C++ `type_definition` (`typedef T A, *B;` names both). */
+function cTypedefAliasNames(node: TsNode): string[] {
+  const names: string[] = []
+  for (const declarator of node.childrenForFieldName('declarator')) {
+    const name = cDeclaratorAliasName(declarator)
+    if (name !== null) names.push(name)
+  }
+  return names
+}
+
+/** Descend one typedef declarator chain to the aliased `type_identifier`. */
+function cDeclaratorAliasName(start: TsNode): string | null {
+  let cur: TsNode | null = start
   // Bound the walk so a malformed/unexpected tree can never loop forever.
   for (let i = 0; cur !== null && i < 16; i++) {
     if (cur.type === 'type_identifier') return cur.text

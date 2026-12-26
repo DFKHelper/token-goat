@@ -26,7 +26,7 @@ import { resolveProjectRoot } from './project.js'
 import { recordSemanticQuery } from './semantic_distances.js'
 import { assessDenseRelevance, floorEmptiedPhrase, weakMatchPhrase } from './semantic_relevance.js'
 import { guardJsonRows, guardText, largestFileSize, readFileText, recordReadStat, warnIfFilesStale } from './read_commands.js'
-import { dropDeniedRows, ReadDeniedError } from './read_deny.js'
+import { keepAllowedRows, ReadDeniedError } from './read_deny.js'
 import { previewLines } from './read_meta.js'
 import { computeLexicalOverlapBoost, refineSemanticWindow } from './semantic_window.js'
 import { deniedFileFilter, resolveProjectConfinement } from './read_spec.js'
@@ -241,7 +241,8 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
       `Matching on meaning is degraded (${preflight.summary}); these results come from keyword search alone.${preflight.actionRequired ? ` Action: ${preflight.actionRequired}` : ''}`,
     )
   }
-  const overFetchForMerge = Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
+  // --grep drops hits after the fetch, so a grep run fetches the full bound rather than n times the factor.
+  const overFetchForMerge = opts.grep !== undefined ? MAX_OVER_FETCH : Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
   // The dense half is best-effort, and this catch is the whole of what makes that true. The package being absent is handled inside searchSemantic (it returns no hits), but the model files are a separate thing that can be missing on their own: the runtime installs fine and then the weights cannot be fetched -- offline mode, no cache yet, a network failure, a digest that does not match. That throws out of embedTexts, and before this catch it escaped runSemantic entirely, so `semantic` exited non-zero with nothing on stdout at the exact moment it was supposed to degrade to keyword search. Same treatment as the absent package: say what is missing, then carry on with the BM25 pass below, which is the half that still works.
   let rawHits: SearchHit[] = []
   let searchSemanticError: string | null = null
@@ -319,11 +320,11 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
     }
   }
   // The silent filter above already removed every denied hit; this is the checked backstop before a stored chunk can become a preview.
-  const mergedHits = dropDeniedRows(mergeNearbyHits(rawHits), (h) => h.filePath)
+  const mergedHits = keepAllowedRows(mergeNearbyHits(rawHits), (h) => h.filePath)
   // BM25 full-text search over symbol names/bodies/docstrings, over-fetched for the same reason as the dense side above: searchSymbolsFts caps at the DB level via its own SQL LIMIT, so a post-hoc filter (--grep/--exclude-tests) or a post-hoc fusion rank on an already-`n`-capped result would silently under-represent this list relative to the dense one -- always called now (previously gated behind the dense branch returning zero hits), reusing the same OVER_FETCH_FACTOR/MAX_OVER_FETCH ratio the dense branch already uses.
   const overFetchFts = Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
   const ftsFound = searchSymbolsFts(query, overFetchFts, undefined, rootDir)
-  const ftsRows = dropDeniedRows(ftsFound, (s) => s.filePath)
+  const ftsRows = keepAllowedRows(ftsFound, (s) => s.filePath)
 
   // Fuse both candidate lists with Reciprocal Rank Fusion -- a row is keyed by its enclosing symbol (filePath + name + the symbol's own lineStart) when one is known, since that is the only identity both a dense chunk and a BM25 symbol row can genuinely share; the lineStart component matters because name alone is not unique within a file (e.g. a same-named method on two different classes), and dropping it would silently collapse two distinct symbols into one fused row. A dense hit with no resolvable enclosing symbol falls back to filePath + start line, which an FTS row (always symbol-backed) can never collide with, so it simply stays its own row.
   const fused = new Map<string, FusedSemanticHit>()

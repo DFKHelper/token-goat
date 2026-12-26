@@ -217,6 +217,16 @@ export function extractDtsOutline(filePath: string, content: string): Declaratio
       }
     } else if (ts.isExportAssignment(stmt)) {
       push(stmt.isExportEquals === true ? 'export=' : 'export default', '(default)', stmt)
+    } else if (ts.isExportDeclaration(stmt)) {
+      // A re-export has no export modifier: name each listed binding, or the module a star re-export takes its names from.
+      const clause = stmt.exportClause
+      if (clause === undefined) {
+        push('export *', stmt.moduleSpecifier !== undefined && ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : '', stmt)
+      } else if (ts.isNamespaceExport(clause)) {
+        push('export * as', clause.name.text, stmt)
+      } else {
+        for (const specifier of clause.elements) push('export', specifier.name.text, stmt)
+      }
     }
   }
 

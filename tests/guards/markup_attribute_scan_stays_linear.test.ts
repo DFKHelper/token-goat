@@ -14,7 +14,7 @@ import { attributeScanWork, extractLwcTemplate, extractSalesforceMarkup } from '
 import { normalizePath } from '../../src/paths.js'
 import type { SymbolEntry } from '../../src/parser_types.js'
 import { escapeRegExp } from '../../src/util.js'
-import { buildLineIndex, offsetToLine } from '../../src/languages/common.js'
+import { buildLineIndex, maskHtmlNoise, offsetToLine } from '../../src/languages/common.js'
 import { extractHtml, makeTagScanner } from '../../src/languages/html.js'
 import { addFlowElements, directChildText, elementBlocks, extractSalesforceMetadata, propertyElements, rootElement, xmlText } from '../../src/languages/salesforce_metadata.js'
 import { extractTagBlocks, extractVue } from '../../src/languages/sfc_idx.js'
@@ -444,6 +444,7 @@ const FAMILY_A: Record<string, Shape> = {
   'flow: <variables a starts and one distant >': { make: (n) => '<Flow xmlns="x">' + ('<variables a' + PAD.repeat(10)).repeat(n) + '>', run: (s) => addFlowElements([], new Set<string>(), s, FLOW_PATH, 'F') },
   'flow: one element holding n nested names': { make: (n) => '<Flow xmlns="x"><variables>' + '<f><name>a</name>'.repeat(n) + '</variables></Flow>', run: (s) => extractSalesforceMetadata(s, FLOW_PATH) },
   'object: <a starts with no >': { make: (n) => '<a'.repeat(n), run: (s) => extractSalesforceMetadata(s, OBJECT_PATH) },
+  'html mask: <script a starts with no >': { make: (n) => '<script a'.repeat(n), run: (s) => maskHtmlNoise(s) },
   'object: <fields> starts with no close': { make: (n) => '<CustomObject xmlns="x">' + ('<fields>' + PAD).repeat(n) + '</CustomObject>', run: (s) => extractSalesforceMetadata(s, OBJECT_PATH) },
   'object: <fullName> starts with no close': { make: (n) => '<CustomObject xmlns="x">' + ('<fullName>' + PAD).repeat(n) + '</CustomObject>', run: (s) => extractSalesforceMetadata(s, OBJECT_PATH) },
   'lwc meta: <property> starts with no close, then a self-closing one': {
@@ -478,6 +479,7 @@ describe('the language-file scanners grow linearly on malformed markup', () => {
     'old directChildText on n nested names': { make: (n) => '<f><name>a</name>'.repeat(n), run: (s) => oldDirectChildText(s, 'name'), n: 1000 },
     'old html tag grammar on <a x starts': { make: (n) => '<a x'.repeat(n), run: oldHtmlTags },
     'old tag-block pattern on <script starts': { make: (n) => '<script a'.repeat(n), run: (s) => oldTagBlocks(s, 'script'), n: 5000 },
+    'old script-open pattern on <script a starts': { make: (n) => '<script a'.repeat(n), run: (s) => /<script\b[^>]*>/gi.exec(s) },
   }
   for (const [label, { make, run, n = 2000 }] of Object.entries(OLD)) {
     it(`negative control: ${label} fails the bound`, () => {

@@ -20,14 +20,60 @@ const SUB_RE = /^\s*sub\s+([A-Za-z_][\w:']*)/
 const PACKAGE_RE = /^\s*package\s+([A-Za-z_][\w:]*)/
 const HEREDOC_RE = /<<(~?)(?:"([^"\n]*)"|'([^'\n]*)'|([A-Za-z_]\w*))/g
 const Q_OPEN_RE = /(?<![\w$@%&])q[qwrx]?\s*([{([<])/g
+// A `->` or `sub` before the operator makes it a method or a sub name (`$o->y(1)`, `sub s {`), never a literal.
+const QUOTE_OP_AT_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?|m|s|tr|y)\s*(?=[{([</!|])/y
+// limit: 64+ spaces between `sub` and its name read the name as a literal revisit-when: real Perl needs more
 const CLOSER: Readonly<Record<string, string>> = { '{': '}', '(': ')', '[': ']', '<': '>' }
+const BRACKET_OPENERS = '{(<['
+const TWO_BODY_OPS = new Set(['s', 'tr', 'y'])
+// A `q` family operator ending its line, whose opening delimiter comes on a later line (`my $t = q` then `{`). The q family only: a bare `s` or `y` at a line end is often a hash key.
+const QUOTE_OP_TAIL_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?)\s*$/
+// limit: m, s, tr, y at a line end are not openers revisit-when: a multi-line body of those hides a sub
+const BODY_OPENER_LINE_RE = /^\s*([{([<])/
+const BLANK_OR_COMMENT_LINE_RE = /^\s*(?:#.*)?$/
 
-/** `line` up to its `#` comment, ignoring a `#` inside a quote or after `$` (`$#array`). */
+/** Index just past the body that opens with the delimiter at `start`, `line.length` if it runs past this line. */
+function bodyEnd(line: string, start: number): number {
+  const open = line[start]!
+  const close = CLOSER[open] ?? open
+  let depth = 1
+  for (let j = start + 1; j < line.length; j++) {
+    const c = line[j]!
+    if (c === '\\') j++
+    else if (c === close) {
+      if (--depth === 0) return j + 1
+    } else if (c === open) depth++
+  }
+  return line.length
+}
+
+/** Index just past the quote-like operator (`q`, `qq`, `qw`, `qr`, `qx`, `m`, `s`, `tr`, `y`) opening at `i` (its body may hold `#`), `line.length` if a body runs past this line, or -1 when none opens there. */
+function quoteLikeEnd(line: string, i: number): number {
+  QUOTE_OP_AT_RE.lastIndex = i
+  const m = QUOTE_OP_AT_RE.exec(line)
+  if (m === null) return -1
+  const start = i + m[0].length
+  const first = bodyEnd(line, start)
+  if (!TWO_BODY_OPS.has(m[1]!) || first >= line.length) return first
+  if (BRACKET_OPENERS.includes(line[start]!)) {
+    // A bracketed first body is followed by a second body with its own opener, after optional whitespace.
+    let k = first
+    while (k < line.length && /\s/.test(line[k]!)) k++
+    return k < line.length && BRACKET_OPENERS.includes(line[k]!) ? bodyEnd(line, k) : first
+  }
+  // A plain delimiter closes the first body and opens the second.
+  return bodyEnd(line, first - 1)
+}
+
+/** `line` up to its `#` comment, ignoring a `#` inside a quote, a quote-like literal body, or after `$` (`$#array`). */
 function stripComment(line: string): string {
   let quote = ''
   for (let i = 0; i < line.length; i++) {
     const c = line[i]!
-    if (quote !== '') {
+    const literalEnd = quote === '' && 'qmsty'.includes(c) ? quoteLikeEnd(line, i) : -1
+    if (literalEnd >= 0) {
+      i = literalEnd - 1
+    } else if (quote !== '') {
       if (c === '\\') i++
       else if (c === quote) quote = ''
     } else if (c === '"' || c === "'") {
@@ -62,11 +108,14 @@ function maskStrings(code: string): string {
 }
 
 /** Net open count of `open` in `s` (openers minus closers). */
-function balance(s: string, open: string): number {
+/** Net opener minus closer depth of a quote-like body's text. A backslash escapes the next character, as `bodyEnd` reads it, so `\}` inside `q{...}` is data. */
+function bodyBalance(s: string, open: string): number {
   const close = CLOSER[open]!
   let n = 0
-  for (const c of s) {
-    if (c === open) n++
+  for (let j = 0; j < s.length; j++) {
+    const c = s[j]
+    if (c === '\\') j++
+    else if (c === open) n++
     else if (c === close) n--
   }
   return n
@@ -95,7 +144,7 @@ export function extractPerl(content: string, filePath: string): PerlResult {
       continue
     }
     if (qOpen !== null) {
-      qOpen.depth += balance(line, qOpen.open)
+      qOpen.depth += bodyBalance(line, qOpen.open)
       if (qOpen.depth <= 0) qOpen = null
       continue
     }
@@ -144,10 +193,21 @@ export function extractPerl(content: string, filePath: string): PerlResult {
     for (let m = Q_OPEN_RE.exec(code); m !== null; m = Q_OPEN_RE.exec(code)) {
       if (insideString(m.index)) continue
       const open = m[1]!
-      const depth = balance(scan.slice(m.index + m[0].length - 1), open)
+      const depth = bodyBalance(scan.slice(m.index + m[0].length - 1), open)
       if (depth > 0) {
         qOpen = { open, depth }
         break
+      }
+    }
+    // The opener may begin the next non-blank line; the body is then counted from that line, and its zero starting depth is the opener's own.
+    if (qOpen === null && QUOTE_OP_TAIL_RE.test(code)) {
+      let j = i + 1
+      while (j < lines.length && BLANK_OR_COMMENT_LINE_RE.test(lines[j] ?? '')) j++
+      const opener = BODY_OPENER_LINE_RE.exec(lines[j] ?? '')
+      // The blank and comment lines between are skipped, so the zero depth is not closed by them before the opener line counts.
+      if (opener !== null) {
+        qOpen = { open: opener[1]!, depth: 0 }
+        i = j - 1
       }
     }
   }

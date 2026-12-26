@@ -700,6 +700,20 @@ export function encodeJpeg(width: number, height: number, rgba: Uint8Array, qual
   return encoded.data
 }
 
+/** Composite RGBA over opaque white and return fully opaque RGBA. A JPEG has no alpha, so without this a clear pixel keeps its stored colour (usually black). An opaque pixel is returned unchanged. */
+export function flattenRgbaOverWhite(rgba: Uint8Array): Uint8Array {
+  const out = new Uint8Array(rgba.length)
+  for (let i = 0; i < rgba.length; i += 4) {
+    const alpha = rgba[i + 3] ?? 0
+    for (let c = 0; c < 3; c++) {
+      const value = rgba[i + c] ?? 0
+      out[i + c] = Math.round((value * alpha + 255 * (255 - alpha)) / 255)
+    }
+    out[i + 3] = 255
+  }
+  return out
+}
+
 // Each EXIF orientation is an affine map from destination pixel to source pixel: `sx = a*dx + b*dy + cW*(width-1)`, `sy = d*dx + e*dy + fH*(height-1)`. A row is `[a, b, cW, d, e, fH]`, indexed by `orientation - 2`, so the whole thing resolves to one lookup outside the loops instead of a switch evaluated per pixel. Read each row against the spec value it encodes -- 2 top-right (mirror horizontal): source x counts down from the right edge, y unchanged. 3 bottom-right (rotate 180): both count down. 4 bottom-left (mirror vertical): x unchanged, y counts down. 5 left-top (transpose): the axes swap outright. 6 right-top (rotate 90 clockwise): source x is the destination row, source y counts down from the bottom. 7 right-bottom (transverse): both swapped axes count down. 8 left-bottom (rotate 270 clockwise): source x counts down from the right, source y is the destination column.
 const ORIENTATION_MAPS: readonly (readonly [number, number, number, number, number, number])[] = [
   [-1, 0, 1, 0, 1, 0],

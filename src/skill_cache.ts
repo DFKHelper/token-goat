@@ -617,10 +617,21 @@ export function getCompactAnySessionSync(skillName: string): string | null {
     if (!suffix) return null
     const dir = skillOutputsDir()
     const entries = readdirSync(dir, { withFileTypes: true })
+    const candidates: Array<{ file: string; mtimeMs: number }> = []
     for (const entry of entries) {
       if (!matchesCompactSuffix(entry.name, entry.isFile(), suffix)) continue
+      const file = resolve(dir, entry.name)
       try {
-        const text = readFileSync(resolve(dir, entry.name), 'utf-8')
+        candidates.push({ file, mtimeMs: statSync(file).mtimeMs })
+      } catch {
+        continue
+      }
+    }
+    // Newest first: readdir order is not chronological, so an older session's compact must not shadow a newer one.
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const candidate of candidates) {
+      try {
+        const text = readFileSync(candidate.file, 'utf-8')
         if (text.trim()) return text
       } catch {
         continue
@@ -753,10 +764,19 @@ export function formatAge(ageMs: number): string {
   return `${d}d`
 }
 
+/** A listed skill entry: a stored .meta, or a load record whose shared body is stored under `bodyOutputId`. */
+type ListedSkill = SkillMeta & { readonly bodyOutputId?: string }
+
 export async function listSkills(sessionId?: string): Promise<CachedSkillInfo[]> {
   try {
     // Sort newest-first before the dedup pass below: fs.readdir's returned order is filesystem-dependent (commonly filename order, not chronological), and the outputId's sha suffix is unrelated to recency. Without this sort, the dedup-by-first-seen loop below could pick an arbitrary older version of a multiply-cached skill instead of the newest.
-    const metas = (await listOutputs()).sort((a, b) => b.ts - a.ts)
+    const stored = await listOutputs()
+    const storedIds = new Set(stored.map((m) => m.outputId))
+    // A session that loaded another session's stored body has a load record and no .meta: list it as its own entry, as sessionLoads counts it.
+    const loadEntries: ListedSkill[] = readLoadRecordsSync(skillOutputsDir())
+      .filter((r) => storedIds.has(r.bodyOutputId))
+      .map((r) => ({ outputId: r.loadId, skillName: r.skillName, contentSha: r.contentSha, bodyBytes: r.bodyBytes, ts: r.ts, truncated: false, bodyOutputId: r.bodyOutputId }))
+    const metas: ListedSkill[] = [...stored, ...loadEntries].sort((a, b) => b.ts - a.ts)
     const results: CachedSkillInfo[] = []
     const seen = new Set<string>()
 
@@ -789,7 +809,7 @@ export async function listSkills(sessionId?: string): Promise<CachedSkillInfo[]>
       }
 
       const hasMarker = extractCompactFromMarker(
-        await fs.readFile(resolve(dir, `${meta.outputId}.txt`), 'utf-8').catch(() => '')
+        await fs.readFile(resolve(dir, `${meta.bodyOutputId ?? meta.outputId}.txt`), 'utf-8').catch(() => '')
       ) !== null
 
       const compactStale = isCompactStale(compactText, meta.skillName, meta.contentSha)
@@ -829,9 +849,7 @@ export async function getSkillFilePath(skillName: string): Promise<string | null
       }
     }
 
-    // Cache miss: fall back to the on-disk skill install at ~/.claude/skills/<name>/SKILL.md,
-    // or Copilot CLI's project/personal skill roots (e.g. ~/.copilot/skills/<name>/SKILL.md),
-    // so skill-compact/skill-body/skill-section resolve for any installed skill even when it was never loaded via the Skill hook this session.
+    // Cache miss: fall back to the on-disk skill install at ~/.claude/skills/<name>/SKILL.md, or Copilot CLI's project/personal skill roots (e.g. ~/.copilot/skills/<name>/SKILL.md), so skill-compact/skill-body/skill-section resolve for any installed skill even when it was never loaded via the Skill hook this session.
     const claudePath = await installedSkillPath(name)
     if (claudePath) return claudePath
 

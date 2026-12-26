@@ -14,6 +14,7 @@ export interface TsNode {
   readonly parent: TsNode | null
   readonly previousNamedSibling: TsNode | null
   childForFieldName(field: string): TsNode | null
+  childrenForFieldName(field: string): TsNode[]
 }
 
 export type TsTypeDefinitionKind = 'interface' | 'type' | 'class' | 'enum'

@@ -12,9 +12,76 @@ interface BlockStart {
 }
 
 // The argument group is optional. `http`, `events`, `stream` and the canonical `server` take no inline argument, so requiring one left every one of them unmatched: a stock nginx.conf indexed its `upstream` and `location` blocks and nothing else, and the server_name/listen labelling below was unreachable because it needs a `server` block to label.
-const NGINX_BLOCK_START_RE = /^(?:([a-zA-Z0-9_]+)[ \t]+)?(http|events|stream|server|upstream|location)(?:[ \t]+([^{;\s](?:[^{};]*[^{};\s])?))?[ \t]*\{/;
+const NGINX_BLOCK_START_RE = /^(?:([a-zA-Z0-9_]+)[ \t]+)?(http|events|stream|server|upstream|location)(?:[ \t]+((?:"[^"]*"|'[^']*'|[^{};"'\s])(?:(?:"[^"]*"|'[^']*'|[^{};"'])*(?:"[^"]*"|'[^']*'|[^{};"'\s]))?))?[ \t]*\{/;
 const SERVER_NAME_RE = /^\s*server_name[ \t]+([^\s;][^;]*);/;
 const LISTEN_RE = /^\s*listen[ \t]+([^\s;][^;]*);/;
+
+// Stand-ins for a quote with no closing partner on its line. Same length as the quote, so offsets into the line hold.
+const LONE_DOUBLE_QUOTE = '\uE000'
+const LONE_SINGLE_QUOTE = '\uE001'
+
+/** Swaps each quote that has no closing partner later on the line for a stand-in. Nginx reads such a quote as an ordinary character (`location ~ /a"b/ {`), so it must neither open a quoted run that hides a `#` or a brace nor be dropped from the name. */
+function neutralizeLoneQuotes(text: string): string {
+  const out = text.split('')
+  for (let c = 0; c < text.length; c++) {
+    const ch = text[c]
+    if (ch !== '"' && ch !== "'") continue
+    const close = text.indexOf(ch, c + 1)
+    if (close < 0) out[c] = ch === '"' ? LONE_DOUBLE_QUOTE : LONE_SINGLE_QUOTE
+    else c = close
+  }
+  return out.join('')
+}
+
+function restoreLoneQuotes(text: string): string {
+  return text.split(LONE_DOUBLE_QUOTE).join('"').split(LONE_SINGLE_QUOTE).join("'")
+}
+
+/** The line without its `#` comment; a `#` inside quotes is part of the argument. */
+function stripComment(raw: string): string {
+  const text = neutralizeLoneQuotes(raw)
+  let quote = ''
+  for (let c = 0; c < text.length; c++) {
+    const ch = text[c]
+    if (quote) {
+      if (ch === quote) quote = ''
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '#') {
+      return raw.slice(0, c)
+    }
+  }
+  return raw
+}
+
+/** The line with the text inside quotes blanked, so a brace inside a pattern is not a block brace. */
+function blankQuoted(text: string): string {
+  let out = ''
+  let quote = ''
+  for (const ch of neutralizeLoneQuotes(text)) {
+    if (quote) {
+      if (ch === quote) {
+        quote = ''
+        out += ch
+      } else {
+        out += ' '
+      }
+    } else {
+      if (ch === '"' || ch === "'") quote = ch
+      out += ch
+    }
+  }
+  return out
+}
+
+/** True when the next line with code begins with `{`: nginx reads a newline as whitespace, so a block name may sit above its brace. */
+function nextCodeLineOpens(lines: readonly string[], i: number): boolean {
+  for (let j = i + 1; j < lines.length; j++) {
+    const code = stripComment(lines[j] ?? '').trim()
+    if (code) return code.startsWith('{')
+  }
+  return false
+}
 
 /** Extracts symbols from Nginx configuration files. Handles top-level blocks (http, events, stream), upstreams, servers (labeled with server_name or port if present), and locations. */
 export function extractNginx(content: string, filePath: string): SymbolEntry[] {
@@ -28,19 +95,19 @@ export function extractNginx(content: string, filePath: string): SymbolEntry[] {
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? '';
     // Strip trailing or inline comments for brace tracking
-    const commentIdx = rawLine.indexOf('#');
-    const lineWithoutComment = commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine;
+    const lineWithoutComment = stripComment(rawLine);
     const trimmed = lineWithoutComment.trim();
 
     if (!trimmed) {
       continue;
     }
 
-    // Check if a block starts on this line
-    const match = NGINX_BLOCK_START_RE.exec(trimmed);
+    // Check if a block starts on this line, or on the line before its opening brace
+    const match = NGINX_BLOCK_START_RE.exec(neutralizeLoneQuotes(trimmed))
+      ?? (!trimmed.includes('{') && nextCodeLineOpens(lines, i) ? NGINX_BLOCK_START_RE.exec(neutralizeLoneQuotes(`${trimmed} {`)) : null);
     if (match) {
       const keyword = match[2] ?? '';
-      const arg = match[3]?.trim() ?? '';
+      const arg = restoreLoneQuotes(match[3] ?? '').trim();
       let symbolName = keyword;
       const symbolKind = `nginx_${keyword}`;
 
@@ -54,7 +121,7 @@ export function extractNginx(content: string, filePath: string): SymbolEntry[] {
         let lookaheadBraces = 0;
         for (let j = i; j < Math.min(i + 40, lines.length); j++) {
           const lRaw = lines[j] ?? '';
-          const lClean = (lRaw.indexOf('#') >= 0 ? lRaw.slice(0, lRaw.indexOf('#')) : lRaw).trim();
+          const lClean = blankQuoted(stripComment(lRaw)).trim();
           for (const char of lClean) {
             if (char === '{') lookaheadBraces++;
             if (char === '}') lookaheadBraces--;
@@ -89,7 +156,7 @@ export function extractNginx(content: string, filePath: string): SymbolEntry[] {
     }
 
     // Count braces on this line
-    for (const char of lineWithoutComment) {
+    for (const char of blankQuoted(lineWithoutComment)) {
       if (char === '{') {
         braceDepth++;
       } else if (char === '}') {

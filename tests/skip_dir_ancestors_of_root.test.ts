@@ -168,3 +168,48 @@ describe('a project kept under an ancestor named build (real default paths)', ()
     expect(querySymbols({ name: 'ancestorDrainVendored', limit: 10 }, dbPath)).toEqual([])
   })
 })
+
+describe('the worker drain agrees with index --walk on a root it was told about', () => {
+  it('indexes an edit to a markerless project under build that index --walk indexed', async () => {
+    const loose = path.join(base, 'build', 'loose')
+    fs.mkdirSync(loose, { recursive: true })
+    const file = path.join(loose, 'loose.ts')
+    fs.writeFileSync(file, FN('ancestorLooseBefore'))
+    await cmdIndex(loose, { walk: true, dbPath })
+
+    fs.writeFileSync(file, FN('ancestorLooseAfter'))
+    expect(appendDirtyQueuePaths(dataHome, [file])).toBe(true)
+    drainOnce(dataHome)
+    await pendingEmbeddings()
+
+    expect(querySymbols({ name: 'ancestorLooseAfter', limit: 10 }, dbPath)).toHaveLength(1)
+  })
+
+  it('still refuses a vendored tree inside a project that index indexed', async () => {
+    fs.writeFileSync(path.join(proj, 'package.json'), '{}\n')
+    await cmdIndex(proj, { walk: true, dbPath })
+    const dep = path.join(proj, 'node_modules', 'dep')
+    fs.mkdirSync(dep, { recursive: true })
+    fs.writeFileSync(path.join(dep, 'package.json'), '{}\n')
+    const vendored = path.join(dep, 'index.ts')
+    fs.writeFileSync(vendored, FN('ancestorIndexedVendored'))
+
+    expect(appendDirtyQueuePaths(dataHome, [vendored])).toBe(true)
+    drainOnce(dataHome)
+    await pendingEmbeddings()
+
+    expect(querySymbols({ name: 'ancestorIndexedVendored', limit: 10 }, dbPath)).toEqual([])
+  })
+
+  it('index --walk of a build folder inside an indexed project still indexes what it was told', async () => {
+    fs.writeFileSync(path.join(proj, 'package.json'), '{}\n')
+    await cmdIndex(proj, { walk: true, dbPath })
+    const inner = path.join(proj, 'build', 'inner')
+    fs.mkdirSync(inner, { recursive: true })
+    fs.writeFileSync(path.join(inner, 'inner.ts'), FN('ancestorDeclaredInner'))
+
+    await cmdIndex(inner, { walk: true, dbPath })
+
+    expect(querySymbols({ name: 'ancestorDeclaredInner', limit: 10 }, dbPath)).toHaveLength(1)
+  })
+})

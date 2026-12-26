@@ -490,9 +490,9 @@ export function chunkFile(
       continue
     }
     if (i > 0) {
+      // The absorbing range already passed MIN_CHUNK_CHARS and only grows, so it is not re-measured.
       ranges[i - 1]!.end = r.end
       ranges.splice(i, 1)
-      i--
     } else if (ranges.length > 1) {
       ranges[i + 1]!.start = r.start
       ranges.splice(i, 1)
@@ -547,9 +547,6 @@ export async function upsertChunks(
     return 'unavailable'
   }
 
-  // Before adding to the index, make sure what is already in it came from this same stack -- otherwise this file's fresh vectors join a set they cannot be compared against.
-  ensureEmbeddingProvenance(db)
-
   // Embed all chunk texts.
   const texts = chunks.map((c) => c.text)
   const embeddings = await embedTexts(texts)
@@ -572,6 +569,8 @@ export async function upsertChunks(
       const current = db.prepare(`SELECT sha FROM files WHERE ${pathEqClause('path')}`).pluck().get(foldPath(filePath)) as string | null | undefined
       if (current !== expectedSha) return 'stale'
     }
+    // Re-read the stamp under the write lock: this connection's one-time check can predate a stamp another install wrote since, and these vectors must not join that index.
+    reconcileEmbeddingProvenance(db)
     // Delete the file's prior chunks/vectors inside the same transaction as the inserts below, so a failed insert rolls back the delete too instead of leaving the file's embeddings deleted-but-not-replaced.
     deleteFileEmbeddings(db, filePath)
 
@@ -743,27 +742,24 @@ function vectorSpaceOf(provenance: string): string {
 }
 
 /** Make sure the vectors already in this database were produced by the stack running right now. When the stored stamp matches there is nothing to do, the overwhelmingly common path. When only the chunking half moved, the stored vectors still live in the same space as the query vectors and are only cut at old chunk boundaries, so they are kept serving while the files that move are marked stale: reconcileProject enqueues each one for the worker and `token-goat index` re-embeds them. Which files those are is {@link resetStaleChunking}'s decision -- every embedded file when the global digest moved, only one document format's when a single kind's digest did. Discarding them here instead emptied semantic search in every project on the machine at once, and since embeddings.ts is itself a hashed source, any edit to this file did that. When the model, revision or runtime moved, or nothing is stored but chunks exist (vectors that predate this stamp, whose provenance is unknowable -- the upgrade path for any database written by an earlier release), every vector is discarded, because there is no way to tell which rows came from where once they are in the table and a partially-foreign index gives wrong neighbours quietly; the caller is told how to rebuild. With nothing stored and no chunks, a fresh index, the stamp is just recorded. */
-export function ensureEmbeddingProvenance(
-  db: SqliteDatabase,
-  modelName: string = DEFAULT_MODEL,
-): void {
+export function ensureEmbeddingProvenance(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): void {
   if (_provenanceChecked.has(db)) return
+  reconcileEmbeddingProvenance(db, modelName)
+  // Remembered only once the stamp is written. Recorded before the work, one failed write left this connection answering "already checked" for its whole life, and a long-lived worker then ranked this stack's query vectors against the previous stack's stored ones indefinitely.
+  _provenanceChecked.add(db)
+}
 
+/** The read-and-reset behind {@link ensureEmbeddingProvenance}, without its per-connection memo, so an upsert can re-read the stamp under its own write lock. */
+function reconcileEmbeddingProvenance(db: SqliteDatabase, modelName: string = DEFAULT_MODEL): void {
   const current = embeddingProvenance(modelName)
   const stored = db.prepare('SELECT provenance FROM embedding_provenance WHERE id = 1').pluck().get() as
     | string
     | undefined
-  if (stored === current) {
-    _provenanceChecked.add(db)
-    return
-  }
+  if (stored === current) return
 
   const keepVectors = stored !== undefined && vectorSpaceOf(stored) === vectorSpaceOf(current)
   // A chunking-only difference recorded by a newer build is that build's to keep: re-marking its files stale from here made two builds on one database take turns re-embedding everything. See stamp_authority.ts.
-  if (keepVectors && !holdsStampAuthority(db)) {
-    _provenanceChecked.add(db)
-    return
-  }
+  if (keepVectors && !holdsStampAuthority(db)) return
   // The reset and the stamp commit together or not at all: a failure between them (SQLITE_BUSY past busy_timeout is the ordinary one, with the worker, the hooks and the CLI all writing this database) would otherwise discard vectors under a stamp that still names the old stack. The helpers' own transactions nest inside this one as savepoints.
   const cleared = db
     .transaction(() => {
@@ -774,9 +770,6 @@ export function ensureEmbeddingProvenance(
       return count
     })
     .immediate()
-  // Remembered only once the stamp is written. Recorded before the work, one failed write left this connection answering "already checked" for its whole life, and a long-lived worker then ranked this stack's query vectors against the previous stack's stored ones indefinitely.
-  _provenanceChecked.add(db)
-
   if (cleared > 0 && !keepVectors) {
     console.warn(
       `Embedding stack changed (${stored ?? 'unrecorded'} -> ${current}); discarded ${cleared} ` +

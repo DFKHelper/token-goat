@@ -112,7 +112,12 @@ function maskClojure(content: string): string {
           i++
           break
         }
-        if (content[i] === '\n') break
+        // A docstring may hold a bare newline: keep it, and stay inside the string until its closing quote.
+        if (content[i] === '\n') {
+          out[i] = '\n'
+          i++
+          continue
+        }
         out[i] = ' '
         i++
       }
@@ -167,7 +172,9 @@ export function extractClojure(content: string, filePath: string): StatementAdap
       const tok = readToken(masked, i + 1)
       if (tok !== undefined) {
         // `defmethod` names its target multimethod followed by a dispatch value, and `def-` forms in general have the definer immediately followed by the name -- no function-shorthand peeling is needed here (Clojure's `defn` always takes the name directly, unlike Scheme's `(define (name args) ...)`).
-        const kind = DEFINERS.get(tok.word.toLowerCase())
+
+        // Only a list head defines: a definer word inside a `[` vector or `{` map is data, as in `[ns sym]`.
+        const kind = ch === '(' ? DEFINERS.get(tok.word.toLowerCase()) : undefined
         if (kind !== undefined) {
           const nameTok = readNameToken(masked, tok.end)
           const name = nameTok?.word.replace(/^:+/, '') ?? ''

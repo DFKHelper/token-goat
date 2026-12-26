@@ -41,7 +41,7 @@ export interface NotebookDict {
 export function stripNotebook(nbDict: NotebookDict): NotebookDict {
   const cells: NotebookCell[] = []
   for (const cell of nbDict.cells ?? []) {
-    if (cell.cell_type === 'code') {
+    if (cell?.cell_type === 'code') {
       cells.push({
         ...cell,
         outputs: [],

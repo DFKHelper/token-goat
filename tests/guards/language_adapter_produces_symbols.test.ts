@@ -31,6 +31,8 @@ interface AdapterCase {
   readonly targetBasename: string
   /** Symbol names this fixture must resolve, asserted one by one. A bare "produced at least one symbol" floor is satisfied by whichever construct still works, so a construct that stopped resolving hides behind its siblings. Both adapters listed below shipped exactly that way: nginx emitted its `upstream` and `location` symbols while `http`, `events` and every `server` block were absent, and caddy emitted its site headers while the blocks nested inside them were dropped. Populate this for any adapter whose fixture covers more than one construct. */
   readonly mustResolve?: readonly string[]
+  /** Hand-written (name, first line, last line) of every symbol the fixture defines, sorted by first line, 1-based. Absent: not pinned. A body-less VHDL prototype gets no row; a body-less Java interface or Rust trait method does. */
+  readonly spans?: readonly (readonly [string, number, number])[]
 }
 
 const CASES: readonly AdapterCase[] = [
@@ -39,11 +41,11 @@ const CASES: readonly AdapterCase[] = [
   { language: 'javascript', kind: 'tree-sitter', source: path.join(REPO_ROOT, 'demo', 'demo.js'), targetBasename: 'demo.js' },
   { language: 'python', kind: 'tree-sitter', source: path.join(REPO_ROOT, 'tests', 'fixtures', 'token_savings', 'report.py'), targetBasename: 'report.py' },
   { language: 'go', kind: 'tree-sitter', source: path.join(REPO_ROOT, 'tests', 'fixtures', 'token_savings', 'inventory.go'), targetBasename: 'inventory.go' },
-  { language: 'rust', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rs'), targetBasename: 'sample.rs' },
-  { language: 'ruby', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rb'), targetBasename: 'sample.rb' },
-  { language: 'java', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'Sample.java'), targetBasename: 'Sample.java' },
-  { language: 'c', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.c'), targetBasename: 'sample.c' },
-  { language: 'cpp', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.cpp'), targetBasename: 'sample.cpp' },
+  { language: 'rust', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rs'), targetBasename: 'sample.rs', spans: [['Inventory', 4, 6], ['Inventory', 8, 16], ['new', 9, 11], ['add_item', 13, 15], ['Status', 18, 21], ['Describable', 23, 25], ['describe', 24, 24]] },
+  { language: 'ruby', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.rb'), targetBasename: 'sample.rb', spans: [['Inventory', 2, 15], ['Item', 3, 10], ['initialize', 6, 9], ['total', 12, 14], ['WarehouseError', 17, 18]] },
+  { language: 'java', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'Sample.java'), targetBasename: 'Sample.java', spans: [['Sample', 7, 17], ['addItem', 10, 12], ['totalItems', 14, 16], ['Describable', 19, 21], ['describe', 20, 20]] },
+  { language: 'c', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.c'), targetBasename: 'sample.c', spans: [['Item', 4, 7], ['add_quantity', 9, 11], ['print_item', 13, 15]] },
+  { language: 'cpp', kind: 'tree-sitter', source: path.join(HAND_FIXTURES, 'sample.cpp'), targetBasename: 'sample.cpp', spans: [['inventory', 4, 21], ['Item', 6, 15], ['Item', 8, 8], ['quantity', 10, 10], ['add_quantity', 17, 19]] },
 
   // --- regex-based extractors --- README.md and not CLAUDE.md: CLAUDE.md is gitignored, so it exists on a developer box and on no CI checkout anywhere. `caseIsLive` then dropped markdown from the population, and the pinned membership check caught it -- on the first CI run the file ever saw. See the tracked-source assertion below, which now refuses any fixture that can go missing the same way.
   { language: 'markdown', kind: 'regex', source: path.join(REPO_ROOT, 'README.md'), targetBasename: 'README.md' },
@@ -51,16 +53,16 @@ const CASES: readonly AdapterCase[] = [
   { language: 'yaml', kind: 'regex', source: path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), targetBasename: 'ci.yml' },
   { language: 'toml', kind: 'regex', source: path.join(REPO_ROOT, '.gitleaks.toml'), targetBasename: 'gitleaks.toml' },
   { language: 'css', kind: 'regex', source: path.join(REPO_ROOT, 'assets', 'css', 'style.css'), targetBasename: 'style.css' },
-  { language: 'dockerfile', kind: 'regex', source: path.join(HAND_FIXTURES, 'Dockerfile.sample'), targetBasename: 'Dockerfile' },
-  { language: 'csharp', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.cs'), targetBasename: 'Sample.cs' },
-  { language: 'php', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.php'), targetBasename: 'sample.php' },
+  { language: 'dockerfile', kind: 'regex', source: path.join(HAND_FIXTURES, 'Dockerfile.sample'), targetBasename: 'Dockerfile', spans: [['FROM node:22-slim', 2, 2], ['ARG BUILD_ENV=production', 3, 3], ['LABEL maintainer="ops@example.com"', 4, 4], ['WORKDIR /app', 5, 5], ['COPY package.json package-lock.json ./', 6, 6], ['RUN npm ci --omit=dev', 7, 7], ['ENV NODE_ENV=$BUILD_ENV', 8, 8], ['EXPOSE 3000', 9, 9], ['USER node', 10, 10], ['ENTRYPOINT ["node", "server.js"]', 11, 11]] },
+  { language: 'csharp', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.cs'), targetBasename: 'Sample.cs', spans: [['Inventory', 4, 21], ['Item', 6, 15], ['Name', 8, 8], ['Quantity', 9, 9], ['Print', 11, 14], ['IDescribable', 17, 20], ['Describe', 19, 19]] },
+  { language: 'php', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.php'), targetBasename: 'sample.php', spans: [['Inventory', 4, 4], ['Item', 6, 19], ['name', 8, 8], ['__construct', 10, 13], ['getName', 15, 18], ['addQuantity', 21, 24]] },
   { language: 'html', kind: 'regex', source: path.join(REPO_ROOT, 'demo', 'index.html'), targetBasename: 'index.html' },
   { language: 'liquid', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.liquid'), targetBasename: 'sample.liquid' },
-  { language: 'kotlin', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.kt'), targetBasename: 'Sample.kt' },
-  { language: 'swift', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.swift'), targetBasename: 'Sample.swift' },
-  { language: 'scala', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.scala'), targetBasename: 'Sample.scala' },
-  { language: 'lua', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.lua'), targetBasename: 'sample.lua' },
-  { language: 'elixir', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.ex'), targetBasename: 'sample.ex' },
+  { language: 'kotlin', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.kt'), targetBasename: 'Sample.kt', spans: [['Item', 4, 4], ['Warehouse', 6, 14], ['addItem', 9, 11], ['totalQuantity', 13, 13], ['Describable', 16, 18], ['describe', 17, 17]] },
+  { language: 'swift', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.swift'), targetBasename: 'Sample.swift', spans: [['Item', 4, 7], ['name', 5, 5], ['quantity', 6, 6], ['Warehouse', 9, 15], ['items', 10, 10], ['addItem', 12, 14], ['Describable', 17, 19], ['describe', 18, 18]] },
+  { language: 'scala', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.scala'), targetBasename: 'Sample.scala', spans: [['Item', 4, 4], ['Warehouse', 6, 12], ['items', 7, 7], ['addItem', 9, 11], ['Describable', 14, 16], ['describe', 15, 15]] },
+  { language: 'lua', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.lua'), targetBasename: 'sample.lua', spans: [['Warehouse', 2, 2], ['new', 5, 9], ['addItem', 11, 13]] },
+  { language: 'elixir', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.ex'), targetBasename: 'sample.ex', spans: [['Inventory.Warehouse', 2, 12], ['__struct__', 3, 3], ['add_item', 5, 7], ['total_quantity', 9, 11]] },
   { language: 'dart', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.dart'), targetBasename: 'sample.dart' },
   { language: 'zig', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.zig'), targetBasename: 'sample.zig' },
   { language: 'r', kind: 'regex', source: path.join(HAND_FIXTURES, 'sample.r'), targetBasename: 'sample.r' },
@@ -101,7 +103,7 @@ const CASES: readonly AdapterCase[] = [
   { language: 'asm', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.s'), targetBasename: 'Sample.s' },
   { language: 'batch', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.bat'), targetBasename: 'Sample.bat' },
   { language: 'erlang', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.erl'), targetBasename: 'Sample.erl' },
-  { language: 'vhdl', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.vhd'), targetBasename: 'Sample.vhd' },
+  { language: 'vhdl', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.vhd'), targetBasename: 'Sample.vhd', spans: [['counter', 10, 19], ['rtl', 21, 34], ['math_pkg', 36, 39], ['math_pkg', 41, 57], ['saturate', 42, 49], ['clamp', 51, 56]] },
   { language: 'jinja2', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.j2'), targetBasename: 'Sample.j2' },
   { language: 'handlebars', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.hbs'), targetBasename: 'Sample.hbs' },
   { language: 'erb', kind: 'regex', source: path.join(HAND_FIXTURES, 'Sample.erb'), targetBasename: 'Sample.erb' },
@@ -232,5 +234,47 @@ describe('every registered language adapter produces symbols on a real file, thr
         `'${c.language}' resolved no symbol named '${name}' in ${path.relative(REPO_ROOT, c.source)}, though the fixture defines one.`,
       ).toContain(name)
     }
+
+    if (c.spans) {
+      const got = hits.map((h) => [h.name, h.lineStart, h.lineEnd]).sort((a, b) => Number(a[1]) - Number(b[1]))
+      expect(
+        got,
+        `'${c.language}' symbol name/first-line/last-line in ${path.relative(REPO_ROOT, c.source)} differs from the hand-written table`,
+      ).toEqual(c.spans)
+    }
+  })
+
+  it('a VHDL pure or impure function with a body opens a span, and a body-less prototype opens none', () => {
+    // HAND-DERIVED from IEEE 1076-2008 subprogram_body and subprogram_declaration: the prototype on line 2 has no `is`.
+    const src = [
+      'package p is',
+      '  function pf(x : integer) return integer;',
+      'end package p;',
+      '',
+      'package body p is',
+      '  pure function pf(x : integer) return integer is',
+      '  begin',
+      '    return x;',
+      '  end function pf;',
+      '  impure function ig return integer is',
+      '  begin',
+      '    return 1;',
+      '  end function ig;',
+      'end package body p;',
+      '',
+    ].join('\n')
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-lang-adapter-vhdl-pure-'))
+    tmpDirs.push(tmpDir)
+    const file = path.join(tmpDir, 'pure.vhd')
+    fs.writeFileSync(file, src)
+    const dbPath = path.join(tmpDir, 'index.db')
+    indexFileSync(file, dbPath)
+    const got = querySymbols({ filePath: file }, dbPath).map((h) => [h.name, h.lineStart, h.lineEnd]).sort((a, b) => Number(a[1]) - Number(b[1]))
+    expect(got).toEqual([
+      ['p', 1, 3],
+      ['p', 5, 14],
+      ['pf', 6, 9],
+      ['ig', 10, 13],
+    ])
   })
 })

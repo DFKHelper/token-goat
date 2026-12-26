@@ -16,6 +16,7 @@ import {
   VISUALSTUDIO_GUIDANCE_END,
   visualStudioDuplicateNote,
   visualStudioMcpStatus,
+  visualStudioOtherScopeHasManagedServer,
   visualStudioProjectMcpPath,
   visualStudioSolutionVscodeMcpPath,
   visualStudioUserMcpPath,
@@ -112,6 +113,22 @@ describe('install --visualstudio, user scope (default)', () => {
     expect(guidance).toContain('retrieve_text')
     // VS Code's claims about hooks must not leak into the Visual Studio text.
     expect(guidance).not.toContain('The hooks can deny')
+  })
+
+  it('a second user-scope install run from the home folder does not refuse itself', () => {
+    // From home, the other scope's .mcp.json (the working folder's) is the very file this scope writes.
+    process.chdir(home)
+    const first = installVisualStudio()
+    expect(() => installVisualStudio(), 'one file is one registration, not a second one').not.toThrow()
+    expect(installVisualStudio().alreadyInstalled).toBe(true)
+    expect(first.mcpPath).toBe(path.join(home, '.mcp.json'))
+  })
+
+  it.skipIf(process.platform !== 'win32')('a solution root spelled with another drive-letter case is the home folder, so the user file is not a second registration', () => {
+    installVisualStudio()
+    const first = home.charAt(0)
+    const flipped = (first === first.toUpperCase() ? first.toLowerCase() : first.toUpperCase()) + home.slice(1)
+    expect(visualStudioOtherScopeHasManagedServer({ project: true, projectRoot: flipped })).toBe(false)
   })
 
   it('is idempotent: a second install reports alreadyInstalled and changes no byte', () => {

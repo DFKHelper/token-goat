@@ -81,14 +81,14 @@ describe('stale-index warning reaches multi-file answer commands', () => {
     expect(getFileEntry(resolvedCaller)?.sha).toBe(fingerprintFile(resolvedCaller))
   })
 
-  it('runAsk warns and self-heals when a matched file changed out of band', () => {
+  it('runAsk warns and self-heals when a matched file changed out of band', async () => {
     const file = join(root, 'askstale9k.ts')
     writeFileSync(file, 'export function askStaleUniqueTerm9k(): number {\n  return 1\n}\n')
     indexFileSync(normalizePath(file))
 
     writeFileSync(file, 'export function askStaleUniqueTerm9k(): number {\n  return 2\n}\n')
 
-    runAsk({ question: 'askStaleUniqueTerm9k' })
+    await runAsk({ question: 'askStaleUniqueTerm9k' })
     expect(capturedWarnings(), 'ask served a stale row with no warning').toMatch(/changed on disk/)
 
     const resolved = normalizePath(file)

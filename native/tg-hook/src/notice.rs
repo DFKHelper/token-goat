@@ -184,6 +184,14 @@ fn lock(dir: &Path, pause: &mut dyn FnMut()) -> Option<Lock> {
     None
 }
 
+/// An empty lock older than this grace belongs to a holder killed before it wrote its pid; a younger one may still be mid-write.
+const EMPTY_LOCK_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// True for a lock with no content whose mtime is at least `EMPTY_LOCK_GRACE` old. A future mtime is not old, so it stays.
+fn empty_and_old(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() == 0 && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= EMPTY_LOCK_GRACE))
+}
+
 /// Removes `path` when the pid it names is gone, by claiming it with a rename first; a lock still held (or unreadable) is put back. True when it removed one.
 fn clear_dead_lock(dir: &Path, path: &Path) -> bool {
     let claimed = dir.join(format!("{LOCK_NAME}.{}.claim", std::process::id()));
@@ -191,7 +199,7 @@ fn clear_dead_lock(dir: &Path, path: &Path) -> bool {
         return false;
     }
     let owner = std::fs::read_to_string(&claimed).ok().and_then(|t| t.trim().parse::<u32>().ok());
-    if owner.is_some_and(|pid| crate::sys::process_alive(pid) == Some(false)) {
+    if owner.map_or_else(|| empty_and_old(&claimed), |pid| crate::sys::process_alive(pid) == Some(false)) {
         let _ = std::fs::remove_file(&claimed);
         return true;
     }
@@ -576,6 +584,35 @@ mod tests {
         add(d, &mut || {}, "2024-01-01T00:00:00.000Z", "/after").unwrap();
         assert_eq!(paths(d), ["/after"]);
         assert!(!dir.join(LOCK_NAME).exists(), "the lock is released");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_lock_older_than_the_grace_is_taken_over() {
+        let dir = scratch("empty-old-lock");
+        let d = dir.to_str().unwrap();
+        // a holder killed between creating the lock and writing its pid leaves it empty
+        let file = dir.join(LOCK_NAME);
+        std::fs::write(&file, "").unwrap();
+        let backdated = SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(backdated).unwrap();
+        add(d, &mut || {}, "2024-01-01T00:00:00.000Z", "/after").unwrap();
+        assert_eq!(paths(d), ["/after"]);
+        assert!(!file.exists(), "the lock is released");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_empty_lock_stays_held() {
+        let dir = scratch("fresh-empty-lock");
+        let d = dir.to_str().unwrap();
+        // a holder may be between creating the lock and writing its pid
+        std::fs::write(dir.join(LOCK_NAME), "").unwrap();
+        let mut pauses = 0;
+        let result = add(d, &mut || pauses += 1, "2024-01-01T00:00:00.000Z", "/dropped");
+        assert!(result.is_err(), "no lock, no write");
+        assert_eq!(pauses, LOCK_ATTEMPTS - 1);
+        assert!(dir.join(LOCK_NAME).exists(), "the fresh lock is put back");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

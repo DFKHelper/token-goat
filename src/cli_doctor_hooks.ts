@@ -269,19 +269,24 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     errors.push(`Failed to repair OpenClaw plugin: ${extractErrorMessage(e)}`)
   }
 
-  // 12. Pi
+  // 12. Pi: each scope is checked on its own, so a stale user-scope extension never hides a stale project-scope one.
   try {
     if (isPiRewriteDue()) {
       assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
       const res = installPi()
       if (!res.alreadyInstalled) repairs.push('Repaired pi extension')
-    } else if (isPiRewriteDue({ local: true })) {
+    }
+  } catch (e) {
+    errors.push(`Failed to repair pi extension: ${extractErrorMessage(e)}`)
+  }
+  try {
+    if (isPiRewriteDue({ local: true })) {
       assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
       const res = installPi({ local: true })
       if (!res.alreadyInstalled) repairs.push('Repaired pi (project) extension')
     }
   } catch (e) {
-    errors.push(`Failed to repair pi extension: ${extractErrorMessage(e)}`)
+    errors.push(`Failed to repair pi (project) extension: ${extractErrorMessage(e)}`)
   }
 
   // 13. Antigravity CLI

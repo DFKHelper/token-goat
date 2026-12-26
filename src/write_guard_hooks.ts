@@ -35,6 +35,14 @@ function guardKey(kind: string, file: string, text: string): string {
   return 'write_blind_drop:' + kind + ':' + fingerprintContent(file + '\0' + text)
 }
 
+/** True when this identical text was refused once already: the retry of a prose model-name refusal passes. */
+export function mentionRetryPasses(kind: string, target: string, text: string): boolean {
+  const key = guardKey(kind, target, text)
+  if (wasHintShown(key)) return true
+  markHintShown(key)
+  return false
+}
+
 /** Refuses a subagent's full rewrite of a mostly-unchanged file once per session; an identical retry passes. */
 export function rewriteDenyOnce(sessionId: string, filePath: string, newContent: string, oldLineCount: number, unchangedPct: number): HookOutput {
   const key = guardKey('rewrite', sessionId + '\0' + filePath, newContent)
@@ -102,7 +110,7 @@ const MAX_EDIT_FILES_CHECKED = 20
 
 function syntaxIssueOutput(filePath: string, issue: SyntaxIssue): HookOutput {
   return denyOutput(
-    `Syntax error in ${displaySafePath(filePath)} at line ${issue.line}, column ${issue.column}, token ${JSON.stringify(issue.token)}: ${issue.message}`,
+    `Syntax error in ${displaySafePath(filePath)} at line ${issue.line}, column ${issue.column}, token ${JSON.stringify(issue.token)}: ${issue.message}; an identical retry of this write passes`,
   )
 }
 
@@ -114,9 +122,19 @@ function safetyViolationOutput(filePath: string, violation: SafetyViolation): Ho
 
 export function preWriteContentGuard(filePath: string, content: string): HookOutput {
   const violation = findWriteSafetyViolation(filePath, content)
-  if (violation !== null) return safetyViolationOutput(filePath, violation)
+  if (violation !== null && !(violation.retryPasses === true && mentionRetryPasses('commit-mention', filePath, content))) {
+    return safetyViolationOutput(filePath, violation)
+  }
   const issue = findSyntaxError(filePath, content)
-  return issue === null || alreadyBrokenOnDisk(filePath) ? passOutput() : syntaxIssueOutput(filePath, issue)
+  return issue === null || alreadyBrokenOnDisk(filePath) ? passOutput() : syntaxIssueOnce(filePath, content, issue)
+}
+
+/** A syntax refusal lands once per file and text: an identical retry passes, so no write stays blocked for good. */
+function syntaxIssueOnce(filePath: string, content: string, issue: SyntaxIssue): HookOutput {
+  const key = guardKey('syntax', filePath, content)
+  if (wasHintShown(key)) return passOutput()
+  markHintShown(key)
+  return syntaxIssueOutput(filePath, issue)
 }
 
 /** True only when the file on disk is text that already fails to parse: the edit did not add the error. */

@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { buildTopSymbolsSql } from '../src/baseline.js'
 import { getDb } from '../src/db.js'
+import { indexFileSync } from '../src/parser.js'
 import { projectScopeClause } from '../src/sql_path.js'
 import { isCaseInsensitiveFs } from '../src/util.js'
 
@@ -22,7 +23,7 @@ describe('fetchTopSymbols query plan', () => {
     const db = getDb(tmpDbPath())
     const bounds = projectScopeClause('file_path').params('C:/proj')
     const rows = db
-      .prepare(`EXPLAIN QUERY PLAN ${buildTopSymbolsSql()}`)
+      .prepare(`EXPLAIN QUERY PLAN ${buildTopSymbolsSql('C:/proj')}`)
       .all(...bounds, ...bounds, 40) as Array<{ detail: string }>
     return rows.map((r) => r.detail).join(' | ')
   }
@@ -43,7 +44,7 @@ describe('fetchTopSymbols query plan', () => {
 
   it('never carries symbol bodies through the ranking window functions', () => {
     // The other half of the fix: `body` is fetched by a rowid join after LIMIT, so the window functions sort on body_len alone. If `s.body` reappears inside the ranking subquery, SQLite materializes every symbol's full text (up to boundSymbolBody's 131072 chars) before LIMIT discards nearly all of it. The rowid join is what keeps that out.
-    const sql = buildTopSymbolsSql()
+    const sql = buildTopSymbolsSql('C:/proj')
     // The ranking is the derived table aliased `top`; the outer projection that legitimately selects s.body sits textually before it, so slice between its delimiters rather than at the join.
     const ranking = sql.slice(sql.indexOf('FROM (') + 'FROM ('.length, sql.indexOf(') top'))
     // Computing the length reads the column, which is unavoidable; projecting it is the defect. So the only mention of `body` allowed above the join is inside that LENGTH() call.
@@ -55,7 +56,7 @@ describe('fetchTopSymbols query plan', () => {
   it('leans on indexes the schema always creates, so the plan cannot fail at runtime', () => {
     // The plan above is only reachable if both path indexes exist on a freshly opened DB. db.ts's schema creates them unconditionally on every connection open; this proves it for a new file.
     const db = getDb(tmpDbPath())
-    expect(() => db.prepare(buildTopSymbolsSql())).not.toThrow()
+    expect(() => db.prepare(buildTopSymbolsSql('C:/proj'))).not.toThrow()
     for (const table of ['refs', 'symbols']) {
       const names = (
         db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=?").all(table) as Array<{
@@ -64,6 +65,28 @@ describe('fetchTopSymbols query plan', () => {
       ).map((r) => r.name)
       expect(names).toContain(pathIndex(table))
     }
+  })
+
+  it('keeps this project\'s symbols when the project itself sits under a folder named tests', () => {
+    // The test-folder rule must judge the path below the project root: a checkout at .../tests/proj/ is still a project, not a test file.
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-top-tests-')))
+    const root = path.join(base, 'tests', 'proj')
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true })
+    const file = path.join(root, 'src', 'widget.ts')
+    fs.writeFileSync(file, 'export class WidgetFactory {\n  build() {\n    return 1\n  }\n}\n')
+    const dbPath = path.join(base, 'x.db')
+    indexFileSync(file, dbPath)
+    const db = getDb(dbPath)
+    const bounds = projectScopeClause('file_path').params(root)
+    const names = (db.prepare(buildTopSymbolsSql(root)).all(...bounds, ...bounds, 40) as Array<{ name: string }>).map((r) => r.name)
+    expect(names).toContain('WidgetFactory')
+    // Control: a file under a tests folder inside the project is still excluded.
+    fs.mkdirSync(path.join(root, 'tests'), { recursive: true })
+    const testFile = path.join(root, 'tests', 'widget_spec.ts')
+    fs.writeFileSync(testFile, 'export class SpecOnlyHelper {\n  run() {\n    return 2\n  }\n}\n')
+    indexFileSync(testFile, dbPath)
+    const after = (db.prepare(buildTopSymbolsSql(root)).all(...bounds, ...bounds, 40) as Array<{ name: string }>).map((r) => r.name)
+    expect(after).not.toContain('SpecOnlyHelper')
   })
 
   it('pairs the scope clause with the index whose stored expression matches it', () => {

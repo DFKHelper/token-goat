@@ -70,6 +70,21 @@ afterEach(() => {
   fs.rmSync(TMP, { recursive: true, force: true })
 })
 
+describe('a Windows-1252 Codex config is edited in its own encoding', () => {
+  it('installs and uninstalls it without error, and restores its original bytes', () => {
+    fs.mkdirSync(path.dirname(codexConfigPath()), { recursive: true })
+    // HAND-DERIVED: a Windows-1252 config.toml whose comment holds e-acute as the single byte 0xE9, which is not valid UTF-8.
+    const original = Buffer.concat([Buffer.from('# caf'), Buffer.from([0xe9]), Buffer.from(' settings\nmodel = "gpt"\n')])
+    fs.writeFileSync(codexConfigPath(), original)
+
+    expect(() => installCodex()).not.toThrow()
+    expect(fs.readFileSync(codexConfigPath()).includes(Buffer.from([0xe9]))).toBe(true)
+
+    uninstallCodex()
+    expect(fs.readFileSync(codexConfigPath()).equals(original)).toBe(true)
+  })
+})
+
 describe('codexHookCommandFor', () => {
   const realPlatform = process.platform
 

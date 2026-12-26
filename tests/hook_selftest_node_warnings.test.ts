@@ -47,4 +47,22 @@ describe('the install self-test and Node process warnings', () => {
   it('fails a line that only looks like a warning without the process id prefix', () => {
     expect(failuresFor('DeprecationWarning: not from Node\n')).toHaveLength(1)
   })
+
+  // Provenance: CAPTURE: `LC_ALL=zz_ZZ.UTF-8 bash -c 'echo out'` run in Git Bash on the Windows host, output line copied verbatim.
+  const LOCALE_WARNING = 'bash: warning: setlocale: LC_ALL: cannot change locale (zz_ZZ.UTF-8): No such file or directory'
+
+  it('passes a hook whose only stderr is the shell locale warning bash prints for an uninstalled LC_ALL', () => {
+    expect(failuresFor(`${LOCALE_WARNING}\n`)).toEqual([])
+  })
+
+  it('fails the locale warning followed by another stderr line, and names only the other line', () => {
+    const failures = failuresFor(`${LOCALE_WARNING}\nmodule not found: shim.cjs\n`)
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toContain('wrote to stderr: module not found: shim.cjs')
+    expect(failures[0]).not.toContain('setlocale')
+  })
+
+  it('fails a line that begins like the locale warning but is not bash reporting one', () => {
+    expect(failuresFor('error: setlocale: LC_ALL: cannot change locale (zz_ZZ.UTF-8)\n')).toHaveLength(1)
+  })
 })

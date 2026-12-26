@@ -195,6 +195,18 @@ describe('a head-moving git command whose changed-file list git could not produc
     expect(workerLog()).toMatch(/post-bash git checkout feature in .*could not list the files it changed.*asked the worker to reconcile/)
   })
 
+  it('keeps a secret typed into the command out of the error log line', async () => {
+    // AKIAIOSFODNN7EXAMPLE is the AWS documentation's example access key id (FORMAT-DERIVED, https://docs.aws.amazon.com/IAM/latest/UserGuide/security-creds.html), sitting inside the first 80 characters the log line keeps of the command.
+    const { repo } = repoWithTwoBranches()
+    git(repo, 'checkout', '-q', 'feature')
+    fs.rmSync(path.join(repo, '.git', 'logs'), { recursive: true, force: true })
+
+    await postBashHandler(postBashEvent('git checkout feature AKIAIOSFODNN7EXAMPLE', repo))
+
+    expect(workerLog()).toMatch(/post-bash git checkout feature/)
+    expect(workerLog()).not.toMatch(/AKIAIOSFODNN7EXAMPLE/)
+  })
+
   it('leaves the index on the new branch once the worker drains, on the real default path', async () => {
     const { repo } = repoWithTwoBranches()
     indexOriginalBranch(repo, true)

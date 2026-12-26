@@ -1,9 +1,9 @@
 import { nearSymbolNames } from '../read_suggest.js';
-import { executeParallelSearch } from './parallel_search.js';
+import { executeParallelSearch, type TextSearchCache } from './parallel_search.js';
 import { ALL_CHANNELS, type FusedSearchResult, type SearchChannel, type SearchExecutionSummary, type SearchOptions } from './types.js';
 import { displaySafeJson, displaySafeText } from '../paths.js';
 import { redactReadJson, redactReadText } from '../fence_cap.js';
-import { DELETED_TAG } from '../read_commands.js';
+import { DELETED_TAG, warnIfFilesStale } from '../read_commands.js';
 import { resolveProjectConfinement } from '../read_spec.js';
 import { globalDbPath } from '../constants.js';
 import { indexCoverageLine } from '../index_health.js';
@@ -12,6 +12,7 @@ import { canQuoteArg, echoedValue, fencedCommand, quotedArg, stripUnsafeSuggesti
 
 /** The default `--limit` of `token-goat search`, as src/cli.ts applies it: a rerun prints `--limit` only when the page's search used another. */
 const DEFAULT_SEARCH_LIMIT = 20;
+const TEXT_SHOWN_COPY_PATHS = 3;
 
 /** A weak semantic-only page shows this many hits before it names the one command that lists the rest. limit: three hits unless --channels is named, and --limit does not raise it. revisit-when: a reported weak page hides a hit the user needed, found by a rerun at rank four or lower. */
 const WEAK_PAGE_SHOWN_HITS = 3;
@@ -39,6 +40,13 @@ export function formatTerminalHit(hit: FusedSearchResult, rank: number): string 
   if (shownPreview) {
     const cleanPreview = displaySafeText(redactReadText(shownPreview).replace(/\r?\n/g, ' ').slice(0, 120)).trim();
     if (cleanPreview) lines.push(`   ${cleanPreview}`);
+  }
+
+  // Text shows a few collapsed copies; --json lists them all.
+  if (hit.copyPaths !== undefined && hit.copyPaths.length > 0) {
+    const shownCopies = hit.copyPaths.slice(0, TEXT_SHOWN_COPY_PATHS).map((copy) => displaySafeText(copy));
+    const hidden = hit.copyPaths.length - shownCopies.length;
+    lines.push(`   also in ${shownCopies.join(', ')}${hidden > 0 ? ` and ${hidden} more` : ''}`);
   }
 
   return lines.join('\n');
@@ -100,7 +108,7 @@ export interface NearRetryOutcome {
 
 /** Runs the search and, on a miss, retries the near-word names {@link nearSymbolNames} ranks, stopping at the first that hits. */
 export async function searchWithNearRetry(options: SearchOptions): Promise<NearRetryOutcome> {
-  const searchContext = { textCache: new Map<string, string>() };
+  const searchContext: { textCache: TextSearchCache } = { textCache: new Map() };
   const first = await executeParallelSearch(options, searchContext);
   if (first.totalHits > 0 || options.limit === 0) return { summary: first, answeredFrom: null, retries: 0 };
 
@@ -134,6 +142,7 @@ export async function runParallelSearch(options: SearchOptions): Promise<{ text:
   }
 
   const { summary, answeredFrom, retries } = await searchWithNearRetry(options);
+  warnIfFilesStale(summary.results.map((r) => r.filePath), 'search');
 
   if (options.json) {
     const retryFields = { ...(answeredFrom !== null ? { answeredFrom } : {}), ...(retries > 0 ? { retries } : {}) };

@@ -136,7 +136,7 @@ describe('isGeminiRewriteDue through repairHarnessHooks', () => {
     expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Gemini CLI hooks'])
     const wired = wiredCommands(geminiSettingsPath(), 'BeforeTool')
     expect(wired).not.toContain('token-goat hook pre_tool_use')
-    expect(wired.some((command) => command.endsWith(' hook pre_tool_use') && command.includes('token-goat.mjs'))).toBe(true)
+    expect(wired.some((command) => command.includes(' hook pre_tool_use') && command.includes('token-goat.mjs'))).toBe(true)
     expect(repairHarnessHooks(TMP).repairs).toEqual([])
   })
 })
@@ -237,6 +237,20 @@ describe('isPiRewriteDue through repairHarnessHooks', () => {
     expect(repairHarnessHooks(TMP).repairs).toEqual([])
   })
 
+  it('repairs a stale pi extension in both scopes in one run', () => {
+    process.argv[1] = makeGlobalEntry()
+    installPi()
+    installPi({ local: true })
+    const global = fs.readFileSync(piExtensionPath(), 'utf8')
+    const local = fs.readFileSync(piExtensionPath({ local: true }), 'utf8')
+    fs.writeFileSync(piExtensionPath(), '// stale extension\n')
+    fs.writeFileSync(piExtensionPath({ local: true }), '// stale extension\n')
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired pi extension', 'Repaired pi (project) extension'])
+    expect(fs.readFileSync(piExtensionPath(), 'utf8')).toBe(global)
+    expect(fs.readFileSync(piExtensionPath({ local: true }), 'utf8')).toBe(local)
+  })
+
   it('leaves current pi extensions in both scopes untouched with no guard error', () => {
     process.argv[1] = makeGlobalEntry()
     installPi()
@@ -284,4 +298,39 @@ describe('isAntigravityRewriteDue through repairHarnessHooks', () => {
     expect(result.repairs).toEqual([])
     expect(fs.readFileSync(antigravityHooksPath(), 'utf8')).toBe(before)
   })
+
+  it.skipIf(process.platform === 'win32')('repairs an Antigravity integration whose Node binary is gone, then goes quiet', () => {
+    process.argv[1] = makeGlobalEntry()
+    installAntigravity()
+    const current = fs.readFileSync(antigravityHooksPath(), 'utf8')
+    const gone = path.join(TMP, 'gone', 'node')
+    fs.writeFileSync(antigravityHooksPath(), nodePathSwapped(current, gone))
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Antigravity CLI integration'])
+    expect(fs.readFileSync(antigravityHooksPath(), 'utf8')).not.toContain(escapedJson(gone))
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'win32')('repairs an Antigravity integration whose hook shim is gone, then goes quiet', () => {
+    process.argv[1] = makeGlobalEntry()
+    installAntigravity()
+    const pluginDir = path.dirname(antigravityHooksPath())
+    const shim = fs.readdirSync(pluginDir).find((name) => name.endsWith('.cmd'))
+    expect(shim).toBeDefined()
+    fs.rmSync(path.join(pluginDir, shim as string))
+
+    expect(repairHarnessHooks(TMP).repairs).toEqual(['Repaired Antigravity CLI integration'])
+    expect(fs.existsSync(path.join(pluginDir, shim as string))).toBe(true)
+    expect(repairHarnessHooks(TMP).repairs).toEqual([])
+  })
 })
+
+/** Points every JSON-escaped occurrence of this process's Node binary at `node`, the way a later node upgrade or move would have left the file. */
+function nodePathSwapped(text: string, node: string): string {
+  return text.split(escapedJson(process.execPath)).join(escapedJson(node))
+}
+
+/** The body of a JSON string literal for `value`, so a path can be found inside a file that stores it escaped. */
+function escapedJson(value: string): string {
+  return JSON.stringify(value).slice(1, -1)
+}

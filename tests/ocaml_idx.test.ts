@@ -188,3 +188,16 @@ describe('a nested module keeps its closing `end` (The OCaml Manual, "Module exp
     expect([after.lineStart, after.lineEnd]).toEqual([6, 6])
   })
 })
+
+describe('signature files (.mli) and recursive modules', () => {
+  // FORMAT-DERIVED: The OCaml Manual, "Module system" (val-specifications in signatures) and "module rec"; cited from memory, not re-read this run.
+  it('a val specification in an .mli signature is indexed as a function', () => {
+    const src = ['val add : int -> int -> int', 'val ( +! ) : int -> int -> int', 'val after : int'].join('\n')
+    expect(names(extractOcaml(src, 'lib.mli'))).toEqual(expect.arrayContaining(['add', '+!', 'after']))
+  })
+
+  it('a recursive module declared with module rec is indexed under its own name', () => {
+    const src = 'module rec Even : sig val f : int -> bool end = struct let f _ = true end\nlet after = 1\n'
+    expect(names(extractOcaml(src, 'even.ml'))).toContain('Even')
+  })
+})

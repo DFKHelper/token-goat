@@ -184,6 +184,12 @@ function classify(line: string, continued = false): Def[] | undefined {
   // `(op) :: Type` -- an operator's own signature.
   if ((m = /^\(([^()]+)\)\s*::/.exec(line))) return [{ kind: 'function', name: m[1]!.trim() }]
 
+  // `x <op> y = ...` -- an infix definition names its operator, never its left operand; reserved operators are not definitions.
+  if ((m = /^[a-z_][A-Za-z0-9_']*\s+([!#$%&*+./<>?^|:~=-]+)\s+[a-z_([]/.exec(line)) &&!['=', '|', '->', '<-', '::', '=>', '@', '~', '!'].includes(m[1]!)) {
+    if (continued || hasTopLevelEquals(line)) return [{ kind: 'function', name: m[1]! }]
+    return undefined
+  }
+
   // `name args... = ...` / `name = ...` -- a prefix equation.
   if ((m = /^([a-z_][A-Za-z0-9_']*)\b/.exec(line))) {
     const name = m[1]!
@@ -196,6 +202,18 @@ function classify(line: string, continued = false): Def[] | undefined {
   }
 
   return undefined
+}
+
+/** The first value in the ascending `indexes` that is at or after `from`, or undefined when none is. */
+function firstIndexAtOrAfter(indexes: readonly number[], from: number): number | undefined {
+  let lo = 0
+  let hi = indexes.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (indexes[mid]! < from) lo = mid + 1
+    else hi = mid
+  }
+  return indexes[lo]
 }
 
 export function extractHaskell(content: string, filePath: string): SymbolEntry[] {
@@ -236,6 +254,23 @@ export function extractHaskell(content: string, filePath: string): SymbolEntry[]
     for (const def of defs) boundaries.push({ num: idx + 1, def, consumed: false })
   }
 
+  // Lookups for the same-line and same-name checks below, so neither rescans every boundary per declaration.
+  const functionsPerLine = new Map<number, number>()
+  const functionIndexesByName = new Map<string, number[]>()
+  boundaries.forEach((o, j) => {
+    if (o.def?.kind !== 'function') return
+    functionsPerLine.set(o.num, (functionsPerLine.get(o.num) ?? 0) + 1)
+    const indexes = functionIndexesByName.get(o.def.name) ?? []
+    indexes.push(j)
+    functionIndexesByName.set(o.def.name, indexes)
+  })
+  // nextNonFunction[j]: the first boundary at or after j that is not a function (or the end).
+  const nextNonFunction = new Array<number>(boundaries.length + 1)
+  nextNonFunction[boundaries.length] = boundaries.length
+  for (let j = boundaries.length - 1; j >= 0; j--) {
+    nextNonFunction[j] = boundaries[j]!.def?.kind === 'function' ? nextNonFunction[j + 1]! : j
+  }
+
   const symbols: SymbolEntry[] = []
   for (let i = 0; i < boundaries.length; i++) {
     const b = boundaries[i]!
@@ -251,10 +286,11 @@ export function extractHaskell(content: string, filePath: string): SymbolEntry[]
         endIdx++
       }
       // `a, b :: T` opens two same-line boundaries; each name then absorbs its own later equations across the sibling's, so no name is emitted twice.
-      if (boundaries.some((o, k) => k !== i && o.num === b.num && o.def?.kind === 'function')) {
-        let k = endIdx + 1
-        while (k < boundaries.length && boundaries[k]!.def?.kind === 'function' && boundaries[k]!.def?.name !== b.def.name) k++
-        if (k < boundaries.length && boundaries[k]!.def?.kind === 'function' && !boundaries[k]!.consumed) {
+      if ((functionsPerLine.get(b.num) ?? 0) > 1) {
+        // The first same-name function after endIdx, if no non-function boundary comes before it, is where the run starts.
+        const sameName = firstIndexAtOrAfter(functionIndexesByName.get(b.def.name) ?? [], endIdx + 1)
+        if (sameName !== undefined && sameName < nextNonFunction[endIdx + 1]! && !boundaries[sameName]!.consumed) {
+          let k = sameName
           while (k < boundaries.length && boundaries[k]!.def?.kind === 'function' && boundaries[k]!.def?.name === b.def.name) {
             boundaries[k]!.consumed = true
             endIdx = k

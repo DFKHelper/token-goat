@@ -4,7 +4,7 @@ import * as path from 'path'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { getSessionId } from './session.js'
 import { displaySafePath, displaySafeText, displaySafeJson } from './paths.js'
-import { installHooks, uninstallHooks, installClaudeMd, uninstallClaudeMd, findStrayClaudeMdBlocks, installSkill, uninstallSkill } from './install.js'
+import { installHooks, uninstallHooks, installClaudeMd, uninstallClaudeMd, findStrayClaudeMdBlocks, installSkill, uninstallSkill, hasFiringHook } from './install.js'
 import type { HookScope } from './install.js'
 import { assertHookEntryAllowed } from './install_entry.js'
 import { installCodex, isCodexInstalled, uninstallCodex } from './bridges/codex_install.js'
@@ -90,8 +90,12 @@ function wantsClaudeCodeBase(opts: {
   aider?: boolean
   detect?: boolean
   hermes?: boolean
+  project?: boolean
+  syncInstalled?: boolean
 }): boolean {
   if (opts.detect === true) return false
+  // The upgrade's sync refreshes the base only where its hooks are already wired in the scope it writes.
+  if (opts.syncInstalled === true) return hasFiringHook(opts.project === true ? 'project' : 'user')
   if (opts.all === true || opts.claudecode === true) return true
   if (opts.auto === true) return false
   const otherHarnessRequested = [
@@ -169,6 +173,8 @@ export async function cmdInstall(opts: {
   dev?: boolean
   /** Commander's negation of `--no-index`: false only when the user passed it. */
   index?: boolean
+  /** The upgrade's sync: the Claude Code base is refreshed only where its hooks are already wired. */
+  syncInstalled?: boolean
 }): Promise<void> {
   // --user is the opt-out from the one harness whose scope default is inverted (see vscodeScopeFromFlags). Passing both scope flags is a contradiction, not a precedence puzzle.
   if (opts.project === true && opts.user === true) {

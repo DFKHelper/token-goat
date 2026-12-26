@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { getReadDb } from '../db.js';
 import { globalDbPath } from '../constants.js';
 import { DEFAULT_MODEL, DEFAULT_DISTANCE_THRESHOLD } from '../embeddings.js'
@@ -10,13 +11,13 @@ import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
 import { fileIsGone, readFileText, sinkGoneRows } from '../read_commands.js';
 import { collapseIdenticalCopies, fuseChannelHits } from './rrf.js';
-import { dropDeniedRows, noteOmitted, ReadDeniedError } from '../read_deny.js';
+import { dropDeniedRows, keepAllowedRows, noteUnsearchedDenied, readDenial, ReadDeniedError } from '../read_deny.js';
+import { countNoun } from '../util.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
 import { loadConfig } from '../config.js';
 import { redactReadText } from '../fence_cap.js';
 import { sourceLines } from '../source_lines.js';
-import { decodeSource } from '../encoding.js';
 import { snippetAround } from '../snippet_window.js';
 import { assessDenseRelevance, floorEmptiedPhrase, weakMatchPhrase } from '../semantic_relevance.js';
 import { ALL_CHANNELS, type ChannelHit, type FusedSearchResult, type SearchChannel, type SearchExecutionSummary, type SearchLowConfidence, type SearchOptions } from './types.js';
@@ -25,7 +26,8 @@ const MAX_TEXT_SCAN_BYTES = 64 * 1024 * 1024;
 const MAX_TEXT_CACHE_ESTIMATED_BYTES = 2 * MAX_TEXT_SCAN_BYTES;
 const TEXT_CACHE_ENTRY_OVERHEAD_BYTES = 64;
 
-type TextSearchCache = Map<string, string>;
+/** Text read during one search request, with the size and mtime it was read at; a hit is served only while both still match the file. */
+export type TextSearchCache = Map<string, { content: string; size: number; mtimeMs: number }>;
 
 const textSearchCacheSizes = new WeakMap<TextSearchCache, number>();
 
@@ -40,35 +42,34 @@ export function symbolPreview(sym: { name: string; docstring?: string | null; bo
 }
 
 /** A text hit's preview: a window of its line around the match, sized to fit the terminal's 120-character preview, so a match past the line's opening columns is still in what gets printed. */
-// Whether a host-denied file mentions the query; the text is compared in memory and never printed or cached.
-function deniedFileMentions(filePath: string, lowerQuery: string): boolean {
-  try {
-    return decodeSource(fs.readFileSync(filePath)).toLowerCase().includes(lowerQuery);
-  } catch {
-    return false;
-  }
-}
-
 function matchPreview(line: string, lowerQuery: string): string {
   const text = line.trim();
   return snippetAround(text, Math.max(0, text.toLowerCase().indexOf(lowerQuery)), 114);
 }
 
-function cacheTextIfWithinBudget(cache: TextSearchCache, filePath: string, content: string): void {
-  if (cache.has(filePath)) return;
+// limit: the cache key is size and mtime, not a hash of the bytes, so a same-size edit inside one mtime tick is served from cache. revisit-when: the cache keys on a content hash.
+function cacheTextIfWithinBudget(cache: TextSearchCache, filePath: string, content: string, stat: { size: number; mtimeMs: number }): void {
   const estimatedBytes = 2 * (filePath.length + content.length) + TEXT_CACHE_ENTRY_OVERHEAD_BYTES;
   const cachedBytes = textSearchCacheSizes.get(cache) ?? 0;
   if (cachedBytes + estimatedBytes > MAX_TEXT_CACHE_ESTIMATED_BYTES) return;
-  cache.set(filePath, content);
+  cache.set(filePath, { content, size: stat.size, mtimeMs: stat.mtimeMs });
   textSearchCacheSizes.set(cache, cachedBytes + estimatedBytes);
 }
 
 /** Searches symbols via Full-Text Search and symbol queries. */
+// limit: the candidates past this many denied or gone rows are not reached before the cut. revisit-when: a live hit is missing behind more denied or gone rows than this.
+const CHANNEL_CANDIDATE_OVERFETCH = 500;
+
+/** A channel's rows to show: denied rows dropped first, gone rows sunk below live ones, then cut to `limit`. */
+function rowsToShow<T extends { filePath: string }>(candidates: readonly T[], limit: number): T[] {
+  return sinkGoneRows(dropDeniedRows(candidates, (row) => row.filePath), (row) => row.filePath).slice(0, limit);
+}
+
 async function searchSymbolChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
   try {
-    const hits = searchSymbolsFtsByKind(query, limit, globalDbPath(), rootDir, { notEquals: 'heading' });
+    const hits = rowsToShow(searchSymbolsFtsByKind(query, limit + CHANNEL_CANDIDATE_OVERFETCH, globalDbPath(), rootDir, { notEquals: 'heading' }), limit);
     return {
-      hits: hits.slice(0, limit).map((sym, idx) => ({
+      hits: hits.map((sym, idx) => ({
         channel: 'symbol' as SearchChannel,
         filePath: sym.filePath,
         name: sym.name,
@@ -88,9 +89,9 @@ async function searchSymbolChannel(query: string, limit: number, rootDir?: strin
 /** Searches document and code section headings. */
 async function searchHeadingChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
   try {
-    const hits = searchSymbolsFtsByKind(query, limit, globalDbPath(), rootDir, { equals: 'heading' });
+    const hits = rowsToShow(searchSymbolsFtsByKind(query, limit + CHANNEL_CANDIDATE_OVERFETCH, globalDbPath(), rootDir, { equals: 'heading' }), limit);
     return {
-      hits: hits.slice(0, limit).map((sym, idx) => ({
+      hits: hits.map((sym, idx) => ({
         channel: 'heading' as SearchChannel,
         filePath: sym.filePath,
         name: sym.name,
@@ -108,22 +109,27 @@ async function searchHeadingChannel(query: string, limit: number, rootDir?: stri
 }
 
 /** Searches textual file contents in parallel with resource bounding. */
-async function searchTextChannel(query: string, limit: number, rootDir?: string, textCache?: TextSearchCache): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
+export async function searchTextChannel(query: string, limit: number, rootDir?: string, textCache?: TextSearchCache, scanBudgetBytes: number = MAX_TEXT_SCAN_BYTES): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
   await Promise.resolve();
   try {
     const fileEntries = getOwnProjectFileEntries(rootDir ?? process.cwd());
     const lowerQuery = query.toLowerCase();
+    // Counted over every project file before any budget or query applies, so the line is the same whatever the query and never names a file.
+    noteUnsearchedDenied(
+      [...fileEntries.values()].filter((file) => projectPathIsConsultable(file.filePath, rootDir ?? process.cwd()) && fs.existsSync(file.filePath) && readDenial(file.filePath) !== null).length,
+    );
     let totalBytesScanned = 0;
     let filesScanned = 0;
     let visited = 0;
     let unreadableCount = 0;
+    const overBudgetFiles: string[] = [];
     let capped = false;
     // A byte budget, not a file count: a count of 300 stopped this repo's scan at src/ while its 1,874 indexed files came to 22.8 MB, read in under 200 ms.
     const PER_FILE_HITS = 3;
     const matched: Array<{ lines: Array<{ line: number; preview: string }>; count: number; filePath: string }> = [];
 
     for (const file of fileEntries.values()) {
-      if (totalBytesScanned >= MAX_TEXT_SCAN_BYTES) {
+      if (totalBytesScanned >= scanBudgetBytes) {
         capped = true;
         break;
       }
@@ -134,19 +140,24 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
       try {
         if (!projectPathIsConsultable(fullPath, rootDir ?? process.cwd())) continue;
         if (!fs.existsSync(fullPath)) continue;
+        // Before the budget check: a refused file is never read, so it is never named as skipped for size either; its count is said above.
+        if (readDenial(fullPath) !== null) continue;
         const stat = fs.statSync(fullPath);
-        if (stat.size > 200_000) continue;
+        if (totalBytesScanned + stat.size > scanBudgetBytes) {
+          overBudgetFiles.push(fullPath);
+          continue;
+        }
         filesScanned++;
         totalBytesScanned += stat.size;
 
         // Through the reader seam, not a plain utf-8 read: the matching line is printed as the preview, so a dotenv value has to come back masked the way `read` shows it, and a UTF-16 file has to be decoded before a query can match it.
-        const cachedContent = textCache?.get(fullPath)
+        const cached = textCache?.get(fullPath);
         let content: string | null;
-        if (cachedContent !== undefined) {
-          content = cachedContent;
+        if (cached !== undefined && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+          content = cached.content;
         } else {
           content = readFileText(fullPath);
-          if (content !== null && textCache) cacheTextIfWithinBudget(textCache, fullPath, content);
+          if (content !== null && textCache) cacheTextIfWithinBudget(textCache, fullPath, content, stat);
         }
         if (content === null) {
           unreadableCount++;
@@ -168,10 +179,8 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
         }
         if (found.count > 0) matched.push(found);
       } catch (err: unknown) {
-        // A denied file is left out and said so only when it matched, once; it is not a read error.
-        if (err instanceof ReadDeniedError) {
-          if (deniedFileMentions(fullPath, lowerQuery)) noteOmitted(err.message);
-        } else unreadableCount++;
+        // A denied file is left out and counted above; a refusal raised here is not a read error.
+        if (!(err instanceof ReadDeniedError)) unreadableCount++;
       }
     }
 
@@ -190,6 +199,10 @@ async function searchTextChannel(query: string, limit: number, rootDir?: string,
     const degradedParts: string[] = [];
     if (capped) {
       degradedParts.push(`Scanned ${filesScanned} files (${Math.round(totalBytesScanned / 1024)} KB, capped)`);
+    }
+    if (overBudgetFiles.length > 0) {
+      const named = overBudgetFiles.slice(0, 3).map((f) => path.basename(f)).join(', ');
+      degradedParts.push(`${countNoun(overBudgetFiles.length, 'file')} skipped, larger than the scan budget left (${named})`);
     }
     if (unreadableCount > 0) {
       degradedParts.push(`${unreadableCount} files skipped due to read errors`);
@@ -321,8 +334,8 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
   for (const res of settled) {
     if (res.status === 'fulfilled') {
       const { channel, hits, degradedReason, note, lowConfidence: channelLowConfidence } = res.value;
-      // Every channel's preview is file text, so one filter here covers all four channels.
-      channelHitsMap.set(channel, dropDeniedRows(hits, (h) => h.filePath));
+      // Every channel's preview is file text, so one filter here covers all four channels. Silent: the exact-name channels already said their denied rows in rowsToShow, and a free-text match must not print a line.
+      channelHitsMap.set(channel, keepAllowedRows(hits, (h) => h.filePath));
       if (degradedReason) {
         degradedChannels.push({ channel, reason: degradedReason });
       }

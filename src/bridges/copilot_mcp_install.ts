@@ -2,10 +2,10 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { recordCreatedConfig, removeCreatedBackups, takeCreatedConfig } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedFile } from './created_configs.js'
 import { bundledCliPath, dropEmptyServers, hasManagedServer, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
 import { copilotCliUserRoot } from '../copilot_home.js'
-import { backupFile, ensureDirSync, removeFileInScope, writeConfigText } from '../util.js'
+import { backupFile, ensureDirSync, writeConfigText } from '../util.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
 import { installNodePath } from '../process_util.js'
 
@@ -73,8 +73,8 @@ export function uninstallCopilotMcpServer(): boolean {
   const config = readServersJson(mcpPath, LABEL)
   if (!isCopilotManagedServer(serversOf(config, mcpPath, LABEL, MCP_SERVERS_KEY)[TOKEN_GOAT_ENTRY_KEY])) return false
   const next = dropEmptyServers(setTokenGoatServer(config.text, undefined, MCP_SERVERS_KEY), mcpPath, MCP_SERVERS_KEY)
-  if (/^\s*\{\s*\}\s*$/.test(next) && takeCreatedConfig(mcpPath)) {
-    removeFileInScope(mcpPath)
+  if (/^\s*\{\s*\}\s*$/.test(next) && hasCreatedConfig(mcpPath)) {
+    removeCreatedFile(mcpPath)
   } else {
     backupFile(mcpPath)
     writeConfigText(mcpPath, next)

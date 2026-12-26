@@ -26,13 +26,50 @@ const R6CLASS_RE = /^(?:`([^`]+)`|([A-Za-z._][A-Za-z0-9_.]*))\s*(?:<<?-|=)\s*(?:
 const SETCLASS_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Ref)?Class\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.]*)/
 
 // `setMethod("methodName", ...)` — S4 method definition; `setGeneric("name", ...)` (methods package, setGeneric) declares the generic those methods attach to, and had no pattern, so a file defining only generics indexed nothing.
-const SETMETHOD_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Method|Generic)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.]*)/
+const SETMETHOD_RE = /^(?:[A-Za-z_][A-Za-z0-9_.]*\s*(?:<-|=)\s*)?set(?:Method|Generic)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.]*|\[\[?)/
 
-/** Offset of the `)` closing the parenthesis that opens at `openIndex`, or null if it never closes. Quote-aware for the same reason `findMatchingBraceEndLine` is: R default arguments routinely carry a bracket inside a string (`sep = ")"`), and counting that one desynchronises the walk for the whole rest of the file. */
-function matchingParenIndex(content: string, openIndex: number): number | null {
-  let depth = 0
+// R reads `%any%` as one operator token, where `any` is every character but `%` and a newline, so a quote inside one opens no string. The walk tracks strings, comments and backtick names the way parenMatches does, and blanks only an operator's interior (same length, same line breaks, so offsets and line numbers hold).
+function maskRPercentOperators(source: string): string {
+  if (!source.includes('%')) return source
+  const out = source.split('')
   let quote: string | null = null
-  for (let i = openIndex; i < content.length; i++) {
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]
+    if (quote !== null) {
+      if (ch === '\\') { i++; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '#') {
+      while (i < source.length && source[i] !== '\n') i++
+      continue
+    }
+    const rOpen = matchRRawOpener(source, i)
+    if (rOpen !== null) {
+      const end = source.indexOf(rOpen.closer, rOpen.openerEnd)
+      if (end === -1) break
+      i = end + rOpen.closer.length - 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+    if (ch === '%') {
+      let j = i + 1
+      while (j < source.length && source[j] !== '%' && source[j] !== '\n') j++
+      if (j < source.length && source[j] === '%') {
+        for (let k = i + 1; k < j; k++) out[k] = '_'
+        i = j
+      }
+    }
+  }
+  return out.join('')
+}
+
+// Offset of the `)` closing each `(` reached in code state from `from`; null when it never closes. Quote-aware like findMatchingBraceEndLine: a bracket inside a string (`sep = ")"`) desyncs the walk. One pass answers every opener, so an unclosed signature no longer walks to end of file once per call.
+function parenMatches(content: string, from: number): Map<number, number | null> {
+  const matches = new Map<number, number | null>()
+  const open: number[] = []
+  let quote: string | null = null
+  for (let i = from; i < content.length; i++) {
     const ch = content[i]
     if (quote !== null) {
       if (ch === '\\') { i++; continue }
@@ -48,18 +85,27 @@ function matchingParenIndex(content: string, openIndex: number): number | null {
     const rOpen = matchRRawOpener(content, i)
     if (rOpen !== null) {
       const end = content.indexOf(rOpen.closer, rOpen.openerEnd)
-      if (end === -1) return null
+      if (end === -1) break
       i = end + rOpen.closer.length - 1
       continue
     }
     if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
-    if (ch === '(') depth++
-    else if (ch === ')') {
-      depth--
-      if (depth === 0) return i
+    if (ch === '(') {
+      matches.set(i, null)
+      open.push(i)
+    } else if (ch === ')') {
+      const opener = open.pop()
+      if (opener !== undefined) matches.set(opener, i)
     }
   }
-  return null
+  return matches
+}
+
+// Looks an opener up in the one-pass table. An opener the pass never reached in code state (inside a string per the pass) is walked alone, which is the old answer.
+function matchingParenIndex(content: string, openIndex: number, parens: ReadonlyMap<number, number | null>): number | null {
+  const known = parens.get(openIndex)
+  if (known !== undefined) return known
+  return parenMatches(content, openIndex).get(openIndex) ?? null
 }
 
 /** Last line of a definition whose parameter list opens at `parenIndex`, or `fallback` when there is no braced body to span. R does not require braces: `square <- function(x) x * x` is a complete definition and genuinely one line. That is why the step from the closing parenthesis to the body crosses whitespace only. Anything else there means this function has no block, and a scan that kept looking for a `{` would hand it the next unrelated block in the file and swallow everything in between. */
@@ -69,8 +115,9 @@ function bracedBodyEndLine(
   parenIndex: number,
   totalLines: number,
   fallback: number,
+  parens: ReadonlyMap<number, number | null>,
 ): number {
-  const close = matchingParenIndex(content, parenIndex)
+  const close = matchingParenIndex(content, parenIndex, parens)
   if (close === null) return fallback
   let j = close + 1
   while (j < content.length) {
@@ -94,24 +141,30 @@ function callEndLine(
   lineIndex: readonly number[],
   parenIndex: number,
   fallback: number,
+  parens: ReadonlyMap<number, number | null>,
 ): number {
-  const close = matchingParenIndex(content, parenIndex)
+  const close = matchingParenIndex(content, parenIndex, parens)
   return close === null ? fallback : offsetToLine(lineIndex, close)
 }
 
 export function extractR(
-  content: string,
+  source: string,
   filePath: string,
 ): { symbols: SymbolEntry[]; imports: AdapterImport[] } {
   const symbols: SymbolEntry[] = []
   const imports: AdapterImport[] = []
+  // The scans read `content`, with each custom operator's interior blanked; the stored body is cut from `sourceLines`, the text as written.
+  const content = maskRPercentOperators(source)
+  const sourceLines = source.split(/\r?\n/)
   const lines = content.split(/\r?\n/)
   // Offsets into the raw `content`, not into any per-line copy: a body span is the one thing here that cannot be decided from a single line.
   const lineIndex = buildLineIndex(content)
+  // One table for the whole file: each signature's walk to its closing paren is then not repeated per definition.
+  const parens = parenMatches(content, 0)
   const totalLines = countContentLines(content)
   // The stored body is what `read` prints, so it has to be the whole span rather than the signature line: a span that says four lines and a body that holds one is worse than either.
   const spanBody = (startLine: number, endLine: number): string =>
-    lines.slice(startLine - 1, endLine).join('\n')
+    sourceLines.slice(startLine - 1, endLine).join('\n')
 
   // R character constants span lines, both the ordinary `"..."`/`'...'` form and the raw `r"(...)"` form, so a line inside one is string content and not code. Without this state a declaration-shaped line in a string body became a symbol for a function that does not exist.
   let stringState: MultilineStringState | null = null
@@ -139,7 +192,7 @@ export function extractR(
       if (fm) {
         // The line is unindented, so `stripped` starts where the raw line does and the match's own offsets carry straight over to `content`. The match ends on the `(` of the parameter list.
         const parenIndex = (lineIndex[i] ?? 0) + fm[0].length - 1
-        const endLine = bracedBodyEndLine(content, lineIndex, parenIndex, totalLines, lineNum)
+        const endLine = bracedBodyEndLine(content, lineIndex, parenIndex, totalLines, lineNum, parens)
         // Group 1 is the backtick-quoted spelling, group 2 the plain one; only one ever matches. The stored name drops the backticks so `token-goat symbol '%+%'` resolves it by the name R code actually calls it by.
         symbols.push(makeSpanSymbol(filePath, fm[1] ?? fm[2] ?? '', 'function', { startLine: lineNum, endLine, body: spanBody(lineNum, endLine) }, undefined, lines, 'hash'))
         continue
@@ -148,7 +201,7 @@ export function extractR(
       // R6 class bound to a name
       const r6 = R6CLASS_RE.exec(stripped)
       if (r6) {
-        const endLine = callEndLine(content, lineIndex, (lineIndex[i] ?? 0) + r6[0].length - 1, lineNum)
+        const endLine = callEndLine(content, lineIndex, (lineIndex[i] ?? 0) + r6[0].length - 1, lineNum, parens)
         symbols.push(makeSpanSymbol(filePath, r6[1] ?? r6[2] ?? '', 'class', { startLine: lineNum, endLine, body: spanBody(lineNum, endLine) }, undefined, lines, 'hash'))
         continue
       }
@@ -156,7 +209,7 @@ export function extractR(
       // S4 class definition
       const cm = SETCLASS_RE.exec(stripped)
       if (cm) {
-        const endLine = callEndLine(content, lineIndex, (lineIndex[i] ?? 0) + (cm.index + cm[0].indexOf('(')), lineNum)
+        const endLine = callEndLine(content, lineIndex, (lineIndex[i] ?? 0) + (cm.index + cm[0].indexOf('(')), lineNum, parens)
         symbols.push(makeSpanSymbol(filePath, cm[1] ?? '', 'class', { startLine: lineNum, endLine, body: spanBody(lineNum, endLine) }, undefined, lines, 'hash'))
         continue
       }
@@ -164,7 +217,7 @@ export function extractR(
       // S4 method definition (less common, but worth capturing)
       const mm = SETMETHOD_RE.exec(stripped)
       if (mm) {
-        const endLine = callEndLine(content, lineIndex, (lineIndex[i] ?? 0) + (mm.index + mm[0].indexOf('(')), lineNum)
+        const endLine = callEndLine(content, lineIndex, (lineIndex[i] ?? 0) + (mm.index + mm[0].indexOf('(')), lineNum, parens)
         symbols.push(makeSpanSymbol(filePath, mm[1] ?? '', 'function', { startLine: lineNum, endLine, body: spanBody(lineNum, endLine) }, undefined, lines, 'hash'))
       }
     }

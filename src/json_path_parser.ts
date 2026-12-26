@@ -134,8 +134,9 @@ function parseListProjectionFields(inner: string, fullSpec: string): string[] {
   const fields: string[] = []
   for (const raw of rawParts) {
     const trimmed = raw.trim()
-    if (!trimmed) continue
-    const source = cleanFieldPath(trimmed)
+    // An empty inner list is reported below as having no fields; an empty entry between commas is a typo to refuse.
+    if (!trimmed && inner.trim() === '') continue
+    const source = trimmed ? cleanFieldPath(trimmed) : ''
     if (!source) {
       throw new Error(`invalid list projection ${echoedValue('[' + inner + ']')} in path spec ${echoedValue(fullSpec)}: empty field expression`)
     }
@@ -152,7 +153,9 @@ function parseObjectProjectionFields(inner: string, fullSpec: string): Projectio
   const fields: ProjectionObjectField[] = []
   for (const raw of rawParts) {
     const trimmed = raw.trim()
-    if (!trimmed) continue
+    // An empty inner object is reported below as having no fields; an empty entry between commas is a typo to refuse.
+    if (!trimmed && inner.trim() === '') continue
+    if (!trimmed) throw new Error(`invalid object projection ${echoedValue('{' + inner + '}')} in path spec ${echoedValue(fullSpec)}: empty field expression`)
     const colonParts = splitByUnquotedChar(trimmed, ':')
     if (colonParts.length === 1) {
       const source = cleanFieldPath(colonParts[0]!.trim())

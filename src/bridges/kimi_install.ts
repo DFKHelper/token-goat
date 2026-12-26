@@ -14,6 +14,7 @@ import {
 } from './created_configs.js'
 import { kimiHome, kimiConfigPath, removeHookTargetFile } from '../purge.js'
 import { atomicWriteText, backupFile, ensureDirSync, extractErrorMessage, hookCommandFor, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText, writeIfDifferent } from '../util.js'
+import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { anchoredMarkerPattern } from '../install.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { verifiedInstall } from '../hook_selftest.js'
@@ -90,13 +91,18 @@ function readKimiConfig(p: string, opts: { strict?: boolean; command?: 'install'
         ? `Kimi Code config file ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it untouched, along with the hook shim it may still name, the AGENTS.md block, the skill and the file's backups; fix the file and run uninstall again.`
         : `Kimi Code config file ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let bytes: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    bytes = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case; see install.ts's readSettings.
     if (opts.strict === true && code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(e))
+    return {}
+  }
+  const raw = userConfigText(bytes)
+  if (raw === undefined) {
+    if (opts.strict === true) throw refuse('exists but is not readable as text')
     return {}
   }
   try {
@@ -191,6 +197,66 @@ function kimiRewriteRefusal(span: string, command: string): HookCommandRewriteEr
   )
 }
 
+const KIMI_HOOKS_BEGIN = '# token-goat-kimi-hooks-begin'
+/** Begin marker for a block whose line break above it was added by token-goat (the user's last line had none), so removal takes that break back out too. */
+const KIMI_HOOKS_BEGIN_NO_EOL = '# token-goat-kimi-hooks-begin (added line break above)'
+const KIMI_HOOKS_END = '# token-goat-kimi-hooks-end'
+
+/** Canonical text of a config, so two configs compare by content, not by layout. */
+function canonicalKimiToml(value: unknown): string {
+  return stringify(value as Record<string, unknown>)
+}
+
+/** The managed `[[hooks]]` block as text, in the file's own line endings. */
+function kimiHooksBlockText(beginMarker: string, desired: KimiHookEntry[], eol: string): string {
+  const body = stringify({ hooks: desired } as Record<string, unknown>).trimEnd().split('\n')
+  return [beginMarker, ...body, KIMI_HOOKS_END, ''].join(eol)
+}
+
+/** `text` with token-goat's managed hooks block taken out, or undefined when there is no complete block. Lines are compared without their trailing carriage return, so a CRLF file matches too. */
+function removeKimiHooksBlock(text: string): string | undefined {
+  const lines = text.split('\n')
+  const begin = lines.findIndex((l) => l.trimEnd() === KIMI_HOOKS_BEGIN || l.trimEnd() === KIMI_HOOKS_BEGIN_NO_EOL)
+  if (begin < 0) return undefined
+  const end = lines.findIndex((l, i) => i > begin && l.trimEnd() === KIMI_HOOKS_END)
+  if (end < 0) return undefined
+  const before = lines.slice(0, begin)
+  const after = lines.slice(end + 1)
+  if (lines[begin]?.trimEnd() === KIMI_HOOKS_BEGIN_NO_EOL && after.join('\n') === '') {
+    // The break added above the block was the file's eol; on CRLF its '\r' stays on the line above, so take it back.
+    const tail = before.pop()
+    if (tail === undefined) return ''
+    return [...before, lines[begin]?.endsWith('\r') ? tail.replace(/\r$/, '') : tail].join('\n')
+  }
+  return [...before, ...after].join('\n')
+}
+
+/** The user's text with the managed hooks block appended, or undefined when that text does not parse to exactly `target`. The user's bytes, comments and layout stay as written; the caller re-serializes the whole file on undefined. */
+function appendKimiHooksBlock(original: string, target: KimiConfig, desired: KimiHookEntry[]): string | undefined {
+  const eol = original.includes('\r\n') ? '\r\n' : '\n'
+  const base = removeKimiHooksBlock(original) ?? original
+  const candidate =
+    base.length === 0 || base.endsWith('\n')
+      ? base + kimiHooksBlockText(KIMI_HOOKS_BEGIN, desired, eol)
+      : base + eol + kimiHooksBlockText(KIMI_HOOKS_BEGIN_NO_EOL, desired, eol)
+  try {
+    return canonicalKimiToml(parse(candidate)) === canonicalKimiToml(target) ? candidate : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The user's text with the managed hooks block taken out, or undefined when the result does not parse to exactly `target`; the caller re-serializes the whole file on undefined. */
+function restoreKimiUserText(original: string, target: KimiConfig): string | undefined {
+  const restored = removeKimiHooksBlock(original)
+  if (restored === undefined) return undefined
+  try {
+    return canonicalKimiToml(parse(restored)) === canonicalKimiToml(target) ? restored : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function installKimiFiles(): KimiInstallResult {
   const configPath = kimiConfigPath()
   const agentsPath = kimiAgentsPath()
@@ -236,7 +302,8 @@ function installKimiFiles(): KimiInstallResult {
     config.hooks = [...foreign, ...desired]
     ensureDirSync(path.dirname(configPath))
     backupFile(configPath)
-    writeConfigText(configPath, stringify(config as Record<string, unknown>))
+    const original = readUserConfigFile(configPath)
+    writeConfigText(configPath, appendKimiHooksBlock(original, config, desired) ?? stringify(config as Record<string, unknown>))
   }
 
   return {
@@ -254,6 +321,8 @@ export function uninstallKimi(): boolean {
   // Strict, as install reads it: a file that is there but cannot be read or parsed may still wire hooks that run the shim, so uninstall stops here with the file, the shim, the AGENTS.md block, the skill and the file's backups as they were.
   const config = readKimiConfig(configPath, { strict: true, command: 'uninstall' })
   let removed = false
+  // Set when the rewrite fell back to re-serializing the file, which drops its comments: the backup then holds the only copy of them, so it stays.
+  let keepConfigBackups = false
 
   if (Array.isArray(config.hooks)) {
     const kept = config.hooks.filter((h) => !isKimiTokenGoatCommand(h?.command))
@@ -263,8 +332,11 @@ export function uninstallKimi(): boolean {
       } else {
         config.hooks = kept
       }
+      const original = readUserConfigFile(configPath)
+      const restored = restoreKimiUserText(original, config)
+      keepConfigBackups = restored === undefined
       backupFile(configPath)
-      writeConfigText(configPath, stringify(config as Record<string, unknown>))
+      writeConfigText(configPath, restored ?? stringify(config as Record<string, unknown>))
       removed = true
     }
   }
@@ -291,8 +363,8 @@ export function uninstallKimi(): boolean {
   }
   removeHookShimPointer([kimiHookScriptPath(), kimiLegacyHookScriptPath()])
 
-  // The timestamped backups of this config are token-goat's own litter, so they leave with it.
-  removeCreatedBackups(configPath)
+  // The timestamped backups of this config are token-goat's own litter, so they leave with it, unless they hold the user's comments.
+  if (!keepConfigBackups) removeCreatedBackups(configPath)
   removeCreatedTree(kimiArtifactPaths())
 
   return removed

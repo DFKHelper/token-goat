@@ -21,6 +21,8 @@ vi.mock('../src/util.js', async (importOriginal) => {
 import { atomicWriteText, withFileLock } from '../src/util.js'
 import {
   buildDeltaCapsule,
+  capEntriesToBytes,
+  type EvidenceEntry,
   evidenceLockSkipCount,
   findVerifiedFileEvidence,
   recordEvidence,
@@ -190,6 +192,37 @@ describe('workspace evidence cache survives a damaged file', () => {
     const project = path.join(testDataDir, 'project')
     record(project, 'one.md', 'first entry text')
     expect(fs.readdirSync(testDataDir).sort()).toEqual(['workspace-evidence.json'])
+  })
+})
+
+// Entries are newest first, as updateCache holds them, so the byte cap drops the oldest.
+describe('capEntriesToBytes bounds the stored bytes, newest first', () => {
+  const entry = (id: string, text: string, embedding?: string): EvidenceEntry => ({
+    id,
+    projectRoot: '/p',
+    source: id,
+    representation: 'file',
+    contentHash: id,
+    text,
+    createdAt: 0,
+    ...(embedding === undefined ? {} : { embedding }),
+  })
+
+  it('keeps the newest entries whose text fits and drops the oldest first', () => {
+    const entries = [entry('new', 'x'.repeat(400)), entry('mid', 'x'.repeat(400)), entry('old', 'x'.repeat(400))]
+    expect(capEntriesToBytes(entries, 800).map((e) => e.id)).toEqual(['new', 'mid'])
+  })
+
+  it('counts multi-byte text by its UTF-8 length and an embedding by its length', () => {
+    const a = entry('a', 'é'.repeat(200), 'e'.repeat(100))
+    const b = entry('b', 'x'.repeat(10))
+    expect(capEntriesToBytes([a, b], 500).map((e) => e.id)).toEqual(['a'])
+    expect(capEntriesToBytes([a, b], 499).map((e) => e.id)).toEqual([])
+  })
+
+  it('keeps everything when the total is within the cap', () => {
+    const entries = [entry('a', 'x'.repeat(10)), entry('b', 'x'.repeat(10))]
+    expect(capEntriesToBytes(entries, 20).map((e) => e.id)).toEqual(['a', 'b'])
   })
 })
 

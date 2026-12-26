@@ -25,6 +25,8 @@ import { pinInstalledEntry } from './helpers/installed_entry.js'
 
 const PINNED_ENV = ['KIMI_CODE_HOME', 'COPILOT_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'] as const
 const MINE = '[[hooks]]\nevent = "Stop"\ncommand = "echo mine"\n'
+// Copilot's hooks config is JSON (buildConfig), so its "mine" bytes are JSON too; the installer refuses unparseable bytes first.
+const MINE_JSON = '{"hooks":{"Stop":[{"type":"command","command":"echo mine"}]}}\n'
 const SECOND_WRITER = '[[hooks]]\nevent = "Stop"\ncommand = "echo the second writer"\n'
 
 let TMP: string
@@ -74,20 +76,22 @@ interface Host {
   readonly name: string
   readonly config: () => string
   readonly install: () => unknown
+  readonly mine: string
 }
 
 const hosts: Host[] = [
-  { name: 'Kimi', config: kimiConfigPath, install: installKimi },
+  { name: 'Kimi', config: kimiConfigPath, install: installKimi, mine: MINE },
   {
     name: 'Copilot',
     config: () => path.join(copilotCliUserHooksDir(), HOOKS_CONFIG_FILE),
     install: () => installCopilotHooksFile(copilotCliUserHooksDir(), 'copilot'),
+    mine: MINE_JSON,
   },
 ]
 
-describe.each(hosts)('$name: a failed install and a second writer', ({ config, install }) => {
+describe.each(hosts)('$name: a failed install and a second writer', ({ config, install, mine }) => {
   it('leaves the second writer\'s bytes when it replaced a config that was there, and names the path', () => {
-    save(config(), MINE)
+    save(config(), mine)
     failProbeWhile(() => save(config(), SECOND_WRITER))
     let message = ''
     try {
@@ -109,14 +113,14 @@ describe.each(hosts)('$name: a failed install and a second writer', ({ config, i
   })
 
   it('puts the earlier bytes back when nobody else wrote', () => {
-    save(config(), MINE)
+    save(config(), mine)
     failProbeWhile(() => undefined)
     expect(() => install()).toThrow(HookSelftestError)
-    expect(fs.readFileSync(config(), 'utf8')).toBe(MINE)
+    expect(fs.readFileSync(config(), 'utf8')).toBe(mine)
   })
 
   it('does not write or remove a staged config it never published', () => {
-    save(config(), MINE)
+    save(config(), mine)
     const old = new Date(2020, 0, 1)
     fs.utimesSync(config(), old, old)
     const was = fs.statSync(config())
@@ -125,6 +129,6 @@ describe.each(hosts)('$name: a failed install and a second writer', ({ config, i
     const now = fs.statSync(config())
     expect(now.mtimeMs, 'mtime of the untouched config').toBe(was.mtimeMs)
     expect(now.ino, 'the file was not replaced').toBe(was.ino)
-    expect(fs.readFileSync(config(), 'utf8')).toBe(MINE)
+    expect(fs.readFileSync(config(), 'utf8')).toBe(mine)
   })
 })

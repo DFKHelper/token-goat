@@ -5,6 +5,8 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { atomicWriteText, extractErrorMessage, quoteShellPath, removeFileInScope, writeJsonSettings } from '../util.js'
+import { userConfigText } from '../util_config.js'
+import { batchShimBody } from '../process_util.js'
 
 import { ensureDirRecordingCreation, hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedIfEmpty, takeCreatedConfig } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
@@ -69,13 +71,19 @@ function readJsonObject(p: string, label: string, opts: { strict?: boolean; comm
         ? `Antigravity ${label} ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it and its backups untouched; fix the file and run uninstall again.`
         : `Antigravity ${label} ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let bytes: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    bytes = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case; see install.ts's readSettings.
     if (opts.strict === true && code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(e))
+    return undefined
+  }
+  // Decoded with the user's own encoding (UTF-8 or Windows-1252), so a legacy byte is not turned into U+FFFD.
+  const raw = userConfigText(bytes)
+  if (raw === undefined) {
+    if (opts.strict === true) throw refuse('exists but is not readable as text')
     return undefined
   }
   let parsed: unknown
@@ -95,7 +103,7 @@ function shimContent(): string {
   const entryPath = process.argv[1]
   const escape = (value: string): string => quoteShellPath(value, 'batchFile').replace(/%/g, '%%')
   const invocation = entryPath ? `${escape(process.execPath)} ${escape(entryPath)}` : 'token-goat'
-  return `@${invocation} hook %1 ${SHIM_MARKER}\r\n@exit /b %ERRORLEVEL%\r\n`
+  return batchShimBody(`@${invocation} hook %1 ${SHIM_MARKER}`, 'propagate')
 }
 
 /** The command string written into hooks.json for `eventArg`. Windows: the relative shim, for the reasons in the file comment. Elsewhere: the absolute node and entry paths, same robustness rationale as qwenHookCommand -- no assumption that `token-goat` resolves on agy's subprocess PATH. `--harness antigravity` travels as a flag because agy sets no env var detectHarness() could read that the parent session's own vars do not shadow: its hooks inherit the launching shell's CLAUDE_CODE_* variables (CAPTURE, agy 1.2.11). */
@@ -219,10 +227,25 @@ export function isAntigravityInstalled(): boolean {
   return readShim()?.includes(SHIM_MARKER) === true
 }
 
-/** Is an installed Antigravity integration incomplete (hook event or manifest missing)? Read-only. */
+/** Does a non-Windows hook command run a Node binary that is no longer on disk? The command leads with the quoted node path. Pure apart from the existence check. */
+export function isAntigravityNodeMissing(command: string): boolean {
+  const quoted = /^"((?:[^"\\]|\\.)*)"/.exec(command)
+  return quoted !== null && !fs.existsSync((quoted[1] ?? '').replace(/\\(.)/g, '$1'))
+}
+
+function hookCommands(groups: unknown): string[] {
+  if (!Array.isArray(groups)) return []
+  return groups
+    .flatMap((group: { hooks?: ({ command?: unknown } | null)[] } | null) => (group?.hooks ?? []).map((hook) => hook?.command))
+    .filter((command): command is string => typeof command === 'string')
+}
+
+/** Is an installed Antigravity integration incomplete (hook event or manifest missing), or does it name a Node binary or, on Windows, a shim that is gone? Read-only. */
 export function isAntigravityRewriteDue(): boolean {
   if (!isAntigravityInstalled()) return false
   const wired = readJsonObject(antigravityHooksPath(), 'plugin hooks file')?.[HOOK_NAME] as Partial<Record<AntigravityHookEvent, unknown>> | undefined
   const complete = ANTIGRAVITY_HOOK_EVENTS.every((event) => Array.isArray(wired?.[event]))
-  return !complete || readJsonObject(pluginManifestPath(), 'plugin manifest') === undefined
+  const nodeGone = ANTIGRAVITY_HOOK_EVENTS.some((event) => hookCommands(wired?.[event]).some(isAntigravityNodeMissing))
+  const shimGone = process.platform === 'win32' && readShim() === undefined
+  return !complete || nodeGone || shimGone || readJsonObject(pluginManifestPath(), 'plugin manifest') === undefined
 }

@@ -41,6 +41,11 @@ interface GeminiSettingsShape {
   [key: string]: unknown
 }
 
+// A hook line quotes a path for the host shell: a PowerShell call on win32, a double-quoted path elsewhere.
+function quotedHookPath(hookPath: string): string {
+  return process.platform === 'win32' ? `'${hookPath}'` : `"${hookPath}"`
+}
+
 function readSettings(): GeminiSettingsShape {
   return JSON.parse(fs.readFileSync(geminiSettingsPath(), 'utf8')) as GeminiSettingsShape
 }
@@ -94,10 +99,10 @@ describe('installGemini', () => {
     expect(beforeMatchers).toContain('^(write_file)$')
     expect(process.argv[1]).toBeDefined()
     for (const command of commandsFor(settings, 'BeforeTool')) {
-      expect(command).toContain(`"${process.execPath}"`)
+      expect(command).toContain(quotedHookPath(process.execPath))
       expect(command.startsWith('node ')).toBe(false)
-      expect(command).toContain(`"${process.argv[1]}"`)
-      expect(command.endsWith('hook pre_tool_use')).toBe(true)
+      expect(command).toContain(quotedHookPath(process.argv[1]!))
+      expect(command.includes('hook pre_tool_use')).toBe(true)
     }
 
     // AfterTool: Bash/Read/Write/Edit/WebFetch/Glob/WebSearch/Grep all have a post_tool_use handler (hooks_grep.ts's postGrepHandler registers on 'Grep' too, src/hooks_grep.ts:230, and also does secret redaction on Grep output -- see redactSecrets there).
@@ -111,10 +116,10 @@ describe('installGemini', () => {
     expect(afterMatchers).toContain('^(glob)$')
     expect(afterMatchers).toContain('^(grep_search|search_file_content)$')
     for (const command of commandsFor(settings, 'AfterTool')) {
-      expect(command).toContain(`"${process.execPath}"`)
+      expect(command).toContain(quotedHookPath(process.execPath))
       expect(command.startsWith('node ')).toBe(false)
-      expect(command).toContain(`"${process.argv[1]}"`)
-      expect(command.endsWith('hook post_tool_use')).toBe(true)
+      expect(command).toContain(quotedHookPath(process.argv[1]!))
+      expect(command.includes('hook post_tool_use')).toBe(true)
     }
 
     // Lifecycle event: single no-matcher group, fires on every occurrence.
@@ -123,9 +128,9 @@ describe('installGemini', () => {
     expect(preCompressGroups?.[0]?.matcher).toBeUndefined()
     const preCompressCommands = (preCompressGroups?.[0]?.hooks ?? []).map((h) => h.command)
     expect(preCompressCommands).toHaveLength(1)
-    expect(preCompressCommands[0]).toContain(`"${process.execPath}"`)
-    expect(preCompressCommands[0]).toContain(`"${process.argv[1]}"`)
-    expect(preCompressCommands[0]?.endsWith('hook pre_compact')).toBe(true)
+    expect(preCompressCommands[0]).toContain(quotedHookPath(process.execPath))
+    expect(preCompressCommands[0]).toContain(quotedHookPath(process.argv[1]!))
+    expect(preCompressCommands[0]?.includes('hook pre_compact')).toBe(true)
 
     // session_start is retired (its handler was a permanent no-op) -- Gemini's SessionStart must not get an entry at all, not even a dead one.
     expect(settings.hooks?.['SessionStart']).toBeUndefined()
@@ -164,7 +169,7 @@ describe('installGemini', () => {
     for (const event of ['BeforeTool', 'AfterTool', 'PreCompress']) {
       for (const command of commandsFor(settings, event)) {
         expect(command).not.toContain('old-install-path')
-        expect(command).toContain(`"${process.argv[1]}"`)
+        expect(command).toContain(quotedHookPath(process.argv[1]!))
       }
     }
   })
@@ -192,7 +197,7 @@ describe('installGemini', () => {
     expect(settings['theme']).toBe('dark')
     const beforeCommands = commandsFor(settings, 'BeforeTool')
     expect(beforeCommands).toContain('my-own-hook.sh')
-    expect(beforeCommands.some((c) => c.endsWith('hook pre_tool_use'))).toBe(true)
+    expect(beforeCommands.some((c) => c.includes('hook pre_tool_use'))).toBe(true)
     const beforeMatchers = matchersFor(settings, 'BeforeTool')
     expect(beforeMatchers).toContain('my_own_tool')
   })
@@ -286,12 +291,12 @@ describe('installGemini', () => {
     expect(allCommands.some((c) => c === 'token-goat hook pre_compact')).toBe(false)
     // Every remaining matcher's ^(run_shell_command)$ / no-matcher group now carries the current, hardened form.
     for (const command of commandsFor(settings, 'BeforeTool')) {
-      expect(command).toContain(`"${process.execPath}"`)
-      expect(command).toContain(`"${process.argv[1]}"`)
+      expect(command).toContain(quotedHookPath(process.execPath))
+      expect(command).toContain(quotedHookPath(process.argv[1]!))
     }
     for (const command of commandsFor(settings, 'AfterTool')) {
-      expect(command).toContain(`"${process.execPath}"`)
-      expect(command).toContain(`"${process.argv[1]}"`)
+      expect(command).toContain(quotedHookPath(process.execPath))
+      expect(command).toContain(quotedHookPath(process.argv[1]!))
     }
     expect(isGeminiInstalled()).toBe(true)
   })
@@ -359,7 +364,7 @@ describe('isGeminiInstalled / uninstallGemini', () => {
     expect(settings['theme']).toBe('dark')
     const beforeCommands = commandsFor(settings, 'BeforeTool')
     expect(beforeCommands).toContain('my-own-hook.sh')
-    expect(beforeCommands.some((c) => c.endsWith('hook pre_tool_use'))).toBe(false)
+    expect(beforeCommands.some((c) => c.includes('hook pre_tool_use'))).toBe(false)
   })
 
   it('does not strip an unrelated hook whose command merely contains "token-goat hook" as a substring inside a longer identifier (regression: isGeminiTokenGoatCommand used an unanchored .includes() check, so a lookalike command name would be misidentified as ours and deleted on uninstall)', () => {

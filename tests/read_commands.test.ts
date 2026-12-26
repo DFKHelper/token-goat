@@ -95,9 +95,10 @@ vi.mock('../src/util.js', async (importOriginal) => {
 })
 
 // Stub config so overflow-guard tests can set a small max_tokens without writing a real config.toml; other tests get a permissive default (enabled, 25000) from beforeEach below.
-vi.mock('../src/config.js', () => ({
-  loadConfig: vi.fn(),
-}))
+vi.mock('../src/config.js', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  return { ...actual, loadConfig: vi.fn() }
+})
 
 vi.mock('../src/screenshot.js', () => ({
   takeScreenshot: vi.fn(async () => ({ path: '/tmp/out.png', originalBytes: 100, finalBytes: 50 })),
@@ -5804,6 +5805,40 @@ describe('read_commands', () => {
       expect(stdout).toContain('pubFn')
       expect(stderr).not.toContain('Could not read')
     })
+
+    // HAND-DERIVED: symbol rows built by hand in this file; the JSON shape is the one runExports emits for a single file today.
+    it('prints one valid JSON object keyed by file for a comma-separated --json run', () => {
+      const rowsA: MockSymbol[] = [
+        { name: 'pubA', kind: 'function', filePath: 'a.ts', lineStart: 1, lineEnd: 3, body: 'export function pubA() {}', docstring: '' },
+      ]
+      const rowsB: MockSymbol[] = [
+        { name: 'pubB', kind: 'function', filePath: 'b.ts', lineStart: 2, lineEnd: 4, body: 'export function pubB() {}', docstring: '' },
+      ]
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mockQuerySymbols.mockImplementation((q) => (String(q?.filePath).endsWith('a.ts') ? rowsA : rowsB) as any)
+      const { stdout } = capture(() => {
+        const code = runExports({ file: 'a.ts,b.ts', json: true })
+        expect(code).toBe(0)
+      })
+      const parsed = JSON.parse(stdout) as Record<string, Array<{ name: string }>>
+      expect(Object.keys(parsed).sort()).toEqual(['a.ts', 'b.ts'])
+      expect(parsed['a.ts']?.map((r) => r.name)).toEqual(['pubA'])
+      expect(parsed['b.ts']?.map((r) => r.name)).toEqual(['pubB'])
+      expect(stdout).not.toContain('# Exports:')
+    })
+
+    it('keeps the single-file --json shape: a bare array of name, kind and line range rows', () => {
+      const syms: MockSymbol[] = [
+        { name: 'pubFn', kind: 'function', filePath: 'a.ts', lineStart: 1, lineEnd: 5, body: 'export function pubFn() {}', docstring: '' },
+      ]
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mockQuerySymbols.mockReturnValue(syms as any)
+      const { stdout } = capture(() => {
+        const code = runExports({ file: 'a.ts', json: true })
+        expect(code).toBe(0)
+      })
+      expect(JSON.parse(stdout)).toEqual([{ name: 'pubFn', kind: 'function', lineStart: 1, lineEnd: 5 }])
+    })
   })
 
   describe('runExports --grep', () => {
@@ -6308,6 +6343,29 @@ describe('read_commands', () => {
   })
 
   // Regression (command-entry-point coverage gap): extractImports(text, '.mk') and importsExtensionFor() are both unit-proven above, but nothing exercised them wired together through the real `token-goat imports` command handler against an actual file named "Makefile" on disk -- the exact injected-seam failure mode this project's own CLAUDE.md warns about (a helper-level test proving the pieces work individually while the real command-entry-point wiring could still be broken). Found via an independent Codex pre-push review of this batch's diff.
+  describe('runImports with several files and --json', () => {
+    it('prints one JSON document keyed by file, as runExports does', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-imports-multi-json-'))
+      try {
+        const a = path.join(dir, 'a.ts')
+        const b = path.join(dir, 'b.ts')
+        fs.writeFileSync(a, "import x from './alpha-module'\n")
+        fs.writeFileSync(b, "import y from './beta-module'\n")
+        const { stdout } = capture(() => {
+          expect(runImports({ file: `${a}, ${b}`, json: true })).toBe(0)
+        })
+        // Parsing the whole stdout fails when it holds two documents, which is the defect.
+        const doc = JSON.parse(stdout) as Record<string, { items: unknown[]; totalCount: number }>
+        expect(Object.keys(doc)).toEqual([a, b])
+        expect(doc[a]?.totalCount).toBe(1)
+        expect(JSON.stringify(doc[a])).toContain('alpha-module')
+        expect(JSON.stringify(doc[b])).toContain('beta-module')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  })
+
   describe('runImports against a real Makefile (command-entry-point wiring)', () => {
     it('reports the include directives of a file literally named "Makefile"', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-imports-makefile-'))

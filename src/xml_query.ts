@@ -330,16 +330,19 @@ export function outlineXml(xmlText: string, opts: { maxDepth?: number } = {}): X
 
     const children: XmlOutlineElement[] = []
     if (currentDepth < maxDepth) {
-      const tagCounts: Record<string, number> = {}
+      // Maps, not plain objects: a tag named constructor or toString would read an inherited property as its count.
+      const tagCounts = new Map<string, number>()
       for (const child of node.children) {
-        tagCounts[child.tag] = (tagCounts[child.tag] || 0) + 1
+        tagCounts.set(child.tag, (tagCounts.get(child.tag) ?? 0) + 1)
       }
 
+      const seenByTag = new Map<string, number>()
       for (const child of node.children) {
-        const count = tagCounts[child.tag] || 0
-        const existingWithTag = children.filter((c) => c.tag === child.tag).length
-        if (count > 5 && existingWithTag >= 3) {
-          if (existingWithTag === 3) {
+        const count = tagCounts.get(child.tag) ?? 0
+        const seen = seenByTag.get(child.tag) ?? 0
+        seenByTag.set(child.tag, seen + 1)
+        if (count > 5 && seen >= 3) {
+          if (seen === 3) {
             children.push({
               tag: `... (${countNoun(count - 3, `more <${child.tag}> element`)})`,
               attributes: {},
@@ -380,7 +383,7 @@ export function outlineXml(xmlText: string, opts: { maxDepth?: number } = {}): X
 export function formatXmlOutline(summary: XmlOutlineSummary): string {
   const lines: string[] = []
   lines.push(
-    `Root element: <${displaySafeText(summary.rootTag)}> (${summary.totalElements} total elements, ${summary.uniqueTags.length} unique tags, max depth ${summary.maxDepth})`,
+    `Root element: <${displaySafeText(summary.rootTag)}> (${summary.totalElements} total elements, ${summary.uniqueTags.length} unique tags in the outline, max depth ${summary.maxDepth} in the outline)`,
   )
 
   if (summary.doctype) {
@@ -656,7 +659,7 @@ export function queryXml(
 
   const queryExpression = (opts.xpath ?? pathStr).trim()
   const isXpath = opts.xpath !== undefined
-  const steps = parseXmlPath(queryExpression, { oneBased: isXpath })
+  const steps = parseXmlPath(queryExpression, { oneBased: isXpath, dotSeparates: !isXpath, strict: isXpath })
   if (steps.length === 0) {
     return { items: [root], fanned: false }
   }

@@ -700,6 +700,48 @@ describe('known_roots auto-prune (regression)', () => {
     }
   })
 
+describe('sweepKnownRoots on a missing root with a row that cannot be removed', () => {
+  let dir: string
+  let dbPath: string
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-sweep-partial-'))
+    dbPath = path.join(dir, 'test.db')
+  })
+
+  afterEach(() => {
+    mockState.blockedPath = undefined
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // Cleanup may fail on Windows if files are still locked
+    }
+  })
+
+  it('keeps the known_roots row, so the next sweep retries, while a file row under it survives', () => {
+    // PROVENANCE: HAND-DERIVED. The root is a path that was never created, and the EPERM on the locked file is the module-level stat mock above, the same way a locked file on a live root looks to the sweep.
+    const root = normalizePath(path.join(dir, 'gone-root'))
+    const freePath = normalizePath(path.join(root, 'free.ts'))
+    const lockedPath = normalizePath(path.join(root, 'locked.ts'))
+    const db = getDb(dbPath)
+    db.prepare('INSERT INTO known_roots (root, last_seen_ms, first_missing_ms) VALUES (?, 0, ?)').run(root, 1)
+    const insertFile = db.prepare('INSERT INTO files (path, sha, mtime) VALUES (?, ?, 0)')
+    insertFile.run(freePath, 'sha-free')
+    insertFile.run(lockedPath, 'sha-locked')
+
+    mockState.blockedPath = lockedPath
+    try {
+      sweepKnownRoots(dbPath, { now: 10, missingGraceMs: 0 })
+    } finally {
+      mockState.blockedPath = undefined
+    }
+
+    const remaining = db.prepare('SELECT path FROM files ORDER BY path').pluck().all() as string[]
+    expect(remaining).toEqual([lockedPath])
+    expect(db.prepare('SELECT COUNT(*) FROM known_roots WHERE root = ?').pluck().get(root)).toBe(1)
+  })
+})
+
 describe('recordKnownRoot', () => {
   it('upserts the project root for an edited file, refreshing last_seen and clearing first_missing', () => {
     fs.mkdirSync(path.join(dir, '.git'))

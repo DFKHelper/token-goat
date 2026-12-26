@@ -186,7 +186,8 @@ function parseSinglePredicate(predStr: string, oneBased = false): XmlPredicate |
     }
   }
 
-  if (s.startsWith('@')) {
+  // A name with any other character (`@height>40`) is not an attribute test: read as one it matched an attribute named `height>40`, which no element has.
+  if (/^@([a-zA-Z0-9_:.\\-]+|\*)$/.test(s)) {
     return { kind: 'attrExists', name: s.slice(1) }
   }
 
@@ -253,9 +254,18 @@ export function evalPredicate(node: XmlNode, pred: XmlPredicate, indexInMatch: n
   }
 }
 
+/** The refusal for an --xpath step this parser cannot read: the message names the step, and no result is returned for it. */
+function unsupportedXPath(step: string): Error {
+  return new Error(`unsupported XPath step ${JSON.stringify(step)}: read tags, *, [n], [last()], [@a], [@a='v'], [@a!='v'], [child='v'], [text()='v'], contains(), starts-with(), and/or`)
+}
+
 /** Parses a query selector/path into a sequence of steps. Examples: "catalog/book" "feed.entry[0]" "//item[@id='101']" "//DTS:Executable[@DTS:ExecutableType='Microsoft.ExecuteSQLTask']" "items/item[status=active]" "//entry[title='Example']" */
-export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {}): XmlSelectorStep[] {
+export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean; dotSeparates?: boolean; strict?: boolean } = {}): XmlSelectorStep[] {
   const oneBased = opts.oneBased === true
+  // `strict` (--xpath) refuses what the engine cannot read; the dot-path keeps matching nothing for it.
+  const strict = opts.strict === true
+  // XPath names may hold dots (`system.web`); only the dot-path syntax treats `.` as a separator.
+  const dotSeparates = opts.dotSeparates !== false
   let normalized = pathStr.trim()
   if (normalized === '' || normalized === '/') return []
 
@@ -286,7 +296,7 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {})
     } else if (!quoteChar && ch === ']') {
       inBracket = false
       currentSegment += ch
-    } else if (!quoteChar && !inBracket && (ch === '/' || ch === '.')) {
+    } else if (!quoteChar && !inBracket && (ch === '/' || (ch === '.' && dotSeparates))) {
       if (currentSegment) {
         segments.push(currentSegment)
         currentSegment = ''
@@ -310,6 +320,8 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {})
       nextIsRecursive = true
       continue
     }
+    // `.` is the self step in an XPath path, which selects nothing new.
+    if (s === '.') continue
 
     const isRecursive = nextIsRecursive
     nextIsRecursive = false
@@ -357,9 +369,12 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {})
 
     tag = tag.trim()
     if (!tag) tag = '*'
+    // A function call or operator outside brackets (`count(//a)`, `text()`) is XPath this parser never reads, so it is refused rather than matched as a tag name.
+    if (strict && /[()<>=!|,+]/.test(tag)) throw unsupportedXPath(s)
 
     // An unclosed predicate (`book[@genre='Fantasy'`) or an unterminated quote inside one leaves the scanner mid-clause at the end of the segment, and the half-read clause is discarded. Dropping it silently turns a typo into no predicate at all, so a filtered query answers with every sibling element as a single confident result. Treat the whole segment as the tag instead: it matches no tag, and the caller is told nothing matched rather than being handed the unfiltered list.
     if (inB || qChar !== null) {
+      if (strict) throw unsupportedXPath(s)
       steps.push({ tag: s, isRecursive })
       continue
     }
@@ -392,6 +407,7 @@ export function parseXmlPath(pathStr: string, opts: { oneBased?: boolean } = {})
 
     // A predicate this parser does not support (`book[not(@archived)]`) is well-formed XPath, so it reaches here parsed as null. Dropping it leaves the step unfiltered and `//book[not(@archived)]` answers with every book, which is the opposite of what was asked. Fall back to the same treatment an unclosed predicate gets: match nothing, so the caller sees an empty result rather than a wrong one.
     if (unreadablePredicate) {
+      if (strict) throw unsupportedXPath(s)
       steps.push({ tag: s, isRecursive })
       continue
     }

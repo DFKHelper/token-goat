@@ -630,7 +630,7 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
     'bridges/shim_common.ts::try { process.stdout.write(\'${noOp}\') } catch {}`',
   ].map((key) => ({ key, reason: R.generated })),
   { key: 'hook_selftest.ts::args = [\'/d\', \'/s\', \'/c\', `"${command}"`]', reason: R.guardedCmd },
-  { key: 'process_util.ts::return spawnSync(existsSync(comspec) ? comspec : \'cmd.exe\', [\'/d\', \'/s\', \'/c\', `"${line}"`], { ...options, windowsVerbatimArguments: true })', reason: R.cmdLine },
+  { key: 'process_util.ts::return { file: existsSync(comspec) ? comspec : \'cmd.exe\', args: [\'/d\', \'/s\', \'/c\', `"${line}"`], windowsVerbatimArguments: true }', reason: R.cmdLine },
   { key: 'languages/sql_idx.ts::return new RegExp(`(?<![\\\\w$])END\\\\s+(?:"${simple}"|${simple})\\\\s*;`, \'i\')', reason: R.regex },
   ...[
     'bash_extractors.ts::const path = /^[\\w-]+$/.test(target) ? target : "[\'" + target + "\']"',
@@ -674,7 +674,7 @@ const QUOTES_ARE_SYNTAX: ReadonlyArray<{ key: string; reason: string; count?: nu
   { key: 'powershell_compat.ts::return `"${arg.replace(/(\\\\*)"/g, \'$1$1\\\\"\').replace(/(\\\\+)$/, \'$1$1\')}"`', reason: R.quoter },
   { key: 'hint_suggestion_guard.ts::return held.map((v) => (single ? "\'" + v + "\'" : \'"\' + (REWRITTEN_IN_DOUBLE_QUOTES.test(v) ? UNQUOTABLE : v) + \'"\'))', reason: R.quoter, count: 3 },
   { key: 'db.ts::tokenize=\'${FTS_TOKENIZER}\'', reason: R.sqlConst, count: 2 },
-  { key: 'bridges/zed_install.ts::return `@echo off\\r\\n"${nodePath}" "${cliPath}" mcp-serve\\r\\n`', reason: R.generated, count: 2 },
+  { key: "bridges/zed_install.ts::return `@echo off\\r\\n${batchShimBody(`\"${nodePath}\" \"${cliPath}\" mcp-serve`, 'none')}`", reason: R.generated, count: 2 },
   { key: 'bridges/zed_install.ts::return `#!/bin/sh\\nexec "${nodePath}" "${cliPath}" mcp-serve\\n`', reason: R.generated, count: 2 },
   { key: 'claude_hidden_rules.ts::if (process.platform === \'win32\') return [windowsPowerShellPath(), powerShellTextQueryArgs(`(Get-CimInstance Win32_Process -Filter \'ProcessId=${pid}\').CommandLine`)]', reason: R.pid },
 ]

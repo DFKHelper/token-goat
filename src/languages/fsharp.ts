@@ -67,6 +67,17 @@ function maskFSharpBlockComment(content: string, start: number): number {
   return i
 }
 
+/** Returns the index just past a `'x'` or `'\...'` character literal opening at `start`, or -1 when none opens there: a prime inside an identifier (`x'`) or a type variable (`'a`) is not one. */
+function charLiteralEnd(content: string, start: number): number {
+  if (/[A-Za-z0-9_']/.test(content[start - 1] ?? '')) return -1
+  if (content[start + 1] === '\\') {
+    // `'\''` holds an escaped quote, so the closing quote is searched for past it.
+    const close = content.indexOf("'", content[start + 2] === "'" ? start + 3 : start + 2)
+    return close >= 0 && close - start <= 10 && !content.slice(start, close).includes('\n') ? close + 1 : -1
+  }
+  return content[start + 2] === "'" && content[start + 1] !== '\n' ? start + 3 : -1
+}
+
 /** Masks `(* *)` block comments (nested, string-aware -- see module doc), `//` line comments, `"""..."""` triple-quoted strings, `@"..."` verbatim strings, and `"..."` normal strings to spaces (newlines preserved), left to right in one pass. */
 function maskFSharp(content: string): string {
   const n = content.length
@@ -74,6 +85,15 @@ function maskFSharp(content: string): string {
   let i = 0
   while (i < n) {
     const ch = content[i]!
+
+    // `(*)` is the multiplication operator, not the start of a comment.
+    if (ch === '(' && content[i + 1] === '*' && content[i + 2] === ')') {
+      out[i] = ch
+      out[i + 1] = '*'
+      out[i + 2] = ')'
+      i += 3
+      continue
+    }
 
     if (ch === '(' && content[i + 1] === '*') {
       const start = i
@@ -103,6 +123,15 @@ function maskFSharp(content: string): string {
       for (let k = i; k < end; k++) out[k] = content[k] === '\n' ? '\n' : ' '
       i = end
       continue
+    }
+
+    if (ch === "'") {
+      const end = charLiteralEnd(content, i)
+      if (end > 0) {
+        for (let k = i; k < end; k++) out[k] = content[k]!
+        i = end
+        continue
+      }
     }
 
     if (ch === '"') {
@@ -141,7 +170,7 @@ function classify(line: string): Def | undefined {
   // `let` / `let rec` -- a prefix binding or a parenthesized-operator binding. `and`-continuations of a mutually-recursive group are deliberately not classified here (see module doc).
   if (/^let\s+/.test(line)) {
     let rest = line.replace(/^let\s+rec\s+|^let\s+/, '')
-    rest = rest.replace(/^(?:mutable|inline|private|internal)\s+/, '')
+    rest = rest.replace(/^(?:(?:mutable|inline|private|internal)\s+)+/, '')
     if ((m = /^([A-Za-z_][A-Za-z0-9_']*)/.exec(rest))) return { kind: 'function', name: m[1]! }
     if ((m = /^\(([^()]+)\)/.exec(rest))) return { kind: 'function', name: m[1]!.trim() }
   }

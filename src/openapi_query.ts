@@ -65,9 +65,12 @@ function resolveJsonPointer(root: unknown, ref: string): unknown {
   return cur
 }
 
+// limit: 1000 $ref expansions per operation revisit-when: a real spec needs more than 1000 in one operation
+const MAX_REF_EXPANSIONS = 1000
+
 /** Replace internal `$ref` pointers with the schema they point at, so `openapi-op` shows the actual request/response shape instead of a bare `{"$ref": "#/components/schemas/Pet"}` the caller then has to chase by hand. Only local (`#/…`) refs are followed — an external or URL ref is left untouched, since fetching it would be an unbounded, network-touching operation. A ref already on the current resolution path is left as-is to break recursive-schema cycles. */
-function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<string>): unknown {
-  if (Array.isArray(node)) return node.map((item) => dereferenceLocalRefs(item, root, seen))
+function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<string>, budget: { left: number }): unknown {
+  if (Array.isArray(node)) return node.map((item) => dereferenceLocalRefs(item, root, seen, budget))
   if (typeof node !== 'object' || node === null) return node
   const rec = node as Record<string, unknown>
   const ref = rec['$ref']
@@ -75,11 +78,13 @@ function dereferenceLocalRefs(node: unknown, root: unknown, seen: ReadonlySet<st
     if (seen.has(ref)) return node
     const target = resolveJsonPointer(root, ref)
     if (target === undefined || target === null) return node
-    return dereferenceLocalRefs(target, root, new Set([...seen, ref]))
+    if (budget.left <= 0) return { ...rec, 'x-token-goat-cut': 'expansion limit reached; this $ref is not expanded' }
+    budget.left -= 1
+    return dereferenceLocalRefs(target, root, new Set([...seen, ref]), budget)
   }
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(rec)) {
-    out[key] = dereferenceLocalRefs(value, root, seen)
+    out[key] = dereferenceLocalRefs(value, root, seen, budget)
   }
   return out
 }
@@ -102,6 +107,7 @@ export function extractOperations(spec: unknown): OpenApiOperation[] {
       const ownParams = Array.isArray(op['parameters']) ? op['parameters'] : []
       const tags = Array.isArray(op['tags']) ? op['tags'].filter((t): t is string => typeof t === 'string') : undefined
 
+      const budget = { left: MAX_REF_EXPANSIONS }
       operations.push({
         method: method.toUpperCase(),
         path: route,
@@ -109,11 +115,13 @@ export function extractOperations(spec: unknown): OpenApiOperation[] {
         ...(typeof op['summary'] === 'string' ? { summary: op['summary'] } : {}),
         ...(typeof op['description'] === 'string' ? { description: op['description'] } : {}),
         ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
-        parameters: dereferenceLocalRefs(mergeParameters(pathLevelParams, ownParams), spec, new Set()) as unknown[],
-        ...(op['requestBody'] !== undefined ? { requestBody: dereferenceLocalRefs(op['requestBody'], spec, new Set()) } : {}),
+        parameters: dereferenceLocalRefs(mergeParameters(pathLevelParams, ownParams), spec, new Set(), budget) as unknown[],
+        ...(op['requestBody'] !== undefined
+          ? { requestBody: dereferenceLocalRefs(op['requestBody'], spec, new Set(), budget) }
+          : {}),
         responses:
           typeof op['responses'] === 'object' && op['responses'] !== null
-            ? (dereferenceLocalRefs(op['responses'], spec, new Set()) as Record<string, unknown>)
+            ? (dereferenceLocalRefs(op['responses'], spec, new Set(), budget) as Record<string, unknown>)
             : {},
       })
     }

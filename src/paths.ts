@@ -4,6 +4,62 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { neutralizeOutsideFences, neutralizeSpokenMarkers } from './injection_scan.js'
 
+/** Top-level names token-goat writes under its data root or home root (`dataDir()`, `tokenGoatHome()`), plus the `native` hook targets. `uninstall --purge` deletes only these from a root a variable names. A path helper that writes a new top-level name adds it here: tests/purge.test.ts scans src for literal joins and checks a producer table for the names joined through a variable. */
+export const KNOWN_DATA_NAMES: ReadonlySet<string> = new Set([
+  'projects',
+  'global.db',
+  'models',
+  'update_check.json',
+  'recovery_pairs',
+  'cache',
+  'web_cache',
+  'vscode-dedupe',
+  'shared-memory.sqlite3',
+  'queue',
+  'probe',
+  'created-configs.json',
+  'config.toml',
+  'sessions',
+  'session_snapshots',
+  'ocr-cache',
+  'image_shrink_cache',
+  'bash_repair',
+  'native',
+  'install-id',
+  'bash_outputs',
+  'web_outputs',
+  'content',
+  'doc_compacts',
+  'worker.pid',
+  'worker.stamp',
+  'worker-cooldown.json',
+  'worker-errors.log',
+  'worker-healthcheck.marker',
+  'worker-rss-handoff.json',
+  'hook-server.key',
+  'stats-write-failed.marker',
+  'stats-write-failed.log',
+  'lock-holders.log',
+])
+
+/** Name prefixes token-goat writes with a variable suffix: a hook-server file per name, a known-root marker per root, a staged install id, and a write probe per pid. */
+const KNOWN_DATA_NAME_PREFIXES: readonly string[] = ['hook-server.', 'known-root-record-', 'install-id.', '.write-probe-']
+
+/** Sidecar suffixes SQLite and the locks add to a listed database or file: `global.db-wal`, `global.db.lock`. */
+const KNOWN_DATA_NAME_SUFFIXES: readonly string[] = ['-wal', '-shm', '-journal', '.lock']
+
+/** Is `name` a top-level entry token-goat writes, by an exact listed name, a listed name with a sidecar suffix, or a token-goat prefix? Anything else in a root a variable names is the user's file. */
+export function isKnownDataName(name: string): boolean {
+  if (KNOWN_DATA_NAMES.has(name)) return true
+  if (KNOWN_DATA_NAME_PREFIXES.some((prefix) => name.startsWith(prefix))) return true
+  if (/^hooks-[0-9a-f]{16}-\d+\.sock$/.test(name)) return true
+  // The hook server socket is hooks-<endpoint id>-<slot>.sock; a bare hooks- prefix would take a user's hooks-notes.txt.
+  return KNOWN_DATA_NAME_SUFFIXES.some((suffix) => name.endsWith(suffix) && KNOWN_DATA_NAMES.has(name.slice(0, -suffix.length)))
+}
+
+/** Files that prove a root is token-goat's: `install-id` (INSTALL_ID_FILE in resident_process.ts) and the global database. A variable-named root holding neither is never touched. */
+export const PROOF_FILE_NAMES: readonly string[] = ['install-id', 'global.db']
+
 /** A UNC or device path (`\\server\share`, `//server/share`, `\\?\`, `\\.\`). Stat'ing one can dial out. Lives here, at the bottom of the import graph, because two layers need it and neither may import the other: `vscode_path_gate.ts` decides whether a pre-approval hook may touch a path at all, and `path_containment.ts` has to refuse a symlink whose target escapes onto a share before its own walk stats the next segment. */
 export function isUncOrDevicePath(p: string): boolean {
   return /^[\\/]{2}/.test(p)

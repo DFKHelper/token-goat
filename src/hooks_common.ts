@@ -292,7 +292,8 @@ export function emitRewrite(
 
 /** {@link emitRewrite}, except a rewrite that would emit exactly `original` passes through instead. The fence and the redaction are both unconditional now, so the third-party-content hooks build their emitted string first and only then know whether anything actually changed. Rewriting the harness's output with a byte-identical copy is not free: it makes a larger hook response, it stops `hookType` distinguishing "we changed this" from "we looked at this", and it would defeat the `injection.enabled` opt-out, whose whole point is that a user who switches the subsystem off gets the untouched output back. */
 export function emitRewriteIfChanged(original: string, emitted: string, detail: string): HookOutput {
-  if (emitted === original) return passOutput()
+  // An empty original means nothing was extracted: the host's text stays, never a fenced empty copy of it.
+  if (original === '' || emitted === original) return passOutput()
   return emitRewrite(emitted, detail)
 }
 

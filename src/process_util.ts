@@ -128,6 +128,17 @@ export function quoteShellPath(value: string, reader: ShellPathReader = 'hookCom
   return `"${value.replace(/[\\$`"]/g, '\\$&')}"`
 }
 
+/** How a batch shim ends: `propagate` returns the command's exit code, `none` ends on the command's own code. */
+export type BatchShimExit = 'propagate' | 'none'
+
+/** Body lines of a Windows batch shim running one command; non-ASCII text runs under UTF-8 (cmd reads the file in the console page). */
+export function batchShimBody(command: string, exit: BatchShimExit): string {
+  if (!/[\u0080-\uffff]/.test(command)) return `${command}\r\n` + (exit === 'propagate' ? '@exit /b %ERRORLEVEL%\r\n' : '')
+  // The digits only: German Windows prints "Aktive Codepage: 850." and set /a drops the blank before the number.
+  return `@for /f "tokens=2 delims=:." %%c in ('chcp') do @set /a "TG_CP=%%c"\r\n@chcp 65001 >nul\r\n` +
+    `${command}\r\n@set "TG_RC=%ERRORLEVEL%"\r\n@chcp %TG_CP% >nul\r\n@exit /b %TG_RC%\r\n`
+}
+
 /** Wraps a word in single quotes for a POSIX shell, on every platform (Claude Code runs Windows hooks through Git Bash): nothing inside them is special, and a single quote is written as `'\''`. */
 export function quotePosixShellWord(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
@@ -177,6 +188,78 @@ export const POWERSHELL_EXIT_SUFFIX = '; if (Get-Variable LASTEXITCODE -ErrorAct
 /** A complete PowerShell hook command line for `call`, a program and its arguments each already quoted for PowerShell: the call operator, since PowerShell reads two adjacent quoted strings as a parse error rather than a program and its argument, then POWERSHELL_EXIT_SUFFIX. The one shape of every PowerShell line token-goat writes, the native client's and the Node command's alike. */
 export function powershellHookLine(call: string): string {
   return `& ${call}${POWERSHELL_EXIT_SUFFIX}`
+}
+
+/** Which words a direct gate checks before it runs: the program, and for `program-and-shim` also argv[0], the script it runs. */
+export type DirectHookChecks = 'program' | 'program-and-shim'
+
+/** Characters cmd.exe reads as syntax, or a line break: a word holding one takes the guarded shell pair, not a gate. */
+const GATE_UNSAFE_WORD = /[\r\n\0%!&|<>()@^",;=]/
+
+/** The POSIX gate for one program: runs it only when executable, passes exit 2 through, and exits 0 otherwise. */
+const POSIX_GATE_PROGRAM = '[ -x "$1" ] || exit 0; "$@"; rc=$?; [ "$rc" -eq 2 ] && exit 2; exit 0'
+/** The POSIX gate for a program and the script it runs first: both must exist before the program runs. */
+const POSIX_GATE_SHIM = '[ -x "$1" ] && [ -f "$2" ] || exit 0; "$@"; rc=$?; [ "$rc" -eq 2 ] && exit 2; exit 0'
+
+/** Direct hook entry: runs `program` with `argv` if it exists; exit 2 passes through, other failures exit 0 silently. */
+export function directHookGate(
+  program: string,
+  argv: readonly string[],
+  checks: DirectHookChecks,
+): { exec: string; args: string[] } | undefined {
+  if ([program, ...argv].some((word) => GATE_UNSAFE_WORD.test(word))) return undefined
+  const shim = checks === 'program-and-shim' ? argv[0] : undefined
+  if (process.platform !== 'win32') {
+    const script = shim === undefined ? POSIX_GATE_PROGRAM : POSIX_GATE_SHIM
+    return { exec: '/bin/sh', args: ['-c', script, 'token-goat-hook', program, ...argv] }
+  }
+  const cmd = `${process.env['SystemRoot'] ?? 'C:\\Windows'}\\System32\\cmd.exe`
+  const shimCheck = shim === undefined ? [] : ['if', 'exist', shim]
+  // Exit 2 passes through; any other program exit, or a missing program or shim, exits 0.
+  return {
+    exec: cmd,
+    args: [
+      '/d', '/c', '(', 'if', 'exist', program, ...shimCheck, program, ...argv, ')',
+      '&', '(', 'if', 'errorlevel', '2', 'if', 'not', 'errorlevel', '3', 'exit', '2', ')',
+      '&', 'exit', '0',
+    ],
+  }
+}
+
+/** The program and argv a direct hook gate runs, read back from the exec and args `directHookGate` wrote. */
+export interface DirectHookGate {
+  readonly program: string
+  readonly argv: readonly string[]
+  readonly checks: DirectHookChecks
+}
+
+/** The gate behind a direct hook entry, or undefined unless `directHookGate` rebuilds these exact words. */
+export function unwrapDirectHookGate(exec: string, args: readonly string[]): DirectHookGate | undefined {
+  const candidate = gateCandidate(exec, args)
+  if (candidate === undefined) return undefined
+  // Only a matching rebuild proves a gate: a hand-written entry that only looks like one stays unwrapped.
+  const rebuilt = directHookGate(candidate.program, candidate.argv, candidate.checks)
+  if (rebuilt === undefined || rebuilt.exec !== exec || rebuilt.args.length !== args.length) return undefined
+  return rebuilt.args.every((word, i) => word === args[i]) ? candidate : undefined
+}
+
+/** The program, argv and checks at a gate's positions; `unwrapDirectHookGate` verifies them by rebuilding. */
+function gateCandidate(exec: string, args: readonly string[]): DirectHookGate | undefined {
+  const program = args[exec === '/bin/sh' ? 3 : 5]
+  if (program === undefined) return undefined
+  if (exec === '/bin/sh') {
+    const checks = args[1] === POSIX_GATE_SHIM ? 'program-and-shim' : args[1] === POSIX_GATE_PROGRAM ? 'program' : undefined
+    if (checks === undefined || args[0] !== '-c' || args[2] !== 'token-goat-hook') return undefined
+    return { program, argv: args.slice(4), checks }
+  }
+  // cmd.exe: `( if exist P P argv )`, or `( if exist P if exist S P argv )`; a gate's argv holds no `)`.
+  const close = args.indexOf(')')
+  if (!/(^|[\\/])cmd\.exe$/i.test(exec) || args.slice(0, 3).join(' ') !== '/d /c (' || close < 0) return undefined
+  if (args[6] === program) return { program, argv: args.slice(7, close), checks: 'program' }
+  if (args[6] === 'if' && args[7] === 'exist' && args[9] === program) {
+    return { program, argv: args.slice(10, close), checks: 'program-and-shim' }
+  }
+  return undefined
 }
 
 // limit: 30 s per gh or ffprobe call (git's one-shot bound). revisit-when: a gh or ffprobe call runs past 30 s
@@ -249,13 +332,19 @@ export function batchSkipNote(label: string): string {
 }
 
 /** Run `resolved`, a program {@link resolveOnPath} found, with `args` and no shell. A Windows `.cmd` or `.bat` shim, which is what a global npm install puts on PATH, cannot be spawned directly (Node refuses batch files with EINVAL since 20.12 and 21.7), so it runs through System32's cmd.exe by absolute path, never a bare `cmd.exe` the current directory could supply. `/s /c` strips the first and last quote on the line and runs the rest, so the line is quoted whole around words each encoded by {@link windowsCmdQuoteArg} and passed verbatim; passed as separate arguments instead, the two quotes stripped were the ones around the shim's path, and a shim in a directory with a space in its path ran as the path up to the space. */
+/** The file, argv and verbatim-arguments flag that run `program` with `args` and no shell: a Windows `.cmd` or `.bat` shim goes through System32's cmd.exe with the line quoted once (see spawnResolvedSync), any other program runs as given. */
+export function spawnCommandFor(program: string, args: readonly string[]): { file: string; args: string[]; windowsVerbatimArguments: boolean } {
+  if (!isWindows() || !BATCH_FILE.test(program)) return { file: program, args: [...args], windowsVerbatimArguments: false }
+  const comspec = path.join(process.env['SystemRoot'] ?? process.env['windir'] ?? 'C:\\Windows', 'System32', 'cmd.exe')
+  const line = [program, ...args].map(windowsCmdQuoteArg).join(' ')
+  return { file: existsSync(comspec) ? comspec : 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
+}
+
 export function spawnResolvedSync(resolved: string, args: readonly string[], callerOptions: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
   // The kill signal is forced after the caller's options, so a timed call always ends its child with SIGKILL.
   const options = { ...callerOptions, killSignal: 'SIGKILL' as const }
-  if (!isWindows() || !BATCH_FILE.test(resolved)) return spawnSync(resolved, args, options)
-  const comspec = path.join(process.env['SystemRoot'] ?? process.env['windir'] ?? 'C:\\Windows', 'System32', 'cmd.exe')
-  const line = [resolved, ...args].map(windowsCmdQuoteArg).join(' ')
-  return spawnSync(existsSync(comspec) ? comspec : 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...options, windowsVerbatimArguments: true })
+  const command = spawnCommandFor(resolved, args)
+  return spawnSync(command.file, command.args, command.windowsVerbatimArguments ? { ...options, windowsVerbatimArguments: true } : options)
 }
 
 /** Swallow EPIPE on stdio streams. */

@@ -106,6 +106,20 @@ describe('sliceImage and image-slice CLI', () => {
     expect(slice.cropWidth).toBe(100)
     expect(slice.cropHeight).toBe(100)
   })
+
+  it('composites a transparent region over white when converting to jpeg', async () => {
+    // Fully transparent pixels: a JPEG has no alpha, so the stored black colour must not survive.
+    const imgBuffer = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    }).png().toBuffer()
+    const file = path.join(TMP, 'transparent_jpeg.png')
+    fs.writeFileSync(file, imgBuffer)
+
+    const slice = await sliceImage(file, { format: 'jpeg', quality: 100 })
+    const { data } = await sharp(slice.data).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    // Lossy JPEG may shift a few levels; black (0) would fail this bound.
+    expect(Math.min(data[0], data[1], data[2])).toBeGreaterThanOrEqual(250)
+  })
 })
 
 describe('diffImages and image-diff CLI', () => {

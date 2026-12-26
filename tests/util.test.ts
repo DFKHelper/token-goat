@@ -499,6 +499,25 @@ describe('withFileLock', () => {
       expect(withFileLock(lockPath, () => 'stolen', { waitMs: 2000, staleMs: 50 })).toBe('stolen')
     })
 
+    it('steals a lock dated a day in the future whose holder has exited', () => {
+      const gone = childProcess.spawnSync(process.execPath, ['-e', '0'])
+      expect(gone.pid).toBeGreaterThan(0)
+      const lockPath = agedLock('future-dead.lock', gone.pid!, -86_400_000)
+      expect(withFileLock(lockPath, () => 'stolen', { waitMs: 2000, staleMs: 50 })).toBe('stolen')
+    })
+
+    it('keeps a lock dated a day in the future whose holder is still running', () => {
+      const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' })
+      try {
+        expect(holder.pid).toBeGreaterThan(0)
+        const lockPath = agedLock('future-live.lock', holder.pid!, -86_400_000)
+        expect(withFileLock(lockPath, () => 'stolen', { waitMs: 300, staleMs: 50 })).toBeUndefined()
+        expect(readFileSync(lockPath, 'utf8')).toBe(`${holder.pid}:123456789`)
+      } finally {
+        holder.kill()
+      }
+    })
+
     it('steals a lock older than the live-holder ceiling even when its pid is running, since a pid can be reused', () => {
       const lockPath = agedLock('reused.lock', process.ppid, 61_000)
       expect(withFileLock(lockPath, () => 'stolen', { waitMs: 2000, staleMs: 50 })).toBe('stolen')

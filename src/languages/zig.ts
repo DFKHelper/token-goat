@@ -2,7 +2,6 @@
 
 import type { SymbolEntry } from '../parser_types.js'
 import {
-  stripBlockCommentSpan,
   stripLineComment,
   stripStringLiterals,
   type AdapterImport,
@@ -42,19 +41,17 @@ export function extractZig(
 
   const scopeStack: ScopeFrame[] = []
   let braceDepth = 0
-  let inComment = false
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
     const lineNum = i + 1
 
-    // Strip /* */ block-comment spans
-    const { code: blockStripped, inComment: nextInComment } = stripBlockCommentSpan(rawLine, inComment)
-    inComment = nextInComment
-
-    // Strip a trailing `//` line comment
-    const line = stripLineComment(blockStripped).trimEnd()
+    // Zig has no block comments, so `/*` is code; only a trailing `//` line comment is stripped
+    const line = stripLineComment(rawLine).trimEnd()
     const stripped = line.trim()
+
+    // A multiline string line (`\\text`) is string content: its braces and `//` are data, and no declaration starts on it.
+    if (stripped.startsWith('\\\\')) continue
 
     if (!stripped) {
       const braceLine = stripStringLiterals(line)

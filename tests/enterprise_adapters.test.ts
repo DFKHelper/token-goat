@@ -195,6 +195,12 @@ describe('RPG adapter', () => {
     expect(shape(extractRpg(src, 'col.sqlrpgle'))).toEqual(['procedure helper 1-3'])
   })
 
+  // HAND-DERIVED: a literal left open with `+` at the line end continues on the next line without its own opening quote, so that line's `;` is the one closing the statement (RPG literal continuation; not checked against IBM docs this run).
+  it('keeps the procedure after a literal continued with + at its line end', () => {
+    const src = ['**FREE', "dcl-s msg char(20) inz('abc +", "  def');", 'dcl-proc after;', '  return 1;', 'end-proc;'].join('\n')
+    expect(shape(extractRpg(src, 'cont.rpgle'))).toContain('procedure after 4-6')
+  })
+
   it('scans a pathological 50 KB line fast', () => {
     for (const line of ['**FREE\n' + 'dcl-s '.repeat(LINE_50K / 6), '**FREE\n' + "'".repeat(LINE_50K), 'x'.repeat(LINE_50K), '**FREE\n' + '//'.repeat(LINE_50K / 2)]) {
       expectFast(() => extractRpg(line, 'p.rpgle'), 'rpg')
@@ -377,5 +383,21 @@ describe('extension mapping and imports', () => {
     expect(extractImports(fixture('Sample.p'), '.p')).toEqual(['inc/common.i'])
     // A Pascal `.p` is not ABL, so its `{...}` comment is not an include.
     expect(extractImports('program x;\n{ a comment }\nbegin end.', '.p')).toEqual([])
+  })
+
+  // FORMAT-DERIVED: SAP ABAP keyword docs, METHOD ... BY DATABASE PROCEDURE (SQLScript bodies end statements with `;`); cited from memory, not re-read this run.
+  it('an SQLScript method body that ends its statements with ; still closes at ENDMETHOD', () => {
+    const src = [
+      'CLASS zcl_sql IMPLEMENTATION.',
+      '  METHOD get_rows BY DATABASE PROCEDURE FOR HDB LANGUAGE SQLSCRIPT OPTIONS READ-ONLY.',
+      '    lt_rows = SELECT 1 AS id FROM dummy;',
+      '  ENDMETHOD.',
+      '  METHOD after_it.',
+      '  ENDMETHOD.',
+      'ENDCLASS.',
+    ].join('\n')
+    const syms = extractAbap(src, 'zcl_sql.abap').symbols
+    expect(syms.find((s) => s.name === 'get_rows')?.lineEnd).toBe(4)
+    expect(syms.find((s) => s.name === 'after_it')?.lineStart).toBe(5)
   })
 })

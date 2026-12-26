@@ -7,6 +7,7 @@ import {
   lintHtml,
   serializeHtmlNode,
   extractNodeText,
+  MAX_HTML_NESTING,
 } from '../src/html_query.js'
 
 describe('HTML5 Parser (parseHtml)', () => {
@@ -171,9 +172,23 @@ describe('CSS Selector Engine (queryHtml)', () => {
     expect(res.elements).toHaveLength(3)
   })
 
+  it('reads a comma union and a child combinator written without spaces', () => {
+    expect(queryHtml(sample, 'h1,h2').elements).toHaveLength(3)
+    expect(queryHtml(sample, 'nav>a').elements).toHaveLength(3)
+  })
+
   it('projects attribute values directly via @attr syntax', () => {
     const res = queryHtml(sample, 'nav a@href')
     expect(res.attributeValues).toEqual(['/home', '/docs', 'https://github.com'])
+  })
+
+  it('refuses selectors it cannot read instead of matching the parts it skips', () => {
+    // Provenance: HAND-DERIVED from the reported symptom: `section:not(.hero)` returned the hero section.
+    const html = '<section class="hero">A</section><section class="plain">B</section>'
+    expect(() => queryHtml(html, 'section:not(.hero)')).toThrow(/section:not\(\.hero\)/)
+    expect(() => queryHtml(html, 'section + section')).toThrow(/\+/)
+    expect(() => queryHtml(html, 'h1 ~ p')).toThrow(/~/)
+    expect(() => queryHtml(html, 'section[class="hero"')).toThrow(/section\[class="hero"/)
   })
 
   it('serializes matched node back to clean HTML markup', () => {
@@ -373,5 +388,18 @@ describe('HTML Outliner (outlineHtml & formatHtmlOutline)', () => {
     expect(formatted).toContain('[h2] Component Details')
     expect(formatted).toContain('<table#metrics-table>')
     expect(formatted).toContain('<form#contact-form')
+  })
+})
+
+describe('HTML nesting depth', () => {
+  it('answers a page nested 100,000 deep with a flat tree and a warning, never a stack overflow', () => {
+    // Depth reached: elements past MAX_HTML_NESTING are kept as siblings of the element at the cap, so no walker recurses past that depth.
+    const html = '<div>'.repeat(100_000) + 'deep'
+    const outline = outlineHtml(html)
+    // The element at the cap is a leaf one level below it, so the deepest element sits at MAX_HTML_NESTING + 1.
+    expect(outline.maxDepth).toBeLessThanOrEqual(MAX_HTML_NESTING + 1)
+    const lint = lintHtml(html)
+    expect([...lint.errors, ...lint.warnings].some((issue) => issue.rule === 'nesting-depth')).toBe(true)
+    expect(() => queryHtml(html, 'div')).not.toThrow()
   })
 })

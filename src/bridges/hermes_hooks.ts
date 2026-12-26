@@ -1,4 +1,4 @@
-/** Hermes Agent wire translation (Hermes v0.23.5). Hermes runs a shell hook per event with the payload as JSON on stdin. Its answer is the exit code and stdout: exit 2 blocks a pre_tool_call and reads the reason from stderr; stdout `{"action":"modify","args":{...}}` shallow-merges new tool arguments. A shell hook has no channel for a hint or a rewritten result, so those answers are dropped; a rewritten tool result reaches the model only through the plugin's transform_tool_result (hermes_plugin.ts). Source: C:/tgwt/hermes_probe/probe_report.md sections (c), (e); section (b) is superseded by its a4 runs (replacement observed, upstream model_tools.py:908 applies the first str return). The shell shim in hermes.ts repeats this logic in JS. */
+/** Hermes Agent wire translation (Hermes v0.23.5). Hermes runs a shell hook per event with the payload as JSON on stdin. Its answer is the exit code and stdout: exit 2 blocks a pre_tool_call and reads block JSON from stdout first (`{"action":"block","message":...}`), then stderr; stdout `{"action":"modify","args":{...}}` shallow-merges new tool arguments. A shell hook has no channel for a hint or a rewritten result, so those answers are dropped; a rewritten tool result reaches the model only through the plugin's transform_tool_result (hermes_plugin.ts). Source: C:/tgwt/hermes_probe/probe_report.md sections (c), (e); section (b) is superseded by its a4 runs (replacement observed, upstream model_tools.py:908 applies the first str return). The shell shim in hermes.ts repeats this logic in JS. */
 
 /** Hermes event name -> token-goat hook event for the shell hooks. pre_llm_call's context is answered as {"context": text} (shell_hooks.py _parse_pre_llm_call). post_tool_call is not wired here: the token-goat plugin (hermes_plugin.ts) owns post_tool_use alone, so each post side effect runs once per tool call. */
 export const HERMES_EVENT_TO_TG = new Map<string, string>([
@@ -24,10 +24,10 @@ const HERMES_INPUT_KEY_MAP = new Map<string, Map<string, string>>([
   ['search_files', new Map([['file_glob', 'glob']])],
 ])
 
-/** Hermes web_extract takes up to 5 urls; token-goat's WebFetch reads one, so the first is also sent as `url`. */
+/** Hermes web_extract takes up to 5 urls; a one-URL call is also sent as `url`, and a longer list is keyed by its whole set. */
 const WEB_EXTRACT_MAX_URLS = 5
 
-/** One answer for Hermes: the exit code, and stdout (the reason on stderr when exit is 2). */
+/** One answer for Hermes: the exit code, and stdout (a block JSON line when exit is 2). */
 export interface HermesAnswer {
   exit: number
   stdout: string
@@ -85,7 +85,7 @@ export function hermesCanonicalPayload(obj: Record<string, unknown>): Record<str
     const renamed = renameKeys(rawInput, HERMES_INPUT_KEY_MAP.get(hermesTool))
     if (hermesTool === 'web_extract' && Array.isArray(renamed['urls'])) {
       const urls = renamed['urls'].slice(0, WEB_EXTRACT_MAX_URLS)
-      result['tool_input'] = urls.length > 0 ? { ...renamed, urls, url: urls[0] } : { ...renamed, urls }
+      result['tool_input'] = urls.length === 1 ? { ...renamed, urls, url: urls[0] } : { ...renamed, urls }
     } else {
       result['tool_input'] = renamed
     }
@@ -93,7 +93,7 @@ export function hermesCanonicalPayload(obj: Record<string, unknown>): Record<str
   return result
 }
 
-/** Translate one token-goat response (Claude Code shaped) into Hermes's answer for `event`. A pre_tool_use deny becomes exit 2 with the reason, a rewrite becomes a modify directive; a user_prompt_submit context becomes {"context": text} (the pre_llm_call answer). Anything else is silence. */
+/** Translate one token-goat response (Claude Code shaped) into Hermes's answer for `event`. A pre_tool_use deny becomes exit 2 with a block JSON line on stdout, a rewrite becomes a modify directive; a user_prompt_submit context becomes {"context": text} (the pre_llm_call answer). Anything else is silence. */
 export function hermesTranslate(event: string, hermesTool: string | undefined, stdout: string): HermesAnswer {
   const parsed = parseObject(stdout)
   if (!parsed) return NO_ANSWER()
@@ -105,7 +105,7 @@ export function hermesTranslate(event: string, hermesTool: string | undefined, s
   if (event !== 'pre_tool_use') return NO_ANSWER()
   const reason =
     parsed['decision'] === 'block' ? parsed['reason'] : hso['permissionDecision'] === 'deny' ? hso['permissionDecisionReason'] : undefined
-  if (typeof reason === 'string' && reason !== '') return { exit: 2, stdout: reason }
+  if (typeof reason === 'string' && reason !== '') return { exit: 2, stdout: JSON.stringify({ action: 'block', message: reason }) }
   const updated = hso['updatedInput']
   if (isRecord(updated)) {
     const back = new Map(Array.from(HERMES_INPUT_KEY_MAP.get(hermesTool ?? '') ?? [], ([from, to]): [string, string] => [to, from]))

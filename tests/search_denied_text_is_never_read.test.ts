@@ -1,0 +1,77 @@
+/** A denied file's text is never read by a text search, and the stderr a search prints does not depend on that text: a query that matches inside a denied file and a query that matches no file print the same line, and that line is a count. Before this, the omitted line appeared only when the query occurred in the denied file, so a caller could extend a query a character at a time and read the secret back through stderr. Provenance: HAND-DERIVED. The file names, words and the one-denied-file count are made up for this test; the expected line is the one the change defines. */
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { globalDbPath } from '../src/constants.js'
+import { closeAllDbs } from '../src/db.js'
+import { indexFileSync } from '../src/parser.js'
+import { searchTextChannel } from '../src/search/parallel_search.js'
+import type * as ReadDenyModule from '../src/read_deny.js'
+
+// A file named denied-* is refused by a Read rule here; every other file keeps the real verdict.
+vi.mock('../src/read_deny.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReadDenyModule>()
+  return {
+    ...actual,
+    readDenial: (target: string, ctx?: Parameters<typeof actual.readDenial>[1]) =>
+      path.basename(target).startsWith('denied-') ? `read refused: ${target}` : actual.readDenial(target, ctx),
+  }
+})
+
+const dirs: string[] = []
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  closeAllDbs()
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+})
+
+function project(files: Record<string, string>): string {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-search-denied-')))
+  dirs.push(dir)
+  for (const [name, text] of Object.entries(files)) {
+    fs.writeFileSync(path.join(dir, name), text)
+    indexFileSync(path.join(dir, name), globalDbPath())
+  }
+  return dir
+}
+
+/** The stderr a text search writes for one query, captured from the stream the real emitter writes to. */
+async function stderrFor(query: string, dir: string): Promise<string> {
+  const chunks: string[] = []
+  const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+    chunks.push(String(chunk))
+    return true
+  })
+  try {
+    await searchTextChannel(query, 5, dir)
+  } finally {
+    spy.mockRestore()
+  }
+  return chunks.join('')
+}
+
+describe('a text search never reads a denied file, and its stderr does not depend on the denied text', () => {
+  it('prints the same line for a query inside a denied file and a query in no file', async () => {
+    const dir = project({ 'a.md': 'quetzal here\n', 'denied-secret.md': 'the hunter2 password is swordfish\n' })
+    const inside = await stderrFor('swordfish', dir)
+    const nowhere = await stderrFor('zzznotinanyfile', dir)
+    expect(inside).toBe(nowhere)
+    expect(inside).toBe('[tg] omitted: 1 denied file not searched\n')
+  })
+
+  it('prints no omitted line for a project with no denied file', async () => {
+    const dir = project({ 'a.md': 'quetzal here\n' })
+    expect(await stderrFor('quetzal', dir)).not.toContain('omitted:')
+    expect(await stderrFor('nowhere-at-all', dir)).not.toContain('omitted:')
+  })
+
+  it('leaves the matches in allowed files as they were', async () => {
+    const dir = project({ 'a.md': 'quetzal here\n', 'denied-secret.md': 'quetzal swordfish\n' })
+    const out = await searchTextChannel('quetzal', 5, dir)
+    expect(out.hits.map((h) => [path.basename(h.filePath), h.lineStart])).toEqual([['a.md', 1]])
+  })
+})

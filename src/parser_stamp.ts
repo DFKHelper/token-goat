@@ -6,3 +6,8 @@ import { LANGUAGE_PARSER_FINGERPRINTS, PARSER_FINGERPRINT } from './parser_finge
 export function parserFingerprintForLanguage(language: string): string {
   return LANGUAGE_PARSER_FINGERPRINTS.get(language) ?? PARSER_FINGERPRINT
 }
+
+/** The `files.parser_sha` a tree-sitter language's row carries when the core binding would not load and the coarse regex scan wrote it. Distinct from {@link parserFingerprintForLanguage} so such a row is never mistaken for a full parse; the gates accept it only while the binding is still missing. */
+export function regexFallbackParserStamp(language: string): string {
+  return `regex-${parserFingerprintForLanguage(language)}`
+}

@@ -39,6 +39,8 @@ export interface FusedSearchResult {
   readonly matchPreview?: string | undefined;
   /** Set when the file is gone from disk and the row is what the index last saw of it. */
   readonly deleted?: true | undefined;
+  /** Paths of the identical-preview copies this row absorbed, in rank order; unset when it absorbed none. */
+  readonly copyPaths?: ReadonlyArray<string> | undefined;
 }
 
 export interface SearchLowConfidence {

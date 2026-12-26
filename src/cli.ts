@@ -17,7 +17,7 @@ import { fenceUntrusted } from './untrusted_fence.js'
 import { requireTrackedFiles } from './repomap.js'
 import { collectWalkIndexFiles, MAX_FILES_SCANNED_FORCED } from './walk_index.js'
 import { dataDir, ENV_KEYS, globalDbPath, VERSION } from './constants.js'
-import { assetEmbedSha, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
+import { assetEmbedSha, dropExcludedSecretChunks, indexFileSync, indexFileEmbeddings, indexedPathSpellingIsStale, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { withDeclaredSkipScopeRoot } from './skip_scope.js'
 import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
@@ -446,7 +446,7 @@ export async function cmdIndex(
       !spellingStale &&
       sha !== null &&
       entry?.sha === sha &&
-      parserStampCurrent(dbPath, entry.parserSha, entry.language)
+      parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable)
     // The hash just proved this file's bytes are the ones the row holds, so a racy row is stamped here as the worker's drain does; skipping the file without it left the row racy, and every later sweep hashed the file again.
     if (parseUnchanged && stamp !== undefined) restampVerifiedUnchanged(dbPath, [{ indexedPath: entry.filePath, sha, stamp }])
     // isEmbedFresh (parser.ts) is the shared read side of this gate, also used by worker.ts's makeIndexer: while embeddings are config-disabled, only the `disabled:` marker for this sha counts as fresh; while enabled, a bare sha match is fresh (the file was really embedded, or was empty / permanently policy-skipped -- e.g. profile-meta.xml, an oversized salesforce_metadata file -- with nothing to embed, both terminal regardless of deps); and an `unavailable:` marker is fresh only while the optional embedding deps stay uninstalled. Embed freshness is decided on its own inputs, never on parseUnchanged: files.parser_sha answers "which extractor wrote the symbol rows", which carries no information about whether the stored vectors match this content, so conjoining it made a parser-stamp bump re-embed the whole index (measured: a stamp-only reparse of 300 unchanged files cost 94% of indexing them from nothing) and made writeParseResult's embedShaToCarry dead for the waste it exists to prevent. isEmbedFresh already answers false for a new file (no stored embed_sha) and for moved content (the stored sha no longer matches), so the sha coupling was redundant -- except for spellingStale, which is kept by name: a case-only rename leaves the content byte-identical, so isEmbedFresh would say fresh, but `chunks` rows are keyed by file_path and would keep the old spelling forever.

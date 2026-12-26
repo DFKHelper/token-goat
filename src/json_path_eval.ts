@@ -509,7 +509,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
           pushAll(next, Object.values(item as Record<string, unknown>))
         }
       } else if (op.kind === 'project_list') {
-        if (Array.isArray(item) && !fanned) {
+        if (Array.isArray(item)) {
           fanned = true
           for (const el of item) {
             next.push(
@@ -533,7 +533,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
           )
         }
       } else if (op.kind === 'project_object') {
-        if (Array.isArray(item) && !fanned) {
+        if (Array.isArray(item)) {
           fanned = true
           for (const el of item) {
             const row: Record<string, unknown> = {}

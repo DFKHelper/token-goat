@@ -164,14 +164,15 @@ const PY_LINE_COMMENT_RE = /[ \t]*#(?!!)[^\r\n]*/gm
 const CSTYLE_BLOCK_RE = /\/\*.*?\*\//gs
 const CSTYLE_LINE_RE = /[ \t]*\/\/[^\r\n]*/gm
 const SQL_LINE_RE = /[ \t]*--[^\r\n]*/gm
-const HASH_LINE_RE = /[ \t]*#(?!!)[^\r\n]*/gm
+// A shell `#` opens a comment only at line start or after whitespace, so `$#` and `a#b` are code.
+const HASH_LINE_RE = /^[ \t]*#(?!!)[^\r\n]*|[ \t]+#(?!!)[^\r\n]*/gm
 
 // `.m` (MATLAB or Objective-C), `.pl` (Perl or Prolog) and `.t` are left out: this is path-only, and the other language's comments differ.
 const CSTYLE_EXTS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.hpp', '.cs', '.kt', '.swift', '.dart', '.mm', '.groovy', '.gvy',
   '.gradle', '.sol', '.glsl', '.vert', '.frag', '.comp', '.geom', '.tesc', '.tese', '.hlsl', '.hlsli', '.wgsl', '.metal',
 ])
-const HASH_COMMENT_EXTS = new Set(['.rb', '.sh', '.bash', '.zsh', '.fish', '.r', '.lua', '.pm', '.nix'])
+const HASH_COMMENT_EXTS = new Set(['.rb', '.sh', '.bash', '.zsh', '.fish', '.r', '.pl', '.pm', '.nix'])
 
 /** Which quote character (if any) is currently open, tracked as a single mutually-exclusive state rather than independent per-quote-kind toggles -- a line of code is inside at most one kind of string at a time, since a `'`/`` ` `` can't open while a `"`-delimited string is already open (and vice versa). Independent toggles misread e.g. an apostrophe inside a double-quoted string (`"don't panic"`) as opening a single-quoted string that the double-quote's own closer never closes, permanently corrupting every subsequent line's quote state (see languages/common.ts's isInsideStringLiteral, which uses this same single-state approach for the same reason). */
 interface QuoteState {
@@ -197,16 +198,74 @@ function advanceQuoteState(text: string, from: number, to: number, state: QuoteS
 }
 
 /** Precomputes which quote kind(s) are open at the START of every line in `content`, by running `advanceQuoteState` once over the whole file. Needed so `isInsideStringLiteral` below can tell a comment-like sequence sitting inside a multi-line string (one whose opening quote is on an earlier line) from a real comment - without this, per-line quote counting from a fixed "start of line" always looks "not inside a string" for every line after the one the string actually opened on, since none of that line's own characters include the opening quote. */
-function computeLineStartQuoteStates(content: string): QuoteState[] {
+/** A language's comment openers as the quote-state scan needs them. `line` is `hash` (a `#` only at line start or after whitespace), `hash-any` (a `#` anywhere outside a string, as in Python), `slash` (`//`), `dash` (`--`), or null for none; `block` says whether slash-star block comments exist. */
+interface CommentSyntax {
+  line: 'hash' | 'hash-any' | 'slash' | 'dash' | null
+  block: boolean
+}
+
+function commentSyntax(ext: string): CommentSyntax {
+  if (ext === '.py') return { line: 'hash-any', block: false }
+  if (ext === '.sql' || ext === '.lua') return { line: 'dash', block: false }
+  if (CSTYLE_EXTS.has(ext)) return { line: 'slash', block: true }
+  if (HASH_COMMENT_EXTS.has(ext)) return { line: 'hash', block: false }
+  return { line: null, block: ext === '.css' || ext === '.scss' }
+}
+
+/** True when a line comment opens at `i`. A `#!` line is not a comment, and `$#` is code, since its `#` follows `$` rather than whitespace. */
+function startsLineComment(content: string, i: number, line: CommentSyntax['line']): boolean {
+  if (line === null) return false
+  if (line === 'slash') return content[i] === '/' && content[i + 1] === '/'
+  if (line === 'dash') return content[i] === '-' && content[i + 1] === '-'
+  if (content[i] !== '#' || content[i + 1] === '!') return false
+  if (line === 'hash-any') return true
+  const prev = content[i - 1]
+  return prev === undefined || prev === ' ' || prev === '\t' || prev === '\n'
+}
+
+/** Precomputes which quote kind(s) are open at the START of every line in `content`, in one pass over the whole file. Comment text is skipped, so an apostrophe in `# don't` or `// don't` cannot open a string that the rest of the file then sits inside. Needed so `isInsideStringLiteral` below can tell a comment-like sequence sitting inside a multi-line string (one whose opening quote is on an earlier line) from a real comment - without this, per-line quote counting from a fixed "start of line" always looks "not inside a string" for every line after the one the string actually opened on, since none of that line's own characters include the opening quote. */
+function computeLineStartQuoteStates(content: string, syntax: CommentSyntax): QuoteState[] {
   const states: QuoteState[] = [{ open: null }]
-  let state: QuoteState = { open: null }
-  let lineStart = 0
+  const state: QuoteState = { open: null }
+  let backslashes = 0
+  let inLine = false
+  let inBlock = false
   for (let i = 0; i < content.length; i++) {
-    if (content[i] === '\n') {
-      state = advanceQuoteState(content, lineStart, i, { ...state })
+    const ch = content[i]!
+    if (ch === '\n') {
+      inLine = false
+      backslashes = 0
       states.push({ ...state })
-      lineStart = i + 1
+      continue
     }
+    if (inLine) continue
+    if (inBlock) {
+      if (ch === '*' && content[i + 1] === '/') {
+        inBlock = false
+        i++
+      }
+      continue
+    }
+    if (state.open === null) {
+      if (syntax.block && ch === '/' && content[i + 1] === '*') {
+        inBlock = true
+        i++
+        continue
+      }
+      if (startsLineComment(content, i, syntax.line)) {
+        inLine = true
+        continue
+      }
+    }
+    if (ch === '\\') {
+      backslashes++
+      continue
+    }
+    if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) {
+      if (state.open === null) state.open = ch
+      else if (state.open === ch) state.open = null
+    }
+    backslashes = 0
   }
   return states
 }
@@ -222,9 +281,60 @@ function isInsideStringLiteral(text: string, index: number, lineStates: QuoteSta
 
 /** Applies a line-comment regex, skipping any match that starts inside a string literal. */
 function stripLineComments(content: string, pattern: RegExp, lineStates: QuoteState[], skip: Spans = []): string {
-  return content.replace(pattern, (match, offset: number) =>
-    isInsideStringLiteral(content, offset, lineStates) || inSpans(skip, offset) ? match : '',
-  )
+  // A match that starts inside a string resumes one character on, so a real comment later on its line still matches. Only the module's global constants reach here: a non-global pattern would never advance and loop forever.
+  if (!pattern.global) throw new Error('stripLineComments needs a global pattern')
+  pattern.lastIndex = 0
+  let out = ''
+  let last = 0
+  for (let m = pattern.exec(content); m !== null; m = pattern.exec(content)) {
+    if (isInsideStringLiteral(content, m.index, lineStates) || inSpans(skip, m.index)) {
+      pattern.lastIndex = m.index + 1
+      continue
+    }
+    out += content.slice(last, m.index)
+    last = m.index + m[0].length
+  }
+  return out + content.slice(last)
+}
+
+/** Lua: `--[[ ]]` comments go (newlines kept), `[[ ]]` long strings stay, `--` comments go. */
+const LUA_BRACKET_OR_COMMENT_RE = /([ \t]*--\[(=*)\[[\s\S]*?\]\2\])|(\[(=*)\[[\s\S]*?\]\4\])|[ \t]*--[^\r\n]*/g
+
+function stripLuaComments(content: string, lineStates: QuoteState[]): string {
+  const re = new RegExp(LUA_BRACKET_OR_COMMENT_RE)
+  let out = ''
+  let last = 0
+  for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+    if (isInsideStringLiteral(content, m.index, lineStates)) {
+      re.lastIndex = m.index + 1
+      continue
+    }
+    out += content.slice(last, m.index)
+    if (m[3] !== undefined) out += m[0]
+    else if (m[1] !== undefined) out += '\n'.repeat(m[0].split('\n').length - 1)
+    last = m.index + m[0].length
+  }
+  return out + content.slice(last)
+}
+
+/** Literal forms whose `#` is text: Nix `''` strings, Ruby heredocs, Perl regex literals. */
+const NIX_INDENTED_STRING_RE = /''[\s\S]*?''/g
+// limit: a heredoc with code after its tag on the opener line is not masked; revisit-when: a packed Ruby file shows one.
+const RUBY_HEREDOC_RE = /<<[~-]?(['"]?)([A-Z_]\w*)\1[ \t]*\n[\s\S]*?\n[ \t]*\2\b/g
+const PERL_REGEX_RE = /(?:\bm|\bqr|=~\s*)\/(?:\\.|[^/\\\n])*\//g
+
+function literalSpans(content: string, pattern: RegExp): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+  pattern.lastIndex = 0
+  for (let m = pattern.exec(content); m !== null; m = pattern.exec(content)) spans.push([m.index, m.index + m[0].length])
+  return spans
+}
+
+function hashLiteralSpans(content: string, ext: string): Spans {
+  if (ext === '.nix') return literalSpans(content, NIX_INDENTED_STRING_RE)
+  if (ext === '.rb') return literalSpans(content, RUBY_HEREDOC_RE)
+  if (ext === '.pl' || ext === '.pm') return literalSpans(content, PERL_REGEX_RE)
+  return []
 }
 
 /** Sorted, non-overlapping character ranges that a comment match may not start inside. */
@@ -270,10 +380,15 @@ function stripBlockComments(content: string, pattern: RegExp, lineStates: QuoteS
 
 export function stripComments(content: string, filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
-  const lineStates = computeLineStartQuoteStates(content)
+  const syntax = commentSyntax(ext)
+  const lineStates = computeLineStartQuoteStates(content, syntax)
 
   if (ext === '.py') {
     return stripLineComments(content, PY_LINE_COMMENT_RE, lineStates)
+  }
+
+  if (ext === '.lua') {
+    return stripLuaComments(content, lineStates)
   }
 
   if (ext === '.sql') {
@@ -284,12 +399,12 @@ export function stripComments(content: string, filePath: string): string {
     const groovy = GROOVY_EXTS.has(ext)
     content = stripBlockComments(content, CSTYLE_BLOCK_RE, lineStates, groovy ? groovySlashySpans(content, lineStates) : [])
     // Block stripping shifts every offset after the first comment it removes, so the line pass re-reads both the quote states and the slashy spans from the content it will actually walk.
-    const afterStates = computeLineStartQuoteStates(content)
+    const afterStates = computeLineStartQuoteStates(content, syntax)
     return stripLineComments(content, CSTYLE_LINE_RE, afterStates, groovy ? groovySlashySpans(content, afterStates) : [])
   }
 
   if (HASH_COMMENT_EXTS.has(ext)) {
-    return stripLineComments(content, HASH_LINE_RE, lineStates)
+    return stripLineComments(content, HASH_LINE_RE, lineStates, hashLiteralSpans(content, ext))
   }
 
   if (ext === '.css' || ext === '.scss') {

@@ -42,8 +42,7 @@ import {
 import { isReferenced, removeHookTargetFile } from './purge.js'
 import { assertWriteInScope, withInstallScope } from './bridges/project_scope_guard.js'
 import { atomicWriteText, backupFile, ensureDirSync, escapeRegExp, extractErrorMessage, hookCommandFor, hookExecPartsFor, stripDelimitedBlock, stripOwnHooksFromMap, upsertDelimitedBlock, writeIfDifferent, writeJsonSettings } from './util.js'
-import { commandHookFields, isOwnHookEntry } from './util_config.js'
-import { stripBom } from './jsonc_text.js'
+import { commandHookFields, isOwnHookEntry, userConfigText } from './util_config.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 
 /** Where to install: the user's home `~/.claude` or the project's `.claude`. */
@@ -275,9 +274,9 @@ function readSettings(p: string, opts: { strict?: boolean; command?: 'install' |
         ? `settings file ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it untouched, along with the hook shim it may still name and the file's backups; fix the file and run uninstall again.`
         : `settings file ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let raw: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    raw = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case. One that is there but cannot be read (a directory, a permission, another process's lock) is refused in strict mode like one that does not parse: read as empty, install went on writing until backing the file up failed with a raw file-system error, and uninstall would delete the shim its hooks may run.
@@ -286,7 +285,8 @@ function readSettings(p: string, opts: { strict?: boolean; command?: 'install' |
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(stripBom(raw))
+    // Decoded in the file's own encoding; bytes that are not text fail the parse below.
+    parsed = JSON.parse(userConfigText(raw) ?? '')
   } catch {
     if (opts.strict === true) throw refuse('exists but contains invalid JSON')
     // Corrupt JSON: do not clobber it silently — but for our read we treat it as empty so callers can decide. (installHooks rewrites the whole file.)
@@ -599,7 +599,7 @@ export function isInstalled(scope: HookScope = 'user'): boolean {
 }
 
 /** Does `scope` wire at least one token-goat hook that still fires? A partial install counts (a wired event runs whatever the others lack), where {@link isInstalled} wants every event; a hook whose shim or native client is gone cannot fire and does not. */
-function hasFiringHook(scope: HookScope): boolean {
+export function hasFiringHook(scope: HookScope): boolean {
   const gaps = hookEventGaps(scope)
   return gaps !== null && gaps.missing.length + gaps.broken.length < HOOK_EVENT_MAP.length
 }

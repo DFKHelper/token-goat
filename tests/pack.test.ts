@@ -175,6 +175,32 @@ describe('stripComments', () => {
   })
 })
 
+describe('stripComments keeps code that only looks like a comment', () => {
+  it('leaves $# and a # inside a word in shell code', () => {
+    expect(stripComments('echo $# args\nx=a#b\n', 'script.sh')).toBe('echo $# args\nx=a#b\n')
+  })
+
+  it('still strips a shell comment that follows whitespace', () => {
+    expect(stripComments('echo a #c\n', 'script.sh')).toBe('echo a\n')
+  })
+
+  it('an apostrophe inside a Python comment does not open a string for later lines', () => {
+    expect(stripComments("x = 1  # don't do this\ny = 2  # ok\n", 'file.py')).toBe('x = 1\ny = 2\n')
+  })
+
+  it('an apostrophe inside a shell comment does not open a string for later lines', () => {
+    expect(stripComments("echo \"it's\" # it's\nnext # c\n", 'script.sh')).toBe('echo "it\'s"\nnext\n')
+  })
+
+  it('an apostrophe inside a TypeScript line comment does not open a string for later lines', () => {
+    expect(stripComments("// don't\nconst a = 1 // y\n", 'file.ts')).toBe('\nconst a = 1\n')
+  })
+
+  it('strips a Lua -- comment and leaves a -- inside a Lua string', () => {
+    expect(stripComments('print("a") -- c\nx = "--not"\n', 'file.lua')).toBe('print("a")\nx = "--not"\n')
+  })
+})
+
 describe('scanSecrets', () => {
   it('detects AWS access keys', () => {
     const files = [

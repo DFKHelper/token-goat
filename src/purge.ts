@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { dataDir } from './constants.js'
+import { dataDir, dataDirForHome } from './constants.js'
 import { tokenGoatHome } from './disk_cache.js'
 import { fileIsAbsent } from './fingerprint.js'
 import { HOOK_CONFIG_SUFFIX, readCreatedLedgerStrict } from './bridges/created_configs.js'
@@ -14,6 +14,7 @@ import { emitErr } from './emit.js'
 import { stringLiterals } from './hook_guard.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { foldPath } from './path_containment.js'
+import { isKnownDataName, PROOF_FILE_NAMES } from './paths.js'
 import { removeFileInScope } from './util.js'
 
 export interface PurgeResult {
@@ -106,6 +107,74 @@ function tryRemove(target: string, options: fs.RmOptions, failed: PurgeResult['f
   }
 }
 
+/** Names a kept folder lists before it switches to a count. */
+const KEPT_NAMES_SHOWN = 5
+
+/** Is `root` where token-goat puts it with no variable set? Only such a root is deleted whole; one a variable names is the user's folder too (Ruling 395-V). */
+function isDefaultRoot(root: string): boolean {
+  const home = os.homedir()
+  return [dataDirForHome(home), path.join(home, '.token-goat')].some(
+    (dir) => foldPath(path.resolve(dir)) === foldPath(root),
+  )
+}
+
+/** Bytes of a file, or of a folder's regular files; 0 when the entry is gone. */
+function sizeOf(target: string): number {
+  try {
+    const st = fs.lstatSync(target)
+    return st.isDirectory() ? directorySize(target) : st.size
+  } catch {
+    return 0
+  }
+}
+
+/** A root a variable names: deletes only the top-level names in KNOWN_DATA_NAMES, lists the rest as kept, and removes the folder only when nothing is left in it. A root with no proof file is left alone. A symlink is unlinked, never followed. */
+function purgeKnownNames(
+  root: string,
+  nativeDir: string,
+  scan: ReferenceScan,
+  kept: Array<{ path: string; reason: string }>,
+  result: PurgeResult,
+): void {
+  if (fs.lstatSync(root).isSymbolicLink()) {
+    if (tryRemove(root, { force: true }, result.failed)) result.removed.push({ path: root, bytes: 0 })
+    return
+  }
+  const entries = fs.readdirSync(root, { withFileTypes: true })
+  if (!entries.some((entry) => PROOF_FILE_NAMES.includes(entry.name))) {
+    kept.push({ path: root, reason: `no token-goat proof file (${PROOF_FILE_NAMES.join(' or ')}) in it, so nothing in it was deleted` })
+    return
+  }
+  let bytes = 0
+  let touched = false
+  const others: string[] = []
+  for (const entry of entries) {
+    if (!isKnownDataName(entry.name)) {
+      others.push(entry.name)
+      continue
+    }
+    const full = path.join(root, entry.name)
+    const size = sizeOf(full)
+    const keptBefore = kept.length
+    const failedBefore = result.failed.length
+    removeUnlessReferenced(full, nativeDir, scan, kept, result.failed)
+    const left = [...kept.slice(keptBefore), ...result.failed.slice(failedBefore)]
+    bytes += size - left.reduce((n, item) => n + sizeOf(item.path), 0)
+    touched = true
+  }
+  if (touched) result.removed.push({ path: root, bytes })
+  if (others.length > 0) {
+    const more = others.length > KEPT_NAMES_SHOWN ? `, and ${others.length - KEPT_NAMES_SHOWN} more` : ''
+    kept.push({ path: root, reason: `not a token-goat name, left in place: ${others.slice(0, KEPT_NAMES_SHOWN).join(', ')}${more}` })
+  }
+  if (fs.readdirSync(root).length > 0) return
+  try {
+    fs.rmdirSync(root)
+  } catch (e) {
+    result.failed.push({ path: root, reason: e instanceof Error ? e.message : String(e) })
+  }
+}
+
 /** Deletes every root in {@link purgeRoots}, except the hook targets under `<dataDir>/native` that a host config still names, or that cannot be ruled out (an unreadable config keeps them all). Reports what went, what was already gone, what was kept and why, and what would not delete. `scan` is read before anything is deleted, because the ledger it reads lives in the directory being purged. */
 export function purgeDataDirectories(scan: ReferenceScan = scanReferences()): PurgeResult {
   const kept: Array<{ path: string; reason: string }> = []
@@ -115,6 +184,14 @@ export function purgeDataDirectories(scan: ReferenceScan = scanReferences()): Pu
     // fileIsAbsent, not fs.existsSync: existsSync answers false for a directory it has no permission to look at, and reporting "already gone" for a root that is still there, still holding the index, is the one answer this command must never give. Anything other than a plain ENOENT now falls through to the delete, so a permission problem is reported as a failure with the reason attached rather than as a success.
     if (fileIsAbsent(root)) {
       result.absent.push(root)
+      continue
+    }
+    if (!isDefaultRoot(root)) {
+      try {
+        purgeKnownNames(root, nativeDir, scan, kept, result)
+      } catch (e) {
+        result.failed.push({ path: root, reason: e instanceof Error ? e.message : String(e) })
+      }
       continue
     }
     const bytes = directorySize(root)
@@ -186,6 +263,23 @@ export function kimiConfigPath(): string {
   return path.join(kimiHome(), 'config.toml')
 }
 
+/** Hermes home as upstream v0.23.5 resolves it (hermes_constants.py:71-78), with HERMES_HOME taking precedence. */
+export function hermesHomeDir(): string {
+  const override = process.env['HERMES_HOME']
+  if (override) return path.resolve(override)
+  const home = os.homedir()
+  if (process.platform === 'win32') {
+    const localAppData = process.env['LOCALAPPDATA']?.trim()
+    return path.join(localAppData || path.join(home, 'AppData', 'Local'), 'hermes')
+  }
+  return path.join(home, '.hermes')
+}
+
+/** Absolute path to `config.yaml` in the Hermes home, the file its hook entries are registered in. */
+export function hermesConfigPath(): string {
+  return path.join(hermesHomeDir(), 'config.yaml')
+}
+
 /** The Copilot CLI hook config of the user scope and of the project at `projectRoot`. */
 export function copilotHookConfigPaths(projectRoot: string): string[] {
   return [path.join(copilotCliUserRoot(), 'hooks', HOOKS_CONFIG_FILE), path.join(projectRoot, '.github', 'hooks', HOOKS_CONFIG_FILE)]
@@ -225,6 +319,7 @@ function hostConfigPaths(cwd: string): string[] {
     codexConfigPath(),
     grokConfigPath(),
     kimiConfigPath(),
+    hermesConfigPath(),
     ...copilotHookConfigPaths(cwd),
   ]
 }

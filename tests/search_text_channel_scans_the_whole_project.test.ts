@@ -4,13 +4,24 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { globalDbPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { getOwnProjectFileEntries } from '../src/index_reader.js'
 import { indexFileSync } from '../src/parser.js'
-import { executeParallelSearch } from '../src/search/parallel_search.js'
+import { executeParallelSearch, searchTextChannel } from '../src/search/parallel_search.js'
+import type * as ReadDenyModule from '../src/read_deny.js'
+
+// A file named denied-* is refused by a Read rule here; every other file keeps the real verdict.
+vi.mock('../src/read_deny.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReadDenyModule>()
+  return {
+    ...actual,
+    readDenial: (target: string, ctx?: Parameters<typeof actual.readDenial>[1]) =>
+      path.basename(target).startsWith('denied-') ? `read refused: ${target}` : actual.readDenial(target, ctx),
+  }
+})
 
 const dirs: string[] = []
 
@@ -67,5 +78,30 @@ describe('search text channel coverage', () => {
       ['b-often.md', 3, 1],
       ['a-once.md', 3, 2],
     ])
+  })
+
+  it('finds a word in a file over 200,000 bytes that is inside the scan budget', async () => {
+    // HAND-DERIVED: 2,500 filler lines of 99 bytes plus one target line put the file near 250,000 bytes; the target word is on its last line, past the old per-file cap.
+    const filler = Array.from({ length: 2500 }, (_, i) => `filler line ${String(i).padStart(5, '0')} ${'.'.repeat(80)}`)
+    const big = ['# Big', '', ...filler, 'The narwhal relay sits at the very end.', ''].join('\n')
+    expect(Buffer.byteLength(big)).toBeGreaterThan(200_000)
+    const dir = project({ 'big.md': big })
+    const summary = await executeParallelSearch({ query: 'narwhal', limit: 1, projectRoot: dir, channels: ['text'] })
+    expect(summary.results.map((r) => [path.basename(r.filePath), r.lineStart])).toEqual([['big.md', 2503]])
+    expect(summary.degradedChannels).toBeUndefined()
+  }, 60_000)
+
+  it('does not name a denied file among the files left over the scan budget', async () => {
+    // Budget of 100 bytes: a.md (13 bytes) fits; big.md and denied-big.md do not. The refused file must not be named.
+    const dir = project({ 'a.md': 'quetzal here\n', 'big.md': `quetzal ${'.'.repeat(200)}\n`, 'denied-big.md': `quetzal ${'.'.repeat(200)}\n` })
+    const out = await searchTextChannel('quetzal', 5, dir, undefined, 100)
+    expect(out.degradedReason).toBe('1 file skipped, larger than the scan budget left (big.md)')
+  })
+
+  it('uses the count noun for a single file skipped over the scan budget', async () => {
+    const dir = project({ 'a.md': 'quetzal here\n', 'big.md': `quetzal ${'.'.repeat(200)}\n` })
+    const out = await searchTextChannel('quetzal', 5, dir, undefined, 100)
+    expect(out.degradedReason).toContain('1 file skipped')
+    expect(out.degradedReason).not.toContain('1 files')
   })
 })

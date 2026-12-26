@@ -8,7 +8,7 @@ import { dataDir, globalDbPath } from './constants.js'
 import { type CpuClock, CpuSaturationGuard, type CpuSaturationSample, DutyCycleThrottle, isSqliteLockError, type LockStormAdvice, LockStormBreaker, type LockStormBreakerOptions, resolveBacklogMaxCores, resolveDrainMaxCores } from './duty_cycle.js'
 import { setSessionThreadLimit } from './embed_runtime.js'
 import { fileIsAbsent, fingerprintFileWithBytes, indexedFileIsGone } from './fingerprint.js'
-import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha } from './parser.js'
+import { assetEmbedSha, disabledStampCount, dropExcludedSecretChunks, indexedPathSpellingIsStale, indexFileEmbeddings, indexFileSync, isEmbedFresh, isParseSkipEligible, loadRegexExtractors, maxChunksEmbedSha, treeSitterCoreAvailable } from './parser.js'
 import { parserStampCurrent } from './stamp_authority.js'
 
 /** Threads the daemon's embed sessions may use, the ceiling over `worker.embed_threads`: inference runs in the background for hours, so it takes one core's worth. */
@@ -37,6 +37,7 @@ import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { registerReset } from './reset.js'
 import { restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
+import { skipScopeRootFor } from './skip_scope.js'
 import { sweepStaleShrinkCopies } from './shrink_temp_copies.js'
 import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
@@ -334,19 +335,28 @@ const embedSlotWaiters: Array<{ start: () => void; abandon: () => void }> = []
 export function abandonQueuedEmbeds(): void {
   embedsAbandoned = true
   for (const wake of [...embedRestWakers]) wake()
-  for (const waiter of embedSlotWaiters.splice(0)) waiter.abandon()
+  abandonEmbedSlotWaiters(embedSlotWaiters)
+}
+
+/** Takes the whole queue off before any waiter is abandoned, so a waiter whose abandon releases a slot again finds the queue empty and returns. One loop pass per queued embed, with no recursion per waiter. */
+export function abandonEmbedSlotWaiters(waiters: Array<{ abandon: () => void }>): void {
+  for (const waiter of waiters.splice(0)) waiter.abandon()
 }
 
 /** Bumped by the reset below. A release closure carries the epoch it was created under, so an embed that was already running when the reset fired cannot decrement the counter the reset just zeroed. */
 let embedSlotEpoch = 0
 
-/** Release a slot claimed inline in {@link embedFileSerialized}, waking the next queued waiter. */
-function makeReleaseEmbedSlot(): () => void {
+/** Release a slot claimed inline in {@link embedFileSerialized}, waking the next queued waiter. With `refuseWaiters`, the queue is settled without running instead: each refused waiter would otherwise wake the next one from inside its own release, one stack frame per queued embed. */
+function makeReleaseEmbedSlot(refuseWaiters = false): () => void {
   const epoch = embedSlotEpoch
   return () => {
     // A pre-reset embed settling after the reset used to decrement the fresh counter, taking it negative -- and a negative count means `activeEmbedSlots < limit` stays true for one extra caller per stale task, so the global cap this gate exists to enforce was quietly loosened for the rest of the process. The dispatch it belonged to is gone; its release is too.
     if (epoch !== embedSlotEpoch) return
     activeEmbedSlots -= 1
+    if (refuseWaiters) {
+      abandonEmbedSlotWaiters(embedSlotWaiters)
+      return
+    }
     embedSlotWaiters.shift()?.start()
   }
 }
@@ -386,9 +396,9 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
   const limit = loadConfig().worker.max_pool_workers ?? 4
   // Dispatches the actual embed call once a global slot is available, releasing it as soon as that call settles (success or failure) so it frees up for the next queued file regardless of outcome. Release is attached as a sibling `.then(release, release)` on the SAME promise `indexFileEmbeddings` returns (rather than wrapped via `.finally()` into a new promise that `runEmbed` then returns) so it costs no extra microtask hop on the chain the rest of this function builds on top of `runEmbed()`'s return value -- preserving indexFileEmbeddings' previous direct-call timing (including for tests that assert on it without awaiting extra ticks) for the common case where a slot is immediately free. Only when the global cap is already saturated does this queue in embedSlotWaiters, deferring dispatch until a running embed elsewhere finishes and calls its release closure.
   const dispatchEmbed = (): Promise<unknown> => {
-    // makeIndexer checks the hold when it queues a file, but a drain queues every file before the first embed runs, so the embeds behind a failed download were still dispatched: each announced "Downloading the embedding model" and then refused. Checking again here, when the embed actually starts (a queued one starts from embedSlotWaiters, not runEmbed), skips them; the file keeps a NULL embed_sha for the backlog sweep. The slot is taken already, so hand it back.
+    // makeIndexer checks the hold when it queues a file, but a drain queues every file before the first embed runs, so the embeds behind a failed download were still dispatched: each announced "Downloading the embedding model" and then refused. Checking again here, when the embed actually starts (a queued one starts from embedSlotWaiters, not runEmbed), skips them; the file keeps a NULL embed_sha for the backlog sweep. The slot is taken already, so hand it back, and refuse the queue behind it in the same step.
     if (modelDownloadHeld()) {
-      makeReleaseEmbedSlot()()
+      makeReleaseEmbedSlot(true)()
       return Promise.resolve(undefined)
     }
     // Every embed the daemon runs, a dirty-queue edit or a backlog row, passes here, so this is the one place the CPU budget applies; the file keeps a NULL embed_sha when a retiring daemon skips it. The foreground CLI embeds through cli.ts and never reaches this.
@@ -537,7 +547,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       // Skip-eligibility must be checked UNCONDITIONALLY, before the parseUnchanged sha-gate: a file that becomes skip-eligible purely from a config change (same sha) would otherwise never reach indexFileSync's purge at all, leaving symbols/refs/files rows stale forever. Guard on ixCfg !== undefined for tests that mock loadConfig with a partial { worker: {...} } shape. One config read per file serves the skip check and the embed gates below: each loadConfig() opens and fingerprints config.toml and .token-goat.toml, and three of them per file were most of the file opens a drain of unchanged files made.
       const loadedCfg = loadConfig()
       const ixCfg = loadedCfg.indexing
-      if (ixCfg !== undefined && isParseSkipEligible(absPath, ixCfg)) {
+      if (ixCfg !== undefined && isParseSkipEligible(absPath, ixCfg, skipScopeRootFor(absPath, dbPath))) {
         // Purging stale rows is real work: unlike the `false` sha-gate skip below, this must count as "indexed" in processDirtyBatch's tally.
         removeFileFromIndex(getDb(dbPath), absPath)
         return true
@@ -565,7 +575,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       const spellingStale = entry !== null && indexedPathSpellingIsStale(entry.filePath, absPath)
       const parseUnchanged =
         entry?.sha === sha &&
-        parserStampCurrent(dbPath, entry.parserSha, entry.language) &&
+        parserStampCurrent(dbPath, entry.parserSha, entry.language, treeSitterCoreAvailable) &&
         !spellingStale
       const indexAndRestamp = () => {
         if (!parseUnchanged) {
@@ -714,7 +724,7 @@ export function processDirtyBatch(
       continue
     }
     // Decided from the path and a stat before fingerprintFileWithBytes reads the whole file, as cmdIndex does: a log past large_file_skip_kb was otherwise loaded whole on every drain only to be skipped, and one over 2 GiB failed that read and was requeued as transient until its retries ran out, its stale rows never purged. Counted as indexed for the same reason as makeIndexer's identical branch, which still covers its direct callers.
-    if (ixCfg !== undefined && isParseSkipEligible(p, ixCfg)) {
+    if (ixCfg !== undefined && isParseSkipEligible(p, ixCfg, skipScopeRootFor(p, path.join(dir, 'global.db')))) {
       recordKnownRootThrottled(p, dir, path.join(dir, 'global.db'))
       const pruned = pruneDirtyPath(p, remove, dir, requeue)
       if (isIndexLockFailure(pruned)) {

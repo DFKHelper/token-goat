@@ -12,7 +12,7 @@ import { addSectionReadReceipt } from './served_extent.js'
 import { isTreeSitterAvailable, parseSourceSymbolsTreeSitterOnly } from './parser.js'
 import { detectLanguage } from './parser_types.js'
 import type { SymbolEntry } from './parser_types.js'
-import { findContainingSection } from './section_reader.js'
+import { containingSectionLocator } from './section_reader.js'
 import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/index.js'
 
 /** Body size floor for the large-markdown outline replacement below: measured over 5,104 real session transcripts (13,870 Read deliveries, 130,249,204 bytes), untargeted markdown reads with >=6 headings at this floor withhold 41.03% of all Read bytes, within 1.8 points of the best floor sampled (2,000 B) while firing far less often on documents small enough that the interruption outweighs the win. */
@@ -85,7 +85,7 @@ export function planMarkdownOutline(rows: readonly FoldRow[], normalizedPath: st
       ? `Run token-goat outline ${quotedArg(shownPath)} to navigate the document.`
       : `Run ${readCommand} ${target.real ? 'to read one section verbatim' : 'for the first lines'}.`
   if (layout === 'aligned') {
-    const body = fenceNumberedFileContent([...leadInNumbered, ...planOutlineAlignedRows(rows, headings, leadInNumbered.length, shownPath, normalizedPath)].join('\n'), ALIGNED_LAYOUT_NOTE)
+    const body = fenceNumberedFileContent([...leadInNumbered, ...planOutlineAlignedRows(rows, headings, leadInNumbered.length, shownPath, containingSectionLocator(normalizedPath))].join('\n'), ALIGNED_LAYOUT_NOTE)
     const alignedNotice = `Partial view: this ${originalBytes.toLocaleString('en-US')} B document was cut down to ${leadInRows.length > 0 ? 'its lead-in and ' : ''}its headings (${headingCount}), each on its real line, with the text under each heading withheld behind a pointer. ${navigationHint}`
     return { numbered: [body.body], raw: leadInRaw, kind: 'read:markdown_outline', detail: shownPath, ratioCap: OUTLINE_MAX_REPLACEMENT_RATIO, context: `${body.preamble}\n${alignedNotice}` }
   }
@@ -111,7 +111,7 @@ export function planMarkdownOutline(rows: readonly FoldRow[], normalizedPath: st
 }
 
 /** The body rows of an `aligned` outline after its lead-in: every listed heading kept verbatim on its own line, and each run between two of them withheld behind one pointer, padded to the run's length. The pointer names the section the run sits under via {@link findContainingSection} -- the same resolver `token-goat section` itself uses to answer a plain, ordinal-less spec -- rather than a count kept locally over the capped, H1-H3-only, case-sensitive `headings` list: an H4 (excluded from `headings` by extractMarkdownHeadings) or a heading differing only in case shares text with a listed heading but is still counted by resolveHeaderPos's case-insensitive scan, so a locally-kept tally drifts from the real ordinal on exactly those inputs and the pointer names the wrong section. Deferring to the real resolver also makes the old `truncatedList`/last-listed guard unnecessary: whether or not the heading list was cut at its cap, findContainingSection still resolves the ACTUAL enclosing section (which may not even be one of the listed headings, if the run nests one), and readSection/resolveHeaderPos will still return it for that spec. Where no enclosing section resolves at all, or the resolved heading's text would break the quoted command or would be shown altered, the run is delivered as it stands. There is deliberately no ranged-Read fallback: the markdown intercept in hooks_read.ts refuses any Read of a markdown file already read in full, ranged or not, so such a pointer would name a route that never returns the lines (the defect proseFoldNotice was fixed for). A run whose pointer costs as much as the run is delivered as it stands too, the rule {@link planSourceSkeletonRuns} applies. */
-function planOutlineAlignedRows(rows: readonly FoldRow[], headings: readonly MarkdownHeading[], startIdx: number, shownPath: string, normalizedPath: string): string[] {
+function planOutlineAlignedRows(rows: readonly FoldRow[], headings: readonly MarkdownHeading[], startIdx: number, shownPath: string, locate: ReturnType<typeof containingSectionLocator>): string[] {
   const listedLines = new Set(headings.map((h) => h.lineNumber))
   const out: string[] = []
   let i = startIdx
@@ -128,7 +128,7 @@ function planOutlineAlignedRows(rows: readonly FoldRow[], headings: readonly Mar
     const firstLine = row.no
     const lastLine = rows[j - 1]?.no ?? firstLine
     const n = j - i
-    const under = findContainingSection(normalizedPath, firstLine, lastLine)?.heading ?? null
+    const under = locate(firstLine, lastLine)?.heading ?? null
     const notice =
       under !== null && !/["`$\\]/.test(under) && displaySafeText(under) === under
         ? `... ${n} line${n === 1 ? '' : 's'} (${firstLine}-${lastLine}) under ${echoedValue(under)} withheld -- token-goat section ${quotedArg(`${shownPath}::${under}`)}`

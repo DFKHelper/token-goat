@@ -20,9 +20,9 @@ import { isEmbeddableDocument, extractEmbeddableDocumentText, isDocumentRefusal,
 import { MAX_DOCUMENT_WORK_MILLIS } from './document_refusal.js'
 import { fingerprintContent, type PreHashStamp } from './fingerprint.js'
 import { pathEqClause } from './sql_path.js'
-import { hasSkipSegmentBelowRoot } from './skip_scope.js'
+import { hasSkipSegmentBelowRoot, skipScopeRootFor } from './skip_scope.js'
 import { normalizeSourceText } from './source_text.js'
-import { parserFingerprintForLanguage } from './parser_stamp.js'
+import { parserFingerprintForLanguage, regexFallbackParserStamp } from './parser_stamp.js'
 import { detectLanguage, refineLanguageByContent, TREE_SITTER_LANGUAGES } from './parser_types.js'
 import type { Language, RefEntry, SymbolEntry } from './parser_types.js'
 import type { RegexLanguage } from './language_specs.js'
@@ -655,10 +655,14 @@ function writeParseResult(
 
     deleteFileRows(db, filePath)
 
-    // parser_sha records WHICH extraction logic produced the symbol and ref rows written just below, so a later parser change can tell that these rows are stale even though the content sha still matches. Without it, files.sha was the only freshness key and answered only "has the content changed", which left an unedited file pinned to the symbol set an older parser gave it for as long as nobody touched it. Stamped here rather than in the gates so it is written by exactly the transaction that writes the rows it describes -- and derived from the same result.language that goes into the row beside it, so the gates, which look the expected stamp up by that stored column, can never be asking about a different language than the one that actually parsed the file.
+    // parser_sha records WHICH extraction logic produced the symbol and ref rows written just below, so a later parser change can tell that these rows are stale even though the content sha still matches. Without it, files.sha was the only freshness key and answered only "has the content changed", which left an unedited file pinned to the symbol set an older parser gave it for as long as nobody touched it. Stamped here rather than in the gates so it is written by exactly the transaction that writes the rows it describes -- and derived from the same result.language that goes into the row beside it, so the gates, which look the expected stamp up by that stored column, can never be asking about a different language than the one that actually parsed the file. With the core binding missing, a tree-sitter language was necessarily parsed by the regex scan (parseWithTreeSitter cannot run), so it gets the stamp that only counts as fresh while the binding stays missing.
+    const parserSha =
+      TREE_SITTER_LANGUAGES.includes(result.language) && !treeSitterCoreAvailable()
+        ? regexFallbackParserStamp(result.language)
+        : parserFingerprintForLanguage(result.language)
     db.prepare(
       'INSERT INTO files (path, sha, mtime, language, indexed_at, parser_sha, embed_sha) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    ).run(filePath, sha, mtime, result.language, now, parserFingerprintForLanguage(result.language), embedShaToCarry)
+    ).run(filePath, sha, mtime, result.language, now, parserSha, embedShaToCarry)
 
     const insSym = db.prepare(
       'INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring, parent) ' +
@@ -717,7 +721,7 @@ export function indexFileSync(rawPath: string, dbPath: string = globalDbPath(), 
   if (shouldSkipDevShmIndexPath(filePath, dbPath)) return
 
   const ixCfg = loadConfig().indexing
-  if (ixCfg !== undefined && isParseSkipEligible(filePath, ixCfg)) {
+  if (ixCfg !== undefined && isParseSkipEligible(filePath, ixCfg, skipScopeRootFor(filePath, dbPath))) {
     // Purge stale rows AND the files row (sha) so the file settles into a stable not-indexed state instead of being re-selected as "changed" on every drain; also drop any embedding rows it held before becoming skip-eligible (indexFileSync is called directly from read_commands' --force-refresh path).
     const db = getDb(dbPath)
     deleteFileRows(db, filePath)
@@ -1004,12 +1008,15 @@ export async function indexFileEmbeddings(
     }
     return
   }
-  let content: string
+  let raw: Buffer
   try {
-    content = decodeSource(await fs.promises.readFile(filePath))
+    raw = await fs.promises.readFile(filePath)
   } catch {
     return
   }
+  // The stored sha describes these bytes; a file rewritten since then waits for its own pass.
+  if (sha !== undefined && fingerprintContent(raw) !== sha) return
+  let content = decodeSource(raw)
   // A dotenv file's values are secret by the file's nature, and this is the one indexing path that persists raw file text: the symbol table already stores env keys with empty bodies, but chunks held the whole file, so `semantic` served the password. Redact before chunking, not at search time, so nothing sensitive is written to disk in the first place. See dotenv_redact.ts.
   content = redactIfDotenv(filePath, content)
   if (detectLanguage(filePath) === 'ipynb') {

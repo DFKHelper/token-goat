@@ -8,6 +8,7 @@ import {
   applyExifOrientation,
   encodeJpeg,
   encodePng,
+  flattenRgbaOverWhite,
 } from './image_engine.js'
 import {
   canShrinkFormat,
@@ -133,7 +134,7 @@ export async function sliceImage(filePath: string, opts: ImageSliceOptions = {})
   }
 
   const outData = targetFormat === 'jpeg'
-    ? encodeJpeg(cropW, cropH, croppedRgba, opts.quality ?? 85)
+    ? encodeJpeg(cropW, cropH, flattenRgbaOverWhite(croppedRgba), opts.quality ?? 85)
     : encodePng(cropW, cropH, croppedRgba)
 
   return {

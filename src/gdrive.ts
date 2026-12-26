@@ -171,6 +171,14 @@ export async function getSectionContent(
   opts: FetchDocOptions = {}
 ): Promise<string | null> {
   const sections = await getDocSections(fileId, opts)
-  const target = sections.find((s) => s.heading.toLowerCase() === heading.toLowerCase())
-  return target ? target.content : null
+  const index = sections.findIndex((s) => s.heading.toLowerCase() === heading.toLowerCase())
+  if (index < 0) return null
+  const target = sections[index]!
+  // A section runs until the next heading of the same or a higher level, so its subsections are part of its content.
+  const parts = [target.content]
+  for (const sub of sections.slice(index + 1)) {
+    if (sub.level <= target.level) break
+    parts.push(`${'#'.repeat(sub.level)} ${sub.heading}`, sub.content)
+  }
+  return parts.filter((part) => part !== '').join('\n')
 }

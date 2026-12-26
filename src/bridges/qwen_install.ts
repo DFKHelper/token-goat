@@ -6,9 +6,11 @@ import * as path from 'node:path'
 
 import { anchoredMarkerPattern, finishHookUninstall } from '../install.js'
 import { recordCreatedBy, removeCreatedTree } from './created_configs.js'
-import { extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
+import { escapeRegExp, extractErrorMessage, quoteShellPath, stripOwnHooksFromMap, stripStaleGroupHooks } from '../util.js'
+import { POWERSHELL_EXIT_SUFFIX, powershellHookLine, quotePowershellPath } from '../process_util.js'
 import { parseJsonOrJsonc } from '../jsonc_text.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
+import { userConfigText } from '../util_config.js'
 
 import { groupHasTokenGoat } from './matcher_group.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
@@ -54,13 +56,19 @@ function readQwenSettings(p: string, opts: { strict?: boolean; command?: 'instal
         ? `Qwen Code settings file ${echoedValue(p)} is unreadable: it ${problem}. Uninstall left it and its backups untouched; fix the file and run uninstall again.`
         : `Qwen Code settings file ${echoedValue(p)} ${problem}. Fix or back up the file before running install.`) + (detail === undefined ? '' : ` (${detail})`),
     )
-  let raw: string
+  let bytes: Buffer
   try {
-    raw = fs.readFileSync(p, 'utf8')
+    bytes = fs.readFileSync(p)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     // Only an absent file is the "nothing installed yet" case; see install.ts's readSettings.
     if (opts.strict === true && code !== 'ENOENT' && code !== 'ENOTDIR') throw refuse('exists but cannot be read', code ?? extractErrorMessage(e))
+    return {}
+  }
+  // Decoded with the user's own encoding (UTF-8 or Windows-1252), so a legacy byte is not turned into U+FFFD.
+  const raw = userConfigText(bytes)
+  if (raw === undefined) {
+    if (opts.strict === true) throw refuse('exists but is not readable as text')
     return {}
   }
   let parsed: unknown
@@ -79,18 +87,32 @@ function readQwenSettings(p: string, opts: { strict?: boolean; command?: 'instal
 
 const QWEN_LEGACY_COMMAND_MARKER = 'token-goat hook'
 const QWEN_LEGACY_MARKER_PATTERN = anchoredMarkerPattern(QWEN_LEGACY_COMMAND_MARKER)
-const QWEN_COMMAND_PATTERN =
-  /^"[^"]+"\s+"([^"]+)"\s+hook\s+(?:pre_tool_use|post_tool_use|pre_compact|user_prompt_submit|subagent_stop)(?:\s+--harness\s+qwen)?$/
+const QWEN_EVENTS_PATTERN = '(?:pre_tool_use|post_tool_use|pre_compact|user_prompt_submit|subagent_stop)'
+const QWEN_COMMAND_PATTERN = new RegExp(`^"([^"]+)"\\s+"([^"]+)"\\s+hook\\s+${QWEN_EVENTS_PATTERN}(?:\\s+--harness\\s+qwen)?$`)
+/** The Windows form {@link qwenHookCommand} writes, run with `shell: 'powershell'`: a PowerShell call plus the exit suffix. */
+const QWEN_POWERSHELL_COMMAND_PATTERN = new RegExp(
+  `^& '((?:[^']|'')+)' '((?:[^']|'')+)' hook\\s+${QWEN_EVENTS_PATTERN}(?:\\s+--harness\\s+qwen)?${escapeRegExp(POWERSHELL_EXIT_SUFFIX)}$`,
+)
 const QWEN_ENTRY_PATH_MARKER_PATTERN = anchoredMarkerPattern('token-goat')
+
+/** The node binary and entry script a Qwen hook command runs, in either form, or undefined for the legacy bare command. */
+function parseQwenCommand(command: string): { node: string; entry: string; powershell: boolean } | undefined {
+  const ps = QWEN_POWERSHELL_COMMAND_PATTERN.exec(command)
+  if (ps) return { node: ps[1]?.replace(/''/g, "'") ?? '', entry: ps[2]?.replace(/''/g, "'") ?? '', powershell: true }
+  const quoted = QWEN_COMMAND_PATTERN.exec(command)
+  return quoted ? { node: quoted[1] ?? '', entry: quoted[2] ?? '', powershell: false } : undefined
+}
 
 function isQwenTokenGoatCommand(command: string): boolean {
   if (typeof command !== 'string') return false
-  const match = QWEN_COMMAND_PATTERN.exec(command)
-  if (match) {
-    const entryPath = match[1] ?? ''
-    return QWEN_ENTRY_PATH_MARKER_PATTERN.test(entryPath)
-  }
+  const parsed = parseQwenCommand(command)
+  if (parsed) return QWEN_ENTRY_PATH_MARKER_PATTERN.test(parsed.entry)
   return QWEN_LEGACY_MARKER_PATTERN.test(command)
+}
+
+/** A Qwen hook entry for `command`; on Windows it names PowerShell, because the host's default shell there is cmd.exe, which mangles the quoted paths. */
+function qwenHookEntry(command: string): QwenHookEntry {
+  return process.platform === 'win32' ? { type: 'command', command, shell: 'powershell' } : { type: 'command', command }
 }
 
 function isCurrentQwenTokenGoatCommand(command: string, desiredCommand: string): boolean {
@@ -102,6 +124,8 @@ function isCurrentQwenTokenGoatCommand(command: string, desiredCommand: string):
 function qwenHookCommand(eventArg: string): string {
   const entryPath = process.argv[1]
   if (!entryPath) return `token-goat hook ${eventArg} --harness qwen`
+  // Qwen Code starts a Windows hook through cmd.exe without verbatim arguments, which escapes the quotes; the PowerShell form has none.
+  if (process.platform === 'win32') return powershellHookLine(`${quotePowershellPath(process.execPath)} ${quotePowershellPath(entryPath)} hook ${eventArg} --harness qwen`)
   return `${quoteShellPath(process.execPath)} ${quoteShellPath(entryPath)} hook ${eventArg} --harness qwen`
 }
 
@@ -130,7 +154,7 @@ export function installQwen(): QwenInstallResult {
 
     // A stale entry (legacy bare command, or a same-shape command whose baked entry path is otherwise not current) is not "already installed" -- strip it before writing the current command, so a re-install upgrades in place instead of leaving a dead duplicate.
     const groups: QwenMatcherGroup[] = stripStaleGroupHooks(existingGroups, isQwenTokenGoatCommand)
-    groups.push({ matcher: '', hooks: [{ type: 'command', command }] })
+    groups.push({ matcher: '', hooks: [qwenHookEntry(command)] })
     hooks[event] = groups
     changed = true
   }
@@ -170,10 +194,12 @@ export function isQwenRewriteDue(): boolean {
   return false
 }
 
-/** True when `command` is the legacy bare form, or names an entry bundle that no longer exists. */
+/** True when `command` is the legacy bare form, a quoted form Windows no longer runs, or names a node binary or entry bundle that no longer exists. */
 function isStaleQwenCommand(command: string): boolean {
-  const match = QWEN_COMMAND_PATTERN.exec(command)
-  return match === null || !fs.existsSync(match[1] ?? '')
+  const parsed = parseQwenCommand(command)
+  if (parsed === undefined) return true
+  if (process.platform === 'win32' && !parsed.powershell) return true
+  return !fs.existsSync(parsed.node) || !fs.existsSync(parsed.entry)
 }
 
 export function isQwenInstalled(): boolean {

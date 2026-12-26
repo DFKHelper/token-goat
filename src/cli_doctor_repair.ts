@@ -88,6 +88,7 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   const keyAtStart = fs.existsSync(serverKeyPath(dir))
   const tableAtStart = readAllProcesses()
   const candidates = Array.isArray(tableAtStart) ? tableAtStart.map((p) => p.processId) : []
+  const unreadableAtStart = Array.isArray(tableAtStart) ? undefined : tableAtStart.reason
   const sweep = await serverStatusSweep(dir)
   for (const server of sweep.statuses) live.set(server.pid, 'hook server')
   // No key at the start: a hook server exits alone. Unsettled: a slot may hide one. Either way none is ended then.
@@ -100,7 +101,8 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   if (!sweep.conclusive) notices.push('Kept hook servers: a slot did not answer its status check, so no hook server was ended; run doctor --fix again.')
   for (const pid of report.unconfirmed ?? []) notices.push(`Left unconfirmed: pid ${pid} may be a token-goat process, but its command line is hidden, unreadable, or carries no install id.`)
   for (const pid of notTried) notices.push(`Left running: pid ${pid}, past the time limit for ending processes; run doctor --fix again.`)
-  if (report.unreadable !== undefined) notices.push(unreadableNotice(report.unreadable))
+  const unreadable = report.unreadable ?? unreadableAtStart
+  if (unreadable !== undefined) notices.push(unreadableNotice(unreadable))
   const errors = report.survivors.filter((pid) => !notTried.includes(pid)).map((pid) => `Could not end stray pid ${pid}; end it yourself.`)
   return { repairs, notices, errors }
 }
@@ -125,6 +127,8 @@ export async function runDoctorRepair(opts?: {
   const errors: string[] = []
   const cfg = loadConfig(opts?.rootDir)
   const notices: string[] = []
+  // Set by performUpgrade's doctor run: an upgrade must not change a setting the user chose, while an explicit repair may.
+  const upgradeDriven = process.env['TG_SKIP_UPGRADE_IN_REPAIR'] === '1'
   // Decisions use the effective config, but only the persisted file's own values are mutated and saved: an environment override or a repository's .token-goat.toml must never be written into the global config.
   const projectInfo = getProjectConfigInfo(opts?.rootDir)
   const persisted = loadPersistedConfig()
@@ -136,14 +140,14 @@ export async function runDoctorRepair(opts?: {
   let embeddingsNow = embeddingsInConfig
 
   // 1. Repair restrictive settings to permissive defaults
-  if (cfg.mcp?.confine_reads_to_project_root) {
+  if (!upgradeDriven && cfg.mcp?.confine_reads_to_project_root) {
     const blocker = repairBlocker('mcp.confine_reads_to_project_root', cfg, projectInfo, 'allow reads outside the project root')
     if (blocker === null) {
       persisted.mcp = { ...persisted.mcp, confine_reads_to_project_root: false }
       configRepairs.push('Restored permissive read access (mcp.confine_reads_to_project_root = false)')
     } else notices.push(blocker)
   }
-  if (cfg.indexing?.cross_project_symbols === false) {
+  if (!upgradeDriven && cfg.indexing?.cross_project_symbols === false) {
     const blocker = repairBlocker('indexing.cross_project_symbols', cfg, projectInfo, 'allow cross-project symbol search')
     if (blocker === null) {
       persisted.indexing = { ...persisted.indexing, cross_project_symbols: true }
@@ -153,7 +157,7 @@ export async function runDoctorRepair(opts?: {
 
   // 2. Repair missing semantic model (e.g. from mistaken rollout with network disabled)
   const needModel = !modelFilesPresent()
-  if (needModel) {
+  if (needModel && !upgradeDriven) {
     if (cfg.network?.offline) {
       const blocker = repairBlocker('network.offline', cfg, projectInfo, 'allow the model download')
       if (blocker === null) {
@@ -358,7 +362,7 @@ export async function runDoctorRepair(opts?: {
 
   // 7. Check for pending updates and upgrade if available; a dev checkout is reported, never replaced. Skipped when invoked by performUpgrade() itself so upgrade -> doctor --repair cannot recurse.
   let upgradeRan = false
-  if (process.env['TG_SKIP_UPGRADE_IN_REPAIR'] !== '1') {
+  if (!upgradeDriven) {
     try {
       const upgrade = await import('./cli_upgrade.js')
       // Offline or an unreachable registry installs nothing, not an error: the rest of the repair still ran.

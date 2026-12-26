@@ -12,6 +12,7 @@ import { addSectionReadReceipt } from './served_extent.js'
 import { countNoun, decodeSource, statSize, toKB } from './util.js'
 import { TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { load as snapshotLoad } from './snapshots.js'
+import { redactSecrets } from './secret_redact.js'
 import { readDenial } from './read_deny.js'
 import { BYTE_RANGE_ADVICE } from './hints/file_type_handler.js'
 import { readWindowFromDiskStreaming, STREAMING_READ_MIN_BYTES } from './hooks_read_window_stream.js'
@@ -442,9 +443,11 @@ export function loadSnapshotDiff(sessionId: string, normalized: string, basename
     if (truncIdx >= 0) return { kind: 'none' }
     const oldContent = oldRaw
     if (oldContent === currentContent) return { kind: 'unchanged', currentContent }
-    const { text: diff, truncated } = buildLineDiffDetailed(oldContent, currentContent, basename)
-    if (diff === '') return { kind: 'none' }
+    const { text: rawDiff, truncated } = buildLineDiffDetailed(oldContent, currentContent, basename)
+    if (rawDiff === '') return { kind: 'none' }
     if (truncated) return { kind: 'none' }
+    // A line the file gained since its snapshot may hold a secret the snapshot never did, and this diff is served to the model.
+    const diff = redactSecrets(rawDiff).text
     const savedBytes = Math.max(0, currentContent.length - diff.length)
     return { kind: 'diff', diff, savedBytes, currentContent }
   } catch {

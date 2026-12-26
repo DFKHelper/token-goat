@@ -3,11 +3,12 @@ import { registerHook } from './hook_registry.js';
 import type { HookOutput } from './types.js';
 import { passOutput, getToolName, getToolInput, getCwd, denyOutput, extractToolResponseField, BODY_FIRST_TOOL_RESPONSE_KEYS, emitRewrite, emitRewriteIfChanged } from './hooks_common.js';
 import { recordStat, savedTokensFromBytes } from './stats.js';
-import { storeWebOutput, getWebOutput } from './web_cache.js';
-import { recordWebFetch } from './session.js';
+import { storeWebOutput, getWebOutput, WEB_OUTPUT_SUBDIR } from './web_cache.js';
+import { recordWebFetch, getWebFetchCacheId } from './session.js';
+import { blobMtimeMs } from './disk_cache.js';
 import { shortFingerprint } from './fingerprint.js';
 import { dataDir } from './constants.js';
-import { loadConfig, defaultConfig, type Config } from './config.js';
+import { loadConfig, loadConfigOrDefaults, type Config } from './config.js';
 import { looksLikeHtml, extractCleanText } from './web_extract.js';
 import { findProject } from './project.js';
 import { extractErrorMessage } from './util.js';
@@ -18,7 +19,32 @@ import { isRewriteWorthwhile, resolveMinNetSavingsBytes } from './tool_filters/b
 import { matchesAllowPattern, matchesDenyPattern, metadataEndpointRefusal } from './url_policy.js';
 
 function extractToolResponse(raw: Record<string, unknown>): string {
-  return extractToolResponseField(raw, BODY_FIRST_TOOL_RESPONSE_KEYS);
+  const field = extractToolResponseField(raw, BODY_FIRST_TOOL_RESPONSE_KEYS);
+  return field !== '' ? field : hermesResultsBody(raw);
+}
+
+/** The page text of a Hermes web_extract result, `{"results":[{url,title,content,error}]}`. One entry yields its `content` alone; with none it is named as one of several, so the host's title, url and error never pass through unfenced. Several entries are each named: `url - title` above a page's content, or `url failed: error` for a page with none. FORMAT-DERIVED from Hermes tools/web_tools.py web_extract_tool and web_tools_truncate.py _trim_results. */
+function hermesResultsBody(raw: Record<string, unknown>): string {
+  const resp = raw['tool_response'];
+  if (resp === null || typeof resp !== 'object') return '';
+  const results = (resp as Record<string, unknown>)['results'];
+  if (!Array.isArray(results)) return '';
+  const entries = results.filter((e): e is Record<string, unknown> => e !== null && typeof e === 'object');
+  const parts: string[] = [];
+  for (const entry of entries) {
+    const content = entry['content'];
+    const hasContent = typeof content === 'string' && content !== '';
+    const url = typeof entry['url'] === 'string' ? entry['url'] : '';
+    const title = typeof entry['title'] === 'string' ? entry['title'] : '';
+    const head = [url, title].filter((s) => s !== '').join(' - ') || '(no url)';
+    if (hasContent) {
+      parts.push(entries.length === 1 ? content : `${head}\n${content}`);
+    } else {
+      const error = typeof entry['error'] === 'string' && entry['error'] !== '' ? entry['error'] : 'no content';
+      parts.push(`${head} failed: ${error}`);
+    }
+  }
+  return parts.join('\n\n');
 }
 
 /** Identity check shared by every WebFetch handler below: only a WebFetch call with a valid url is in scope. Deliberately does NOT require a session id -- see {@link resolveWebFetchContext} for the session-scoped variant used by the caching/dedup paths, and postFetchHandler's own comment for why the injection scan must run even without one. */
@@ -29,12 +55,40 @@ function resolveWebFetchUrl(event: HookEvent): { toolInput: Record<string, unkno
   }
 
   const toolInput = getToolInput(event);
-  const url = toolInput['url'] as string;
-  if (!url || typeof url !== 'string') {
+  const url = webFetchCallUrl(toolInput);
+  if (url === null) {
     return null;
   }
 
   return { toolInput, url };
+}
+
+/** The string a WebFetch call is keyed by: its `url`, else its `urls` entries joined in order, else the URLs its prompt names (see promptUrls), so a multi-URL call is keyed by its whole set and a different set sharing a first URL is not taken for a repeat. The join is a space, which a URL cannot carry unescaped. */
+function webFetchCallUrl(toolInput: Record<string, unknown>): string | null {
+  const single = toolInput['url'];
+  if (typeof single === 'string' && single !== '') {
+    return single;
+  }
+  const list = toolInput['urls'];
+  const entries = Array.isArray(list)
+    ? list.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+    : [];
+  if (entries.length > 0) {
+    return entries.join(' ');
+  }
+  const fromPrompt = promptUrls(toolInput);
+  return fromPrompt.length > 0 ? fromPrompt.join(' ') : null;
+}
+
+const PROMPT_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
+
+/** The URLs a prompt-only WebFetch call names. Gemini CLI's web_fetch takes `prompt` alone and reads up to 20 URLs from that text (gemini-cli 0.74.1, docs/tools/web-fetch.md), and hooks_cli.ts maps the tool to WebFetch, so a call that names no `url` or `urls` is judged on the URLs in its prompt. */
+function promptUrls(toolInput: Record<string, unknown>): string[] {
+  const prompt = toolInput['prompt'];
+  if (typeof prompt !== 'string') {
+    return [];
+  }
+  return [...new Set(prompt.match(PROMPT_URL_RE) ?? [])].slice(0, 20);
 }
 
 /** Shared prologue for the session-scoped caching/dedup paths (preFetchHandler's recall check, postFetchHandler's storeWebOutput): only a WebFetch call with a valid url AND a session id is in scope -- caching is inherently session-keyed, so a call with no session id has nothing to cache against. Everything else passes through untouched. */
@@ -45,7 +99,37 @@ function resolveWebFetchContext(event: HookEvent): { toolInput: Record<string, u
   return resolveWebFetchUrl(event);
 }
 
-/** Every URL a WebFetch call will reach: its `url`, then each string in a `urls` array. VS Code's fetch_webpage takes `urls[]` and names a single `url` only when it asked for one page (see VSCODE_DERIVED_INPUT in hooks_cli.ts), so a policy that read `url` alone let a call pass on its first page, or unjudged when it named several. */
+/** The key a WebFetch response is stored and recalled under: its URL plus every argument of the call, sorted by name, so a repeat that differs in any argument (format, offset, page) is a different fetch and key order does not split one. */
+function webFetchDedupKey(url: string, toolInput: Record<string, unknown>): string {
+  return JSON.stringify([url, Object.keys(toolInput).sort().map((name) => [name, toolInput[name]])]);
+}
+
+/** True when the host reported the call failed: an error flag, an HTTP code of 400 or more, a non-empty error string, or Hermes results that all carry an error. Such a result is never cached, so a retry reaches the host again. */
+function isErrorFetchResponse(raw: Record<string, unknown>): boolean {
+  if (raw['is_error'] === true) return true;
+  const resp = raw['tool_response'];
+  if (typeof resp !== 'object' || resp === null) return false;
+  const r = resp as Record<string, unknown>;
+  if (r['is_error'] === true) return true;
+  if (typeof r['code'] === 'number' && r['code'] >= 400) return true;
+  if (typeof r['error'] === 'string' && r['error'] !== '') return true;
+  const results = r['results'];
+  return Array.isArray(results) && results.length > 0 && results.every((entry) => {
+    const error = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>)['error'] : undefined;
+    return typeof error === 'string' && error !== '';
+  });
+}
+
+/** Whole seconds-to-days text for a recall refusal ("42s ago"); a local helper, since the hook path must not load the CLI-only latency module. */
+function ageAgo(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+/** Every URL a WebFetch call will reach: its `url`, then each string in a `urls` array, or when it names neither, the URLs its prompt names (promptUrls). VS Code's fetch_webpage takes `urls[]` and names a single `url` only when it asked for one page (see VSCODE_DERIVED_INPUT in hooks_cli.ts), so a policy that read `url` alone let a call pass on its first page, or unjudged when it named several. */
 function webFetchPolicyUrls(event: HookEvent): string[] {
   if (getToolName(event) !== 'WebFetch') return [];
   const toolInput = getToolInput(event);
@@ -56,7 +140,7 @@ function webFetchPolicyUrls(event: HookEvent): string[] {
   if (Array.isArray(list)) {
     for (const entry of list) if (typeof entry === 'string' && entry !== '' && !out.includes(entry)) out.push(entry);
   }
-  return out;
+  return out.length > 0 ? out : promptUrls(toolInput);
 }
 
 /** The config both fetch handlers run on: the project the hook event names (its `cwd`), else the working directory's, and when that cannot be resolved (a working directory that no longer exists makes `process.cwd()` throw) the user-level config read with the token-goat data directory as the project root, so a user's webfetch deny list and redaction patterns still apply. Throws only when the user config cannot be loaded either; each handler decides what that means for it. */
@@ -104,15 +188,16 @@ export function preFetchHandler(event: HookEvent): HookOutput {
 
     // Dedup key includes the prompt: WebFetch answers are prompt-specific, so a repeat fetch of the same URL with a different question must not be redirected to a stale answer for the WRONG question. Deriving the cache id directly (a pure function of url+prompt, mirroring cacheIdForUrl in web_cache.ts) instead of going through the session-scoped webFetches map also makes the lookup work across processes/sessions via getWebOutput's disk fallback - the same cross-process approach getWebOutputByUrlFromDisk uses for gdrive.ts.
     const prompt = typeof toolInput['prompt'] === 'string' ? (toolInput['prompt'] as string) : '';
-    const cacheId = shortFingerprint(`${url}\x00${prompt}`);
-    // Guard on the content blob (in-memory or on disk), not just the session index, so a pruned or evicted entry never yields a web-output hint that would error - mirrors the curl-GET recall guard in hooks_bash.
-    const cached = getWebOutput(cacheId);
+    const cacheId = shortFingerprint(webFetchDedupKey(url, toolInput));
+    // Refuse only a repeat this session fetched in the current compaction epoch (the session record is cleared at compaction): an older session's copy in the disk cache is not in this conversation's context. Guard on the content blob (in-memory or on disk), not just the session index, so a pruned or evicted entry never yields a web-output hint that would error - mirrors the curl-GET recall guard in hooks_bash.
+    const cached = getWebFetchCacheId(url, prompt) === cacheId ? getWebOutput(cacheId) : null;
     if (cached !== null) {
       const cachedBytes = Buffer.byteLength(cached, 'utf-8');
       if (cachedBytes >= (config ?? loadFetchConfig(event)).hints.web_dedup_min_bytes) {
         recordStat('webfetch:recall', cachedBytes, savedTokensFromBytes(cachedBytes));
+        const storedAt = blobMtimeMs(WEB_OUTPUT_SUBDIR, cacheId) ?? Date.now();
         return denyOutput(
-          'Already fetched this URL with this prompt; the response is cached. ' +
+          `Already fetched this URL with this prompt in this session, ${ageAgo(Date.now() - storedAt)}; the response is cached. ` +
           'Use `token-goat web-output ' + cacheId + ' --full` to recall it ' +
           '(append `--grep PATTERN` to filter or `--section Heading` for a markdown section) instead of re-fetching.',
         );
@@ -122,15 +207,6 @@ export function preFetchHandler(event: HookEvent): HookOutput {
     return passOutput();
   } catch {
     return passOutput();
-  }
-}
-
-/** The config the post-fetch path runs on: the shared fetch config, else the defaults when even the user-level config cannot be loaded, so the redaction and fence that follow still run instead of the outer catch handing back the raw page. */
-function configOrDefaults(event: HookEvent): Config {
-  try {
-    return loadFetchConfig(event);
-  } catch {
-    return defaultConfig();
   }
 }
 
@@ -150,7 +226,7 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
     // Prompt-injection scan: README's documented contract ("every fetched page is scanned for attack patterns") is unconditional, so this runs ahead of both the session gate and the caching-size gate below rather than being folded into either. A match anywhere in the response wraps the whole response in an untrusted-content fence before it reaches the model; the matched pattern names are written to the stats ledger's `detail` column. `injection.enabled` is the documented one-line opt-out.
     const injectionMatches = body ? scanAndRecord(body) : [];
     // Redact secrets on this same live path, computed here ahead of every early-return guard below -- neither WebFetch's caching store (storeWebOutput redacts its own persisted copy separately) nor this handler redacted what the model actually reads THIS turn, so a fetched page carrying a credential that trips no injection pattern (an API key pasted into a forum answer, a leaked token in an indexed gist) reached the model unredacted. Mirrors hooks_websearch.ts's postWebSearchHandler fix for the same gap.
-    const config = configOrDefaults(event);
+    const config = loadConfigOrDefaults(() => loadFetchConfig(event));
     const bodyRedacted = body ? redactSecrets(body, config) : { text: body, count: 0 };
 
     // Everything below this point (dedup cache lookup key reuse aside, the actual store) is inherently session-scoped -- a missing session id has nothing to cache against, but the fence and redaction above must still apply to whatever was scanned.
@@ -159,7 +235,8 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
       return emitRewriteIfChanged(body, fenceWithMatches(bodyRedacted.text, injectionMatches), 'fetch');
     }
 
-    if (!body || body.length < 1024) {
+    // An error result is neither cached nor recorded, so a retry is not refused as a repeat of it.
+    if (!body || body.length < 1024 || isErrorFetchResponse(event.raw)) {
       // Unconditional: a fetched page is third-party web content by provenance, so it is fenced whether or not the eight deliberately-narrow patterns matched. It used to pass through unfenced on a clean scan, which meant any payload those patterns miss reached the model unmarked -- the fence's whole job is to survive a miss.
       return emitRewriteIfChanged(body, fenceWithMatches(bodyRedacted.text, injectionMatches), 'fetch');
     }
@@ -180,7 +257,7 @@ export async function postFetchHandler(event: HookEvent): Promise<HookOutput> {
 
     let cacheId: string | null = null;
     try {
-      cacheId = storeWebOutput(url, storedBody, `${url}\x00${prompt}`, storedBody !== body ? body : undefined);
+      cacheId = storeWebOutput(url, storedBody, webFetchDedupKey(url, toolInput), storedBody !== body ? body : undefined);
       if (cacheId !== null) recordWebFetch(url, prompt, cacheId);
     } catch {
       // The cache is an optimisation and the fence is not: a store that throws (it redacts through loadConfig too) must not send the outer catch's raw page, so the fenced copy below ships with no recall id.

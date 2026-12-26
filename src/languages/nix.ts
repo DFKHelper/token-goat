@@ -114,6 +114,15 @@ function maskNix(content: string): string {
       i += 4
       continue
     }
+    // `''\n` escapes the character after the backslash, so it does not close the string.
+    if (content[i] === "'" && content[i + 1] === "'" && content[i + 2] === '\\' && i + 3 < n) {
+      out[i] = ' '
+      out[i + 1] = ' '
+      out[i + 2] = ' '
+      out[i + 3] = content[i + 3] === '\n' ? '\n' : ' '
+      i += 4
+      continue
+    }
     if (content[i] === "'" && content[i + 1] === "'") {
       stack.pop()
       out[i] = ' '
@@ -140,8 +149,10 @@ interface Def {
   readonly name: string
 }
 
-// Attribute path (`name`, or a dotted `a.b.c`) followed by a single `=` (the negative lookahead rejects `==`; `!=`/`<=`/`>=` never match since their extra operator char can't be part of the identifier class immediately before `=`).
-const BINDING_RE = /([A-Za-z_][\w'-]*(?:\.[A-Za-z_][\w'-]*)*)\s*=(?!=)/
+// Attribute path (`name`, or a dotted `a.b.c`) followed by a single `=`; the negative lookahead rejects `==`.
+
+// Starts only at a token start, not after a word character or after a word character and a dot: keeps the scan linear.
+const BINDING_RE = /(?<![\w'-])(?<![\w'-]\.)([A-Za-z_][\w'-]*(?:\.[A-Za-z_][\w'-]*)*)\s*=(?!=)/
 const LET_RE = /\blet\b/g
 const IN_RE = /\bin\b/g
 

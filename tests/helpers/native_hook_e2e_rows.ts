@@ -9,6 +9,7 @@ import { computeCodexHookHash } from '../../src/bridges/codex_install.js'
 import { SESSION_START_TEST_BUDGET_ENV, SESSION_START_TEST_BUDGET_MIN_MS } from '../../src/bridges/shim_common.js'
 import { parseGuardedCommand } from '../../src/hook_guard.js'
 import { parseNativeInvocation, splitHookCommand } from '../../src/native_hook.js'
+import { unwrapDirectHookGate } from '../../src/process_util.js'
 import type { PayloadHarness } from '../fixtures/harness_hook_payloads.js'
 import { ROOT } from './bundle.js'
 import { isHookServerCommandLine, killAllIfCommandLine } from './kill_if_command_line.js'
@@ -220,13 +221,9 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
         const countsBeforeDoctor = detailCounts(sb)
         const live = row(execEnv)
         expect(detailCounts(sb), 'doctor recorded a hook call of its own').toEqual(countsBeforeDoctor)
-        expect(live.status, live.message).toBe(harness === 'copilot_cli' ? 'warn' : 'ok')
+        expect(live.status, live.message).toBe('ok')
         expect(live.message).toMatch(/^native, .*tg-hook(\.exe)?, self-test passed/)
         expect(live.message).toMatch(/; last 7 days: \d+ served natively, \d+ fell back \(server-off \d+\), \d+ through Node$/)
-        if (harness === 'copilot_cli') {
-          expect(live.message).toContain('hook entries are not the guarded form')
-          expect(live.message).toContain('a missing native client breaks them instead of falling back to Node')
-        }
         // Copilot's own doctor check (checkCopilotCli) runs the wired preToolUse command for real, and under this sandbox's TOKEN_GOAT_HOOK_SERVER=0 that call falls back to Node; it marks the call as its own (HOOK_PROBE_ENV), so the counts are the harness's calls alone.
         const fellBack = expected.fallback
         expect(live.message).toContain(`${expected.native} served natively, ${fellBack} fell back (server-off ${fellBack})`)
@@ -312,7 +309,7 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
         }
         install(sb, INSTALL_FLAG[harness], execEnv)
         const reinstalled = row(execEnv)
-        expect(reinstalled.status, reinstalled.message).toBe(harness === 'copilot_cli' ? 'warn' : 'ok')
+        expect(reinstalled.status, reinstalled.message).toBe('ok')
         if (WIN) {
           // doctor only reads: with the data-dir copy gone it reports the entries broken and leaves the copy for install to write, rather than writing it while it computes what install would write. Moved rather than deleted: an unlink returns at once but leaves the name in place while anything (a scanner, just after the self-test ran it) still holds the file open, and a rename takes effect regardless.
           fs.renameSync(bin, `${bin}.moved`)
@@ -323,7 +320,7 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
           install(sb, INSTALL_FLAG[harness], execEnv)
           expect(fs.existsSync(bin)).toBe(true)
           const rewritten = row(execEnv)
-          expect(rewritten.status, rewritten.message).toBe(harness === 'copilot_cli' ? 'warn' : 'ok')
+          expect(rewritten.status, rewritten.message).toBe('ok')
         }
 
         const un = cli(sb, ['uninstall', ...INSTALL_FLAG[harness]])
@@ -331,6 +328,38 @@ export function registerHarnessRows(harness: PayloadHarness, parts: readonly Har
         expect(forms(file, SPLIT[harness]).native).toBe(0)
       }, 300_000)
     }
+  })
+}
+
+/** A home with no GATE_UNSAFE_WORD character, so install writes the direct gate, not the shell pair. */
+const GATE_HOME = `tg 'gate' é`
+
+/** Copilot's direct gate entries under GATE_HOME: served, fall back, and doctor flags them unguarded. */
+export function registerGateHomeRow(): void {
+  describe.runIf(NATIVE)('copilot_cli: direct gate entries under a plain home path', () => {
+    let sb: Sandbox
+    beforeAll(async () => {
+      sb = makeSandbox(GATE_HOME)
+      await startServer(sb)
+    }, 120_000)
+
+    it('writes the direct gate for every event, serves each way through it, and doctor warns it is not the guarded form', async () => {
+      install(sb, INSTALL_FLAG.copilot_cli, { [SESSION_START_TEST_BUDGET_ENV]: String(SESSION_START_TEST_BUDGET_MIN_MS) })
+      const file = CONFIG_FILE.copilot_cli(sb)
+      const entries = tokenGoatEntries(file)
+      expect(entries.length).toBeGreaterThan(0)
+      for (const e of entries) expect(unwrapDirectHookGate(e.exec ?? '', e.args ?? []), `not a direct gate: ${e.exec}`).toBeDefined()
+      expect(forms(file, SPLIT.copilot_cli)).toEqual({ native: entries.length, node: 0 })
+      const got = await driveHarness(sb, 'copilot_cli')
+      const counts = detailCounts(sb)
+      expect(counts['native']).toBe(got.native)
+      expect(counts['native-fallback:server-off']).toBe(got.fallback)
+      const row = doctorRows(sb).find((r) => r.name === 'Native hooks (Copilot CLI (user))')
+      expect(row, 'no Native hooks (Copilot CLI (user)) row').toBeDefined()
+      expect(row!.status, row!.message).toBe('warn')
+      expect(row!.message).toContain('hook entries are not the guarded form')
+      expect(row!.message).toContain('a missing native client breaks them instead of falling back to Node')
+    }, 240_000)
   })
 }
 

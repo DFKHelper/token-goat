@@ -105,6 +105,11 @@ function escapeRegex(c: string): string {
   return c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 }
 
+/** A folder name as literal glob text: each metacharacter becomes a one-character class that reads back as itself. */
+function escapeGlobBase(p: string): string {
+  return p.replace(/[*?[\]\\]/g, (c) => `[${c}]`)
+}
+
 /** An absolute lowercase posix glob as a whole-path regex; a backslash escapes when `escapes` is set. */
 function globToRegex(glob: string, escapes: boolean): RegExp {
   let g = glob
@@ -167,6 +172,12 @@ function projectRootOf(source: string | undefined, home: string, platform: NodeJ
   return posixForMatch(root, platform) === posixForMatch(home, platform) ? null : root
 }
 
+/** Resolves the `.` and `..` parts of a rule's own text; a `//` UNC prefix is left as written. */
+function resolveDotParts(text: string): string {
+  if (text.startsWith('//') || !/(^|\/)\.{1,2}(\/|$)/.test(text)) return text
+  return path.posix.normalize(text)
+}
+
 /** The absolute posix globs a rule's content can mean; ambiguity adds a reading, any match denies. */
 function anchoredGlobs(
   content: string,
@@ -177,29 +188,37 @@ function anchoredGlobs(
 ): string[] {
   const out: string[] = []
   const px = (p: string): string => posixForMatch(p, platform)
+  const esc = (p: string): string => escapeGlobBase(px(p))
   const fold = (s: string): string => (foldsCase(platform) ? s.toLowerCase() : s)
   const projectRoot = projectRootOf(source, home, platform)
   const bases = projectRoot === null ? cwdBases : [...cwdBases, projectRoot]
   const variants = content.includes('\\') ? [content, content.replace(/\\/g, '/')] : [content]
-  for (const v of variants) {
+  // Braces expand in the rule's own text only, so a folder named `{a,b}` is not two folders; the unexpanded text stays a reading.
+  const readings = new Set(variants.flatMap((v) => [...expandBraces(v), v]).map(resolveDotParts))
+  for (const v of readings) {
     const drive = /^([A-Za-z]):\//.exec(v)
     if (drive !== null) {
       out.push(px(`/${drive[1] as string}/${v.slice(3)}`))
     } else if (v.startsWith('//')) {
       out.push(px(v.slice(1)))
     } else if (v === '~' || v.startsWith('~/')) {
-      out.push(`${px(home)}${fold(v.slice(1))}`)
+      out.push(`${esc(home)}${fold(v.slice(1))}`)
     } else if (v.startsWith('/')) {
       for (const root of sourceRoots(source, cwdBases[0] as string)) {
-        out.push(`${px(root)}${fold(v)}`)
+        out.push(`${esc(root)}${fold(v)}`)
       }
     } else if (v.startsWith('../')) {
-      for (const base of bases) out.push(px(path.resolve(base, v)))
+      const ups = /^(?:\.\.(?:\/|$))+/.exec(v)?.[0] ?? ''
+      const tail = v.slice(ups.length)
+      for (const base of bases) {
+        const dir = esc(path.resolve(base, ups)).replace(/\/$/, '')
+        out.push(tail === '' ? dir : `${dir}/${fold(tail)}`)
+      }
     } else {
       const rest = fold(v.startsWith('./') ? v.slice(2) : v)
       const anyDepth = rest.startsWith('**/') ? rest : '**/' + rest
-      for (const base of bases) out.push(`${px(base)}/${anyDepth}`)
-      for (const base of bases) out.push(`${px(base)}/${rest}`)
+      for (const base of bases) out.push(`${esc(base)}/${anyDepth}`)
+      for (const base of bases) out.push(`${esc(base)}/${rest}`)
     }
   }
   return out
@@ -220,14 +239,11 @@ function compileRule(
   const regexes: RegExp[] = []
   const seen = new Set<string>()
   for (const glob of anchoredGlobs(body, rule.source, bases, home, platform)) {
-    const literalAlso = expandBraces(glob)
-    for (const g of [...literalAlso, glob]) {
-      for (const escapes of [true, false]) {
-        const re = globToRegex(g, escapes)
-        if (!seen.has(re.source)) {
-          seen.add(re.source)
-          regexes.push(re)
-        }
+    for (const escapes of [true, false]) {
+      const re = globToRegex(glob, escapes)
+      if (!seen.has(re.source)) {
+        seen.add(re.source)
+        regexes.push(re)
       }
     }
   }
@@ -444,8 +460,19 @@ export function indexVerdict(target: string, ctx: ReadDenyContext = {}): IndexVe
   }
 }
 
-/** The rows of files the host does not deny; each denied path is said once on stderr, never its text. */
+/** The rows of files the host does not deny; each denied path is said once on stderr, never its text. Only for rows an exact name asked for: a line that appears only when a free-text query matches reveals what the denied text holds. */
 export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string, noted?: Set<string>): T[] {
+  return keepAllowedRows(rows, fileOf, (refusal, file) => {
+    // noted: a caller that scans the same rows twice passes one set so each denied file is announced once.
+    if (noted === undefined || !noted.has(file)) {
+      noteOmitted(refusal)
+      noted?.add(file)
+    }
+  })
+}
+
+/** The rows of files the host does not deny, with nothing on stderr; for rows that matched a free-text query. */
+export function keepAllowedRows<T>(rows: readonly T[], fileOf: (row: T) => string, onDenied: (refusal: string, file: string) => void = () => undefined): T[] {
   const verdicts = new Map<string, boolean>()
   const kept: T[] = []
   for (const row of rows) {
@@ -455,11 +482,7 @@ export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string
       const refusal = readDenial(file)
       ok = refusal === null
       verdicts.set(file, ok)
-      // noted: a caller that scans the same rows twice passes one set so each denied file is announced once.
-      if (refusal !== null && (noted === undefined || !noted.has(file))) {
-        noteOmitted(refusal)
-        noted?.add(file)
-      }
+      if (refusal !== null) onDenied(refusal, file)
     }
     if (ok) kept.push(row)
   }
@@ -469,4 +492,9 @@ export function dropDeniedRows<T>(rows: readonly T[], fileOf: (row: T) => string
 /** Says on stderr, in one `[tg]` line, that a denied file's results were left out; names path and rule only. */
 export function noteOmitted(refusal: string): void {
   emitErr(`[tg] omitted: ${refusal.replace(/^read refused: /, '')}`)
+}
+
+/** Says on stderr, in one `[tg]` line, how many denied files a command did not read. The caller counts over every file before any query, budget or walk order applies, so the line never names a file or changes with the query. */
+export function noteUnsearchedDenied(count: number): void {
+  if (count > 0) emitErr(`[tg] omitted: ${count} denied ${count === 1 ? 'file' : 'files'} not searched`)
 }

@@ -202,3 +202,28 @@ describe('performance on pathological input', () => {
     expect(elapsed).toBeLessThan(100)
   })
 })
+
+// Provenance: HAND-DERIVED from the F# Language Specification's lexical rules: `(*)` is the multiplication operator token, not a comment opener (section 3.2); `'"'` is a character literal (section 3.1); `let` takes any run of modifiers (`let inline private f`).
+describe('(*) operator, quoted character literal, and stacked let modifiers', () => {
+  it('(*) is the multiplication operator, so the definition after it is found', () => {
+    const src = ['let times = List.fold (*) 1 [2; 3]', 'let afterTimes = 2', ''].join('\n')
+    expect(names(extractFSharp(src, 'test.fs'))).toContain('afterTimes')
+  })
+
+  it("'\"' is a character literal, so the quote does not open a string over the next line", () => {
+    const src = ["let quote = '\"'", 'let afterQuote = 2', ''].join('\n')
+    const result = names(extractFSharp(src, 'test.fs'))
+    expect(result).toContain('quote')
+    expect(result).toContain('afterQuote')
+  })
+
+  it('every modifier in a let is skipped, so the bound name is the one after them', () => {
+    const src = ['let inline private helper x = x', 'let mutable internal counter = 0', 'let afterMods = 1', ''].join('\n')
+    const result = names(extractFSharp(src, 'test.fs'))
+    expect(result).toContain('helper')
+    expect(result).toContain('counter')
+    expect(result).toContain('afterMods')
+    expect(result).not.toContain('private')
+    expect(result).not.toContain('internal')
+  })
+})

@@ -5,13 +5,30 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { functionMap, parseTopLevelFunctions } from './reachability.js'
+import { calleeNames, functionMap, parseTopLevelFunctions } from './reachability.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = path.join(HERE, '..', '..', 'src')
 
 /** Split so that a guard which scans this repo's own sources cannot match its own probe text. */
 const PROBE = `NOSUCH${'X'}TOKEN`
+
+// Provenance: HAND-DERIVED. Each expected name is read off the call's text, not off the parser's output.
+describe('calleeNames reads a call to a project function by its name', () => {
+  it('does not report JSON.parse or JSON.stringify as a call to a project method', () => {
+    expect(calleeNames('const v = JSON.parse(text)')).not.toContain('parse')
+    expect(calleeNames('return JSON.stringify(value)')).not.toContain('stringify')
+  })
+
+  it('still reports a call after a JSON.parse in the same body', () => {
+    expect(calleeNames('JSON.parse(text); helper(value)')).toContain('helper')
+  })
+
+  it('still reports a bare parse( and a parser.parse( as calls named parse', () => {
+    expect(calleeNames('const v = parse(text)')).toContain('parse')
+    expect(calleeNames('const v = parser.parse(text)')).toContain('parse')
+  })
+})
 
 describe('parseTopLevelFunctions sees every top-level function shape', () => {
   const cases: ReadonlyArray<[string, string, string]> = [

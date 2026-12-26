@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import type { CopilotHooksOwner } from './bridges/copilot_hooks_owners.js'
 import {
   buildGuardedCommand,
   GUARD_VERSION,
@@ -14,6 +15,7 @@ import {
   type GuardShell,
 } from './hook_guard.js'
 import { killProcessTree, type KillResult } from './process_tree.js'
+import { unwrapDirectHookGate } from './process_util.js'
 import { resolveWindowsBash } from './shell.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import { atomicWriteBytes, withStagedWrites } from './util.js'
@@ -439,11 +441,19 @@ function flagValue(argv: readonly string[], flag: string): string | undefined {
 const NODE_WARNING_LINE = /^\(node:\d+\) (?:\[[A-Z0-9_]+\] )?\w*Warning: .+$/
 const NODE_WARNING_HINT = /^\(Use `node --trace-[a-z-]+ \.\.\.` to show where the warning was created\)$/
 
-/** Stderr without Node's own process-warning lines, which the host's NODE_OPTIONS can add to a healthy hook. */
+// CAPTURE: bash's own line when LC_ALL names an uninstalled locale; it prints it and still exits 0 (Git Bash, this host).
+const SHELL_LOCALE_WARNING = /^(?:\S+: )?warning: setlocale: LC_[A-Z]+: cannot change locale .+$/
+
+function isHostWarningLine(line: string): boolean {
+  const trimmed = line.trim()
+  return NODE_WARNING_LINE.test(trimmed) || NODE_WARNING_HINT.test(trimmed) || SHELL_LOCALE_WARNING.test(trimmed)
+}
+
+/** Stderr without Node process warnings or the shell's locale line; the host adds both, not the hook. */
 function withoutNodeWarnings(stderr: string): string {
   return stderr
     .split(/\r?\n/)
-    .filter((line) => !NODE_WARNING_LINE.test(line.trim()) && !NODE_WARNING_HINT.test(line.trim()))
+    .filter((line) => !isHostWarningLine(line))
     .join('\n')
     .trim()
 }
@@ -602,8 +612,8 @@ export function guardedCommandsInText(raw: string): string[] {
   return stringLiterals(raw).filter((lit) => guardVersionOf(lit) !== undefined)
 }
 
-/** Direct command hooks in a Copilot hooks config, with the event key supplied as the probe event. */
-export function directExecEntriesInText(raw: string): DirectExecEntry[] {
+/** Direct command hooks in a Copilot hooks config: each must be a gate, and none may be read by VS Code. */
+export function directExecEntriesInText(raw: string, owners: ReadonlySet<CopilotHooksOwner>): DirectExecEntry[] {
   let value: unknown
   try {
     value = JSON.parse(raw)
@@ -626,6 +636,18 @@ export function directExecEntriesInText(raw: string): DirectExecEntry[] {
       const args = stringArray(entry['args'])
       if (typeof exec !== 'string' || args === undefined) {
         throw new HookSelftestError(`the direct exec hook for ${event} is malformed`)
+      }
+      if (unwrapDirectHookGate(exec, args) === undefined) {
+        throw new HookSelftestError(
+          `the direct exec hook for ${event} runs ${exec} directly, not through the gate: ` +
+            'a missing program denies the tool call',
+        )
+      }
+      if (owners.has('vscode')) {
+        throw new HookSelftestError(
+          `VS Code ignores exec, so a direct exec hook for ${event} would leave VS Code with no hook; ` +
+            'write the shell pair instead',
+        )
       }
       out.push({ event, exec, args })
     }

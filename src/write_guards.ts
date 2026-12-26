@@ -10,6 +10,9 @@ import { splitLines } from './line_diff.js'
 import { displaySafePath } from './paths.js'
 import { echoedValue, fencedCommand, fileSubject, quotedArg } from './hint_suggestion_guard.js'
 import { runGit } from './util.js'
+import { jsonc } from './jsonc_text.js'
+import { spanEnd } from './hooks_bash_commands.js'
+import type { ParseError } from 'jsonc-parser'
 
 const ELLIPSIS = String.raw`(?:\.{3}|…)`
 const COMMENT_LEAD = String.raw`(?:/{2,}|#+|/\*+|\*+|<!--|--|;+|%+|"""|''')`
@@ -221,7 +224,24 @@ function syntaxIssueAt(content: string, offset: number, message: string, length?
   }
 }
 
-function jsonSyntaxIssue(content: string): SyntaxIssue | null {
+/** Config files tooling reads as JSONC, where comments and trailing commas are valid (jsonc_text.ts header). */
+function allowsJsonComments(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/')
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1)
+  return /^(?:tsconfig|jsconfig)(?:\.[^/]+)?\.json$/i.test(base) ||
+    /^devcontainer\.json$/i.test(base) ||
+    /(?:^|\/)\.vscode\/[^/]+\.json$/i.test(normalized)
+}
+
+function parsesAsJsonc(content: string): boolean {
+  const errors: ParseError[] = []
+  jsonc().parse(content, errors, { allowTrailingComma: true, disallowComments: false, allowEmptyContent: true })
+  return errors.length === 0
+}
+
+function jsonSyntaxIssue(filePath: string, content: string): SyntaxIssue | null {
+  if (content.trim() === '') return null
+  if (allowsJsonComments(filePath) && parsesAsJsonc(content)) return null
   try {
     JSON.parse(content)
     return null
@@ -262,7 +282,7 @@ function jsonSyntaxIssue(content: string): SyntaxIssue | null {
 const PYTHON_AST_SCRIPT = [
   'import ast, json, sys',
   'try:',
-  '    ast.parse(sys.stdin.read())',
+  '    ast.parse(sys.stdin.buffer.read().decode("utf-8-sig"))',
   'except SyntaxError as error:',
   '    text = error.text or ""',
   '    column = error.offset or 1',
@@ -309,7 +329,7 @@ function pythonSyntaxIssue(content: string): SyntaxIssue | null {
 /** Return the first immediate syntax error for a supported source extension. */
 export function findSyntaxError(filePath: string, content: string): SyntaxIssue | null {
   const extension = path.extname(filePath).toLowerCase()
-  if (extension === '.json') return jsonSyntaxIssue(content)
+  if (extension === '.json') return jsonSyntaxIssue(filePath, content)
   if (extension === '.py') return pythonSyntaxIssue(content)
   const javascript = ['.js', '.jsx', '.mjs', '.cjs'].includes(extension)
   const typescript = ['.ts', '.tsx', '.mts', '.cts'].includes(extension)
@@ -345,6 +365,8 @@ export interface SafetyViolation {
   column: number
   token: string
   message: string
+  /** Set when an identical retry may pass: a model name in prose, never an attribution trailer. */
+  retryPasses?: boolean
 }
 
 const MOCK_CREDENTIAL_ASSIGNMENT = /\b(?:api[_-]?key|access[_-]?token|auth(?:orization)?[_-]?token|client[_-]?secret|secret|password)\b\s*(?:=|:)\s*(['"`])\s*([a-z0-9_.-]*)\1/gi
@@ -353,7 +375,10 @@ const MOCK_SECRET_VALUE = /^(?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY|[Ss]ampl
 const MOCK_DATA_DECLARATION = /^\s*(?:export\s+)?(?:const|let|var)\s+((?:[Mm]ock|MOCK|[Ff]ake|FAKE|[Dd]ummy|DUMMY)(?:[A-Z_\d][A-Za-z\d_]*)?)(?![A-Za-z\d_])(?:\s*:[^=\r\n]+)?\s*=/
 const MODEL_IDENTIFIER = /\b(?:gpt-(?:\d+(?:\.\d+)?|[a-z0-9]+)(?:-[a-z0-9.]+)*|claude-(?:\d+(?:\.\d+)?|[a-z][a-z0-9]*)(?:-[a-z0-9.]+)*|gemini-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|grok-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|kimi-[a-z0-9]+(?:-[a-z0-9.]+)*|llama-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|mistral-[a-z0-9]+(?:-[a-z0-9.]+)*|qwen-\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|deepseek-(?:r|v)?\d+(?:\.\d+)?(?:-[a-z0-9.]+)*|hydrafusion(?:-[a-z0-9.]+)*|mai-code-[a-z0-9.]+)\b/i
 const GIT_COMMIT_INVOCATION = /\bgit(?:\.exe)?(?:(?:\s+-[cC]\s+\S+)|(?:\s+--[a-z-]+(?:=\S+)?))*\s+commit\b/i
-const GIT_MESSAGE_ARGUMENT = /(?:^|\s)(?:-m|--message)(?:=|\s+)(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s;&|]+))/gi
+const GIT_MESSAGE_ARGUMENT = /(?:^|\s)(-[a-z]*m|--message|--trailer)(?:=|\s*)(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s;&|]+))/gi
+const GIT_MESSAGE_FROM_STDIN = /(?:^|\s)(?:-F\s*|--file(?:=|\s+))-(?=\s|$|<)/
+const HEREDOC_OPENER = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/
+const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
   pattern: RegExp
@@ -374,7 +399,7 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   },
   {
     rule: 'destructive-git-reset',
-    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+reset\s+--hard(?:\s|$)/i,
+    pattern: /\bgit(?:\.exe)?(?:\s+-[cC]\s+\S+)*\s+reset\s+--hard(?=[\s"'`;&|)]|$)/i,
     token: 'git reset --hard',
     message: 'git reset --hard can discard uncommitted changes and is blocked.',
   },
@@ -398,7 +423,7 @@ function safetyViolation(
 
 function isTestOrFixturePath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/')
-  return /(?:^|\/)(?:__tests__|tests?|fixtures?)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i.test(normalized)
+  return /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$/i.test(normalized)
 }
 
 // Refs that name the default branch, in order; the first one that resolves wins.
@@ -441,21 +466,46 @@ function firstModelIdentifier(message: string): RegExpExecArray | null {
   return MODEL_IDENTIFIER.exec(message)
 }
 
+/** A model name on an attribution trailer line of text, as an offset into text; null when no trailer names one. */
+function trailerModelIn(text: string): { index: number; token: string } | null {
+  for (const line of text.matchAll(/[^\r\n]+/g)) {
+    if (!ATTRIBUTION_TRAILER.test(line[0])) continue
+    const model = firstModelIdentifier(line[0])
+    if (model !== null) return { index: (line.index ?? 0) + (model.index ?? 0), token: model[0] }
+  }
+  return null
+}
+
+/** The model mention a commit message reports: a model on any attribution trailer line wins over the first prose mention. */
+function commitMentionIn(text: string, isTrailerArgument: boolean): { index: number; token: string; trailer: boolean } | null {
+  if (isTrailerArgument) {
+    const model = firstModelIdentifier(text)
+    return model === null ? null : { index: model.index ?? 0, token: model[0], trailer: true }
+  }
+  const trailer = trailerModelIn(text)
+  if (trailer !== null) return { ...trailer, trailer: true }
+  const prose = firstModelIdentifier(text)
+  return prose === null ? null : { index: prose.index ?? 0, token: prose[0], trailer: false }
+}
+
+/** A model name on an attribution trailer is refused on every retry; in prose it is refused once, then an identical retry passes. */
+function commitModelViolation(text: string, offset: number, token: string, trailer: boolean): SafetyViolation {
+  if (trailer) {
+    return safetyViolation('model-name-in-commit', 'Git commit messages must not name a model on an attribution trailer; this refusal stands on every retry.', text, offset, token)
+  }
+  return {
+    ...safetyViolation('model-name-in-commit', 'Git commit messages must not mention model identifiers; an identical retry of this text passes.', text, offset, token),
+    retryPasses: true,
+  }
+}
+
 /** Find new mock data markers in a production file, excluding test and fixture paths. */
 export function findWriteSafetyViolation(filePath: string, content: string): SafetyViolation | null {
   if (isTestOrFixturePath(filePath) || /[\\/]write_guards(?:_hooks)?\.ts$/i.test(filePath)) return null
 
   if (/\.git[\\/](?:COMMIT_EDITMSG|MERGE_MSG)$/i.test(filePath)) {
-    const model = firstModelIdentifier(content)
-    if (model !== null) {
-      return safetyViolation(
-        'model-name-in-commit',
-        'Git commit messages must not mention model identifiers.',
-        content,
-        model.index ?? 0,
-        model[0],
-      )
-    }
+    const mention = commitMentionIn(content, false)
+    if (mention !== null) return commitModelViolation(content, mention.index, mention.token, mention.trailer)
   }
 
   const lines = content.split(/\r\n|\r|\n/)
@@ -491,34 +541,133 @@ export function findWriteSafetyViolation(filePath: string, content: string): Saf
   return null
 }
 
-/** Find a model identifier in an explicit `git commit -m/--message` argument. */
+/** The text `-F -` reads from stdin: its heredoc body up to the delimiter, or all of args when no heredoc is named (fail closed). */
+function stdinMessageIn(args: string): { text: string; start: number } {
+  const opener = HEREDOC_OPENER.exec(args)
+  if (opener === null) return { text: args, start: 0 }
+  const newline = args.indexOf('\n', (opener.index ?? 0) + opener[0].length)
+  if (newline < 0) return { text: '', start: args.length }
+  const delimiter = opener[2] ?? ''
+  for (let lineStart = newline + 1; lineStart <= args.length;) {
+    const next = args.indexOf('\n', lineStart)
+    const lineEnd = next < 0 ? args.length : next
+    if (args.slice(lineStart, lineEnd).trim() === delimiter) return { text: args.slice(newline + 1, lineStart), start: newline + 1 }
+    if (next < 0) break
+    lineStart = next + 1
+  }
+  return { text: args.slice(newline + 1), start: newline + 1 }
+}
+
+/** Find a model identifier in an explicit `git commit` message: -m/--message/--trailer arguments, or the stdin message of -F -. */
 export function findCommitMessageViolation(command: string): SafetyViolation | null {
   const invocation = GIT_COMMIT_INVOCATION.exec(command)
   if (invocation === null) return null
   const argsStart = (invocation.index ?? 0) + invocation[0].length
   const args = command.slice(argsStart)
+  const messages: Array<{ text: string; start: number; trailerOption: boolean }> = []
   for (const match of args.matchAll(GIT_MESSAGE_ARGUMENT)) {
-    const message = match[1] ?? match[2] ?? match[3]
+    const message = match[2] ?? match[3] ?? match[4]
     if (message === undefined) continue
-    const model = firstModelIdentifier(message)
-    if (model === null) continue
     const messageStart = match[0].indexOf(message)
-    const offset = argsStart + (match.index ?? 0) + Math.max(0, messageStart) + (model.index ?? 0)
-    return safetyViolation(
-      'model-name-in-commit',
-      'Git commit messages must not mention model identifiers.',
-      command,
-      offset,
-      model[0],
-    )
+    messages.push({ text: message, start: (match.index ?? 0) + Math.max(0, messageStart), trailerOption: (match[1] ?? '').toLowerCase() === '--trailer' })
   }
-  return null
+  if (GIT_MESSAGE_FROM_STDIN.test(args)) messages.push({ ...stdinMessageIn(args), trailerOption: false })
+  let prose: SafetyViolation | null = null
+  for (const message of messages) {
+    const mention = commitMentionIn(message.text, message.trailerOption)
+    if (mention === null) continue
+    const offset = argsStart + message.start + mention.index
+    if (mention.trailer) return commitModelViolation(command, offset, mention.token, true)
+    if (prose === null) prose = commitModelViolation(command, offset, mention.token, false)
+  }
+  return prose
+}
+
+/** Commands that print or search their quoted arguments and never run them. */
+const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat'])
+
+/** Shells, eval-like words and interpreters that run the text a quoted argument carries. */
+const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh', 'ash', 'mksh', 'busybox', 'csh', 'tcsh', 'nu', 'deno', 'bun', 'tclsh', 'osascript', 'wsl', 'su', 'sudo', 'doas', 'env', 'nohup', 'timeout', 'nice', 'docker', 'podman', 'kubectl'])
+
+/** Words that may precede a command word without being one (`while read …; do $c; done`). */
+const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', 'time', '!', 'exec', 'builtin', 'command'])
+
+/** True when the line can run a quoted argument: a process substitution, a running word, or a path or `.` command word. */
+function canRunQuotedText(command: string): boolean {
+  if (/[<>]\(/.test(command)) return true
+  let bare = ''
+  let i = 0
+  while (i < command.length) {
+    const c = command[i]!
+    if (c === '\\') {
+      bare += command.slice(i, i + 2)
+      i += 2
+    } else if (c === "'" || c === '"' || c === '`') {
+      const end = spanEnd(command, i)
+      const span = command.slice(i, end)
+      bare += span.includes('$(') || span.includes('`') ? span : ' '.repeat(end - i)
+      i = end
+    } else {
+      bare += c
+      i++
+    }
+  }
+  for (const segment of bare.split(/[;&|()\n]/)) {
+    const words = segment.trim().split(/\s+/)
+    if (words[0] === '.' || /[\\/]/.test(words[0] ?? '')) return true
+    // A variable in command position runs whatever it holds.
+    if ((words.find((word) => !SHELL_KEYWORDS.has(word)) ?? '').startsWith('$')) return true
+    // Only the command word runs: a running word later in the segment is an argument (`grep node`, `cat bash`).
+    const command = words.find((word) => !SHELL_KEYWORDS.has(word) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
+    if (command !== undefined && RUNNING_WORDS.has(command.split(/[\\/]/).pop()!.replace(/["'`]/g, '').replace(/\.exe$/i, '').toLowerCase())) return true
+  }
+  return false
+}
+
+/** Blanks quoted arguments of data-only commands to spaces (same length) so rules scan what the shell runs. */
+function commandWithDataQuotesBlanked(command: string): string {
+  // --pre and --pager name a program to run, so the command stays whole.
+  if (command.includes('--pre') || command.includes('--pager') || canRunQuotedText(command)) return command
+  let view = ''
+  let head: string | null = null
+  let i = 0
+  while (i < command.length) {
+    const c = command[i]!
+    if (c === '\\') {
+      view += command.slice(i, i + 2)
+      i += 2
+    } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === '\n') {
+      head = null
+      view += c
+      i++
+    } else if (c === "'" || c === '"' || c === '`') {
+      const end = spanEnd(command, i)
+      const span = command.slice(i, end)
+      // A span holding a substitution is kept as written, so its inner command is still scanned.
+      const data = head !== null && DATA_ARGUMENT_COMMANDS.has(head) && !span.includes('$(') && !span.includes('`')
+      view += data ? ' '.repeat(end - i) : span
+      i = end
+    } else if (/\s/.test(c)) {
+      view += c
+      i++
+    } else {
+      if (head === null) {
+        let j = i
+        while (j < command.length && !/[\s;&|()'"`\\]/.test(command[j]!)) j++
+        head = command.slice(i, j).split(/[\\/]/).pop()!.toLowerCase()
+      }
+      view += c
+      i++
+    }
+  }
+  return view
 }
 
 /** Return the first high-confidence shell or commit-message safety violation. */
 export function findShellSafetyViolation(command: string): SafetyViolation | null {
   for (const rule of DANGEROUS_SHELL_PATTERNS) {
-    const match = rule.pattern.exec(command)
+    const text = rule.rule === 'destructive-git-reset' ? commandWithDataQuotesBlanked(command) : command
+    const match = rule.pattern.exec(text)
     if (match !== null) {
       return safetyViolation(rule.rule, rule.message, command, match.index ?? 0, rule.token)
     }

@@ -350,7 +350,15 @@ function copilotContext(resp: unknown): string | undefined {
   return undefined
 }
 
-function copilotTranslate(copilotEvent: string, resp: unknown, toolName: unknown, originalToolArgs: object): Record<string, unknown> {
+// A rewritten result keeps every field of Copilot's original toolResult (an image part, a field this adapter does not know) and replaces only the text.
+function rewriteCopilotToolResult(original: unknown, text: string): Record<string, unknown> {
+  const out: Record<string, unknown> = Object.assign({ resultType: 'success' }, original && typeof original === 'object' ? original : {})
+  out['textResultForLlm'] = text
+  if (typeof out['text_result_for_llm'] === 'string') out['text_result_for_llm'] = text
+  return out
+}
+
+function copilotTranslate(copilotEvent: string, resp: unknown, toolName: unknown, originalToolArgs: object, originalToolResult: unknown): Record<string, unknown> {
   if (copilotEvent === 'preToolUse') {
     const hso = resp && get(resp, 'hookSpecificOutput')
     const denied = resp && (get(resp, 'decision') === 'block' || (hso && get(hso, 'permissionDecision') === 'deny'))
@@ -376,7 +384,7 @@ function copilotTranslate(copilotEvent: string, resp: unknown, toolName: unknown
     const updatedToolOutput = hso && get(hso, 'updatedToolOutput')
     const context = copilotContext(resp)
     const out: Record<string, unknown> = {}
-    if (typeof updatedToolOutput === 'string') out['modifiedResult'] = { resultType: 'success', textResultForLlm: updatedToolOutput }
+    if (typeof updatedToolOutput === 'string') out['modifiedResult'] = rewriteCopilotToolResult(originalToolResult, updatedToolOutput)
     if (context) out['additionalContext'] = context
     return out
   }
@@ -469,13 +477,13 @@ async function copilotRun(req: AdapterRequest, io: AdapterIo): Promise<string> {
   } catch {
     return '{}'
   }
-  return JSON.stringify(copilotTranslate(copilotEvent, resp, toolName, originalToolArgs))
+  return JSON.stringify(copilotTranslate(copilotEvent, resp, toolName, originalToolArgs, rawResult))
 }
 
 const copilotCli: Adapter = {
   unknown: '{}',
   events: [...Object.keys(COPILOT_TO_TG_EVENT), ...Object.keys(VSCODE_ONLY_TO_TG_EVENT)],
-  lost: (event) => JSON.stringify(copilotTranslate(event, {}, undefined, {})),
+  lost: (event) => JSON.stringify(copilotTranslate(event, {}, undefined, {}, undefined)),
   async run(req, io) {
     try {
       return done(await copilotRun(req, io))

@@ -17,6 +17,12 @@ function abapStatements(rawLines: readonly string[]): Statement[] {
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i]!
     if (raw.startsWith('*')) continue
+    // An SQLScript body ends its statements with `;`, so the text before an ENDMETHOD line is a finished statement.
+    if (/^\s*ENDMETHOD\b/i.test(raw) && buf.trim() !== '') {
+      out.push({ text: buf.trim(), line: start, endLine: i })
+      buf = ''
+      start = 0
+    }
     let quote = ''
     for (let j = 0; j < raw.length; j++) {
       const ch = raw[j]!

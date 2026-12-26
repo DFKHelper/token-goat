@@ -284,8 +284,9 @@ function parsePnpmLock(content: string): DepEntry[] {
   let raw: unknown
   try {
     raw = loadYaml(content)
-  } catch {
-    return []
+  } catch (error) {
+    // A lock that does not parse is not a lock with no packages: say so, as the npm and yarn parsers would.
+    throw new Error('pnpm-lock.yaml is not valid YAML', { cause: error })
   }
   if (raw === null || typeof raw !== 'object') return []
   const doc = raw as {

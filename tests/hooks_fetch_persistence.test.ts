@@ -2,10 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as path from 'node:path'
 import * as os from 'node:os'
 import type { HookEvent } from '../src/hook_registry.js'
+import { sessionStateKey } from '../src/hook_registry.js'
 import { postFetchHandler, preFetchHandler } from '../src/hooks_fetch.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { getWebOutputByUrl } from '../src/web_cache.js'
 import { getWebFetchCacheId } from '../src/session.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
 
 describe('WebFetch hook persistence', () => {
   beforeEach(() => {
@@ -139,33 +141,63 @@ describe('WebFetch hook persistence', () => {
     expect(result.hookType).toBe('pass')
   })
 
-  it('recognizes a URL already cached by a different process/session (regression: dedup relied on the in-memory, per-session webFetches map)', async () => {
+  // HAND-DERIVED: hook events built by hand; the session record moves through the load and save calls relay.ts makes around each hook.
+  it('refuses a repeat fetch by the same session after a new process reloads its state', async () => {
     const url = 'https://example.com/cross-process-page'
     const prompt = 'Summarize the changelog'
     const largeResponse = 'x'.repeat(2000)
+    const fetchEvent = {
+      eventName: 'post_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { url, prompt },
+      sessionId: 'session-same',
+      agentId: undefined,
+      raw: { tool_response: largeResponse },
+    } as HookEvent
+    const stateKey = sessionStateKey(fetchEvent)
 
-    // "Process 1": a WebFetch is made and its response is stored to disk.
-    await postFetchHandler({
+    // Process 1: the post-fetch hook stores the response, then relay saves the session record.
+    await postFetchHandler(fetchEvent)
+    saveSessionState(stateKey)
+
+    // Process 2: every in-memory cache is wiped; relay loads the saved record before the pre-fetch hook runs.
+    clearModuleCaches()
+    loadSessionState(stateKey)
+
+    const result = preFetchHandler({
+      eventName: 'pre_tool_use',
+      toolName: 'WebFetch',
+      toolInput: { url, prompt },
+      sessionId: 'session-same',
+      agentId: undefined,
+      raw: {},
+    } as HookEvent)
+
+    expect(result.hookType).toBe('deny')
+  })
+
+  // HAND-DERIVED: same two-process shape as the row above, with a different session id in process 2.
+  it('allows a repeat fetch from a different session id after a new process', async () => {
+    const url = 'https://example.com/cross-process-page'
+    const prompt = 'Summarize the changelog'
+    const largeResponse = 'x'.repeat(2000)
+    const fetchEvent = {
       eventName: 'post_tool_use',
       toolName: 'WebFetch',
       toolInput: { url, prompt },
       sessionId: 'session-process-1',
       agentId: undefined,
       raw: { tool_response: largeResponse },
-    } as HookEvent)
+    } as HookEvent
+    await postFetchHandler(fetchEvent)
+    saveSessionState(sessionStateKey(fetchEvent))
 
-    // Simulate a brand-new process (or a new terminal tab / new session): every in-memory module cache is wiped, and a different session id is used, but the on-disk cache under TOKEN_GOAT_HOME survives (same as a real new CLI hook invocation reading the same ~/.token-goat directory).
     clearModuleCaches()
+    const otherEvent = { ...fetchEvent, eventName: 'pre_tool_use', sessionId: 'session-process-2', raw: {} } as HookEvent
+    loadSessionState(sessionStateKey(otherEvent))
 
-    const result = preFetchHandler({
-      eventName: 'pre_tool_use',
-      toolName: 'WebFetch',
-      toolInput: { url, prompt },
-      sessionId: 'session-process-2',
-      agentId: undefined,
-      raw: {},
-    } as HookEvent)
+    const result = preFetchHandler(otherEvent)
 
-    expect(result.hookType).toBe('deny')
+    expect(result.hookType).toBe('pass')
   })
 })

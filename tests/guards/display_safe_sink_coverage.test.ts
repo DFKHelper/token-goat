@@ -303,6 +303,10 @@ const NOT_PROJECT_TEXT: ReadonlyMap<string, string> = new Map([
       'vocabulary with nothing project-supplied spliced into it.',
   ],
   [
+    'bridges/hermes.ts:out.reason',
+    "the shim's stderr copy of a deny. `reason` is translate's reason, taken from parsed.reason or permissionDecisionReason in token-goat's own hook stdout, so it is the message denyOutput composed and already neutralized. The same reason also travels as block JSON on stdout, and escaping the stderr copy again would print our own words mangled.",
+  ],
+  [
     'bridges/grok.ts:parsed.reason',
     "token-goat's own deny reason on its way back out. `parsed` is JSON.parse of token-goat's own " +
       'hook stdout, so `reason` is the message denyOutput composed and already neutralized before ' +

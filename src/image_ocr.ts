@@ -175,7 +175,8 @@ export function resetOcrStateForTesting(): void {
 export function buildChildScript(entryPath: string, cacheDir: string, lang?: string, timeoutMs: number = _ocrTimeoutMs): string {
   const activeLangs = getActiveOcrLangs(lang)
   const activeLangString = activeLangs.join('+')
-  const spec = getOcrLangSpec(lang ?? activeLangString)
+  // The worker fetches only English itself; opt-in models are cached from their own pinned paths before it starts.
+  const spec = getOcrLangSpec(DEFAULT_OCR_LANG)
   return [
     // Death condition for the case no parent handler can run (the parent was killed outright): the child ends itself shortly after the parent's own timeout would have, and the unref'd timer never keeps a finished child alive.
     `setTimeout(() => process.exit(1), ${Math.max(1, Math.trunc(timeoutMs)) + OCR_CHILD_GRACE_MS}).unref();`,

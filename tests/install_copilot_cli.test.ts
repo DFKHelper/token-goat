@@ -30,6 +30,8 @@ import {
   isCopilotCliInstalled,
   uninstallCopilotCli,
 } from '../src/bridges/copilot_cli_install.js'
+
+import { CAN_JUNCTION } from './helpers/can-symlink.js'
 import { writeInProcessFake } from './helpers/copilot_inprocess_fake.js'
 import { runNodeAsync } from './helpers/copilot_shim_run.js'
 import { assertOwedDeliveredOnce, assertTreeDead, alive, cleanupTrees, cleanupTreesWhenRecorded, DEADLINE_FAIL_OPEN, installStartupOwner, ownedRoots, premiseBranch, runTreeShim, treeFixture } from './helpers/copilot_session_start_tree.js'
@@ -174,7 +176,7 @@ describe('installCopilotCli (user scope)', () => {
     expect(entry).not.toHaveProperty('powershell')
   })
 
-  it('uses direct Node exec/args when the native hook binary is unavailable', async () => {
+  it('wraps direct Node exec/args in the gate when the native hook binary is unavailable', async () => {
     const entryPath = process.argv[1]
     if (entryPath === undefined || entryPath === '') throw new Error('the test runner must provide its entry path')
     const nativeHookBinaryMock = vi.fn<typeof NativeHook.nativeHookBinary>(() => undefined)
@@ -192,11 +194,11 @@ describe('installCopilotCli (user scope)', () => {
         hooks: Record<string, GeneratedCopilotHookEntry[]>
       }
       const entry = config.hooks['preToolUse']?.[0]
-      expect(entry).toMatchObject({
-        type: 'command',
-        exec: process.execPath,
-        args: [result.scriptPath, 'preToolUse', entryPath],
-      })
+      expect(entry).toMatchObject({ type: 'command' })
+      expect(entry?.exec).toMatch(process.platform === 'win32' ? /cmd\.exe$/i : /\/bin\/sh$/)
+      const gateArgs = entry?.args as string[] | undefined
+      const gateRunAt = gateArgs?.lastIndexOf(process.execPath) ?? -1
+      expect(gateArgs?.slice(gateRunAt, gateRunAt + 4)).toEqual([process.execPath, result.scriptPath, 'preToolUse', entryPath])
       expect(entry).not.toHaveProperty('bash')
       expect(entry).not.toHaveProperty('powershell')
       expect(nativeHookBinaryMock).toHaveBeenCalledWith(entryPath, {})
@@ -246,15 +248,20 @@ describe('installCopilotCli (user scope)', () => {
         timeoutSec: 60,
         allowedEnvVars: expect.arrayContaining(['COPILOT_HOME']),
       })
-      expect(entry).toMatchObject({ exec: nativeBin, args: expectedArgs })
+      expect(entry?.exec).toMatch(process.platform === 'win32' ? /cmd\.exe$/i : /\/bin\/sh$/)
+      const entryArgs = entry?.args as string[] | undefined
+      const runAt = entryArgs?.lastIndexOf(nativeBin) ?? -1
+      expect(entryArgs?.slice(runAt, runAt + 1 + expectedArgs.length)).toEqual([nativeBin, ...expectedArgs])
       expect(entry).not.toHaveProperty('bash')
       expect(entry).not.toHaveProperty('powershell')
 
-      expect(
-        wiredCopilotHookWords().some(
-          (w) => w.current && w.words[0] === nativeBin && expectedArgs.every((x) => w.words.includes(x)),
-        ),
-      ).toBe(true)
+      const currentRuns = wiredCopilotHookWords()
+        .filter((w) => w.current)
+        .map((w) => {
+          const at = w.words.lastIndexOf(nativeBin)
+          return w.words.slice(at, at + 1 + expectedArgs.length)
+        })
+      expect(currentRuns).toContainEqual([nativeBin, ...expectedArgs])
       expect(nativeHookBinaryMock).toHaveBeenCalledWith(entryPath, { sync: false })
 
       const legacyEntry: GeneratedCopilotHookEntry = {
@@ -1586,5 +1593,34 @@ describe('COPILOT_CLI_HOOK_SCRIPT', () => {
       const out = spawnSync(process.execPath, [legacyPath, 'preToolUse'], { cwd, input: '{}', encoding: 'utf8', timeout: 10000 })
       expect({ broken, status: out.status, stdout: out.stdout }).toEqual({ broken, status: 0, stdout: '{}' })
     }
+  })
+})
+
+describe('user-scope install keeps the project instructions file inside the project', () => {
+  // A repository can check .github in as a link to a folder outside it. The user-scope install also syncs the project's own instructions file, so it must refuse to write through that link.
+  it.skipIf(!CAN_JUNCTION)('refuses to write the project instructions file through a linked .github folder', () => {
+    // HAND-DERIVED: the outside file's bytes are written by hand; the link is a junction to a sibling folder.
+    const project = path.join(TMP, 'project')
+    const outside = path.join(TMP, 'outside')
+    const outsideFile = path.join(outside, 'copilot-instructions.md')
+    fs.mkdirSync(outside, { recursive: true })
+    const before = 'Outside notes, not ours.\n'
+    fs.writeFileSync(outsideFile, before)
+    fs.symlinkSync(outside, path.join(project, '.github'), 'junction')
+
+    expect(() => installCopilotCli()).toThrow(/refusing to touch/)
+    expect(fs.readFileSync(outsideFile, 'utf8')).toBe(before)
+  })
+
+  it.skipIf(!CAN_JUNCTION)('leaves no half install behind when the linked .github folder is refused', () => {
+    // HAND-DERIVED: the link alone decides the refusal, which must come before the first write: no ~/.copilot file.
+    const project = path.join(TMP, 'project')
+    const outside = path.join(TMP, 'outside')
+    fs.mkdirSync(outside, { recursive: true })
+    fs.writeFileSync(path.join(outside, 'copilot-instructions.md'), 'Outside notes, not ours.\n')
+    fs.symlinkSync(outside, path.join(project, '.github'), 'junction')
+
+    expect(() => installCopilotCli()).toThrow(/refusing to touch/)
+    expect(fs.existsSync(path.join(TMP, 'home', '.copilot'))).toBe(false)
   })
 })

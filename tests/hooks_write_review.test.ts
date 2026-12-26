@@ -66,6 +66,22 @@ describe('the "shown once" mark is keyed on the text, not only the marker', () =
     expect((await preWriteRewriteHandler(writeEvent(target, second))).hookType).toBe('deny')
     expect((await preWriteRewriteHandler(writeEvent(target, second))).hookType).toBe('pass')
   })
+
+  // HAND-DERIVED: a JSON body that cannot parse, written twice verbatim.
+  it('refuses broken JSON the first time, and lets the identical retry through', async () => {
+    const target = fresh('json')
+    const broken = '{ "compilerOptions": \n'
+    expect((await preWriteRewriteHandler(writeEvent(target, broken))).hookType).toBe('deny')
+    expect((await preWriteRewriteHandler(writeEvent(target, broken))).hookType).toBe('pass')
+  })
+
+  // HAND-DERIVED: a commit message file that names a model in prose is refused once, and its identical retry passes.
+  it('refuses a model name in COMMIT_EDITMSG once, and lets the identical retry through', async () => {
+    const target = path.join(FILES_DIR, '.git', 'COMMIT_EDITMSG')
+    const message = 'feat: support gpt-4o\n'
+    expect((await preWriteRewriteHandler(writeEvent(target, message))).hookType).toBe('deny')
+    expect((await preWriteRewriteHandler(writeEvent(target, message))).hookType).toBe('pass')
+  })
 })
 
 describe('a subject alone is prose; a qualifier or an ellipsis makes it a marker', () => {

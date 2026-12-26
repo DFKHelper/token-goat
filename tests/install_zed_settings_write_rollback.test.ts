@@ -82,7 +82,16 @@ describe('Zed install when the settings.json write fails', () => {
     fs.writeFileSync(zedShimPath(), 'shim the user locked down\n')
     failWrite.unreadable = zedShimPath()
     failWrite.on = true
-    expect(() => installZed()).toThrow(/EPERM/)
+    const failure = (() => {
+      try {
+        installZed()
+      } catch (err) {
+        return (err as Error).message
+      }
+      return ''
+    })()
+    expect(failure).toContain(zedShimPath())
+    expect(failure).toMatch(/is unreadable as text, so it was left as it is \(EACCES\)/)
     expect(fs.existsSync(zedShimPath())).toBe(true)
   })
 

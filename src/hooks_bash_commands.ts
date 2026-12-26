@@ -103,7 +103,7 @@ const KNOWN_HEADS = new Set('7z c++ clang++ g++ k9s pip3 python3 s3cmd'.split(' 
 const SECRET_HEAD = /^(?:sk-|gh[pos]|xox|akia|glpat|eyj)/
 
 /** The index past the quote, backtick or `$(` span starting at `at`; an unterminated span runs to the end. */
-function spanEnd(cmd: string, at: number): number {
+export function spanEnd(cmd: string, at: number): number {
   const n = cmd.length
   const open = cmd[at]
   if (open === "'") {

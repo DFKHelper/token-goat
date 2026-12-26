@@ -33,6 +33,8 @@ const FIXTURES: ReadonlyArray<{ label: string; address: string; blocked: boolean
   { label: 'v6 IPv4-mapped carrier-grade NAT ::ffff:100.64.0.1', address: '::ffff:100.64.0.1', blocked: true },
   { label: 'v6 IPv4-mapped multicast ::ffff:224.0.0.1', address: '::ffff:224.0.0.1', blocked: true },
   { label: 'v6 IPv4-translated loopback ::ffff:0:127.0.0.1', address: '::ffff:0:127.0.0.1', blocked: true },
+  { label: 'v6 local-use NAT64 64:ff9b:1::/48 (RFC 8215)', address: '64:ff9b:1::a00:1', blocked: true },
+  { label: 'v6 neighbouring NAT64 prefix 64:ff9b:2::/48 control', address: '64:ff9b:2::a00:1', blocked: false },
   { label: 'v6 public control', address: '2606:4700:4700::1111', blocked: false },
 ]
 

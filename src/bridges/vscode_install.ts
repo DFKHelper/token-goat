@@ -8,10 +8,11 @@ import { buildGuidanceBody } from './guidance_block.js'
 import { loadConfig } from '../config.js'
 import { canonicalProjectRoot, copilotHooksFilePaths, installCopilotHooksFile, readCopilotHooksOwners, releaseCopilotHooksFile } from './copilot_cli_install.js'
 import { assertProjectScopeTarget, projectPathIsConsultable, projectScopeRoot, withInstallScope } from './project_scope_guard.js'
-import { recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedIfEmpty, takeCreatedConfig, takeTurnedOffSetting } from './created_configs.js'
+import { hasCreatedConfig, recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedFile, removeCreatedIfEmpty, takeTurnedOffSetting } from './created_configs.js'
 import { claudeHooksInstalledAnyScope } from '../install.js'
 import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
+import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
 import { syncVisualStudioProjectGuidance } from './visualstudio_install.js'
 
@@ -123,7 +124,10 @@ export function vscodeRunsTokenGoatClaudeHooks(settingsPath = vscodeUserSettings
 /** The settings file as an object, or null when it is missing, unreadable, malformed, or not an object. */
 function readSettingsObject(settingsPath: string): Record<string, unknown> | null {
   try {
-    const prev = parseJsonOrJsonc(stripBom(fs.readFileSync(settingsPath, 'utf8')), { allowTrailingComma: true })
+    // Decoded in the file's own encoding, so a Windows-1252 value is written back as the same byte.
+    const text = userConfigText(fs.readFileSync(settingsPath))
+    if (text === undefined) return null
+    const prev = parseJsonOrJsonc(stripBom(text), { allowTrailingComma: true })
     return prev === null || typeof prev !== 'object' || Array.isArray(prev) ? null : (prev as Record<string, unknown>)
   } catch {
     return null
@@ -241,17 +245,7 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
   const scope: 'project' | 'user' = opts.project === true ? 'project' : 'user'
   const mcpPath = vscodeMcpPath(opts)
   const instructionsPath = vscodeInstructionsPath(opts)
-  // Migration, not an error, in the user -> project direction only. `install --vscode` defaults to project scope now, so the FIRST post-upgrade run of the same command every existing user already types lands here: refusing it would make the new default a wall rather than an upgrade. Walking the user-scope install back is also what keeps the two from double-firing -- VS Code runs every hooks file it discovers, in both scopes, confirmed live (see vscode_duplicate.ts's header). uninstallVscode() is the migration: it strips the user-scope MCP entry and guidance block and releases this install's claim on the shared `~/.copilot/hooks` files, leaving them in place when `install --copilot` still owns them.
-  let migratedFromUserScope = false
-  if (scope === 'project' && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())) {
-    // keepBackups: this call is a migration STEP OF AN INSTALL, not an uninstall. It rewrites a user-scope file the user did not ask it to touch, so the recovery copies it makes on the way have to survive it -- uninstallVscode's own backup sweep would otherwise delete, seconds after creating it, the only copy of what that file held before this run.
-    migratedFromUserScope = uninstallVscode({ keepBackups: true })
-  } else if (otherScopeHasManagedServer(opts)) {
-    const otherPath = otherScopeMcpPath(opts)
-    throw new Error(
-      `token-goat is already registered in VS Code project scope (${otherPath}). Installing into user scope too would register it twice and duplicate its tool schemas in this workspace. Run \`token-goat uninstall --vscode --project\` first if you want to move it, or drop --vscode from this run.`,
-    )
-  }
+  // Validate before migrating: a malformed project file must fail with the user-scope install intact.
   const config = readConfig(mcpPath)
   const existingServers = config.value['servers']
   if (existingServers !== undefined && (existingServers === null || typeof existingServers !== 'object' || Array.isArray(existingServers))) {
@@ -263,6 +257,15 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
     throw new Error(`VS Code MCP JSON at ${mcpPath} already has a non-token-goat-managed server named "token-goat"`)
   }
   const next = updateConfig(config.text, managedServer())
+  // Migration, not an error, in the user -> project direction only. `install --vscode` defaults to project scope now, so the FIRST post-upgrade run of the same command every existing user already types lands here: refusing it would make the new default a wall rather than an upgrade. Walking the user-scope install back is also what keeps the two from double-firing -- VS Code runs every hooks file it discovers, in both scopes, confirmed live (see vscode_duplicate.ts's header). uninstallVscode() is the migration: it strips the user-scope MCP entry and guidance block and releases this install's claim on the shared `~/.copilot/hooks` files, leaving them in place when `install --copilot` still owns them.
+  let migratedFromUserScope = false
+  const needsMigration = scope === 'project' && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())
+  if (!needsMigration && otherScopeHasManagedServer(opts)) {
+    const otherPath = otherScopeMcpPath(opts)
+    throw new Error(
+      `token-goat is already registered in VS Code project scope (${otherPath}). Installing into user scope too would register it twice and duplicate its tool schemas in this workspace. Run \`token-goat uninstall --vscode --project\` first if you want to move it, or drop --vscode from this run.`,
+    )
+  }
   // Remembered before the write, because afterwards the file exists either way and nothing in it says who made it.
   const mcpExisted = fs.existsSync(mcpPath)
   ensureDirSync(path.dirname(mcpPath))
@@ -282,6 +285,11 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
     if (!guidanceExisted && fs.existsSync(instructionsPath)) recordCreatedConfig(instructionsPath)
   }
   if (scope === 'project') syncVisualStudioProjectGuidance(instructionsPath)
+  // Runs after the project writes: a failed write then leaves the user-scope install in place.
+  if (needsMigration) {
+    // keepBackups: this call is a migration STEP OF AN INSTALL, not an uninstall. It rewrites a user-scope file the user did not ask it to touch, so the recovery copies it makes on the way have to survive it -- uninstallVscode's own backup sweep would otherwise delete, seconds after creating it, the only copy of what that file held before this run.
+    migratedFromUserScope = uninstallVscode({ keepBackups: true })
+  }
   const hooks = installCopilotHooksFile(vscodeHooksDir(opts), 'vscode')
   // chat.useClaudeHooks is a user-wide setting covering every Claude hook in VS Code, so only a user-scope install, itself user-wide, changes it. A project-scope install writes only this workspace's .github/hooks and leaves it alone; install prints a note naming the setting instead.
   let disabledClaudeHooks = false
@@ -316,8 +324,8 @@ function uninstallVscodeScoped(opts: VscodeScopeOptions): boolean {
     if (servers && isManagedServer((servers as Record<string, unknown>)['token-goat'])) {
       // Walking back the entry used to leave an empty `servers` object behind as a residue file. The sibling Visual Studio bridge already dropped the empty key and deleted what it had created; this is the same rule, including the part that matters most: a file left empty is only deleted when this install is the one that made it.
       const next = dropEmptyServers(updateConfig(config.text, undefined), mcpPath)
-      if (/^\s*\{\s*\}\s*$/.test(next) && takeCreatedConfig(mcpPath)) {
-        removeFileInScope(mcpPath)
+      if (/^\s*\{\s*\}\s*$/.test(next) && hasCreatedConfig(mcpPath)) {
+        removeCreatedFile(mcpPath)
         if (opts.project === true) {
           removeEmptyDirInScope(path.dirname(mcpPath))
         }
@@ -334,7 +342,7 @@ function uninstallVscodeScoped(opts: VscodeScopeOptions): boolean {
   if (stripDelimitedBlock(instructionsPath, BEGIN, END, opts.keepBackups === true)) {
     removed = true
     // The personal file is one install created: once its block is gone and only the frontmatter install wrote is left, it goes too.
-    if (opts.project !== true && fs.readFileSync(instructionsPath, 'utf8').trim() === USER_INSTRUCTIONS_FRONTMATTER.trim()) removeFileInScope(instructionsPath)
+    if (opts.project !== true && readUserConfigFile(instructionsPath).trim() === USER_INSTRUCTIONS_FRONTMATTER.trim()) removeFileInScope(instructionsPath)
   }
   // Outside the branch above: a Visual Studio block that leaned on this gate has to carry the full gate itself, and it is stale whether or not this run found a block of ours to strip. Running it only on the success path left an uninstall that did nothing unable to heal one.
   if (opts.project === true) syncVisualStudioProjectGuidance(instructionsPath)
@@ -348,15 +356,26 @@ function uninstallVscodeScoped(opts: VscodeScopeOptions): boolean {
   return removed
 }
 
+function isStrictJson(text: string): boolean {
+  try {
+    JSON.parse(stripBom(text))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Removes empty deprecated `.vscode/mcp.json` residue if present. Same ownership rule as `uninstall --vscode`: only a file token-goat created (created-config ledger) is deleted, and the write is scope-confined so a symlinked .vscode cannot point the unlink outside the project. */
 export function cleanupDeprecatedVscodeProjectMcp(projectRoot?: string): boolean {
   const root = path.resolve(projectRoot ?? process.cwd())
   return withInstallScope(root, () => {
     const projectMcp = path.join(root, '.vscode', 'mcp.json')
     if (!fs.existsSync(projectMcp)) return false
-    const text = fs.readFileSync(projectMcp, 'utf8')
-    if (isResidueServersJson(text) && takeCreatedConfig(projectMcp)) {
-      removeFileInScope(projectMcp)
+    // Read in the file's own encoding, and throw (naming the file) when it is not text, so nothing is deleted unread.
+    const text = readUserConfigFile(projectMcp)
+    // A comment a user typed is their own bytes, so only a file that is bare JSON residue is deleted.
+    if (isResidueServersJson(text) && isStrictJson(text) && hasCreatedConfig(projectMcp)) {
+      removeCreatedFile(projectMcp)
       removeEmptyDirInScope(path.dirname(projectMcp))
       removeCreatedBackups(projectMcp)
       return true

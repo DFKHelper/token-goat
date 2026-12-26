@@ -95,6 +95,29 @@ describe('installAider', () => {
   })
 })
 
+describe('reinstalling refreshes the marker block', () => {
+  it('replaces stale guidance between the markers and keeps the text outside them', () => {
+    const file = path.join(TMP, '.aider.conventions.md')
+    fs.writeFileSync(file, `# my notes\n\n${AIDER_CONVENTIONS_BEGIN}\nold guidance\n${AIDER_CONVENTIONS_END}\n\n# after\n`)
+    installAider({ project: false })
+    const content = fs.readFileSync(file, 'utf8')
+    expect(content).not.toContain('old guidance')
+    expect(content.startsWith('# my notes\n\n')).toBe(true)
+    expect(content.endsWith('\n\n# after\n')).toBe(true)
+  })
+
+  it('writes nothing when the block is already current', () => {
+    const file = path.join(TMP, '.aider.conventions.md')
+    installAider({ project: false })
+    const old = new Date('2020-01-01T00:00:00Z')
+    fs.utimesSync(file, old, old)
+    const bytes = fs.readFileSync(file)
+    installAider({ project: false })
+    expect(fs.readFileSync(file).equals(bytes)).toBe(true)
+    expect(fs.statSync(file).mtimeMs).toBe(old.getTime())
+  })
+})
+
 describe('isAiderInstalled', () => {
   it('returns false when no conventions file exists', () => {
     expect(isAiderInstalled({ project: true, projectRoot: PROJ_DIR })).toBe(false)

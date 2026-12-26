@@ -27,13 +27,13 @@ const IMPORT_RE = /^import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)
 
 // Kotlin idiomatically places annotations on the same line as the declaration they annotate (`@Composable fun Foo() {}`, `@Test fun bar() {}`, `@Serializable data class Foo(...)`), but FUN_RE/CONST_RE/CLASS_HEADER_RE/COMPANION_RE/TOP_FUN_RE are all `^`-anchored against their modifier alternation or declaration keyword directly, with no room for a leading annotation token. Stripping it before matching (never before slicing the signature/docstring, which still use the original line) fixes the whole family at once.
 const LEADING_ANNOTATION_RE =
-  /^\s*(?:@[A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za-z0-9_]*)?(?:\([^()]*\))?\s+)+/
+  /^\s*(?:@[A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za-z0-9_]*)?(?:\((?:[^()]|\([^()]*\))*\))?\s+)+/
 function stripLeadingAnnotations(s: string): string {
   return s.replace(LEADING_ANNOTATION_RE, '')
 }
 
 // Kotlin extension functions (`fun String.reverse(): String {}`, `fun <T> List<T>.second(): T {}`) prefix the function name with a receiver type followed by a dot -- without this optional non-capturing receiver group, the capture group landed on the receiver's leading identifier (or the whole match failed once a generic `<...>` receiver like `List<T>` was involved), so every extension function/method in a Kotlin file was silently dropped from the index. RECEIVER_RE allows identifiers, generic brackets, `?` (nullable types), commas (multi-param generics), and dots (qualified receiver types) up to the final dot before the actual function name.
-const RECEIVER_RE = '(?:[A-Za-z_][A-Za-z0-9_<>?.,\\s]*\\.)?'
+const RECEIVER_RE = '(?:[A-Za-z_(][A-Za-z0-9_<>?*.,()\\s\\-]*\\.)?' // also star projections (KClass<*>) and function types (() -> Unit)
 
 // Kotlin lets any declaration be named with a backtick-quoted identifier holding characters a bare identifier cannot (spaces, punctuation, even reserved words), and the JUnit/Kotest convention of writing test names as prose (fun `returns empty list when input is null`() {}) makes that spelling routine in real Kotlin sources. Every declaration pattern below only admitted the bare identifier class, so a backtick-quoted function, class, interface, object, or companion object produced no symbol at all -- and for a quoted class header, no frame was pushed either, so every member declared inside it was dropped too. NAME_RE admits both spellings; unquoteName strips the delimiters so the stored name is the identifier Kotlin code actually refers to.
 const NAME_RE = '(?:`[^`\\r\\n]+`|[A-Za-z_][A-Za-z0-9_]*)'

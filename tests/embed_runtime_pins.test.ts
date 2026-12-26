@@ -269,6 +269,18 @@ describe('ensureWasmBinary', () => {
     expect(fs.readdirSync(wasmDir())).toEqual([])
   })
 
+  it('leaves another process\'s archive under the shared tarball name alone when its own download fails', async () => {
+    // HAND-DERIVED: a second process downloading the same pinned tarball into the same directory keeps its archive under the pinned name; this run must not delete it.
+    fs.mkdirSync(wasmDir(), { recursive: true })
+    const other = path.join(wasmDir(), ORT_WEB_TARBALL.name)
+    fs.writeFileSync(other, 'another process archive in progress')
+    stubFetch(() => new Response('gone', { status: 404, statusText: 'Not Found' }))
+
+    await expect(ensureWasmBinary()).rejects.toThrow(/404/)
+    expect(fs.readFileSync(other, 'utf8')).toBe('another process archive in progress')
+    expect(fs.readdirSync(wasmDir())).toEqual([ORT_WEB_TARBALL.name])
+  })
+
   /** The real binary npm installed, which the pins above hold to the published one, with `edit` applied. HAND-DERIVED: a one-byte flip keeps the length and changes the digest; a one-byte cut changes the length. */
   function placeLocal(edit: (bytes: Buffer) => Buffer): void {
     fs.mkdirSync(wasmDir(), { recursive: true })

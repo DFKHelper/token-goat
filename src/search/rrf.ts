@@ -217,29 +217,31 @@ export function fuseChannelHits(
   return (options.collapseCopies === false ? results : collapseIdenticalCopies(results)).slice(0, limit);
 }
 
-/** Collapses results whose preview is byte-identical across distinct files into the first (highest-scored) one, noting the dropped copies on its preview; same-file repeats stay separate. */
+/** Merges identical-preview rows across files; lists the copies on copyPaths. Headings never merge. */
 export function collapseIdenticalCopies(results: FusedSearchResult[]): FusedSearchResult[] {
   const firstByPreview = new Map<string, FusedSearchResult>();
-  const copiesOf = new Map<FusedSearchResult, number>();
+  const copiesOf = new Map<FusedSearchResult, string[]>();
   const kept: FusedSearchResult[] = [];
   for (const result of results) {
-    const first = result.preview ? firstByPreview.get(result.preview) : undefined;
+    const collapsible = result.preview !== '' && result.kind !== 'heading';
+    const first = collapsible ? firstByPreview.get(result.preview) : undefined;
     if (first && first.filePath !== result.filePath) {
-      copiesOf.set(first, (copiesOf.get(first) ?? 0) + 1);
+      copiesOf.set(first, [...(copiesOf.get(first) ?? []), result.filePath]);
       continue;
     }
-    if (result.preview && !first) firstByPreview.set(result.preview, result);
+    if (collapsible && !first) firstByPreview.set(result.preview, result);
     kept.push(result);
   }
   return kept.map((result) => {
-    const copies = copiesOf.get(result);
-    if (!copies) return result;
+    const copyPaths = copiesOf.get(result);
+    if (!copyPaths) return result;
     // The CLI prints matchPreview in place of preview for a text-matched result, so the note goes on both.
-    const note = ` (+${copies} copies)`;
+    const note = ` (+${copyPaths.length} copies)`;
     return {
       ...result,
       preview: `${result.preview}${note}`,
       ...(result.matchPreview !== undefined ? { matchPreview: `${result.matchPreview}${note}` } : {}),
+      copyPaths,
     };
   });
 }

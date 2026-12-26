@@ -20,6 +20,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 const _testConfigPath = tempConfigPath('tg-bash-generic-served-config-test.toml')
 
 import { postBashHandler } from '../src/hooks_bash_post.js'
+import { getBashOutput } from '../src/bash_output_cache.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 import { makeHookEvent } from './helpers/hook-event.js'
@@ -90,7 +91,7 @@ describe('postBashHandler: generic served-output elision (shipped default, confi
     expect(out.hookType).not.toBe('rewriteOutput')
   })
 
-  it('caches what the model was shown, not what the command printed', async () => {
+  it('withholds a stretch an earlier elided run also withheld, and points at a run that shows it', async () => {
     await postBashHandler(postEvent('some-report-tool --stage build', block(1, 40)))
     const second = block(20, 60)
     const elided = await postBashHandler(postEvent('some-report-tool --stage deploy', second))
@@ -101,6 +102,18 @@ describe('postBashHandler: generic served-output elision (shipped default, confi
     const out = await postBashHandler(postEvent('some-report-tool --stage report', third + '\n' + 'z'.repeat(600)))
     const body = delivered(out, third)
     expect(body).not.toContain(outLine(30))
+  })
+
+  it('a recall pointer to an elided run returns that run\'s whole output, not its clipped body', async () => {
+    // The notice promises the full earlier output at `bash-output <id> --full`. The deploy run's body was elided (lines 20-40 withheld), and a third run's lines 45-55 are present only in deploy, so its pointer names deploy's id.
+    await postBashHandler(postEvent('some-report-tool --stage build', block(1, 40)))
+    await postBashHandler(postEvent('some-report-tool --stage deploy', block(20, 60)))
+    const third = block(45, 55)
+    const out = await postBashHandler(postEvent('some-report-tool --stage report', third + '\n' + 'z'.repeat(600)))
+    expect(out.hookType).toBe('rewriteOutput')
+    const id = /bash-output (\S+) --full/.exec(delivered(out, third))?.[1]
+    expect(id, 'the rewrite names no recall id').toBeTruthy()
+    expect(getBashOutput(id ?? '')?.output, 'recall returned the clipped body, not the output the command printed').toBe(block(20, 60))
   })
 
   it('leaves a command whose output is all new completely alone', async () => {

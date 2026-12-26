@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   extractSection,
@@ -10,6 +10,7 @@ import {
   normalizeHeading,
   readSection,
   findContainingSection,
+  containingSectionLocator,
 } from '../src/section_reader.js'
 import { detectLanguageOfFile } from '../src/parser_types.js'
 
@@ -282,6 +283,16 @@ describe('Visual Basic #Region sections', () => {
     expect([nested?.lineStart, nested?.lineEnd]).toEqual([4, 6])
     const unclosed = readSection(file, 'Unclosed')
     expect([unclosed?.lineStart, unclosed?.lineEnd]).toEqual([13, 14])
+  })
+
+  it('reads and parses the file once however many line ranges the locator answers', () => {
+    const doc = '# Top\n## A\nline a\n## B\nline b\n'
+    const readFn = vi.fn(() => doc)
+    const locate = containingSectionLocator('doc.md', readFn)
+    expect(locate(3, 3)?.heading).toBe('A')
+    expect(locate(5, 5)?.heading).toBe('B')
+    expect(locate(3, 3)?.heading).toBe('A')
+    expect(readFn).toHaveBeenCalledTimes(1)
   })
 
   it('findContainingSection picks the innermost region and nothing outside every region', () => {

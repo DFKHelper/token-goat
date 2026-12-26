@@ -4,10 +4,12 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { backupFile, ensureDirSync, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeConfigText } from '../util.js'
-import { recordCreatedConfig, removeCreatedBackups, takeCreatedConfig } from './created_configs.js'
+import { userConfigText } from '../util_config.js'
+import { hasCreatedConfig, recordCreatedConfig, removeCreatedBackups, removeCreatedFile } from './created_configs.js'
 import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
+import { sameDirectory } from '../path_containment.js'
 import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
 import { fencedCommand } from '../hint_suggestion_guard.js'
 
@@ -53,7 +55,10 @@ export function visualStudioInstructionsPath(opts: VisualStudioScopeOptions = {}
 
 /** Whether the other scope's `.mcp.json` already registers token-goat; Visual Studio reads both files, so writing this scope too would register it twice. */
 export function visualStudioOtherScopeHasManagedServer(opts: VisualStudioScopeOptions = {}): boolean {
-  return hasManagedServer(otherScopeMcpPath(opts), LABEL)
+  const other = otherScopeMcpPath(opts)
+  // From the home folder the project scope's .mcp.json is this scope's own file, so it is one registration, not a second one.
+  if (sameDirectory(path.dirname(other), path.dirname(visualStudioMcpPath(opts)))) return false
+  return hasManagedServer(other, LABEL)
 }
 
 /** Whether this scope's `.mcp.json` registers token-goat. */
@@ -119,11 +124,16 @@ function hasBlock(text: string, begin: string, end: string): boolean {
 }
 
 function readText(filePath: string): string {
+  let bytes: Buffer
   try {
-    return fs.readFileSync(filePath, 'utf8')
+    bytes = fs.readFileSync(filePath)
   } catch {
     return ''
   }
+  // Decoded with the user's own encoding (UTF-8 or Windows-1252); a file that is not text is refused, never overwritten.
+  const text = userConfigText(bytes)
+  if (text === undefined) throw new Error(`${filePath} is unreadable as text, so it was left as it is`)
+  return text
 }
 
 function writeGuidance(filePath: string): boolean {
@@ -194,7 +204,7 @@ function uninstallVisualStudioScoped(opts: VisualStudioScopeOptions): boolean {
     if (isManagedServer(serversOf(config, mcpPath, LABEL)['token-goat'])) {
       const next = dropEmptyServers(setTokenGoatServer(config.text, undefined), mcpPath)
       // Empty is not evidence the file is ours: a user's pre-existing `{"mcpServers": {}}` project stub walks back to exactly the same bytes. Only a file this install created is deleted; anything else is left holding its empty stub.
-      if (/^\s*\{\s*\}\s*$/.test(dropLoneEmptyMcpServers(next)) && takeCreatedConfig(mcpPath)) removeFileInScope(mcpPath)
+      if (/^\s*\{\s*\}\s*$/.test(dropLoneEmptyMcpServers(next)) && hasCreatedConfig(mcpPath)) removeCreatedFile(mcpPath)
       else {
         backupFile(mcpPath)
         writeConfigText(mcpPath, ensureMcpServersKey(next))

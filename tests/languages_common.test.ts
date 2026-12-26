@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { buildLineIndex, lineTextAt, stripBlockCommentSpan, stripCstyleComments, stripNestedBlockCommentSpan, stripSqlLineComments } from '../src/languages/common.js'
+import { describe, expect, it, vi } from 'vitest'
+import { buildLineIndex, lineTextAt, maskHtmlNoise, stripBlockCommentSpan, stripCstyleComments, stripNestedBlockCommentSpan, stripSqlLineComments } from '../src/languages/common.js'
 import { findMatchingBraceEndLine } from '../src/languages/brace_spans.js'
 import { countContentLines } from '../src/util.js'
 import { extractR } from '../src/languages/r.js'
@@ -13,6 +13,44 @@ import { extractMakefile } from '../src/languages/makefile_idx.js'
 import { extractProto } from '../src/languages/proto_idx.js'
 import { extractSql } from '../src/languages/sql_idx.js'
 import { extractTerraform } from '../src/languages/terraform_idx.js'
+
+// maskHtmlNoise must not search to the end of the text once for every opener that never closes: once no closer is left, no later opener has one either.
+describe('maskHtmlNoise with openers that never close', () => {
+  // Provenance: HAND-DERIVED. Each expected string is counted by hand from the blanking rule (a blanked span keeps its newlines and tags), not read off the implementation.
+  it('blanks closed comments, script bodies, Liquid comments and CDATA, keeping tags and newlines', () => {
+    expect(maskHtmlNoise('<script>a{</script>')).toBe('<script>  </script>')
+    expect(maskHtmlNoise('<SCRIPT type="x">if</Script >')).toBe('<SCRIPT type="x">  </Script >')
+    expect(maskHtmlNoise('<!-- c -->y')).toBe(' '.repeat(10) + 'y')
+    expect(maskHtmlNoise('<!--\nx\n-->')).toBe('    \n \n   ')
+    expect(maskHtmlNoise('{% comment %}a{% endcomment %}')).toBe(' '.repeat(30))
+    expect(maskHtmlNoise('<![CDATA[ x ]]>')).toBe(' '.repeat(15))
+    expect(maskHtmlNoise('<script><!-- x --></script>')).toBe('<script>' + ' '.repeat(10) + '</script>')
+  })
+
+  it('leaves an unclosed opener as written and still blanks a closed span after it', () => {
+    expect(maskHtmlNoise('<script>abc')).toBe('<script>abc')
+    expect(maskHtmlNoise('<!-- abc')).toBe('<!-- abc')
+    expect(maskHtmlNoise('{% comment %}abc')).toBe('{% comment %}abc')
+    expect(maskHtmlNoise('<![CDATA[abc')).toBe('<![CDATA[abc')
+    expect(maskHtmlNoise('<script>a<!-- b -->')).toBe('<script>a' + ' '.repeat(10))
+  })
+
+  it('searches for each closer a fixed number of times however many unclosed openers precede it', () => {
+    for (const unit of ['<script>x\n', '<!-- x\n', '{% comment %} x\n', '<![CDATA[ x\n']) {
+      const spy = vi.spyOn(RegExp.prototype, 'exec')
+      try {
+        maskHtmlNoise(unit.repeat(200))
+        const atTwoHundred = spy.mock.calls.length
+        spy.mockClear()
+        maskHtmlNoise(unit.repeat(400))
+        expect(atTwoHundred, unit).toBeGreaterThan(0)
+        expect(spy.mock.calls.length, unit).toBe(atTwoHundred)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  })
+})
 
 // --------------------------------------------------------------------------- stripBlockCommentSpan (and the private isInsideStringLiteral it delegates to) - shared by php.ts and csharp.ts to decide whether a `/*` on a line is a real block-comment opener or just two characters that happen to appear inside a string literal (e.g. `glob('src/*.php')`).
 //

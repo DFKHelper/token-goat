@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -60,6 +61,26 @@ describe('todo command', () => {
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout).toContain('TODO')
     expect(r.stdout).toContain('FIXME')
+  })
+
+  it('names each missing path on stderr, exits 1, and still searches the paths that exist', async () => {
+    const src = path.join(tmpDir, 'present_for_missing_check.ts')
+    fs.writeFileSync(src, 'const x = 1 // TODO: still searched\n', 'utf8')
+    const gone1 = path.join(tmpDir, 'missing_todo_one.ts')
+    const gone2 = path.join(tmpDir, 'missing_todo_two.ts')
+    const r = await run(['todo', gone1, src, gone2])
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('missing_todo_one.ts')
+    expect(r.stderr).toContain('missing_todo_two.ts')
+    expect(r.stdout).toContain('TODO')
+  })
+
+  it('a folder with no TODO markers exits 0', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpDir, 'empty-todo-'))
+    fs.writeFileSync(path.join(dir, 'plain.ts'), 'const x = 1\n', 'utf8')
+    const r = await run(['todo', dir])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('No TODO markers found.')
   })
 
   it('excludes TODO markers inside string literals (fail-on-buggy: breaks when isInsideStringLiteral is disabled)', async () => {
@@ -475,6 +496,291 @@ describe('trace command', () => {
     expect(r2.stdout).not.toContain('elided')
   })
 
+  // CAPTURE: `node main.js` on node v26.13.1 for a throw in inner(), called from middle(), called from main(); frames are listed innermost first, so --keep must keep the throw site.
+  const NODE_THREE_FRAMES = [
+    'TypeError: boom inner',
+    '    at inner (main.js:2:9)',
+    '    at middle (main.js:5:3)',
+    '    at main (main.js:8:3)',
+  ].join('\n')
+
+  it('keeps the throw site (innermost frame) under --keep for a Node stack, not the outermost frame', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: NODE_THREE_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "main.js", line 2, in inner')
+    expect(r.stdout).not.toContain('line 8, in main')
+    expect(r.stdout).toContain('...(2 more frames elided; use a higher --keep to see more)')
+    expect(r.stdout).toContain('TypeError: boom inner')
+  })
+
+  // FORMAT-DERIVED: Rust std backtrace layout, frame 0 is the innermost call (the panic site); the same two-frame shape SAMPLE_RUST_WITH_BACKTRACE already parses.
+  const RUST_TWO_FRAMES = [
+    "thread 'main' panicked at src/main.rs:4:5:",
+    'boom',
+    'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace',
+    'stack backtrace:',
+    '   0: my_crate::helper',
+    '             at src/helper.rs:20:5',
+    '   1: my_crate::main',
+    '             at src/main.rs:10:5',
+  ].join('\n')
+
+  it('keeps the innermost Rust backtrace frame under --keep', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: RUST_TWO_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "src/helper.rs", line 20, in my_crate::helper')
+    expect(r.stdout).not.toContain('my_crate::main')
+  })
+
+  // FORMAT-DERIVED: the JDK Throwable.printStackTrace layout, innermost frame first, as the JVM shape test below parses it.
+  const JVM_TWO_FRAMES = [
+    'Exception in thread "main" java.lang.IllegalStateException: boom',
+    '\tat com.example.Inner.run(Inner.java:12)',
+    '\tat com.example.Main.main(Main.java:4)',
+  ].join('\n')
+
+  it('keeps the innermost JVM frame under --keep', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: JVM_TWO_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "Inner.java", line 12, in com.example.Inner.run')
+    expect(r.stdout).not.toContain('com.example.Main.main')
+  })
+
+  // FORMAT-DERIVED: the .NET exception stack layout (innermost frame first), as the .NET shape test below parses it.
+  const DOTNET_TWO_FRAMES = [
+    'Unhandled exception. System.InvalidOperationException: boom',
+    '   at MyApp.Inner.Run() in src/Inner.cs:line 12',
+    '   at MyApp.Program.Main() in src/Program.cs:line 4',
+  ].join('\n')
+
+  it('keeps the innermost .NET frame under --keep', async () => {
+    const r = await run(['trace', '--keep', '1'], { input: DOTNET_TWO_FRAMES, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('File "src/Inner.cs", line 12, in MyApp.Inner.Run()')
+    expect(r.stdout).not.toContain('MyApp.Program.Main')
+  })
+
+  // CAPTURE: rustc 1.100.0, a panic run with RUST_BACKTRACE=1, which prints the thread id in parentheses after the thread name; the path is shortened to a project-relative one.
+  const RUST_HEADER_WITH_THREAD_ID = [
+    "thread 'main' (28952) panicked at src/main.rs:4:5:",
+    'called `Option::unwrap()` on a `None` value',
+  ].join('\n')
+
+  it('reads a Rust panic header that carries a thread id in parentheses', async () => {
+    const r = await run(['trace', '--json'], { input: RUST_HEADER_WITH_THREAD_ID, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks.length).toBe(1)
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'src/main.rs', lineNo: 4 }])
+    expect(parsed.tracebacks[0]?.exception).toBe('called `Option::unwrap()` on a `None` value')
+  })
+
+  // The same header with a backtrace after it: the backtrace frames are kept, innermost first, as for the header without a thread id.
+  it('reads the backtrace frames behind a Rust panic header that carries a thread id', async () => {
+    const withBacktrace = RUST_TWO_FRAMES.replace("thread 'main' panicked at", "thread 'main' (28952) panicked at")
+    const r = await run(['trace', '--json'], { input: withBacktrace, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number; func: string }> }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([
+      { file: 'src/helper.rs', lineNo: 20, func: 'my_crate::helper' },
+      { file: 'src/main.rs', lineNo: 10, func: 'my_crate::main' },
+    ])
+  })
+
+  // CAPTURE: node v26.13.1, the `at Array.map (<anonymous>)` frame sits mid-stack; the paths are shortened to main.js. A frame with no location must not end the block: the frames after it belong to the same traceback.
+  const NODE_ANON_MID_STACK = [
+    'TypeError: boom inner',
+    '    at inner (main.js:2:9)',
+    '    at middle (main.js:5:3)',
+    '    at main (main.js:8:3)',
+    '    at Array.map (<anonymous>)',
+    '    at Object.<anonymous> (main.js:7:5)',
+    '    at Module._compile (node:internal/modules/cjs/loader:1968:14)',
+  ].join('\n')
+
+  it('keeps the frames after a Node frame with no location in the same traceback', async () => {
+    const r = await run(['trace', '--json'], { input: NODE_ANON_MID_STACK, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.exception).toBe('TypeError: boom inner')
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([
+      { file: 'main.js', lineNo: 2 },
+      { file: 'main.js', lineNo: 5 },
+      { file: 'main.js', lineNo: 8 },
+      { file: 'main.js', lineNo: 7 },
+    ])
+  })
+
+  // CAPTURE: node v26.13.1, a JSON.parse of invalid text, so the top frame is a builtin with no location; paths shortened to main.js.
+  const NODE_ANON_FIRST_FRAME = [
+    "SyntaxError: Unexpected token 'x', \"x\" is not valid JSON",
+    '    at JSON.parse (<anonymous>)',
+    '    at Object.<anonymous> (main.js:3:9)',
+    '    at Module._compile (node:internal/modules/cjs/loader:1968:14)',
+  ].join('\n')
+
+  it('reads a Node stack whose first frame has no location, keeping the error header', async () => {
+    const r = await run(['trace', '--json'], { input: NODE_ANON_FIRST_FRAME, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.exception).toBe(NODE_ANON_FIRST_FRAME.split('\n')[0])
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'main.js', lineNo: 3 }])
+  })
+
+  // FORMAT-DERIVED: the JDK Throwable.printStackTrace layout; a lambda frame reports `(<generated>)` where a source line would be. The frames after it are the caller's and must be kept.
+  const JVM_GENERATED_MID_STACK = [
+    'Exception in thread "main" java.lang.IllegalStateException: boom',
+    '\tat com.example.Inner.run(Inner.java:12)',
+    '\tat com.example.Main.lambda$main$0(<generated>)',
+    '\tat com.example.Main.main(Main.java:4)',
+  ].join('\n')
+
+  it('keeps the JVM frames after a <generated> frame in the same traceback', async () => {
+    const r = await run(['trace', '--json'], { input: JVM_GENERATED_MID_STACK, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([
+      { file: 'Inner.java', lineNo: 12 },
+      { file: 'Main.java', lineNo: 4 },
+    ])
+  })
+
+  // Guard rows: these shapes already pass; they pin that the frame-without-location fix does not change them.
+  it('keeps the .NET frames after a frame with no line number in the same traceback', async () => {
+    const dotnet = [
+      'Unhandled exception. System.InvalidOperationException: boom',
+      '   at MyApp.Inner.Run() in src/Inner.cs:line 12',
+      '   at System.Threading.Tasks.Task.Wait()',
+      '   at MyApp.Program.Main() in src/Program.cs:line 4',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: dotnet, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'src/Inner.cs', lineNo: 12 }, { file: 'src/Program.cs', lineNo: 4 }])
+  })
+
+  it('keeps the Python frames after a <string> frame in the same traceback', async () => {
+    const py = [
+      'Traceback (most recent call last):',
+      '  File "main.py", line 3, in <module>',
+      '    run()',
+      '  File "<string>", line 1, in <module>',
+      '  File "main.py", line 6, in run',
+      '    raise ValueError("boom")',
+      'ValueError: boom',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: py, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks).toHaveLength(1)
+    expect(parsed.tracebacks[0]?.exception).toBe('ValueError: boom')
+    const frames = parsed.tracebacks[0]?.frames ?? []
+    expect(frames[0]).toMatchObject({ file: 'main.py', lineNo: 3 })
+    expect(frames[frames.length - 1]).toMatchObject({ file: 'main.py', lineNo: 6 })
+  })
+
+  it('keeps the Rust frames after a std frame with no column in the same backtrace', async () => {
+    const rust = [
+      "thread 'main' panicked at src/main.rs:4:5:",
+      'boom',
+      'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace',
+      'stack backtrace:',
+      '   0: my_crate::helper',
+      '             at src/helper.rs:20:5',
+      '   1: std::panicking::begin_panic',
+      '             at /rustc/abc/library/std/src/panicking.rs:676',
+      '   2: my_crate::main',
+      '             at src/main.rs:10:5',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: rust, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'src/helper.rs', lineNo: 20 }, { file: 'src/main.rs', lineNo: 10 }])
+  })
+
+  // A dependency folder under the project root is third-party code, not a project frame; the project frame beside it is the one kept.
+  it('drops a node_modules frame under the project root from the project frames', async () => {
+    const stack = [
+      'TypeError: boom',
+      `    at lib (${path.join(tmpDir, 'node_modules', 'lib', 'index.js')}:4:2)`,
+      `    at main (${path.join(tmpDir, 'main.js')}:8:3)`,
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
+  })
+
+  it('drops a relative .venv frame from the project frames, backslash form too', async () => {
+    const py = [
+      'Traceback (most recent call last):',
+      '  File ".venv\\lib\\helper.py", line 3, in helper',
+      '  File "main.py", line 6, in run',
+      'ValueError: boom',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: py, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([6])
+  })
+
+  // A file:/// frame from outside the project is not a project frame, in the POSIX form and the Windows drive form alike.
+  it('drops file:/// frames from outside the project root, POSIX and Windows-drive forms', async () => {
+    const stack = [
+      'TypeError: boom',
+      '    at shared (file:///opt/shared/lib/helper.mjs:5:1)',
+      '    at winShared (file:///C:/opt/shared/helper.mjs:6:1)',
+      '    at main (main.mjs:8:3)',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
+  })
+
+  it('keeps a file:/// frame under the project root as a project frame', async () => {
+    const inside = pathToFileURL(path.join(tmpDir, 'main.mjs')).href
+    const stack = ['TypeError: boom', `    at main (${inside}:8:3)`].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
+  })
+
+  // A malformed file: URL is not a path we can judge, so the frame is not a project frame; the command still succeeds.
+  it('treats a malformed file:/// frame as a non-project frame without failing the command', async () => {
+    const stack = ['TypeError: boom', '    at bad (file:///%E0%A4%A:2:2)', '    at main (main.mjs:8:3)'].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
+  })
+
+  // A trace file saved as UTF-16LE with a byte-order mark is decoded, not read as UTF-8 bytes with NULs between every character.
+  it('reads a trace file saved as UTF-16LE with a byte-order mark', async () => {
+    const file = path.join(tmpDir, 'utf16_trace.txt')
+    const text = 'Traceback (most recent call last):\n  File "main.py", line 3, in <module>\n    run()\nValueError: boom\n'
+    fs.writeFileSync(file, Buffer.from(`\uFEFF${text}`, 'utf16le'))
+    const r = await run(['trace', file, '--json'], { cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'main.py', lineNo: 3 }])
+    expect(parsed.tracebacks[0]?.exception).toBe('ValueError: boom')
+  })
+
+  it('folds a log file saved as UTF-16LE with a byte-order mark', async () => {
+    const file = path.join(tmpDir, 'utf16_log.txt')
+    fs.writeFileSync(file, Buffer.from(`\uFEFF${'connecting to the cache\n'.repeat(3)}done\n`, 'utf16le'))
+    const r = await run(['logfold', file], { cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('connecting to the cache  (x3)')
+    expect(r.stdout).toContain('done')
+  })
+
   // The elision notice is a plain-text-renderer concern only; --json is frozen this cycle, so the payload must stay byte-identical to what the same input produced before the notice existed.
   it('leaves --json output unchanged when --keep truncates', async () => {
     const r = await run(['trace', '--keep', '2', '--json'], { input: SIX_PROJECT_FRAMES, cwd: tmpDir })
@@ -844,6 +1150,106 @@ describe('trace command', () => {
     expect(parsed.tracebacks[0]?.frames.some((f) => f.file === 'main.py')).toBe(true)
     expect(parsed.tracebacks[1]?.exception).toBe('Error: boom')
     expect(parsed.tracebacks[1]?.frames.some((f) => f.file === 'main.js')).toBe(true)
+  })
+})
+
+// ── trace frame classification ──────────────────────────────────────────────
+
+describe('trace frame classification', () => {
+  const pyTraceback = (...frames: string[]): string => ['Traceback (most recent call last):', ...frames, 'ValueError: boom'].join('\n')
+  const lineNosOf = (stdout: string): number[] => {
+    const parsed = JSON.parse(stdout) as { tracebacks: Array<{ frames: Array<{ lineNo: number }> }> }
+    return parsed.tracebacks[0]?.frames.map((f) => f.lineNo) ?? []
+  }
+
+  // Third-party folders inside the project root are dependency frames, while a project's own vendor/ source stays a project frame.
+  it('counts venv, site-packages, dist-packages, .tox and vendor/bundle frames under the root as third-party', async () => {
+    const input = pyTraceback(
+      '  File "venv/lib/python3.12/site-packages/requests/api.py", line 4, in get',
+      '  File "app/dist-packages/yaml/__init__.py", line 5, in load',
+      '  File ".tox/py312/lib/tool.py", line 6, in run',
+      '  File "vendor/bundle/gems/rack.py", line 7, in call',
+      '  File "src/vendor/client.py", line 8, in send',
+      '  File "main.py", line 9, in main',
+    )
+    const r = await run(['trace', '--json'], { input, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(lineNosOf(r.stdout)).toEqual([8, 9])
+  })
+
+  // A pseudo-file name such as <string> names no file, so it is never a project frame even under the root.
+  it('does not count <string>, <stdin> or <frozen ...> frames as project frames', async () => {
+    const input = pyTraceback(
+      '  File "<string>", line 1, in <module>',
+      '  File "<stdin>", line 2, in <module>',
+      '  File "<frozen importlib._bootstrap>", line 3, in _call',
+      '  File "main.py", line 9, in main',
+    )
+    const r = await run(['trace', '--json'], { input, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(lineNosOf(r.stdout)).toEqual([9])
+  })
+
+  // Rust panic headers: a drive-letter path in either slash form, a thread id, and the older form that puts the message before the path.
+  it('reads Rust panic headers with a drive-letter path, a thread id, or the message before the path', async () => {
+    const abs = path.join(tmpDir, 'src', 'main.rs')
+    const headers = [
+      `thread 'main' panicked at ${abs}:4:5:`,
+      `thread 'main' panicked at ${abs.replace(/\\/g, '/')}:4:5:`,
+      "thread 'main' (28952) panicked at src/main.rs:4:5:",
+      "thread 'main' panicked at 'explicit panic', src/main.rs:4:5",
+    ]
+    for (const header of headers) {
+      const r = await run(['trace', '--json'], { input: `${header}\nboom\n`, cwd: tmpDir })
+      expect(r.status, r.stderr).toBe(0)
+      expect(lineNosOf(r.stdout), header).toEqual([4])
+    }
+  })
+
+  // A file:/// frame prints as its local path, with percent-escapes decoded, so its symbol can be looked up.
+  it('prints a file:/// frame as its decoded local path', async () => {
+    const abs = path.join(tmpDir, 'dir with space', 'app.mjs')
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    const stack = ['TypeError: boom', `    at main (${pathToFileURL(abs).href}:8:3)`].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.file)).toEqual([abs])
+  })
+
+  // A file URL with a host part is never a local path: it is dropped, and the command succeeds without reaching a network path.
+  it('drops a file:// frame that names a host instead of a local path', async () => {
+    const stack = ['TypeError: boom', '    at shared (file://server/share/x.mjs:5:1)', '    at main (main.mjs:8:3)'].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(lineNosOf(r.stdout)).toEqual([8])
+  })
+
+  // Pipe UTF-16LE with a byte-order mark through standard input: the same bytes that the file path already decodes.
+  it('decodes a UTF-16LE trace piped through standard input', () => {
+    const text = 'Traceback (most recent call last):\n  File "main.py", line 3, in <module>\n    run()\nValueError: boom\n'
+    const res = spawnSync(process.execPath, [BUNDLE, 'trace', '--json'], {
+      cwd: tmpDir,
+      encoding: 'utf8',
+      timeout: 30000,
+      input: Buffer.from(`\uFEFF${text}`, 'utf16le'),
+    })
+    expect(res.status, res.stderr).toBe(0)
+    const parsed = JSON.parse(res.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'main.py', lineNo: 3 }])
+    expect(parsed.tracebacks[0]?.exception).toBe('ValueError: boom')
+  })
+
+  // logfold reads the same decoded text from standard input, so a UTF-16LE log piped in folds like its UTF-8 twin.
+  it('folds a UTF-16LE log piped through standard input', () => {
+    const res = spawnSync(process.execPath, [BUNDLE, 'logfold'], {
+      cwd: tmpDir,
+      encoding: 'utf8',
+      timeout: 30000,
+      input: Buffer.from('\uFEFFsame line\nsame line\n', 'utf16le'),
+    })
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toBe('same line  (x2)\n')
   })
 })
 

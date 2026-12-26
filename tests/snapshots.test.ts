@@ -93,6 +93,22 @@ describe('store and load', () => {
   })
 })
 
+describe('store refuses content that holds a secret', () => {
+  // Sample is HAND-DERIVED: a token-shaped string written for this test, not a real credential.
+  const SECRET_LINE = 'api_key = sk-abcdefghijklmnopqrstuvwxyz012345\n'
+
+  it('stores no snapshot of a file that holds a secret', () => {
+    expect(store('sess-secret-a', 'notes.md', Buffer.from(SECRET_LINE))).toBeNull()
+    expect(load('sess-secret-a', 'notes.md')).toBeNull()
+  })
+
+  it('discards an earlier clean snapshot once the file holds a secret', () => {
+    expect(store('sess-secret-b', 'notes.md', Buffer.from('clean line\n'))).not.toBeNull()
+    expect(store('sess-secret-b', 'notes.md', Buffer.from(SECRET_LINE))).toBeNull()
+    expect(load('sess-secret-b', 'notes.md')).toBeNull()
+  })
+})
+
 describe('load_kind', () => {
   it('stores and retrieves snapshot kind', () => {
     const content = Buffer.from('code')

@@ -6,7 +6,7 @@ import { spawnSync } from 'child_process'
 import { parse } from 'smol-toml'
 import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
-import { spawnResolvedSync } from './process_util.js'
+import { spawnResolvedSync, unwrapDirectHookGate } from './process_util.js'
 import { displaySafeText } from './paths.js'
 import { ISSUES_URL, PACKAGE_NAME } from './version.js'
 import { compareSemver } from './cli_upgrade.js'
@@ -26,6 +26,7 @@ import { skillOutputsDir } from './skill_cache.js'
 import { copilotCliConfigPath, copilotCliHooksDir, copilotCliScriptPath, LEGACY_HOOKS_SCRIPT_FILE, readCopilotHooksOwners } from './bridges/copilot_cli_install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
+import { GUARD_VERSION } from './hook_guard.js'
 import { claudeHookScriptPath, claudeHooksInstalledAnyScope, hookEventGaps, isInstalled, wiredClaudeHookWords } from './install.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { resolvePowerShell } from './shell.js'
@@ -372,6 +373,11 @@ export function checkCopilotHooksDirVersion(
   return notes.length > 0 ? { name, status: 'warn', message: notes.join('; ') } : null
 }
 
+/** True when a wrapper names a tg-guard-vN marker below GUARD_VERSION (a current one is not a finding). */
+function namesOlderGuardMarker(command: string): boolean {
+  return [...command.matchAll(/\btg-guard-v(\d+)\b/gi)].some((match) => Number(match[1]) < GUARD_VERSION)
+}
+
 /** Checks the installed Copilot CLI hook end-to-end: config is valid JSON with a preToolUse entry, the node binary baked into that entry's command still exists on disk (it goes stale after an nvm/fnm/volta node upgrade removes the old version -- a silent deny-all trigger, since Copilot's command hooks fail closed on a process that never launches), and running the exact command Copilot itself would run -- through a shell, the same win32 cmd.exe path Copilot uses -- against a synthetic preToolUse payload returns exit 0 and parseable JSON. Returns null (not a result) when Copilot CLI integration isn't installed: this is an opt-in feature, not a core component, so silence rather than a permanent 'warn' entry is correct for users who have never touched `--copilot`. The project scope is `<cwd>/.github/hooks`, which a cloned repository controls, so its command runs only when the created-configs ledger, kept outside the clone, records that an install on this machine wrote that config. */
 
 export function checkCopilotCli(configPath: string, scriptPath: string, scope: 'user' | 'project' = 'user', ctx?: ReadDenyContext): DoctorResult | null {
@@ -432,25 +438,6 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     }
   }
 
-  const inlineGuardEvents = Object.entries(config.hooks ?? {})
-    .filter(([, entries]) => Array.isArray(entries) && entries.some((entry) =>
-      [entry?.bash, entry?.powershell].some(
-        (command) => typeof command === 'string' && /\btg-guard-v\d+\b/i.test(command),
-      ),
-    ))
-    .map(([event]) => event)
-  if (inlineGuardEvents.length > 0) {
-    const configuredSec = config.hooks?.['preToolUse']?.[0]?.timeoutSec
-    const timeout = typeof configuredSec === 'number' && Number.isFinite(configuredSec) && configuredSec > 0
-      ? `${configuredSec}s`
-      : 'the configured'
-    return {
-      name,
-      status: 'warn',
-      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')}. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
-    }
-  }
-
   const preToolUseEntry = config.hooks?.['preToolUse']?.[0]
   const hasDirectExec =
     preToolUseEntry !== undefined &&
@@ -467,6 +454,34 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
     ?? (process.platform === 'win32' ? preToolUseEntry?.powershell : preToolUseEntry?.bash)
   const commandRunsInPowershell = preToolUseEntry?.command === undefined && process.platform === 'win32'
   const preToolUseCommand = !hasDirectExec && typeof commandValue === 'string' && commandValue !== '' ? commandValue : undefined
+  const commandWords = splitHookCommand(
+    preToolUseCommand ?? '',
+    commandRunsInPowershell ? 'powershell' : process.platform === 'win32' ? 'cmd' : 'sh',
+  )
+  // A shell pair whose native client is gone is the worse fault, so it is reported before the wrapper warning below.
+  const commandNative = parseNativeInvocation(commandWords)
+  if (commandNative !== undefined && !fs.existsSync(commandNative.bin) && resolveOnPath(commandNative.bin) === null) {
+    return missingNativeResult(name, commandNative.bin, harness, install)
+  }
+
+  const inlineGuardEvents = Object.entries(config.hooks ?? {})
+    .filter(([, entries]) => Array.isArray(entries) && entries.some((entry) =>
+      [entry?.bash, entry?.powershell].some(
+        (command) => typeof command === 'string' && namesOlderGuardMarker(command),
+      ),
+    ))
+    .map(([event]) => event)
+  if (inlineGuardEvents.length > 0) {
+    const configuredSec = config.hooks?.['preToolUse']?.[0]?.timeoutSec
+    const timeout = typeof configuredSec === 'number' && Number.isFinite(configuredSec) && configuredSec > 0
+      ? `${configuredSec}s`
+      : 'the configured'
+    return {
+      name,
+      status: 'warn',
+      message: `hook config at ${configPath} uses inline tg-guard-* PowerShell/bash wrappers for ${inlineGuardEvents.join(', ')} from an older token-goat build. On Windows, the PowerShell 2>&1 | Tee-Object wrapper can stall until Copilot's ${timeout} hook timeout. Recovery: run token-goat doctor --repair, then fully restart ${harness}.`,
+    }
+  }
   const hasNulDirectEntry = hasDirectExec && (
     directExec?.includes('\0') === true ||
     directArgs.some((arg) => arg.includes('\0'))
@@ -487,26 +502,36 @@ export function checkCopilotCli(configPath: string, scriptPath: string, scope: '
   }
 
   const directEntry = directExec === undefined ? undefined : { exec: directExec, args: directArgs }
+  const gate = directEntry === undefined ? undefined : unwrapDirectHookGate(directEntry.exec, directEntry.args)
   // A command entry's first word is the baked process.execPath (see hookCommandFor in copilot_cli_install.ts), or with the native client wired, that binary, and the baked node path is the first word after `--`. A direct exec entry already carries the same argv as separate fields.
   const words = directEntry === undefined
-    ? splitHookCommand(
-      preToolUseCommand ?? '',
-      commandRunsInPowershell ? 'powershell' : process.platform === 'win32' ? 'cmd' : 'sh',
-    )
-    : [directEntry.exec, ...directEntry.args]
+    ? commandWords
+    : gate === undefined ? [directEntry.exec, ...directEntry.args] : [gate.program, ...gate.argv]
   const native = parseNativeInvocation(words)
   if (native !== undefined && !fs.existsSync(native.bin) && resolveOnPath(native.bin) === null) {
-    return {
-      name,
-      status: 'fail',
-      message: `hook points at a native hook client binary that no longer exists (${native.bin}), so ${harness} cannot start it. Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
-    }
+    return missingNativeResult(name, native.bin, harness, install)
   }
   if (directEntry !== undefined && native === undefined && !fs.existsSync(directEntry.exec) && resolveOnPath(directEntry.exec) === null) {
     return {
       name,
       status: 'fail',
       message: `hook points at an executable that no longer exists (${directEntry.exec}). Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
+    }
+  }
+  // A gate whose program or script is gone passes every call with no hook, so the doctor names it.
+  if (gate !== undefined && native === undefined && !fs.existsSync(gate.program) && resolveOnPath(gate.program) === null) {
+    return {
+      name,
+      status: 'fail',
+      message: `hook points at a program that no longer exists (${gate.program}), so no token-goat hook runs. Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
+    }
+  }
+  const gateShim = gate?.checks === 'program-and-shim' ? gate.argv[0] : undefined
+  if (gateShim !== undefined && !fs.existsSync(gateShim)) {
+    return {
+      name,
+      status: 'fail',
+      message: `hook points at a script that no longer exists (${gateShim}), so no token-goat hook runs. Recovery: run ${fencedCommand(install)}, then fully restart ${harness}.`,
     }
   }
   const bakedExecPath = native === undefined ? (directEntry === undefined ? words[0] : undefined) : native.wrapped[0]
@@ -621,6 +646,11 @@ function hookShimFilesNamed(texts: readonly string[]): { current: boolean; legac
 /** The row for a hook shim that the hooks run but that is not on disk: every hook call dies at launch (Copilot's preToolUse fails closed on it), and nothing but an install puts the file back. */
 function missingShimResult(name: string, shimPath: string, harness: string, reinstall: string): DoctorResult {
   return { name, status: 'fail', message: `hook shim at ${shimPath} is missing, but your hooks still run it, so every hook call fails to start. Recovery: run ${fencedCommand(reinstall)} (or ${fencedCommand('token-goat doctor --repair')}), then fully restart ${harness}.` }
+}
+
+/** The row for a native hook client binary that is gone, so the hook cannot start. */
+function missingNativeResult(name: string, bin: string, harness: string, reinstall: string): DoctorResult {
+  return { name, status: 'fail', message: `hook points at a native hook client binary that no longer exists (${bin}), so ${harness} cannot start it. Recovery: run ${fencedCommand(reinstall)}, then fully restart ${harness}.` }
 }
 
 /** A denied file is reported as a warning: its text is never compared or parsed. */

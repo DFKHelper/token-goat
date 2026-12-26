@@ -385,6 +385,23 @@ Installation steps.
       expect(content).toBe('Installation steps.')
     })
 
+    // HAND-DERIVED: a level-2 heading inside a level-1 section belongs to that section, so the parent's text must run on past it.
+    it('keeps a subsection inside its parent heading instead of ending the parent at the first sub-heading', async () => {
+      const docText = `# **Setup** {#setup}
+Before the steps.
+
+## **Step one** {#step-one}
+Do the first thing.
+
+# **Next** {#next}
+Other.
+`
+      mockPerformHttpFetch.mockResolvedValueOnce(fetchResult(docText))
+
+      const content = await gdrive.getSectionContent('nested-id', 'Setup')
+      expect(content).toBe('Before the steps.\n## Step one\nDo the first thing.')
+    })
+
     it('returns null for missing section', async () => {
       const docText = `# **One** {#one}
 Content.

@@ -182,7 +182,9 @@ export function extractElixir(
     if (modM) {
       const modName = modM[1] ?? ''
       symbols.push(makeLineSymbol(filePath, modName, 'class', lineNum, stripped.slice(0, 200), undefined, lines, 'hash'))
-      moduleStack.push({ name: modName, endKeywordNeeded: true, isBlock: false, symbolIndex: symbols.length - 1 })
+      // A `, do:` one-liner has no `end` of its own, so it stays frameless like a def's `do:` form.
+      if (DO_KEYWORD_RE.test(stripped)) trackKeywordBody(symbols.length - 1, stripped)
+      else moduleStack.push({ name: modName, endKeywordNeeded: true, isBlock: false, symbolIndex: symbols.length - 1 })
       continue
     }
 

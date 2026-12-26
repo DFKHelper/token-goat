@@ -11,6 +11,7 @@ import { dataDirForHome } from '../../src/constants.js'
 import { endpointFor, readServerKey, type ServerStatus } from '../../src/hook_ipc.js'
 import { parseNativeInvocation, splitHookCommand, type HookShell } from '../../src/native_hook.js'
 import { killProcessTree } from '../../src/process_tree.js'
+import { unwrapDirectHookGate } from '../../src/process_util.js'
 import Database from '../../src/sqlite_driver.js'
 import { HARNESS_HOOK_PAYLOADS, type HookPayloadCase, type PayloadHarness } from '../fixtures/harness_hook_payloads.js'
 import { ROOT } from './bundle.js'
@@ -172,7 +173,10 @@ export function tokenGoatEntries(file: string): Entry[] {
 }
 
 export function wordsOf(e: Entry, shell: HookShell): string[] {
-  if (e.exec !== undefined) return [e.exec, ...(e.args ?? [])]
+  if (e.exec !== undefined) {
+    const gate = unwrapDirectHookGate(e.exec, e.args ?? [])
+    return gate === undefined ? [e.exec, ...(e.args ?? [])] : [gate.program, ...gate.argv]
+  }
   if (e.command === undefined) return splitHookCommand((WIN ? e.powershell : e.bash) ?? '', shell)
   return e.args !== undefined && e.args.length > 0 ? [e.command, ...e.args] : splitHookCommand(e.command, shell)
 }
@@ -275,14 +279,19 @@ export function waysFor(harness: PayloadHarness, entries: readonly Entry[]): Way
     case 'kimi':
       return [{ label: WIN ? 'spawn shell: true (cmd.exe)' : 'spawn shell: true (/bin/sh)', field: 'command', split: WIN ? 'cmd' : 'sh', run: nodeShell }]
     case 'copilot_cli':
-      return [
-        {
-          label: 'exec and args, spawned directly',
-          field: 'directExec',
-          split: 'sh',
-          run: (cmd, e) => ({ file: cmd, args: e.args ?? [] }),
-        },
-      ]
+      // An exec entry (the direct gate) runs its program; a shell-pair entry runs through the shell VS Code reads it with.
+      if (entries.some((entry) => entry.exec !== undefined))
+        return [
+          {
+            label: 'exec and args, spawned directly',
+            field: 'directExec',
+            split: 'sh',
+            run: (cmd, e) => ({ file: cmd, args: e.args ?? [] }),
+          },
+        ]
+      return WIN
+        ? [{ label: 'powershell.exe -ExecutionPolicy Bypass -NoProfile -NoLogo -Command', field: 'powershell', split: 'powershell', run: powershell('powershell.exe', ['-ExecutionPolicy', 'Bypass', '-NoProfile', '-NoLogo', '-Command']) }]
+        : [{ label: 'sh -c', field: 'bash', split: 'sh', run: sh }]
   }
 }
 
@@ -337,7 +346,7 @@ export async function driveHarness(
     expect(inv, `${way.label}: not the native form: ${cmd}`).toBeDefined()
     expect(inv!.harness).toBe(harness)
     // The paths really do carry the awkward characters, so a pass is not a pass on plain paths.
-    expect(words.some((w) => w.includes(specialFor(harness))), words.join(' | ')).toBe(true)
+    expect(words.some((w) => w.includes(path.basename(sb.home))), words.join(' | ')).toBe(true)
     const ref = await launch({ file: inv!.wrapped[0]!, args: inv!.wrapped.slice(1) }, c, sb, `ref-${harness}-${way.field}`, id)
     expect(ref.stdout.trim() !== '' || ref.exit !== 0, `the reference answered nothing: ${ref.stderr}`).toBe(true)
 
@@ -363,7 +372,7 @@ export async function driveNodeForm(sb: Sandbox, harness: PayloadHarness): Promi
   for (const way of waysFor(harness, entries)) {
     const { entry, words, cmd } = wiredFor(entries, c, way)
     expect(parseNativeInvocation(words), `${way.label}: not the Node form: ${cmd}`).toBeUndefined()
-    expect(words.some((w) => w.includes(specialFor(harness))), words.join(' | ')).toBe(true)
+    expect(words.some((w) => w.includes(path.basename(sb.home))), words.join(' | ')).toBe(true)
     const ref = await launch({ file: words[0]!, args: words.slice(1) }, c, sb, `noderef-${harness}-${way.field}`, { ...id, TOKEN_GOAT_HOOK_SERVER: '0' })
     expect(ref.stdout.trim() !== '' || ref.exit !== 0, `the reference answered nothing: ${ref.stderr}`).toBe(true)
     const run = await launch(way.run(cmd, entry), c, sb, `node-${harness}-${way.field}`, { ...id, TOKEN_GOAT_HOOK_SERVER: '0' })

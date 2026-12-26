@@ -89,7 +89,7 @@ function sectionsToHeadingSymbols(
 }
 
 // The one copy of the C# brace-scan options: registry.ts's ADAPTER_EXTRACTORS and parser.ts's sync csharp branch both read it, so a fix to how C# strings are skipped lands in both.
-export const CSHARP_SPAN_OPTS: BraceSpanOpts = { lineComment: '//', stringEscapes: 'csharp', rawStringQuotes: true, expressionBodies: true, interpolation: 'csharp' }
+export const CSHARP_SPAN_OPTS: BraceSpanOpts = { lineComment: '//', stringEscapes: 'csharp', rawStringQuotes: true, expressionBodies: true, interpolation: 'csharp', preprocessorDirectives: true }
 
 // One entry per adapter-backed `regex` row of src/language_specs.ts, required by the type: a new row without an extractor fails the type check. html/liquid keep their extra sectionsToHeadingSymbols composition inline.
 export const ADAPTER_EXTRACTORS: Record<Exclude<RegexLanguage, ParserRegexLanguage>, SymbolExtractor> = {

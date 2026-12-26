@@ -555,12 +555,21 @@ function pruneOldBackups(p: string): void {
   const excess = backups.length - MAX_BACKUPS_PER_FILE
   for (const stalePath of backups.slice(0, Math.max(0, excess))) {
     try {
-      removeFileInScope(stalePath)
-      // Keep the ledger in step: a backup this pruned is gone, and a stale entry for it would otherwise sit there forever pointing at nothing.
-      forgetCreatedBackup(stalePath)
+      // A false return also means a failed delete, so the entry stays until a later prune or uninstall can remove the file.
+      if (removeFileInScope(stalePath) || !leftBehind(stalePath)) forgetCreatedBackup(stalePath)
     } catch {
       // Best-effort cleanup; a failed unlink here shouldn't fail the caller's backup.
     }
+  }
+}
+
+/** True unless `p` is verifiably absent (ENOENT), so a backup that could not be deleted keeps its ledger record. */
+function leftBehind(p: string): boolean {
+  try {
+    lstatSync(p)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
   }
 }
 
@@ -622,9 +631,10 @@ function lockHolderAlive(token: string): boolean {
   }
 }
 
-/** Whether the lock file at `lockPath` was left by a holder that crashed: older than `staleMs` with its holder gone, or older than LOCK_LIVE_HOLDER_MAX_MS whoever holds it. Throws what statSync or readFileSync throws. */
+/** Whether the lock file at `lockPath` was left by a holder that crashed: older than `staleMs` with its holder gone, or older than LOCK_LIVE_HOLDER_MAX_MS whoever holds it. A lock dated more than `staleMs` in the future has no age to judge by, so only its holder counts. Throws what statSync or readFileSync throws. */
 function lockAbandoned(lockPath: string, staleMs: number): boolean {
   const age = Date.now() - statSync(lockPath).mtimeMs
+  if (age < -staleMs) return !lockHolderAlive(readFileSync(lockPath, 'utf8'))
   return age > staleMs && (age > Math.max(staleMs, LOCK_LIVE_HOLDER_MAX_MS) || !lockHolderAlive(readFileSync(lockPath, 'utf8')))
 }
 

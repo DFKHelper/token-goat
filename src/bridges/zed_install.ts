@@ -8,7 +8,7 @@ import { hasCreatedConfig, recordCreatedBy, removeCreatedBackups, removeCreatedT
 import { bundledCliPath, dropEmptyServers, hasManagedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
 import { atomicWriteBytes, backupFile, removeFileInScope, writeConfigText, writeIfDifferent } from '../util.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
-import { installNodePath } from '../process_util.js'
+import { batchShimBody, installNodePath } from '../process_util.js'
 
 const CONTEXT_SERVERS_KEY = 'context_servers'
 const TOKEN_GOAT_ENTRY_KEY = 'token-goat'
@@ -43,7 +43,7 @@ function buildShimScript(): string {
   const nodePath = installNodePath()
   const cliPath = bundledCliPath()
   if (process.platform === 'win32') {
-    return `@echo off\r\n"${nodePath}" "${cliPath}" mcp-serve\r\n`
+    return `@echo off\r\n${batchShimBody(`"${nodePath}" "${cliPath}" mcp-serve`, 'none')}`
   }
   return `#!/bin/sh\nexec "${nodePath}" "${cliPath}" mcp-serve\n`
 }

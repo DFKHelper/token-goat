@@ -423,18 +423,12 @@ export function runConfigGet(opts: ConfigGetOptions): number {
 
   if (ext === '.json' || ext === '.jsonc') {
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let obj: any = parseJsonOrJsonc(text)
-      for (const part of opts.key.split('.')) {
-        if (typeof obj !== 'object' || obj === null) {
-          emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
-          return 1
-        }
-        obj = obj[part]
-        if (obj === undefined) {
-          emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
-          return 1
-        }
+      // A key holding a dot is one part, as in TOML and YAML, and an array element is still reached by its index.
+      const parts = opts.key.split('.').map((name) => ({ name, joinable: true }))
+      const obj = resolveConfigKey(parseJsonOrJsonc(text), parts, true)
+      if (obj === undefined) {
+        emitErr(formatCommandError(`Key ${echoedValue(opts.key)} not found in ${echoedValue(opts.file)}`))
+        return 1
       }
       emit(redactReadJson(obj, 0, leafKey))
       return 0
@@ -534,15 +528,15 @@ function tomlProbePath(key: string, value: number): string[] | null {
 }
 
 /** Resolve a dotted `key` against parsed TOML or YAML, trying longer runs of unquoted parts as one key so a quoted key containing a dot still resolves from its unquoted spelling; a quoted part is never merged with its neighbours. */
-function resolveConfigKey(node: unknown, parts: readonly TomlKeyPart[]): unknown {
+function resolveConfigKey(node: unknown, parts: readonly TomlKeyPart[], indexArrays = false): unknown {
   if (parts.length === 0) return node
-  if (typeof node !== 'object' || node === null || Array.isArray(node) || node instanceof Date) return undefined
+  if (typeof node !== 'object' || node === null || (Array.isArray(node) && !indexArrays) || node instanceof Date) return undefined
   const table = node as Record<string, unknown>
   for (let n = 1; n <= parts.length; n++) {
     if (n > 1 && !((parts[0] as TomlKeyPart).joinable && (parts[n - 1] as TomlKeyPart).joinable)) break
     const head = parts.slice(0, n).map((p) => p.name).join('.')
     if (!Object.hasOwn(table, head)) continue
-    const found = resolveConfigKey(table[head], parts.slice(n))
+    const found = resolveConfigKey(table[head], parts.slice(n), indexArrays)
     if (found !== undefined) return found
   }
   return undefined
@@ -602,6 +596,21 @@ export interface ImportsExportsOptions {
   json?: boolean
   projectRoot?: string
   grep?: string
+  jsonSink?: (rows: unknown) => void // multi-file --json collects each file's rows instead of printing them
+}
+
+function runPerFileJson(files: string[], run: (file: string, sink: (rows: unknown) => void) => number): number {
+  const docs: Record<string, unknown> = {}
+  let anyOk = false
+  for (const file of files) {
+    let rows: unknown = []
+    if (run(file, (value) => { rows = value }) === 0) {
+      anyOk = true
+      docs[file] = rows
+    }
+  }
+  emit(displaySafeJson(docs))
+  return anyOk ? 0 : 1
 }
 
 function runPerFileEmitting(files: string[], label: string, run: (file: string) => number): number {
@@ -616,6 +625,9 @@ function runPerFileEmitting(files: string[], label: string, run: (file: string) 
 
 export function runExports(opts: ImportsExportsOptions): number {
   const multiFiles = opts.file.split(',').map((f) => f.trim()).filter(Boolean)
+  if (multiFiles.length > 1 && opts.json === true) {
+    return runPerFileJson(multiFiles, (file, sink) => runExports({ ...opts, file, jsonSink: sink }))
+  }
   if (multiFiles.length > 1) return runPerFileEmitting(multiFiles, 'Exports', (file) => runExports({ ...opts, file }))
 
   const confined = fileConfinementRefusal('This file', opts.file, opts.projectRoot)
@@ -625,7 +637,10 @@ export function runExports(opts: ImportsExportsOptions): number {
   }
 
   const diskPath = resolveAgainstProjectRoot(opts.file, opts.projectRoot)
-  const symbols = querySymbols({ filePath: resolveSpecPath(diskPath), limit: -1 })
+  const specPath = resolveSpecPath(diskPath)
+  healStaleIndex(specPath)
+  const symbols = querySymbols({ filePath: specPath, limit: -1 })
+  warnIfFilesStale([specPath], 'exports')
   const kindOf = (name: string): string => symbols.find((s: SymbolEntry) => s.name === name)?.kind ?? 'export'
   const locOf = (name: string): { lineStart: number; lineEnd: number } | null => {
     const s = symbols.find((sym: SymbolEntry) => sym.name === name)
@@ -652,6 +667,10 @@ export function runExports(opts: ImportsExportsOptions): number {
   }
 
   if (names.length === 0) {
+    if (opts.jsonSink !== undefined) {
+      opts.jsonSink([])
+      return 0
+    }
     emit(`No exported symbols found in ${echoedValue(opts.file)}`)
     return 0
   }
@@ -664,7 +683,8 @@ export function runExports(opts: ImportsExportsOptions): number {
   if (filteredNames.length === 0) {
     if (opts.json === true) {
       const jsonText = displaySafeJson([])
-      emit(jsonText)
+      if (opts.jsonSink !== undefined) opts.jsonSink([])
+      else emit(jsonText)
       recordReadStat('exports', fullSourceBytes, jsonText, opts.file)
       return 0
     }
@@ -675,12 +695,13 @@ export function runExports(opts: ImportsExportsOptions): number {
   }
 
   if (opts.json === true) {
-    const jsonText = displaySafeJson(
-      filteredNames.map((n) => {
-        const loc = locOf(n)
-        return { name: redactReadText(n), kind: kindOf(n), lineStart: loc?.lineStart ?? null, lineEnd: loc?.lineEnd ?? null }
-      }))
-    emit(jsonText)
+    const rows = filteredNames.map((n) => {
+      const loc = locOf(n)
+      return { name: redactReadText(n), kind: kindOf(n), lineStart: loc?.lineStart ?? null, lineEnd: loc?.lineEnd ?? null }
+    })
+    const jsonText = displaySafeJson(rows)
+    if (opts.jsonSink !== undefined) opts.jsonSink(rows)
+    else emit(jsonText)
     recordReadStat('exports', fullSourceBytes, jsonText, opts.file)
     return 0
   }
@@ -699,6 +720,9 @@ export function runExports(opts: ImportsExportsOptions): number {
 
 export function runImports(opts: ImportsExportsOptions): number {
   const multiFiles = opts.file.split(',').map((f) => f.trim()).filter(Boolean)
+  if (multiFiles.length > 1 && opts.json === true) {
+    return runPerFileJson(multiFiles, (file, sink) => runImports({ ...opts, file, jsonSink: sink }))
+  }
   if (multiFiles.length > 1) return runPerFileEmitting(multiFiles, 'Imports', (file) => runImports({ ...opts, file }))
 
   const diskPath = resolveAgainstProjectRoot(opts.file, opts.projectRoot)
@@ -710,6 +734,10 @@ export function runImports(opts: ImportsExportsOptions): number {
   const imports = extractImports(text, importsExtensionFor(opts.file)).map(redactReadText)
 
   if (imports.length === 0) {
+    if (opts.jsonSink !== undefined) {
+      opts.jsonSink({ items: [], truncated: false, totalCount: 0 })
+      return 0
+    }
     emit(`No imports found in ${echoedValue(opts.file)}`)
     return 0
   }
@@ -721,8 +749,10 @@ export function runImports(opts: ImportsExportsOptions): number {
 
   if (filteredImports.length === 0) {
     if (opts.json === true) {
-      const jsonText = displaySafeJson({ items: [], truncated: false, totalCount: 0 })
-      emit(jsonText)
+      const doc = { items: [], truncated: false, totalCount: 0 }
+      const jsonText = displaySafeJson(doc)
+      if (opts.jsonSink !== undefined) opts.jsonSink(doc)
+      else emit(jsonText)
       recordReadStat('imports', fullSourceBytes, jsonText, opts.file)
       return 0
     }
@@ -734,8 +764,10 @@ export function runImports(opts: ImportsExportsOptions): number {
 
   if (opts.json === true) {
     const capped = guardJsonRows(filteredImports)
-    const jsonText = displaySafeJson({ items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount })
-    emit(jsonText)
+    const doc = { items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount }
+    const jsonText = displaySafeJson(doc)
+    if (opts.jsonSink !== undefined) opts.jsonSink(doc)
+    else emit(jsonText)
     recordReadStat('imports', fullSourceBytes, jsonText, opts.file)
     return 0
   }

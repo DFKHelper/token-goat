@@ -3490,6 +3490,24 @@ end
     expect(symbols.find((s) => s.name === 'after_fn')?.parent).toBe('Helpers')
   })
 
+  it('does not leave a frame open for a defmodule written with a do: keyword, so a later top-level def has no parent (HAND-DERIVED: a one-line `defmodule X, do: nil` has no `end` of its own)', () => {
+    const content = `defmodule Config, do: nil
+
+defmodule Holder do
+  def run(x) do
+    x
+  end
+end
+
+def later(y) do
+  y
+end
+`
+    const { symbols } = extractElixir(content, 'config.ex')
+    expect(symbols.find((s) => s.name === 'later')?.parent).toBe('')
+    expect(symbols.find((s) => s.name === 'run')?.parent).toBe('Holder')
+  })
+
   it('closes an inline fn block whose `end` is followed by a closing paren, not just whitespace (FORMAT-DERIVED: `Enum.map(list, fn x -> ... end)` is the documented style for passing an anonymous function as the last argument of a call, per Elixir\'s Enum/Kernel.SpecialForms docs)', () => {
     // Regression: the old `end`-detection only matched `end` alone or `end` followed by whitespace, so a `fn ... end)` closer (no space before the paren) matched neither and its block frame was never popped. The NEXT real `end` in the file (closing the enclosing `process` def) was consumed to close that stray frame instead, so `process` itself never closed and its span ballooned to swallow `after_fn` below it, also misattributing `after_fn`'s parent.
     const content = `defmodule Helpers do
@@ -4302,6 +4320,13 @@ triple = \\(x) x * 3
     const { symbols } = extractR(content, 'method.R')
     expect(symbols.map((s) => s.name)).toContain('f')
   })
+
+  it('extracts an S4 method defined on the `[` operator, which the identifier-only name pattern dropped', () => {
+    // HAND-DERIVED: setMethod takes the generic as a string, and `[` is written as that string.
+    const content = `setMethod("[", "MyClass", function(x, i, ...) x)\n`
+    const { symbols } = extractR(content, 'method.R')
+    expect(symbols.map((s) => s.name)).toContain('[')
+  })
 })
 
 // --------------------------------------------------------------------------- GraphQL ---------------------------------------------------------------------------
@@ -4415,6 +4440,16 @@ type User {
     const stripped = stripHashComments(content)
     expect(stripped.length).toBe(content.length)
     expect(stripped).toMatch(/^type Foo \{ id: ID! \} +\n$/)
+  })
+
+  it('stripHashComments blanks a `#` outside any string, and only that one, with rows written by hand', () => {
+    // Hand-derived rows: a `#` is a comment only when no quote is open before it; `\` escapes only inside a string.
+    expect(stripHashComments('a "x # y" # z')).toBe('a "x # y"' + ' '.repeat(4))
+    expect(stripHashComments('"don\'t" # c')).toBe('"don\'t"' + ' '.repeat(4))
+    expect(stripHashComments('"a\\" # b" # c')).toBe('"a\\" # b"' + ' '.repeat(4))
+    expect(stripHashComments('a\\ # c')).toBe('a\\ ' + ' '.repeat(3))
+    expect(stripHashComments('x "' + '#'.repeat(3000))).toBe('x "' + '#'.repeat(3000))
+    expect(stripHashComments('x "' + '#'.repeat(3000) + '" # end')).toBe('x "' + '#'.repeat(3000) + '"' + ' '.repeat(6))
   })
 
   it('does not register a phantom symbol from a declaration-like line inside a """..."""` block description', () => {
@@ -6166,6 +6201,26 @@ locals {
 
   it('returns an empty array for empty input', () => {
     expect(extractTerraform('', 'empty.tf')).toHaveLength(0)
+  })
+
+  it('a # or // comment that holds /* does not hide the blocks after it, and // inside a string is not a comment', () => {
+    // HAND-DERIVED from the HCL spec: `#` and `//` run to the end of their line, so the `/*` in them opens nothing; `//` inside a quoted string is data.
+    const content = [
+      '# Allow arn:aws:s3:::my-bucket/*',
+      'resource "aws_s3_bucket" "logs" {',
+      '  bucket = "logs-bucket"',
+      '}',
+      '// tail /* note',
+      'variable "region" {',
+      '  default = "us-east-1"',
+      '}',
+      'module "net" {',
+      '  source = "git::https://example.com/net.git//modules/vpc"',
+      '}',
+      '',
+    ].join('\n')
+    const names = extractTerraform(content, 'main.tf').map((s) => s.name).sort()
+    expect(names).toEqual(['aws_s3_bucket.logs', 'module.net', 'var.region'])
   })
 
   it('extracts the unlabeled terraform {} settings block (regression: it was invisible to symbol/outline/skeleton, unlike its locals {} sibling)', () => {

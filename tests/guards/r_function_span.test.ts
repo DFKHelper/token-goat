@@ -235,3 +235,16 @@ describe('reading an R function through the built binary', () => {
     expect(r.out, 'an unbraced function swallowed the code after it').not.toContain('scale_values')
   })
 })
+
+describe('an unclosed parameter list does not move the spans of the functions around it', () => {
+  // HAND-DERIVED from the R grammar: `f <- function(a, b` never closes, so that signature has no braced body and stays one line; `tail` below is a complete braced function after them.
+  it('each unclosed signature is its own one-line symbol, and a braced function after them keeps its body', () => {
+    const unclosed = Array.from({ length: 50 }, (_, i) => `f${i} <- function(a, b`)
+    const src = [...unclosed, 'tail <- function(x) {', '  x + 1', '}', ''].join('\n')
+    const r = extractR(src, 'x.R')
+    expect(r.symbols.filter((s) => s.name.startsWith('f')).map((s) => [s.lineStart, s.lineEnd])).toEqual(
+      unclosed.map((_, i) => [i + 1, i + 1]),
+    )
+    expect(symbolNamed(src, 'tail')).toEqual({ lineStart: 51, lineEnd: 53 })
+  })
+})

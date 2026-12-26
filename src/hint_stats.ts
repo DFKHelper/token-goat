@@ -9,6 +9,7 @@ import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.j
 import { passOutput } from './hooks_common.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import type { HookOutput } from './types.js'
+import { normalizePathForwardSlash } from './util.js'
 
 export const HINT_CATEGORIES = [
   'bash_redirect',
@@ -207,11 +208,11 @@ export function applyHintTracking(event: HookEvent, output: HookOutput, classify
       return passOutput()
     }
     // Probe occasion: let it through and log it exactly like a normal (non-suppressed) emission -- see the module doc comment for why the streak is deliberately NOT reset here.
-    logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length)
+    logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length, toolUseIdOf(event))
     return output
   }
   resetSuppressionStreak(category)
-  logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length)
+  logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length, toolUseIdOf(event))
   return output
 }
 
@@ -230,7 +231,7 @@ export function logSuppressedDetection(category: HintCategory, sessionId: string
   }
 }
 
-export function logHintEmission(category: HintCategory, sessionId: string, correlator: string | null, compensateSelfResolve = false, bytesEmitted: number | null = null): void {
+export function logHintEmission(category: HintCategory, sessionId: string, correlator: string | null, compensateSelfResolve = false, bytesEmitted: number | null = null, toolCallId: string | null = null): void {
   try {
     const db = getDb(globalDbPath())
     // A self-scored category waits for its emitter's verdict instead of a correlator.
@@ -239,8 +240,8 @@ export function logHintEmission(category: HintCategory, sessionId: string, corre
     // A row with no correlator names nothing a later command could match, so no verdict about it is ever observed. It used to be booked as a failure here, except in a suppression category where it was booked as a success instead -- two opposite fabrications, both averaged into a measured rate. It is now marked unobservable and left at acted_on=0, which the efficacy queries skip entirely rather than read; see the hint_emissions.observable schema comment in db.ts.
     const window = ACTED_ON_WINDOW + (compensateSelfResolve ? 1 : 0)
     db.prepare(
-      `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, text_revision)
-       VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, @resolved, 0, @callsRemaining, @bytesEmitted, @observable, @textRevision)`,
+      `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, text_revision, tool_call_id)
+       VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, @resolved, 0, @callsRemaining, @bytesEmitted, @observable, @textRevision, @toolCallId)`,
     ).run({
       category,
       sessionId,
@@ -252,6 +253,7 @@ export function logHintEmission(category: HintCategory, sessionId: string, corre
       bytesEmitted,
       observable: observable ? 1 : 0,
       textRevision: HINT_TEXT_REVISIONS[category],
+      toolCallId,
     })
   } catch {
     // Fail-soft: a hint-tracking failure must never block the hint (or the tool call) it accompanies.
@@ -303,11 +305,28 @@ function eventTargetText(event: HookEvent): string {
   return ''
 }
 
-/** True when this event re-reads the very path a suppression hint just said was already in hand, by a route that costs the full file. A token-goat invocation is excluded: taking the surgical route is following the hint, not defying it. */
-function isDefiance(correlator: string, target: string): boolean {
+/** Fold every drive-letter path token inside a shell command with normalizePathForwardSlash, so `cat C:/x` and `cat C:\x` both read as `c:/x`. */
+function foldPathTokens(command: string): string {
+  // A quoted path folds whole, spaces included; a bare one still ends at the first space.
+  return command.replace(/(["'])([A-Za-z]:[\\/][^"'\r\n]*)\1|(^|[\s'"=(])([A-Za-z]:[\\/][^\s'"]*)/g, (_m, quote: string | undefined, quoted: string | undefined, pre: string | undefined, bare: string | undefined) => {
+    if (quote !== undefined) return quote + normalizePathForwardSlash(quoted ?? '') + quote
+    return (pre ?? '') + normalizePathForwardSlash(bare ?? '')
+  })
+}
+
+/** The Claude Code tool_use_id on this event, or null; Copilot CLI and the other hosts send none. */
+function toolUseIdOf(event: HookEvent): string | null {
+  const id = event.raw['tool_use_id']
+  return typeof id === 'string' && id !== '' ? id : null
+}
+
+/** True when this event re-reads the very path a suppression hint just said was already in hand, by a route that costs the full file. Only a Read or a Bash command counts: an Edit or Write of that path is not a re-read. Both sides go through normalizePathForwardSlash, so `C:\x` from the host and `c:/x` stored by the hint match. A token-goat invocation is excluded: taking the surgical route is following the hint, not defying it. */
+function isDefiance(event: HookEvent, correlator: string): boolean {
+  if (event.toolName !== 'Read' && event.toolName !== 'Bash') return false
+  const target = event.toolName === 'Bash' ? foldPathTokens(eventTargetText(event)) : normalizePathForwardSlash(eventTargetText(event))
   if (target === '') return false
   if (TOKEN_GOAT_INVOCATION_RE.test(target)) return false
-  return splitCorrelators(correlator).some((c) => commandMentionsCorrelator(target, c))
+  return splitCorrelators(correlator).some((c) => commandMentionsCorrelator(target, normalizePathForwardSlash(c)))
 }
 
 /** True when a subsequent Bash `command` honestly demonstrates the agent followed this specific hint's pointer: it invokes token-goat AND mentions any one of the correlators the hint carried (see {@link joinCorrelators} for why a row can carry several). */
@@ -323,10 +342,10 @@ export function resolvePendingHintsForEvent(event: HookEvent): void {
   try {
     const db = getDb(globalDbPath())
     const command = event.toolName === 'Bash' && typeof event.toolInput['command'] === 'string' ? event.toolInput['command'] : ''
-    const target = eventTargetText(event)
+    const toolUseId = toolUseIdOf(event)
     const pending = db
-      .prepare(`SELECT id, category, correlator, calls_remaining FROM hint_emissions WHERE session_id = ? AND resolved = 0`)
-      .all(event.sessionId) as Array<{ id: number; category: string; correlator: string | null; calls_remaining: number }>
+      .prepare(`SELECT id, category, correlator, calls_remaining, tool_call_id FROM hint_emissions WHERE session_id = ? AND resolved = 0`)
+      .all(event.sessionId) as Array<{ id: number; category: string; correlator: string | null; calls_remaining: number; tool_call_id: string | null }>
 
     for (const row of pending) {
       if (isHintCategory(row.category) && SELF_SCORED_HINT_CATEGORIES.has(row.category)) continue
@@ -336,8 +355,9 @@ export function resolvePendingHintsForEvent(event: HookEvent): void {
         continue
       }
       if (isSuppressionCategory(row.category)) {
-        // Inverted polarity: a re-read of the named path is the only thing that counts against this hint. Anything else -- including the window simply running out because the agent read nothing -- is the compliance the hint asked for.
-        if (isDefiance(row.correlator, target)) {
+        // Inverted polarity: a re-read of the named path is the only thing that counts against this hint. Anything else -- including the window simply running out because the agent read nothing -- is the compliance the hint asked for. A row with a tool_call_id matches only its own post event, so a refused call (no post event) leaves its next re-read counted; an id-less row (Copilot CLI) still at its pre-emitted window has seen no event yet, so this is its own post event.
+        const ownPostEvent = row.tool_call_id !== null && toolUseId !== null ? toolUseId === row.tool_call_id : row.calls_remaining === ACTED_ON_WINDOW + 1
+        if (!ownPostEvent && isDefiance(event, row.correlator)) {
           db.prepare(`UPDATE hint_emissions SET acted_on = 0, resolved = 1 WHERE id = ?`).run(row.id)
           continue
         }

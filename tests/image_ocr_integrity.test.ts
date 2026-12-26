@@ -182,7 +182,7 @@ describe('the child script the engine actually receives', () => {
     expect(recorded.lang).toBe('eng')
   })
 
-  it('passes the pinned langPath for opt-in languages like French and Spanish', async () => {
+  it("passes English's pinned langPath to the worker for opt-in languages like French and Spanish", async () => {
     // ocrImage fetches an absent opt-in language model from the CDN before it starts the engine, which this claim never needs: the pin comes from the child script, not from the download. A model already in the cache is not fetched, so each one is seeded (HAND-DERIVED bytes, with the pinned digest pointed at them for this test only) and a fetch fails the test at once instead of waiting on a network.
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('the language model must come from the seeded cache, not the network'))
     const pinned = { ...OCR_LANG_HASHES }
@@ -204,7 +204,8 @@ describe('the child script the engine actually receives', () => {
           oem: number
           options: { cachePath?: string; langPath?: string }
         }
-        expect(recorded.options.langPath).toBe(SUPPORTED_OCR_LANGS[lang].langPath)
+        // The worker requests English too, so its langPath is English's pinned path; the opt-in model is cached from its own path, asserted below.
+        expect(recorded.options.langPath).toBe(OCR_LANG_PATH)
         expect(recorded.oem).toBe(1)
         expect(recorded.lang).toBe(`eng+${lang}`)
       }
@@ -213,6 +214,23 @@ describe('the child script the engine actually receives', () => {
       Object.assign(OCR_LANG_HASHES, pinned)
       fetchSpy.mockRestore()
       for (const lang of ['fra', 'spa']) fs.rmSync(path.join(tokenGoatHome(), 'ocr-cache', `${lang}.traineddata`), { force: true })
+    }
+  })
+
+  it("downloads an absent opt-in language from its own pinned address, never English's", async () => {
+    // FORMAT-DERIVED: the expected address is the pin in src/ocr_hashes.ts (ocrLangPath) plus the file name, written here as a literal so the test does not call the code it checks.
+    const expected = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/fra@1.0.0/4.0.0_best_int/fra.traineddata.gz'
+    fs.rmSync(path.join(tokenGoatHome(), 'ocr-cache', 'fra.traineddata'), { force: true })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }))
+    try {
+      setTesseractEntryForTesting(writeRecordingStub(path.join(TMP, `opts-fra-absent-${Math.random().toString(36).slice(2)}.json`)))
+
+      const result = await ocrImage(Buffer.from('image bytes'), 'fra')
+
+      expect(result).toBeNull()
+      expect(fetchSpy).toHaveBeenCalledWith(expected)
+    } finally {
+      fetchSpy.mockRestore()
     }
   })
 })

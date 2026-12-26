@@ -238,3 +238,13 @@ describe('language detection and collision routing through the real entry points
     expect(extractImports(fixture('Sample.erl'), '.erl')).toEqual(['sample.hrl', 'kernel/include/file.hrl', 'lists'])
   })
 })
+
+describe('OTP 27 triple-quoted strings', () => {
+  // FORMAT-DERIVED: OTP 27 release notes, triple-quoted strings (closing """ on its own line); cited from memory, not re-read this run.
+  it('a quote and a full stop inside a """ string do not end the form or hide the next function', () => {
+    const src = ['-module(docs).', '-export([doc/0, later/0]).', 'doc() -> """', '  Say "hi. Then stop.', '  """.', 'later() -> ok.', ''].join('\n')
+    const names = extractErlang(src, 'docs.erl').symbols.map((s) => s.name)
+    expect(names).toContain('doc')
+    expect(names).toContain('later')
+  })
+})

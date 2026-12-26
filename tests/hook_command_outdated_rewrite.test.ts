@@ -214,8 +214,9 @@ describe('hook entries an older build wrote are rewritten by a reinstall', () =>
     for (const [event, entries] of Object.entries(after.hooks)) {
       expect(entries).toHaveLength(1)
       expect(entries[0]!.type).toBe('command')
-      expect(entries[0]!.exec).toBe(process.execPath)
-      expect(entries[0]!.args).toEqual([copilotCliScriptPath(), event, entry()])
+      expect(entries[0]!.exec).toMatch(process.platform === 'win32' ? /cmd\.exe$/i : /\/bin\/sh$/)
+      const at = entries[0]!.args.lastIndexOf(process.execPath)
+      expect(entries[0]!.args.slice(at, at + 4)).toEqual([process.execPath, copilotCliScriptPath(), event, entry()])
       expect(entries[0]!.bash).toBeUndefined()
       expect(entries[0]!.powershell).toBeUndefined()
     }

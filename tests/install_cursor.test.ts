@@ -171,6 +171,17 @@ describe('Cursor install refuses to clobber a foreign token-goat entry', () => {
   })
 })
 
+describe('Cursor recognises its own entry after the Node path has changed', () => {
+  it('still refuses an entry whose script is not token-goat', () => {
+    const mcpPath = cursorMcpPath()
+    fs.mkdirSync(path.dirname(mcpPath), { recursive: true })
+    const foreign = { command: path.join(fakeHome, 'older-node', 'node'), args: [path.join(fakeHome, 'other', 'server.mjs'), 'mcp-serve'] }
+    fs.writeFileSync(mcpPath, JSON.stringify({ mcpServers: { 'token-goat': foreign } }, null, 2) + '\n')
+
+    expect(() => installCursor()).toThrow(/token-goat did not write/)
+  })
+})
+
 describe('Cursor recognises an entry an earlier release wrote with a device-prefixed node path', () => {
   let origExecPath: string
 
@@ -204,13 +215,14 @@ describe('Cursor recognises an entry an earlier release wrote with a device-pref
     expect(isCursorInstalled()).toBe(false)
   })
 
-  it('still refuses a different plain node path as foreign, leaving the file unchanged', () => {
+  it('rewrites a different plain node path that runs token-goat\'s own script, instead of refusing it as foreign', () => {
+    // Behavior change: this used to refuse, which stranded every entry after a node upgrade or move.
     const mcpPath = cursorMcpPath()
     fs.mkdirSync(path.dirname(mcpPath), { recursive: true })
     const before = JSON.stringify({ mcpServers: { 'token-goat': { command: 'C:\\other\\node.exe', args: cursorManagedServer().args } } }, null, 2) + '\n'
     fs.writeFileSync(mcpPath, before)
 
-    expect(() => installCursor()).toThrow(/already has a "token-goat" MCP server entry/)
-    expect(fs.readFileSync(mcpPath, 'utf8')).toBe(before)
+    expect(() => installCursor()).not.toThrow()
+    expect(JSON.parse(fs.readFileSync(mcpPath, 'utf8')).mcpServers['token-goat'].command).toBe(cursorManagedServer().command)
   })
 })

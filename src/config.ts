@@ -49,7 +49,7 @@ import type {
   CodeCompressConfig,
   SessionBriefConfig,
 } from './config_types.js'
-import { getDefaultConfig } from './config_defaults.js'
+import { defaultConfig, getDefaultConfig, RETIRED_CONFIG_KEYS } from './config_defaults.js'
 import {
   stripLockedProjectKeys,
   setLastProjectConfigLockedKeys,
@@ -487,6 +487,15 @@ export function globalValueRejection(key: string, rawValue: unknown, persistedCf
 }
 
 // --------------------------------------------------------------------------- load / save ---------------------------------------------------------------------------
+
+/** The config `load` returns, or the built-in defaults when it throws, so a redaction or fence on a hook path still runs. */
+export function loadConfigOrDefaults(load: () => Config): Config {
+  try {
+    return load()
+  } catch {
+    return defaultConfig()
+  }
+}
 
 export function loadConfig(projectRoot?: string): Config {
   const p = configPath()
@@ -1086,6 +1095,22 @@ function sparsifyAgainstDefaults(data: Record<string, unknown>, defaults: Record
   return out
 }
 
+/** Copy every raw entry that `data` does not model (an unknown key or section) into `data`, so a save keeps what this build does not understand; retired keys are dropped, not carried. */
+function carryUnmodeledEntries(data: Record<string, unknown>, raw: Record<string, unknown>, prefix = ''): void {
+  for (const [k, v] of Object.entries(raw)) {
+    const dotted = prefix === '' ? k : `${prefix}.${k}`
+    if (RETIRED_CONFIG_KEYS.has(dotted)) continue
+    const modeled: unknown = Object.prototype.hasOwnProperty.call(data, k) ? data[k] : undefined
+    if (isPlainObject(v) && (modeled === undefined || isPlainObject(modeled))) {
+      const target = isPlainObject(modeled) ? modeled : {}
+      carryUnmodeledEntries(target, v, dotted)
+      if (modeled === undefined && Object.keys(target).length > 0) data[k] = target
+      continue
+    }
+    if (modeled === undefined) data[k] = v
+  }
+}
+
 /** Persist `config` sparsely: only values that differ from the defaults, that the existing config.toml already spells out, or that the caller names in `explicitKeys` (dotted, e.g. the key a `config set` just wrote) are written. */
 export function saveConfig(config: Config, explicitKeys: readonly string[] = []): void {
   const ca = config.compact_assist
@@ -1289,7 +1314,9 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
     },
   }
 
-  const toml = stringify(sparsifyAgainstDefaults(data as unknown as Record<string, unknown>, buildPersistedConfig({}) as unknown as Record<string, unknown>, readConfigToml(configPath()).raw, new Set(explicitKeys)))
+  const existing = readConfigToml(configPath()).raw
+  carryUnmodeledEntries(data as unknown as Record<string, unknown>, existing)
+  const toml = stringify(sparsifyAgainstDefaults(data as unknown as Record<string, unknown>, buildPersistedConfig({}) as unknown as Record<string, unknown>, existing, new Set(explicitKeys)))
   atomicWriteText(configPath(), toml)
   _cached = null
 }

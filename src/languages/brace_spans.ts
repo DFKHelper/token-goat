@@ -4,6 +4,9 @@ import type { SymbolEntry } from '../parser_types.js'
 import { buildLineIndex, closingQuoteRunEnd, lineTextAt, matchRRawOpener, offsetToLine, scalaCharLiteralLength, stripMultilineStringSpan, type MultilineStringLang, type MultilineStringState, type QuoteRunClose } from './common.js'
 
 /** Find the line of the closing brace that matches the `{` at `openBraceIndex`, by walking forward from that offset and tracking brace depth. Used by adapters (proto_idx, terraform_idx) whose blocks can nest arbitrarily (a message can contain another message, a resource can contain a lifecycle block, ...), where the shared assignFlatEndLines/propagateEndLinesToSymbols flat "ends where the next section starts" propagation is wrong: an outer block's end gets truncated to right before its first nested child, and an innermost/last-in-file nested block over-extends to EOF instead of stopping at its own closing brace. Since each caller's regex ends with `\{`, the opening brace's offset is already known, making a true matching-brace walk possible. Tracks single/double-quoted string literals (backslash-escape aware) so a brace character inside a quoted value (e.g. `default = "{}"`, `option (x) = "{"`) is never miscounted as real nesting. Returns `totalLines` if the brace is never closed. */
+/** A `#` directive line (`#region`, `#if`, `#pragma`) from its `#` to the end of the line. */
+const DIRECTIVE_LINE_RE = /^[ \t]*#[a-z]+\b[^\n]*/gm
+
 /** Per-language options for {@link assignBraceBlockSpans}. Named rather than positional because the set grew past what a reader can keep straight in a call like `(syms, src, '//', 'backslash', true, true)`. */
 export interface BraceSpanOpts {
   /** The language's line-comment prefixes, e.g. `'//'`, or `['//', '#']` for PHP, which has both. */
@@ -34,6 +37,8 @@ export interface BraceSpanOpts {
   multilineLang?: MultilineStringLang
   /** See {@link BraceScanOpts.interpolation}. */
   interpolation?: InterpolationLang
+  /** Blank `#` directive lines in the brace-scan copy, so their free text (an apostrophe in `#region User's helpers`) is not read as code. C# only. */
+  preprocessorDirectives?: boolean
   /** Span a C# expression-bodied member (`=> expr;`) through its terminating `;` at bracket depth 0, however many lines the expression takes, instead of leaving it on its first line. `'kotlin'` ends an `= expr` body (Kotlin's `fun f() = expr`, Scala's `def f = expr`) where the expression ends, so the brace search never runs past it into an unrelated block. */
   expressionBodies?: boolean | 'kotlin'
 }
@@ -265,7 +270,9 @@ export function assignBraceBlockSpans(
   // Sorted start lines let each symbol find the next one that begins strictly after it, which is the boundary the brace search must not cross. Built once rather than per symbol.
   const starts = [...new Set(symbols.map((s) => s.lineStart))].sort((a, b) => a - b)
   // Braces are walked over a copy with every multi-line-capable string literal blanked, so a brace or a quote inside one is text. The blanking is offset-preserving, so `lineIndex` and every offset below still address the same places, and bodies are still sliced from the untouched `lines`.
-  const scanContent = opts.multilineLang === undefined ? content : maskMultilineStrings(content, opts.multilineLang)
+  const maskedContent = opts.multilineLang === undefined ? content : maskMultilineStrings(content, opts.multilineLang)
+  // A directive's free text (`#region User's helpers`) is not code, so an apostrophe in it must not open a character literal in the scan copy; blanking keeps every offset.
+  const scanContent = opts.preprocessorDirectives === true ? maskedContent.replace(DIRECTIVE_LINE_RE, (m) => m.replace(/[^\n]/g, ' ')) : maskedContent
   // Block-comment delimiters for the two comment styles these callers use, so a brace inside a `/* ... */` (C-style) or `<# ... #>` (PowerShell) comment never derails the brace search. An explicit `blockComment` overrides the guess, and `null` means the language has none at all: Zig writes `//` line comments but has no block comment, so deriving `/* */` from the prefix made an ordinary `a/*b` (divide then dereference) open a comment that never closed.
   const blockComment: readonly [string, string] | undefined =
     opts.blockComment !== undefined

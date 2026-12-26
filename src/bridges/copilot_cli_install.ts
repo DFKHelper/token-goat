@@ -12,20 +12,22 @@ import {
   undoCreatedOnFailure,
 } from './created_configs.js'
 import { removeHookTargetFile } from '../purge.js'
-import { removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
-import { plainWindowsPath } from '../process_util.js'
+import { hookCommandFor, hookPowershellCommand, removeFileInScope, stripDelimitedBlock, upsertDelimitedBlock, writeIfDifferent } from '../util.js'
+import { readUserConfigFile } from '../util_config.js'
+import { directHookGate, plainWindowsPath, powershellHookLine, unwrapDirectHookGate } from '../process_util.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './copilot_cli.js'
 import { guardVersionOf } from '../hook_guard.js'
 import { directExecEntriesInText, verifiedInstall } from '../hook_selftest.js'
 import {
   nativeHookBinary,
+  nativeHookCommandLine,
   nativeHookExecParts,
   refreshHookPointer,
   splitHookCommand,
   type WiredHookEntry,
 } from '../native_hook.js'
 import { buildGuidanceBlock } from './guidance_block.js'
-import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
+import { assertProjectScopeTarget, projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
 import { copilotCliCacheRoot, copilotCliMcpToolsDir, copilotCliUserRoot } from '../copilot_home.js'
 import { copilotHooksOwnersPath, HOOKS_CONFIG_FILE, readCopilotHooksOwners, type CopilotHooksOwner } from './copilot_hooks_owners.js'
@@ -85,6 +87,9 @@ interface CopilotDirectExecHookEntry {
 }
 
 type CopilotHookEntry = CopilotCommandHookEntry | CopilotDirectExecHookEntry
+
+/** The command fields one hook entry carries: the guarded shell pair, or a direct gate's exec and args. */
+type CopilotHookFields = Pick<CopilotCommandHookEntry, 'bash' | 'powershell'> | Pick<CopilotDirectExecHookEntry, 'exec' | 'args'>
 
 interface CopilotCliConfig {
   version: 1
@@ -176,23 +181,34 @@ const ALLOWED_ENV_VARS = [
   'TOKEN_GOAT_LOG',
 ]
 
-/** Direct process arguments for the hook: use the native client when available, otherwise Node with the shim, event, and optional installer entry path. */
-export function copilotHookCommandsFor(
+/** One entry's command fields: a direct gate when only Copilot CLI reads the file, else the shell pair. */
+function copilotHookFieldsFor(
   scriptPath: string,
   event: CopilotCliHookEvent,
+  owners: ReadonlySet<CopilotHooksOwner>,
   opts: { sync?: boolean } = {},
-): { exec: string; args: string[] } {
+): CopilotHookFields {
+  return (owners.has('vscode') ? undefined : copilotDirectGateFor(scriptPath, event, opts)) ?? copilotShellPairFor(scriptPath, event, opts)
+}
+
+/** The gate for one event: the native client, else Node and its shim; undefined when a word is unsafe. */
+function copilotDirectGateFor(scriptPath: string, event: CopilotCliHookEvent, opts: { sync?: boolean }): { exec: string; args: string[] } | undefined {
   const entryPath = process.argv[1]
   const bin = nativeHookBinary(entryPath, opts)
   const native = bin === undefined ? undefined : nativeHookExecParts(bin, 'copilot_cli', scriptPath, event, entryPath)
-  if (native !== undefined) return { exec: native.command, args: native.args }
-  const exec = plainWindowsPath(process.execPath)
+  if (native !== undefined) return directHookGate(native.command, native.args, 'program')
   const script = plainWindowsPath(scriptPath)
   const entry = entryPath ? plainWindowsPath(entryPath) : undefined
-  return {
-    exec,
-    args: entry ? [script, event, entry] : [script, event],
-  }
+  return directHookGate(plainWindowsPath(process.execPath), entry ? [script, event, entry] : [script, event], 'program-and-shim')
+}
+
+/** The guarded shell pair for one event, with the native client when it is wired, else the Node form. */
+function copilotShellPairFor(scriptPath: string, event: CopilotCliHookEvent, opts: { sync?: boolean }): { bash: string; powershell: string } {
+  const bin = nativeHookBinary(process.argv[1], opts)
+  const sh = nativeHookCommandLine('sh', bin, 'copilot_cli', scriptPath, event)
+  const ps = nativeHookCommandLine('powershell', bin, 'copilot_cli', scriptPath, event)
+  if (sh !== undefined && ps !== undefined) return { bash: sh, powershell: ps }
+  return { bash: hookCommandFor(scriptPath, event), powershell: powershellHookLine(hookPowershellCommand(scriptPath, event)) }
 }
 
 /** Every entry in the Copilot CLI hook config token-goat owns at `opts`'s scope: direct `exec`/`args` words, or a `command` field split as that platform's default shell would (cmd.exe on Windows, sh elsewhere), plus whether the entry matches what this build writes for its event. Empty when the file is absent or does not parse. */
@@ -204,28 +220,34 @@ export function wiredCopilotHookWords(opts: CopilotCliScopeOptions = {}): WiredH
     return []
   }
   const scriptPath = copilotCliScriptPath(opts)
+  const owners = readCopilotHooksOwners(copilotCliHooksDir(opts))
   const out: WiredHookEntry[] = []
   for (const [event, entries] of Object.entries(config?.hooks ?? {})) {
     const known = (COPILOT_CLI_HOOK_EVENTS as readonly string[]).includes(event) || (VSCODE_ONLY_HOOK_EVENTS as readonly string[]).includes(event)
     const hookEvent = known ? event as CopilotCliHookEvent : undefined
-    const expected = hookEvent === undefined ? undefined : copilotHookCommandsFor(scriptPath, hookEvent, { sync: false })
+    const expected = hookEvent === undefined ? undefined : copilotHookFieldsFor(scriptPath, hookEvent, owners, { sync: false })
+    const expectedDirect = expected !== undefined && 'exec' in expected ? expected : undefined
+    const expectedShell = expected !== undefined && 'bash' in expected ? expected : undefined
     for (const h of Array.isArray(entries) ? entries : []) {
       if (typeof h?.exec === 'string') {
         const args = Array.isArray(h.args) && h.args.every((arg: unknown) => typeof arg === 'string') ? h.args : undefined
         const current =
-          expected !== undefined &&
+          expectedDirect !== undefined &&
           h.type === 'command' &&
-          h.exec === expected.exec &&
+          h.exec === expectedDirect.exec &&
           args !== undefined &&
-          args.length === expected.args.length &&
-          args.every((arg, index) => arg === expected.args[index])
-        out.push({ words: [h.exec, ...(args ?? [])], current, guarded: false })
+          args.length === expectedDirect.args.length &&
+          args.every((arg, index) => arg === expectedDirect.args[index])
+        const gate = unwrapDirectHookGate(h.exec, args ?? [])
+        const words = gate === undefined ? [h.exec, ...(args ?? [])] : [gate.program, ...gate.argv]
+        out.push({ words, current, guarded: false })
         continue
       }
       const own =
         typeof h?.command === 'string' ? h.command : process.platform === 'win32' ? h?.powershell : h?.bash
       if (typeof own !== 'string') continue
-      const current = false
+      // A legacy `command` field is never current: this build no longer writes that form.
+      const current = expectedShell !== undefined && typeof h?.command !== 'string' && h.bash === expectedShell.bash && h.powershell === expectedShell.powershell
       const shell = typeof h?.command === 'string'
         ? (process.platform === 'win32' ? 'cmd' : 'sh')
         : (process.platform === 'win32' ? 'powershell' : 'sh')
@@ -246,7 +268,7 @@ function buildConfig(scriptPath: string, owners: ReadonlySet<CopilotHooksOwner>)
     hooks[event] = [
       {
         type: 'command',
-        ...copilotHookCommandsFor(scriptPath, event),
+        ...copilotHookFieldsFor(scriptPath, event, owners),
         timeoutSec: HOOK_TIMEOUT_SEC,
         allowedEnvVars: [...ALLOWED_ENV_VARS],
       },
@@ -299,20 +321,33 @@ export interface CopilotHooksFileResult {
 
 /** Write the shared hooks config and shim into `hooksDir` and record `owner` as relying on them. */
 export function installCopilotHooksFile(hooksDir: string, owner: CopilotHooksOwner): CopilotHooksFileResult {
+  const owners = new Set<CopilotHooksOwner>([...readCopilotHooksOwners(hooksDir), owner])
   const result = undoCreatedOnFailure(copilotHooksFilePaths(hooksDir), () => verifiedInstall(
     [path.join(hooksDir, HOOKS_CONFIG_FILE)],
     () => installCopilotHooksFileUnverified(hooksDir, owner),
-    { directExecEntriesInText },
+    { directExecEntriesInText: (raw) => directExecEntriesInText(raw, owners) },
   ))
   // Refresh once the shim is kept: pointer copies reach only existing shims, and a rolled-back shim must not be named.
   refreshHookPointer(process.argv[1])
   return result
 }
 
+/** Refuse, by file name, a hooks config that is present but not valid JSON; the install never replaces bytes it cannot parse. */
+function refuseMalformedHooksConfig(configPath: string): void {
+  const raw = readUserConfigFile(configPath)
+  if (raw === '') return
+  try {
+    JSON.parse(raw)
+  } catch {
+    throw new Error(`malformed Copilot hooks config at ${configPath}: refusing to overwrite it; fix or remove the file, then run the install again`)
+  }
+}
+
 function installCopilotHooksFileUnverified(hooksDir: string, owner: CopilotHooksOwner): CopilotHooksFileResult {
   const configPath = path.join(hooksDir, HOOKS_CONFIG_FILE)
   const scriptPath = path.join(hooksDir, HOOKS_SCRIPT_FILE)
   const legacyScriptPath = path.join(hooksDir, LEGACY_HOOKS_SCRIPT_FILE)
+  refuseMalformedHooksConfig(configPath)
   // Read before the config is written, so a legacy file with no sidecar is still credited to Copilot.
   const owners = readCopilotHooksOwners(hooksDir)
   owners.add(owner)
@@ -400,6 +435,10 @@ function installCopilotCliScoped(opts: CopilotCliScopeOptions): CopilotCliInstal
   const instructionsPath = copilotCliInstructionsPath(opts)
   // First: removes a token-goat-written MCP entry; a foreign entry is left alone.
   const userScope = opts.local !== true
+  // A linked project .github is refused before the first write, so a refused install leaves no half-written hook or MCP entry.
+  const projectRoot = path.resolve(opts.projectRoot ?? process.cwd())
+  const projectInstructions = copilotCliInstructionsPath({ local: true, projectRoot })
+  if (userScope && fs.existsSync(projectInstructions)) assertProjectScopeTarget(projectInstructions, projectRoot)
   // Checked before the MCP step, which is the first write and makes the Copilot home when there is none.
   const scopeDir = path.dirname(instructionsPath)
   const scopeDirExisted = fs.existsSync(scopeDir)
@@ -411,10 +450,9 @@ function installCopilotCliScoped(opts: CopilotCliScopeOptions): CopilotCliInstal
 
   // In user scope, also synchronize an existing project-level instructions file if present in the workspace
   if (userScope) {
-    const projectRoot = path.resolve(opts.projectRoot ?? process.cwd())
-    const projectInstructions = copilotCliInstructionsPath({ local: true, projectRoot })
     if (fs.existsSync(projectInstructions)) {
-      const projectChanged = writeCopilotInstructionsBlock(projectInstructions)
+      // The project file is confined to the project even in user scope, so a linked .github cannot redirect the write out of it.
+      const projectChanged = withInstallScope(projectRoot, () => writeCopilotInstructionsBlock(projectInstructions))
       if (projectChanged) instructionsChanged = true
     }
   }

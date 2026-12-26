@@ -10,6 +10,8 @@ import { embedTexts, isAvailable } from './embeddings.js'
 import { atomicWriteText, decodeSource, ensureDirSync, statSize, withFileLock } from './util.js'
 
 const MAX_ENTRIES = 500
+// limit: stored evidence text plus embedding bytes, newest first; redaction can grow a 128 KB record past its input size. revisit-when: a project needs more than 64 MB of remembered evidence.
+const MAX_CACHE_BYTES = 64 * 1024 * 1024
 const MAX_TEXT_BYTES = 128 * 1024
 // UTF-32, the least dense encoding decodeSource reads, still yields a UTF-8 byte for each four-byte unit after its four-byte mark and drops up to three trailing bytes, so no longer file can decode to text under the cap.
 const MAX_FILE_BYTES = 4 * MAX_TEXT_BYTES + 7
@@ -82,6 +84,18 @@ function setCorruptCacheAside(): boolean {
   }
 }
 
+/** The newest entries whose text and embedding bytes fit in `maxBytes`; `entries` is newest first, so the oldest are dropped. */
+export function capEntriesToBytes(entries: readonly EvidenceEntry[], maxBytes: number): EvidenceEntry[] {
+  const kept: EvidenceEntry[] = []
+  let total = 0
+  for (const entry of entries) {
+    total += Buffer.byteLength(entry.text, 'utf8') + (entry.embedding?.length ?? 0)
+    if (total > maxBytes) break
+    kept.push(entry)
+  }
+  return kept
+}
+
 /** Read-modify-write of the cache under a cross-process lock, written through a temp file and rename so a concurrent reader never sees a torn file. Every hook is its own process, so an unlocked rewrite loses a concurrent record. Writes nothing when the file could not be read (it would drop what it holds) or the lock was not won in time: evidence caching is an optimization and must never block the caller. A file that does not parse is kept aside, then replaced. */
 function updateCache(
   change: (entries: EvidenceEntry[]) => EvidenceEntry[],
@@ -94,7 +108,7 @@ function updateCache(
       const current = readCache()
       if (current.state === 'unreadable') return false
       if (current.state === 'corrupt' && !setCorruptCacheAside()) return false
-      atomicWriteText(cachePath(), JSON.stringify(change(current.entries).slice(0, MAX_ENTRIES)))
+      atomicWriteText(cachePath(), JSON.stringify(capEntriesToBytes(change(current.entries).slice(0, MAX_ENTRIES), MAX_CACHE_BYTES)))
       return true
     }, opts)
     return wrote === true

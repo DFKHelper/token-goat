@@ -654,7 +654,9 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
         emit(jsonText)
         recordReadStat('xml_query', fullSourceBytes, jsonText, detail)
       } else {
-        emitErr(formatCommandError(`No elements matched path: ${echoedValue(queryPath)}`))
+        // A dot-path splits at each dot, so a tag name with a dot can only be matched through --xpath.
+        const dotHint = opts.xpath === undefined && queryPath.includes('.') ? `. For a tag name with a dot, use --xpath, e.g. --xpath ${echoedValue('/parent/name.with.dot')}` : ''
+        emitErr(formatCommandError(`No elements matched path: ${echoedValue(queryPath)}${dotHint}`))
       }
       return 1
     }

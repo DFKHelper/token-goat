@@ -124,6 +124,19 @@ describe('pack command', () => {
     expect(r.stderr).toContain('no files matched')
   })
 
+  it('names a requested file that matches nothing and still packs the rest', async () => {
+    const r = await run(['pack', 'hello.ts', 'no-such-file.ts'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('greet')
+    expect(r.stderr).toContain('no-such-file.ts')
+  })
+
+  it('redacts a credential in a packed file the way read does', async () => {
+    const r = await run(['pack', 'secret.ts'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).not.toContain('AKIAIOSFODNN7EXAMPLE')
+  })
+
   // Regression guard: --no-ignore was registered on the pack command with the help text "bypass .tokengoatignore patterns", and collectFiles/collectFromStdin already accepted an ignore_patterns option, but cmdPack never read a .tokengoatignore file or forwarded any patterns to collectOpts -- the flag was a complete no-op and the file was never read.
   describe('.tokengoatignore', () => {
     let ignoreDir: string
@@ -150,7 +163,9 @@ describe('pack command', () => {
       const r = await run(['pack', 'keep.ts', 'secret.ts', '--no-ignore'], { cwd: ignoreDir })
       expect(r.status, r.stderr).toBe(0)
       expect(r.stdout).toContain('keep')
-      expect(r.stdout).toContain('AKIAIOSFODNN7EXAMPLE')
+      // The file is included (its name is in the output) and its credential is redacted like read's output.
+      expect(r.stdout).toContain('secret.ts')
+      expect(r.stdout).not.toContain('AKIAIOSFODNN7EXAMPLE')
     })
 
     // Provenance: HAND-DERIVED, the ignore file is written byte by byte with a bare CR after each of three patterns and a comment line first (classic Mac line endings); each excluded file holds a marker string no other file holds.

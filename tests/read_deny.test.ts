@@ -358,3 +358,39 @@ describe('a working directory outside the project, or no project directory', () 
     }
   })
 })
+
+// Folder names are glob text only in the anchor a rule is built on, never in the rule's own pattern.
+describe('glob metacharacters in the folder a rule is anchored to', () => {
+  it('a project in a bracket folder still denies a bare Read(.env) rule', () => {
+    const proj = path.join(tmp(), '[client] site')
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(.env)'] }))
+    expect(check(proj, path.join(proj, '.env'))).toContain('Read(.env)')
+  })
+
+  it('a project in a bracket folder still denies a rule with its own glob', () => {
+    const proj = path.join(tmp(), '[client] site')
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(**/*.pem)'] }))
+    expect(check(proj, path.join(proj, 'keys', 'a.pem'))).toContain('Read(**/*.pem)')
+  })
+
+  it('a brace-list folder does not deny a sibling named by one brace alternative', () => {
+    const root = tmp()
+    const proj = path.join(root, '{a,b}')
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(.env)'] }))
+    expect(check(proj, path.join(root, 'a', '.env'))).toBeNull()
+  })
+
+  it('a bracket-folder project still denies a ../ rule that climbs to a sibling folder', () => {
+    const root = tmp()
+    const proj = path.join(root, '[client] site')
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(../shared/*.key)'] }))
+    expect(check(proj, path.join(root, 'shared', 'a.key'))).toContain('Read(../shared/*.key)')
+  })
+
+  it('a home path with parentheses still applies a ~ rule', () => {
+    const proj = tmp()
+    const home = path.join(proj, 'home (x)')
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(~/.ssh/**)'] }))
+    expect(check(proj, path.join(home, '.ssh', 'id'), { home })).toContain('Read(~/.ssh/**)')
+  })
+})

@@ -11,7 +11,7 @@ export const HERMES_SHIM_TIMEOUT_MS = 12_000
 
 /** Node source for the Hermes Agent hook shim. Hermes passes its event name as argv[2]; the shim maps it to a token-goat event, forwards the payload to `token-goat hook <event>` with TOKEN_GOAT_HARNESS_OVERRIDE=hermes, and answers in Hermes's contract. A second copy of the translation lives in src/bridges/hermes_hooks.ts; tests/hermes_hooks.test.ts pins both. */
 export const HERMES_HOOK_SCRIPT = `#!/usr/bin/env node
-// token-goat Hermes Agent hook shim. A deny is exit 2 with the reason on stderr; a rewrite is a modify directive on stdout; anything else is silence.
+// token-goat Hermes Agent hook shim. A deny is exit 2 with block JSON on stdout and the reason on stderr; a rewrite is a modify directive on stdout; anything else is silence.
 'use strict'
 const fs = require('node:fs')
 ${SHIM_REQUIRES}
@@ -53,7 +53,7 @@ function translate(event, tool, stdout) {
   let reason
   if (parsed.decision === 'block') reason = parsed.reason
   else if (hso.permissionDecision === 'deny') reason = hso.permissionDecisionReason
-  if (typeof reason === 'string' && reason !== '') return { exit: 2, stdout: reason }
+  if (typeof reason === 'string' && reason !== '') return { exit: 2, stdout: JSON.stringify({ action: 'block', message: reason }), reason }
   if (isObject(hso.updatedInput)) {
     const from = Object.prototype.hasOwnProperty.call(KEYS, tool) ? KEYS[tool] : {}
     const back = Object.fromEntries(Object.entries(from).map(([key, to]) => [to, key]))
@@ -84,7 +84,8 @@ function main() {
   if (res.status !== 0 || !res.stdout) return
   const out = translate(tgEvent, payload && payload.tool_name, res.stdout)
   if (out.exit === 2) {
-    process.stderr.write(out.stdout)
+    process.stdout.write(out.stdout)
+    process.stderr.write(out.reason)
     process.exitCode = 2
   } else if (out.stdout) {
     process.stdout.write(out.stdout)

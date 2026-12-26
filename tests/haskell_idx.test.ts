@@ -175,3 +175,23 @@ describe('multi-line equation heads and signatures (Haskell 2010 Report sections
     expect(span(r, 'qux')).toEqual(['1-3'])
   })
 })
+
+describe('an infix operator definition does not invent its left operand as a name', () => {
+  // HAND-DERIVED: the source is a two-line Haskell fragment written for this test; the claim is that `x <+> y = x` defines the operator `<+>`, not `x`.
+  it('x <+> y = x defines no name x, and the next top-level definition is still found', () => {
+    const src = ['infixr 5 <+>', '(<+>) :: Int -> Int -> Int', 'x <+> y = x', '', 'after :: Int', 'after = 1'].join('\n')
+    const r = extractHaskell(src, 'Ops.hs')
+    expect(names(r)).not.toContain('x')
+    expect(names(r)).toContain('after')
+  })
+})
+
+describe('a line inside a block comment is not indexed as a definition', () => {
+  // HAND-DERIVED from Haskell 2010 Report section 2.3: text between `{-` and `-}` is a comment, so `hidden` on its own column-0 line is not a declaration.
+  it('a column-0 definition inside an open block comment is skipped, and the definition after it is found', () => {
+    const src = ['{- outer', 'hidden :: Int', 'hidden = 1', '-}', 'after :: Int', 'after = 2', ''].join('\n')
+    const r = extractHaskell(src, 'Cmt.hs')
+    expect(names(r)).not.toContain('hidden')
+    expect(r.filter((s) => s.name === 'after').map((s) => [s.lineStart, s.lineEnd])).toEqual([[5, 6]])
+  })
+})

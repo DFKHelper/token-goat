@@ -27,6 +27,18 @@ describe('stripNotebook', () => {
     })
   })
 
+  // HAND-DERIVED: a null entry in cells is malformed input; it is not a code cell, so it passes through untouched and the code cell after it is still cleared.
+  it('passes a null cell through instead of throwing, and still clears the code cell after it', () => {
+    const nb = {
+      cells: [null, { cell_type: 'code', outputs: [{ output_type: 'stream' }], execution_count: 3, metadata: {}, source: [] }],
+    } as unknown as Parameters<typeof stripNotebook>[0]
+
+    const out = stripNotebook(nb)
+
+    expect(out.cells?.[0]).toBeNull()
+    expect(out.cells?.[1]).toMatchObject({ outputs: [], execution_count: null })
+  })
+
   it('preserves markdown cells untouched', () => {
     const nb = {
       cells: [

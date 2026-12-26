@@ -394,7 +394,9 @@ class PascalParser {
         this.p++
         continue
       }
-      if (records === 0 && (ROUTINE_WORDS.has(t.upper) || (t.upper === 'CLASS' && ROUTINE_WORDS.has(this.upper(1))))) {
+      // A routine word after `:` is a procedural-type field, not a method.
+      const afterColon = this.toks[this.p - 1]?.text === ':'
+      if (records === 0 && !afterColon && (ROUTINE_WORDS.has(t.upper) || (t.upper === 'CLASS' && ROUTINE_WORDS.has(this.upper(1))))) {
         this.member(owner)
         continue
       }

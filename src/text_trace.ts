@@ -1,5 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
+import { fileURLToPath } from 'node:url'
 import { ALL_SYMBOLS_IN_FILE_LIMIT, enclosingSymbol } from './graph_commands.js'
 import { querySymbols } from './index_reader.js'
 import { displaySafeText, normalizeDarwinSystemAlias, resolveIndexPath, displaySafeJson } from './paths.js'
@@ -7,7 +8,7 @@ import { redactReadJson, redactReadText } from './fence_cap.js'
 import { canonicalize } from './project.js'
 import { resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatSymbolLocation } from './indexed_source.js'
-import { countNoun, foldPath, requireNonNegativeStrictInt } from './util.js'
+import { countNoun, decodeSource, foldPath, requireNonNegativeStrictInt } from './util.js'
 import { filteredSubject } from './filter_notice.js'
 import { assertReadAllowed } from './read_deny.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -22,6 +23,8 @@ interface TraceFrame {
 interface TraceBlock {
   frames: TraceFrame[]
   exception: string
+  // Set when frames[0] is the throw site (Node, Rust, JVM, .NET); Python lists the innermost frame last.
+  innermostFirst?: boolean
 }
 
 interface TraceParseResult {
@@ -32,9 +35,9 @@ interface TraceParseResult {
 function readInput(src: string | undefined): string {
   if (src !== undefined) {
     assertReadAllowed(src)
-    return fs.readFileSync(src, 'utf8')
+    return decodeSource(fs.readFileSync(src))
   }
-  return fs.readFileSync(0, 'utf8')
+  return decodeSource(fs.readFileSync(0))
 }
 
 function splitLines(text: string): string[] {
@@ -93,23 +96,26 @@ function parseNodeFrameLine(line: string): TraceFrame | null {
   return null
 }
 
+// A frame line with no location (`at Array.map (<anonymous>)`) is skipped; it does not end the block.
+const FRAME_SHAPE_RE = /^\s+at\s/
+
 function parseNodeBlock(lines: string[], start: number): TraceParseResult | null {
   const header = (lines[start] ?? '').trim()
   if (header === '') return null
-  const firstFrame = parseNodeFrameLine(lines[start + 1] ?? '')
-  if (firstFrame === null) return null
-  const frames: TraceFrame[] = [firstFrame]
-  let i = start + 2
+  const frames: TraceFrame[] = []
+  let i = start + 1
   while (i < lines.length) {
-    const f = parseNodeFrameLine(lines[i] ?? '')
-    if (f === null) break
-    frames.push(f)
+    const line = lines[i] ?? ''
+    const f = parseNodeFrameLine(line)
+    if (f !== null) frames.push(f)
+    else if (!FRAME_SHAPE_RE.test(line)) break
     i++
   }
-  return { block: { frames, exception: header }, nextIndex: i }
+  if (frames.length === 0) return null
+  return { block: { frames, exception: header, innermostFirst: true }, nextIndex: i }
 }
 
-const RUST_PANIC_HEADER_RE = /^thread '[^']*' panicked at ([^:\r\n]+):(\d+):(\d+):\s*$/
+const RUST_PANIC_HEADER_RE = /^thread '[^']*'(?: \(\d+\))? panicked at (?:'.*', )?([^\r\n]+):(\d+):(\d+):?\s*$/
 const RUST_BACKTRACE_NOTE_RE = /^note: run with `RUST_BACKTRACE=1`/
 const RUST_BACKTRACE_NUM_RE = /^\s*\d+:\s+(.+)$/
 const RUST_BACKTRACE_AT_RE = /^\s+at\s+(.+):(\d+):(\d+)\s*$/
@@ -140,17 +146,18 @@ function parseRustBlock(lines: string[], start: number): TraceParseResult | null
       if (numMatch === null) break
       const atMatch = RUST_BACKTRACE_AT_RE.exec(lines[i + 1] ?? '')
       if (atMatch === null) {
-        i += 1
+        // A std frame's `at` line has no column; skip the pair rather than end the backtrace.
+        i += FRAME_SHAPE_RE.test(lines[i + 1] ?? '') ? 2 : 1
         continue
       }
       frames.push({ file: atMatch[1] ?? '', lineNo: Number.parseInt(atMatch[2] ?? '0', 10), func: (numMatch[1] ?? '').trim() })
       i += 2
     }
     if (frames.length > 0) {
-      return { block: { frames, exception }, nextIndex: i }
+      return { block: { frames, exception, innermostFirst: true }, nextIndex: i }
     }
   }
-  return { block: { frames: [panicFrame], exception }, nextIndex: i }
+  return { block: { frames: [panicFrame], exception, innermostFirst: true }, nextIndex: i }
 }
 
 // The header's `: message` is absent when the throwable's message is null (the JDK prints only the class name, e.g. `Caused by: java.lang.reflect.InvocationTargetException`); the frame's trailing `~[jar:version]` / `[na:na]` is logback packaging data, which Spring Boot enables by default.
@@ -174,19 +181,18 @@ function parseJvmFrameLine(line: string): TraceFrame | null {
 function parseJvmBlock(lines: string[], start: number): TraceParseResult | null {
   const header = lines[start] ?? ''
   if (JVM_HEADER_RE.exec(header) === null) return null
-  const firstFrame = parseJvmFrameLine(lines[start + 1] ?? '')
-  if (firstFrame === null) return null
-  const frames: TraceFrame[] = [firstFrame]
-  let i = start + 2
+  const frames: TraceFrame[] = []
+  let i = start + 1
   while (i < lines.length) {
     const l = lines[i] ?? ''
     if (JVM_MORE_RE.test(l)) { i++; break }
     const f = parseJvmFrameLine(l)
-    if (f === null) break
-    frames.push(f)
+    if (f !== null) frames.push(f)
+    else if (!FRAME_SHAPE_RE.test(l)) break
     i++
   }
-  return { block: { frames, exception: header.trim() }, nextIndex: i }
+  if (frames.length === 0) return null
+  return { block: { frames, exception: header.trim(), innermostFirst: true }, nextIndex: i }
 }
 
 const DOTNET_HEADER_RE = /^(?:Unhandled exception\. )?((?:[A-Za-z_][\w]*\.)+[A-Za-z_][\w]*): (.*)$/
@@ -218,7 +224,7 @@ function parseDotnetBlock(lines: string[], start: number): TraceParseResult | nu
     frames.push(f)
     i++
   }
-  return { block: { frames, exception: header.trim() }, nextIndex: i }
+  return { block: { frames, exception: header.trim(), innermostFirst: true }, nextIndex: i }
 }
 
 function parseTracebacks(text: string): TraceBlock[] {
@@ -246,9 +252,27 @@ export function isPathUnderRoot(normalPath: string, normalRoot: string): boolean
   return nextChar === '/' || nextChar === '\\'
 }
 
-function isProjectFrame(framePath: string, cwd: string): boolean {
-  if (framePath.startsWith('node:')) return false
-  if (framePath === '' || framePath === 'Native Method' || framePath === 'Unknown Source') return false
+// Dependency folders are third-party code even when they sit under the project root.
+const DEPENDENCY_DIR_RE = /(?:^|[\\/])(?:node_modules|\.venv|\.tox|site-packages|dist-packages)(?:[\\/]|$)|(?:^|[\\/])vendor[\\/]bundle(?:[\\/]|$)/
+
+// A file:/// frame names a local path; a malformed one or one with a host (a share) names nothing we can judge, so it returns null.
+function frameLocalPath(framePath: string): string | null {
+  if (!framePath.startsWith('file:')) return framePath
+  try {
+    const url = new URL(framePath)
+    if (url.hostname !== '' && url.hostname !== 'localhost') return null
+    return fileURLToPath(url)
+  } catch {
+    return null
+  }
+}
+
+function isProjectFrame(rawFramePath: string, cwd: string): boolean {
+  if (rawFramePath.startsWith('node:')) return false
+  if (rawFramePath === '' || rawFramePath === 'Native Method' || rawFramePath === 'Unknown Source') return false
+  if (/^<.+>$/.test(rawFramePath)) return false
+  const framePath = frameLocalPath(rawFramePath)
+  if (framePath === null || DEPENDENCY_DIR_RE.test(framePath)) return false
   const normalCwd = normalizeDarwinSystemAlias(foldPath(canonicalize(cwd)))
   const normalAbs = normalizeDarwinSystemAlias(foldPath(canonicalize(framePath, cwd)))
   if (isPathUnderRoot(normalAbs, normalCwd)) {
@@ -257,7 +281,6 @@ function isProjectFrame(framePath: string, cwd: string): boolean {
   if (framePath.includes('site-packages') || framePath.includes('lib/python')) return false
   if (framePath.includes('/rustc/')) return false
   if (framePath.includes('.cargo/registry') || framePath.includes('.cargo\\registry')) return false
-  if (/^<.+>$/.test(framePath)) return false
   if (!path.isAbsolute(framePath) && !framePath.startsWith('..')) return true
   return false
 }
@@ -305,9 +328,13 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
   const keepN = opts.keep !== undefined ? requireNonNegativeStrictInt('--keep', opts.keep) : 0
 
   const filtered = blocks.map((b) => {
-    let frames = b.frames.filter((f) => isProjectFrame(f.file, cwd))
-    if (keepN > 0 && frames.length > keepN) frames = frames.slice(frames.length - keepN)
-    return { ...b, frames }
+    let frames = b.frames
+      .filter((f) => isProjectFrame(f.file, cwd))
+      .map((f) => ({ ...f, file: frameLocalPath(f.file) ?? f.file }))
+    if (keepN > 0 && frames.length > keepN) {
+      frames = b.innermostFirst === true ? frames.slice(0, keepN) : frames.slice(frames.length - keepN)
+    }
+    return { frames, exception: b.exception }
   })
 
   if (opts.bodies === true) {

@@ -1,6 +1,7 @@
 /** The Antigravity CLI (agy) installer writes a plugin directory of its own, `~/.gemini/config/plugins/token-goat/`, and nothing else under `~/.gemini`: the global hooks.json there belongs to the user and to other tools. These tests pin the on-disk shape, that a user's own entries and manifest survive both install and uninstall, and that uninstall takes back exactly what install created. Provenance: the hooks.json shape (`{ "<hook name>": { "<Event>": [{ "matcher", "hooks": [{ "type": "command", "command", "timeout" }] }] } }`) and the plugin.json `name` marker are FORMAT-DERIVED from https://atamel.dev/posts/2026/07-16_where_agy_hooks/ and were confirmed as a CAPTURE against agy 1.2.11 on Windows (a probe plugin in a workspace `.agents/plugins/` directory whose hooks fired). The Windows command form `.\token-goat-hook.cmd <event>` is also a CAPTURE from that probe: a quoted absolute path in the command string failed under agy's `cmd /c`, a bare `shim.cmd` failed, and `.\shim.cmd` ran with the plugin directory as its working directory. The "user's own" hooks and manifest values below are HAND-DERIVED. */
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 import type * as NodeFs from 'node:fs'
 import type * as NodeOs from 'node:os'
@@ -39,6 +40,7 @@ import {
   antigravityPluginDir,
   installAntigravity,
   isAntigravityInstalled,
+  isAntigravityNodeMissing,
   uninstallAntigravity,
 } from '../src/bridges/antigravity_install.js'
 import { takeFailedRemovals } from '../src/util.js'
@@ -114,6 +116,7 @@ describe('installAntigravity', () => {
     installAntigravity()
 
     const shim = fs.readFileSync(shimPath(), 'utf8')
+    // All-ASCII text gets the two lines the shim had before the code-page switch existed: no chcp process on the hot path.
     expect(shim).toBe(`@"${process.execPath.replace(/%/g, '%%')}" "${process.argv[1].replace(/%/g, '%%')}" hook %1 --harness antigravity\r\n@exit /b %ERRORLEVEL%\r\n`)
     expect(shim).toContain('100%%dir')
   })
@@ -358,5 +361,46 @@ describe('isAntigravityInstalled', () => {
     fs.mkdirSync(antigravityPluginDir(), { recursive: true })
     fs.writeFileSync(antigravityHooksPath(), JSON.stringify({ mine: {} }))
     expect(isAntigravityInstalled()).toBe(false)
+  })
+})
+
+describe('isAntigravityNodeMissing reads the quoted Node path a non-Windows hook command leads with', () => {
+  const absent = path.join(os.tmpdir(), 'tg-no-such-node-dir', 'node')
+  // The POSIX quoting the installer writes (backslash, dollar, backtick and quote escaped), whatever host runs the test.
+  const posixQuoted = (value: string): string => `"${value.replace(/[\\$`"]/g, '\\$&')}"`
+
+  it('reports a leading node path that is not on disk', () => {
+    expect(isAntigravityNodeMissing(`${posixQuoted(absent)} "/x/token-goat.mjs" hook pre_tool_use`)).toBe(true)
+  })
+
+  it('reports a leading node path that exists as present', () => {
+    expect(isAntigravityNodeMissing(`${posixQuoted(process.execPath)} "/x/token-goat.mjs" hook pre_tool_use`)).toBe(false)
+  })
+
+  it('reports a command with no quoted node path as present, since the shim is checked separately', () => {
+    expect(isAntigravityNodeMissing('token-goat hook pre_tool_use')).toBe(false)
+  })
+})
+
+describe('the Windows shim under a non-ASCII home folder', () => {
+  it.skipIf(process.platform !== 'win32')('runs the shim from a plugin folder whose path holds non-ASCII letters', () => {
+    const home = path.join(TMP, 'Zoë ünïcode home')
+    ;(os.homedir as unknown as ReturnType<typeof vi.fn>).mockReturnValue(home)
+    const restore = pinInstalledEntry(home)
+    try {
+      fs.mkdirSync(path.dirname(process.argv[1] ?? ''), { recursive: true })
+      fs.writeFileSync(process.argv[1] ?? '', 'console.log("STUB-RAN", process.argv.slice(2).join(" "))\n')
+      installAntigravity()
+      const run = spawnSync('cmd.exe', ['/d', '/s', '/c', antigravityHookCommand('pre_tool_use', 'win32')], {
+        cwd: antigravityPluginDir(),
+        encoding: 'utf8',
+        input: '{}',
+        timeout: 20000,
+      })
+      expect(run.stderr).not.toContain('Cannot find module')
+      expect(run.stdout).toContain('STUB-RAN hook pre_tool_use')
+    } finally {
+      restore()
+    }
   })
 })

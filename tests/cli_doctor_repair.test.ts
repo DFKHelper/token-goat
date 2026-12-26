@@ -183,6 +183,26 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(savedConfig.indexing.cross_project_symbols).toBe(true)
     })
 
+    it('leaves the settings the user chose alone when the repair runs inside an upgrade', async () => {
+      // HAND-DERIVED: the user's own choices, written as the keys the repair would rewrite; the env flag is the one performUpgrade sets.
+      vi.stubEnv('TG_SKIP_UPGRADE_IN_REPAIR', '1')
+      const mockConfig = {
+        mcp: { confine_reads_to_project_root: true },
+        indexing: { cross_project_symbols: false, embeddings_enabled: false },
+        network: { offline: true },
+      } as unknown as Config
+
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue(mockConfig)
+      const saveSpy = vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(false)
+      const ensureSpy = vi.spyOn(embedModel, 'ensureModelFiles').mockResolvedValue('mock-dir')
+
+      const result = await runDoctorRepair({ rootDir: projectRoot })
+      expect(saveSpy).not.toHaveBeenCalled()
+      expect(ensureSpy).not.toHaveBeenCalled()
+      expect(result.repairs.join('\n')).not.toMatch(/Restored|Enabled semantic/)
+    })
+
     it('repairs offline mode and downloads model when missing due to offline rollout', async () => {
       const mockConfig: Config = {
         mcp: { confine_reads_to_project_root: false },

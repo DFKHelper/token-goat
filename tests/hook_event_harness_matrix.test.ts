@@ -560,6 +560,49 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     // The load-bearing assertion: the 3000 bytes the model already paid for once are gone. A pass-through would still contain them.
     expect(rewritten ?? '').not.toContain(firstOutput)
   })
+
+  // Provenance: HAND-DERIVED. The rewrite is driven by a second read_bash poll, as above. The image field name binaryResultsForLlm is UNVERIFIED against Copilot's docs (no source read this run); the rows pin only that every field of the original toolResult other than the text reaches the rewrite unchanged.
+  const secondPollRewrite = (extra: Record<string, unknown>): Record<string, unknown> => {
+    const cwd = mkIsolated('tg-hookmatrix-copilotresult-')
+    const sessionId = 'matrix-result-copilot-shim'
+    const firstOutput = 'a'.repeat(3000)
+    const appended = 'b'.repeat(800)
+    const env = tgEnv('copilot_cli')
+    const poll = (toolResult: Record<string, unknown>): RunResult =>
+      runShim(
+        COPILOT_CLI_HOOK_SCRIPT,
+        cwd,
+        'postToolUse',
+        [BUNDLE],
+        { sessionId, cwd, toolName: 'read_bash', toolArgs: { shellId: 'shell-7', delay: 1 }, toolResult },
+        env,
+      )
+    const first = poll({ resultType: 'success', textResultForLlm: firstOutput })
+    expect(first.status, `first poll, stderr: ${first.stderr}`).toBe(0)
+    const second = poll({ resultType: 'success', textResultForLlm: firstOutput + appended, ...extra })
+    expect(second.status, `second poll, stderr: ${second.stderr}`).toBe(0)
+    const parsed = JSON.parse(second.stdout) as { modifiedResult?: Record<string, unknown> }
+    expect(parsed.modifiedResult, 'second read_bash poll was not rewritten').toBeDefined()
+    return parsed.modifiedResult ?? {}
+  }
+
+  it('copilot_cli: a text-only rewrite carries resultType and the new text, and no other field', () => {
+    const rewritten = secondPollRewrite({})
+    expect(Object.keys(rewritten).sort()).toEqual(['resultType', 'textResultForLlm'])
+    expect(rewritten['resultType']).toBe('success')
+    expect(String(rewritten['textResultForLlm'])).not.toContain('a'.repeat(3000))
+  })
+
+  it('copilot_cli: a text-and-image rewrite keeps the image part of the original toolResult', () => {
+    const image = [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }]
+    const rewritten = secondPollRewrite({ binaryResultsForLlm: image })
+    expect(rewritten['binaryResultsForLlm'], 'the rewrite dropped the image that rode with the text').toEqual(image)
+  })
+
+  it('copilot_cli: a rewrite keeps an unknown extra field of the original toolResult', () => {
+    const rewritten = secondPollRewrite({ someFutureField: { kept: true } })
+    expect(rewritten['someFutureField'], 'the rewrite dropped a field it does not know').toEqual({ kept: true })
+  })
 })
 
 describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape -- static verification for plugin-host-only harnesses)', () => {

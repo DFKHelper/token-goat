@@ -407,7 +407,8 @@ export function sweepKnownRoots(
       const count = dryRun ? findDeletablePaths(root, dbPath).length : pruneDeletedFiles(root, dbPath)
       prunedRows += count
       if (count > 0) prunedRoots.push(root)
-      if (!dryRun) {
+      // A row that could not be removed keeps the root tracked, so the next sweep retries it; the registry row leaves only once none remain under the root.
+      if (!dryRun && countFilesUnderRoot(root, dbPath) === 0) {
         // One transaction, so the known_roots row (the key this branch retries on) and the cursor rows leave together or not at all: a purge that failed after the delete stranded cursor rows no later sweep could find. A refusal (a busy database) rolls both back, and the sweep moves on to the next root; the row is still past its grace, so the next sweep repeats this delete.
         try {
           db.transaction(() => {

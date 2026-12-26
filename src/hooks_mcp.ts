@@ -5,7 +5,7 @@ import type { HookOutput } from './types.js'
 import { getToolName, getToolInput, passOutput, denyOutput, extractToolResultText, isMcpErrorResponse, emitRewrite, emitRewriteIfChanged, mcpContentBlocks, isTextualContentBlock, withPreservedBlocks } from './hooks_common.js'
 import { isMcpReadOnly, getMcpOutput, mcpOutputBytes, storeMcpOutput } from './mcp_cache.js'
 import { PER_FILE_COUNTERFACTUAL_CEILING } from './util.js'
-import { loadConfig } from './config.js'
+import { loadConfig, loadConfigOrDefaults } from './config.js'
 import { compressMcpResult, MCP_COMPRESS_MIN_BYTES } from './mcp_compress.js'
 import { compressMcpResultWithPacks } from './mcp_compress_packs.js'
 import { redactSecrets } from './secret_redact.js'
@@ -117,8 +117,9 @@ function postMcpHandler(event: HookEvent): HookOutput {
   if (!resultText) return passOutput()
   // An MCP result is a remote server's output: the least trusted text in the pipeline, and the one surface a page-only injection scan never covered. Scanned before every early return below, because each of those returns was a way for the same hostile text to reach the model unmarked: an in-band error response carries text just as a success does, a harness that omits the session id still shows the model the result, and the read-only dedup return fires on the SECOND of two identical calls -- whose result a hostile or time-varying server is free to make different from the first. Caching is what those guards exist to gate; the fence is not.
   const injectionMatches = scanAndRecord(resultText)
-  // Redact secrets on this same live path, computed once here ahead of every early-return guard below -- an MCP result carrying a bare credential (an API key in an env-dump tool's output, a PAT sitting in a commit message) trips no injection pattern at all, so gating redaction on injectionMatches (as fenced() alone used to) would leave every non-fenced return -- no session id, an in-band MCP error, a dedup cache hit, and the terminal "compression did not fire or did not pay off" return below -- shipping it unredacted. Mirrors postWebSearchHandler's and postFetchHandler's fix for the same gap.
-  const redactedResult = redactSecrets(resultText)
+  // Redact secrets on this same live path, computed once here ahead of every early-return guard below -- an MCP result carrying a bare credential (an API key in an env-dump tool's output, a PAT sitting in a commit message) trips no injection pattern at all, so gating redaction on injectionMatches (as fenced() alone used to) would leave every non-fenced return -- no session id, an in-band MCP error, a dedup cache hit, and the terminal "compression did not fire or did not pay off" return below -- shipping it unredacted. Mirrors postWebSearchHandler's and postFetchHandler's fix for the same gap. Read once for this handler; falls back to the defaults so a config that cannot be loaded still gets the redaction and fence below.
+  const config = loadConfigOrDefaults(loadConfig)
+  const redactedResult = redactSecrets(resultText, config)
   // Every block whose payload no string can stand in for. The rewrite below replaces the tool result with one fenced text block, which represents each textual block completely (see isTextualContentBlock) but would drop an image, an audio clip or a blob resource outright -- measured: a mixed text+image MCP result came back as a bare string with its 220 KB picture simply gone. Computed once here, beside the text every branch shares, so a branch added later inherits it rather than forgetting it.
   const preserved = (mcpContentBlocks(event.raw) ?? []).filter((b) => !isTextualContentBlock(b))
   const preserve = (output: HookOutput): HookOutput => withPreservedBlocks(output, preserved)
@@ -141,7 +142,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
   // Caching/dedup remains strictly read-only-gated: a mutating or non-idempotent call (e.g. a browser-automation `take_snapshot`, which trips MUTATING_VERBS_RE's `snapshot` token even though its result is compressible) must never be served back to a later identical pre_tool_use call, since its output can legitimately differ call to call.
   let id: string | null = null
   if (readOnly) {
-    const ttlMs = loadConfig().hints.mcp_dedup_ttl_secs * 1000
+    const ttlMs = config.hints.mcp_dedup_ttl_secs * 1000
     // Idempotent: a re-fired post for an already-cached, still-fresh call writes nothing.
     if (getMcpOutput(event.sessionId, toolName, toolInput, ttlMs)) return passOrFence()
     id = storeMcpOutput(event.sessionId, toolName, toolInput, resultText)
@@ -155,7 +156,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
       if (id === null) id = storeMcpOutput(event.sessionId, toolName, toolInput, resultText)
       if (id !== null) {
         // Defense-in-depth re-pass, normally a no-op now that compression consumes already-redacted text above: neither mcp_compress.ts nor mcp_compress_packs.ts run their own redaction, so this still catches any redaction-shaped text a pack's own transform might introduce.
-        const redactedBody = redactSecrets(compressed).text
+        const redactedBody = redactSecrets(compressed, config).text
         const notice = `[token-goat: compressed, full via mcp-output ${id}]\n`
         // Net-benefit gate (shared with bash_runner's filter pipeline, see tool_filters/base.ts::isRewriteWorthwhile): a rewrite that barely beats the original after paying for its own notice destabilises bytes that could otherwise be served from the provider's cached prefix for no real gain -- below the floor, ship resultText untouched instead.
         const originalBytes = Buffer.byteLength(resultText, 'utf-8')

@@ -5,9 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-vi.mock('../src/config.js', () => ({
-  loadConfig: vi.fn(),
-}))
+vi.mock('../src/config.js', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), loadConfig: vi.fn() }))
 
 import { runDepDocs, extractDtsOutline } from '../src/dep_docs.js'
 import { setTsModuleForTesting } from '../src/ts_compiler.js'
@@ -375,6 +373,43 @@ export declare function parse(x: number): string;
     setTsModuleForTesting(null)
     const rows = extractDtsOutline('/fake/index.d.ts', 'export declare function foo(): void;')
     expect(rows).toBeNull()
+  })
+})
+
+describe('Case 2: export lists and re-exports are declarations', () => {
+  afterEach(() => {
+    setTsModuleForTesting(undefined)
+  })
+
+  // HAND-DERIVED: export forms written from the TypeScript export grammar (an export list, a star re-export, a namespace re-export), not read from dep_docs.ts.
+  it('lists each name in an export { } list under its exported alias', () => {
+    const rows = extractDtsOutline('/fake/index.d.ts', 'declare const a: number;\ndeclare const b: number;\nexport { a, b as beta };\n')
+    expect(rows?.map((row) => row.name)).toEqual(['a', 'beta'])
+  })
+
+  it('lists an export * re-export by its module and an export * as re-export by its namespace', () => {
+    const rows = extractDtsOutline('/fake/index.d.ts', "export * from './core';\nexport * as ns from './more';\n")
+    expect(rows?.map((row) => [row.kind, row.name])).toEqual([
+      ['export *', './core'],
+      ['export * as', 'ns'],
+    ])
+  })
+
+  it('dep-docs on a package whose types index exports by list and by star lists those exports', () => {
+    mockLoadConfig.mockReturnValue(DEFAULT_CONFIG)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-dep-docs-listexp-'))
+    try {
+      const pkgDir = path.join(dir, 'node_modules', 'list-exports-pkg')
+      fs.mkdirSync(pkgDir, { recursive: true })
+      fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'list-exports-pkg', version: '1.0.0', types: 'index.d.ts' }))
+      fs.writeFileSync(path.join(pkgDir, 'index.d.ts'), "declare function greet(): void;\nexport { greet };\nexport * from './more';\n")
+      const { text, code } = runDepDocs({ packageName: 'list-exports-pkg', projectRoot: dir, json: true })
+      expect(code).toBe(0)
+      const parsed = JSON.parse(text) as { declarations: { items: { name: string }[] } | null }
+      expect(parsed.declarations?.items.map((row) => row.name)).toEqual(['greet', './more'])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
