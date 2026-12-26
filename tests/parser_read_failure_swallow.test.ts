@@ -15,13 +15,16 @@ const mockState = vi.hoisted(() => ({
 }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof fs>()
+  // The fingerprint opens a file and reads its descriptor, so a read is attributed to the path its descriptor was opened on; a read by path alone would miss it.
+  const fdPaths = new Map<number, string>()
   const guardedReadFileSync = (
     target: fs.PathOrFileDescriptor,
     options?: { encoding?: BufferEncoding | null; flag?: string } | BufferEncoding | null,
   ): string | Buffer => {
+    const readPath = typeof target === 'number' ? fdPaths.get(target) : target
     if (
-      typeof target === 'string' &&
-      (target === mockState.target || mockState.extraTargets.includes(target)) &&
+      typeof readPath === 'string' &&
+      (readPath === mockState.target || mockState.extraTargets.includes(readPath)) &&
       mockState.errorCode
     ) {
       const shouldThrow = mockState.callCount >= mockState.skipCalls
@@ -34,7 +37,16 @@ vi.mock('node:fs', async (importOriginal) => {
     }
     return actual.readFileSync(target, options as never)
   }
-  return { ...actual, default: actual, readFileSync: guardedReadFileSync }
+  const openSync = ((...args: unknown[]) => {
+    const fd = (actual.openSync as (...a: unknown[]) => number)(...args)
+    if (typeof args[0] === 'string') fdPaths.set(fd, args[0])
+    return fd
+  }) as typeof actual.openSync
+  const closeSync = ((fd: number) => {
+    fdPaths.delete(fd)
+    actual.closeSync(fd)
+  }) as typeof actual.closeSync
+  return { ...actual, default: actual, readFileSync: guardedReadFileSync, openSync, closeSync }
 })
 
 import * as fs from 'node:fs'
