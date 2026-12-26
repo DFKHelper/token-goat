@@ -159,7 +159,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
       // With STUB_STATE_FILE set, the driver's exit writes the Windows pid of the cleanup process it started if the system still lists it, for a run that fails inside cap_reaper_start before it can write the pid itself; the test then judges that pid by its command line.
       'if [[ -n "${STUB_STATE_FILE:-}" ]]; then trap \'if [[ -r "/proc/${REAP_PID:-0}/winpid" ]]; then read -r w <"/proc/$REAP_PID/winpid"; echo "$w" >"$STUB_STATE_FILE"; fi\' EXIT; fi',
       // With TICK_GO_AT set, the driver counts its turns into $D/turns and, on turn TICK_GO_AT, writes $REAP_DIR/go and waits for the cleanup process to write up or to be gone. A stand-in that waits on go is then up after exactly that many turns: the count proves it outlasted the turn limit, with no clock.
-      'if [[ -n "${TICK_GO_AT:-}" ]]; then cap_tick() { cap_tick_open; read -r -t 1 -u 9 _ || true; TICKS=$((${TICKS:-0} + 1)); echo "$TICKS" >"$D/turns"; if (( TICKS == TICK_GO_AT )); then : >"$REAP_DIR/go"; until [[ -e "$REAP_DIR/up" ]] || ! kill -0 "$REAP_PID" 2>/dev/null; do sleep 0.05; done; fi; }; fi',
+      'if [[ -n "${TICK_GO_AT:-}" ]]; then cap_tick() { cap_tick_open; read -r -t "${TICK_S:-1}" -u 9 _ || true; TICKS=$((${TICKS:-0} + 1)); echo "$TICKS" >"$D/turns"; if (( TICKS == TICK_GO_AT )); then : >"$REAP_DIR/go"; until [[ -e "$REAP_DIR/up" ]] || ! kill -0 "$REAP_PID" 2>/dev/null; do sleep 0.05; done; fi; }; fi',
       // The hook starts no leg before the cleanup process is up, so the driver starts it first too.
       'step cap-reaper-start',
       'cap_reaper_start',
@@ -239,7 +239,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // The stand-in is still starting until the driver's sixth turn, which is more than the old 5 s wait; the turn count proves it, with no clock.
   it.skipIf(!bashAvailable)('waits for a cleanup process that is slow to say it is up, and still runs the leg', () => {
-    runDriver([], { STUB_REAPER_DIR: writeStubReaper('gate'), TICK_GO_AT: '6' })
+    runDriver([], { STUB_REAPER_DIR: writeStubReaper('gate'), TICK_GO_AT: '6', TICK_S: '0.05' })
     expect(readFileSync(file('turns'), 'utf8').trim(), 'the cleanup process was up before the sixth turn, so the row proves nothing about a slow start').toBe('6')
     expect(existsSync(file('leg.winpid')), 'the leg never ran').toBe(true)
     expect(readFileSync(file('driver.out'), 'utf8')).not.toContain('cleanup process')
@@ -247,7 +247,7 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
 
   // A normal push is bounded by its hard stop, not by a count of turns: a cleanup process still starting after 25 turns is waited for.
   it.skipIf(!bashAvailable)('does not give up on a cleanup process still starting after 25 turns, before the hard stop', () => {
-    runDriver([], { STUB_REAPER_DIR: writeStubReaper('gate'), TICK_GO_AT: '30' })
+    runDriver([], { STUB_REAPER_DIR: writeStubReaper('gate'), TICK_GO_AT: '30', TICK_S: '0.05' })
     expect(readFileSync(file('turns'), 'utf8').trim(), 'the driver did not reach turn 30').toBe('30')
     expect(readFileSync(file('driver.out'), 'utf8'), 'the first start gave up at its turn limit and a second start carried the count to 30').not.toContain('did not come up')
     expect(existsSync(file('leg.winpid')), 'the leg never ran').toBe(true)
@@ -620,7 +620,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     expect(gone, `the record has no hook-gone stamp\n${record()}`).not.toBeNull()
     expect(exited, `the record has no exit stamp\n${record()}`).not.toBeNull()
     expect((exited ?? 0) - (gone ?? 0), 'the cleanup process quit before the grace counted from the hook exit').toBeGreaterThanOrEqual(graceS - 1)
-    expect((exited ?? 0) - (gone ?? 0), 'the cleanup process outlived the grace counted from the hook exit').toBeLessThanOrEqual(graceS)
+    // The bound is the grace plus 2 s: 1 s for the whole-second rounding of each stamp, and 1 s for the one turn the loop takes to see the grace has run out (the tick is a 1 s timed read).
+    expect((exited ?? 0) - (gone ?? 0), 'the cleanup process outlived the grace counted from the hook exit').toBeLessThanOrEqual(graceS + 2)
   })
 
   // The cleanup process's functions, sourced without its loop (REAP_SOURCE_ONLY) and driven directly, one line of "name=value" output per probe. `winpid_of` is redefined after the source to stand for what /proc answers.

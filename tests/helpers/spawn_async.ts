@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import * as os from 'node:os'
 
 import { killProcessTree } from '../../src/process_tree.js'
-import { resolveMaxWorkers } from '../setup/max-workers.js'
+import { resolveMaxWorkers, WORKER_CEILING_WIN32 } from '../setup/max-workers.js'
 
 export interface AsyncRun {
   readonly status: number | null
@@ -95,8 +95,8 @@ export function spawnAsync(program: string, args: readonly string[], opts: Spawn
   })
 }
 
-/** Fan-out width for in-test children: the worker width vitest.config.ts resolves, before idle narrowing. */
-export const SPAWN_CONCURRENCY = resolveMaxWorkers(process.platform, os.cpus().length, os.totalmem() / 2 ** 30)
+/** In-test child fan-out: the worker width, or 4 on win32 whatever it is (eight files x eight children). */
+export const SPAWN_CONCURRENCY = process.platform === 'win32' ? WORKER_CEILING_WIN32 : resolveMaxWorkers(process.platform, os.cpus().length, os.totalmem() / 2 ** 30)
 
 /** Runs `run` over `items`, `limit` at a time; a failure starts nothing new and throws after all settle. */
 export async function mapBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {

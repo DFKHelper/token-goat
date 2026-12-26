@@ -13,7 +13,8 @@ export const WORKER_CEILING = 12
 export const WORKER_CEILING_WIN32 = 4
 export const WORKER_CEILING_WIN32_ROOMY = 8
 export const ROOMY_WIN32_CPUS = 24
-export const ROOMY_WIN32_MEMORY_GB = 64
+// A bar of 64 GiB is never cleared: os.totalmem() reports the RAM the OS can use, below the installed 64 GB (firmware keeps part of it).
+export const ROOMY_WIN32_MEMORY_GB = 60
 export const ROOMY_CPUS = 16
 export const BUSY_FLOOR_CPUS = 8
 export const ROOMY_MEMORY_GB = 32

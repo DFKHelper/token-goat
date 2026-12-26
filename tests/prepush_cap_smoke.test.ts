@@ -749,10 +749,12 @@ describe('the hard stop ends the legs of a real hook run', () => {
 
   // A fork in the stop-firing stub that takes longer than the whole tail bound is the stub's slowness, not the hook's: the tail starts at the signal.
   hookRow('a slow fork in the stub before it signals the stop is not counted in the hook tail', () => {
-    const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TYPECHECK_S: '200', STUB_FORK_DELAY: String(TAIL_BOUND_S + 8) })
+    // Smaller injected TERM and cleanup bounds shrink the tail to 25 s, so the fork delay needs only 27 s to exceed it.
+    const bound = POST_STOP_S + 1 + 2 + SPAWN_SLACK_S
+    const r = runHook({ STUB_FIRE_STOP: 'tests', STUB_TYPECHECK_S: '200', STUB_FORK_DELAY: String(bound + 2), PREPUSH_TERM_WAIT_S: '1', PREPUSH_STOP_CLEANUP_S: '2' })
     expect(r.timedOut, r.out).toBe(false)
     expect(r.tailS, r.out).not.toBeNull()
-    expect(r.tailS, r.out).toBeLessThan(TAIL_BOUND_S)
+    expect(r.tailS, r.out).toBeLessThan(bound)
     expect(r.status, r.out).toBe(1)
   })
 

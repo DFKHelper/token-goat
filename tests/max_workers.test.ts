@@ -3,6 +3,7 @@ import * as os from 'node:os'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { SPAWN_CONCURRENCY } from './helpers/spawn_async.js'
 import { idleCpuCount, idleForRun, medianIdleCpus, resolveMaxWorkers, sampleIdleCpus, ROOMY_CPUS, ROOMY_MEMORY_GB, WORKER_CEILING, WORKER_CEILING_WIN32 } from './setup/max-workers.js'
 
 // The assertions pin worker counts, so the caller's environment must not reach them: clear the two variables that change the resolved count and restore the caller's values afterwards.
@@ -55,13 +56,17 @@ describe('resolveMaxWorkers', () => {
 
   it('holds win32 at 4 right below each bar and clears it exactly at the bar', () => {
     expect(resolveMaxWorkers('win32', 23, 128)).toBe(4)
-    expect(resolveMaxWorkers('win32', 26, 63)).toBe(4)
-    expect(resolveMaxWorkers('win32', 24, 64)).toBe(8)
+    expect(resolveMaxWorkers('win32', 26, 59)).toBe(4)
+    expect(resolveMaxWorkers('win32', 24, 60)).toBe(8)
   })
 
   it('keeps every win32 CI run at 4, even on a roomy machine', () => {
     process.env['CI'] = 'true'
     expect(resolveMaxWorkers('win32', 26, 128)).toBe(4)
+  })
+
+  it.skipIf(process.platform !== 'win32')('keeps the in-test spawn width at 4 on win32 whatever the worker width', () => {
+    expect(SPAWN_CONCURRENCY).toBe(WORKER_CEILING_WIN32)
   })
 
   it('never returns fewer workers than the platform base', () => {
