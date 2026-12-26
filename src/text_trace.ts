@@ -1,5 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
+import { fileURLToPath } from 'node:url'
 import { ALL_SYMBOLS_IN_FILE_LIMIT, enclosingSymbol } from './graph_commands.js'
 import { querySymbols } from './index_reader.js'
 import { displaySafeText, normalizeDarwinSystemAlias, resolveIndexPath, displaySafeJson } from './paths.js'
@@ -251,9 +252,24 @@ export function isPathUnderRoot(normalPath: string, normalRoot: string): boolean
   return nextChar === '/' || nextChar === '\\'
 }
 
-function isProjectFrame(framePath: string, cwd: string): boolean {
-  if (framePath.startsWith('node:')) return false
-  if (framePath === '' || framePath === 'Native Method' || framePath === 'Unknown Source') return false
+// Dependency folders are third-party code even when they sit under the project root.
+const DEPENDENCY_DIR_RE = /(?:^|[\\/])(?:node_modules|\.venv)(?:[\\/]|$)/
+
+// A file:/// frame names a local path; a malformed one names nothing we can judge, so it returns null.
+function frameLocalPath(framePath: string): string | null {
+  if (!framePath.startsWith('file:')) return framePath
+  try {
+    return fileURLToPath(framePath)
+  } catch {
+    return null
+  }
+}
+
+function isProjectFrame(rawFramePath: string, cwd: string): boolean {
+  if (rawFramePath.startsWith('node:')) return false
+  if (rawFramePath === '' || rawFramePath === 'Native Method' || rawFramePath === 'Unknown Source') return false
+  const framePath = frameLocalPath(rawFramePath)
+  if (framePath === null || DEPENDENCY_DIR_RE.test(framePath)) return false
   const normalCwd = normalizeDarwinSystemAlias(foldPath(canonicalize(cwd)))
   const normalAbs = normalizeDarwinSystemAlias(foldPath(canonicalize(framePath, cwd)))
   if (isPathUnderRoot(normalAbs, normalCwd)) {

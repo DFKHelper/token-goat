@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -679,6 +680,64 @@ describe('trace command', () => {
     expect(r.status, r.stderr).toBe(0)
     const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
     expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'src/helper.rs', lineNo: 20 }, { file: 'src/main.rs', lineNo: 10 }])
+  })
+
+  // A dependency folder under the project root is third-party code, not a project frame; the project frame beside it is the one kept.
+  it('drops a node_modules frame under the project root from the project frames', async () => {
+    const stack = [
+      'TypeError: boom',
+      `    at lib (${path.join(tmpDir, 'node_modules', 'lib', 'index.js')}:4:2)`,
+      `    at main (${path.join(tmpDir, 'main.js')}:8:3)`,
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
+  })
+
+  it('drops a relative .venv frame from the project frames, backslash form too', async () => {
+    const py = [
+      'Traceback (most recent call last):',
+      '  File ".venv\\lib\\helper.py", line 3, in helper',
+      '  File "main.py", line 6, in run',
+      'ValueError: boom',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: py, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([6])
+  })
+
+  // A file:/// frame from outside the project is not a project frame, in the POSIX form and the Windows drive form alike.
+  it('drops file:/// frames from outside the project root, POSIX and Windows-drive forms', async () => {
+    const stack = [
+      'TypeError: boom',
+      '    at shared (file:///opt/shared/lib/helper.mjs:5:1)',
+      '    at winShared (file:///C:/opt/shared/helper.mjs:6:1)',
+      '    at main (main.mjs:8:3)',
+    ].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
+  })
+
+  it('keeps a file:/// frame under the project root as a project frame', async () => {
+    const inside = pathToFileURL(path.join(tmpDir, 'main.mjs')).href
+    const stack = ['TypeError: boom', `    at main (${inside}:8:3)`].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
+  })
+
+  // A malformed file: URL is not a path we can judge, so the frame is not a project frame; the command still succeeds.
+  it('treats a malformed file:/// frame as a non-project frame without failing the command', async () => {
+    const stack = ['TypeError: boom', '    at bad (file:///%E0%A4%A:2:2)', '    at main (main.mjs:8:3)'].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.lineNo)).toEqual([8])
   })
 
   // The elision notice is a plain-text-renderer concern only; --json is frozen this cycle, so the payload must stay byte-identical to what the same input produced before the notice existed.
