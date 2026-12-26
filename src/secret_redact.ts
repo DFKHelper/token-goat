@@ -428,8 +428,25 @@ function memberPassText(found: RegExpMatchArray): string | undefined {
   return body.replace(JSON_ESCAPE, decodeEscape)
 }
 
+/** The credential words a container key can end in; both container checks below are built from this one list. */
+const SECRET_WORD_STEMS = String.raw`password|passwd|secret|token|credential|api[_-]?key|private[_-]?key`
 /** A key whose last word names a credential (`password`, `client_secret`, `access_token`), so its array or object holds secrets. A plural or descriptive key (`password_rules`, `secret_names`, `token_count`) names something else and is not a container. */
-const SECRET_KEY_ONLY = /(?:^|[_-])(?:password|passwd|secret|token|credential|api[_-]?key|private[_-]?key)$/i
+const SECRET_KEY_ONLY = new RegExp(String.raw`(?:^|[_-])(?:${SECRET_WORD_STEMS})$`, 'i')
+/** A camelCase or PascalCase key, split into lowercase words with `_`, ends in a credential word with optional trailing digits; only the non-`credential` words take a plural `s`, since `credentials` is pinned readable. */
+const SECRET_CONTAINER_WORD = new RegExp(
+  String.raw`(?:^|_)(?:${SECRET_WORD_STEMS})\d*$|(?:^|_)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)s\d*$`,
+)
+/** The scalar rule's key match, anchored at the key's end: a container key must also be one the scalar rule hides. */
+const SECRET_KEY_END = new RegExp(String.raw`${SECRET_KEY_NAME}$`, 'i')
+/** A structural bracket, or a run of bare value characters between members such as the number in `[12345, "x"]`. */
+const GAP_TOKEN = /[[\]{}]|[^\s,:[\]{}"]+/g
+
+/** Whether a key names a container of secrets: the last-word match, or a key the scalar rule hides whose last word is a credential word. */
+function namesSecretContainer(key: string): boolean {
+  if (SECRET_KEY_ONLY.test(key)) return true
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/-/g, '_').toLowerCase()
+  return SECRET_KEY_END.test(key) && SECRET_CONTAINER_WORD.test(words)
+}
 
 /** A string literal that opens a JSON document, which may name a secret. */
 const EMBEDDED_JSON_LITERAL = /^"\s*[[{]/
@@ -440,7 +457,7 @@ function opensSecretContainer(json: string, found: RegExpMatchArray): boolean {
   if (key === undefined || sep === undefined || stringValue !== undefined || scalarValue !== undefined || standalone !== undefined) {
     return false
   }
-  if (!SECRET_KEY_ONLY.test(key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape))) return false
+  if (!namesSecretContainer(key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape))) return false
   return /[[{]/.test(json.charAt((found.index ?? 0) + found[0].length))
 }
 
@@ -503,18 +520,28 @@ export function redactSerializedJson(
   // Brackets open under a secret-named key: every string at any depth beneath them is the secret.
   let secretDepth = 0
   let armed = false
+  // A bare value between members (a number in an array) is hidden when a secret container holds it, since no member pattern matches it.
+  const passGap = (gap: string): string =>
+    gap.replace(GAP_TOKEN, (token: string) => {
+      if (token === '[' || token === '{') {
+        if (secretDepth > 0 || armed) secretDepth++
+        return token
+      }
+      if (token === ']' || token === '}') {
+        if (secretDepth > 0) secretDepth--
+        return token
+      }
+      if (secretDepth === 0) return token
+      count++
+      return '"[REDACTED:generic_secret_assignment]"'
+    })
   for (const [index, found] of members.entries()) {
     const [, key, sep, stringValue, scalarValue, standalone]: (string | undefined)[] = found
     const start = found.index ?? 0
     // Every token opens with the quote of a string literal, and the output re-opens and re-closes it with that same character.
     const quote = json.charAt(start)
-    for (const bracket of json.slice(last, start)) {
-      if (bracket === '[' || bracket === '{') {
-        if (secretDepth > 0 || armed) secretDepth++
-      } else if ((bracket === ']' || bracket === '}') && secretDepth > 0) secretDepth--
-    }
+    text += passGap(json.slice(last, start))
     const inScope = secretDepth > 0
-    text += json.slice(last, start)
     last = start + found[0].length
     armed = opensSecretContainer(json, found)
     const flagged = afterSecretFlag
@@ -556,7 +583,7 @@ export function redactSerializedJson(
     }
   }
   // With nothing redacted the input is returned as written, since decoding and re-escaping can change the case of an escape.
+  text += passGap(json.slice(last))
   if (count === 0) return { text: json, count: 0 }
-  text += json.slice(last)
   return { text, count }
 }
