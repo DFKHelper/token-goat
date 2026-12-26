@@ -12,6 +12,9 @@ import { getDb } from '../src/db.js'
 import { normalizePath } from '../src/paths.js'
 import { recordIndexedRoot } from '../src/indexed_roots.js'
 import { runWorkerLoop } from '../src/worker.js'
+import { sessionsDir } from '../src/sessions_dir.js'
+import { loadSavedProjectMap, projectMapKey, writeSavedProjectMap } from '../src/project_map_briefing.js'
+import { servePendingProjectMapRequests } from '../src/project_map_refresh.js'
 
 // Counts every map build in this file. A spawn must never build one; only the worker's cycle does.
 let _buildCalls = 0
@@ -32,7 +35,7 @@ function cacheDir(): string {
   return path.join(dataDir(), 'cache', 'project-map-briefing')
 }
 function keyOf(root: string): string {
-  return createHash('sha256').update(root).digest('hex').slice(0, ENTRY_HASH_CHARS)
+  return createHash('sha256').update(normalizePath(root)).digest('hex').slice(0, ENTRY_HASH_CHARS)
 }
 function seedEntry(root: string, createdAt: number, text: string): void {
   fs.mkdirSync(cacheDir(), { recursive: true })
@@ -48,13 +51,25 @@ function seedHotFn(root: string, name: string): void {
     .run(`${normalizePath(root)}/a.ts`, name, 'function', 1, 1, `export function ${name}() { return 1 }`, '')
 }
 
+// Sets the session-state directory's mtime, which the worker reads as foreground activity (see hasRecentForegroundActivity).
+function setForegroundMtime(ageMs: number): void {
+  fs.mkdirSync(sessionsDir(), { recursive: true })
+  const at = new Date(Date.now() - ageMs)
+  fs.utimesSync(sessionsDir(), at, at)
+}
+
 // One worker cycle on the real default path: no injected index callback. shouldStop is read once before the cycle and once after its work.
-async function runOneWorkerCycle(dataRoot: string): Promise<void> {
+async function runWorkerCycle(dataRoot: string): Promise<void> {
   let reads = 0
   await runWorkerLoop(dataRoot, 1, () => {
     reads += 1
     return reads > 1
   })
+}
+// An idle cycle: the spawn just before wrote session state, which would otherwise read as a foreground turn.
+async function runOneWorkerCycle(dataRoot: string): Promise<void> {
+  setForegroundMtime(60_000)
+  await runWorkerCycle(dataRoot)
 }
 
 // The hook reads the cache under dataDir(), so each test gets its own data root; mirrors hooks_agent_spawn.test.ts.
@@ -164,7 +179,71 @@ describe.each(HOST_SPAWNS)('spawn briefing, %s (%s)', (_host, toolName, field) =
   })
 })
 
+describe('saved map entries: bounds, failed writes, pruning, keys', () => {
+  it('an oversized saved entry on disk is not served', async () => {
+    seedEntry(cwdSandbox, Date.now(), 'big '.repeat(300_000))
+    const brief = await spawnBrief('Agent', 'prompt', 'Look at the repo.')
+    expect(brief).not.toContain('big big big')
+    expect(requestFiles()).toHaveLength(1)
+  })
+
+  it('an empty directory at a request path is removed, and a later request still builds the map', async () => {
+    seedHotFn(cwdSandbox, 'alphaFn')
+    const requestPath = path.join(cacheDir(), `${keyOf(cwdSandbox)}.request.json`)
+    fs.mkdirSync(requestPath, { recursive: true })
+    await spawnBrief('Agent', 'prompt', 'First look at the repo.')
+    await runOneWorkerCycle(dataDir())
+    expect(fs.existsSync(requestPath)).toBe(false)
+    await spawnBrief('Agent', 'prompt', 'Second look at the repo.')
+    await runOneWorkerCycle(dataDir())
+    expect(_buildCalls).toBe(1)
+    const brief = await spawnBrief('Agent', 'prompt', 'Third look at the repo.')
+    expect(brief).toContain('- alphaFn (function)')
+  })
+
+  it('a failed entry write is not remembered and leaves no temp file', () => {
+    fs.mkdirSync(path.join(cacheDir(), `${keyOf(cwdSandbox)}.json`), { recursive: true })
+    writeSavedProjectMap(dataDir(), cwdSandbox, { createdAt: Date.now(), text: 'saved text' })
+    expect(loadSavedProjectMap(dataDir(), cwdSandbox)).toBeUndefined()
+    expect(fs.readdirSync(cacheDir()).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('the key is the same for a root spelled with a lowercase drive letter', () => {
+    expect(projectMapKey('c:/Proj/app')).toBe(projectMapKey('C:/Proj/app'))
+    expect(projectMapKey('C:/Proj/app')).not.toBe(projectMapKey('C:/proj/app'))
+  })
+
+  it('one serve cycle drops saved maps that are too old, future-dated or damaged', async () => {
+    await spawnBrief('Agent', 'prompt', 'Look at the repo.')
+    // The clock is read after the spawn, so the request it left is not future-dated to the serve.
+    const now = Date.now()
+    const day = 24 * 3_600_000
+    seedEntry('/tg-prune/old', now - 8 * day, 'old text')
+    seedEntry('/tg-prune/future', now + day, 'future text')
+    fs.writeFileSync(path.join(cacheDir(), `${keyOf('/tg-prune/damaged')}.json`), '{not json')
+    seedEntry('/tg-prune/fresh', now - day, 'fresh text')
+    servePendingProjectMapRequests(dataDir(), () => now)
+    expect(fs.existsSync(path.join(cacheDir(), `${keyOf('/tg-prune/old')}.json`))).toBe(false)
+    expect(fs.existsSync(path.join(cacheDir(), `${keyOf('/tg-prune/future')}.json`))).toBe(false)
+    expect(fs.existsSync(path.join(cacheDir(), `${keyOf('/tg-prune/damaged')}.json`))).toBe(false)
+    expect(fs.existsSync(path.join(cacheDir(), `${keyOf('/tg-prune/fresh')}.json`))).toBe(true)
+  })
+})
+
 describe('spawn briefing: the saved entry and the worker', () => {
+  it('a worker cycle during a foreground turn leaves the request for an idle cycle', async () => {
+    seedHotFn(cwdSandbox, 'alphaFn')
+    await spawnBrief('Agent', 'prompt', 'First look at the repo.')
+    expect(requestFiles()).toHaveLength(1)
+    setForegroundMtime(0)
+    await runWorkerCycle(dataDir())
+    expect(_buildCalls).toBe(0)
+    expect(requestFiles()).toHaveLength(1)
+    await runOneWorkerCycle(dataDir())
+    expect(_buildCalls).toBe(1)
+    expect(requestFiles()).toHaveLength(0)
+  })
+
   it('after one worker cycle on the real default path, the next spawn gets a fresh map', async () => {
     seedHotFn(cwdSandbox, 'alphaFn')
     await spawnBrief('Agent', 'prompt', 'First look at the repo.')

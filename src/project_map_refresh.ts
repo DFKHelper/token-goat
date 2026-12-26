@@ -9,6 +9,7 @@ import {
   loadSavedProjectMap,
   projectMapCacheDir,
   projectMapKey,
+  pruneSavedProjectMaps,
   writeSavedProjectMap,
 } from './project_map_briefing.js'
 
@@ -27,7 +28,12 @@ function removeFile(file: string): void {
   try {
     fs.rmSync(file, { force: true })
   } catch {
-    // a file another writer holds is removed on a later cycle
+    // A stray empty directory at a request path: rmSync refuses it, rmdirSync removes it.
+    try {
+      fs.rmdirSync(file)
+    } catch {
+      // a file another writer holds is removed on a later cycle
+    }
   }
 }
 
@@ -72,6 +78,7 @@ export function servePendingProjectMapRequests(dataRoot: string, clockMs: () => 
   const kept = pending.slice(0, REQUEST_KEEP)
   const oldest = kept[kept.length - 1]
   if (oldest === undefined) return
+  pruneSavedProjectMaps(dataRoot, now)
   removeFile(oldest.file)
   if (!isProjectMapRoot(oldest.root)) return
   const saved = loadSavedProjectMap(dataRoot, oldest.root)

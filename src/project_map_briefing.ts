@@ -4,8 +4,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { isNetworkPath } from './path_containment.js'
 import { mapDenies } from './read_deny.js'
-import { ensureDirSync } from './util.js'
+import { atomicWriteText, ensureDirSync } from './util.js'
+import { normalizePath } from './paths.js'
 
 /** An entry younger than this is served as it is. */
 export const PROJECT_MAP_FRESH_MS = 300_000
@@ -31,8 +33,9 @@ export function projectMapCacheDir(dataRoot: string): string {
   return path.join(dataRoot, 'cache', 'project-map-briefing')
 }
 
+/** The entry and request key for a root: its normalized spelling, so one folder spelled two ways shares one entry. */
 export function projectMapKey(root: string): string {
-  return createHash('sha256').update(root).digest('hex').slice(0, 32)
+  return createHash('sha256').update(normalizePath(root)).digest('hex').slice(0, 32)
 }
 
 function entryFile(dataRoot: string, root: string): string {
@@ -43,9 +46,25 @@ export function projectMapRequestFile(dataRoot: string, root: string): string {
   return path.join(projectMapCacheDir(dataRoot), `${projectMapKey(root)}.request.json`)
 }
 
-function readDiskEntry(dataRoot: string, root: string): SavedProjectMap | undefined {
+// limit: 256 KiB per saved entry, a compact map is a few KB; revisit-when: a saved map carries more than a compact map's text.
+const SAVED_ENTRY_MAX_BYTES = 256 * 1024
+
+/** The entry file's text, or undefined when it is larger than the limit; the size is checked before any read. */
+function readBoundedText(file: string): string | undefined {
+  const fd = fs.openSync(file, 'r')
   try {
-    const parsed = JSON.parse(fs.readFileSync(entryFile(dataRoot, root), 'utf8')) as { v?: unknown; createdAt?: unknown; text?: unknown }
+    if (fs.fstatSync(fd).size > SAVED_ENTRY_MAX_BYTES) return undefined
+    return fs.readFileSync(fd, 'utf8')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function readEntryFile(file: string): SavedProjectMap | undefined {
+  try {
+    const text = readBoundedText(file)
+    if (text === undefined) return undefined
+    const parsed = JSON.parse(text) as { v?: unknown; createdAt?: unknown; text?: unknown }
     if (parsed.v !== 1 || typeof parsed.createdAt !== 'number' || !Number.isFinite(parsed.createdAt) || typeof parsed.text !== 'string') {
       return undefined
     }
@@ -54,6 +73,10 @@ function readDiskEntry(dataRoot: string, root: string): SavedProjectMap | undefi
     // A missing or unreadable entry is no entry: the spawn asks for a fresh map instead.
     return undefined
   }
+}
+
+function readDiskEntry(dataRoot: string, root: string): SavedProjectMap | undefined {
+  return readEntryFile(entryFile(dataRoot, root))
 }
 
 function rememberEntry(key: string, entry: SavedProjectMap): void {
@@ -81,14 +104,40 @@ export function writeSavedProjectMap(dataRoot: string, root: string, entry: Save
   try {
     ensureDirSync(projectMapCacheDir(dataRoot))
     const target = entryFile(dataRoot, root)
-    const tmp = `${target}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, createdAt: entry.createdAt, text: entry.text }), { mode: 0o600 })
-    fs.renameSync(tmp, target)
+    atomicWriteText(target, JSON.stringify({ v: 1, createdAt: entry.createdAt, text: entry.text }))
+    // Remembered only once the disk write landed, so a failed write is never served from memory.
+    rememberEntry(target, entry)
   } catch {
-    // fail-open: the memory entry still covers this process
+    // fail-open: the next request builds the entry again
   }
-  rememberEntry(entryFile(dataRoot, root), entry)
 }
+
+/** Drops saved entries that are damaged, future-dated or older than PROJECT_MAP_SAVED_MAX_MS, from memory and disk. */
+export function pruneSavedProjectMaps(dataRoot: string, nowMs: number): void {
+  const dir = projectMapCacheDir(dataRoot)
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return
+  }
+  // limit: 32 saved entries inspected per pruning; revisit-when: more than 32 projects keep saved maps in one data directory.
+  for (const name of names.filter((n) => SAVED_ENTRY_NAME.test(n)).slice(0, SAVED_SCAN_LIMIT)) {
+    const file = path.join(dir, name)
+    const entry = readEntryFile(file)
+    const stale = entry === undefined || entry.createdAt > nowMs || nowMs - entry.createdAt > PROJECT_MAP_SAVED_MAX_MS
+    if (!stale) continue
+    memory.delete(file)
+    try {
+      fs.rmSync(file, { force: true })
+    } catch {
+      // a file another writer holds is pruned on a later cycle
+    }
+  }
+}
+
+const SAVED_ENTRY_NAME = /^[0-9a-f]{32}\.json$/
+const SAVED_SCAN_LIMIT = 32
 
 function sameFolderName(a: string, b: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
@@ -110,7 +159,7 @@ function hasFastProjectMapRoot(projectRoot: string): boolean {
   }
 }
 
-/** True when `root` may carry a map: an absolute ordinary folder, neither a drive root nor the home folder, with at most 64 entries. */
+/** True when `root` may carry a map: an absolute local folder, neither a drive root, a network share nor the home folder, with at most 64 entries. */
 export function isProjectMapRoot(root: string): boolean {
   if (!path.isAbsolute(root) || root.length > PROJECT_MAP_ROOT_MAX_CHARS) return false
   for (const ch of root) {
@@ -119,6 +168,8 @@ export function isProjectMapRoot(root: string): boolean {
   }
   const resolved = path.resolve(root)
   if (resolved === path.parse(resolved).root) return false
+  // A share root is refused before its folder is opened: every entry read would cross the network.
+  if (isNetworkPath(resolved)) return false
   if (sameFolderName(resolved, path.resolve(os.homedir()))) return false
   return hasFastProjectMapRoot(resolved)
 }

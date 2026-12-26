@@ -1531,14 +1531,16 @@ export async function runWorkerLoop(
     } catch {
       // The sweep never throws; a request it left claimed is swept again next cycle.
     }
-    // One saved project map per cycle, after the queue work; a request it does not reach waits for the next cycle.
-    try {
-      servePendingProjectMapRequests(dir)
-    } catch {
-      // A failed build leaves the saved entry as it was; the next spawn requests it again.
+    const foregroundBusy = hasRecentForegroundActivity()
+    // One saved map per cycle after the queue work, and only while no foreground turn runs; the rest waits.
+    if (!foregroundBusy) {
+      try {
+        servePendingProjectMapRequests(dir)
+      } catch {
+        // A failed build leaves the saved entry as it was; the next spawn requests it again.
+      }
     }
     if (retiringNow()) { endingReason = 'pid file taken over or gone past its grace'; break }
-    const foregroundBusy = hasRecentForegroundActivity()
     backlogThrottle.sample()
     if (processed > 0) {
       lastActiveMs = Date.now()

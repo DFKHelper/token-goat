@@ -620,9 +620,9 @@
     "reason": "in-process: the text is parsed, hashed or listed in memory and never printed"
   },
   "project_map_briefing.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: readFileSync reads the saved project-map entry under the token-goat data directory, and readSync counts at most 65 entry names of the project root; no file text is read from the project"
+    "reason": "own state: openSync and readFileSync read the saved project-map entry under the token-goat data directory, the file read only after an fstat size check against 256 KiB, and readSync counts at most 65 entry names of the project root; no file text is read from the project"
   },
   "project_map_refresh.ts": {
     "reads": 1,
