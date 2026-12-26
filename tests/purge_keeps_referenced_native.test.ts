@@ -58,12 +58,12 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-/** Two native copies and an index file under the data directory; returns the copy a config will name and the one it will not. */
+/** Two native copies and an index file under the data directory, plus the install-id proof file a variable-named root needs before purge touches it; returns the copy a config will name and the one it will not. */
 function seedData(): { named: string; unnamed: string; index: string } {
   const named = path.join(dataDir(), 'native', 'aaaa', 'tg-hook.exe')
   const unnamed = path.join(dataDir(), 'native', 'bbbb', 'tg-hook.exe')
-  const index = path.join(dataDir(), 'index.db')
-  for (const f of [named, unnamed, index]) {
+  const index = path.join(dataDir(), 'projects', 'proj', 'index.db')
+  for (const f of [named, unnamed, index, path.join(dataDir(), 'install-id')]) {
     fs.mkdirSync(path.dirname(f), { recursive: true })
     fs.writeFileSync(f, 'x')
   }
@@ -114,13 +114,35 @@ describe('purge and the hook targets configs name', () => {
     expect(fs.existsSync(named)).toBe(true)
   })
 
-  it('removes the whole data directory when no config names anything in it', () => {
-    const { named, index } = seedData()
-    writeUserSettings(JSON.stringify({ theme: 'dark' }))
-    const result = purgeDataDirectories()
-    expect(fs.existsSync(named)).toBe(false)
-    expect(fs.existsSync(index)).toBe(false)
-    expect(fs.existsSync(dataDir())).toBe(false)
-    expect(result.kept).toEqual([])
+  it('removes the whole default data directory when no config names anything in it', async () => {
+    // The default root is removed whole, with no proof file needed: the variables are unset and HOME points at a scratch home, so dataDir() is the default root.
+    const home = path.join(root, 'userhome')
+    const savedHome = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'], VITEST_ALLOW_REAL_DATA_DIR: process.env['VITEST_ALLOW_REAL_DATA_DIR'] }
+    for (const k of ENV_KEYS) delete process.env[k]
+    process.env['HOME'] = home
+    process.env['USERPROFILE'] = home
+    process.env['VITEST_ALLOW_REAL_DATA_DIR'] = '1'
+    const constants = await import('../src/constants.js')
+    try {
+      constants._resetDataDirCacheForTesting()
+      const { named, index } = seedData()
+      // A file no token-goat name covers: only the whole-root removal of the default root takes it.
+      const stray = path.join(dataDir(), 'notes.txt')
+      fs.writeFileSync(stray, 'x')
+      writeUserSettings(JSON.stringify({ theme: 'dark' }))
+      const result = purgeDataDirectories()
+      expect(fs.existsSync(named)).toBe(false)
+      expect(fs.existsSync(index)).toBe(false)
+      expect(fs.existsSync(stray)).toBe(false)
+      expect(fs.existsSync(dataDir())).toBe(false)
+      expect(result.kept).toEqual([])
+    } finally {
+      // Reset while the scratch home is still in place, so the default root is not re-resolved against the real home after the variables are restored.
+      constants._resetDataDirCacheForTesting()
+      for (const [k, v] of Object.entries(savedHome)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
   })
 })
