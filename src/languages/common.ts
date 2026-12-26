@@ -45,13 +45,14 @@ export function lineTextAt(content: string, lineIndex: readonly number[], line: 
 export function stripCstyleComments(
   text: string,
   lineCommentRe?: RegExp,
+  opts: StripStringOpts = {},
 ): string {
   // Strip block comments first, quote-aware (like isInsideStringLiteral) so a stray "/*" inside a string literal is not mistaken for a real comment opener. Comment content is blanked with spaces (not removed) so line/column offsets are preserved. Delegates the actual per-line scan to `stripBlockCommentSpan` (below), threading `inComment` across lines the same way that function's own doc comment describes -- this used to duplicate that scan inline; the two drifting out of sync was a real risk since both are on the tree-sitter-adapter critical path.
   const lines = text.split('\n')
   let inComment = false
   const outLines: string[] = []
   for (const line of lines) {
-    const { code, inComment: nextInComment } = stripBlockCommentSpan(line, inComment)
+    const { code, inComment: nextInComment } = stripBlockCommentSpan(line, inComment, opts)
     outLines.push(code)
     inComment = nextInComment
   }
@@ -103,11 +104,49 @@ export function stripXmlComments(text: string): string {
   return outLines.join('\n')
 }
 
+/** End of a JS template literal opening at `content[start]`, with `${ ... }` holes read as code: a backtick, brace or quote inside a hole belongs to the hole, and a nested template or string is scanned in place. The frames live in an array, so input nested ten thousand deep costs heap and never stack. Every caller of {@link scanQuotedStringEnd} reads JS/TS (stripJsComments, the SFC blanker, the baseline doubt check) or HCL, which only passes `"`; `${` means nothing to Go raw strings or shell backticks, and none of them reaches this scan. */
+function scanTemplateEnd(content: string, start: number): number {
+  const n = content.length
+  // Each frame is the open brace count of a hole, or -1 for template text.
+  const frames: number[] = [-1]
+  let j = start + 1
+  while (j < n) {
+    const top = frames.length - 1
+    const c = content[j]
+    if (frames[top] === -1) {
+      if (c === '\\' && j + 1 < n) j += 2
+      else if (c === '`') {
+        frames.pop()
+        j++
+        if (frames.length === 0) return j
+        continue
+      } else if (c === '$' && content[j + 1] === '{') {
+        frames.push(1)
+        j += 2
+      } else j++
+      continue
+    }
+    if (c === '{') frames[top] = (frames[top] ?? 0) + 1
+    else if (c === '}') {
+      frames[top] = (frames[top] ?? 0) - 1
+      if (frames[top] === 0) frames.pop()
+    } else if (c === '`') {
+      frames.push(-1)
+    } else if (c === '"' || c === "'") {
+      j = scanQuotedStringEnd(content, j)
+      continue
+    }
+    j++
+  }
+  return n
+}
+
 /** Blanks `//` and `/* *\/` JS/TS comments in a single linear scan that copies every quoted-string and backtick template-literal span through untouched, leaving their content intact for callers that still need to read it afterward (e.g. matching an import path inside its quotes). A `"`/`'` string is treated as implicitly closed by a raw newline (a `"`/`'` string can never legally contain one), while a backtick template literal is allowed to span real newlines since it can legitimately do so in JS. */
 /** Scan a `"`/`'`/`` ` ``-quoted string literal starting at `content[start]` (the opening quote) and return the index just past its closing quote. Handles `\`-escapes; a `"`/`'` string (not a backtick template literal) is also implicitly closed by an unescaped newline, since neither can legitimately span one. Returns `content.length` if the string is unterminated. Shared by stripJsComments below (which preserves the matched span verbatim) and sfc_idx.ts's blankJsStringLiterals (which blanks it) -- only the scan itself, not what each caller does with the matched span, was ever identical between the two. */
 export function scanQuotedStringEnd(content: string, start: number): number {
   const quote = content[start]
   const n = content.length
+  if (quote === '`') return scanTemplateEnd(content, start)
   let j = start + 1
   while (j < n) {
     if (content[j] === '\\' && j + 1 < n) {
@@ -227,7 +266,8 @@ export function maskHtmlNoise(text: string): string {
 }
 
 // ATX-style HTML/Liquid `<h1>`-`<h6>` headings. `s` (dotall) lets `.*?` cross newlines so a heading formatted across multiple lines (e.g. `<h1>\n  Title\n</h1>`, common HTML-formatter/pretty-printer output) still matches -- the non-greedy `.*?` still stops at the first matching `</hN>`, so this doesn't introduce over-greedy matches.
-const HTML_HEADING_RE = /<h([1-6])[^>]*>(.*?)<\/h\1>/gis
+const HTML_HEADING_OPEN_RE = /<h([1-6])[^>]*>/gi
+const HTML_HEADING_CLOSE_RE = /<\/h([1-6])>/gi
 const HTML_HEADING_TAG_STRIP_RE = /<[^>]+>/g
 
 /** One `<hN>...</hN>` match found by {@link findHtmlHeadingMatches}. */
@@ -246,33 +286,51 @@ export interface HtmlHeadingMatch {
 export function findHtmlHeadingMatches(content: string): HtmlHeadingMatch[] {
   const masked = maskHtmlNoise(content)
   const matches: HtmlHeadingMatch[] = []
-  for (const m of masked.matchAll(HTML_HEADING_RE)) {
-    const level = parseInt(m[1] ?? '1', 10)
-    const raw = m[2] ?? ''
-    const heading = raw.replace(HTML_HEADING_TAG_STRIP_RE, '').trim()
-    matches.push({ level, heading, offset: m.index ?? 0, tag: m[0] ?? '' })
+  // Every closer is collected once per level, so an opener with no closer costs one failed lookup and not a scan to the end of the text.
+  const closers: number[][] = [[], [], [], [], [], [], []]
+  for (const c of masked.matchAll(HTML_HEADING_CLOSE_RE)) closers[Number(c[1])]?.push(c.index ?? 0)
+  const next: number[] = [0, 0, 0, 0, 0, 0, 0]
+  const open = new RegExp(HTML_HEADING_OPEN_RE.source, 'gi')
+  for (let m = open.exec(masked); m !== null; m = open.exec(masked)) {
+    const level = Number(m[1])
+    const list = closers[level] ?? []
+    const bodyStart = m.index + m[0].length
+    let k = next[level] ?? 0
+    while (k < list.length && (list[k] ?? 0) < bodyStart) k++
+    next[level] = k
+    const closeAt = list[k]
+    if (closeAt === undefined) {
+      open.lastIndex = m.index + 1
+      continue
+    }
+    const end = closeAt + 5
+    const heading = masked.slice(bodyStart, closeAt).replace(HTML_HEADING_TAG_STRIP_RE, '').trim()
+    matches.push({ level, heading, offset: m.index, tag: masked.slice(m.index, end) })
+    open.lastIndex = end
   }
   return matches
 }
 
-/** Strip SQL ``-- …`` line comments. */
-export function stripSqlLineComments(text: string): string {
-  return text
-    .split('\n')
-    .map((line) => {
-      let idx = line.indexOf('--')
-      while (idx !== -1 && isInsideStringLiteral(line, idx)) {
-        idx = line.indexOf('--', idx + 1)
-      }
-      return idx === -1 ? line : line.slice(0, idx) + ' '.repeat(line.length - idx)
-    })
-    .join('\n')
-}
-
 /** True when `index` falls inside an opening single- or double-quoted string literal earlier on `line`. Tracked as a single state machine (which quote character, if any, is currently open) rather than independent odd/even counts per quote type - a line of code is inside at most one kind of string at a time, since a `'` can't open while a `"`-delimited string is already open (and vice versa). Using independent parity counters instead misreads an apostrophe inside a double-quoted string, e.g. `"don't panic"`, as opening a single-quoted string that never closes. */
 export function isInsideStringLiteral(line: string, index: number, from = 0, opts: StripStringOpts = {}): boolean {
+  return createStringProbe(line, from, opts)(index)
+}
+
+/** Answers {@link isInsideStringLiteral} for many indexes on one line, each in order, from one left-to-right pass: the scan resumes where the last answer stopped, so asking about every candidate on a long line costs one walk of the line and not one walk per candidate. A question for an earlier index than the last restarts the walk, so any order gives the same answers as separate calls. */
+function createStringProbe(line: string, from: number, opts: StripStringOpts): (index: number) => boolean {
   let openQuote: '"' | "'" | null = null
   let i = from
+  let last = from
+  return (index) => {
+    if (index < last) {
+      openQuote = null
+      i = from
+    }
+    last = index
+    return advanceStringProbe(index)
+  }
+
+  function advanceStringProbe(index: number): boolean {
   while (i < index) {
     const ch = line[i]
     // A Scala `'` either opens a character literal, which is skipped whole, or opens nothing at all. Either way it must not leave a quote hanging open over the rest of the line.
@@ -296,21 +354,23 @@ export function isInsideStringLiteral(line: string, index: number, from = 0, opt
     i++
   }
   return openQuote !== null
+  }
 }
 
 /** Strip a ``/* ... *\/`` block-comment span from one line, carrying `inComment` state across calls (one per line, in order) so a comment spanning multiple lines is tracked correctly. A `/*` occurrence that falls inside an open single- or double-quoted string literal on the same line (e.g. `glob('src/*.php')`) is not treated as a comment opener, so a string that merely contains that two-character sequence doesn't swallow the rest of the file as a never-closed comment. */
 /** Index of the next real `/*` opener on `line` at or after `from`, or -1 -- skipping any that sits inside a string literal or after a `//`, for the reasons the two span strippers below spell out. Shared by both so they can never disagree about what counts as an opener. */
 function nextBlockCommentOpen(line: string, from: number, opts: StripStringOpts = {}): number {
-  const lineCommentIdx = lineCommentStartIndex(line, ['//'], from)
-  let open = line.indexOf('/*', from)
-  while (
-    open !== -1 &&
-    (isInsideStringLiteral(line, open, from, opts) || (lineCommentIdx !== -1 && open >= lineCommentIdx))
-  ) {
-    open = line.indexOf('/*', open + 1)
+  const markers = opts.lineComments ?? DEFAULT_LINE_COMMENTS
+  const lineCommentIdx = markers.length === 0 ? -1 : lineCommentStartIndex(line, [...markers], from)
+  const inside = createStringProbe(line, from, opts)
+  for (let open = line.indexOf('/*', from); open !== -1; open = line.indexOf('/*', open + 1)) {
+    if (lineCommentIdx !== -1 && open >= lineCommentIdx) return -1
+    if (!inside(open)) return open
   }
-  return open
+  return -1
 }
+
+const DEFAULT_LINE_COMMENTS: readonly string[] = ['//']
 
 export function stripBlockCommentSpan(line: string, inComment: boolean, opts: StripStringOpts = {}): { code: string; inComment: boolean } {
   let code = ''
@@ -390,8 +450,9 @@ export function stripLineComment(line: string, markers: string[] = ['//'], opts:
 function lineCommentStartIndex(line: string, markers: string[], from = 0, opts: StripStringOpts = {}): number {
   let cutIdx = -1
   for (const marker of markers) {
+    const inside = createStringProbe(line, from, opts)
     let idx = line.indexOf(marker, from)
-    while (idx !== -1 && isInsideStringLiteral(line, idx, from, opts)) {
+    while (idx !== -1 && inside(idx)) {
       idx = line.indexOf(marker, idx + 1)
     }
     if (idx !== -1 && (cutIdx === -1 || idx < cutIdx)) cutIdx = idx
@@ -412,6 +473,8 @@ export interface StripStringOpts {
   singleQuoteHoles?: boolean
   /** Scala, where only a string written with an interpolator prefix (`s"`, `f"`, `raw"`) has holes: a plain `"${"` is text. */
   interpolatorPrefix?: boolean
+  /** The line comment forms of the language being read, for the block comment opener scan: a `/*` after one of them opens nothing. Defaults to `//`; CSS passes none, since a `//` there is part of a url and starts no comment. */
+  lineComments?: readonly string[]
 }
 
 /** Length of the Scala character literal starting at `index` (`'a'`, `'\n'`, `'A'`), or 0 when that `'` opens none. A `'` that opens no character literal is a Scala 2 symbol literal (`'ident`) or a Scala 3 quoted block (`'{`/`'[`), and neither is closed by a second quote -- so reading one as a string blanks the rest of the line, taking any brace on it. Scala Language Specification sections 1.3.4 "Character Literals" and 1.3.6 "Symbol Literals". Exported so the string blanker and the comment finder read one copy of the rule: fixing only the blanker leaves the comment finder believing the line is still inside a string, so a trailing `// note {` is never stripped and its brace is counted instead. The two failures cancel today; they stop cancelling the moment either one is corrected alone. */
@@ -1099,46 +1162,70 @@ function findRQuoteEnd(line: string, start: number, quote: string): number {
 }
 
 /** True if `idx` falls inside a `/* ... *\/` block-comment span that opens on this same line at or before `idx` and has not yet closed by `idx`. Mirrors the open/close scan `stripBlockCommentSpan` performs, but only answers the "is idx inside a same-line block comment" question for `findMultilineOpener`'s guard below -- a block comment that started on a PRIOR line is already handled by each caller's existing `inComment` gate, which skips calling `stripMultilineStringSpan` (and therefore this function) entirely on lines that start already inside one. */
-function isInsideSameLineBlockComment(line: string, idx: number, from = 0): boolean {
+function createSameLineBlockCommentProbe(line: string, from: number, opts: StripStringOpts = {}): (idx: number) => boolean {
   let comment = false
   let j = from
-  while (j < idx) {
-    if (!comment) {
-      const open = line.indexOf('/*', j)
-      if (open === -1 || open >= idx) return false
-      if (isInsideStringLiteral(line, open, from)) {
-        j = open + 2
-        continue
-      }
-      comment = true
-      j = open + 2
-    } else {
-      const close = line.indexOf('*/', j)
-      if (close === -1 || close >= idx) return true
-      comment = false
-      j = close + 2
+  let last = from
+  let inside = createStringProbe(line, from, opts)
+  // The next delimiter at or after `j`, kept until `j` moves so repeated questions do not search the same stretch again.
+  let nextAt = -2
+  let nextFor = -1
+  const next = (token: string): number => {
+    if (nextFor !== j) {
+      nextAt = line.indexOf(token, j)
+      nextFor = j
     }
+    return nextAt
   }
-  return comment
+  return (idx) => {
+    if (idx < last) {
+      comment = false
+      j = from
+      nextFor = -1
+      inside = createStringProbe(line, from, opts)
+    }
+    last = idx
+    while (j < idx) {
+      if (!comment) {
+        const open = next('/*')
+        if (open === -1 || open >= idx) return false
+        if (inside(open)) {
+          j = open + 2
+          continue
+        }
+        comment = true
+        j = open + 2
+      } else {
+        const close = next('*/')
+        if (close === -1 || close >= idx) return true
+        comment = false
+        j = close + 2
+      }
+    }
+    return comment
+  }
 }
 
 function findMultilineOpener(line: string, from: number, lang: MultilineStringLang): OpenerMatch | null {
-  // Where this line's real (not-inside-a-string) `//`/`#` comment begins, if any. An opener match at or after this index is opener-shaped text inside a comment (e.g. `// see """docs` or `# example: @"`), not a genuine multi-line string opener -- without this, such a line desyncs every following line's parse state (brace counting, symbol extraction) until an unrelated later closer happens to be found. `from` marks where a previously-closed multi-line string (that closed mid-line) ends -- everything in `line` before it is masked string content, not real code. Scanning these guards from index 0 instead would let a `//`/`#`, unbalanced `/*`, or odd quote count that merely happens to sit inside that ALREADY-CLOSED string's own content wrongly veto a genuine second opener later on the same line, so every guard below is bounded to start at `from`.
-  const commentIdx = lineCommentStartIndex(line, MULTILINE_OPENER_COMMENT_MARKERS[lang], from)
-  const isCommented = (idx: number): boolean =>
-    (commentIdx !== -1 && idx >= commentIdx) ||
-    (MULTILINE_OPENER_BLOCK_COMMENT_LANGS.has(lang) && isInsideSameLineBlockComment(line, idx, from))
+  // Where this line's real (not-inside-a-string) `//`/`#` comment begins, if any. An opener match at or after this index is opener-shaped text inside a comment (e.g. `// see """docs` or `# example: @"`), not a genuine multi-line string opener -- without this, such a line desyncs every following line's parse state (brace counting, symbol extraction) until an unrelated later closer happens to be found. `from` marks where a previously-closed multi-line string (that closed mid-line) ends -- everything in `line` before it is masked string content, not real code. Scanning these guards from index 0 instead would let a `//`/`#`, unbalanced `/*`, or odd quote count that merely happens to sit inside that ALREADY-CLOSED string's own content wrongly veto a genuine second opener later on the same line, so every guard below is bounded to start at `from`. Scala's `'sym` and `'{` open no string, so its string questions carry the same symbol rule the string blanker uses; every other language reads quotes plainly.
+  const stringOpts: StripStringOpts = lang === 'scala' ? { symbolLiterals: true } : {}
+  const commentIdx = lineCommentStartIndex(line, MULTILINE_OPENER_COMMENT_MARKERS[lang], from, stringOpts)
+  const inString = createStringProbe(line, from, stringOpts)
+  const inBlockComment = MULTILINE_OPENER_BLOCK_COMMENT_LANGS.has(lang) ? createSameLineBlockCommentProbe(line, from, stringOpts) : null
+  const isCommented = (idx: number): boolean => (commentIdx !== -1 && idx >= commentIdx) || (inBlockComment !== null && inBlockComment(idx))
 
   if (lang === 'php') {
-    // <<<IDENTIFIER (heredoc) or <<<'IDENTIFIER'/<<<"IDENTIFIER" (nowdoc uses single quotes).
+    // <<<IDENTIFIER (heredoc) or <<<'IDENTIFIER'/<<<"IDENTIFIER" (nowdoc uses single quotes). A marker inside a string or comment is skipped and the next one on the line is tried.
     const re = /<<<\s*(['"]?)([A-Za-z_]\w*)\1/g
     re.lastIndex = from
-    const m = re.exec(line)
-    if (!m || isInsideStringLiteral(line, m.index, from) || isCommented(m.index)) return null
-    const identifier = m[2] ?? ''
-    const kind: MultilineStringKind = m[1] === "'" ? 'nowdoc' : 'heredoc'
-    // Heredoc/nowdoc syntax never has real code after the opening marker on the same line.
-    return { openStart: m.index, closesSameLine: null, state: { kind, identifier, closerAnchor: MULTILINE_CLOSER_ANCHOR[lang] } }
+    for (let m = re.exec(line); m !== null; m = re.exec(line)) {
+      if (inString(m.index) || isCommented(m.index)) continue
+      const identifier = m[2] ?? ''
+      const kind: MultilineStringKind = m[1] === "'" ? 'nowdoc' : 'heredoc'
+      // Heredoc/nowdoc syntax never has real code after the opening marker on the same line.
+      return { openStart: m.index, closesSameLine: null, state: { kind, identifier, closerAnchor: MULTILINE_CLOSER_ANCHOR[lang] } }
+    }
+    return null
   }
 
   if (lang === 'kotlin' || lang === 'swift' || lang === 'scala' || lang === 'graphql') {
@@ -1147,7 +1234,7 @@ function findMultilineOpener(line: string, from: number, lang: MultilineStringLa
     if (lang === 'swift') {
       for (let h = line.indexOf('#', from); h !== -1; h = line.indexOf('#', h + 1)) {
         const ext = matchSwiftExtendedOpener(line, h)
-        if (ext === null || isInsideStringLiteral(line, h, from) || isCommented(h)) continue
+        if (ext === null || inString(h) || isCommented(h)) continue
         const extClose = line.indexOf(ext.closer, ext.openerEnd)
         const extState: MultilineStringState = { kind: 'swiftExtended', identifier: ext.closer, closerAnchor: MULTILINE_CLOSER_ANCHOR[lang] }
         if (extClose !== -1) {
@@ -1161,11 +1248,12 @@ function findMultilineOpener(line: string, from: number, lang: MultilineStringLa
         }
       }
     }
-    const idx = line.indexOf('"""', from)
+    // Mirrors PHP's heredoc-opener guard above: a `"""` that textually appears inside an already-open single-line string literal (or a comment) is not a real raw-string opener, so the next run on the line is tried; a rejected run is skipped whole.
+    let idx = line.indexOf('"""', from)
+    while (idx !== -1 && (inString(idx) || isCommented(idx))) idx = line.indexOf('"""', idx + 3)
     // An extended opener starting before the first bare `"""` wins, which is also what makes `#"""` read as one extended opener rather than a `#` followed by a plain multi-line string.
     if (swiftExt !== null && (idx === -1 || swiftExt.openStart < idx)) return swiftExt
-    // Mirrors PHP's heredoc-opener guard above: a `"""` that textually appears inside an already-open single-line string literal is not a real raw-string opener.
-    if (idx === -1 || isInsideStringLiteral(line, idx, from) || isCommented(idx)) return null
+    if (idx === -1) return null
     const runClose = TRIPLE_QUOTE_RUN_CLOSE[lang]
     const tripleState: MultilineStringState = { kind: 'tripleQuote', identifier: '3', runClose, closerAnchor: MULTILINE_CLOSER_ANCHOR[lang] }
     const closeEnd = closingQuoteRunEnd(line, idx + 3, '"', 3, runClose)
@@ -1176,20 +1264,29 @@ function findMultilineOpener(line: string, from: number, lang: MultilineStringLa
   }
 
   if (lang === 'elixir' || lang === 'dart') {
-    // Elixir heredocs open with `"""` or `'''`, and `@doc`/`@moduledoc` bodies -- which are heredocs -- routinely contain example code. Whichever delimiter appears first on the line wins, so a `'''` inside a `"""` body (or vice versa) is content, not a second opener. A sigil heredoc (`~S"""`, `~s'''`) needs no special case: its delimiter run is what this finds, and the sigil prefix is left as ordinary code before the opener. Dart's multi-line strings spell the same two delimiters and share the same "first one on the line wins" rule, so they route through this branch too; a raw multi-line string (`r'''`/`r"""`) needs no special case either, since the `r` prefix is left as ordinary code before the delimiter run this finds.
-    const candidates: Array<[number, MultilineStringKind, string]> = []
-    const dq = line.indexOf('"""', from)
-    if (dq !== -1) candidates.push([dq, 'tripleQuote', '"""'])
-    const sq = line.indexOf("'''", from)
-    if (sq !== -1) candidates.push([sq, 'tripleSingleQuote', "'''"])
-    candidates.sort((a, b) => a[0] - b[0])
-    const first = candidates[0]
+    // Elixir heredocs open with `"""` or `'''`, and `@doc`/`@moduledoc` bodies -- which are heredocs -- routinely contain example code. Whichever delimiter appears first on the line wins, so a `'''` inside a `"""` body (or vice versa) is content, not a second opener. A sigil heredoc (`~S"""`, `~s'''`) needs no special case: its delimiter run is what this finds, and the sigil prefix is left as ordinary code before the opener. Dart's multi-line strings spell the same two delimiters and share the same "first one on the line wins" rule, so they route through this branch too; a raw multi-line string (`r'''`/`r"""`) needs no special case either, since the `r` prefix is left as ordinary code before the delimiter run this finds. The earliest `"""` or `'''` that sits in neither a string nor a comment: a rejected run is skipped whole and the search goes on, so a quoted triple does not hide a real one later on the line.
+    let first: [number, MultilineStringKind, string] | undefined
+    let dq = line.indexOf('"""', from)
+    let sq = line.indexOf("'''", from)
+    for (let at = from; ; ) {
+      // Only a run that fell behind `at` is searched for again, so an absent delimiter costs one search and not one per candidate.
+      if (dq !== -1 && dq < at) dq = line.indexOf('"""', at)
+      if (sq !== -1 && sq < at) sq = line.indexOf("'''", at)
+      if (dq === -1 && sq === -1) break
+      const useDq = sq === -1 || (dq !== -1 && dq < sq)
+      const pos = useDq ? dq : sq
+      if (!inString(pos) && !isCommented(pos)) {
+        first = useDq ? [pos, 'tripleQuote', '"""'] : [pos, 'tripleSingleQuote', "'''"]
+        break
+      }
+      at = pos + 3
+    }
     // A sigil that is not a heredoc (`~s{...}`, `~r/.../`, `~w(...)`) may span lines too, and only the heredoc forms were masked before -- so a `def` inside one was indexed as a real function and a bare `end` inside one popped the enclosing module's frame, orphaning everything after it. Whichever opener comes first on the line wins, so a `~s` inside a heredoc body stays content and a `"""` inside a sigil body does too. Dart shares this branch but has no sigils.
     if (lang === 'elixir') {
       for (let t = line.indexOf('~', from); t !== -1; t = line.indexOf('~', t + 1)) {
         if (first !== undefined && first[0] < t) break
         const open = matchElixirSigilOpener(line, t)
-        if (open === null || isInsideStringLiteral(line, t, from) || isCommented(t)) continue
+        if (open === null || inString(t) || isCommented(t)) continue
         const state: MultilineStringState = { kind: 'sigil', identifier: open.closer, depth: 0, escapes: open.escapes }
         const end = elixirSigilEnd(line, open.openerEnd, state)
         return { openStart: t, closesSameLine: end === -1 ? null : end, state }
@@ -1197,7 +1294,6 @@ function findMultilineOpener(line: string, from: number, lang: MultilineStringLa
     }
     if (first === undefined) return null
     const [idx, kind, delim] = first
-    if (isInsideStringLiteral(line, idx, from) || isCommented(idx)) return null
     const runClose = TRIPLE_QUOTE_RUN_CLOSE[lang]
     const state: MultilineStringState = { kind, identifier: '3', runClose, closerAnchor: MULTILINE_CLOSER_ANCHOR[lang] }
     const closeEnd = closingQuoteRunEnd(line, idx + 3, delim[0] ?? '"', 3, runClose)
@@ -1240,19 +1336,18 @@ function findMultilineOpener(line: string, from: number, lang: MultilineStringLa
     // C# 11+ raw string literals open with a run of 3 or MORE `"` characters (not just a fixed `"""`); the closer must match that same run length or a longer one. Match the longest available run so a 4- or 5-quote opener is recognized instead of only ever matching 3.
     const tripleRe = /"{3,}/g
     tripleRe.lastIndex = from
-    const tripleM = tripleRe.exec(line)
-    let tripleIdx = tripleM ? tripleM.index : -1
+    // Same guard as PHP's heredoc opener and Kotlin above: the first run that is in neither a string nor a comment.
+    let tripleM = tripleRe.exec(line)
+    while (tripleM !== null && (inString(tripleM.index) || isCommented(tripleM.index))) tripleM = tripleRe.exec(line)
+    const tripleIdx = tripleM ? tripleM.index : -1
     const tripleLen = tripleM ? tripleM[0].length : 0
-    // Same guard as PHP's heredoc opener and Kotlin above.
-    if (tripleIdx !== -1 && (isInsideStringLiteral(line, tripleIdx, from) || isCommented(tripleIdx))) tripleIdx = -1
 
     const verbRe = /\$?@\$?"/g
     verbRe.lastIndex = from
-    const verbM = verbRe.exec(line)
-    let verbIdx = verbM ? verbM.index : -1
     // Same guard as the triple-quote branch above: an `@"` (or `$@"`) that textually appears inside an already-open single-line string literal - e.g. the ordinary string `"@"` in `private const string At = "@";` - is not a real verbatim-string opener.
-    if (verbIdx !== -1 && isCommented(verbIdx)) verbIdx = -1
-    if (verbIdx !== -1 && isInsideStringLiteral(line, verbIdx, from)) verbIdx = -1
+    let verbM = verbRe.exec(line)
+    while (verbM !== null && (isCommented(verbM.index) || inString(verbM.index))) verbM = verbRe.exec(line)
+    const verbIdx = verbM ? verbM.index : -1
 
     if (tripleIdx === -1 && verbIdx === -1) return null
     const useTriple = tripleIdx !== -1 && (verbIdx === -1 || tripleIdx < verbIdx)
@@ -1285,7 +1380,7 @@ function findMultilineOpener(line: string, from: number, lang: MultilineStringLa
     const openStart = from + m.index
     if (isCommented(openStart)) return null
     // Same guard as the other branches above: an ordinary string ending in `@"` (e.g. `$email = "admin@"`) is not a real here-string opener - the `@` there falls inside an already-open single-line string literal, not immediately after one.
-    if (isInsideStringLiteral(line, openStart, from)) return null
+    if (inString(openStart)) return null
     const kind: MultilineStringKind = m[1] === '"' ? 'psHereDouble' : 'psHereSingle'
     // Here-strings never close on the opening line by construction.
     return { openStart, closesSameLine: null, state: { kind, identifier: '', closerAnchor: MULTILINE_CLOSER_ANCHOR[lang] } }

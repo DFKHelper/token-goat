@@ -99,3 +99,22 @@ describe('Dockerfile heredocs', () => {
     ])
   })
 })
+
+describe('Dockerfile heredoc markers inside quotes', () => {
+  // HAND-DERIVED from the Dockerfile reference: a heredoc operand is a shell word, so `<<` inside a quoted string is text.
+  it('ignores a marker inside a quoted string, so a later real heredoc does not hide the lines between', () => {
+    expect(spans(["RUN echo 'docs say <<\"EOT\"'", 'USER app', 'RUN <<EOT', 'echo hi', 'EOT', 'CMD ["x"]'])).toEqual([
+      ["RUN echo 'docs say <<\"EOT\"'", 1, 1],
+      ['USER app', 2, 2],
+      ['RUN <<EOT', 3, 5],
+      ['CMD ["x"]', 6, 6],
+    ])
+  })
+
+  it('keeps a quoted-word heredoc real, and a body line that starts with RUN stays body text', () => {
+    expect(spans(['RUN cat <<"EOT"', 'RUN not a directive', 'EOT', 'USER app'])).toEqual([
+      ['RUN cat <<"EOT"', 1, 3],
+      ['USER app', 4, 4],
+    ])
+  })
+})

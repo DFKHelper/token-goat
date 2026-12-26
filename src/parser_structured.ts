@@ -206,6 +206,23 @@ function blankJsonComments(raw: string): string {
   return out.join('')
 }
 
+// A key's name as JSON reads it (`a\"b` -> `a"b`, `\u0041` -> `A`); a bad escape keeps the fallback, and a key that decodes to a control or line-separator character keeps its escaped text so the name stays one line.
+function decodeJsonKey(rawKey: string, fallback: string): string {
+  if (!rawKey.includes('\\')) return fallback
+  let decoded: unknown
+  try {
+    decoded = JSON.parse(['"', rawKey, '"'].join(''))
+  } catch {
+    return fallback
+  }
+  if (typeof decoded !== 'string') return fallback
+  const unsafe = [...decoded].some((c) => {
+    const n = c.charCodeAt(0)
+    return n < 32 || (n >= 127 && n <= 159) || n === 0x2028 || n === 0x2029
+  })
+  return unsafe ? rawKey : decoded
+}
+
 export function extractJsonSymbols(raw: string, filePath: string): SymbolEntry[] {
   const out: SymbolEntry[] = []
   // Scanned with comments blanked; bodies are cut from the raw text at the same offsets.
@@ -243,6 +260,7 @@ export function extractJsonSymbols(raw: string, filePath: string): SymbolEntry[]
           depthWhenStringOpened = depth
         } else {
           inString = false
+          const closeOffset = i
           // A string is a top-level key iff it opened at object depth 1 and its next non-whitespace char is ':'. This rule is layout-independent, so it captures keys in single-line/minified JSON and keys that share a line with '{', which the previous line-oriented scan missed (it emitted zero symbols for minified JSON).
           let k = i + 1
           while (k < content.length && /\s/.test(content[k] ?? '')) {
@@ -263,7 +281,7 @@ export function extractJsonSymbols(raw: string, filePath: string): SymbolEntry[]
             const lineEnd = strStartLine + countNewlines(body)
             out.push({
               filePath,
-              name: strChars.join(''),
+              name: decodeJsonKey(raw.slice(strStartOffset + 1, closeOffset), strChars.join('')),
               kind: 'property',
               lineStart: strStartLine,
               lineEnd,
@@ -590,7 +608,7 @@ function stripCssLineComment(line: string): string {
 export function extractCssSymbols(content: string, filePath: string): SymbolEntry[] {
   const out: SymbolEntry[] = []
   // Strip /* */ block comments (newlines preserved so line numbers stay correct) before scanning -- otherwise a commented-out selector at column 0 (e.g. inside a disabled block) is indexed as if it were live CSS.
-  const lines = stripCstyleComments(content).split(/\r?\n/)
+  const lines = stripCstyleComments(content, undefined, { lineComments: /\.(?:scss|sass|less)$/i.test(filePath) ? ['//'] : [] }).split(/\r?\n/)
   // Raw (pre-strip) lines: tell "blanked by comment stripping" from "genuinely blank in the source" at the top of the loop, and supply a multi-line rule's body.
   const rawLines = content.split(/\r?\n/)
 
@@ -695,7 +713,18 @@ function dockerfileInstructionEnd(lines: readonly string[], i: number): number {
 function dockerfileHeredocEnd(lines: readonly string[], i: number, end: number): number {
   const text = lines.slice(i, end + 1).join('\n')
   let cursor = end
+  let quote = ''
+  let scanned = 0
   for (const m of text.matchAll(DOCKERFILE_HEREDOC_RE)) {
+    // Walk the quote state up to this marker once, left to right: a marker inside a quoted string is text.
+    for (; scanned < m.index; scanned++) {
+      const ch = text[scanned]
+      if (quote === '') {
+        if (ch === '"' || ch === "'") quote = ch
+      } else if (ch === quote) quote = ''
+      else if (ch === '\\' && quote === '"') scanned++
+    }
+    if (quote !== '') continue
     const stripTabs = m[1] === '-'
     let close = -1
     for (let j = cursor + 1; j < lines.length; j++) {

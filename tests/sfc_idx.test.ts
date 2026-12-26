@@ -513,4 +513,11 @@ describe('script symbols span their whole declaration', () => {
     expect(symbols.find((s) => s.name === 'increment')).toMatchObject({ lineStart: 7, lineEnd: 9 })
     expect(symbols.find((s) => s.name === 'Logger')).toMatchObject({ lineStart: 11, lineEnd: 15 })
   })
+
+  // HAND-DERIVED from the ECMAScript template literal grammar: a backtick inside a `${ }` hole opens a nested template, so it does not end the outer one.
+  it('indexes a declaration after a template literal whose hole holds a template literal', () => {
+    const content = '<script>\nconst s = `a ${ `}` } b`\nfunction afterTemplate() {\n  return 1\n}\n</script>\n'
+    const { symbols } = extractVue(content, 'T.vue')
+    expect(symbols.map((s) => s.name)).toContain('afterTemplate')
+  })
 })

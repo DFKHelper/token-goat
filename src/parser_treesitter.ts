@@ -933,7 +933,10 @@ export function extractRustSymbols(root: TsNode, filePath: string, lines: readon
             kind,
             lineStart,
             lineEnd: node.endPosition.row + 1,
-            body: [...attrs, node].map((n) => n.text).join('\n'),
+            body: lines
+              .slice(lineStart - 1, node.endPosition.row + 1)
+              .join('\n')
+              .replace(/^[ \t]+/, ''),
             docstring: precedingDocComment(lines, lineStart, 'c'),
             parent: '',
           })
