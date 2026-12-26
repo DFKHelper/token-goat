@@ -245,6 +245,22 @@ export function runSection(opts: SectionOptions): { text: string; code: number }
   return { text, code: 0 }
 }
 
+// Names the cut and the command that prints a subsumed heading when --max-lines hid it from its parent.
+function subsumedNotice(
+  parent: { heading: string; lineStart: number; lineEnd: number },
+  child: { lineStart: number; lineEnd: number },
+  request: string,
+  specFile: string,
+  opts: SectionOptions,
+): string {
+  const base = `(already included in section ${quotedArg(parent.heading)}, lines ${child.lineStart}-${child.lineEnd}`
+  if (opts.maxLines === undefined || opts.grep !== undefined) return `${base})`
+  const shownEnd = Math.min(parent.lineEnd, parent.lineStart + opts.maxLines - 1)
+  if (shownEnd >= child.lineEnd) return `${base})`
+  const command = `token-goat section ${quotedArg(`${specFile}::${request}`)}`
+  return `${base}, past the --max-lines cut at line ${shownEnd}; ${command} prints it)`
+}
+
 export function runSectionMulti(
   specFilePath: string,
   resolvedFilePath: string,
@@ -264,7 +280,7 @@ export function runSectionMulti(
       )
       if (parent !== undefined) {
         anyFound = true
-        const notice = `(already included in section ${quotedArg(parent.heading)}, lines ${sectionResult.lineStart}-${sectionResult.lineEnd})`
+        const notice = subsumedNotice(parent, sectionResult, heading, specFilePath, opts)
         if (opts.json === true) {
           jsonOut[heading] = {
             heading: sectionResult.heading,
@@ -324,7 +340,7 @@ export function runSectionCrossFile(pairs: { file: string; symbol: string }[], o
       )
       if (parent !== undefined) {
         anyFound = true
-        const notice = `(already included in section ${quotedArg(parent.heading)}, lines ${sectionResult.lineStart}-${sectionResult.lineEnd})`
+        const notice = subsumedNotice(parent, sectionResult, heading, file, opts)
         if (opts.json === true) {
           jsonOut[key] = {
             heading: sectionResult.heading,

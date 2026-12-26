@@ -155,10 +155,7 @@ function renderTypeAlias(alias: string, definition: TsTypeDefinition): string {
   return `type ${alias}${definition.typeParameters} = ${definition.name}${argumentsList}`
 }
 
-/**
- * Return the signature(s) and transitively referenced TS type declarations for a symbol or file.
- * The supplied roots may include imported files; only reachable declarations are appended for a symbol.
- */
+/** Return the signature(s) and transitively referenced TS type declarations for a symbol or file. The supplied roots may include imported files; only reachable declarations are appended for a symbol. */
 export function extractSignatureWithTypeContext(
   sourceFiles: readonly SignatureTypeContextSource[],
   targetFilePath: string,
@@ -257,11 +254,7 @@ function cobolSignature(body: string, kind?: string): string | undefined {
   return declaration
 }
 
-/**
- * Extracts a compact declaration signature from a symbol's body.
- * Skips implementation blocks { ... }, Python suites, or multiline method bodies,
- * returning the declaration header up to the opening brace, colon, or semicolon.
- */
+/** Extracts a compact declaration signature from a symbol's body. Skips implementation blocks { ... }, Python suites, or multiline method bodies, returning the declaration header up to the opening brace, colon, or semicolon. */
 export function extractSignature(body: string, kind?: string, filePath?: string): string {
   // Java annotations are part of the declaration signature; other languages keep the decorator-stripping behavior.
   const preserveJavaAnnotations = filePath?.toLowerCase().endsWith('.java') === true
@@ -302,7 +295,7 @@ export function extractSignature(body: string, kind?: string, filePath?: string)
     } else if (ch === ']') {
       bracketDepth = Math.max(0, bracketDepth - 1)
     } else if (ch === '{') {
-      if (parenDepth === 0 && bracketDepth === 0) {
+      if (parenDepth === 0 && bracketDepth === 0 && !opensTypeLiteral(cleanBody, i)) {
         // This is the start of the function/class body!
         const sig = cleanBody.slice(0, i).trimEnd()
         if (sig.length > 0) return sig
@@ -323,4 +316,10 @@ export function extractSignature(body: string, kind?: string, filePath?: string)
 
   // Fallback to firstBodyLine if no opening block was found (e.g. interfaces, type aliases)
   return firstBodyLine(cleanBody)
+}
+
+// True when the `{` at `brace` opens a type literal (after `:`, `<`, `,`, `|`, `&` or `extends`), not a body.
+function opensTypeLiteral(text: string, brace: number): boolean {
+  const before = text.slice(0, brace).trimEnd()
+  return /[:<,|&]$/.test(before) || /(?:^|[^\w$])extends$/.test(before)
 }

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { findMarkdownHeaders } from '../src/section_reader.js'
 import { extractMarkdownSymbols } from '../src/parser_structured.js'
 import { extractMarkdownHeadings } from '../src/hints/markdown_hints.js'
-import { runSectionMulti } from '../src/read_section.js'
+import { runSectionCrossFile, runSectionMulti } from '../src/read_section.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -96,6 +96,36 @@ describe('Markdown Setext Headings and Subsumption Deduplication', () => {
         subsumedBy: 'Main Architecture Title',
       })
       expect(parsed['Data Flow Section'].notice).toBe('(already included in section "Main Architecture Title", lines 6-13)')
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('names the --max-lines cut and the command that prints a subsumed heading past it', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-setext-cut-'))
+    const docPath = path.join(tmpDir, 'arch.md')
+    fs.writeFileSync(docPath, sampleDoc, 'utf8')
+    const headings = ['Main Architecture Title', 'Data Flow Section']
+    const notice = `(already included in section "Main Architecture Title", lines 6-13, past the --max-lines cut at line 5; token-goat section "${docPath}::Data Flow Section" prints it)`
+
+    try {
+      const cut = runSectionMulti(docPath, docPath, headings, { spec: 'Main Architecture Title', json: false, maxLines: 5 })
+      expect(cut.code).toBe(0)
+      expect(cut.text).toContain(notice)
+
+      const cutJson = runSectionMulti(docPath, docPath, headings, { spec: 'Main Architecture Title', json: true, maxLines: 5 })
+      expect(JSON.parse(cutJson.text)['Data Flow Section'].notice).toBe(notice)
+
+      const roomy = runSectionMulti(docPath, docPath, headings, { spec: 'Main Architecture Title', json: false, maxLines: 50 })
+      expect(roomy.text).toContain('(already included in section "Main Architecture Title", lines 6-13)')
+      expect(roomy.text).not.toContain('--max-lines cut')
+
+      const crossFile = runSectionCrossFile(
+        [{ file: docPath, symbol: 'Main Architecture Title' }, { file: docPath, symbol: 'Data Flow Section' }],
+        { spec: docPath, json: false, maxLines: 5 },
+      )
+      expect(crossFile.code).toBe(0)
+      expect(crossFile.text).toContain(notice)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }

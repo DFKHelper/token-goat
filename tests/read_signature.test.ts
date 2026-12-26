@@ -63,6 +63,20 @@ describe('extractSignature', () => {
     expect(extractSignature(fn)).toBe('export function performAction(): void')
   })
 
+  it('keeps braces in a generic constraint or return type as signature text', () => {
+    expect(extractSignature('function pick<T extends { id: string }>(rows: T[]): T {\n  return rows[0]\n}'))
+      .toBe('function pick<T extends { id: string }>(rows: T[]): T')
+    expect(extractSignature('function f(): { ok: boolean } {\n  return { ok: true }\n}'))
+      .toBe('function f(): { ok: boolean }')
+    expect(extractSignature('function h(): Promise<{ ok: boolean }> {\n  return null as never\n}'))
+      .toBe('function h(): Promise<{ ok: boolean }>')
+  })
+
+  it('still cuts at the body brace of an arrow function or an object-literal value', () => {
+    expect(extractSignature('const make = () => {\n  return 1\n}')).toBe('const make = () =>')
+    expect(extractSignature('const config = {\n  a: 1\n}')).toBe('const config =')
+  })
+
   it('works end-to-end via runRead with sig: true', async () => {
     const { runRead } = await import('../src/read_commands.js')
     const res = runRead({ spec: 'src/read_signature.ts::extractSignature', sig: true })
