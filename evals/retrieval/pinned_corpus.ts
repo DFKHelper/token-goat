@@ -15,6 +15,14 @@ export function requirePinnedCommit(repoRoot: string, commit: string): void {
   if (r.error !== undefined || r.status !== 0) throw new Error(`the pinned corpus commit ${commit} is not in this clone; run: ${fetchCommand(commit)}`)
 }
 
+/** Whether `rel` is a file in the tree of `commit`. The clone must hold the commit (`requirePinnedCommit` throws otherwise). */
+export function pinnedFileExists(repoRoot: string, commit: string, rel: string): boolean {
+  requirePinnedCommit(repoRoot, commit)
+  const r = spawnSync('git', ['cat-file', '-e', `${commit}:${rel}`], { cwd: repoRoot, windowsHide: true, timeout: 60_000 })
+  if (r.error !== undefined) throw new Error(`git cat-file ${commit}:${rel} failed: ${r.error.message}`)
+  return r.status === 0
+}
+
 /** The bytes of `rel` at `commit`, read with git; the working tree is never consulted. */
 export function readPinnedFile(repoRoot: string, commit: string, rel: string): Buffer {
   requirePinnedCommit(repoRoot, commit)

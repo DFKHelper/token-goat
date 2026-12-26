@@ -36,6 +36,34 @@ describe('materializeCorpus with a pinned commit', () => {
     }
   })
 
+  it('stops naming the query, the file and the way out when the pin lacks a labelled file', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'tg-pin-'))
+    try {
+      const repo = path.join(tmp, 'repo')
+      mkdirSync(path.join(repo, 'src'), { recursive: true })
+      git(repo, ['init', '-q'])
+      writeFileSync(path.join(repo, 'src', 'a.ts'), 'export function alpha(): number {\n  return 1\n}\n')
+      git(repo, ['add', '-A'])
+      git(repo, [...IDENT, 'commit', '-q', '-m', 'pinned'])
+      const pin = git(repo, ['rev-parse', 'HEAD'])
+      const golden = [{ id: 'g7', query: 'omega', kind: 'identifier' as const, relevant: [{ file: 'src/missing.ts', symbol: 'omega' }] }]
+      let message = ''
+      try {
+        materializeCorpus(repo, golden, path.join(tmp, 'corpus'), 0, pin)
+      } catch (e) {
+        message = e instanceof Error ? e.message : String(e)
+      }
+      expect(message).toContain('g7')
+      expect(message).toContain('"omega"')
+      expect(message).toContain('src/missing.ts')
+      expect(message).toContain(pin)
+      expect(message).toContain('re-record evals/retrieval/baseline.json at a newer commit')
+      expect(message).not.toContain('git show')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
   it('stops with the fetch command when the clone does not hold the pinned commit', () => {
     const tmp = mkdtempSync(path.join(os.tmpdir(), 'tg-pin-'))
     try {
