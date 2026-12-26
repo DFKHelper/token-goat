@@ -140,6 +140,23 @@ describe('indexer r10a: JSX refs, Java generic instantiations, Lua receivers, Da
       expect(findSymbolCandidates('src/utils.ts', named, 'formatDate', undefined, dbPath).candidates).toEqual([])
     })
 
+    it('does not borrow a same-named symbol when the named file is on disk without indexed rows', () => {
+      fs.mkdirSync(path.join(dir, 'pkg', 'src'), { recursive: true })
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+      index('pkg/src/utils.ts', ['export function formatDate(d: Date): string {', '  return d.toISOString()', '}'])
+      fs.writeFileSync(path.join(dir, 'src', 'utils.ts'), 'export function trimText(s: string): string {\n  return s.trim()\n}\n')
+      const named = normalizePath(path.join(dir, 'src', 'utils.ts'))
+      expect(findSymbolCandidates('src/utils.ts', named, 'formatDate', dir, dbPath).candidates).toEqual([])
+    })
+
+    it('borrows from the given project only, and from no project when no root is passed', () => {
+      fs.mkdirSync(path.join(dir, 'pkg', 'src'), { recursive: true })
+      index('pkg/src/utils.ts', ['export function formatDate(d: Date): string {', '  return d.toISOString()', '}'])
+      const absent = normalizePath(path.join(dir, 'src', 'utils.ts'))
+      expect(findSymbolCandidates('src/utils.ts', absent, 'formatDate', dir, dbPath).candidates.map((c) => c.lineStart)).toEqual([1])
+      expect(findSymbolCandidates('src/utils.ts', absent, 'formatDate', undefined, dbPath).candidates).toEqual([])
+    })
+
     it('still resolves a symbol the named file holds, and a path with no indexed rows by suffix', () => {
       fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
       const named = index('src/utils.ts', ['export function trimText(s: string): string {', '  return s.trim()', '}'])

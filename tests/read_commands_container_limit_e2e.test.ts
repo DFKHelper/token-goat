@@ -46,14 +46,14 @@ afterAll(() => {
 // HAND-DERIVED: every fixture here is generated from the constants above (CONTAINER, OTHER_CONTAINER, METHOD, and the filler count), and each expectation is the return value the target file's own source states, never a string read off the resolver's output. The filler count is chosen against the query's LIMIT, which is a property of the code under test, so the population size is derived; what the assertions check is not.
 describe('dotted-spec container disambiguation survives more same-named containers than the query limit', () => {
   it(`resolves ${CONTAINER}.${METHOD} in the last-sorting file to the right class, not ambiguous or the wrong class`, () => {
-    const { text, code } = runRead({ spec: `zzz_target.ts::${CONTAINER}.${METHOD}` })
+    const { text, code } = runRead({ spec: `zzz_target.ts::${CONTAINER}.${METHOD}`, projectRoot: root })
     expect(code).toBe(0)
     expect(text).toContain('return 222')
     expect(text).not.toContain('return 111')
   })
 
   it(`still resolves the other same-file class's method by its own container name`, () => {
-    const { text, code } = runRead({ spec: `zzz_target.ts::${OTHER_CONTAINER}.${METHOD}` })
+    const { text, code } = runRead({ spec: `zzz_target.ts::${OTHER_CONTAINER}.${METHOD}`, projectRoot: root })
     expect(code).toBe(0)
     expect(text).toContain('return 111')
     expect(text).not.toContain('return 222')

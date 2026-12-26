@@ -37,13 +37,13 @@ afterAll(() => {
 describe('partial-path fallback survives more same-named definitions than the query limit', () => {
   it('resolves a bare filename whose indexed path sorts past the 50-row query limit', () => {
     // p60.ts is the 60th path in `ORDER BY file_path` among the 60 rows sharing this symbol name, so a limit applied before the path filter drops it.
-    const { text, code } = runRead({ spec: `p60.ts::${SYMBOL}` })
+    const { text, code } = runRead({ spec: `p60.ts::${SYMBOL}`, projectRoot: root })
     expect(code).toBe(0)
     expect(text).toContain('return 60')
   })
 
   it('still resolves a bare filename that sorts inside the limit', () => {
-    const { text, code } = runRead({ spec: `p05.ts::${SYMBOL}` })
+    const { text, code } = runRead({ spec: `p05.ts::${SYMBOL}`, projectRoot: root })
     expect(code).toBe(0)
     expect(text).toContain('return 5')
   })

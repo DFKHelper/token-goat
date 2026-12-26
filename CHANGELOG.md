@@ -7,6 +7,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - `read FILE::SYMBOL` reports a symbol the named file lacks as not found, instead of printing a same-named symbol from another indexed file.
+- `read FILE::SYMBOL` borrows a same-named file's symbol only when FILE does not exist on disk and only inside the project you name or the current directory's project; it prints one line naming the file that answered (on stderr under `--json`), and a miss lists where in the project the name is defined. `notes` and `replace` refuse instead of borrowing; `refs` and `callers` still do not name the file that answered.
 - `--sig` keeps an object type written in a generic constraint or a return type, so `function f(): { ok: boolean }` prints in full instead of being cut at its first brace.
 - `--sig` keeps an object type that a function returning a function returns, and a union of object types written one member per line, instead of cutting at an inner brace or at the first line.
 - When `--max-lines` cuts a parent section before a nested heading you asked for, the notice that the heading is already included names the cut line and the `token-goat section` command that prints it.

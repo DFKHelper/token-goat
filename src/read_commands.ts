@@ -75,6 +75,7 @@ import {
   trimBlankLines,
 } from './read_suggest.js'
 import {
+  fallbackFileNotice,
   formatAmbiguity,
   parseColonLineRange,
   parseColonLineSpec,
@@ -658,6 +659,8 @@ export interface ReadOptions {
   projectRoot?: string
   /** Internal only -- set by {@link runReadMulti} on each per-symbol recursive `runRead` call so the single-symbol path skips its own `recordReadStat`. Without this, N symbols from the same file would each record a stat against the full file size, inflating the recorded token-savings by a factor of N for what is really one read. `runReadMulti` records the stat itself, once, for the whole multi-symbol call. Not a CLI/MCP-facing option. */
   suppressStat?: boolean
+  /** Internal only -- set by {@link runReadMulti}: a fallback-file notice is added here instead of being printed, so one multi-symbol call names each answering file once. */
+  noticeSink?: Set<string>
 }
 
 /** Handle ``token-goat read "file::symbol"`` and ``token-goat read "file@N-M"``. */
@@ -759,6 +762,11 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
 
   const match = resolution.entry
   const fullSourceBytes = sumFileSizes([match.filePath])
+  const notice = fallbackFileNotice(file, match, opts.projectRoot)
+  // The JSON stdout stays one parseable document, so under --json the notice goes to stderr.
+  if (notice !== null && opts.noticeSink !== undefined) opts.noticeSink.add(notice)
+  else if (notice !== null && opts.json === true) emitErr(notice)
+  const noticePrefix = notice !== null && opts.noticeSink === undefined && opts.json !== true ? `${notice}\n` : ''
 
   // Only queried when --stats is actually requested -- an extra DB round trip the common (non-stats) path shouldn't pay for. Same call shape as prepareSymbolListing's ref-count lookup for skeleton/outline.
   const refCounts =
@@ -801,7 +809,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
   const narrowerSliceHint = bodyLen > LARGE_SYMBOL_LINE_THRESHOLD && mcpToolListed('grep')
     ? forClient(`\n# for a narrower slice: token-goat grep "<pattern>" ${quotedArg(file)} -C 15 --symbol`)
     : ''
-  const text = guardText(warning + trimBlankLines(lines).join('\n'), 'symbol') + narrowerSliceHint
+  const text = noticePrefix + guardText(warning + trimBlankLines(lines).join('\n'), 'symbol') + narrowerSliceHint
   if (opts.suppressStat !== true) recordReadStat('read_replacement', fullSourceBytes, text, opts.spec)
   return { text, code: 0 }
 }
@@ -818,8 +826,9 @@ function runReadMulti(pairs: { file: string; symbol: string }[], opts: ReadOptio
   const keyFor = (p: { file: string; symbol: string }): string =>
     distinctFiles.size === 1 ? p.symbol : `${p.file}::${p.symbol}`
 
+  const notices = new Set<string>()
   for (const { file, symbol } of pairs) {
-    const sub = runRead({ ...opts, spec: `${file}::${symbol}`, suppressStat: true })
+    const sub = runRead({ ...opts, spec: `${file}::${symbol}`, suppressStat: true, noticeSink: notices })
     if (sub.code === 0) anyFound = true
     const key = keyFor({ file, symbol })
     if (opts.json === true) {
@@ -833,7 +842,8 @@ function runReadMulti(pairs: { file: string; symbol: string }[], opts: ReadOptio
   // Count each distinct file's on-disk size once for the whole multi-symbol call, not once per symbol or per file repeat -- each sub-call already skipped its own recordReadStat via suppressStat for exactly this reason (see ReadOptions.suppressStat).
   if (anyFound) {
     const fullSourceBytes = sumFileSizes(Array.from(distinctFiles, (f) => resolveSpecPath(f, opts.projectRoot ?? process.cwd())))
-    const text = opts.json === true ? displaySafeJson(jsonOut) : textBlocks.join('\n\n')
+    if (opts.json === true) for (const n of notices) emitErr(n)
+    const text = opts.json === true ? displaySafeJson(jsonOut) : [...notices].map((n) => `${n}\n`).join('') + textBlocks.join('\n\n')
     recordReadStat('read_replacement', fullSourceBytes, text, opts.spec)
     return { text, code: 0 }
   }

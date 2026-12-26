@@ -90,7 +90,7 @@ export function resolveSymbolMatch(
   symbolName: string,
   dbPath: string = globalDbPath(),
 ): SymbolMatch {
-  const { candidates, displaySymbol } = findSymbolCandidates(filePath, filePath, symbolName, undefined, dbPath)
+  const { candidates, displaySymbol } = findSymbolCandidates(filePath, filePath, symbolName, undefined, dbPath, 'refuse')
   const seen = new Set<string>()
   const distinct = candidates.filter((c) => {
     const key = `${c.filePath}|${c.lineStart}|${c.lineEnd}`

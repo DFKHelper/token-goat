@@ -1551,28 +1551,28 @@ describe('read_commands', () => {
       })
 
       it('a parentless top-level candidate sharing its file with a parented sibling (the original bug: cli.ts::run) gets an @LINE-anchored retry, while the parented sibling keeps its plain qualifier', () => {
-        // Reproduces the reported defect literally: a class method `cmdUninstall.run` (has a parent) and a top-level function `run` (no parent) both named 'run' in the same file. Before the fix, the top-level one's suggested retry was the bare 'run' qualifier -- byte-identical to the spec that was already ambiguous, an infinite retry loop.
-        const cmdUninstall: MockSymbol = { name: 'cmdUninstall', kind: 'class', filePath: 'src/cli.ts', lineStart: 680, lineEnd: 720, body: '', docstring: '', parent: '' }
-        const parentedRun: MockSymbol = { name: 'run', kind: 'method', filePath: 'src/cli.ts', lineStart: 691, lineEnd: 695, body: 'cmdUninstall.run body', docstring: '', parent: 'cmdUninstall' }
-        const topLevelRun: MockSymbol = { name: 'run', kind: 'function', filePath: 'src/cli.ts', lineStart: 3999, lineEnd: 4010, body: 'top-level run body', docstring: '', parent: '' }
+        // Reproduces the reported defect literally: a class method `cmdUninstall.run` (has a parent) and a top-level function `run` (no parent) both named 'run' in the same file. Before the fix, the top-level one's suggested retry was the bare 'run' qualifier -- byte-identical to the spec that was already ambiguous, an infinite retry loop. The path is one that does not exist on disk, so the same-named-file lookup the mocked rows stand in for still applies.
+        const cmdUninstall: MockSymbol = { name: 'cmdUninstall', kind: 'class', filePath: 'src/cli_mock.ts', lineStart: 680, lineEnd: 720, body: '', docstring: '', parent: '' }
+        const parentedRun: MockSymbol = { name: 'run', kind: 'method', filePath: 'src/cli_mock.ts', lineStart: 691, lineEnd: 695, body: 'cmdUninstall.run body', docstring: '', parent: 'cmdUninstall' }
+        const topLevelRun: MockSymbol = { name: 'run', kind: 'function', filePath: 'src/cli_mock.ts', lineStart: 3999, lineEnd: 4010, body: 'top-level run body', docstring: '', parent: '' }
         poolMock([cmdUninstall, parentedRun, topLevelRun])
 
-        const { text: stdout, code } = runRead({ spec: 'src/cli.ts::run' })
+        const { text: stdout, code } = runRead({ spec: 'src/cli_mock.ts::run' })
         expect(code).toBe(1)
         expect(stdout).toContain('Ambiguous symbol "run"')
         // Parented candidate: plain qualifier, unchanged.
-        expect(stdout).toContain('  - cmdUninstall.run (line 691)  ->  token-goat read "src/cli.ts::cmdUninstall.run"')
+        expect(stdout).toContain('  - cmdUninstall.run (line 691)  ->  token-goat read "src/cli_mock.ts::cmdUninstall.run"')
         // Parentless candidate: anchored qualifier, not the bare (already-failed) 'run' spec.
-        expect(stdout).toContain('  - run@3999 (line 3999)  ->  token-goat read "src/cli.ts::run@3999"')
-        expect(stdout).not.toMatch(/->\s+token-goat read "src\/cli\.ts::run"\s*$/m)
+        expect(stdout).toContain('  - run@3999 (line 3999)  ->  token-goat read "src/cli_mock.ts::run@3999"')
+        expect(stdout).not.toMatch(/->\s+token-goat read "src\/cli_mock\.ts::run"\s*$/m)
 
         // The anchored suggestion must actually round-trip to exactly the top-level candidate.
-        const anchored = runRead({ spec: 'src/cli.ts::run@3999' })
+        const anchored = runRead({ spec: 'src/cli_mock.ts::run@3999' })
         expect(anchored.code).toBe(0)
         expect(anchored.text).toContain('top-level run body')
         expect(anchored.text).not.toContain('cmdUninstall.run body')
         // And the parented suggestion still round-trips to its own candidate, unchanged.
-        const parented = runRead({ spec: 'src/cli.ts::cmdUninstall.run' })
+        const parented = runRead({ spec: 'src/cli_mock.ts::cmdUninstall.run' })
         expect(parented.code).toBe(0)
         expect(parented.text).toContain('cmdUninstall.run body')
         expect(parented.text).not.toContain('top-level run body')
@@ -1624,9 +1624,9 @@ describe('read_commands', () => {
 
     describe('symbol spec line anchors (@LINE)', () => {
       it('file::symbol@LINE selects the top-level candidate a bare qualifier could never uniquely address', () => {
-        const cmdUninstall: MockSymbol = { name: 'cmdUninstall', kind: 'class', filePath: 'src/cli.ts', lineStart: 680, lineEnd: 720, body: '', docstring: '', parent: '' }
-        const parentedRun: MockSymbol = { name: 'run', kind: 'method', filePath: 'src/cli.ts', lineStart: 691, lineEnd: 695, body: 'cmdUninstall.run body', docstring: '', parent: 'cmdUninstall' }
-        const topLevelRun: MockSymbol = { name: 'run', kind: 'function', filePath: 'src/cli.ts', lineStart: 3999, lineEnd: 4010, body: 'top-level run body', docstring: '', parent: '' }
+        const cmdUninstall: MockSymbol = { name: 'cmdUninstall', kind: 'class', filePath: 'src/cli_mock.ts', lineStart: 680, lineEnd: 720, body: '', docstring: '', parent: '' }
+        const parentedRun: MockSymbol = { name: 'run', kind: 'method', filePath: 'src/cli_mock.ts', lineStart: 691, lineEnd: 695, body: 'cmdUninstall.run body', docstring: '', parent: 'cmdUninstall' }
+        const topLevelRun: MockSymbol = { name: 'run', kind: 'function', filePath: 'src/cli_mock.ts', lineStart: 3999, lineEnd: 4010, body: 'top-level run body', docstring: '', parent: '' }
         mockQuerySymbols.mockImplementation((opts: QuerySymbolsOpts = {}) => {
           let rows = [cmdUninstall, parentedRun, topLevelRun]
           if (opts.name !== undefined) rows = rows.filter((r) => r.name === opts.name)
@@ -1634,7 +1634,7 @@ describe('read_commands', () => {
           return rows as unknown as ReturnType<typeof mockQuerySymbols>
         })
 
-        const { text: stdout, code } = runRead({ spec: 'src/cli.ts::run@3999' })
+        const { text: stdout, code } = runRead({ spec: 'src/cli_mock.ts::run@3999' })
         expect(code).toBe(0)
         expect(stdout).toContain('top-level run body')
         expect(stdout).not.toContain('cmdUninstall.run body')

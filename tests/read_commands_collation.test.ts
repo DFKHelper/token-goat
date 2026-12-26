@@ -37,7 +37,8 @@ const SEEDED_SYMBOL = {
 describe('runRead path-collation handling', () => {
   beforeEach(() => {
     mockQuerySymbols.mockReset()
-    // First call is the direct { name, filePath, limit: 10 } lookup — simulate it missing (as it would with a case-differing resolved path against a case-sensitive DB key), forcing runRead into its partial-path fallback (the code path this test targets).
+    // First call is the direct { name, filePath, limit: 10 } lookup — simulate it missing (as it would with a case-differing resolved path against a case-sensitive DB key), forcing runRead into its partial-path fallback (the code path this test targets). The second call is the probe for any indexed row under the resolved path, which a path differing in case does not have either.
+    mockQuerySymbols.mockReturnValueOnce([])
     mockQuerySymbols.mockReturnValueOnce([])
     mockQuerySymbols.mockReturnValue([SEEDED_SYMBOL])
     simulateCaseInsensitiveFs = false

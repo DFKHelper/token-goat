@@ -488,6 +488,7 @@ export function findSymbolCandidates(
   symbol: string,
   projectRoot?: string,
   dbPath?: string,
+  borrow: 'allow' | 'refuse' = 'allow',
 ): { candidates: SymbolEntry[]; displaySymbol: string } {
   // Without a database the lookups take querySymbols' own default, exactly as `read` always called it.
   const query = (opts: Parameters<typeof querySymbols>[0]): SymbolEntry[] => (dbPath === undefined ? querySymbols(opts) : querySymbols(opts, dbPath))
@@ -505,15 +506,16 @@ export function findSymbolCandidates(
   const lookupName = methodName ?? symBase
   // The name is scanned in full and the qualifier narrows it below; a cap here would drop the matching class before it is tested.
   let candidates = query({ name: lookupName, filePath: resolved, limit: FIND_SCAN_LIMIT })
-  // Basename fallback only for a path with no indexed rows; an indexed file lacking the symbol is a miss.
-  if (candidates.length === 0 && query({ filePath: resolved, limit: 1 }).length === 0) {
+  // Basename fallback only for a path with no indexed rows that is also absent on disk, and only inside the given project or the current directory's; an indexed or present file lacking the symbol is a miss.
+  const borrowRoot = borrow === 'allow' && candidates.length === 0 && !fileExists(resolved) ? (projectRoot ?? findProject(process.cwd())?.root) : undefined
+  if (borrowRoot !== undefined && query({ filePath: resolved, limit: 1 }).length === 0) {
     const foldedFile = foldPath(file)
     const baseName = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1)
     candidates = query({
       name: lookupName,
       limit: 50,
       ...(baseName !== '' ? { fileBaseName: baseName } : {}),
-      ...(projectRoot !== undefined ? { rootDir: projectRoot } : {}),
+      rootDir: borrowRoot,
     }).filter((s) => {
       const foldedFilePath = foldPath(s.filePath)
       return (
@@ -540,6 +542,13 @@ export function findSymbolCandidates(
   }
 
   return { candidates, displaySymbol: lookupName }
+}
+
+/** One line naming the same-named file a symbol came from when the spec's own file does not hold it, or null when the named file answered. */
+export function fallbackFileNotice(file: string, entry: SymbolEntry, projectRoot: string | undefined): string | null {
+  const root = projectRoot ?? findProject(process.cwd())?.root ?? process.cwd()
+  if (foldPath(entry.filePath) === foldPath(resolveSpecPath(file, root))) return null
+  return `# ${echoedValue(file)} does not exist in this project; the symbol is read from ${displaySafeText(toDisplayPath(root, entry.filePath))}`
 }
 
 export function resolveSymbolSpec(spec: string, forceRefresh?: boolean, projectRoot?: string): SymbolResolution {

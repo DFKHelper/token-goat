@@ -22,8 +22,8 @@ import { formatSymbolLocation } from './indexed_source.js'
 import type { SymbolEntry } from './parser_types.js'
 import { fileIsGone, findSpecSeparator, guardText, indexFreshness, readRedactedFileText, recordReadStat, recordStaleServed, resolveBody, staleWarning, sumFileSizes } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
-import { formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, specScopeRoot } from './read_spec.js'
-import { formatBareNameSpecError, trimBlankLines } from './read_suggest.js'
+import { fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, specScopeRoot } from './read_spec.js'
+import { formatBareNameSpecError, formatCrossFileLead, trimBlankLines } from './read_suggest.js'
 import { formatCommandError, formatFailedResultText } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 
@@ -86,9 +86,14 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
         return { text: `Symbol not found: ${echoedValue(opts.spec)}\n${emptyIndexMessage(rootDir)}`, code: 1 }
       }
     }
-    return { text: `Symbol not found: ${echoedValue(opts.spec)}`, code: 1 }
+    const { file, symbol } = parseReadSpec(opts.spec)
+    const lead = symbol === undefined || symbol === '' ? [] : formatCrossFileLead('brief', symbol.replace(/@\d+$/, ''), file, opts.projectRoot)
+    return { text: [`Symbol not found: ${echoedValue(opts.spec)}`, ...lead].join('\n'), code: 1 }
   }
   const match = resolution.entry
+  const notice = fallbackFileNotice(parseReadSpec(opts.spec).file, match, opts.projectRoot)
+  // stderr keeps the --json stdout one document; the header below already names the file in text mode.
+  if (notice !== null) emitErr(notice)
 
   // resolveCallers(name) with no explicit limit still applies its own internal default cap (500, in graph_commands.ts's queryRefs call) -- so a capped callers.length is not the true count once more than 500 references exist. The earlier fix for that took the total from a separate COUNT(*) query (queryRefCounts), but queryRefCounts keys by symbol NAME project-wide while resolveCallers additionally scopes to THIS definition site (filterRefsForSymbol drops refs living in a file that defines its own same-named symbol), so for a name defined in two files brief printed the other definition's callers into its own "Callers (N)" header and invented an "...(N more elided)" tail for rows that were never going to be listed. The scoped scan is the only thing that knows the real total, so it always runs unbounded here and its post-filter length is the total. The root of the project that owns the matched file, not the one the command ran from: a spec naming a sibling project's file must count that project's callers
   const rootDir = specScopeRoot(opts.spec, resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() })).root
