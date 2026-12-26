@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const writes: string[] = []
 const failing = { on: false }
+// Runs before each write is recorded: another install can write between this build's check and its restore.
+const hook: { beforeWrite?: (file: string) => void } = {}
 
 vi.mock('../src/util.js', async (importOriginal) => {
   const real: Record<string, unknown> & { atomicWriteBytes: (f: string, c: Buffer | Uint8Array) => void } =
@@ -13,6 +15,7 @@ vi.mock('../src/util.js', async (importOriginal) => {
   return {
     ...real,
     atomicWriteBytes: (file: string, content: Buffer | Uint8Array): void => {
+      hook.beforeWrite?.(file)
       writes.push(file)
       // A write dying part-way: the real one fills a temp file, then renames, so the target is untouched.
       if (failing.on) throw new Error('disk full')
@@ -47,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setHookSelftestRunnerForTesting(undefined)
+  hook.beforeWrite = undefined
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -98,6 +102,31 @@ describe('verifiedInstall restores the file it rolls back with an atomic write',
     }
     expect(writes, 'the restore did not go through atomicWriteBytes').toEqual([file])
     expect(fs.readFileSync(file, 'utf8')).toBe(changed)
+  })
+
+  it('leaves a file another install changed during the restores, and restores the rest', () => {
+    const a = path.join(dir, 'a.json')
+    const b = path.join(dir, 'b.json')
+    const other = config('echo second install')
+    fs.writeFileSync(a, config(NEWER))
+    fs.writeFileSync(b, config(NEWER))
+    const changed = config('echo changed')
+    // Another install writes b while this build is restoring a, before b's turn.
+    hook.beforeWrite = (written) => {
+      if (written === a) fs.writeFileSync(b, other)
+    }
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      verifiedInstall([a, b], () => {
+        fs.writeFileSync(a, changed)
+        fs.writeFileSync(b, changed)
+      })
+    } finally {
+      vi.restoreAllMocks()
+    }
+    expect(writes, 'b was restored over another install\'s change').toEqual([a])
+    expect(fs.readFileSync(a, 'utf8')).toBe(config(NEWER))
+    expect(fs.readFileSync(b, 'utf8')).toBe(other)
   })
 })
 

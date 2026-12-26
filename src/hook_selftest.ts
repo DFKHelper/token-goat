@@ -760,8 +760,16 @@ function installRound<T>(
     if (newer === undefined || was === undefined || was === null
       || (after[i] !== undefined && after[i] !== null && was.equals(after[i]!))) return
     // A held write is dropped; a file `write` changed directly is put back.
-    if (staged.has(f)) staged.delete(f)
-    else atomicWriteBytes(f, was)
+    if (staged.has(f)) {
+      staged.delete(f)
+    } else {
+      // Put back only the bytes this install wrote: a file another install has changed since the check stays as it is.
+      if (!sameSnapshot(snapshot(f), after[i])) {
+        process.stderr.write(`token-goat: left ${f} as it is: another install changed it during the check.\n`)
+        return
+      }
+      atomicWriteBytes(f, was)
+    }
     after[i] = was
     process.stderr.write(
       `token-goat: left ${f} as it was: its hooks carry guard version ${String(newer)}, ` +
@@ -799,10 +807,7 @@ function installRound<T>(
       // A held write was never published, so there is nothing of this install on disk to take back.
       if (staged.has(f)) return
       // Only a file still holding the bytes this install wrote is rolled back: another may have replaced it.
-      const now = snapshot(f)
-      const wrote = after[i]
-      const unchanged = now === wrote || (now instanceof Buffer && wrote instanceof Buffer && now.equals(wrote))
-      if (!unchanged) {
+      if (!sameSnapshot(snapshot(f), after[i])) {
         process.stderr.write(`token-goat: left ${f} as it is: another install changed it during the check.\n`)
         return
       }
