@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, bookFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -659,8 +659,8 @@ export function recordActualSlice(event: HookEvent, filePath: string, hashNow?: 
   const window = readRequestedSliceWindow(event)
   const span = requestedSliceSpan(window)
   if (window.isExplicitSlice && span !== undefined) {
-    recordFileLineRange(filePath, span.start, span.end, hashNow)
-    recordRecentReadRange(foldPath(normalizePath(filePath)), [span.start, span.end])
+    // A window held for the host's confirmation is no slice the model saw yet; the post event records it.
+    if (bookReadWindow(filePath, span.start, span.end, hashNow) === 'recorded') recordRecentReadRange(foldPath(normalizePath(filePath)), [span.start, span.end])
   }
 }
 
@@ -1013,7 +1013,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     if (isCompactFresh(compactPath, onDisk)) {
       const compactBody = readCompactBody(compactPath)
       if (compactBody !== null) {
-        recordActualRead(event, normalized)
+        // The lossy extract is not the file: booking it would refuse the offset/limit read this deny advises as already read.
         const fullSize = statSize(onDisk) ?? 0
         const savedBytes = counterfactualCredit(fullSize, compactBody.length)
         recordStat('session_hint', savedBytes, savedTokensFromBytes(savedBytes), undefined, 'stable-doc-compact')
@@ -1958,6 +1958,9 @@ export function preReadHandler(event: HookEvent): HookOutput {
   // The re-read denies record the Read before refusing it; one that hands over neither the file nor a diff of it left the model holding what it held, so the read is taken back and a repeated refusal neither inflates the counts it quotes nor the manifest's re-read tally.
   if (output.hookType === 'deny' && event.toolName === 'Read' && target !== undefined && !DELIVERS_CONTENT_RE.test(output.message) && !output.message.includes(SNAPSHOT_DIFF_LEAD)) {
     unrecordRefusedRead(target, before)
+  } else if (output.hookType === 'deny' && event.toolName === 'Read' && target !== undefined) {
+    // No post event follows a denied call, and this deny put the content in front of the model, so the booking is the delivery.
+    confirmFileReadDelivered(target)
   }
   if (advisory !== null && output === advisory) recordStat('evidence_cache_hit', 0)
   const tracked = applyHintTracking(event, output, classifyReadHint)

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { normalizePayload } from '../src/hooks_cli.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { isTruncatedReadDelivery, parseReadDelivery, readRequestedSliceWindow, readStartLine } from '../src/hooks_read_slice.js'
 import { normalizePath } from '../src/paths.js'

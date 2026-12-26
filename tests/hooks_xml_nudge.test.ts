@@ -11,7 +11,7 @@ import {
   extractTerminalXmlParsing,
 } from '../src/bash_extractors.js'
 import { preBashHandler } from '../src/hooks_bash.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { dispatchFileTypeHandler } from '../src/hints/file_type_handler.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { HINT_PLACEHOLDERS } from '../src/hint_target.js'

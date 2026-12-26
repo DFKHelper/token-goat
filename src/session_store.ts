@@ -290,7 +290,9 @@ function parseOpenBooking(raw: unknown): OpenBooking | undefined {
   const o = raw as Record<string, unknown>
   if (typeof o['at'] !== 'number' || typeof o['full'] !== 'boolean' || !isBookingStatus(o['status'])) return undefined
   const prior = o['priorLastFullReadAt']
-  return { at: o['at'], status: o['status'], full: o['full'], ...(typeof prior === 'number' ? { priorLastFullReadAt: prior } : {}) }
+  const range = o['range']
+  const window = Array.isArray(range) && range.length === 2 && typeof range[0] === 'number' && typeof range[1] === 'number' ? ([range[0], range[1]] as const) : undefined
+  return { at: o['at'], status: o['status'], full: o['full'], ...(typeof prior === 'number' ? { priorLastFullReadAt: prior } : {}), ...(window !== undefined ? { range: window } : {}) }
 }
 
 /** Parse one entry from a Python-format `files` dict value into a {@link FileEntry}. Returns null for any malformed entry so the caller can skip it safely. Python fields: rel_or_abs (string), read_count (int), last_read_ts (float seconds), read_size (bytes), last_edit_ts (float seconds, may be absent). The dict key itself is used as the path fallback when rel_or_abs is missing. */
@@ -465,7 +467,8 @@ const BOOKING_RANK: Record<OpenBooking['status'], number> = { open: 0, delivered
 function pickOpenBooking(a: OpenBooking | undefined, b: OpenBooking | undefined): OpenBooking | undefined {
   if (a === undefined || b === undefined) return a ?? b
   if (a.at !== b.at) return a.at > b.at ? a : b
-  return BOOKING_RANK[b.status] > BOOKING_RANK[a.status] ? b : a
+  if (BOOKING_RANK[b.status] !== BOOKING_RANK[a.status]) return BOOKING_RANK[b.status] > BOOKING_RANK[a.status] ? b : a
+  return a.range === undefined && b.range !== undefined ? b : a
 }
 
 /** The in-process takeback delta is the one FileEntry field that must never reach disk; the merge has already applied it. */

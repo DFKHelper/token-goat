@@ -101,6 +101,8 @@ describe('wire-format contract matrix: pre_tool_use `context` hint -> hookSpecif
       const payload = { tool_name: 'Read', tool_input: { file_path: filePath }, session_id: sessionId, cwd: dataBase }
       const first = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
       expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+      // The host ran the Read: its PostToolUse makes the read count, so the second Read is the re-read. FORMAT-DERIVED: post Read shape in tests/hook_registry_policy_spawns_e2e.test.ts.
+      expect(run(['hook', 'post_tool_use'], env, JSON.stringify({ ...payload, tool_response: { file: { content: 'hello' } } })).status).toBe(0)
 
       const second = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
       expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
@@ -125,6 +127,7 @@ describe('wire-format contract matrix: pre_tool_use `context` hint -> hookSpecif
     const env = tgEnv('codex', cwd, cwd)
     const first = runShim(CODEX_HOOK_SCRIPT, cwd, 'pre_tool_use', payload, env)
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    expect(runShim(CODEX_HOOK_SCRIPT, cwd, 'post_tool_use', { ...payload, tool_response: { file: { content: 'hello' } } }, env).status).toBe(0)
     const second = runShim(CODEX_HOOK_SCRIPT, cwd, 'pre_tool_use', payload, env)
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as {

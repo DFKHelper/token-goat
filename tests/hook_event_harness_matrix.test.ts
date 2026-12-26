@@ -260,6 +260,13 @@ function tgEnv(harness: HarnessName, extra: NodeJS.ProcessEnv = {}): NodeJS.Proc
   }
 }
 
+/** A payload's PostToolUse twin for a Read the host ran: a read counts once its result arrived, so a re-read is refused only after it. FORMAT-DERIVED: the post Read shape in tests/hook_registry_policy_spawns_e2e.test.ts and Copilot CLI's toolResult in src/bridges/copilot_cli.ts. */
+function withReadResult(payload: object): object {
+  // The fixtures here are 60 KB of 'x': the result carries the whole file, as a real Read of it does.
+  const content = 'x'.repeat(60 * 1024)
+  return { ...payload, tool_response: { file: { content } }, toolResult: { resultType: 'success', textResultForLlm: content } }
+}
+
 function run(args: string[], env: NodeJS.ProcessEnv, input: string): RunResult {
   const res = spawnSync(process.execPath, [BUNDLE, ...args], {
     cwd: ROOT,
@@ -384,12 +391,13 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
       const payload = toolPayload(harness, sessionId, filePath)
       const first = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
       expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+      expect(run(['hook', 'post_tool_use'], env, JSON.stringify(withReadResult(payload))).status).toBe(0)
       const second = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
       expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
       const parsed = JSON.parse(second.stdout) as { decision?: string; reason?: string }
       expect(parsed.decision).toBe('block')
       expect(typeof parsed.reason).toBe('string')
-      expect(parsed.reason ?? '').toContain('was already read this session')
+      expect(parsed.reason ?? '').toContain('was already served in this session')
     })
   }
 
@@ -417,6 +425,7 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     const env = tgEnv('codex')
     const first = runShim(CODEX_HOOK_SCRIPT, cwd, 'pre_tool_use', [BUNDLE], payload, env)
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    expect(runShim(CODEX_HOOK_SCRIPT, cwd, 'post_tool_use', [BUNDLE], withReadResult(payload), env).status).toBe(0)
     const second = runShim(CODEX_HOOK_SCRIPT, cwd, 'pre_tool_use', [BUNDLE], payload, env)
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as { decision?: string; reason?: string }
@@ -435,12 +444,13 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     const env = tgEnv('copilot_cli')
     const first = runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'preToolUse', [BUNDLE], payload, env)
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    expect(runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'postToolUse', [BUNDLE], withReadResult(payload), env).status).toBe(0)
     const second = runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'preToolUse', [BUNDLE], payload, env)
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as { permissionDecision?: string; permissionDecisionReason?: string }
     expect(parsed.permissionDecision).toBe('deny')
     expect(typeof parsed.permissionDecisionReason).toBe('string')
-    expect(parsed.permissionDecisionReason ?? '').toContain('was already read this session')
+    expect(parsed.permissionDecisionReason ?? '').toContain('was already served in this session')
   })
 
   // VS Code reads a PreToolUse deny only from hookSpecificOutput.permissionDecision (ChatHookService in VS Code 1.136.0's extension.js); a top-level decision:'block' is ignored there, so the read would go through.
@@ -452,6 +462,7 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     const payload = toolPayload('vscode', sessionId, filePath)
     const first = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    expect(run(['hook', 'post_tool_use'], env, JSON.stringify(withReadResult(payload))).status).toBe(0)
     const second = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as Record<string, unknown> & {
@@ -459,7 +470,7 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     }
     expect(parsed.hookSpecificOutput?.hookEventName).toBe('PreToolUse')
     expect(parsed.hookSpecificOutput?.permissionDecision).toBe('deny')
-    expect(parsed.hookSpecificOutput?.permissionDecisionReason ?? '').toContain('of this file were already read this session')
+    expect(parsed.hookSpecificOutput?.permissionDecisionReason ?? '').toContain('was already served in this session')
     for (const key of ['decision', 'modifiedArgs', 'modifiedResult', 'permissionDecision']) expect(key in parsed, key).toBe(false)
   })
 
@@ -472,12 +483,13 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     const payload = toolPayload('antigravity', sessionId, filePath)
     const first = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    expect(run(['hook', 'post_tool_use'], env, JSON.stringify(withReadResult(payload))).status).toBe(0)
     expect(first.stdout.trim()).toBe('{}')
     const second = run(['hook', 'pre_tool_use'], env, JSON.stringify(payload))
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as { decision?: string; reason?: string }
     expect(parsed.decision).toBe('deny')
-    expect(parsed.reason ?? '').toContain('was already read this session')
+    expect(parsed.reason ?? '').toContain('was already served in this session')
   })
 
   it('vscode: the shared COPILOT_CLI_HOOK_SCRIPT shim recognizes a VS Code payload and returns the VS Code deny shape, not the Copilot CLI one', () => {
@@ -491,13 +503,14 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     delete env['TOKEN_GOAT_HARNESS_OVERRIDE']
     const first = runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'preToolUse', [BUNDLE], payload, env)
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    expect(runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'postToolUse', [BUNDLE], withReadResult(payload), env).status).toBe(0)
     const second = runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'preToolUse', [BUNDLE], payload, env)
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as Record<string, unknown> & {
       hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string }
     }
     expect(parsed.hookSpecificOutput?.permissionDecision).toBe('deny')
-    expect(parsed.hookSpecificOutput?.permissionDecisionReason ?? '').toContain('of this file were already read this session')
+    expect(parsed.hookSpecificOutput?.permissionDecisionReason ?? '').toContain('was already served in this session')
     for (const key of ['permissionDecision', 'modifiedArgs', 'modifiedResult', 'decision']) expect(key in parsed, key).toBe(false)
   })
 
@@ -509,6 +522,7 @@ describe('hook-event x harness bundle matrix (pre_tool_use deny wire shape)', ()
     const env = tgEnv('copilot_cli')
     delete env['TOKEN_GOAT_HARNESS_OVERRIDE']
     runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'preToolUse', [BUNDLE], payload, env)
+    runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'postToolUse', [BUNDLE], withReadResult(payload), env)
     const second = runShim(COPILOT_CLI_HOOK_SCRIPT, cwd, 'preToolUse', [BUNDLE], payload, env)
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
     const parsed = JSON.parse(second.stdout) as Record<string, unknown>
