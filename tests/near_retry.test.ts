@@ -26,8 +26,11 @@ const textReadState = vi.hoisted(() => ({
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>()
+  // The fingerprint opens a file and reads its descriptor, so a read is counted under the path its descriptor was opened on; a read by path alone would miss it.
+  const fdPaths = new Map<number, string>()
   const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) => {
-    const filePath = typeof args[0] === 'string' ? normalizePath(args[0]) : null
+    const target = args[0]
+    const filePath = typeof target === 'string' ? normalizePath(target) : typeof target === 'number' ? (fdPaths.get(target) ?? null) : null
     const watched = filePath !== null && textReadState.watchedPath !== '' && filePath === normalizePath(textReadState.watchedPath)
     if (watched) textReadState.reads++
     if (textReadState.captureAll && filePath !== null) {
@@ -41,7 +44,16 @@ vi.mock('node:fs', async (importOriginal) => {
     }
     return content
   }) as typeof actual.readFileSync
-  return { ...actual, readFileSync, default: { ...actual, readFileSync } }
+  const openSync = ((...args: unknown[]) => {
+    const fd = (actual.openSync as (...a: unknown[]) => number)(...args)
+    if (typeof args[0] === 'string') fdPaths.set(fd, normalizePath(args[0]))
+    return fd
+  }) as typeof actual.openSync
+  const closeSync = ((fd: number) => {
+    fdPaths.delete(fd)
+    actual.closeSync(fd)
+  }) as typeof actual.closeSync
+  return { ...actual, readFileSync, openSync, closeSync, default: { ...actual, readFileSync, openSync, closeSync } }
 })
 
 // The semantic channel asks checkSemanticReadiness before any search, so its call count is the request count for that channel.
