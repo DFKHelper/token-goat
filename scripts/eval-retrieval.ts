@@ -23,7 +23,7 @@ import {
   type RankedHit,
   type RelevantSpan,
 } from '../evals/retrieval/metrics.js'
-import { readPinnedFile } from '../evals/retrieval/pinned_corpus.js'
+import { pinnedFileExists, readPinnedFile } from '../evals/retrieval/pinned_corpus.js'
 import { isMainModule } from './is-main-module.mjs'
 
 const K = 10
@@ -116,8 +116,15 @@ export function materializeCorpus(repoRoot: string, golden: readonly GoldenQuery
   }
   // With a pin, the labelled files are the bytes git holds at that commit, so an edit to the checkout cannot move the ranks.
   for (const f of labelled) {
-    if (pin === undefined) write(f, path.join(repoRoot, f))
-    else write(f, null, readPinnedFile(repoRoot, pin, f))
+    if (pin === undefined) {
+      write(f, path.join(repoRoot, f))
+      continue
+    }
+    if (!pinnedFileExists(repoRoot, pin, f)) {
+      const row = golden.find((g) => g.relevant.some((l) => l.file === f))
+      throw new Error(`golden row ${row?.id ?? '?'} (query ${JSON.stringify(row?.query ?? '?')}) names ${f}, which the pinned corpus commit ${pin} does not hold. Way out: re-record evals/retrieval/baseline.json at a newer commit that holds ${f}.`)
+    }
+    write(f, null, readPinnedFile(repoRoot, pin, f))
   }
   const names = [...new Set(golden.flatMap((g) => g.relevant.flatMap((l) => (l.symbol === undefined ? [] : [l.symbol]))))]
   for (const d of generateDistractors(count, names, DISTRACTOR_SEED)) write(d.path, null, d.content)
