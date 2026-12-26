@@ -4,6 +4,39 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ## [Unreleased]
 
+### Changed
+
+- **Copilot CLI hook entries that only Copilot CLI reads are written as direct gates.** Each entry runs through cmd.exe on Windows or /bin/sh elsewhere, and it runs the hook program only when that program exists. A missing install no longer denies tool calls. A hook file that VS Code also reads, a path the gate cannot quote, or a home path with a cmd metacharacter keeps the guarded bash and PowerShell pair.
+- **Install rewrites a bare exec hook entry to the gate, and doctor reports the bare form as outdated.** VS Code ignores `exec`, so a file that VS Code reads keeps the shell pair, and a direct gate is written only to a file that only Copilot CLI reads.
+- **An upgrade keeps the settings you chose.** The repair that runs during an upgrade no longer turns off read confinement, turns on semantic embeddings, or changes cross-project symbol search or network offline mode, and it skips the model fetch those settings depend on. An explicit `token-goat doctor --repair` still makes those changes.
+- **An upgrade refreshes only the Claude Code hooks that are already installed.** On a machine where Claude Code is not installed, an upgrade no longer adds the Claude Code hooks, the CLAUDE.md block or the skill. A partial Claude Code install is still repaired.
+- **Install stops when a JetBrains MCP config holds a token-goat entry token-goat did not write.** It names the entry and writes nothing. Uninstall removes only the entry token-goat itself wrote, and a reinstall or clean uninstall works as before.
+- **Install refuses a Neovim Lua file that lacks the token-goat marker.** The error names the file, and nothing is written. Uninstall still leaves such a file in place.
+- **Install refuses a Copilot CLI hooks file that is not valid JSON.** The error names the file and the install writes nothing, so the bytes stay as they were.
+- **Install stops before its first write when a project .github folder is a link outside the project.** The error names the link. The refusal comes before the first write, so an install does not stop halfway.
+- **`config set` keeps the keys and sections this build does not model.** Retired keys are still dropped. A save warns when config.toml has comments, since a save does not keep them.
+- **`project exclude` and `project prune` refuse a config.toml that does not parse.** They name the backup, leave the file as it is, and do not overwrite an earlier backup, since backups are numbered. `project prune` saves only when it removes a root, and it keeps a root whose drive is missing.
+- **`xml-query` exits 1 on an `--xpath` step it cannot read.** A predicate such as `[@height>40]` or a call such as `count(//a)` produces an error that names the step. Each predicate the engine reads keeps its result.
+- **`html-query` refuses selectors it cannot read.** Unsupported parts, such as pseudo-classes, `+`, `~`, or an unclosed bracket, produce an error that echoes the selector. Selectors the engine reads keep their results.
+- **`exports --json` and `imports --json` print one JSON document for a multi-file run.** The document is keyed by file name. A single-file `exports` run keeps its array shape.
+- **`php-lint` and `todo` exit 1 for a path they cannot use.** `php-lint` refuses a named file that is not PHP. `todo` names each missing path on stderr and still searches the paths that exist.
+- **`ask` stops the whole backend process tree at the time limit.** A child the backend started can no longer keep running after `ask` returns. A timeout or backend failure prints its reason, redacted and fenced, and exits 0.
+- **`search` reads files over 200,000 bytes inside the scan budget.** A file that does not fit the budget is skipped and named, up to three names, in the search notice.
+- **`pack` names each requested path or pattern that matched nothing.** It writes the name to stderr and still packs the rest. When nothing matched, it exits with the no-files error.
+- **`pr-slice` says when a comment list or file list may be cut.** A full list ends with a line saying it may be longer, and the JSON envelope sets `truncated`. Lists under the cap print as before.
+- **`exports`, `impact` and `search` warn when a file is stale.** `exports` heals a stale file it names before it reads it. Each warns when a file it names changed or was deleted on disk.
+- **A search's collapsed copies are all listed in JSON.** Identical snippets in several files merge into one row. `--json` lists every absorbed path, and text names the first three. Headings no longer merge on their title alone.
+- **The evidence cache is capped by stored bytes.** It keeps the newest entries whose text and embedding fit in 64 MB and drops the oldest first. A count limit alone did not bound the file size.
+- **A write guard passes an identical retry of a model name in prose.** A commit message that names a model in prose is refused on the first attempt, and the same text passes when retried. An attribution trailer that names a model is refused on every retry.
+- **A write guard allows a quoted `git reset --hard` used as data.** Commands such as rg, grep, echo, printf and cat that only print the text are allowed. A later command that is not a shell, such as `| grep node`, does not make the text run. A quoted hard reset in a `gh` body, `git commit -m` or an awk program is still refused. Quoted forms that run the text, such as `bash -c "git reset --hard"`, are still refused.
+- **A write guard allows JSONC configs.** A tsconfig.json or another JSONC file with comments, and an empty .json file, pass when the repo's JSONC parser accepts them. A strict package.json with a comment is still refused. A syntax refusal passes an identical retry, and broken JSON is still refused the first time.
+- **The mock-data rule skips mocks, __mocks__, stories and e2e paths.** The test-folder rules already applied to these paths.
+- **A Hermes tool call refused by the resident server reaches Hermes with its reason.** The refusal is sent as a block line on stdout with exit 2, and the reason is also written to stderr for older Hermes versions.
+- **A Gemini CLI web_fetch call that names no URL is judged on the URLs in its prompt.** A call with neither a `url` nor a `urls` array is judged on up to 20 URLs in its prompt, and the deny policy and the repeat-fetch key use those URLs. A call that names its own url is unchanged.
+- **`token-goat uninstall --purge` removes only the names token-goat writes from a data folder that a variable names.** A folder at its default location is still removed whole. A folder a variable names is deleted only when it holds the install-id or global.db proof file; without one nothing in it is touched. Its own files are kept and each kept entry is listed. Symlinks are unlinked and never followed.
+- **A Hermes or Antigravity hook file is read in its own encoding.** Files that are not text are refused before any write.
+- **A config change is refused while another token-goat process holds its lock.** Nothing is changed, and the command says to run it again once that process finishes.
+
 ### Fixed
 
 - **A PowerShell `Get-Content | Select-Object -First N` with `-Skip`, `-Last` or `-Encoding` no longer marks lines as seen.** Before, a read with `-Skip 100` was recorded as lines 1 to N shown, so a later Read of those lines was refused although the model never saw them. Now such a read records nothing, and the plain `-First N` form is still recorded.
@@ -42,7 +75,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **`map` says when its symbols could not be read, and does not cache that result.** Before, a failed symbol query, for example on a locked database, made the map say that no files were indexed and suggest an index command. Now the map reports the symbols as unavailable and names `token-goat map --compact` as the retry. A map that failed this way is not stored for reuse at agent start.
 - **A pull in a source checkout no longer waits for the embedding model.** The post-merge sync embedded changed files itself for up to 20 seconds after it had already started the worker. It now runs `token-goat index --defer-embed`, a new option that writes the symbols and leaves embedding to the background worker. If the worker did not start, the sync embeds as before.
 - **Cross-bundle worker daemons sharing an install ID retire cleanly.** `judgeDaemonIdentity`, `retireDisplacedWorker`, `stray_residents`, and `doctor --fix` now match `--worker-daemon` processes carrying the same `--install-id` across different bundle paths (such as a local repo `dist/` checkout alongside a global npm install), preventing orphaned duplicate daemons from staying alive.
-- **Persistent indexes skip files under `/dev/shm`.** Dev-shm files remain indexable when the database also lives there; otherwise volatile sources are skipped (upgrading reindexes).
+- **Persistent indexes skip files under `/dev/shm`.** Dev-shm files remain indexable when the database also lives there; otherwise volatile sources are skipped.
 - **Worker daemons enforce mid-drain RSS, CPU saturation, and SQLite lock-storm limits.** RSS ceilings are now checked mid-batch and mid-walk (durably handing back unreached paths to `dirty.txt` without burning retries and capping persisted handoff/cooldown reads at 64 KiB), sustained CPU saturation yields and retires cleanly, and repeated `SQLITE_BUSY` / `database is locked` failures abort early with exponential backoff and a persisted `worker-cooldown.json` gate.
 - **Linux background indexing yields I/O as well as CPU.** `applyIndexingPriorityTo` now sets best-effort `ionice -c 3` (idle I/O class) on Linux so heavy indexing does not starve SSH or interactive shells.
 - **`map [dir]`, `grep -n/-A/-B`, `json-query "$"`, `.psd1` symbols, and non-literal redaction.** `token-goat map` accepts an optional positional `[dir]` aliasing `--cwd <dir>`; `token-goat grep` supports `-n`, `-A <lines>`, and `-B <lines>`; `token-goat json-query` accepts `"$"` and `"."` for root/outline queries; `detectLanguage` includes `.psd1` for PowerShell symbol extraction (upgrading reindexes); and `secret_redact` leaves non-literal property/method expressions (e.g. `ctx.ensureKeys().privateKeyPem`) unredacted so `edit` `old_str` matching works cleanly.
@@ -72,9 +105,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - read and brief said a Class.method was not found when more than ten methods in that file shared its name, and a bare name reported "10 definitions match" whatever the real count was. The method is now found, and an ambiguous name gives the true total with the first ten picks and a count of the rest.
 - log and diff with a revision looked up the symbol's current line range, so a symbol that had moved showed the wrong history. They now find the symbol in the revision named, and a symbol missing from that revision is an error with exit 1 instead of a silent fallback to index lines.
 - changed --symbol read a file edited after indexing with its stale index lines, so an edited symbol could be reported as unchanged. It now refreshes a stale index for each changed file first.
-- section printed another heading with no note when the query carried a subtitle the heading lacked, such as "Compact manifest — Copilot CLI limits" for "3. Compact manifest — preserve what mattered". The output now says which query it answered. Upgrading reindexes existing projects, because the parser fingerprint covers the section reader.
+- section printed another heading with no note when the query carried a subtitle the heading lacked, such as "Compact manifest — Copilot CLI limits" for "3. Compact manifest — preserve what mattered". The output now says which query it answered.
 - log and diff with a revision range, such as HEAD~2..HEAD, said the file "does not exist at" that range and exited with an error. A file type with no tree-sitter grammar, such as Markdown, failed the same way at a revision. Both now read the symbol at the range's end and read the revision's text with the same readers the index uses. When no symbols can be read from that text, the index's lines are used, one note says so, and the command exits 0. Upgrading reindexes existing projects, because the parser fingerprint covers the extraction sources.
-- json-query and yaml-query printed large integers rounded to the nearest float, so an id past 2^53 lost its last digits. Integers now print the digits as written. Filters compare them exactly too.
+- json-query and yaml-query printed large integers rounded to the nearest float, so an id past 2^53 lost its last digits. Integers now print the digits as written.
 - yaml-query printed a sub-path that expands a shared YAML anchor with no size limit: a chain of seven anchors printed 50 KB. A result over 16 KB now prints as an outline with a line that names the command to query one key, and the whole-document print gets the same line. An array cut by `--head` to items that fit under 16 KB prints those items instead, with the elided count.
 - A diff line that reads like a file header, such as an added line `++ b/other.md`, started a new file in the hunk map, so the next hunk was filed under the wrong path. Hunks are now counted from their headers.
 - Near-name lists in read and read-spec errors were printed as one line, so a literal backslash and n appeared before each candidate. Each candidate now sits on a line of its own.
@@ -87,7 +120,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - A download removed while a save was skipped by a session-file lock no longer comes back at the next save.
 - Large notebook reads now cut at the inline cap, with a Read command for the rest.
 - A repeat search by another subagent no longer reports the first agent result as already run.
-- A cached run that covers less than the full command is no longer shown as its full output. Before, a cached tail was offered as the whole output, and a file read only in part was reported as fully read. A run that depends on source outside git, or has no saved state, now runs again instead of being recalled.
+- A cached run that covers less than the full command is no longer shown as its full output. Before, a cached tail was offered as the whole output, and a file read only in part was reported as fully read. A build outside a git repo now always runs again instead of being recalled, and so does any other run that depends on source outside git or has no saved state.
 - A heredoc inside a quoted `$(...)` no longer refuses the command. The unclosed-quote check read the substitution as still inside the quote, so a heredoc or quote in its body was refused.
 - An import search with a pattern runs as typed. Before, it was rewritten to list every import in the file and dropped the pattern. Only the bare import keyword is rewritten now.
 - A repeated curl to a local server runs again instead of being refused as already downloaded, so the model sees the server's current response. A curl that sends data (`-XPOST`, `--json`) or uploads a file (`-T`, `--upload-file`) runs again too. A repeated remote GET download is still refused.
@@ -117,10 +150,116 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **A second whole Read of a file the host cut short is served.** Before, a whole Read that the host cut short marked the file as read, so the next whole Read was refused as unchanged. For files below `hints.truncated_read_min_lines` lines, that repeat is now served. A complete whole Read clears the mark, and a later whole Read of a file that was not cut short is still refused.
 - **The outline from `json-query` redacts a key name that is itself a secret.** Before, the outline printed every key name verbatim, so a map keyed by API keys showed its keys. Now both the outline command and the outline shown for an over-limit document redact a key name that is a secret. Key names that are not secrets print as before.
 - **The compaction manifest takes the newer whole Read.** Before, a file read whole after an earlier cut-short read stayed listed as cut short in the manifest. Now the newer whole read decides.
-- **`json` filters compare large whole numbers by their digits.** Before, a number too large for a JavaScript double was compared through its rounded value, so the filter `[id=12345678901234567891]` matched the ids next to it. Equality, inequality, and the ordering operators now compare the digits the file wrote. A large whole number compared with a decimal or exponent literal is exact too: 9007199254740993 is greater than `[id>9007199254740992.5]`.
 - **A changed cut-short file gets its repeat served again.** A small file the host cut short keeps a repeat count for the session. Now the count is tied to the file's size and modification time, so a change on disk made outside the Edit tool starts the count over, and the first repeat read after the change is served.
 - **A repeat read of a cut-short task output names the lines it did not show.** Before, the refusal pointed to `bash-output --tail 50`, which shows only the end of the output, so the middle could not be reached. Now it names `bash-output --file <path> --lines <first>-<last>` for the unseen lines, and keeps `--tail 50` only when that range is not known.
 - **A folder change or shell state change behind a prefix or quotes keeps its effect.** Now `FOO=1 cd x` and `"cd" x` keep their folder change for the next call, as a plain `cd` does. `command`, `builtin` and `exec` count as shell changes only when the operand changes the shell, so `CI=1 command npm test` takes the same path as `CI=1 npm test`. `exec` counts when it redirects (`exec 3>file`, `exec>file`, `exec>>log`) or stores a descriptor in a braced variable (`exec {fd}>file`).
+- **`json-query` projects arrays that are reached after a `[*]` fan-out.** Each element is projected.
+- **`json` filters compare large whole numbers by their digits.** Equality, inequality and ordering compare the digits the file wrote, so `[id=12345678901234567891]` no longer matches a neighboring id. A large whole number compared with a decimal or exponent literal is also exact.
+- **`xml-query --xpath` keeps dots in names.** A dot is a separator only in the dot-path syntax, so `/configuration/system.web` matches its tag. The no-match message names the `--xpath` form for a dotted tag.
+- **`xml outline` prints one "more" line per tag.** The counts it shows come from the printed outline, and its header says so.
+- **`config-get` reads a dotted JSON key as one key.** Array indexes still resolve.
+- **`xml outline` counts tags named constructor or toString correctly.** Tag tallies no longer read inherited object properties.
+- **`semantic --grep` fetches the full candidate bound.** A matching hit ranked below the first few candidates is no longer reported as absent.
+- **`search` drops denied symbol and heading rows, and sinks deleted ones below live rows, before it applies the limit.** A denied file that ranked first no longer uses the slot, and a deleted one ranks below a live hit. Each channel fetches up to 500 more candidates than the limit, so a live hit behind more than 500 such rows stays hidden.
+- **A Gmail reply written between or below quoted text is kept.** Quoted history is cut only when it runs to the end of the message, and the cut leaves a `[quoted reply trimmed]` marker. An HTML-only mail keeps its text.
+- **`mcp` compression declines when a number would change.** An integer above 2^53, such as a 19-digit id, or a value like 1e400 or -0 is no longer re-printed as a different number.
+- **`pack --strip-comments` keeps code that only looks like a comment.** A shell `#` starts a comment only at line start or after whitespace, so `$#` and `a#b` stay. Lua `--` line and block comments are stripped and its long strings stay. A comment that follows a string holding a `#` is stripped in R, Ruby, Nix and Perl, and a `#` inside a Nix indented string, a Ruby heredoc or a Perl match pattern stays. `.pl` files are now stripped too.
+- **`ocr` fetches each opt-in language from its own pinned path.** The OCR worker fetches only English itself, and each opt-in language is cached from its own pinned path before the worker starts.
+- **The image shrink and slice paths composite transparent pictures over white before JPEG output.** Clear pixels no longer come out black. PNG output keeps its alpha, and opaque pictures keep their size and type.
+- **A notebook with a null cell is compacted.** The other code cells are still cleared.
+- **`gdrive` section reads include subsections.** A section runs until the next heading at its own level or above.
+- **`baseline` keeps symbols for a project checked out under a folder named tests.** The test-folder rules judge the path below the project root.
+- **HTML parsing caps element nesting at 256.** Deeper elements are leaves, and the parse reports one nesting-depth warning, so a deep page no longer overflows the stack.
+- **Hook frames are joined once.** A frame that arrives in many small chunks is copied once.
+- **Queued embeds settle in one step while the embedding model is held.** A large queue no longer overflows the stack, and every refused embed keeps a NULL embed_sha.
+- **The worker drains queued embed waiters in a loop.** A held model download with many waiting files no longer recurses once per waiter.
+- **Embeds check the stored sha before they write.** A file rewritten between queueing and running, as on a branch switch, is embedded on its own pass, and the new text is not stored under the old sha.
+- **A file indexed while the tree-sitter binding was missing is reparsed once the binding loads.** The row carries a regex-fallback stamp that counts as current only while the binding is still missing.
+- **The index skip-dir check uses the walk root a bulk walk declared, else the deepest indexed root that contains the file.**
+- **Embedding vectors are checked against the stamp inside the write lock.** Vectors join an index only when its stored stamp matches this runtime.
+- **A missing root stays tracked while one of its file rows remains.** The next sweep retries the rest.
+- **Ordinary reads skip loading the tree-sitter binding.** The binding is loaded only for a row indexed by the regex fallback.
+- **Long symbol runs chunk in linear time.** The chunker no longer re-measures a range that has already passed the minimum chunk size.
+- **`refs` counts a Rust call with type arguments as a reference.** `load::<Config>(path)` is recorded under the function's name.
+- **PHP and Bash quoted text no longer ends a scope early.** A PHP string with a `?>` inside ends PHP code only at a real close tag. A brace inside a quoted Bash word no longer counts toward a function's depth, even when the word spans lines.
+- **C# directive labels and doubled braces in interpolated verbatim strings no longer shift method spans.** An apostrophe in `#region` text no longer starts a character literal.
+- **Scala annotated declarations and Kotlin star receivers are indexed.** Scala headers accept a leading annotation on the same line and an opening brace after the name.
+- **C and C++ typedefs index every name they declare.** `typedef struct _FOO {...} FOO, *PFOO` indexes both FOO and PFOO.
+- **HTML and Liquid masking runs in time that grows with the file.** The closing-tag search stops at the first unclosed opener.
+- **An ANSI-C quote in Bash closes where bash closes it.** A backslash escapes the next character, so a function after such a word is indexed again.
+- **Fetch results from Hermes with several pages name each page.** Each page starts with its URL and title, and a page with no content is named with the host's reason, or with `no content` when it gives none.
+- **`dep-docs` lists names from export lists and re-exports.** Each listed name gets its own row, and a star re-export lists the module it comes from.
+- **`lockfile` reports a broken pnpm lock.** The parser throws instead of returning no packages.
+- **The newest compact is served and skills loaded from another session are listed.** A session's older compact no longer wins over a newer one.
+- **`section` and `outline` for a Makefile, Fortran, Perl and Lisp file find their declarations.** A Makefile target with no prerequisites no longer takes the first letter of the next line. A Fortran `END INTERFACE OPERATOR(+)` closes its interface. A Perl `#` inside a q, qq, qw, qr or qx body on one line is data.
+- **A Lisp docstring that spans lines ends at its closing quote.** An example inside a docstring is no longer listed as a symbol.
+- **Perl quote-like bodies are read across lines and after comments.** A backslash escapes the next character in the body, and `\}` is data. A `#` inside an m, s, tr or y body is data.
+- **F# `(*)` is not a comment opener, a character literal is skipped as text, and stacked `let` modifiers no longer hide the name.**
+- **A Zig multiline string line no longer hides the code after it.** Zig has no block comments, so `/*` is code.
+- **VB lines that end inside a string are not joined to the next lines.** A multi-line string literal is one literal, and a quote no line within 200 lines closes stays a stray quote.
+- **nginx block braces on the next line and quoted patterns with braces are read correctly.** A lone quote is an ordinary character. caddy counts a placeholder such as `{$DOMAIN}` as one word.
+- **Symbol spans for VHDL start on the keyword's line.** A body-less package prototype opens no block.
+- **A Terraform `#` or `//` comment no longer hides the blocks after it.** A double slash inside a quoted string is text.
+- **Nix names are read after a quoted key path again, and each name is matched at a token start.** A name preceded by a word character, an apostrophe or a hyphen, or by a dot after a word, is no longer matched from its inner letters.
+- **Nix indented strings handle `''\n`, and RPG `+` continuations stop hiding later symbols.**
+- **Common Lisp `(setf foo)` keeps its name, and R operator methods such as `setMethod("[", ...)` are indexed.**
+- **Elixir `defmodule X, do: nil` no longer leaves a frame open.**
+- **Five adapters read one construct each correctly.** Haskell infix definitions name the function, OCaml `val` specifications are read for `.mli` files, Erlang OTP 27 triple-quoted strings are read, ABAP `ENDMETHOD` closes a method after SQLScript semicolons, and Clojure `[ns sym]` opens no namespace.
+- **Apex, Visual Basic, GraphQL, Haskell and R scans no longer grow with the square of the input on hostile shapes.** Apex parameter lists are read for at most 2000 characters.
+- **A Pascal field whose type is a procedure is a field, not a method.**
+- **A line with many `#` characters is read once.** Comment stripping tracks the open quote in one pass, so its cost is linear in the line length.
+- **A `q` at the end of a Perl line takes its body across blank lines and comments.** A sub inside that body is no longer indexed as a real sub.
+- **The WebAssembly runtime archive is named per process.** A failed download in one process no longer deletes another process's archive.
+- **`doctor` reports an unreadable process list.** A stray sweep no longer says nothing after the first read fails.
+- **`doctor --repair` repairs pi in both scopes in one run.** The project-scope error text is "Failed to repair pi (project) extension".
+- **`install --vscode` validates the project mcp.json before it migrates the user scope.** It migrates the user scope only after the project write, so a malformed project file or a failed write leaves the user-scope install intact.
+- **Visual Studio compares its other scope's folder as the same directory.** A solution root with a different drive-letter case is no longer counted as a second registration.
+- **Cursor and Visual Studio recognize their own token-goat entry after a Node path change.** The entry is matched by its script and subcommand, not its Node path.
+- **Antigravity doctor repairs a hook whose Node binary or Windows shim is missing.**
+- **Antigravity and Zed switch the console code page only for a non-ASCII shim.** An all-ASCII shim keeps its old lines. The restore reads the page number's digits only, so German Windows also restores its page.
+- **Gemini CLI and Qwen Code run the Windows hook line in PowerShell with single-quoted paths.** Doctor reports the old form as stale on Windows, and install replaces it. Home paths with `$`, `%`, an apostrophe or a space install under PowerShell quoting.
+- **The install self-test ignores a host's setlocale warning.** Every other stderr line still fails the self-test.
+- **`codex` install keeps a user hook trusted when a stale token-goat hook group ahead of it is removed.** The trust entry moves with the user's group.
+- **`aider` reinstall refreshes the guidance block.** The block is rewritten on every install, not only the first.
+- **Copilot CLI keeps every field of a rewritten tool result.** An image part or a field this version does not know reaches the model unchanged.
+- **A Windows-form path such as `C:\...` in a Read or a shell command matches the stored `c:/` form.** An Edit or Write of the hinted path no longer counts as ignoring the hint.
+- **`notes` fingerprint a file that has no indexed symbols by its content.** A rewrite of such a file marks its note stale.
+- **A backup, or a created config, keeps its record while its file is still there.** A failed delete is retried on the next uninstall or prune.
+- **A lock dated in the future or left empty is taken over.** A future-dated lock with a dead holder is taken over, and an empty lock older than 5 seconds is taken over. A fresh empty lock stays held.
+- **Clean JSON keeps its escape case.** A document with no secret is returned as the bytes it came in.
+- **Install and uninstall read Windows-1252 and UTF-16 user files in their own encoding.** This covers Codex config.toml, Kimi Code config.toml, Gemini, Qwen and openclaw settings, Hermes config.yaml, Antigravity hooks, Visual Studio and shared MCP JSON, VS Code settings, JetBrains MCP and instructions files, aider, and settings.json. A file that is not text is refused before any write, and the file keeps its byte-order mark.
+- **Install and uninstall keep a CLAUDE.md, AGENTS.md or config file's encoding.** A UTF-16 file with no byte-order mark is refused, and it is never rewritten as UTF-8.
+- **Install refuses to overwrite a generated file it cannot read.** Only a missing file is a first write. An install error names the read error code, such as (EACCES).
+- **A delimited block marker counts only on its own line.** Each end marker pairs with the nearest begin marker above it, so a marker quoted in a sentence is left alone.
+- **The aider guidance arrow is written as ASCII.** Windows-1252 aider files install without an error.
+- **Doctor keeps a user's comment in a deprecated `.vscode/mcp.json` residue file.** The file is deleted only when it holds nothing but the empty token-goat entry.
+- **`token-goat uninstall --purge` scans the Hermes config file.** It scans every host config.
+- **Kimi config.toml keeps its comments through install and uninstall.** Install appends a marked block and keeps the result only when it parses to the same config. Uninstall returns the file to its original bytes, CRLF line ends included.
+- **A Scala or Kotlin annotation with one level of nested parentheses no longer hides the symbol after it.**
+- **`trace` reads more Rust and Node frames and leaves installed packages out of the project's frames.** A Rust panic header with a drive letter, a thread id or the older layout is read, and a `file:///` frame prints its local path. Frames under site-packages, dist-packages, .tox or vendor/bundle, and Python frames such as `<string>`, no longer count as project frames.
+- **`note-add` no longer hangs on a named pipe or loads a large file whole.** A path that is not a regular file leaves its note stale.
+- **Hint statistics count a re-read that follows a refused call.** A quoted Windows path with a space also matches its hint now. Copilot CLI sends no call id, so the refused-call part does not apply there.
+- **The write guard refuses a model co-author trailer given through `-F -` or a combined flag such as `-am`.** A message piped on stdin is checked like a `-m` message.
+
+### Security
+
+- **Copilot CLI project instructions are written only inside the project.** A user-scope Copilot CLI install refuses a `.github` link that points outside the project before anything is written.
+- **Strings under a secret-named array or object are hidden.** A JSON document under such a key keeps none of its secrets. Plural or descriptive keys such as `password_rules` or `token_count` are not treated as containers.
+- **Stored JSON keeps each string's own redaction.** A quoted secret-looking value no longer runs into the next string, and a password key hides its value even when the value is a number.
+- **Serialized JSON is redacted as a whole first, and a value after a secret flag is hidden.** A string that follows a flag such as `--password` in a command-word array is redacted. An ordinary flag such as `--name` keeps its value.
+- **Secrets stay out of stored snapshots and diffs.** A file whose content holds a secret is not copied into the snapshot store, an older copy is dropped, and the diff a re-read shows has its secrets redacted.
+- **The outbound URL policy blocks the RFC 8215 local-use NAT64 prefix.** The whole 64:ff9b:1::/48 prefix is refused as private. 64:ff9b:2::/48 stays allowed.
+- **A project's `.token-goat.toml` cannot shrink the shared bash output cache.** The three cache budgets are project-locked keys, so a project file cannot set them.
+- **`search` and `todo` count denied files and name none.** A denied file's text is never read. Each text search prints one count line, the same for every query, and names no file: `[tg] omitted: N denied files not searched`. Semantic hits from a denied file are dropped without a line.
+- **Read-deny rules treat a folder name with `[`, `*`, `?` or a backslash as literal text, and do not expand braces in it.** Dot parts (`.` and `..`) in a rule's own text are resolved before matching. A project in such a folder is covered by its `.env` rule.
+- **A quoted `git reset --hard` that a shell runs is refused.** Piping the quoted text to a shell, interpreter, xargs, eval, source or ssh, or running it from a loop variable, is refused. A launcher such as `busybox`, `sudo`, `env`, `docker` or `kubectl` counts as a shell too.
+- **`ask` and `pack` redact the text they print.** The backend text answer and packed file contents go through the same redaction that `read` applies.
+- **`transcript-outline` and `pdf-meta` redact and fence their text.** Each `--json` string is redacted and fenced on its own field.
+- **Each Hermes page and each multi-URL fetch reaches the model fenced and redacted.** A fetch of several URLs is remembered by its whole set, not its first URL. A single Hermes entry with no content is named rather than passed through, and is redacted and fenced like the other page text.
+- **MCP and web search output stays fenced and redacted when the config file cannot be read.** The defaults apply, so the redaction and fence still run.
+- **A Bash command's worker-log line is redacted.** A token typed into the command no longer reaches the worker error log.
+- **`failure report` redacts and fences test output.** Only real pytest section titles end a failure section.
+- **The Bash recall pointer returns the whole output a command printed.** An elided run still withholds only lines an earlier run delivered.
 
 ## [2.9.39] - 2026-12-16
 
