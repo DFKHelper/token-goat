@@ -559,6 +559,8 @@ function uninstallHooksScoped(scope: HookScope): boolean {
   // A file with no `hooks` map reads as an empty one rather than ending the uninstall here: the shim, its directory and the file's backups below are token-goat's own litter whether or not an earlier uninstall, or the user, already took the entries out.
   const hooks = settings.hooks ?? {}
   const removed = stripOwnHooksFromMap(hooks, isTokenGoatHookCommand)
+  // The settings are written before the shim goes: if the write fails, the entries still name a shim that runs.
+  const removedEntries = finishHookUninstall(p, settings, removed)
 
   // Remove the generated shim too, mirroring bridges/codex_install.ts -- but ONLY once no scope still points at it. Unlike Codex, which has a single config location, token-goat has two scopes that share one home-scoped shim: deleting it on `uninstall --project` while a user-scope install is still wired would leave every user-scope hook invoking a file that no longer exists, failing silently on every tool call. Checked after the strip above so this scope's own now-removed entries don't count as a reason to keep it.
   const scriptPath = claudeHookScriptPath()
@@ -573,7 +575,7 @@ function uninstallHooksScoped(scope: HookScope): boolean {
     })
   }
 
-  const result = finishHookUninstall(p, settings, removed) || removedScript
+  const result = removedEntries || removedScript
   takeHookConfig(p)
   // A settings file left holding `{}`, and the `.claude` directory above it, go only when the ledger says this install created them.
   removeCreatedTree([p])
