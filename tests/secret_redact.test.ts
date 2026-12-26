@@ -776,6 +776,77 @@ describe('redactSerializedJson', () => {
     expect((JSON.parse(text) as string[])[1]).toBe(`it's fine`)
   })
 
+  // HAND-DERIVED: a secret-named key over an array of strings; each string element is hidden and the document still parses.
+  it('hides every string element of an array under a secret-named key', () => {
+    const json = JSON.stringify({ password: ['hunter2', 'second-value'], after: 'kept' })
+    const { text, count } = redactSerializedJson(json)
+    expect(text).not.toContain('hunter2')
+    expect(text).not.toContain('second-value')
+    expect(count).toBe(2)
+    expect((JSON.parse(text) as Record<string, unknown>)['after']).toBe('kept')
+  })
+
+  // HAND-DERIVED: a secret-named key over an array or an object of strings, in each serialized shape a tool result carries.
+  it.each<[string, string]>([
+    ['pretty-printed', JSON.stringify({ password: ['hunter2'] }, null, 2)],
+    ['nested object', JSON.stringify({ password: { value: ['hunter2'] } })],
+    ['JSON inside a JSON string', JSON.stringify({ payload: JSON.stringify({ password: ['hunter2'] }) })],
+    ['JSON lines', '{"password":["hunter2"]}\n{"ok":1}'],
+    ['YAML flow form', 'password: [hunter2]'],
+    ['text cut mid-array', '{"password":["hunter2","other'],
+  ])('hides the string elements under a secret-named key in a %s document', (_name, input) => {
+    expect(redactSerializedJson(input).text).not.toContain('hunter2')
+  })
+
+  // HAND-DERIVED: keys that are not secret-named keep their arrays, and an auth object keeps its type.
+  it('leaves arrays under keys that are not secret-named, and an auth object, unchanged', () => {
+    const json = JSON.stringify({ tokens: ['alpha', 'beta'], max_tokens: [1024], auth: { type: 'basic' }, security: [{ oauth: ['read'] }] })
+    expect(redactSerializedJson(json)).toEqual({ text: json, count: 0 })
+  })
+
+  // HAND-DERIVED: plural and descriptive keys name a secret without being one, so their arrays and objects keep every ordinary string.
+  it('keeps the strings under plural or descriptive keys such as password_rules', () => {
+    const json = JSON.stringify({ password_rules: ['min-8-chars'], secret_names: ['alpha-name'], token_count: ['keep-one'], credentials: ['keep-two'], tokens: ['keep-three'] })
+    expect(redactSerializedJson(json)).toEqual({ text: json, count: 0 })
+  })
+
+  // HAND-DERIVED: a secret-named container hides short strings whole too; the scalar length floor does not apply inside it.
+  it('hides short strings beneath a secret-named key whole', () => {
+    const { text } = redactSerializedJson(JSON.stringify({ password: ['ab', 'cd'], api_key: { v: 'x' } }))
+    expect(text).not.toContain('"ab"')
+    expect(text).not.toContain('"cd"')
+    expect(text).not.toContain('"x"')
+  })
+
+  // HAND-DERIVED: an escaped quote inside a JSON document carried under a secret key, raw or re-encoded, stays inside the hidden value.
+  it('hides a value with an escaped quote inside an embedded JSON document under a secret key', () => {
+    expect(redactSerializedJson(JSON.stringify({ payload: JSON.stringify({ password: ['say \\"hunter2\\"'] }) })).text).not.toContain('hunter2')
+    expect(redactSerializedJson('{"password":["a\\"hunter2"]}').text).not.toContain('hunter2')
+  })
+
+  // HAND-DERIVED: whitespace and line breaks between the key's colon and its bracket or brace still open the container.
+  it('opens a secret container across whitespace and a line break after the colon', () => {
+    expect(redactSerializedJson('{"password":\n  [ "hunter2" ]}').text).not.toContain('hunter2')
+    expect(redactSerializedJson('{"password" :\t{ "v": "hunter2" }}').text).not.toContain('hunter2')
+  })
+
+  // HAND-DERIVED: a bracket inside a string value beneath a secret key does not move the depth: an open bracket keeps the rest hidden, a close bracket does not end the container early, and a sibling key after it is not hidden.
+  it('does not let a bracket inside a string value move the container depth', () => {
+    const open = redactSerializedJson(JSON.stringify({ password: { note: 'open [ here', other: 'hunter2' } }))
+    expect(open.text).not.toContain('hunter2')
+    const close = redactSerializedJson(JSON.stringify({ password: { note: 'close ] here', other: 'hunter2' } }))
+    expect(close.text).not.toContain('hunter2')
+    const sibling = redactSerializedJson(JSON.stringify({ password: { note: 'open [ here' }, after: 'plain-value' }))
+    expect(sibling.text).toContain('plain-value')
+  })
+
+  // HAND-DERIVED: a secret-named key over arrays of 100 and of 400 strings; the pattern calls must not grow faster than the input.
+  it('keeps the pattern calls for a secret-named array linear in its size', () => {
+    const passesFor = (n: number): number =>
+      countReplacePasses(() => redactSerializedJson(JSON.stringify({ password: Array.from({ length: n }, (_, i) => `hunter2-${i}`) })))
+    expect(passesFor(400)).toBeLessThanOrEqual(passesFor(100) * 4 + 2)
+  })
+
   // HAND-DERIVED: text that is not a JSON document keeps the whole-text redaction it had before.
   it('redacts a password assignment in text that is not a JSON document', () => {
     const { text } = redactSerializedJson('password=hunter2-long-value and more')

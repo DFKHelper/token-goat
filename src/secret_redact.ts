@@ -39,6 +39,9 @@ const LONG_NAME_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR
 /** A value after the bare `token` keyword, excluding source-shaped values. */
 const BARE_TOKEN_VALUE = String.raw`(?<=token${SECRET_SEPARATOR})${BARE_TOKEN_NOT_SOURCE}${UNQUOTED_VALUE}`
 
+/** The items of a bracketed list after a secret-named key, as in YAML `password: [hunter2]` or a JSON document cut short; a `[REDACTED:` placeholder is refused. */
+const SECRET_LIST_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}\[)(?!REDACTED:)[^\]\n]+`
+
 const SECRET_PATTERNS: Array<[string, RegExp]> = [
   // Anthropic keys share OpenAI's "sk-" prefix but are more specific ("sk-ant-"), so they're matched first — the generic OpenAI pattern's negative lookahead below is defense in depth, not the sole guard.
   ['anthropic_api_key', /sk-ant-[A-Za-z0-9_-]{20,}/g],
@@ -82,6 +85,7 @@ const SECRET_PATTERNS: Array<[string, RegExp]> = [
   ['generic_secret_assignment', new RegExp(quotedValue("'"), 'gi')],
   ['generic_secret_assignment', new RegExp(LONG_NAME_VALUE, 'gi')],
   ['generic_secret_assignment', new RegExp(BARE_TOKEN_VALUE, 'gi')],
+  ['generic_secret_assignment', new RegExp(SECRET_LIST_VALUE, 'gi')],
 ]
 
 export interface RedactResult {
@@ -414,6 +418,39 @@ function memberPassText(found: RegExpMatchArray): string | undefined {
   return body.replace(JSON_ESCAPE, decodeEscape)
 }
 
+/** A key whose last word names a credential (`password`, `client_secret`, `access_token`), so its array or object holds secrets. A plural or descriptive key (`password_rules`, `secret_names`, `token_count`) names something else and is not a container. */
+const SECRET_KEY_ONLY = /(?:^|[_-])(?:password|passwd|secret|token|credential|api[_-]?key|private[_-]?key)$/i
+
+/** A string literal that opens a JSON document, which may name a secret. */
+const EMBEDDED_JSON_LITERAL = /^"\s*[[{]/
+
+/** Whether a member names a secret key whose value opens an array or an object, so every string beneath it is the secret. */
+function opensSecretContainer(json: string, found: RegExpMatchArray): boolean {
+  const [, key, sep, stringValue, scalarValue, standalone]: (string | undefined)[] = found
+  if (key === undefined || sep === undefined || stringValue !== undefined || scalarValue !== undefined || standalone !== undefined) {
+    return false
+  }
+  if (!SECRET_KEY_ONLY.test(key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape))) return false
+  return /[[{]/.test(json.charAt((found.index ?? 0) + found[0].length))
+}
+
+/** A string literal holding a JSON document, redacted as that document and escaped again as a string body; undefined when nothing in it is redacted. */
+function redactEmbeddedJson(literal: string, config: Config): RedactResult | undefined {
+  if (!EMBEDDED_JSON_LITERAL.test(literal) || !SECRET_WORD_IN_JSON.test(literal)) return undefined
+  let inner: unknown
+  try {
+    inner = JSON.parse(literal)
+  } catch {
+    // An escape JSON.parse rejects is not a string literal, so the raw pass below still covers its text.
+    return undefined
+  }
+  if (typeof inner !== 'string') return undefined
+  const nested = redactSerializedJson(inner, config)
+  if (nested.count === 0) return undefined
+  const reEscaped = JSON.stringify(nested.text).slice(1, -1)
+  return { text: reEscaped, count: nested.count }
+}
+
 /** Redact a compact JSON serialization (JSON.stringify output with no indentation) as the text its strings hold. The patterns are written for raw text, and JSON spells every control character as an escape, so a line break reads as the two characters `\` and `n`: an assignment value ran on across it and took the lines after it, a pattern anchored on a word boundary missed a match at the start of a line, and strict mode's candidate run took in the escape's letter and left a lone backslash that made the whole document unparseable. A surrogate with no partner is written as a `\u` escape as well, whose letter and hex digits gave strict mode's run the same start. Each of those escapes is decoded before the patterns run and escaped again after, byte for byte, which is safe because JSON.stringify writes none of those characters raw, so each one in the result came from that decoding. */
 export function redactSerializedJson(json: string, config: Config = loadConfigOrDefaults(loadConfig)): RedactResult {
   // Re-escapes one decoded control character or lone surrogate the way JSON.stringify writes it.
@@ -431,28 +468,45 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
   const members = [...json.matchAll(JSON_TOKEN)]
   const joined = redactSecrets(members.map(memberPassText).filter((text) => text !== undefined).join('\n'), config)
   const flagPrecedes = members.some((found) => found[5] !== undefined && SECRET_FLAG.test(found[5].slice(1, -1)))
-  if (joined.count === 0 && !flagPrecedes && config.redaction.custom_patterns.length === 0) return { text: json, count: 0 }
+  const scoped = members.some((found) => {
+    // A member whose string is a JSON document that names a secret is redacted as that document.
+    const literal = found[3] ?? found[5]
+    return opensSecretContainer(json, found) || (literal !== undefined && EMBEDDED_JSON_LITERAL.test(literal) && SECRET_WORD_IN_JSON.test(literal))
+  })
+  if (joined.count === 0 && !flagPrecedes && !scoped && config.redaction.custom_patterns.length === 0) return { text: json, count: 0 }
   let afterSecretFlag = false
   let count = 0
   let text = ''
   let last = 0
+  // Brackets open under a secret-named key: every string at any depth beneath them is the secret.
+  let secretDepth = 0
+  let armed = false
   for (const found of members) {
     const [, key, sep, stringValue, scalarValue, standalone]: (string | undefined)[] = found
     const start = found.index ?? 0
     // Every token opens with the quote of a string literal, and the output re-opens and re-closes it with that same character.
     const quote = json.charAt(start)
+    for (const bracket of json.slice(last, start)) {
+      if (bracket === '[' || bracket === '{') {
+        if (secretDepth > 0 || armed) secretDepth++
+      } else if ((bracket === ']' || bracket === '}') && secretDepth > 0) secretDepth--
+    }
+    const inScope = secretDepth > 0
     text += json.slice(last, start)
     last = start + found[0].length
+    armed = opensSecretContainer(json, found)
     const flagged = afterSecretFlag
+    const embedded = stringValue === undefined ? undefined : redactEmbeddedJson(stringValue, config)
     afterSecretFlag = false
     if (standalone !== undefined) {
       // A string that follows a secret flag word is the secret itself, so it is hidden whole.
-      if (flagged) {
+      if (flagged || inScope) {
         count++
         text += `${quote}[REDACTED:generic_secret_assignment]${quote}`
       } else {
         // Each string is redacted alone or with its own key, so no match runs past a quote into the next string.
-        const result = redactSecrets(standalone.slice(1, -1).replace(JSON_ESCAPE, decodeEscape), config)
+        const result =
+          redactEmbeddedJson(standalone, config) ?? redactSecrets(standalone.slice(1, -1).replace(JSON_ESCAPE, decodeEscape), config)
         count += result.count
         text += quote + result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote
       }
@@ -463,6 +517,12 @@ export function redactSerializedJson(json: string, config: Config = loadConfigOr
       const result = redactSecrets(key.slice(1, -1).replace(JSON_ESCAPE, decodeEscape), config)
       count += result.count
       text += quote + result.text.replace(DECODED_CHARACTER, reEscapeCharacter) + quote + sep
+    } else if (inScope && stringValue !== undefined) {
+      count++
+      text += found[0].slice(0, -stringValue.length) + quote + '[REDACTED:generic_secret_assignment]' + quote
+    } else if (embedded !== undefined) {
+      count += embedded.count
+      text += found[0].slice(0, -(stringValue ?? '').length) + quote + embedded.text + quote
     } else {
       // The member is redacted without its closing quote, so a quoted-value pattern cannot run past the member; the quote is restored after.
       const isString = stringValue !== undefined
