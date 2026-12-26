@@ -76,7 +76,6 @@ const ROWS: Row[] = [
   row('symbol --json', ['symbol', 'H', '--json'], ['symbol', 'V', '--json'], SECRET, false),
   row('semantic', ['semantic', 'H'], ['semantic', 'V'], 'visibleFn', false),
   row('refs context', ['refs', 'H', '-C', '1'], ['refs', 'V', '-C', '1'], 'visibleFn', false),
-  row('search', ['search', 'H'], ['search', 'V'], 'visibleFn', false),
   row('search text channel', ['search', 'vault'], ['search', 'ledger'], 'open', false),
   row('outline', ['outline', 'secrets/hidden.ts'], ['outline', 'open/visible.ts'], 'visibleFn', true),
   row('skeleton', ['skeleton', 'secrets/hidden.ts'], ['skeleton', 'open/visible.ts'], 'visibleFn', true),
@@ -89,7 +88,7 @@ const ROWS: Row[] = [
   ),
 ]
 
-// Case F: a free-text row (semantic, text search) no longer names its denied file; it has its own rows below.
+// Case F: a free-text row (semantic, search) no longer names its denied file; it has its own rows below.
 describe.each(ROWS.filter((r) => r.name !== 'semantic' && r.name !== 'search text channel'))('$name', (row) => {
   it('never prints the denied text and says so in one [tg] line naming the rule source', () => {
     const run = cli(row.denied)
@@ -122,6 +121,21 @@ describe('free-text denied rows name no file (Case F)', () => {
     expect(`${run.stdout}${run.stderr}`).not.toContain(SECRET)
     expect(run.stderr).toMatch(/\[tg\] omitted: \d+ denied files? not searched/)
     expect(run.stderr).not.toContain('secrets')
+  })
+
+  // A symbol-name query hits the denied file on the symbol channel, which since 21f67ee6f drops the row silently; the text channel still prints the count line, naming no file.
+  it('search on a denied symbol name prints the count line, never the text, the rule or the file', () => {
+    const run = cli(['search', 'hiddenFn'])
+    expect(`${run.stdout}${run.stderr}`).not.toContain(SECRET)
+    expect(run.stderr).toMatch(/\[tg\] omitted: \d+ denied files? not searched/)
+    expect(run.stderr).not.toContain('secrets')
+    expect(run.stderr).not.toContain(path.join(proj, '.claude', 'settings.json'))
+  })
+
+  it('search leaves an allowed symbol alone', () => {
+    const run = cli(['search', 'visibleFn'])
+    expect(run.stderr).not.toContain('read refused')
+    expect(run.stdout).toContain('visibleFn')
   })
 })
 
