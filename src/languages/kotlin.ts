@@ -27,7 +27,7 @@ const IMPORT_RE = /^import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)
 
 // Kotlin idiomatically places annotations on the same line as the declaration they annotate (`@Composable fun Foo() {}`, `@Test fun bar() {}`, `@Serializable data class Foo(...)`), but FUN_RE/CONST_RE/CLASS_HEADER_RE/COMPANION_RE/TOP_FUN_RE are all `^`-anchored against their modifier alternation or declaration keyword directly, with no room for a leading annotation token. Stripping it before matching (never before slicing the signature/docstring, which still use the original line) fixes the whole family at once.
 const LEADING_ANNOTATION_RE =
-  /^\s*(?:@[A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za-z0-9_]*)?(?:\([^()]*\))?\s+)+/
+  /^\s*(?:@[A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za-z0-9_]*)?(?:\((?:[^()]|\([^()]*\))*\))?\s+)+/
 function stripLeadingAnnotations(s: string): string {
   return s.replace(LEADING_ANNOTATION_RE, '')
 }
