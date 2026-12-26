@@ -689,6 +689,9 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const memServed = (mem.compactedAt ?? 0) === compactedAt ? (mem.fileServedOutputs ?? []) : []
   const rawDiskCliReads = (disk.compactedAt ?? 0) === compactedAt ? (disk.cliReads ?? []) : []
   const memCliReads = (mem.compactedAt ?? 0) === compactedAt ? (mem.cliReads ?? []) : []
+  // A WebFetch recorded before the winning compaction is out of context: filter it by epoch as cliReads is.
+  const rawDiskWebFetches = (disk.compactedAt ?? 0) === compactedAt ? disk.webFetches : []
+  const memWebFetches = (mem.compactedAt ?? 0) === compactedAt ? mem.webFetches : []
   // One verification run per command, the later of the two when both processes saw it, oldest first and capped at MAX_VERIFICATION_RUNS; empty is omitted from the blob like the other optional lists.
   const latestRuns = new Map<string, VerificationRun>()
   for (const run of [...(disk.verificationRuns ?? []), ...(mem.verificationRuns ?? [])]) {
@@ -726,7 +729,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     files: Array.from(byPath.values()),
     hintsShown: Array.from(hintsByScope.values()),
     scheduledPromptCounts: mergeMaxNumberPairs(disk.scheduledPromptCounts ?? [], mem.scheduledPromptCounts ?? []),
-    webFetches: mergePairs(disk.webFetches, mem.webFetches, _pairsAtLoad.webFetches),
+    webFetches: mergePairs(rawDiskWebFetches, memWebFetches, _pairsAtLoad.webFetches),
     bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs, _pairsAtLoad.bashOutputs),
     curlDownloads: mergeCurlDownloads(disk.curlDownloads, mem.curlDownloads),
     fileLineRanges,
