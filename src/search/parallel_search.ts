@@ -11,7 +11,7 @@ import { searchSymbolsFtsByKind } from './symbol_fts.js';
 import { projectPathIsConsultable } from '../bridges/project_scope_guard.js';
 import { fileIsGone, readFileText, sinkGoneRows } from '../read_commands.js';
 import { collapseIdenticalCopies, fuseChannelHits } from './rrf.js';
-import { dropDeniedRows, keepAllowedRows, noteUnsearchedDenied, readDenial, ReadDeniedError } from '../read_deny.js';
+import { keepAllowedRows, noteUnsearchedDenied, readDenial, ReadDeniedError } from '../read_deny.js';
 import { countNoun } from '../util.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
@@ -60,9 +60,9 @@ function cacheTextIfWithinBudget(cache: TextSearchCache, filePath: string, conte
 // limit: the candidates past this many denied or gone rows are not reached before the cut. revisit-when: a live hit is missing behind more denied or gone rows than this.
 const CHANNEL_CANDIDATE_OVERFETCH = 500;
 
-/** A channel's rows to show: denied rows dropped first, gone rows sunk below live ones, then cut to `limit`. */
+/** A channel's rows to show: denied rows dropped silently first, gone rows sunk below live ones, then cut to `limit`. */
 function rowsToShow<T extends { filePath: string }>(candidates: readonly T[], limit: number): T[] {
-  return sinkGoneRows(dropDeniedRows(candidates, (row) => row.filePath), (row) => row.filePath).slice(0, limit);
+  return sinkGoneRows(keepAllowedRows(candidates, (row) => row.filePath), (row) => row.filePath).slice(0, limit);
 }
 
 async function searchSymbolChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string }> {
@@ -334,7 +334,7 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
   for (const res of settled) {
     if (res.status === 'fulfilled') {
       const { channel, hits, degradedReason, note, lowConfidence: channelLowConfidence } = res.value;
-      // Every channel's preview is file text, so one filter here covers all four channels. Silent: the exact-name channels already said their denied rows in rowsToShow, and a free-text match must not print a line.
+      // Every channel's preview is file text, so one filter here covers all four channels. Silent: a free-text match must not print a line, so no channel names a denied file.
       channelHitsMap.set(channel, keepAllowedRows(hits, (h) => h.filePath));
       if (degradedReason) {
         degradedChannels.push({ channel, reason: degradedReason });
