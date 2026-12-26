@@ -56,6 +56,7 @@ import {
   resolveCallers,
   queryCallGraphCallers,
   refBlindKindVerdict,
+  setAsideNotice,
 } from './graph_traversal.js'
 import { compareImpactHops } from './impact_order.js'
 import { emit, emitErr } from './emit.js'
@@ -114,7 +115,7 @@ export function runCallers(opts: CallersOptions): number {
 
   const unbounded = opts.excludeTests === true || opts.grep !== undefined || fileHint !== undefined
   const requestedLimit = opts.limit ?? DEFAULT_REF_QUERY_LIMIT
-  const report = { scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>() }
+  const report = { scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>(), setAsideRows: 0 }
   const probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
   // A full window hides allowed callers only when a denied row was dropped from it: then count them in full.
   const windowFull = !unbounded && report.scannedRows > requestedLimit
@@ -122,6 +123,7 @@ export function runCallers(opts: CallersOptions): number {
   const allowedCallers = fullScan ? resolveCallers(name, undefined, fileHint, rootDir, true, def, report) : probed
   const sqlTruncated = windowFull && (!fullScan || allowedCallers.length > requestedLimit)
   const resolved = windowFull ? (fullScan ? allowedCallers : probed).slice(0, requestedLimit) : probed
+  if (report.setAsideRows > 0) emitErr(setAsideNotice(report.setAsideRows, echoedValue(opts.symbol)))
 
   const suppressed = opts.excludeTests === true ? resolved.filter((e) => isTestFile(toDisplayPath(rootDir, e.file))).length : 0
   let filtered = opts.excludeTests === true ? resolved.filter((e) => !isTestFile(toDisplayPath(rootDir, e.file))) : resolved
@@ -275,6 +277,7 @@ export function runCallChain(opts: CallChainOptions): number {
 
   const getSyms = buildFileSymCache()
   let suppressedCount = 0
+  const setAside = { rows: 0 }
 
   const callersOf: CallersOfFn = (n: string): string[] => {
     if (fileHint === undefined || n !== name) {
@@ -291,7 +294,7 @@ export function runCallChain(opts: CallChainOptions): number {
 
     const refs = queryRefs({ name: n, limit: UNBOUNDED_REF_LIMIT, rootDir })
     if (refs.length === 0) return []
-    const scoped = scopeRefsToDefinition(refs, n, fileHint, getSyms, def)
+    const scoped = scopeRefsToDefinition(refs, n, fileHint, getSyms, def, setAside)
     const names = new Set<string>()
     for (const ref of scoped) {
       if (opts.excludeTests === true && isTestFile(toDisplayPath(rootDir, ref.filePath))) {
@@ -305,6 +308,7 @@ export function runCallChain(opts: CallChainOptions): number {
   }
 
   const chains = bfsCallChains(name, callersOf, maxDepth)
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
   const noCallers = chains.length === 1 && chains[0]?.length === 1 && chains[0][0] === name
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   const filteredChains = matchesGrep !== undefined && !noCallers ? chains.filter((chain) => chain.some((n) => matchesGrep(n))) : chains
@@ -418,6 +422,7 @@ export function runImpact(opts: ImpactOptions): number {
   }
   let suppressedCount = 0
   let depthCapped = 0
+  const setAside = { rows: 0 }
 
   // The queue is breadth-first, so it is drained one hop level at a time and every node of a level that needs scoping is scoped in one call through one session: a wide graph then grows a single compiler program about once per level, where scoping node by node built a fresh ~600ms program for each shared name and ran for minutes.
   const typedSession = createTypedRefsSession()
@@ -439,13 +444,14 @@ export function runImpact(opts: ImpactOptions): number {
       level.push({ refs, scope })
     }
     const scopeRequests = level.flatMap((node) => (node.scope === undefined ? [] : [node.scope]))
-    const scopedRefs = scopeRefsToDefinitions(typedSession, scopeRequests, getSyms)
+    const scopedRefs = scopeRefsToDefinitions(typedSession, scopeRequests, getSyms, setAside)
     let nextScoped = 0
     for (const node of level) {
       const scoped = node.scope === undefined ? node.refs : scopedRefs[nextScoped++]!
       expandNode(depth, scoped)
     }
   }
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, echoedValue(opts.symbol)))
 
   function expandNode(depth: number, scoped: RefEntry[]): void {
     for (const ref of scoped) {

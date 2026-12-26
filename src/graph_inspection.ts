@@ -31,6 +31,7 @@ import {
   buildFileSymCache,
   filterRefsForSymbol,
   typedRefsForDefs,
+  setAsideNotice,
   hasAncestorDispatchRef,
   REF_BLIND_KINDS,
   CORE_SYMBOL_KINDS,
@@ -126,7 +127,9 @@ export function runDead(opts: DeadOptions): number {
   }
   // The name heuristic drops every ref in a file that defines its own same-named symbol, so before calling a symbol dead the typed binding gets to claim those refs, as callers does; every suspect with refs shares one compiler program, which keeps the scan to a single build.
   const typedInputs = suspects.filter((s) => s.refs.length > 0).map((s) => ({ refs: s.refs, def: s.sym }))
-  const typedRefs = typedInputs.length > 0 ? typedRefsForDefs(typedInputs) : []
+  const setAside = { rows: 0 }
+  const typedRefs = typedInputs.length > 0 ? typedRefsForDefs(typedInputs, setAside) : []
+  if (setAside.rows > 0) emitErr(setAsideNotice(setAside.rows, 'the dead-code check'))
   const typed = new Map(typedInputs.map((t, i) => [t.def, typedRefs[i]] as const))
   for (const { sym } of suspects) {
     if (!isDeadSymbol(sym.name, typed.get(sym)?.length ?? 0)) continue

@@ -16,7 +16,7 @@ import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSep
 import { confinedProjectRoot, confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import { isRefIndexedFile, refBlindLanguageNotice, refBlindKindNotice, refBlindKindPartialNote, REF_BLIND_DEF_PROBE_LIMIT } from './ref_blindness.js'
-import { typedRefsForDef } from './graph_traversal.js'
+import { setAsideNotice, typedRefsForDef } from './graph_traversal.js'
 import { compileGrepMatcher, countNoun, excludeTestsHiddenNote, isTestFile } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
 import { forClient } from './mcp_client_text.js'
@@ -84,7 +84,8 @@ function applyTypedRefsTier(
   symName: string,
   file: string | undefined,
   results: RefEntry[],
-  qualifiedDef?: SymbolEntry,
+  qualifiedDef: SymbolEntry | undefined,
+  setAside: { rows: number },
 ): RefEntry[] {
   if (results.length === 0) return results
   try {
@@ -93,7 +94,7 @@ function applyTypedRefsTier(
     // A qualified spec already named its one definition, which a same-file name collision (Circle.area / Square.area) would otherwise make ambiguous here.
     const defs = qualifiedDef !== undefined ? [qualifiedDef] : querySymbols(symbolQueryOpts)
     if (defs.length !== 1) return results
-    return typedRefsForDef(results, defs[0]) ?? results
+    return typedRefsForDef(results, defs[0], setAside) ?? results
   } catch {
     return results
   }
@@ -141,6 +142,7 @@ interface CollectedRefs {
   preGrepCount: number
   clientFiltered: boolean
   filteredTotal: number | undefined
+  setAsideRows: number
 }
 
 // The scanned set's heal stops at its file budget, so a printed row can sit in a file never checked: heal the printed files and run the pass again when any changed.
@@ -175,7 +177,8 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   // A call site in a denied file carries stored source text: its row is dropped, the path said once.
   scanned = dropDeniedRows(scanned, (r) => r.filePath)
   const scanLimit = queryOpts.limit ?? DEFAULT_QUERY_LIMIT
-  let results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef)
+  const setAside = { rows: 0 }
+  let results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef, setAside)
   // Whether the type-based tier filter itself dropped anything, not merely whether it ran: a query where it dropped nothing is still entitled to the exact-total form. Measured before --exclude-tests/--grep can drop further rows of their own, so this reflects only the typed filter's own effect on the scanned window.
   const typedFilterDropped = results.length < scanned.length
   let suppressed = 0
@@ -194,7 +197,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   // Ahead of the page slice, so a page cut short keeps the live call sites and lets the dead ones fall off the end: see sinkGoneRows.
   results = sinkGoneRows(results, (r) => r.filePath)
   if (clientFiltered && opts.top === undefined) results = results.slice(0, opts.limit ?? 100)
-  return { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal }
+  return { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows: setAside.rows }
 }
 
 /** The honest reference total for a page of `refs` output. `countRefs` reruns the SQL filters with no LIMIT, which is exact. The client-side filters (`--exclude-tests`, `--grep`, and the typed-refs tier) have no SQL equivalent, so their total is the post-filter count of the window the rows came from: exact only while that window had room to spare, a floor once it filled. `scanLimit` is the window the rows were actually fetched under, which is NOT one fixed number. `--exclude-tests`/`--grep`/`--top` scan unbounded (`UNBOUNDED_QUERY_LIMIT`, negative), an explicit `--limit` sets it, and a query with none of those gets queryRefs' own DEFAULT_QUERY_LIMIT. A negative window never fills, so the client-side filters on those routes saw every matching row and their post-filter count is the exact total rather than a floor -- which is why the sign is tested rather than the count compared against a constant that no longer exists. No CLI path reaches that wrong branch today, and the fix is deliberately not sold as one: {@link truncationNotice} prints nothing unless `shown >= limit` and `count > shown`, and on every route that leaves this window narrow the window IS the display limit, so the post-filter count cannot exceed what was shown. That is a coincidence held together three call frames apart, and it is the whole reason to compare against the window actually used instead: widening a default here, or slicing to something other than the query limit there, silently turns a floor into a claimed total with no test able to see it happen. */
@@ -229,7 +232,8 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   const lines: string[] = []
   const refRows: RefEntry[] = []
   for (const { file, symbol, key } of targets) {
-    const { queryOpts, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal } = settledRefs(() => collectRefs(symbol, file, opts), opts)
+    const { queryOpts, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows } = settledRefs(() => collectRefs(symbol, file, opts), opts)
+    if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symbol)))
     if (results.length > 0) anyFound = true
     else if (opts.grep !== undefined && preGrepCount > 0) anyFilteredByGrep = true
     // A loop, not a spread: spreading a row-count-sized array into push throws past ~140k rows.
@@ -364,7 +368,8 @@ function runRefsSingle(opts: RefsOptions): number {
   const qualifiedDef = qualified?.kind === 'ok' ? qualified.entry : undefined
   const symName = qualifiedDef?.name ?? symbol ?? file
   // A bare-name spec parses as a file with no symbol, and names no defining file at all.
-  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal } = settledRefs(() => collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef), opts)
+  const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows } = settledRefs(() => collectRefs(symName, symbol !== undefined ? file : undefined, opts, qualifiedDef), opts)
+  if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symName)))
 
   if (results.length === 0) {
     // Distinguish "--grep matched none of the N references that do exist" from a symbol that genuinely has no references (or none outside tests) -- same "filtered store renders as populated" trap already fixed for dead/deps/types. Checked first so it takes priority over the --exclude-tests message below when both filters are active and --grep is what zeroed the remaining set.

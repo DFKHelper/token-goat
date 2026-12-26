@@ -30,7 +30,7 @@ export interface ResolveTypedRefsInput {
 }
 
 /** Filter `input.candidates` down to the ones whose TypeScript-resolved binding actually points at the definition described by `input.defFile`/`defLineStart`/`defLineEnd`. Returns `null` (never throws) when the tier cannot be applied at all -- `typescript` isn't available, the definition isn't a TS file, there are too many distinct candidate files ({@link MAX_CANDIDATE_FILES}), the program can't be built, or the definition's own declaration can't be located in it -- so callers should treat `null` as "fall back to the name-based `candidates` list unchanged", not as "zero references found". A candidate whose own position can't be resolved to an identifier (e.g. tree-sitter/TS parse drift, or a non-TS/JS candidate file) is kept rather than dropped: this tier only ever narrows results by proven type mismatch, never by uncertainty, so a resolution gap degrades toward the old name-based behavior for that one row instead of silently losing a real reference. */
-export function resolveTypedRefs(input: ResolveTypedRefsInput): RefEntry[] | null {
+export function resolveTypedRefs(input: ResolveTypedRefsInput, setAside?: TypedSetAside): RefEntry[] | null {
   const ts = loadTs()
   if (ts === null) return null
   if (!isTsPath(input.defFile)) return null
@@ -47,21 +47,26 @@ export function resolveTypedRefs(input: ResolveTypedRefsInput): RefEntry[] | nul
   } catch {
     return null
   }
-  return resolveInProgram(ts, program, input)
+  return resolveInProgram(ts, program, input, setAside)
 }
 
 // A session roots one program per tsconfig at every file its inputs have needed so far, so it trades the per-symbol cap for a cumulative one; an input that would push the roots past this many files falls back to name-based results.
 const MAX_BATCH_FILES = 2000
 
 /** {@link resolveTypedRefs} for many definitions at once, through one {@link createTypedRefsSession}, so a scan that would otherwise build one program per symbol (`dead` over a whole project) pays for one. Returns one entry per input, in order, each with the same `null` meaning as {@link resolveTypedRefs}. */
-export function resolveTypedRefsBatch(inputs: readonly ResolveTypedRefsInput[]): Array<RefEntry[] | null> {
-  return createTypedRefsSession().resolve(inputs)
+export function resolveTypedRefsBatch(inputs: readonly ResolveTypedRefsInput[], setAside?: TypedSetAside): Array<RefEntry[] | null> {
+  return createTypedRefsSession().resolve(inputs, setAside)
+}
+
+/** Rows the typed tier set aside: a name match whose call binds to another declaration of the same name. */
+export interface TypedSetAside {
+  rows: number
 }
 
 /** A run-scoped typed-refs resolver for a caller that asks in several rounds, such as `impact` expanding one hop at a time. */
 export interface TypedRefsSession {
   /** One entry per input, in order, each with the same `null` meaning as {@link resolveTypedRefs}; every entry is `null` when `typescript` is unavailable. */
-  resolve(inputs: readonly ResolveTypedRefsInput[]): Array<RefEntry[] | null>
+  resolve(inputs: readonly ResolveTypedRefsInput[], setAside?: TypedSetAside): Array<RefEntry[] | null>
 }
 
 interface SessionProgram {
@@ -94,7 +99,7 @@ export function createTypedRefsSession(): TypedRefsSession {
   }
 
   return {
-    resolve(inputs) {
+    resolve(inputs, setAside) {
       const out: Array<RefEntry[] | null> = inputs.map(() => null)
       if (!inputs.some((i) => isTsPath(i.defFile))) return out
       const ts = loadTs()
@@ -126,7 +131,7 @@ export function createTypedRefsSession(): TypedRefsSession {
           const input = inputs[i]!
           if (rootsOf(input).some((f) => !state.roots.has(f))) continue
           try {
-            out[i] = resolveInProgram(ts, program, input)
+            out[i] = resolveInProgram(ts, program, input, setAside)
           } catch {
             out[i] = null
           }
@@ -159,7 +164,7 @@ function cachingHost(ts: typeof TsModule, options: TsModule.CompilerOptions): Ts
   return host
 }
 
-function resolveInProgram(ts: typeof TsModule, program: TsModule.Program, input: ResolveTypedRefsInput): RefEntry[] | null {
+function resolveInProgram(ts: typeof TsModule, program: TsModule.Program, input: ResolveTypedRefsInput, setAside?: TypedSetAside): RefEntry[] | null {
   const checker = program.getTypeChecker()
   const defSourceFile = program.getSourceFile(input.defFile)
   if (defSourceFile === undefined) return null
@@ -175,6 +180,7 @@ function resolveInProgram(ts: typeof TsModule, program: TsModule.Program, input:
   if (defSymbol === null) return null
 
   const out: RefEntry[] = []
+  let dropped = 0
   for (const ref of input.candidates) {
     if (!TS_JS_EXTENSIONS.has(path.extname(ref.filePath).toLowerCase())) {
       out.push(ref)
@@ -187,7 +193,9 @@ function resolveInProgram(ts: typeof TsModule, program: TsModule.Program, input:
     }
     const matches = refMatchesDefinition(ts, checker, sourceFile, ref, input.symbolName, defSymbol)
     if (matches === null || matches) out.push(ref)
+    else dropped += 1
   }
+  if (setAside !== undefined) setAside.rows += dropped
   return out
 }
 
@@ -339,7 +347,56 @@ function refMatchesDefinition(
       if (d === dd) return true
     }
   }
+  // A `super.` call runs the ancestor's own body, so it never reaches the override that replaces that body.
+  if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.SuperKeyword) return false
+  return isAncestorMember(ts, checker, declarations, defDeclarations)
+}
+
+/** Whether a class or interface in `defDeclarations` inherits from one that declares one of `declarations`. */
+function isAncestorMember(ts: typeof TsModule, checker: TsModule.TypeChecker, declarations: readonly TsModule.Declaration[], defDeclarations: readonly TsModule.Declaration[]): boolean {
+  const owners = new Set<TsModule.Node>()
+  for (const d of declarations) {
+    if (ts.isClassLike(d.parent) || ts.isInterfaceDeclaration(d.parent)) owners.add(d.parent)
+  }
+  for (const dd of defDeclarations) {
+    const parent = dd.parent
+    if (!ts.isClassLike(parent) && !ts.isInterfaceDeclaration(parent)) continue
+    for (const ancestor of ancestorDeclarations(ts, checker, parent)) {
+      if (owners.has(ancestor)) return true
+    }
+  }
   return false
+}
+
+/** The class and interface declarations `decl` inherits from through extends or implements, at any depth. */
+function ancestorDeclarations(ts: typeof TsModule, checker: TsModule.TypeChecker, decl: TsModule.ClassLikeDeclaration | TsModule.InterfaceDeclaration): Set<TsModule.Node> {
+  const found = new Set<TsModule.Node>()
+  const pending: Array<TsModule.ClassLikeDeclaration | TsModule.InterfaceDeclaration> = [decl]
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    for (const clause of current.heritageClauses ?? []) {
+      for (const heritage of clause.types) {
+        for (const inherited of declarationsOfExpression(ts, checker, heritage.expression)) {
+          if (!(ts.isClassLike(inherited) || ts.isInterfaceDeclaration(inherited)) || found.has(inherited)) continue
+          found.add(inherited)
+          pending.push(inherited)
+        }
+      }
+    }
+  }
+  return found
+}
+
+/** The declarations an expression names, following an import alias to the declaration it re-exports. */
+function declarationsOfExpression(ts: typeof TsModule, checker: TsModule.TypeChecker, expr: TsModule.Expression): readonly TsModule.Declaration[] {
+  let symbol = checker.getSymbolAtLocation(expr)
+  if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias) {
+    try {
+      symbol = checker.getAliasedSymbol(symbol)
+    } catch {
+      return []
+    }
+  }
+  return symbol?.getDeclarations() ?? []
 }
 
 /** The leftmost identifier at or after `position` on the line that is a local name `name` was imported under (`import { name as local }`), or null when the file aliases no such import or none of its local names sit there. `extractRefs` records a use of the alias under the imported name, so the identifier on that line is the alias and not `name` itself; resolving it follows the import to the definition, where a property of the same spelling resolves to something else and drops the row. */

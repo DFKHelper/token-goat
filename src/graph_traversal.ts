@@ -11,7 +11,7 @@ import { dropDeniedRows } from './read_deny.js'
 import { pathEqClause as pathEq } from './sql_path.js'
 import { foldPath } from './util.js'
 import { resolveQualifiedSpec, type SymbolResolution } from './read_spec.js'
-import { isTsPath, resolveTypedRefs, resolveTypedRefsBatch, type ResolveTypedRefsInput, type TypedRefsSession } from './ts_refs.js'
+import { isTsPath, resolveTypedRefs, resolveTypedRefsBatch, type ResolveTypedRefsInput, type TypedRefsSession, type TypedSetAside } from './ts_refs.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
 import type { SymbolEntry, RefEntry } from './parser_types.js'
 
@@ -145,10 +145,10 @@ export function resolveGraphSpec(spec: string, rootDir: string): { name: string;
 }
 
 /** The references that bind to `def` according to the type checker (TypeScript only), or null when it cannot tell: no definition, a non-TypeScript file, the compiler unavailable, or a resolution failure. The one typed tier `refs --callers`, `callers`, `brief` and `impact` all share. */
-export function typedRefsForDef(refs: RefEntry[], def: SymbolEntry | undefined): RefEntry[] | null {
+export function typedRefsForDef(refs: RefEntry[], def: SymbolEntry | undefined, setAside?: TypedSetAside): RefEntry[] | null {
   if (def === undefined || refs.length === 0 || !isTsPath(def.filePath)) return null
   try {
-    return resolveTypedRefs(typedInput(refs, def))
+    return resolveTypedRefs(typedInput(refs, def), setAside)
   } catch {
     return null
   }
@@ -159,17 +159,22 @@ function typedInput(refs: RefEntry[], def: SymbolEntry): ResolveTypedRefsInput {
 }
 
 /** {@link typedRefsForDef} for many definitions, sharing one compiler program across them so a whole-project scan does not build one per symbol. Returns one entry per item, in order. */
-export function typedRefsForDefs(items: ReadonlyArray<{ refs: RefEntry[]; def: SymbolEntry }>): Array<RefEntry[] | null> {
+export function typedRefsForDefs(items: ReadonlyArray<{ refs: RefEntry[]; def: SymbolEntry }>, setAside?: TypedSetAside): Array<RefEntry[] | null> {
   try {
-    return resolveTypedRefsBatch(items.map(({ refs, def }) => typedInput(refs, def)))
+    return resolveTypedRefsBatch(items.map(({ refs, def }) => typedInput(refs, def)), setAside)
   } catch {
     return items.map(() => null)
   }
 }
 
 /** Narrows name-matched references to the ones that bind to `def` when the type checker can tell (TypeScript only); otherwise returns them unchanged, since the refs table is keyed by name alone. */
-export function narrowRefsToDef(refs: RefEntry[], def: SymbolEntry | undefined): RefEntry[] {
-  return typedRefsForDef(refs, def) ?? refs
+export function narrowRefsToDef(refs: RefEntry[], def: SymbolEntry | undefined, setAside?: TypedSetAside): RefEntry[] {
+  return typedRefsForDef(refs, def, setAside) ?? refs
+}
+
+/** The stderr note that refs, callers, brief, impact and dead print for rows the type checker set aside. */
+export function setAsideNotice(rows: number, subject: string): string {
+  return `${rows} ${rows === 1 ? 'reference row' : 'reference rows'} set aside for ${subject}: the type checker binds each call to another declaration of the same name (a different class's method, or a super.<name> call, which runs the ancestor's body).`
 }
 
 export function buildFileSymCache(): (fp: string) => SymbolEntry[] {
@@ -276,9 +281,10 @@ export function scopeRefsToDefinition(
   filePath: string,
   getSyms: (fp: string) => SymbolEntry[],
   def?: SymbolEntry,
+  setAside?: TypedSetAside,
 ): RefEntry[] {
   const target = def ?? soleDefinitionIn(name, filePath)
-  return typedRefsForDef(refs, target) ?? filterRefsForSymbol(refs, name, filePath, getSyms)
+  return typedRefsForDef(refs, target, setAside) ?? filterRefsForSymbol(refs, name, filePath, getSyms)
 }
 
 export interface ScopeRequest {
@@ -289,7 +295,7 @@ export interface ScopeRequest {
 }
 
 /** {@link scopeRefsToDefinition} for many requests at once, resolving every typed lookup through `session`, so a traversal that scopes many nodes (`impact`, one hop at a time) grows one compiler program instead of building one per node. Returns one list per request, in order. */
-export function scopeRefsToDefinitions(session: TypedRefsSession, requests: readonly ScopeRequest[], getSyms: (fp: string) => SymbolEntry[]): RefEntry[][] {
+export function scopeRefsToDefinitions(session: TypedRefsSession, requests: readonly ScopeRequest[], getSyms: (fp: string) => SymbolEntry[], setAside?: TypedSetAside): RefEntry[][] {
   const typedAt: number[] = []
   const inputs: ResolveTypedRefsInput[] = []
   requests.forEach((r, i) => {
@@ -300,7 +306,7 @@ export function scopeRefsToDefinitions(session: TypedRefsSession, requests: read
   })
   let typed: Array<RefEntry[] | null>
   try {
-    typed = session.resolve(inputs)
+    typed = session.resolve(inputs, setAside)
   } catch {
     typed = inputs.map(() => null)
   }
@@ -315,7 +321,7 @@ function soleDefinitionIn(name: string, filePath: string): SymbolEntry | undefin
 }
 
 /** Resolves callers of a symbol. */
-export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry, report?: { scannedRows: number; deniedRows: number; notedDenials?: Set<string> }): CallerEntry[] {
+export function resolveCallers(name: string, limit?: number, filePath?: string, rootDir?: string, excludeTests?: boolean, def?: SymbolEntry, report?: { scannedRows: number; deniedRows: number; notedDenials?: Set<string>; setAsideRows?: number }): CallerEntry[] {
   const resolvedRootDir = rootDir ?? resolveProjectRoot({ project: process.cwd() })
   const queryLimit = excludeTests === true ? UNBOUNDED_REF_LIMIT : (limit ?? 500)
   if (filePath === undefined && def === undefined) {
@@ -327,7 +333,9 @@ export function resolveCallers(name: string, limit?: number, filePath?: string, 
   }
   const refs = queryRefs({ name, limit: queryLimit, rootDir: resolvedRootDir })
   const getSyms = buildFileSymCache()
-  const scoped = filePath === undefined ? narrowRefsToDef(refs, def) : scopeRefsToDefinition(refs, name, filePath, getSyms, def)
+  const setAside = { rows: 0 }
+  const scoped = filePath === undefined ? narrowRefsToDef(refs, def, setAside) : scopeRefsToDefinition(refs, name, filePath, getSyms, def, setAside)
+  if (report !== undefined) report.setAsideRows = setAside.rows
 
   const callers = scoped.map((ref) => {
     const enc = enclosingSymbol(getSyms(ref.filePath), ref.line)
