@@ -5427,15 +5427,21 @@ describe('--top <= 0 rejection across graph_commands.ts', () => {
   it('ends the backend tree, not only its top process, when the limit is reached', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tg-ask-tree-'))
     const pidFile = join(dir, 'child.pid')
+    const backendPidFile = join(dir, 'backend.pid')
     const marker = basename(dir)
     const script = join(dir, 'hang-backend.cjs')
-    // HAND-DERIVED: a backend that never answers and starts one child of its own, written for this test.
+    // HAND-DERIVED: a backend that never answers and starts one child of its own, written for this test. Both end by themselves once the folder is gone or 60 seconds have passed, checked once a second, so a failed run cannot leave them behind; the backend records its own pid beside the child's so finally can end both.
     writeFileSync(script, [
       "const { spawn } = require('node:child_process')",
       "const fs = require('node:fs')",
-      `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000) // ${marker}'], { stdio: 'ignore' })`,
+      `const dir = ${JSON.stringify(dir)}`,
+      'const endAt = Date.now() + 60000',
+      'const ended = () => !fs.existsSync(dir) || Date.now() >= endAt',
+      `const childSource = "const fs = require('node:fs'); const dir = " + JSON.stringify(dir) + "; const endAt = Date.now() + 60000; setInterval(() => { if (!fs.existsSync(dir) || Date.now() >= endAt) process.exit(0) }, 1000) // ${marker}"`,
+      "const child = spawn(process.execPath, ['-e', childSource], { stdio: 'ignore' })",
+      `fs.writeFileSync(${JSON.stringify(backendPidFile)}, String(process.pid))`,
       `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))`,
-      'setInterval(() => {}, 1000)',
+      'setInterval(() => { if (ended()) process.exit(0) }, 1000)',
     ].join('\n'), 'utf-8')
     const isWin = process.platform === 'win32'
     const shim = join(dir, isWin ? 'tg_ask_hang.cmd' : 'tg_ask_hang')
@@ -5453,18 +5459,29 @@ describe('--top <= 0 rejection across graph_commands.ts', () => {
     process.env['TOKEN_GOAT_ASK_BACKEND'] = 'tg_ask_hang'
     const origWrite = process.stdout.write.bind(process.stdout)
     process.stdout.write = () => true
-    let childPid = 0
+    // Read from disk in finally, so a run that failed before the child's pid reached a variable still ends both processes.
+    const readPid = (file: string): number | undefined => {
+      try {
+        const pid = Number(readFileSync(file, 'utf-8'))
+        return Number.isInteger(pid) && pid > 1 ? pid : undefined
+      } catch {
+        return undefined
+      }
+    }
     try {
       expect(await runAsk({ question: 'how are refs stored', backendTimeoutMs: 500 })).toBe(0)
-      childPid = Number(readFileSync(pidFile, 'utf-8'))
-      expect(isAlive(childPid)).toBe(false)
+      const childPid = readPid(pidFile)
+      expect(childPid).toBeDefined()
+      expect(isAlive(childPid!)).toBe(false)
     } finally {
       process.stdout.write = origWrite
       if (origPath !== undefined) process.env['PATH'] = origPath
       else delete process.env['PATH']
       if (origBackend !== undefined) process.env['TOKEN_GOAT_ASK_BACKEND'] = origBackend
       else delete process.env['TOKEN_GOAT_ASK_BACKEND']
-      if (childPid > 1) killIfCommandLine(childPid, (cl) => cl.includes(marker))
+      for (const pid of [readPid(backendPidFile), readPid(pidFile)]) {
+        if (pid !== undefined) killIfCommandLine(pid, (cl) => cl.includes(marker))
+      }
       rmSync(dir, { recursive: true, force: true })
     }
   })
