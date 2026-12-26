@@ -375,7 +375,7 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
     const key = opts.key
     const value = opts.value
     const parts = key.split('.')
-    // The load->mutate->save below is a genuine read-modify-write: two concurrent `config set` calls (even on different keys) can each load the pre-update file, mutate their own in-memory copy, and save -- whichever save lands last silently clobbers the other's change, with no error. A short-lived lockfile around just this section serializes concurrent setters, same pattern as session_store.ts's saveSessionState. Losing the race to acquire the lock in time falls back to the old unprotected read-modify-write instead of dropping the update outright.
+    // The load->mutate->save below is a genuine read-modify-write: two concurrent `config set` calls (even on different keys) can each load the pre-update file, mutate their own in-memory copy, and save -- whichever save lands last silently clobbers the other's change, with no error. A short-lived lockfile around just this section serializes concurrent setters, same pattern as session_store.ts's saveSessionState. Losing the race to acquire the lock in time refuses with nothing changed, so a contended setter never writes unprotected; only a lock that cannot be created at all still runs unprotected.
     const coerced = mutatePersistedConfig({ label: 'config set', explicitKeys: [key], refuseUnparsed: false }, (typed) => {
       const cfg = typed as unknown as Record<string, unknown>
       const ref = walkParent(cfg, parts)
