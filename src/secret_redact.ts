@@ -49,7 +49,7 @@ const ENV_LINE_VALUE = String.raw`(?<=${SECRET_KEY_NAME}=)(?!${SOURCE_CALL})${UN
 /** The items of a bracketed list after a secret-named key, as in YAML `password: [hunter2]` or a JSON document cut short; a `[REDACTED:` placeholder is refused. */
 const SECRET_LIST_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}\[)(?!REDACTED:)[^\]\n]+`
 
-const SECRET_PATTERNS: Array<[string, RegExp]> = [
+const SECRET_PATTERNS: Array<[string, RegExp, boolean?]> = [
   // Anthropic keys share OpenAI's "sk-" prefix but are more specific ("sk-ant-"), so they're matched first — the generic OpenAI pattern's negative lookahead below is defense in depth, not the sole guard.
   ['anthropic_api_key', /sk-ant-[A-Za-z0-9_-]{20,}/g],
   // Modern (post-2024, now the default) OpenAI project keys: "sk-proj-" followed by a long base64url-ish body that legitimately contains '-' and '_' -- the generic pattern below deliberately excludes those characters (hyphenated prose would false-fire), so this needs its own entry with the more specific prefix matched first, like sk-ant- above.
@@ -93,8 +93,9 @@ const SECRET_PATTERNS: Array<[string, RegExp]> = [
   // Generic key=value assignments in .env-file and connection-string/query-string shape. The lookbehind again redacts only the value, and the value's character class deliberately excludes whitespace, '&', ';', '#', quote characters, and '[' ']' ':' -- that exclusion is what stops this from swallowing the rest of the line (a trailing comment or the next key=value pair) or the remainder of a query string past the matched parameter, which is exactly the kind of over-eager match this module's own design note above warns broad heuristics produce. The '[' ']' ':' exclusion also matters because this pattern runs last: an earlier pattern's own "OPENAI_API_KEY=[REDACTED:openai_project_key]" replacement text contains "API_KEY=" too, and without excluding those characters this pattern would re-match and double-redact its own placeholder. The length has a lower bound only (no upper bound): capping it at 64 used to leave the tail of any longer secret unredacted in plain text, which is worse than no redaction because it looks handled. A single negated-class quantifier like this cannot backtrack catastrophically -- there is no nested or overlapping quantifier for the engine to explore multiple ways of matching, so removing the upper bound does not introduce a ReDoS risk. Quotes are permitted around the separator, but never inside the value class. A quoted value is the ordinary way secrets are written -- .env files, JSON, YAML, TOML all quote by default -- and the lookbehind used to stop dead at the opening quote, so `API_KEY="..."` passed through in full while the bare `API_KEY=...` was caught. The closing quote of the key name blocked it from the other side too, which is what kept every JSON body unredacted. Keeping quotes out of the value class is still what stops the match running past the closing quote. The keyword may be a prefix of a longer key name rather than the whole of it, so the trailing identifier class below is load-bearing: without it the lookbehind required the keyword to sit immediately before the separator, and AWS_SECRET_ACCESS_KEY=, SECRET_KEY=, and DB_PASSWORD_HASH= all passed through in full. That class matches identifier characters only, so prose that merely mentions a keyword still never reaches a separator and stays unredacted. api[_-]?key covers the apikey and api-key spellings too. `& ; # , :` play two incompatible roles. They separate one field from the next (a query string, a cookie header, an inline env list), and they are also perfectly ordinary credential characters. Rejecting them outright got the first role right and the second badly wrong: the match stopped at the first one and left everything after it in plain text, so `password=corr&horse&battery` redacted four characters and printed the rest, and `DB_PASSWORD=Aa1:xyz` matched nothing at all because the run before the `:` was under the four-character floor. A tail left sitting in the open is the outcome this module's header calls worse than no redaction, because it reads as handled. So the separator role is decided by what follows rather than assumed: one of these characters ends the value only when the next thing along is another `name=` / `name:` pair, which is what an actual field separator is always followed by. `,OTHER=public` and `; other=1` still end it; the `&` in the middle of a passphrase does not. Whitespace, quotes and brackets are unchanged -- they end a value unconditionally, which is also what keeps this pattern from re-matching the `[REDACTED:...]` placeholder it just wrote. A quoted value is hidden to its closing quote, spaces included; the bare entry below stops at whitespace.
   ['generic_secret_assignment', new RegExp(quotedValue('"'), 'gi')],
   ['generic_secret_assignment', new RegExp(quotedValue("'"), 'gi')],
-  ['generic_secret_assignment', new RegExp(LONG_NAME_VALUE, 'gi')],
-  ['generic_secret_assignment', new RegExp(BARE_TOKEN_VALUE, 'gi')],
+  // Key-value entries below also leave a type or call on a code line in view: see the codeLine check in redactSecrets.
+  ['generic_secret_assignment', new RegExp(LONG_NAME_VALUE, 'gi'), true],
+  ['generic_secret_assignment', new RegExp(BARE_TOKEN_VALUE, 'gi'), true],
   ['generic_secret_assignment', new RegExp(SECRET_LIST_VALUE, 'gi')],
 ]
 
@@ -260,14 +261,57 @@ export function hasPreciseSecret(text: string, config: Config = loadConfigOrDefa
   return false
 }
 
+/** Line ends in text, real or escaped as serialized JSON writes them, that bound the line a value sits on. */
+const CODE_LINE_END = /\\[nr]|[\r\n]/
+/** How far either side of a value is read to judge its line; a longer line is never judged to be code. */
+const CODE_LINE_WINDOW = 4096
+/** A declaration keyword before the value, which marks its line as source code. */
+const CODE_MARKER = /(?:^|[^\w$.])(?:const|let|var|function|interface|readonly|private|public|protected|async|def|fn|func|enum)(?![\w$])/
+/** An `await` or `new` leading the value, which also marks its line as code. */
+const CODE_LEAD = /^(?:await|new)[ \t]/
+/** The key before the separator must be a token, secret, password or apiKey name for a code line to show. */
+const CODE_KEY_PREFIX = /(?:token|secret|password|api[_-]?key)[a-z0-9_-]{0,64}\W{0,24}$/i
+/** A colon before the value: the form a typed declaration takes. */
+const COLON_FORM = /:[ \t]*$/
+const IDENT = String.raw`[A-Za-z_$][\w$]*`
+const CHAIN = String.raw`(?:(?:await|new)[ \t]+)?${IDENT}(?:\.${IDENT})*`
+const ARGS = String.raw`[\w$.,\s+*/-]*`
+const CALL_OR_INDEX = String.raw`(?:\(${ARGS}\)|\[${ARGS}\])`
+/** A call, index or dotted chain read from the value on, ending at a statement or argument boundary. */
+const CODE_EXPRESSION = new RegExp(String.raw`^${CHAIN}${CALL_OR_INDEX}(?:\.${IDENT}|${CALL_OR_INDEX})*[ \t]*(?:[;,)\]}]|$)`)
+/** A call whose argument list is still open at the end of the line. */
+const CODE_OPEN_CALL = new RegExp(String.raw`^${CHAIN}(?:\.${IDENT}|${CALL_OR_INDEX})*[(\[]${ARGS}$`)
+/** A `process.env.NAME` reference, which names a variable without carrying its value. */
+const CODE_ENV_REFERENCE = /^process\.env\.[A-Za-z_][\w$]*[ \t]*(?:[;,)\]}]|$)/
+const BUILTIN_TYPE = String.raw`(?:string|number|boolean|any|unknown|never|void|object|bigint|symbol|null|undefined|str|int|float|bool|bytes)`
+const TYPE_NAME = String.raw`(?:[A-Z][a-z]*(?:[A-Z][a-z]+)*)`
+/** A type name on the value's line followed by a type ending: `;`, `)`, `=`, a union bar, or the line end. */
+const CODE_TYPE = new RegExp(String.raw`^(?:${BUILTIN_TYPE}(?![\w$])(?:\[\])*[ \t]*(?:[|&,;)=<>\]}]|$)|${TYPE_NAME}(?![\w$])(?:\[\])*[ \t]*(?:[|,)=<]|$))`)
+/** The shown value itself: one type name with only type punctuation after it. */
+const SHOWN_TYPE = new RegExp(String.raw`^(?:${BUILTIN_TYPE}|${TYPE_NAME})(?:\[\])*[|&,;)=<>\]}:]*$`)
+
+/** A word of six or more characters that holds a digit: the shape of a generated key. */
+const KEY_LIKE_WORD = /(?:^|[^\w$])(?=[\w$]*\d)[\w$]{6,}/
+
 /** Scan `text` for high-confidence secret patterns and replace each match with `[REDACTED:<kind>]`. Never partially reveals a matched secret. Pure and synchronous: callers decide how to handle a thrown error (regex engine failures are not expected in practice given the patterns above, but this function does not swallow them itself; see `storeBlob()` for the fail-safe wrapping applied at the actual disk-write choke point). */
 export function redactSecrets(text: string, config: Config = loadConfigOrDefaults(loadConfig), opts: { keepLineCount?: boolean } = {}): RedactResult {
   let count = 0
   let out = text
   // With keepLineCount a match spanning lines (a PEM private-key block, a custom pattern) leaves one placeholder per line it covered and keeps each line break, so a caller that numbers lines (`bash-output --file -n`, `--lines A-B`) stays aligned with the original text after it; the default collapses the match to one placeholder.
   const placeholder = (tag: string, match: string): string => (opts.keepLineCount === true ? match.split(ANY_LINE_BREAK).map((part, i) => (i % 2 === 1 ? part : tag)).join('') : tag)
-  for (const [kind, pattern] of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match) => {
+  for (const [kind, pattern, codeLine] of SECRET_PATTERNS) {
+    out = out.replace(pattern, (match: string, offset: number, whole: string) => {
+      if (codeLine === true) {
+        // A call or type on a code line after a token, secret, password or apiKey key shows as written.
+        const before = whole.slice(Math.max(0, offset - CODE_LINE_WINDOW), offset).split(CODE_LINE_END)
+        const after = whole.slice(offset, offset + CODE_LINE_WINDOW).split(CODE_LINE_END)
+        const prefix = before[before.length - 1] ?? ''
+        const tail = after[0] ?? ''
+        const inWindow = (before.length > 1 || offset <= CODE_LINE_WINDOW) && (after.length > 1 || offset + CODE_LINE_WINDOW >= whole.length)
+        const expression = CODE_EXPRESSION.exec(tail)?.[0] ?? CODE_ENV_REFERENCE.exec(tail)?.[0] ?? (CODE_OPEN_CALL.test(tail) ? tail : undefined)
+        const readsAsCode = expression !== undefined ? expression.length >= match.length && !KEY_LIKE_WORD.test(expression) : COLON_FORM.test(prefix) && CODE_TYPE.test(tail) && SHOWN_TYPE.test(match)
+        if (inWindow && CODE_KEY_PREFIX.test(prefix) && (CODE_MARKER.test(prefix) || CODE_LEAD.test(tail)) && readsAsCode) return match
+      }
       count++
       return placeholder(`[REDACTED:${kind}]`, match)
     })

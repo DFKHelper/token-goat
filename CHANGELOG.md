@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **A code line shows the type or call written after a token, secret, password or apiKey key, so a declaration such as `private token: string` or a call such as `client.getToken(req)` reads as written.** Bare values, prose, quoted literals and assignments with no code keyword stay masked. Upgrading reindexes once: the parser fingerprint changed, so every indexed file is reparsed on the next run.
 - **`xml-query` hides a value held under a secret name (`password`, `token`, `secret` and the like) in plain and `--json` output, for a lone attribute, a lone element, and a list of either, and caps a lone attribute's plain output as the other forms already are.** A secret name is matched by the same rule `json-query` and `config-get` use.
 - **`html-query` exits 1 and prints its no-match message to stderr when nothing matches, and refuses a selector it cannot read** (a leading or doubled `>`, or an empty comma part) with a named message instead of returning zero matches. A `<div/>` is a self-closing tag only in a component file, an XML document, or an SVG or MathML element.
 - **`config set` saves `mcp.allowed_roots` and every other default key, and refuses a value the loader would not keep as set** (a fraction for a whole-number key, or a value its table-array parser drops), naming the key and leaving config.toml unchanged.
