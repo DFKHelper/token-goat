@@ -9,13 +9,13 @@ import { registerReset } from './reset.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { dropsResultRewrite, emitRewrite, passOutput, contextOutput, denyOutput, extractToolResultText, getCwd } from './hooks_common.js'
-import { buildProjectMap, formatProjectMap } from './baseline.js'
+import { isProjectMapRoot, projectMapBriefingText, resetSavedProjectMaps } from './project_map_briefing.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
 import { getOutstandingAgentSpawns, getSessionBashOutputs, markHintShown, recordOutstandingAgentSpawn, removeOutstandingAgentSpawn, wasHintShown } from './session.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { estimateTokens } from './compact.js'
 import { sliceToEstimatedTokens } from './overflow_guard.js'
-import { ensureDirSync, toKB } from './util.js'
+import { toKB } from './util.js'
 import { mcpHash, mcpOutputId, storeMcpOutput } from './mcp_cache.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { redactSecrets } from './secret_redact.js'
@@ -39,116 +39,9 @@ const CACHED_IDS_LISTED = 3
 /** Longest command text shown beside a cached id; the full command is one recall away. */
 const CACHED_COMMAND_PREVIEW_CHARS = 60
 
-/** Briefing project map cache: avoiding repeated recursive directory traversal across subagent spawns and short-lived hook processes. */
-const PROJECT_MAP_BRIEFING_TTL_MS = 300_000
-const PROJECT_MAP_BRIEFING_CACHE_MAX = 16
-const projectMapBriefingCache = new Map<string, { createdAt: number; text: string }>()
-
-function projectMapBriefingDiskDir(): string {
-  return path.join(dataDir(), 'cache', 'project-map-briefing')
-}
-
-function projectMapBriefingDiskPath(root: string): string {
-  const key = createHash('sha256').update(root).digest('hex').slice(0, 32)
-  return path.join(projectMapBriefingDiskDir(), `${key}.json`)
-}
-
-function readDiskProjectMapBriefing(root: string, now: number): { createdAt: number; text: string } | undefined {
-  try {
-    const raw = fs.readFileSync(projectMapBriefingDiskPath(root), 'utf8')
-    const parsed = JSON.parse(raw) as { v?: unknown; createdAt?: unknown; text?: unknown }
-    if (
-      parsed.v !== 1 ||
-      typeof parsed.createdAt !== 'number' ||
-      !Number.isFinite(parsed.createdAt) ||
-      typeof parsed.text !== 'string' ||
-      now - parsed.createdAt >= PROJECT_MAP_BRIEFING_TTL_MS
-    ) {
-      return undefined
-    }
-    return { createdAt: parsed.createdAt, text: parsed.text }
-  } catch {
-    return undefined
-  }
-}
-
-function writeDiskProjectMapBriefing(root: string, entry: { createdAt: number; text: string }): void {
-  try {
-    const dir = projectMapBriefingDiskDir()
-    ensureDirSync(dir)
-    const target = projectMapBriefingDiskPath(root)
-    const tmp = `${target}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, createdAt: entry.createdAt, text: entry.text }), { mode: 0o600 })
-    fs.renameSync(tmp, target)
-  } catch {
-    // fail-open: memory cache still covers the current process
-  }
-}
-
-function rememberProjectMapBriefing(root: string, entry: { createdAt: number; text: string }): void {
-  projectMapBriefingCache.delete(root)
-  projectMapBriefingCache.set(root, entry)
-  while (projectMapBriefingCache.size > PROJECT_MAP_BRIEFING_CACHE_MAX) {
-    const oldest = projectMapBriefingCache.keys().next().value
-    if (oldest === undefined) break
-    projectMapBriefingCache.delete(oldest)
-  }
-}
-
-// limit: omit the project map above 64 root entries; revisit-when a measured map walk for an oversized root completes under 1s.
-const PROJECT_MAP_MAX_ROOT_ENTRIES = 64
-function hasFastProjectMapRoot(projectRoot: string): boolean {
-  let handle: fs.Dir | undefined
-  try {
-    handle = fs.opendirSync(projectRoot)
-    // Reads one entry past the limit, never the whole folder: a root with 65 or more entries is refused.
-    for (let seen = 0; seen <= PROJECT_MAP_MAX_ROOT_ENTRIES; seen++) {
-      if (handle.readSync() === null) return true
-    }
-    return false
-  } catch {
-    return false
-  } finally {
-    handle?.closeSync()
-  }
-}
-
-function cachedProjectMapBriefing(projectRoot: string): string {
-  const root = path.resolve(projectRoot)
-  const now = Date.now()
-  for (const [key, value] of projectMapBriefingCache) {
-    if (now - value.createdAt >= PROJECT_MAP_BRIEFING_TTL_MS) projectMapBriefingCache.delete(key)
-  }
-
-  const hit = projectMapBriefingCache.get(root)
-  if (hit !== undefined) {
-    rememberProjectMapBriefing(root, hit)
-    return hit.text
-  }
-
-  const diskHit = readDiskProjectMapBriefing(root, now)
-  if (diskHit !== undefined) {
-    rememberProjectMapBriefing(root, diskHit)
-    return diskHit.text
-  }
-
-  const map = buildProjectMap(root, { compact: true })
-  const text = formatProjectMap(map, map.compact)
-  // A failed symbol read is shown to this spawn but never stored, so the next spawn builds the map again.
-  if (map.topSymbolsFailed === true) return text
-  const entry = { createdAt: Date.now(), text }
-  rememberProjectMapBriefing(root, entry)
-  writeDiskProjectMapBriefing(root, entry)
-  return text
-}
-
+// The saved map, its age and the pointer come from project_map_briefing.ts; the hook reads them and never builds a map.
 export function resetProjectMapBriefingCache(): void {
-  projectMapBriefingCache.clear()
-  try {
-    fs.rmSync(projectMapBriefingDiskDir(), { recursive: true, force: true })
-  } catch {
-    // best-effort cleanup
-  }
+  resetSavedProjectMaps(dataDir())
 }
 
 registerReset(resetProjectMapBriefingCache)
@@ -171,8 +64,8 @@ function buildSubagentBriefing(projectRoot: string | null): string {
 
     // 1. Project map summary
     try {
-      if (projectRoot !== null && hasFastProjectMapRoot(projectRoot)) {
-        head.push(cachedProjectMapBriefing(projectRoot))
+      if (projectRoot !== null && isProjectMapRoot(projectRoot)) {
+        head.push(projectMapBriefingText(dataDir(), path.resolve(projectRoot)))
       }
     } catch {
       // Project map unavailable — skip it and continue with cached ids/reminder

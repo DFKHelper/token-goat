@@ -440,9 +440,9 @@
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },
   "hooks_agent_spawn.ts": {
-    "reads": 4,
+    "reads": 2,
     "accessors": 0,
-    "reason": "own state: ledger files and briefing project map cache in the token-goat data directory; the project map root check's readSync lists entry names only, never file text"
+    "reason": "own state: subagentStartWired reads the harness token-goat.json, and agent definition files are read for their name and restricted flag only; no project source text is read"
   },
   "hooks_bash.ts": {
     "reads": 2,
@@ -618,6 +618,16 @@
     "reads": 1,
     "accessors": 0,
     "reason": "in-process: the text is parsed, hashed or listed in memory and never printed"
+  },
+  "project_map_briefing.ts": {
+    "reads": 2,
+    "accessors": 0,
+    "reason": "own state: readFileSync reads the saved project-map entry under the token-goat data directory, and readSync counts at most 65 entry names of the project root; no file text is read from the project"
+  },
+  "project_map_refresh.ts": {
+    "reads": 1,
+    "accessors": 0,
+    "reason": "own state: readFileSync reads a map request file under the token-goat cache directory, never a project file"
   },
   "project_memory.ts": {
     "reads": 1,

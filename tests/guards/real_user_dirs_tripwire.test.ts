@@ -188,6 +188,8 @@ const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
   'src/hooks_bash.ts': 2,
   'src/hooks_bash_commands.ts': 2,
   'src/mcp_server.ts': 2,
+  // Only compares a map root with the home folder and never opens it; no existing src helper names the home folder.
+  'src/project_map_briefing.ts': 1,
   'src/purge.ts': 6,
   'src/read_deny.ts': 2,
   'src/screenshot.ts': 3,

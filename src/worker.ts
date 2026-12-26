@@ -34,6 +34,7 @@ import { createQueueWaker, noteOwnQueueWrite } from './queue_waker.js'
 import { indexVerdict } from './read_deny.js'
 import { type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from './reconcile.js'
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
+import { servePendingProjectMapRequests } from './project_map_refresh.js'
 import { registerReset } from './reset.js'
 import { restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
@@ -1529,6 +1530,12 @@ export async function runWorkerLoop(
       sweepQueued = sweepOutcome.queued > 0
     } catch {
       // The sweep never throws; a request it left claimed is swept again next cycle.
+    }
+    // One saved project map per cycle, after the queue work; a request it does not reach waits for the next cycle.
+    try {
+      servePendingProjectMapRequests(dir)
+    } catch {
+      // A failed build leaves the saved entry as it was; the next spawn requests it again.
     }
     if (retiringNow()) { endingReason = 'pid file taken over or gone past its grace'; break }
     const foregroundBusy = hasRecentForegroundActivity()

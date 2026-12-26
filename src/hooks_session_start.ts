@@ -23,6 +23,7 @@ import { recordSessionStartBegun, recordSessionStartSettled } from './session_st
 import { resolveIndexPath } from './paths.js'
 import { clearListingSlow, listingKnownSlow, markListingSlow, sweptRecently } from './reconcile_stamp.js'
 import { registerReset } from './reset.js'
+import { requestProjectMapIfStale } from './project_map_briefing.js'
 
 const SESSION_START_CORE_CACHE_TTL_MS = 60_000
 // Each write reads at most this many folder entries, so a start stays bounded and a backlog drains.
@@ -261,6 +262,8 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
     // Computed once and passed to both the reminder and the drift sweep: a second lookup could disagree with the first if an index finished between them. Loaded here rather than imported, like note_anchor.js above, to keep it off the eager path of every other hook.
     const { isIndexedRoot } = await import('./indexed_roots.js')
     const indexed = isIndexedRoot(cwd)
+    // Asks the worker for the saved project map when it is missing or stale, so a later spawn finds it ready; nothing is built here.
+    if (cwd !== undefined && indexed) requestProjectMapIfStale(dataDir(), path.resolve(cwd))
     const workerLane = isSessionStartWorkerLane(event)
     let context = buildReminder(indexed)
     let drift: string | null = null

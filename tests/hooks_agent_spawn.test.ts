@@ -15,7 +15,9 @@ import { _resetDataDirCacheForTesting, dataDir, dataDirForHome, globalDbPath } f
 import { getDb } from '../src/db.js'
 import { normalizePath } from '../src/paths.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
-import { collapseFencedBlocks, dedupeFencedBlocks, collapseBlankRunsInFences, parseAgentDefinition, findRestrictedAgentNames } from '../src/hooks_agent_spawn.js'
+import { collapseFencedBlocks, dedupeFencedBlocks, collapseBlankRunsInFences, parseAgentDefinition, findRestrictedAgentNames, resetProjectMapBriefingCache } from '../src/hooks_agent_spawn.js'
+import { requestProjectMap } from '../src/project_map_briefing.js'
+import { servePendingProjectMapRequests } from '../src/project_map_refresh.js'
 import { CAN_JUNCTION } from './helpers/can-symlink.js'
 import { rmInSandbox } from './helpers/sandbox-rm.js'
 
@@ -433,6 +435,10 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
   // Regression: buildSubagentBriefing's over-budget truncation used to slice the assembled string from the end regardless of section order, contradicting its own "keep map + reminder, sacrifice cache ids if needed" comment -- since the reminder was appended LAST (after the cache-ids section), a tail-slice cut the reminder first, not the cache ids. The cache-ids block must now be dropped first, and the surgical-read reminder must survive whenever the map + reminder alone still fit the budget.
   it('keeps the surgical-read reminder (and drops the cache-ids block first) when the briefing as a whole exceeds budget', async () => {
     _hugeProjectMapOverride = true
+    resetProjectMapBriefingCache()
+    // A spawn never builds a map: the worker does, and the mocked formatter sizes its text to overflow the budget.
+    requestProjectMap(dataDir(), path.resolve(process.cwd()))
+    servePendingProjectMapRequests(dataDir())
     try {
       const outputId = await storedBashOutput('echo test', 'test output', 0)
       recordBashOutput('hash1', outputId, Buffer.byteLength('test output', 'utf-8'))
@@ -457,6 +463,7 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
       }
     } finally {
       _hugeProjectMapOverride = false
+      resetProjectMapBriefingCache()
     }
   })
 
@@ -497,10 +504,12 @@ describe('Project map briefing when the top-symbols query fails', () => {
     else process.env['XDG_DATA_HOME'] = prevXdg
     _resetDataDirCacheForTesting()
   })
-  const diskEntries = (): string[] => {
+  const cacheListing = (): string[] => {
     const dir = path.join(dataDir(), 'cache', 'project-map-briefing')
     return fs.existsSync(dir) ? fs.readdirSync(dir) : []
   }
+  const savedEntries = (): string[] => cacheListing().filter((name) => !name.endsWith('.request.json'))
+  const requestEntries = (): string[] => cacheListing().filter((name) => name.endsWith('.request.json'))
   const seedHotFn = (root: string): void => {
     getDb(globalDbPath())
       .prepare('INSERT INTO symbols (file_path, name, kind, line_start, line_end, body, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -515,18 +524,23 @@ describe('Project map briefing when the top-symbols query fails', () => {
   it.each([
     ['Claude Code', 'Agent'],
     ['Copilot CLI', 'task'],
-  ])('%s spawn: a failed symbol query is shown once, not cached, so the next spawn holds the symbols', async (_shape, toolName) => {
+  ])('%s spawn: a failed symbol query is not saved, so the next request builds the symbols', async (_shape, toolName) => {
+    resetProjectMapBriefingCache()
     seedHotFn(process.cwd())
     _failSymbolQueryOnce = true
     try {
       const first = await spawnPrompt(toolName, 'Map the repo.')
       expect(first).toContain('## Session briefing')
+      expect(first).toContain('No saved project map')
       expect(first).not.toContain('- hotFn (function)')
-      expect(first).toContain('## Top symbols: unavailable')
-      expect(first).not.toContain('no files indexed')
-      expect(diskEntries()).toEqual([])
-      const second = await spawnPrompt(toolName, 'Map the repo again.')
-      expect(second).toContain('- hotFn (function)')
+      expect(requestEntries()).toHaveLength(1)
+      servePendingProjectMapRequests(dataDir())
+      expect(savedEntries()).toEqual([])
+      await spawnPrompt(toolName, 'Map the repo again.')
+      expect(requestEntries()).toHaveLength(1)
+      servePendingProjectMapRequests(dataDir())
+      const third = await spawnPrompt(toolName, 'Map the repo a third time.')
+      expect(third).toContain('- hotFn (function)')
     } finally {
       _failSymbolQueryOnce = false
     }
@@ -535,14 +549,18 @@ describe('Project map briefing when the top-symbols query fails', () => {
   it.each([
     ['Claude Code', 'Agent'],
     ['Copilot CLI', 'task'],
-  ])('%s spawn: an unindexed project (query succeeds with no rows) keeps its briefing cached in memory and on disk', async (_shape, toolName) => {
-    const first = await spawnPrompt(toolName, 'Map the repo.')
+  ])('%s spawn: an unindexed project (query succeeds with no rows) is saved by the worker and served until it is stale', async (_shape, toolName) => {
+    resetProjectMapBriefingCache()
+    await spawnPrompt(toolName, 'Map the repo.')
+    servePendingProjectMapRequests(dataDir())
+    const first = await spawnPrompt(toolName, 'Map the repo again.')
     expect(first).toContain('none — no files indexed')
-    expect(diskEntries()).toHaveLength(1)
+    expect(savedEntries()).toHaveLength(1)
     seedHotFn(process.cwd())
-    const second = await spawnPrompt(toolName, 'Map the repo again.')
+    const second = await spawnPrompt(toolName, 'Map the repo a third time.')
     expect(second).not.toContain('- hotFn (function)')
-    expect(diskEntries()).toHaveLength(1)
+    expect(savedEntries()).toHaveLength(1)
+    expect(requestEntries()).toHaveLength(0)
   })
 })
 

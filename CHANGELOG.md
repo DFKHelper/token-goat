@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A subagent spawn no longer builds the project map inside the hook; it shows the saved map with its age, and a saved map older than 7 days is not shown.
+- The worker builds the project map after a spawn asks for one, so the next spawn in that project gets a fresh map, and no map is built for a folder with more than 64 top-level entries, the home folder, or a drive root.
 - **`token-goat stats --hooks --window-days N` limits the hook latency breakdown to the last N days.** Before, the option was ignored and the breakdown always covered the whole 7-day retention. A window longer than the retention shows the retained rows, and the default output is unchanged.
 - **The retrieval gate scores its labelled files from the commit `evals/retrieval/baseline.json` pins, so an unrelated edit to a labelled file no longer moves the gate.** A pinned commit missing from the clone stops the gate and prints the `git fetch` command; a ranking fault in the code under test still fails it, but the golden queries are still read from the checkout.
 - **The index worker handles at most 100 queued files per drain cycle, including files it recovers from an interrupted drain.** On a 2,700-file backlog, peak resident memory fell from 686 MB to 435 MB. A cycle that leaves files queued takes the next one without the poll wait, and the duty-cycle rest still applies, so a backlog indexes about a fifth slower than before.
