@@ -502,6 +502,9 @@ export function markCompacted(now: number = Date.now()): void {
   _cliReads = new Set()
   // The same, for the WebFetch record: a repeat fetch after compaction is no longer in the model's context, so it must not be refused as a repeat.
   _webFetches = new Map()
+  // The same for screenshot and Tab Context records: a block shown before compaction is out of context.
+  _seenImageHashes = []
+  _lastTabContext = null
 }
 
 /** Case-fold-aware lookup of a file's session entry -- resolves `filePath` through {@link resolveFilesKey} the same way `recordFileRead`/`wasFileReadThisSession` do, so a caller that only has a differently-cased path than the one first recorded (case-insensitive filesystems) still finds the existing entry instead of missing it. Use this instead of a direct `getSessionFiles().get(filePath)` for any single-entry lookup. */

@@ -12,7 +12,8 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 import { postBrowserImageHandler } from '../src/hooks_browser_image.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { defaultConfig, invalidateConfigCache, loadConfig, saveConfig } from '../src/config.js'
-import { lastTabContextMatches } from '../src/session.js'
+import { lastTabContextMatches, markCompacted } from '../src/session.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import { summarize } from '../src/stats.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 import { bareArrayImagePayload } from './fixtures/mcp_bare_array_payloads.js'
@@ -70,12 +71,12 @@ afterAll(() => {
   invalidateConfigCache()
 })
 
-function imageEvent(dataB64: string, toolName = 'mcp__claude-in-chrome__computer', extraBlocks: unknown[] = []): HookEvent {
+function imageEvent(dataB64: string, toolName = 'mcp__claude-in-chrome__computer', extraBlocks: unknown[] = [], sessionId = 'test'): HookEvent {
   return makeHookEvent({
     eventName: 'post_tool_use',
     toolName,
     toolInput: {},
-    sessionId: 'test',
+    sessionId,
     raw: {
       tool_response: {
         content: [
@@ -142,6 +143,22 @@ describe('postBrowserImageHandler', () => {
     if (second.hookType === 'rewriteOutput') {
       expect(second.updatedOutput).toContain('identical to one already shown')
       expect(second.updatedOutput).not.toContain('data:image/')
+    }
+  })
+
+  it('shows a screenshot again after a compaction has dropped the earlier one from context, once the state is saved and read back', async () => {
+    const sid = 'sid-screenshot-compacted'
+    await postBrowserImageHandler(imageEvent(largeJpegB64, 'mcp__claude-in-chrome__computer', [], sid))
+    saveSessionState(sid)
+    markCompacted(Date.now() + 1000)
+    saveSessionState(sid)
+    clearModuleCaches()
+    loadSessionState(sid)
+    const again = await postBrowserImageHandler(imageEvent(largeJpegB64, 'mcp__claude-in-chrome__computer', [], sid))
+    expect(again.hookType).toBe('rewriteOutput')
+    if (again.hookType === 'rewriteOutput') {
+      expect(again.updatedOutput).not.toContain('identical to one already shown')
+      expect(again.updatedOutput).toContain('data:image/')
     }
   })
 
@@ -268,6 +285,18 @@ describe('postBrowserImageHandler', () => {
         expect(result.updatedOutput).not.toContain('Available tabs')
         expect(result.updatedOutput).toContain('(tabs unchanged since last check)')
       }
+    })
+
+    it('sends a Tab Context block again after a compaction has dropped the earlier one from context, once the state is saved and read back', async () => {
+      const sid = 'sid-tab-context-compacted'
+      await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }], sid))
+      saveSessionState(sid)
+      markCompacted(Date.now() + 1000)
+      saveSessionState(sid)
+      clearModuleCaches()
+      loadSessionState(sid)
+      const again = await postBrowserImageHandler(imageEvent(smallPngB64, 'mcp__claude-in-chrome__computer', [{ type: 'text', text: tabContextText }], sid))
+      expect(again.hookType).toBe('pass')
     })
 
     it('updates the cache for a changed Tab Context without forcing a rewrite it does not need', async () => {

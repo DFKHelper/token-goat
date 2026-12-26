@@ -692,6 +692,11 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   // A WebFetch recorded before the winning compaction is out of context: filter it by epoch as cliReads is.
   const rawDiskWebFetches = (disk.compactedAt ?? 0) === compactedAt ? disk.webFetches : []
   const memWebFetches = (mem.compactedAt ?? 0) === compactedAt ? mem.webFetches : []
+  // Screenshot and Tab Context records from before the winning compaction are out of context.
+  const diskSeenImages = (disk.compactedAt ?? 0) === compactedAt ? (disk.seenImageHashes ?? []) : []
+  const memSeenImages = (mem.compactedAt ?? 0) === compactedAt ? (mem.seenImageHashes ?? []) : []
+  const diskTabContext = (disk.compactedAt ?? 0) === compactedAt ? disk.lastTabContextDigest : undefined
+  const memTabContext = (mem.compactedAt ?? 0) === compactedAt ? mem.lastTabContextDigest : undefined
   // One verification run per command, the later of the two when both processes saw it, oldest first and capped at MAX_VERIFICATION_RUNS; empty is omitted from the blob like the other optional lists.
   const latestRuns = new Map<string, VerificationRun>()
   for (const run of [...(disk.verificationRuns ?? []), ...(mem.verificationRuns ?? [])]) {
@@ -746,14 +751,14 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     globQueries: mergePairs(disk.globQueries ?? [], mem.globQueries ?? [], _pairsAtLoad.globQueries),
     outstandingAgentSpawns: mergeOutstandingAgentSpawns(disk.outstandingAgentSpawns ?? [], mem.outstandingAgentSpawns ?? []),
     // An accumulating collection, so union rather than pick a winner: two hook processes can each see a screenshot the other never did. Disk first, then mem, so the order stays oldest-to-newest and the cap evicts the oldest -- the same policy recordSeenImage applies in memory, applied again here because a union of two capped lists can exceed the cap.
-    seenImageHashes: mergeSeenImageHashes(disk.seenImageHashes ?? [], mem.seenImageHashes ?? []),
+    seenImageHashes: mergeSeenImageHashes(diskSeenImages, memSeenImages),
     ...(mergedTasks !== undefined ? { tasks: mergedTasks } : {}),
     ...(verificationRuns.length > 0 ? { verificationRuns } : {}),
     // Last-seen scalar, not an accumulating collection: prefer mem's value (this process's freshest observation) over disk's, since a newer write always supersedes an older one.
-    ...(mem.lastTabContextDigest !== undefined
-      ? { lastTabContextDigest: mem.lastTabContextDigest }
-      : disk.lastTabContextDigest !== undefined
-        ? { lastTabContextDigest: disk.lastTabContextDigest }
+    ...(memTabContext !== undefined
+      ? { lastTabContextDigest: memTabContext }
+      : diskTabContext !== undefined
+        ? { lastTabContextDigest: diskTabContext }
         : {}),
     // Prefer the value already on disk: it marks the original creation time, and must never be bumped forward to the merge's "now". `mem` never carries one (it is not tracked in memory), so this is really "keep whatever disk has".
     ...(disk.created_ts !== undefined
