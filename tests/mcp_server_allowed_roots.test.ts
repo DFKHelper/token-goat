@@ -196,4 +196,95 @@ describe('mcp allowed_roots', () => {
       rmInSandbox(skillsDir)
     }
   })
+
+  // Editor extension assets: the root comes from the running executable, never from a caller-named path.
+  describe('editor extension paths', () => {
+    const realExecPath = process.execPath
+    const winIt = process.platform === 'win32' ? it : it.skip
+    let fakeRoot: string
+    let fakeFile: string
+    let editorInstall: string | undefined
+    let savedConfineReads: string | undefined
+
+    beforeEach(() => {
+      fakeRoot = path.join(otherRoot, 'resources', 'app', 'extensions', 'x')
+      fs.mkdirSync(fakeRoot, { recursive: true })
+      fakeFile = path.join(fakeRoot, 'prompt.md')
+      fs.writeFileSync(fakeFile, 'FAKE-ASSET-CONTENT\n')
+      savedConfineReads = process.env['TOKEN_GOAT_MCP_CONFINE_READS']
+      process.env['TOKEN_GOAT_MCP_CONFINE_READS'] = '1'
+      invalidateConfigCache()
+    })
+
+    afterEach(() => {
+      process.execPath = realExecPath
+      if (savedConfineReads === undefined) {
+        delete process.env['TOKEN_GOAT_MCP_CONFINE_READS']
+      } else {
+        process.env['TOKEN_GOAT_MCP_CONFINE_READS'] = savedConfineReads
+      }
+      invalidateConfigCache()
+      if (editorInstall !== undefined) fs.rmSync(editorInstall, { recursive: true, force: true })
+      editorInstall = undefined
+    })
+
+    it('refuses a made-up resources/app/extensions projectRoot when mcp.allowed_roots is set', async () => {
+      process.execPath = path.join(allowedRoot, 'node')
+      process.env['TOKEN_GOAT_MCP_ALLOWED_ROOTS'] = allowedRoot
+      invalidateConfigCache()
+      const { client, close } = await connectedClient()
+      cleanup = close
+      const result = await client.callTool({ name: 'grep', arguments: { pattern: 'FAKE-ASSET-CONTENT', path: [fakeFile], projectRoot: fakeRoot } })
+      expect(textOf(result), 'a made-up extension folder named as projectRoot passed mcp.allowed_roots').toContain('mcp.allowed_roots')
+      expect(textOf(result)).not.toContain('FAKE-ASSET-CONTENT')
+    })
+
+    it('refuses a made-up resources/app/extensions file read through an allowed projectRoot', async () => {
+      process.execPath = path.join(allowedRoot, 'node')
+      process.env['TOKEN_GOAT_MCP_ALLOWED_ROOTS'] = allowedRoot
+      invalidateConfigCache()
+      const { client, close } = await connectedClient()
+      cleanup = close
+      const result = await client.callTool({ name: 'grep', arguments: { pattern: 'FAKE-ASSET-CONTENT', path: [fakeFile], projectRoot: allowedRoot } })
+      expect(textOf(result), 'a made-up extension file was read through an allowed projectRoot').toContain('mcp.allowed_roots')
+      expect(textOf(result)).not.toContain('FAKE-ASSET-CONTENT')
+    })
+
+    it('refuses a made-up resources/app/extensions file when mcp.allowed_roots is unset', async () => {
+      process.execPath = path.join(allowedRoot, 'node')
+      delete process.env['TOKEN_GOAT_MCP_ALLOWED_ROOTS']
+      invalidateConfigCache()
+      const { client, close } = await connectedClient()
+      cleanup = close
+      const result = await client.callTool({ name: 'grep', arguments: { pattern: 'FAKE-ASSET-CONTENT', path: [fakeFile], projectRoot: allowedRoot } })
+      expect(textOf(result), 'a made-up extension file was read with mcp.allowed_roots unset').toContain('mcp.allowed_roots')
+      expect(textOf(result)).not.toContain('FAKE-ASSET-CONTENT')
+    })
+
+    winIt('refuses the made-up path spelled in upper case, since Windows paths compare without case', async () => {
+      process.execPath = path.join(allowedRoot, 'node')
+      process.env['TOKEN_GOAT_MCP_ALLOWED_ROOTS'] = allowedRoot
+      invalidateConfigCache()
+      const { client, close } = await connectedClient()
+      cleanup = close
+      const upper = path.join(otherRoot, 'RESOURCES', 'APP', 'EXTENSIONS', 'X', 'prompt.md')
+      const result = await client.callTool({ name: 'grep', arguments: { pattern: 'FAKE-ASSET-CONTENT', path: [upper], projectRoot: allowedRoot } })
+      expect(textOf(result), 'an upper-case made-up extension path was read past the allowlist').toContain('mcp.allowed_roots')
+      expect(textOf(result)).not.toContain('FAKE-ASSET-CONTENT')
+    })
+
+    it('still reads an asset under the running editor install, found from its own executable', async () => {
+      editorInstall = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-allowroots-editor-')))
+      const assetDir = path.join(editorInstall, 'resources', 'app', 'extensions', 'x')
+      fs.mkdirSync(assetDir, { recursive: true })
+      fs.writeFileSync(path.join(assetDir, 'prompt.md'), 'EDITOR-ASSET-CONTENT\n')
+      process.execPath = path.join(editorInstall, 'Code.exe')
+      process.env['TOKEN_GOAT_MCP_ALLOWED_ROOTS'] = allowedRoot
+      invalidateConfigCache()
+      const { client, close } = await connectedClient()
+      cleanup = close
+      const result = await client.callTool({ name: 'grep', arguments: { pattern: 'EDITOR-ASSET-CONTENT', path: [path.join(assetDir, 'prompt.md')], projectRoot: allowedRoot } })
+      expect(textOf(result)).toContain('EDITOR-ASSET-CONTENT')
+    })
+  })
 })

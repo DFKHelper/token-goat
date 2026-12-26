@@ -55,6 +55,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A path under a `resources/app/extensions` folder no longer vouches for itself in the MCP root and read checks.** The only exception left is the extension folder beside the running editor's executable, compared by real path. Where that folder is not found, the refusal names `mcp.allowed_roots`.
 - **The project map leaves out files a host Read rule denies, including a map saved before the rule was added.** A denied file's symbols and its recent-file line are dropped from `map` and from the spawn briefing, and the symbol list is refilled from allowed files. Files the rules do not deny are still listed as before.
 - **An agent spawn no longer waits on a project map build.** The background worker rebuilds the saved map only while no foreground turn runs. The briefing says how old the map is.
 - **The spawn briefing skips the project map for a network folder given as a UNC path.** A network folder mapped to a drive letter is not detected.
