@@ -29,8 +29,8 @@ describe('JetBrains uninstall reports an instructions file it could not update',
     fs.rmSync(instrPath)
     fs.mkdirSync(instrPath)
     expect(() => uninstallJetbrains({ project: true, projectRoot: tmp })).toThrow(/copilot-instructions\.md/)
-    const mcp = JSON.parse(fs.readFileSync(jetbrainsProjectMcpPath(tmp), 'utf8')) as { mcpServers?: Record<string, unknown> }
-    expect(mcp.mcpServers?.['token-goat']).toBeUndefined()
+    // install created this mcp.json and token-goat was its only server, so removing the entry leaves nothing and the file goes too.
+    expect(fs.existsSync(jetbrainsProjectMcpPath(tmp))).toBe(false)
   })
 
   it('an absent instructions file is nothing to report and does not throw', () => {

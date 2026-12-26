@@ -3,7 +3,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 
 import { dataDir } from '../constants.js'
-import { normalizePath } from '../paths.js'
+import { displaySafeText, normalizePath } from '../paths.js'
 import {
   atomicWriteBytes,
   atomicWriteText,
@@ -67,8 +67,9 @@ function writeLedger(entries: readonly string[]): void {
   try {
     ensureDirSync(path.dirname(ledgerPath()))
     atomicWriteText(ledgerPath(), `${JSON.stringify(entries)}\n`)
-  } catch {
-    // Best effort: a ledger that cannot be written just means uninstall leaves the file in place.
+  } catch (err) {
+    // Not silent: a record that failed to clear outlives its file, and a later uninstall would take a user's file of that name as token-goat's.
+    process.stderr.write(`token-goat: could not write ${ledgerPath()} (${displaySafeText((err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.message : String(err)))}); the created-configs record may be stale, so a later uninstall may misjudge a file.\n`)
   }
 }
 
@@ -216,10 +217,17 @@ export function ensureDirRecordingCreation(dir: string): void {
   if (!existed) recordCreatedConfig(dir)
 }
 
-/** True for text with no content: nothing but whitespace, or the empty JSON object a settings file is left as once its last token-goat key is stripped. */
+/** Stderr line for a removal that failed because the file is still there for a reason other than already being gone. Never throws, so the rest of an uninstall still runs. */
+export function reportRemovalFailure(target: string, err: unknown): void {
+  const code = (err as NodeJS.ErrnoException).code
+  if (code === 'ENOENT') return
+  process.stderr.write(`token-goat: could not remove ${target} (${displaySafeText(code ?? (err instanceof Error ? err.message : String(err)))}); it is left in place and the run carries on.\n`)
+}
+
+/** True for text with no content: nothing but whitespace, the empty JSON object a settings file is left as once its last token-goat key is stripped, or the `{"mcpServers":{}}` stub an uninstall leaves in a config whose only key was token-goat's entry. */
 function holdsNothing(text: string): boolean {
   const trimmed = text.trim()
-  return trimmed === '' || /^\{\s*\}$/.test(trimmed)
+  return trimmed === '' || /^\{\s*\}$/.test(trimmed) || /^\{\s*"mcpServers"\s*:\s*\{\s*\}\s*\}$/.test(trimmed)
 }
 
 /** Delete `target`, an empty directory or a file holding nothing but whitespace, when the created-configs ledger says a token-goat install created it, and forget the entry once it is gone. Anything else stays: a directory or file the user made, however empty, and one token-goat made that now holds anything at all. Emptiness alone is not evidence either way, which is why the ledger is asked first. */
@@ -228,8 +236,9 @@ export function removeCreatedIfEmpty(target: string): void {
   let removed = false
   try {
     removed = fs.lstatSync(target).isDirectory() ? removeEmptyDirInScope(target) : holdsNothing(fs.readFileSync(target, 'utf8')) && removeFileInScope(target)
-  } catch {
-    // Already gone, unreadable, or not a plain file or directory: nothing is removed, and the entry stays for a later uninstall.
+  } catch (err) {
+    // Already gone stays silent; any other failure is reported, and the entry stays for a later uninstall.
+    reportRemovalFailure(target, err)
   }
   if (removed) takeCreatedConfig(target)
 }
