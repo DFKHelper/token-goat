@@ -133,6 +133,14 @@ export function symbolNamesInFile(filePath: string, dbPath: string = globalDbPat
 export function computeFileFingerprint(filePath: string, dbPath: string = globalDbPath()): string {
   // Unbounded (-1), not a finite cap: same bare-filePath-query shape as symbolNamesInFile above, and a truncated manifest would make a symbol added or moved past the cutoff invisible to the fingerprint, so a genuinely-stale note would report as fresh.
   const symbols = querySymbols({ filePath, limit: -1 }, dbPath)
+  // No symbols means an empty manifest that never changes, so digest the bytes instead or a rewrite would leave the note fresh.
+  if (symbols.length === 0) {
+    try {
+      return fingerprintContent(fs.readFileSync(filePath))
+    } catch {
+      return fingerprintContent('')
+    }
+  }
   const manifest = symbols
     .map((s) => `${s.name}:${s.kind}:${s.lineStart}-${s.lineEnd}`)
     .sort()

@@ -193,6 +193,18 @@ describe('computeFileFingerprint / computeSymbolFingerprint', () => {
     expect(computeFileFingerprint('a.ts', dbPathA)).toBe(computeFileFingerprint('a.ts', dbPathB))
   })
 
+  it('changes when the content of a file with no indexed symbols changes', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-notes-src-'))
+    tmpDirs.push(dir)
+    const file = path.join(dir, 'notes.txt')
+    const dbPath = tmpDbPath()
+    fs.writeFileSync(file, 'first draft\n')
+    const fp1 = computeFileFingerprint(file, dbPath)
+    expect(computeFileFingerprint(file, dbPath)).toBe(fp1)
+    fs.writeFileSync(file, 'second draft\n')
+    expect(computeFileFingerprint(file, dbPath)).not.toBe(fp1)
+  })
+
   it('changes when a symbol past the old 1,000,000-row cap is removed (HAND-DERIVED: 1,000,001 generated symbols, one past the removed limit)', () => {
     const dbPath = tmpDbPath()
     seedManySymbols(dbPath, 'a.ts', 1_000_001)

@@ -565,9 +565,9 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "notes.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 3,
-    "reason": "count only: the note body is hashed into a staleness fingerprint and never printed"
+    "reason": "count only: the note body and the bytes of a symbol-less file are hashed into a staleness fingerprint and never printed"
   },
   "ooxml_extract.ts": {
     "reads": 1,
