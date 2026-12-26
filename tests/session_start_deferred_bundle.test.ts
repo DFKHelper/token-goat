@@ -101,7 +101,7 @@ function occurrences(text: string): number {
 /** The shipping shim running a start that begins and never settles: it reads the payload inside its own live deadline (so it stamps the start as begun), then its helper entry hangs and the start fails open with `{}`. A past deadline would fail before any payload is read, a start no session key can be tied to. */
 async function deferredStart(fixture: Fixture, sessionId: string): Promise<Run> {
   const hang = join(fixture.root, 'hang_entry.cjs')
-  writeFileSync(hang, 'setInterval(() => {}, 1000)', 'utf8')
+  writeFileSync(hang, 'setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 60000)', 'utf8')
   const payload = { sessionId, workingDirectory: fixture.project, source: 'startup' }
   return exec([fixture.shim, 'sessionStart', hang], fixture, {}, JSON.stringify(payload))
 }

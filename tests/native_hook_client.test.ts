@@ -905,7 +905,7 @@ describe('one deadline serves every route', () => {
       "import fs from 'node:fs'",
       "fs.appendFileSync(process.env.TG_ROUTE2_COUNTER, 'x')",
       "if (process.env.TG_ROUTE2_MARKER) process.stdout.write('{\"async\":true}\\n')",
-      "if (process.env.TG_ROUTE2_MODE === 'hang') setInterval(() => {}, 1000)",
+      "if (process.env.TG_ROUTE2_MODE === 'hang') { setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 60000) }",
       'else process.stdout.write(\'{"second":true}\')',
       '',
     ]
@@ -914,7 +914,7 @@ describe('one deadline serves every route', () => {
     const shim = path.join(dir, 'token-goat-shim.cjs')
     const shimLines = [
       "require('node:fs').appendFileSync(process.env.TG_ROUTE2_COUNTER, 'x')",
-      "if (process.env.TG_ROUTE2_MODE === 'hang') setInterval(() => {}, 1000)",
+      "if (process.env.TG_ROUTE2_MODE === 'hang') { setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 60000) }",
       'else process.stdout.write(\'{"second":true}\')',
       '',
     ]
