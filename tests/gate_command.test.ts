@@ -77,24 +77,28 @@ describe('token-goat gate verdicts', () => {
 
   it('a timeout exits 2 and the wrapped tree (parent and grandchild) is gone afterwards', async () => {
     const pidFile = path.join(dir, 'pids.json')
+    // Both processes end by themselves 60 seconds after they start, checked once a second, so a run that fails early cannot leave them behind.
     const hang = [
       "const fs = require('fs'); const { spawn } = require('child_process');",
-      "const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+      'const endAt = Date.now() + 60000; const ended = () => Date.now() >= endAt;',
+      "const g = spawn(process.execPath, ['-e', 'const end = Date.now() + 60000; setInterval(() => { if (Date.now() >= end) process.exit(0) }, 1000)'], { stdio: 'ignore' });",
       `fs.writeFileSync(${JSON.stringify(pidFile)},`,
       'JSON.stringify({ parent: process.pid, grandchild: g.pid }));',
-      'setInterval(() => {}, 1000);',
+      'setInterval(() => { if (ended()) process.exit(0) }, 1000);',
     ].join('\n')
-    const pids: number[] = []
     try {
       const code = await runGate(`node "${writeScript('hang.js', hang)}"`, { timeout: 2 })
       expect(code, 'a timed-out command must exit 2, not the runner\'s 124').toBe(2)
       const recorded = JSON.parse(fs.readFileSync(pidFile, 'utf8')) as { parent: number; grandchild: number }
-      pids.push(recorded.parent, recorded.grandchild)
-      const survivors = pids.filter((pid) => processAlive(pid))
+      const survivors = [recorded.parent, recorded.grandchild].filter((pid) => processAlive(pid))
       expect(survivors, `every process the timed-out command started must be ended with its tree; stderr: ${stderr.join('')}`).toEqual([])
     } finally {
+      // Read from disk here, not from a list filled after the first assertion, so a run that failed early still ends both processes.
       const ours = (line: string): boolean => line.includes('hang.js') || line.includes('setInterval')
-      for (const pid of pids) killIfCommandLine(pid, ours, { tree: true })
+      const recorded = fs.existsSync(pidFile) ? (JSON.parse(fs.readFileSync(pidFile, 'utf8')) as { parent: number; grandchild: number }) : undefined
+      for (const pid of [recorded?.parent, recorded?.grandchild]) {
+        if (pid !== undefined && pid > 1) killIfCommandLine(pid, ours, { tree: true })
+      }
     }
   })
 
