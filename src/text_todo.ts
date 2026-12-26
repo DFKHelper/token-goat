@@ -82,25 +82,26 @@ function scanTextForTodos(filePath: string, text: string, kindSet: Set<string>):
   return items
 }
 
-function collectTodoFiles(patterns: string[]): string[] {
+function collectTodoFiles(patterns: string[]): { files: string[]; missing: string[] } {
   if (patterns.length > 0) {
-    const results: string[] = []
+    const files: string[] = []
+    const missing: string[] = []
     for (const p of patterns) {
       const abs = path.resolve(p)
       try {
         const stat = fs.statSync(abs)
         if (stat.isDirectory()) {
-          pushAll(results, walkProject(abs).files)
+          pushAll(files, walkProject(abs).files)
         } else {
-          results.push(abs)
+          files.push(abs)
         }
       } catch {
-        // skip non-existent paths
+        missing.push(p)
       }
     }
-    return results
+    return { files, missing }
   }
-  return walkProject(process.cwd()).files
+  return { files: walkProject(process.cwd()).files, missing: [] }
 }
 
 export function cmdTodo(
@@ -110,11 +111,16 @@ export function cmdTodo(
   // Empty entries (a trailing comma, a lone separator) are dropped: an empty kind is a substring of every line. If none survive, the default kinds apply, as for a missing --kinds.
   const requested = (opts.kinds ?? '').split(',').map((k) => k.trim().toUpperCase()).filter((k) => k.length > 0)
   const kindSet = new Set<string>(requested.length > 0 ? requested : DEFAULT_KINDS)
-  const files = collectTodoFiles(patterns)
+  const { files, missing } = collectTodoFiles(patterns)
   const items: TodoItem[] = []
   for (const f of files) {
     pushAll(items, scanFileForTodos(f, kindSet))
   }
+  // A named path that does not exist is an error: the existing paths are still scanned above, but the exit code says something was not searched.
+  for (const p of missing) {
+    process.stderr.write(`token-goat: todo: no such path: ${displaySafeText(p)}\n`)
+  }
+  if (missing.length > 0) process.exitCode = 1
 
   if (opts.json === true) {
     process.stdout.write(displaySafeJson({ items }) + '\n')

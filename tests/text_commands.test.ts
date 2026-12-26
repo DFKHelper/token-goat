@@ -63,6 +63,26 @@ describe('todo command', () => {
     expect(r.stdout).toContain('FIXME')
   })
 
+  it('names each missing path on stderr, exits 1, and still searches the paths that exist', async () => {
+    const src = path.join(tmpDir, 'present_for_missing_check.ts')
+    fs.writeFileSync(src, 'const x = 1 // TODO: still searched\n', 'utf8')
+    const gone1 = path.join(tmpDir, 'missing_todo_one.ts')
+    const gone2 = path.join(tmpDir, 'missing_todo_two.ts')
+    const r = await run(['todo', gone1, src, gone2])
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('missing_todo_one.ts')
+    expect(r.stderr).toContain('missing_todo_two.ts')
+    expect(r.stdout).toContain('TODO')
+  })
+
+  it('a folder with no TODO markers exits 0', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpDir, 'empty-todo-'))
+    fs.writeFileSync(path.join(dir, 'plain.ts'), 'const x = 1\n', 'utf8')
+    const r = await run(['todo', dir])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('No TODO markers found.')
+  })
+
   it('excludes TODO markers inside string literals (fail-on-buggy: breaks when isInsideStringLiteral is disabled)', async () => {
     const src = path.join(tmpDir, 'string_literal.ts')
     fs.writeFileSync(src, 'const msg = "TODO: this is in a string"\n', 'utf8')
