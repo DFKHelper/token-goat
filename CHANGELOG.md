@@ -288,6 +288,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - **MCP and web search output stays fenced and redacted when the config file cannot be read.** The defaults apply, so the redaction and fence still run.
 - **A Bash command's worker-log line is redacted.** A token typed into the command no longer reaches the worker error log.
 - **`failure report` redacts and fences test output.** Only real pytest section titles end a failure section.
+- **A screenshot is refused when a page resource connects to a private address, even if its name resolved public.** The check reads the address each response connected to, and no image file is written. It does not run when the main page answers from another address, which means a system proxy is in the path, and it does not judge hosts mapped by `--host-resolver-rules`; the name checks still apply to both.
 - **The Bash recall pointer returns the whole output a command printed.** An elided run still withholds only lines an earlier run delivered.
 
 ## [2.9.39] - 2026-12-16

@@ -14,10 +14,19 @@ interface ScriptedRequest {
   mainFrame?: boolean
 }
 
+interface ScriptedResponse {
+  url: string
+  isNav?: boolean
+  /** The address Chromium reports as connected: a string, null for no address, or 'throws' for a lookup that throws. */
+  peer: string | null | 'throws'
+}
+
 const state = vi.hoisted(() => ({
   launchArgs: [] as string[][],
   /** Requests the fake page replays through the real interception handler, per launch. */
   scripts: [] as ScriptedRequest[][],
+  /** Responses the fake page replays through its `response` listeners after the requests, per launch. */
+  responses: [] as ScriptedResponse[][],
   decisions: [] as Array<{ url: string; action: string }>,
   /** hostname -> addresses the stubbed resolver answers with. */
   dns: new Map<string, string[]>(),
@@ -37,12 +46,14 @@ vi.mock('puppeteer-core', () => ({
   launch: vi.fn(async (opts: { args?: string[] }) => {
     const launchIndex = state.launchArgs.length
     state.launchArgs.push(opts.args ?? [])
-    const handlers: Array<(req: unknown) => void> = []
+    const handlers: Record<string, Array<(arg: unknown) => void>> = {}
     return {
       newPage: vi.fn(async () => ({
         setViewport: vi.fn(async () => {}),
         setRequestInterception: vi.fn(async () => {}),
-        on: vi.fn((_event: string, handler: (req: unknown) => void) => handlers.push(handler)),
+        on: vi.fn((event: string, handler: (arg: unknown) => void) => {
+          handlers[event] = [...(handlers[event] ?? []), handler]
+        }),
         mainFrame: () => 'main-frame',
         goto: vi.fn(async () => {
           for (const spec of state.scripts[launchIndex] ?? []) {
@@ -58,12 +69,23 @@ vi.mock('puppeteer-core', () => ({
                 outcome.action = 'continue'
               },
             }
-            for (const handler of handlers) handler(req)
+            for (const handler of handlers.request ?? []) handler(req)
             // The handler is async (it may resolve DNS); give it bounded time to decide.
             for (let tick = 0; tick < 200 && outcome.action === ''; tick++) {
               await new Promise((resolve) => setTimeout(resolve, 1))
             }
             state.decisions.push({ url: spec.url, action: outcome.action })
+          }
+          for (const spec of state.responses[launchIndex] ?? []) {
+            const response = {
+              url: () => spec.url,
+              request: () => ({ isNavigationRequest: () => spec.isNav === true, frame: () => 'main-frame' }),
+              remoteAddress: () => {
+                if (spec.peer === 'throws') throw new Error('no socket for this response')
+                return spec.peer === null ? {} : { ip: spec.peer, port: 443 }
+              },
+            }
+            for (const handler of handlers.response ?? []) handler(response)
           }
         }),
         screenshot: vi.fn(async () => Buffer.from('fake-png-bytes')),
@@ -98,6 +120,7 @@ beforeEach(() => {
   state.scripts.length = 0
   state.decisions.length = 0
   state.dns.clear()
+  state.responses.length = 0
 })
 
 afterEach(() => {
@@ -228,5 +251,126 @@ describe('takeScreenshot address pinning', () => {
     }
     expect(resolverRules(state.launchArgs[0] as string[])).toBe('')
     expect(state.decisions).toEqual([{ url: 'http://169.254.169.254/latest/meta-data/', action: 'continue' }])
+  })
+})
+
+describe('takeScreenshot connected-address check', () => {
+  allowNetworkInDescribe()
+
+  it('refuses a sub-resource whose name resolves public but whose connection goes to 169.254.169.254, and writes no file', async () => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.dns.set('cdn.example', ['198.51.100.9'])
+    state.scripts[0] = [{ url: 'https://cdn.example/x.js', isNav: false }]
+    state.responses[0] = [
+      { url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' },
+      { url: 'https://cdn.example/x.js', peer: '169.254.169.254' },
+    ]
+    await expect(takeScreenshot('https://first.example/p', dest, { executablePath: fakeChrome(dir) })).rejects.toThrow(
+      /cdn\.example.*169\.254\.169\.254/,
+    )
+    expect(fs.existsSync(dest)).toBe(false)
+  })
+
+  it.each([
+    ['::1', '::1'],
+    ['::ffff:10.0.0.1', '::ffff:10.0.0.1'],
+    ['[fd00::1]', 'fd00::1'],
+  ])('refuses a sub-resource connected to %s and names %s in the error', async (peer, bare) => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.dns.set('cdn.example', ['198.51.100.9'])
+    state.scripts[0] = [{ url: 'https://cdn.example/x.js', isNav: false }]
+    state.responses[0] = [
+      { url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' },
+      { url: 'https://cdn.example/x.js', peer },
+    ]
+    await expect(takeScreenshot('https://first.example/p', dest, { executablePath: fakeChrome(dir) })).rejects.toThrow(
+      new RegExp(`cdn\\.example.*${bare}`),
+    )
+    expect(fs.existsSync(dest)).toBe(false)
+  })
+
+  it('judges a sub-resource response that arrives before the main document, once the main document has answered', async () => {
+    const dir = makeTmpDir()
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.responses[0] = [
+      { url: 'https://cdn.example/x.js', peer: '169.254.169.254' },
+      { url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' },
+    ]
+    await expect(
+      takeScreenshot('https://first.example/p', path.join(dir, 'a.png'), { executablePath: fakeChrome(dir) }),
+    ).rejects.toThrow(/cdn\.example.*169\.254\.169\.254/)
+  })
+
+  it('lets a sub-resource connected to a public address through', async () => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.responses[0] = [
+      { url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' },
+      { url: 'https://cdn.example/x.js', peer: '198.51.100.9' },
+    ]
+    await takeScreenshot('https://first.example/p', dest, { executablePath: fakeChrome(dir) })
+    expect(fs.existsSync(dest)).toBe(true)
+  })
+
+  it('lets a host the caller mapped through a resolver rule connect to a private address', async () => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    state.responses[0] = [
+      { url: 'https://mapped.example/p', isNav: true, peer: '93.184.216.34' },
+      { url: 'https://mapped.example/x.js', peer: '10.0.0.5' },
+    ]
+    await takeScreenshot('https://mapped.example/p', dest, {
+      executablePath: fakeChrome(dir),
+      extraLaunchArgs: ['--host-resolver-rules=MAP mapped.example 93.184.216.34'],
+    })
+    expect(fs.existsSync(dest)).toBe(true)
+  })
+
+  it('skips the check when the main document answers from another address, because the browser is proxied', async () => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.responses[0] = [
+      { url: 'https://cdn.example/x.js', peer: '169.254.169.254' },
+      { url: 'https://first.example/p', isNav: true, peer: '10.9.9.9' },
+    ]
+    await takeScreenshot('https://first.example/p', dest, { executablePath: fakeChrome(dir) })
+    expect(fs.existsSync(dest)).toBe(true)
+  })
+
+  it('does not judge a response with no connected address (data URL, cache, throwing lookup)', async () => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.responses[0] = [
+      { url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' },
+      { url: 'data:image/png;base64,AAAA', peer: null },
+      { url: 'https://cdn.example/x.js', peer: 'throws' },
+    ]
+    await takeScreenshot('https://first.example/p', dest, { executablePath: fakeChrome(dir) })
+    expect(fs.existsSync(dest)).toBe(true)
+  })
+
+  it('does not refuse a private connected address when the private-target policy is opted out', async () => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    process.env['TOKEN_GOAT_SCREENSHOT_BLOCK_PRIVATE_TARGETS'] = 'false'
+    clearModuleCaches()
+    state.responses[0] = [
+      { url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' },
+      { url: 'https://cdn.example/x.js', peer: '169.254.169.254' },
+    ]
+    try {
+      await takeScreenshot('https://first.example/p', dest, { executablePath: fakeChrome(dir) })
+    } finally {
+      delete process.env['TOKEN_GOAT_SCREENSHOT_BLOCK_PRIVATE_TARGETS']
+      clearModuleCaches()
+    }
+    expect(fs.existsSync(dest)).toBe(true)
   })
 })
