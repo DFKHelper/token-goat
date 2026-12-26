@@ -12,6 +12,7 @@ import { getDb } from '../src/db.js'
 import { normalizePath } from '../src/paths.js'
 import { recordIndexedRoot } from '../src/indexed_roots.js'
 import { runWorkerLoop } from '../src/worker.js'
+import { type CpuClock, DutyCycleThrottle } from '../src/duty_cycle.js'
 import { sessionsDir } from '../src/sessions_dir.js'
 import { loadSavedProjectMap, projectMapKey, writeSavedProjectMap } from '../src/project_map_briefing.js'
 import { servePendingProjectMapRequests } from '../src/project_map_refresh.js'
@@ -179,7 +180,66 @@ describe.each(HOST_SPAWNS)('spawn briefing, %s (%s)', (_host, toolName, field) =
   })
 })
 
+// Reads one wall second and one CPU second per call, so every CPU sample reports a full core busy.
+function fullCoreClock(): CpuClock {
+  let wallMs = 0
+  let cpuMs = 0
+  return {
+    wallMs: () => (wallMs += 1000),
+    cpuMs: () => (cpuMs += 1000),
+  }
+}
+
+describe('a saved map build waits for the CPU and counts as worker work', () => {
+  it('a saved map is not built while the CPU is saturated, and its request stays queued', async () => {
+    seedHotFn(cwdSandbox, 'alphaFn')
+    await spawnBrief('Agent', 'prompt', 'Look at the repo.')
+    setForegroundMtime(60_000)
+    const env = { TG_WORKER_CPU_SATURATION_WINDOW_MS: '1', TG_WORKER_CPU_SATURATION_THRESHOLD_PERCENT: '1', TG_WORKER_CPU_MAX_SLEEP_MS: '1' }
+    const previous = Object.keys(env).map((key) => [key, process.env[key]] as const)
+    Object.assign(process.env, env)
+    try {
+      let reads = 0
+      await runWorkerLoop(dataDir(), 1, () => {
+        reads += 1
+        return reads > 1
+      }, { cpuClock: fullCoreClock() })
+    } finally {
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+    expect(_buildCalls).toBe(0)
+    expect(requestFiles()).toHaveLength(1)
+  })
+
+  it('a cycle that builds a saved map rests like a cycle that indexed files', async () => {
+    seedHotFn(cwdSandbox, 'alphaFn')
+    await spawnBrief('Agent', 'prompt', 'Look at the repo.')
+    setForegroundMtime(60_000)
+    const throttle = new DutyCycleThrottle(1)
+    const restSpy = vi.spyOn(throttle, 'restMs')
+    let reads = 0
+    await runWorkerLoop(dataDir(), 1, () => {
+      reads += 1
+      return reads > 1
+    }, { drainThrottle: throttle })
+    expect(_buildCalls).toBe(1)
+    expect(restSpy).toHaveBeenCalled()
+  })
+})
+
 describe('saved map entries: bounds, failed writes, pruning, keys', () => {
+  it('a damaged saved entry gives no map, does not throw, and leaves a refresh request', async () => {
+    fs.mkdirSync(cacheDir(), { recursive: true })
+    fs.writeFileSync(path.join(cacheDir(), `${keyOf(cwdSandbox)}.json`), '{"v":1,"createdAt":')
+    const brief = await spawnBrief('Agent', 'prompt', 'Look at the repo.')
+    expect(brief).toContain('No saved project map')
+    expect(brief).not.toContain('# Project map')
+    expect(requestFiles()).toHaveLength(1)
+  })
+
   it('an oversized saved entry on disk is not served', async () => {
     seedEntry(cwdSandbox, Date.now(), 'big '.repeat(300_000))
     const brief = await spawnBrief('Agent', 'prompt', 'Look at the repo.')

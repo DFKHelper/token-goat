@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { installCopilotHooksFile, releaseCopilotHooksFile, HOOKS_SCRIPT_FILE } from '../src/bridges/copilot_cli_install.js'
 import { runAdapter } from '../src/hook_adapters.js'
 import { buildEvent } from '../src/relay.js'
+import { dataDir } from '../src/constants.js'
+import { writeSavedProjectMap } from '../src/project_map_briefing.js'
 import { copilotCapture } from './fixtures/copilot_cli_1_0_88.js'
 import { BUNDLE } from './helpers/bundle.js'
 
@@ -61,6 +63,11 @@ function runInstalledShim(hooksDir: string, event: string, payload: unknown, cwd
   return JSON.parse(res.stdout) as Record<string, unknown>
 }
 
+/** A spawn serves a saved map and never builds one, so a test saves the entry the worker would have built. */
+function seedSavedMap(proj: string): void {
+  writeSavedProjectMap(dataDir(), proj, { createdAt: Date.now(), text: `# Project map: ${path.basename(proj)}\n` })
+}
+
 function vscodeSubagentStart(proj: string, sid: string): Record<string, unknown> {
   return {
     timestamp: '2026-09-28T00:00:00.000Z',
@@ -105,6 +112,7 @@ describe('install writes the subagent-start hook', () => {
 describe('Copilot CLI subagentStart (CAPTURE C4a)', () => {
   it('answers the captured subagentStart with the spawn briefing as additionalContext, mapping the payload cwd', () => {
     const proj = mkWorkspace()
+    seedSavedMap(proj)
     const dir = mkHooksDir(['copilot'])
     const out = runInstalledShim(dir, 'subagentStart', copilotCapture('C4a-005-subagentStart', { proj }), proj)
     expect(Object.keys(out)).toEqual(['additionalContext'])
@@ -116,6 +124,7 @@ describe('Copilot CLI subagentStart (CAPTURE C4a)', () => {
   it('keeps the project map at 64 root entries and omits it at 65, so an oversized root is never walked for a map', () => {
     const proj = mkWorkspace()
     for (let i = 0; i < 63; i++) fs.writeFileSync(path.join(proj, `f${i}.txt`), '')
+    seedSavedMap(proj)
     const dir = mkHooksDir(['copilot'])
     const atLimit = runInstalledShim(dir, 'subagentStart', copilotCapture('C4a-005-subagentStart', { proj }), proj)
     expect(atLimit['additionalContext'] as string).toContain(`# Project map: ${path.basename(proj)}`)
@@ -171,6 +180,7 @@ describe('Copilot CLI subagentStart (CAPTURE C4a)', () => {
 describe('VS Code SubagentStart (FORMAT-DERIVED 1.137)', () => {
   it('answers with hookSpecificOutput.additionalContext under hookEventName SubagentStart', () => {
     const proj = mkWorkspace()
+    seedSavedMap(proj)
     const dir = mkHooksDir(['vscode'])
     const out = runInstalledShim(dir, 'SubagentStart', vscodeSubagentStart(proj, `vscode-sas-${Math.random().toString(36).slice(2)}`), proj)
     const hso = out['hookSpecificOutput'] as Record<string, unknown> | undefined

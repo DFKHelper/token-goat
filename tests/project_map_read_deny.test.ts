@@ -83,6 +83,18 @@ describe('the project map leaves out files a read rule denies', () => {
     expect(briefing).not.toContain('secretFn')
     expect(briefing).not.toContain('src/secret.ts')
   })
+
+  it('a saved entry with a 200 KB line still drops its denied line and keeps the others', () => {
+    const root = makeProject(['Read(src/secret.ts)'])
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-map-deny-data-'))
+    roots.push(dataRoot)
+    const now = Date.now()
+    const longLine = `- ${'-'.repeat(200_000)}`
+    writeSavedProjectMap(dataRoot, root, { createdAt: now, text: ['## Recent files', '- src/open.ts', longLine, '- src/secret.ts'].join('\n') })
+    const briefing = projectMapBriefingText(dataRoot, root, now + 1_000)
+    expect(briefing).toContain('- src/open.ts')
+    expect(briefing).not.toContain('src/secret.ts')
+  })
 })
 
 // Inserts symbols with long bodies into one file, so they rank ahead of the short-bodied symbols in the other file.

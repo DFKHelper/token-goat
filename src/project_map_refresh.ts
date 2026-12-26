@@ -56,14 +56,14 @@ function readRequest(file: string, key: string): ProjectMapRequest | undefined {
   }
 }
 
-/** Builds the map the oldest kept request asks for, then returns. Its request is removed before the build so no later cycle builds it twice. */
-export function servePendingProjectMapRequests(dataRoot: string, clockMs: () => number = Date.now): void {
+/** Builds the map the oldest kept request asks for, then returns whether a build ran. Its request is removed before the build so no later cycle builds it twice. */
+export function servePendingProjectMapRequests(dataRoot: string, clockMs: () => number = Date.now): boolean {
   const dir = projectMapCacheDir(dataRoot)
   let names: string[]
   try {
     names = fs.readdirSync(dir)
   } catch {
-    return
+    return false
   }
   const now = clockMs()
   const pending: ProjectMapRequest[] = []
@@ -82,15 +82,16 @@ export function servePendingProjectMapRequests(dataRoot: string, clockMs: () => 
   for (const dropped of pending.slice(REQUEST_KEEP)) removeFile(dropped.file)
   const kept = pending.slice(0, REQUEST_KEEP)
   const oldest = kept[kept.length - 1]
-  if (oldest === undefined) return
+  if (oldest === undefined) return false
   pruneSavedProjectMaps(dataRoot, now)
   removeFile(oldest.file)
-  if (!isProjectMapRoot(oldest.root)) return
+  if (!isProjectMapRoot(oldest.root)) return false
   const saved = loadSavedProjectMap(dataRoot, oldest.root)
-  if (saved !== undefined && now - saved.createdAt >= 0 && now - saved.createdAt < PROJECT_MAP_FRESH_MS) return
+  if (saved !== undefined && now - saved.createdAt >= 0 && now - saved.createdAt < PROJECT_MAP_FRESH_MS) return false
   const map = buildProjectMap(oldest.root, { compact: true })
   const text = formatProjectMap(map, map.compact)
   // A failed symbol read is not stored, so the next request builds the map again.
-  if (map.topSymbolsFailed === true) return
+  if (map.topSymbolsFailed === true) return true
   writeSavedProjectMap(dataRoot, oldest.root, { createdAt: clockMs(), text })
+  return true
 }

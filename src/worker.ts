@@ -1483,7 +1483,7 @@ export async function runWorkerLoop(
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
     }
     drainThrottle.sample()
-    const activeDrainSleepMs = processed > 0 ? drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS) : 0
+    let activeDrainSleepMs = processed > 0 ? drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS) : 0
     if (maxRssBytes > 0) {
       const currentRssBytes = rssBytes()
       if (currentRssBytes > maxRssBytes) beginHardRssRetirement(currentRssBytes)
@@ -1531,11 +1531,17 @@ export async function runWorkerLoop(
     } catch {
       // The sweep never throws; a request it left claimed is swept again next cycle.
     }
+    // limit: busy sessions defer a build up to 1 h revisit-when: a busy session reports a stale briefing
     const foregroundBusy = hasRecentForegroundActivity()
-    // One saved map per cycle after the queue work, and only while no foreground turn runs; the rest waits.
-    if (!foregroundBusy) {
+    // One saved map per cycle, only while no foreground turn runs and the CPU is not saturated.
+    if (!foregroundBusy && cpuSaturationGuard.sample().action === 'ok') {
       try {
-        servePendingProjectMapRequests(dir)
+        if (servePendingProjectMapRequests(dir)) {
+          // A built map is work like an indexed batch, so the cycle takes the same rest.
+          processed += 1
+          drainThrottle.sample()
+          activeDrainSleepMs = drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS)
+        }
       } catch {
         // A failed build leaves the saved entry as it was; the next spawn requests it again.
       }
