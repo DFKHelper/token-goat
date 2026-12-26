@@ -1,9 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { backupFile, ensureDirSync, extractErrorMessage, removeFileInScope } from '../util.js';
+import { backupFile, ensureDirSync, extractErrorMessage } from '../util.js';
 import { readUserConfigFile, userConfigText, writeConfigText, writeJsonSettings } from '../util_config.js';
-import { removeCreatedBackups } from './created_configs.js';
+import { recordCreatedBy, removeCreatedBackups, removeCreatedIfEmpty } from './created_configs.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
 import { bundledCliPath } from './mcp_servers_json.js';
 import { installNodePath } from '../process_util.js';
@@ -173,7 +173,7 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
     instrContent = instrContent ? `${instrContent.trimEnd()}\n\n${guidanceBlock}\n` : `${guidanceBlock}\n`;
   }
 
-  writeConfigText(instrPath, instrContent);
+  recordCreatedBy([instrPath], () => writeConfigText(instrPath, instrContent));
 
   return {
     mcpPath,
@@ -244,7 +244,8 @@ function uninstallJetbrainsScoped(options: JetbrainsScopeOptions = {}): boolean 
         if (updated) {
           writeConfigText(instrPath, `${updated}\n`);
         } else {
-          removeFileInScope(instrPath);
+          writeConfigText(instrPath, '');
+          removeCreatedIfEmpty(instrPath);
         }
         uninstalled = true;
       }
