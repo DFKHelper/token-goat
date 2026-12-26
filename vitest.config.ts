@@ -39,7 +39,7 @@ export default defineConfig({
     reporters: ['default', new RetryVisibilityReporter(), ...(isCiRun(process.env) ? [new FileStartReporter()] : [])],
     pool: 'forks',
     minWorkers: 1,
-    // Derived from the machine: the known-stable 4 (Windows) / 6 (Linux, macOS) on anything the size of a CI runner, more only on a machine large enough that the heap exhaustion those numbers protect against cannot recur. Why those numbers and where the bar sits: tests/setup/max-workers.ts.
+    // Derived from the machine: the known-stable 4 (Windows) / 6 (Linux, macOS) on anything the size of a CI runner, 8 on a roomy non-CI Windows workstation, more only on a machine large enough that the heap exhaustion those numbers protect against cannot recur. Why those numbers and where the bar sits: tests/setup/max-workers.ts.
     maxWorkers,
     coverage: {
       provider: 'v8',

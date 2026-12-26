@@ -11,18 +11,23 @@ import { isCiRun } from './ci-run.js'
 
 export const WORKER_CEILING = 12
 export const WORKER_CEILING_WIN32 = 4
+export const WORKER_CEILING_WIN32_ROOMY = 8
+export const ROOMY_WIN32_CPUS = 24
+export const ROOMY_WIN32_MEMORY_GB = 64
 export const ROOMY_CPUS = 16
 export const BUSY_FLOOR_CPUS = 8
 export const ROOMY_MEMORY_GB = 32
 
-// The ceiling rather than something like `cpus - 2` because the bar is already above the ceiling: at the smallest machine that clears it, `cpus - 2` is 14, so a per-core term could never bind and would only read as if it did. 12 is the largest arm measured green here, not an extrapolation. On Windows, process spawning carries high OS overhead and each worker spawns subprocesses, creating process storms and V8 heap exhaustion if scaled to 12. Capped at WORKER_CEILING_WIN32 (4).
+// The ceiling rather than something like `cpus - 2` because the bar is already above the ceiling: at the smallest machine that clears it, `cpus - 2` is 14, so a per-core term could never bind and would only read as if it did. 12 is the largest arm measured green here, not an extrapolation. On Windows, process spawning carries high OS overhead and each worker spawns subprocesses, creating process storms and V8 heap exhaustion if scaled to 12. Windows is capped at WORKER_CEILING_WIN32 (4), or WORKER_CEILING_WIN32_ROOMY (8) on a roomy non-CI machine.
 export function resolveMaxWorkers(platform: string, cpus: number, memoryGb: number, idleCpus?: number): number {
   const envVal = process.env['TOKEN_GOAT_TEST_MAX_WORKERS']
   if (envVal !== undefined && envVal !== '') {
     const parsed = parseInt(envVal, 10)
     if (!Number.isNaN(parsed) && parsed > 0) return parsed
   }
-  const base = platform === 'win32' ? WORKER_CEILING_WIN32 : cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB ? 6 : WORKER_CEILING
+  const roomyWin32 = platform === 'win32' && !isCiRun(process.env) && cpus >= ROOMY_WIN32_CPUS && memoryGb >= ROOMY_WIN32_MEMORY_GB
+  const win32Base = roomyWin32 ? WORKER_CEILING_WIN32_ROOMY : WORKER_CEILING_WIN32
+  const base = platform === 'win32' ? win32Base : cpus < ROOMY_CPUS || memoryGb < ROOMY_MEMORY_GB ? 6 : WORKER_CEILING
   // Hosted Linux and macOS CI runners have 3-4 vCPUs; 6 forks oversubscribe them and stall shards.
   const width = platform === 'darwin' || platform === 'linux' ? Math.min(base, Math.max(2, cpus)) : base
   return narrowToIdle(width, idleCpus, cpus >= BUSY_FLOOR_CPUS ? 2 : 1)
