@@ -115,7 +115,7 @@ function parseNodeBlock(lines: string[], start: number): TraceParseResult | null
   return { block: { frames, exception: header, innermostFirst: true }, nextIndex: i }
 }
 
-const RUST_PANIC_HEADER_RE = /^thread '[^']*'(?: \(\d+\))? panicked at ([^:\r\n]+):(\d+):(\d+):\s*$/
+const RUST_PANIC_HEADER_RE = /^thread '[^']*'(?: \(\d+\))? panicked at (?:'.*', )?([^\r\n]+):(\d+):(\d+):?\s*$/
 const RUST_BACKTRACE_NOTE_RE = /^note: run with `RUST_BACKTRACE=1`/
 const RUST_BACKTRACE_NUM_RE = /^\s*\d+:\s+(.+)$/
 const RUST_BACKTRACE_AT_RE = /^\s+at\s+(.+):(\d+):(\d+)\s*$/
@@ -253,13 +253,15 @@ export function isPathUnderRoot(normalPath: string, normalRoot: string): boolean
 }
 
 // Dependency folders are third-party code even when they sit under the project root.
-const DEPENDENCY_DIR_RE = /(?:^|[\\/])(?:node_modules|\.venv)(?:[\\/]|$)/
+const DEPENDENCY_DIR_RE = /(?:^|[\\/])(?:node_modules|\.venv|\.tox|site-packages|dist-packages)(?:[\\/]|$)|(?:^|[\\/])vendor[\\/]bundle(?:[\\/]|$)/
 
-// A file:/// frame names a local path; a malformed one names nothing we can judge, so it returns null.
+// A file:/// frame names a local path; a malformed one or one with a host (a share) names nothing we can judge, so it returns null.
 function frameLocalPath(framePath: string): string | null {
   if (!framePath.startsWith('file:')) return framePath
   try {
-    return fileURLToPath(framePath)
+    const url = new URL(framePath)
+    if (url.hostname !== '' && url.hostname !== 'localhost') return null
+    return fileURLToPath(url)
   } catch {
     return null
   }
@@ -268,6 +270,7 @@ function frameLocalPath(framePath: string): string | null {
 function isProjectFrame(rawFramePath: string, cwd: string): boolean {
   if (rawFramePath.startsWith('node:')) return false
   if (rawFramePath === '' || rawFramePath === 'Native Method' || rawFramePath === 'Unknown Source') return false
+  if (/^<.+>$/.test(rawFramePath)) return false
   const framePath = frameLocalPath(rawFramePath)
   if (framePath === null || DEPENDENCY_DIR_RE.test(framePath)) return false
   const normalCwd = normalizeDarwinSystemAlias(foldPath(canonicalize(cwd)))
@@ -278,7 +281,6 @@ function isProjectFrame(rawFramePath: string, cwd: string): boolean {
   if (framePath.includes('site-packages') || framePath.includes('lib/python')) return false
   if (framePath.includes('/rustc/')) return false
   if (framePath.includes('.cargo/registry') || framePath.includes('.cargo\\registry')) return false
-  if (/^<.+>$/.test(framePath)) return false
   if (!path.isAbsolute(framePath) && !framePath.startsWith('..')) return true
   return false
 }
@@ -326,7 +328,9 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
   const keepN = opts.keep !== undefined ? requireNonNegativeStrictInt('--keep', opts.keep) : 0
 
   const filtered = blocks.map((b) => {
-    let frames = b.frames.filter((f) => isProjectFrame(f.file, cwd))
+    let frames = b.frames
+      .filter((f) => isProjectFrame(f.file, cwd))
+      .map((f) => ({ ...f, file: frameLocalPath(f.file) ?? f.file }))
     if (keepN > 0 && frames.length > keepN) {
       frames = b.innermostFirst === true ? frames.slice(0, keepN) : frames.slice(frames.length - keepN)
     }

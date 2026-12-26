@@ -1153,6 +1153,106 @@ describe('trace command', () => {
   })
 })
 
+// ── trace frame classification ──────────────────────────────────────────────
+
+describe('trace frame classification', () => {
+  const pyTraceback = (...frames: string[]): string => ['Traceback (most recent call last):', ...frames, 'ValueError: boom'].join('\n')
+  const lineNosOf = (stdout: string): number[] => {
+    const parsed = JSON.parse(stdout) as { tracebacks: Array<{ frames: Array<{ lineNo: number }> }> }
+    return parsed.tracebacks[0]?.frames.map((f) => f.lineNo) ?? []
+  }
+
+  // Third-party folders inside the project root are dependency frames, while a project's own vendor/ source stays a project frame.
+  it('counts venv, site-packages, dist-packages, .tox and vendor/bundle frames under the root as third-party', async () => {
+    const input = pyTraceback(
+      '  File "venv/lib/python3.12/site-packages/requests/api.py", line 4, in get',
+      '  File "app/dist-packages/yaml/__init__.py", line 5, in load',
+      '  File ".tox/py312/lib/tool.py", line 6, in run',
+      '  File "vendor/bundle/gems/rack.py", line 7, in call',
+      '  File "src/vendor/client.py", line 8, in send',
+      '  File "main.py", line 9, in main',
+    )
+    const r = await run(['trace', '--json'], { input, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(lineNosOf(r.stdout)).toEqual([8, 9])
+  })
+
+  // A pseudo-file name such as <string> names no file, so it is never a project frame even under the root.
+  it('does not count <string>, <stdin> or <frozen ...> frames as project frames', async () => {
+    const input = pyTraceback(
+      '  File "<string>", line 1, in <module>',
+      '  File "<stdin>", line 2, in <module>',
+      '  File "<frozen importlib._bootstrap>", line 3, in _call',
+      '  File "main.py", line 9, in main',
+    )
+    const r = await run(['trace', '--json'], { input, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(lineNosOf(r.stdout)).toEqual([9])
+  })
+
+  // Rust panic headers: a drive-letter path in either slash form, a thread id, and the older form that puts the message before the path.
+  it('reads Rust panic headers with a drive-letter path, a thread id, or the message before the path', async () => {
+    const abs = path.join(tmpDir, 'src', 'main.rs')
+    const headers = [
+      `thread 'main' panicked at ${abs}:4:5:`,
+      `thread 'main' panicked at ${abs.replace(/\\/g, '/')}:4:5:`,
+      "thread 'main' (28952) panicked at src/main.rs:4:5:",
+      "thread 'main' panicked at 'explicit panic', src/main.rs:4:5",
+    ]
+    for (const header of headers) {
+      const r = await run(['trace', '--json'], { input: `${header}\nboom\n`, cwd: tmpDir })
+      expect(r.status, r.stderr).toBe(0)
+      expect(lineNosOf(r.stdout), header).toEqual([4])
+    }
+  })
+
+  // A file:/// frame prints as its local path, with percent-escapes decoded, so its symbol can be looked up.
+  it('prints a file:/// frame as its decoded local path', async () => {
+    const abs = path.join(tmpDir, 'dir with space', 'app.mjs')
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    const stack = ['TypeError: boom', `    at main (${pathToFileURL(abs).href}:8:3)`].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string }> }> }
+    expect(parsed.tracebacks[0]?.frames.map((f) => f.file)).toEqual([abs])
+  })
+
+  // A file URL with a host part is never a local path: it is dropped, and the command succeeds without reaching a network path.
+  it('drops a file:// frame that names a host instead of a local path', async () => {
+    const stack = ['TypeError: boom', '    at shared (file://server/share/x.mjs:5:1)', '    at main (main.mjs:8:3)'].join('\n')
+    const r = await run(['trace', '--json'], { input: stack, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    expect(lineNosOf(r.stdout)).toEqual([8])
+  })
+
+  // Pipe UTF-16LE with a byte-order mark through standard input: the same bytes that the file path already decodes.
+  it('decodes a UTF-16LE trace piped through standard input', () => {
+    const text = 'Traceback (most recent call last):\n  File "main.py", line 3, in <module>\n    run()\nValueError: boom\n'
+    const res = spawnSync(process.execPath, [BUNDLE, 'trace', '--json'], {
+      cwd: tmpDir,
+      encoding: 'utf8',
+      timeout: 30000,
+      input: Buffer.from(`\uFEFF${text}`, 'utf16le'),
+    })
+    expect(res.status, res.stderr).toBe(0)
+    const parsed = JSON.parse(res.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'main.py', lineNo: 3 }])
+    expect(parsed.tracebacks[0]?.exception).toBe('ValueError: boom')
+  })
+
+  // logfold reads the same decoded text from standard input, so a UTF-16LE log piped in folds like its UTF-8 twin.
+  it('folds a UTF-16LE log piped through standard input', () => {
+    const res = spawnSync(process.execPath, [BUNDLE, 'logfold'], {
+      cwd: tmpDir,
+      encoding: 'utf8',
+      timeout: 30000,
+      input: Buffer.from('\uFEFFsame line\nsame line\n', 'utf16le'),
+    })
+    expect(res.status, res.stderr).toBe(0)
+    expect(res.stdout).toBe('same line  (x2)\n')
+  })
+})
+
 // ── logfold ─────────────────────────────────────────────────────────────────
 
 describe('logfold command', () => {
