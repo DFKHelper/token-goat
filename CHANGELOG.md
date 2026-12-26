@@ -7,6 +7,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - **`diff` and `log` at a revision, and the path they print, answer the same when the project is reached through a junction, a directory symlink or a short name.** Before, the file was read as absent at the revision, and the path printed in full. A file that really is absent at the revision still gets the "does not exist" answer with exit 1, and a file that is itself a link pointing outside the project now gets that answer too.
+- **`note-add`, `replace` and `insert-section` no longer hang when the file they are given is a named pipe (FIFO) or socket.** `replace` and `insert-section` now refuse it with the same special-file error `write-file` gives.
 - **`trace` lists two Rust panics printed back to back as two blocks.** A panic message ends at the next panic header, and a multi-line message stays whole. Output for a single Rust panic is unchanged.
 - **A frame below a drive root or `/` counts as a project frame.** Paths under `C:\` or `/` are now inside that root, and a sibling such as `C:\proj2` is still outside `C:\proj`.
 - **A search that matches only inside a Read-denied file prints what a search that matches nothing prints.** The symbol and heading channels no longer name the denied file on stderr for a free-text match; denied and allowed results are otherwise unchanged.

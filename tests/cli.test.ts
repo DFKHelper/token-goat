@@ -1575,6 +1575,21 @@ describe('token-goat CLI', () => {
     }
   })
 
+  it.skipIf(process.platform === 'win32')('replace and insert-section refuse a FIFO target instead of blocking on it', async function () {
+    const fifo = path.join(os.tmpdir(), `tg-rep-fifo-${Date.now()}`)
+    execSync(`mkfifo ${fifo}`)
+    try {
+      const rep = await run(['replace', fifo, '--old-b64', Buffer.from('a').toString('base64'), '--new-b64', Buffer.from('b').toString('base64')])
+      expect(rep.status).toBe(1)
+      expect(rep.stderr).toContain('special file')
+      const ins = await run(['insert-section', fifo, '--after', 'Intro', '--content-b64', Buffer.from('x\n').toString('base64')])
+      expect(ins.status).toBe(1)
+      expect(ins.stderr).toContain('special file')
+    } finally {
+      fs.rmSync(fifo, { force: true })
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('write-file writes through a symlink at dest and keeps the link', async function () {
     const tmpDir = os.tmpdir()
     const target = path.join(tmpDir, `tg-wf-target-${Date.now()}.txt`)

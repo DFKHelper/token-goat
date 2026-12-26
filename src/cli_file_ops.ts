@@ -113,6 +113,14 @@ const WIN_RESERVED = new Set([
   'CONIN$','CONOUT$',
 ])
 
+/** A FIFO or socket target is refused before the command reads it: a read with no writer on the other end blocks forever. A missing file passes through to the read, which reports it. */
+function refuseSpecialTarget(file: string): void {
+  const st = fs.statSync(file, { throwIfNoEntry: false })
+  if (st !== undefined && (st.isFIFO() || st.isSocket())) {
+    throw new CliError(`target file ${echoedValue(file)} is a special file (FIFO or socket) — only regular files are supported`)
+  }
+}
+
 function validateWritablePath(dest: string, label: string): void {
   if (!dest || !dest.trim()) {
     throw new CliError(`${label} path cannot be empty`)
@@ -652,6 +660,7 @@ export function cmdReplace(file: string, opts: { oldFrom?: string; newFrom?: str
   // Refused before any read: the not-found diff and the heading listing both print the file's own text.
   assertReadAllowed(file)
   validateWritablePath(file, 'target file')
+  refuseSpecialTarget(file)
 
   // Stat before the read so the stale-write check also covers a write landing between the two.
   let preWriteStat: fs.Stats | undefined
@@ -767,6 +776,7 @@ export function cmdInsertSection(file: string, opts: { after: string; contentFro
   // Refused before any read: the not-found diff and the heading listing both print the file's own text.
   assertReadAllowed(file)
   validateWritablePath(file, 'target file')
+  refuseSpecialTarget(file)
 
   const usingFrom = opts.contentFrom !== undefined
   const usingB64 = opts.contentB64 !== undefined
