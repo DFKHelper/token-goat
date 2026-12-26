@@ -1,6 +1,7 @@
 {
  "schema": 1,
  "distractors": 150,
+ "corpus_commit": "bde74eecc3fdce950749626263983c4ead95f1fd",
  "arms": {
   "fused": {
    "id-process-dirty-batch": 9,

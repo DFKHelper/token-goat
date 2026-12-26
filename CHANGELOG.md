@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **The retrieval gate scores its labelled files from the commit `evals/retrieval/baseline.json` pins, so an unrelated edit to a labelled file no longer moves the gate.** A pinned commit missing from the clone stops the gate and prints the `git fetch` command; a ranking fault in the code under test still fails it, but the golden queries are still read from the checkout.
 - **The index worker handles at most 100 queued files per drain cycle, so its memory no longer climbs toward about 1 GiB on a large backlog.** A cycle that leaves files queued takes the next one without the poll wait, and the duty-cycle rest still applies, so a backlog indexes about a fifth slower than before.
 - **Each deliberate worker stop writes one log line naming its reason and pid, and the RSS handoff limit is reported by `token-goat doctor`.** When the worker stops at the RSS handoff limit with files still queued, the dirty-queue check says indexing is paused, until when automatic restarts wait, and that `token-goat worker start` restarts it now.
 - **`diff` and `log` at a revision, and the path they print, answer the same when the project is reached through a junction, a directory symlink or a short name.** Before, the file was read as absent at the revision, and the path printed in full. A file that really is absent at the revision still gets the "does not exist" answer with exit 1, and a file that is itself a link pointing outside the project now gets that answer too.
