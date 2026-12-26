@@ -4,6 +4,8 @@ import * as path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 // Importing relay registers every hook module (including hooks_agent_spawn) for its side effects, so runHook dispatches through the real production registry.
 import { buildEvent } from '../src/relay.js'
+import { dataDir } from '../src/constants.js'
+import { writeSavedProjectMap } from '../src/project_map_briefing.js'
 import { runHook } from '../src/hook_registry.js'
 import { normalizePayload } from '../src/hooks_cli.js'
 import { wasHintShown } from '../src/session.js'
@@ -63,6 +65,11 @@ function runSubagent(eventName: 'pre_tool_use' | 'post_tool_use', sid: string, c
   return buildEvent(eventName, normalizePayload(payload, 'vscode'))
 }
 
+/** A spawn serves a saved map and never builds one, so both folders get an entry: the workspace the payload names and the directory the hook started in. */
+function saveMaps(): void {
+  for (const dir of [workspace, process.cwd()]) writeSavedProjectMap(dataDir(), dir, { createdAt: Date.now(), text: `# Project map: ${path.basename(dir)}` })
+}
+
 describe('runSubagent on VS Code', () => {
   it('gets no unrestricted-spawn advisory, and burns no hint budget, even with a restricted roster present', async () => {
     const agentsDir = path.join(os.homedir(), '.claude', 'agents')
@@ -76,6 +83,7 @@ describe('runSubagent on VS Code', () => {
   })
 
   it('maps the workspace folder the payload names, not the directory the hook was started in', async () => {
+    saveMaps()
     const result = await runHook(runSubagent('pre_tool_use', `vscode-brief-${Math.random().toString(36).slice(2)}`, workspace))
     expect(result.hookType).toBe('rewriteInput')
     const prompt = (result as { updatedInput: Record<string, unknown> }).updatedInput['prompt'] as string
@@ -84,6 +92,7 @@ describe('runSubagent on VS Code', () => {
   })
 
   it('leaves the map out when no workspace folder is open, instead of walking the directory the hook started in', async () => {
+    saveMaps()
     const result = await runHook(runSubagent('pre_tool_use', `vscode-nofolder-${Math.random().toString(36).slice(2)}`, undefined))
     expect(result.hookType).toBe('rewriteInput')
     const prompt = (result as { updatedInput: Record<string, unknown> }).updatedInput['prompt'] as string
