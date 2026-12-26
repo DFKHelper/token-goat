@@ -344,6 +344,14 @@ export function isWorkerRunning(dir: string = dataDir()): boolean {
   }
 }
 
+/** Could a worker still run for `dir` by pid identity, not heartbeat? Unreadable identity counts. */
+export function workerIdentityUnsettled(dir: string = dataDir()): boolean {
+  const pid = readPidFile(dir)
+  if (pid === null) return false
+  const identity = judgeDaemonIdentity(pid, {}, readInstallIdOrNull(dir))
+  return identity === 'ours' || identity === 'unknown'
+}
+
 /** Absolute path to the auto-heal rate-limit marker for `dir`. */
 function workerHealthCheckMarkerPath(dir: string): string {
   return path.join(dir, 'worker-healthcheck.marker')

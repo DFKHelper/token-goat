@@ -27,7 +27,7 @@ import { installNeovim, isNeovimInstalled, uninstallNeovim } from './bridges/neo
 import { installAider, isAiderInstalled, uninstallAider } from './bridges/aider_install.js'
 import { detectEcosystems } from './bridges/detect_ecosystems.js'
 import { VSCODE_CLAUDE_HOOKS_RESTORED_NOTE, VSCODE_CLAUDE_HOOKS_TURNED_OFF_NOTE, VSCODE_DOUBLE_FIRE_NOTE, VSCODE_PROJECT_SCOPE_COVERAGE_NOTE, VSCODE_USER_SCOPE_MIGRATED_NOTE, VSCODE_USER_SCOPE_MULTIROOT_NOTE } from './cli_doctor_platforms.js'
-import { isWorkerRunning } from './worker_lifecycle.js'
+import { isWorkerRunning, workerIdentityUnsettled } from './worker_lifecycle.js'
 import { queryServers } from './hook_client.js'
 import { installVerificationNotice } from './bridges_status.js'
 import type { HarnessName } from './bridges/types.js'
@@ -864,8 +864,9 @@ export function leftoverIntegrations(opts: {
 export async function runPurge(): Promise<number> {
   // A resident hook server holds nothing open between requests, but one mid-request would recreate what this deletes.
   await queryServers('stop')
-  if (isWorkerRunning()) {
-    err(formatCommandError('the background worker is running, so --purge would delete files it is about to rewrite. Run `token-goat worker stop` first.'))
+  // Unknown is not dead: a pid whose process cannot be identified refuses too.
+  if (isWorkerRunning() || workerIdentityUnsettled()) {
+    err(formatCommandError('the background worker is running or cannot be identified, so --purge would delete files it is about to rewrite. Run `token-goat worker stop` first.'))
     return 1
   }
   const result = purgeDataDirectories()
