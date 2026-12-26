@@ -108,9 +108,49 @@ export function formatTable(entries) {
   return entries.map((e) => `${String(e.ms).padStart(8)}ms  ${e.file}  (${e.detail})`).join('\n')
 }
 
+const SHARD_PLATFORMS = ['linux', 'win32', 'darwin']
+
+/** @returns {string} the log without its GitHub timestamp prefixes, so FILE_LINE matches again */
+export function stripLogTimestamps(text) {
+  return text.replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /gm, '')
+}
+
+/** @returns {void} sets one platform's seconds (files of a second or more) in the table */
+export function writeShardSeconds(file, platform, entries) {
+  let data = {}
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+  } catch {
+    // an absent or damaged table starts again from this run
+  }
+  const kept = entries.filter((e) => e.ms >= 1000).sort((a, b) => compareCodeUnits(a.file, b.file))
+  data[platform] = Object.fromEntries(kept.map((e) => [e.file, Math.round(e.ms / 100) / 10]))
+  mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, `${JSON.stringify(data, null, 1)}\n`)
+  renameSync(tmp, file)
+}
+
 const isMain = isMainModule(import.meta.url)
 if (isMain) {
   const args = process.argv.slice(2)
+  const shardAt = args.indexOf('--shard-table')
+  if (shardAt >= 0) {
+    const [table, platform, ...logs] = args.slice(shardAt + 1)
+    if (!table || !SHARD_PLATFORMS.includes(platform) || logs.length === 0) {
+      process.stderr.write('usage: node scripts/test-durations.mjs --shard-table TABLE linux|win32|darwin LOG...\n')
+      process.exit(2)
+    }
+    const entries = parseDurations(logs.map((log) => stripLogTimestamps(readFileSync(log, 'utf8'))).join('\n'))
+    if (entries.length === 0) {
+      process.stderr.write('no per-file timings in the logs; the table is unchanged\n')
+      process.exit(1)
+    }
+    writeShardSeconds(table, platform, entries)
+    process.stdout.write(`wrote ${entries.filter((e) => e.ms >= 1000).length} file(s) for ${platform} to ${table}\n`)
+    process.exit(0)
+  }
   const topAt = args.indexOf('--top')
   const top = topAt >= 0 ? Number(args[topAt + 1]) : 20
   const failedOnly = args.includes('--failed')

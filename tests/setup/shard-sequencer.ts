@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BaseSequencer, type TestSpecification } from 'vitest/node'
 
-// Refresh the neighbour table from CI logs: node scripts/test-durations.mjs --shard-table tests/setup/shard-seconds.json <linux|win32|darwin> <log...> Weight of a file the table does not list; under one second, so every listed file outweighs it.
+// Refresh shard-seconds.json: node scripts/test-durations.mjs --shard-table TABLE linux|win32|darwin LOG...
 export const DEFAULT_SECONDS = 0.5
 export const SECONDS_TABLE_PATH = fileURLToPath(new URL('./shard-seconds.json', import.meta.url))
 
