@@ -26,14 +26,20 @@ let listings = 0
 /** How many process listings this helper has taken: a run that ends normally takes none, so a test can assert that by comparing the count before and after. */
 export const ownedListingCount = (): number => listings
 
-// Read from /proc where it exists, as the reaper does, and from `ps -E` elsewhere. The listing shell is started without the run's token in its environment, so it never matches itself.
+// Read from /proc where it exists, as the reaper does, and from `ps -E` elsewhere. The needle is composed inside the listing shell from the bare token: `ps -E` reports this shell's own argv, so a whole `OWNER=token` word handed to it would match the listing itself (and each forked loop of it).
 const OWNED_PIDS_SCRIPT = [
+  `needle="${OWNER_VAR}=$1"`,
   'if [ -r /proc/self/environ ]; then',
-  '  for f in $(grep -lzxF -e "$1" /proc/[0-9]*/environ 2>/dev/null); do p=${f#/proc/}; echo "${p%/environ}"; done',
+  '  for f in $(grep -lzxF -e "$needle" /proc/[0-9]*/environ 2>/dev/null); do p=${f#/proc/}; echo "${p%/environ}"; done',
   'else',
-  '  ps -wwAE -o pid= -o command= | while read -r p rest; do case " $rest " in *" $1 "*) echo "$p" ;; esac; done',
+  '  ps -wwAE -o pid= -o command= | while read -r p rest; do case " $rest " in *" $needle "*) echo "$p" ;; esac; done',
   'fi',
 ].join('\n')
+
+/** The argv of the listing shell: the bare token, never the `OWNER=token` word, which `ps` would report as this shell's own command line. */
+export function ownedListingArgs(token: string): string[] {
+  return ['-c', OWNED_PIDS_SCRIPT, 'owned-pids', token]
+}
 
 // One line per pid: parent, CPU ticks (utime + stime), start ticks and command line from /proc; ps where /proc is absent.
 const EVIDENCE_SCRIPT = [
@@ -49,7 +55,7 @@ const EVIDENCE_SCRIPT = [
 
 /** The pids on this host whose environment carries `TG_SHARGV_OWNER=token`. Throws when the listing fails, so a failed listing never reads as "nothing left". */
 export function ownedPids(shell: string, token: string): number[] {
-  const r = spawnSync(shell, ['-c', OWNED_PIDS_SCRIPT, 'owned-pids', `${OWNER_VAR}=${token}`], { encoding: 'utf8', timeout: LISTING_TIMEOUT_MS, windowsHide: true })
+  const r = spawnSync(shell, ownedListingArgs(token), { encoding: 'utf8', timeout: LISTING_TIMEOUT_MS, windowsHide: true })
   if (r.error || r.status !== 0) throw new Error(`the owned-process listing failed: ${r.error ? r.error.message : r.stderr}`)
   return r.stdout
     .split('\n')
