@@ -10,7 +10,7 @@ import { resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import { countNoun, decodeSource, foldPath, requireNonNegativeStrictInt } from './util.js'
 import { filteredSubject } from './filter_notice.js'
-import { assertReadAllowed } from './read_deny.js'
+import { assertReadAllowed, ReadDeniedError } from './read_deny.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 
 interface TraceFrame {
@@ -305,8 +305,30 @@ function resolveFrameSymbol(frame: TraceFrame, projectRoot: string): { key: stri
   }
 }
 
-function formatFrameBody(frame: TraceFrame, projectRoot: string, seen: Map<string, boolean>): string[] {
-  const resolved = resolveFrameSymbol(frame, projectRoot)
+type ResolvedFrame = NonNullable<ReturnType<typeof resolveFrameSymbol>>
+
+// Body lookups of one trace: a host-denied file is tallied, so one denied frame never hides the other frames.
+interface BodyTally {
+  resolved: number
+  denied: ReadDeniedError[]
+}
+
+// A frame's enclosing symbol, or null when none encloses it, or 'denied' when the host denies its file.
+function lookupFrameBody(frame: TraceFrame, projectRoot: string, tally: BodyTally): ResolvedFrame | null | 'denied' {
+  try {
+    const resolved = resolveFrameSymbol(frame, projectRoot)
+    if (resolved !== null) tally.resolved++
+    return resolved
+  } catch (err) {
+    if (!(err instanceof ReadDeniedError)) throw err
+    tally.denied.push(err)
+    return 'denied'
+  }
+}
+
+function formatFrameBody(frame: TraceFrame, projectRoot: string, seen: Map<string, boolean>, tally: BodyTally): string[] {
+  const resolved = lookupFrameBody(frame, projectRoot, tally)
+  if (resolved === 'denied') return [`    # body: the host denies reading ${echoedValue(frame.file)}`]
   if (resolved === null) {
     return [`    # body: No symbols enclosing line ${frame.lineNo} in ${echoedValue(frame.file)}`]
   }
@@ -351,10 +373,12 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
       return
     }
     const seenJson = new Map<string, boolean>()
+    const jsonTally: BodyTally = { resolved: 0, denied: [] }
     const withBodies = filtered.map((b) => ({
       ...b,
       frames: b.frames.map((f) => {
-        const resolved = resolveFrameSymbol(f, cwd)
+        const resolved = lookupFrameBody(f, cwd, jsonTally)
+        if (resolved === 'denied') return { ...f, bodyDenied: true }
         if (resolved === null) return { ...f }
         if (seenJson.has(resolved.key)) {
           return { ...f, bodyDuplicateOf: resolved.key }
@@ -367,11 +391,14 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
         }
       }),
     }))
+    const [firstDenial] = jsonTally.denied
+    if (firstDenial !== undefined && jsonTally.resolved === 0) throw firstDenial
     process.stdout.write(redactReadJson({ tracebacks: withBodies }) + '\n')
     return
   }
 
   const seenBodies = new Map<string, boolean>()
+  const bodyTally: BodyTally = { resolved: 0, denied: [] }
 
   for (const [blockIndex, block] of filtered.entries()) {
     process.stdout.write('Traceback (most recent call last):\n')
@@ -384,7 +411,7 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
       process.stdout.write(`  File "${displaySafeText(f.file)}", line ${f.lineNo}, in ${displaySafeText(f.func)}\n`)
       if (f.context) process.stdout.write(`    ${displaySafeText(f.context)}\n`)
       if (opts.bodies === true) {
-        for (const line of formatFrameBody(f, cwd, seenBodies)) process.stdout.write(`${line}\n`)
+        for (const line of formatFrameBody(f, cwd, seenBodies, bodyTally)) process.stdout.write(`${line}\n`)
       }
     }
     if (block.frames.length === 0) {
@@ -394,4 +421,7 @@ export function cmdTrace(src: string | undefined, opts: { keep?: string; json?: 
     if (block.exception) process.stdout.write(`${displaySafeText(block.exception)}\n`)
     process.stdout.write('\n')
   }
+  // Only a trace in which every body was denied fails, as it did before denials were shown per frame.
+  const [firstDenial] = bodyTally.denied
+  if (firstDenial !== undefined && bodyTally.resolved === 0) throw firstDenial
 }

@@ -1,5 +1,5 @@
 /** End-to-end regression for `token-goat trace --bodies` (feature-queue #314): resolving each traceback frame's file:line to its enclosing symbol and inlining the body. Drives the REAL registered command function (`cmdTrace`, exported from text_commands.ts and the exact function cli.ts's `trace` command wires up via `guard(() => cmdTrace(src, opts))`) against a real, unmocked index built with `indexFileSync` (parser.ts) -- the same pipeline `read_commands_stale_self_heal_e2e.test.ts` uses for its real-DB, no-injected-callback coverage. This is deliberately NOT a test of resolveFrameSymbol/formatFrameBody in isolation: calling cmdTrace itself is what proves the CLI's actual default path (querySymbols + enclosingSymbol from graph_commands.ts, resolveBody from read_commands.ts) resolves and formats bodies correctly, matching this codebase's "test the real registered path" discipline. */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
+import { ReadDeniedError } from '../src/read_deny.js'
 import { cmdTrace } from '../src/text_commands.js'
 
 function captureStdout(fn: () => void): string {
@@ -166,5 +167,78 @@ describe('trace --bodies', () => {
     // Must point back at the exact first-occurrence symbol (file::name), not just be present -- a wrong/garbled reference would silently break any consumer trying to resolve it.
     expect(frames[1]?.bodyDuplicateOf).toBe(`${normalizePath(modA)}::helperF9k`)
     expect(frames[1]?.body).toBeUndefined()
+  })
+})
+
+describe('trace --bodies with a file the host denies', () => {
+  // Frames: the denied file first, then an allowed file, so a per-frame throw would hide the allowed body.
+  function setup(): { tb: string; allowed: string; denied: string } {
+    const allowed = join(root, 'mod_h9k.py')
+    const denied = join(root, 'denied_h9k.py')
+    writeFileSync(allowed, 'def helperH9k():\n    x = 1\n    return x\n')
+    writeFileSync(denied, 'def secretH9k():\n    token = 1\n    return token\n')
+    mkdirSync(join(root, '.claude'), { recursive: true })
+    writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Read(denied_h9k.py)'] } }))
+    indexFileSync(normalizePath(allowed))
+    indexFileSync(normalizePath(denied))
+    const tb = writeTraceback([
+      'Traceback (most recent call last):',
+      `  File "${denied}", line 3, in secretH9k`,
+      '    return token',
+      `  File "${allowed}", line 3, in helperH9k`,
+      '    return x',
+      'ValueError: bad input',
+    ])
+    return { tb, allowed, denied }
+  }
+
+  it('prints the allowed frame body and a denial line for the denied frame, without its text', () => {
+    const { tb } = setup()
+    let out = ''
+    expect(() => {
+      out = captureStdout(() => cmdTrace(tb, { bodies: true }))
+    }).not.toThrow()
+    expect(out).toContain('def helperH9k():')
+    expect(out).toContain('denies reading')
+    expect(out).not.toContain('# body: secretH9k')
+    expect(out).not.toContain('def secretH9k')
+    expect(out).not.toContain('token = 1')
+  })
+
+  it('still throws ReadDeniedError when every frame with a body is denied', () => {
+    const { tb, denied } = setup()
+    const lines = [
+      'Traceback (most recent call last):',
+      `  File "${denied}", line 3, in secretH9k`,
+      '    return token',
+      'ValueError: bad input',
+    ]
+    writeFileSync(tb, lines.join('\n') + '\n')
+    let out = ''
+    expect(() => {
+      out = captureStdout(() => cmdTrace(tb, { bodies: true }))
+    }).toThrow(ReadDeniedError)
+    expect(out).not.toContain('token = 1')
+  })
+
+  it('leaves the plain trace without bodies unchanged for a denied frame', () => {
+    const { tb } = setup()
+    let out = ''
+    expect(() => {
+      out = captureStdout(() => cmdTrace(tb, {}))
+    }).not.toThrow()
+    expect(out).toContain('secretH9k')
+    expect(out).not.toContain('# body:')
+  })
+
+  it('marks a denied frame in --json --bodies output and keeps the allowed body', () => {
+    const { tb } = setup()
+    const out = captureStdout(() => cmdTrace(tb, { bodies: true, json: true }))
+    const parsed = JSON.parse(out) as { tracebacks: Array<{ frames: Array<{ body?: string; bodyDenied?: boolean }> }> }
+    const frames = parsed.tracebacks[0]?.frames ?? []
+    expect(frames[0]?.bodyDenied).toBe(true)
+    expect(frames[0]?.body).toBeUndefined()
+    expect(frames[1]?.body).toContain('def helperH9k():')
+    expect(out).not.toContain('token = 1')
   })
 })
