@@ -273,21 +273,49 @@ function computeLineStartQuoteStates(content: string, syntax: CommentSyntax): Qu
 /** True when `index` (an offset into `text`) falls inside an opening quoted string, tracking state across line boundaries via `lineStates` (see `computeLineStartQuoteStates`) rather than always assuming "not inside a string" at the start of each line - a multi-line string (e.g. a JS template literal or a Python triple-quoted string) that opened on an earlier line is still open on this one. A comment-like sequence (`//`, `#`, `--`) that only appears inside a string's actual content — a URL such as `https://example.com` or a CSS hex color like `#fff` — is left untouched instead of being misread as a real comment opener. */
 function isInsideStringLiteral(text: string, index: number, lineStates: QuoteState[]): boolean {
   const lineStart = text.lastIndexOf('\n', index - 1) + 1
-  const lineNum = text.slice(0, lineStart).split('\n').length - 1
+  const lineNum = lineNumberOf(text, lineStart)
   const startState = lineStates[lineNum] ?? { open: null }
   const state = advanceQuoteState(text, lineStart, index, { ...startState })
   return state.open !== null
 }
 
-/** Applies a line-comment regex, skipping any match that starts inside a string literal. */
-function stripLineComments(content: string, pattern: RegExp, lineStates: QuoteState[], skip: Spans = []): string {
+/** Newline offsets of the last text asked about, so a scan of many matches costs a binary search each rather than a re-split of the file. */
+let newlineIndex: { text: string; offsets: number[] } | null = null
+
+/** Zero-based line number of `index`: the count of newlines before it. */
+function lineNumberOf(text: string, index: number): number {
+  let cache = newlineIndex
+  if (cache === null || cache.text !== text) {
+    const offsets: number[] = []
+    for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) offsets.push(i)
+    cache = { text, offsets }
+    newlineIndex = cache
+  }
+  const at = firstAtOrAfter(cache.offsets, index)
+  return at === -1 ? cache.offsets.length : at
+}
+
+/** Index of the first element of the sorted `values` that is at least `pos`, or -1 when none is. */
+function firstAtOrAfter(values: readonly number[], pos: number): number {
+  let lo = 0
+  let hi = values.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (values[mid]! < pos) lo = mid + 1
+    else hi = mid
+  }
+  return lo < values.length ? lo : -1
+}
+
+/** Applies a line-comment regex, skipping any match that starts inside a string literal. A null `lineStates` means the literal scanner already marked every string span in `skip`. */
+function stripLineComments(content: string, pattern: RegExp, lineStates: QuoteState[] | null, skip: Spans = []): string {
   // A match that starts inside a string resumes one character on, so a real comment later on its line still matches. Only the module's global constants reach here: a non-global pattern would never advance and loop forever.
   if (!pattern.global) throw new Error('stripLineComments needs a global pattern')
   pattern.lastIndex = 0
   let out = ''
   let last = 0
   for (let m = pattern.exec(content); m !== null; m = pattern.exec(content)) {
-    if (isInsideStringLiteral(content, m.index, lineStates) || inSpans(skip, m.index)) {
+    if ((lineStates !== null && isInsideStringLiteral(content, m.index, lineStates)) || inSpans(skip, m.index)) {
       pattern.lastIndex = m.index + 1
       continue
     }
@@ -297,11 +325,25 @@ function stripLineComments(content: string, pattern: RegExp, lineStates: QuoteSt
   return out + content.slice(last)
 }
 
-/** Lua: `--[[ ]]` comments go (newlines kept), `[[ ]]` long strings stay, `--` comments go. */
-const LUA_BRACKET_OR_COMMENT_RE = /([ \t]*--\[(=*)\[[\s\S]*?\]\2\])|(\[(=*)\[[\s\S]*?\]\4\])|[ \t]*--[^\r\n]*/g
+/** Lua: `--[[ ]]` comments go (newlines kept), `[[ ]]` long strings stay, `--` comments go. An unclosed `--[[` is a line comment and an unclosed `[[` is text. */
+const LUA_LONG_OR_COMMENT_RE = /[ \t]*--\[(=*)\[|\[(=*)\[|[ \t]*--[^\r\n]*/g
+const LUA_LINE_COMMENT_RE = /[ \t]*--[^\r\n]*/y
+
+/** Offset just past the `]eq]` closing a long bracket opened before `from`, or -1. `misses` keeps the first `from` that found no closer per level, so a later search that starts at or after it is answered without rescanning. */
+function luaLongCloseEnd(content: string, eq: string, from: number, misses: Map<string, number>): number {
+  const missFrom = misses.get(eq)
+  if (missFrom !== undefined && from >= missFrom) return -1
+  const at = content.indexOf(`]${eq}]`, from)
+  if (at === -1) {
+    misses.set(eq, from)
+    return -1
+  }
+  return at + eq.length + 2
+}
 
 function stripLuaComments(content: string, lineStates: QuoteState[]): string {
-  const re = new RegExp(LUA_BRACKET_OR_COMMENT_RE)
+  const re = new RegExp(LUA_LONG_OR_COMMENT_RE)
+  const misses = new Map<string, number>()
   let out = ''
   let last = 0
   for (let m = re.exec(content); m !== null; m = re.exec(content)) {
@@ -309,32 +351,115 @@ function stripLuaComments(content: string, lineStates: QuoteState[]): string {
       re.lastIndex = m.index + 1
       continue
     }
+    if (m[2] !== undefined) {
+      // A long string keeps its text, so only the scan moves past it.
+      const end = luaLongCloseEnd(content, m[2], re.lastIndex, misses)
+      re.lastIndex = end === -1 ? m.index + 1 : end
+      continue
+    }
+    const blockEnd = m[1] === undefined ? -1 : luaLongCloseEnd(content, m[1], re.lastIndex, misses)
     out += content.slice(last, m.index)
-    if (m[3] !== undefined) out += m[0]
-    else if (m[1] !== undefined) out += '\n'.repeat(m[0].split('\n').length - 1)
-    last = m.index + m[0].length
+    if (blockEnd !== -1) {
+      out += '\n'.repeat(content.slice(m.index, blockEnd).split('\n').length - 1)
+      last = blockEnd
+    } else {
+      LUA_LINE_COMMENT_RE.lastIndex = m.index
+      LUA_LINE_COMMENT_RE.exec(content)
+      last = LUA_LINE_COMMENT_RE.lastIndex
+    }
+    re.lastIndex = last
   }
   return out + content.slice(last)
 }
 
-/** Literal forms whose `#` is text: Nix `''` strings, Ruby heredocs, Perl regex literals. */
-const NIX_INDENTED_STRING_RE = /''[\s\S]*?''/g
-// limit: a heredoc with code after its tag on the opener line is not masked; revisit-when: a packed Ruby file shows one.
-const RUBY_HEREDOC_RE = /<<[~-]?(['"]?)([A-Z_]\w*)\1[ \t]*\n[\s\S]*?\n[ \t]*\2\b/g
-const PERL_REGEX_RE = /(?:\bm|\bqr|=~\s*)\/(?:\\.|[^/\\\n])*\//g
+/** Literal text where `#` is not a comment: Nix `''` and `"` strings, Ruby heredocs and quoted strings, Perl regex and quoted literals. Each scanner consumes comments and quoted text in order, so an opener inside them is never seen. */
+const NIX_SCAN_RE = /#[^\n]*|"(?:\\[\s\S]|[^"\\])*"|''/g
+const RUBY_SCAN_RE = /#[^\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|<<[~-]?(['"`]?)([A-Za-z_]\w*)\1/g
+const PERL_SCAN_RE = /(?<![\w$])#[^\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?:\bm|\bqr|=~\s*)\/(?:\\.|[^/\\\n])*\//g
 
-function literalSpans(content: string, pattern: RegExp): Array<[number, number]> {
+/** End offset of the Nix indented string opened at `open`; `''$`, `'''` and `''\` are escapes inside it. Returns -1 when it never closes. */
+function nixStringEnd(content: string, open: number): number {
+  let i = open + 2
+  for (;;) {
+    const q = content.indexOf("''", i)
+    if (q === -1) return -1
+    const next = content[q + 2]
+    if (next === "'" || next === '$' || next === '\\') {
+      i = q + 3
+      continue
+    }
+    return q + 2
+  }
+}
+
+function nixLiteralSpans(content: string): Spans {
   const spans: Array<[number, number]> = []
-  pattern.lastIndex = 0
-  for (let m = pattern.exec(content); m !== null; m = pattern.exec(content)) spans.push([m.index, m.index + m[0].length])
+  const re = new RegExp(NIX_SCAN_RE)
+  for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+    if (m[0] === "''") {
+      const end = nixStringEnd(content, m.index)
+      if (end === -1) break
+      spans.push([m.index, end])
+      re.lastIndex = end
+    } else if (!m[0].startsWith('#')) {
+      spans.push([m.index, m.index + m[0].length])
+    }
+  }
   return spans
 }
 
-function hashLiteralSpans(content: string, ext: string): Spans {
-  if (ext === '.nix') return literalSpans(content, NIX_INDENTED_STRING_RE)
-  if (ext === '.rb') return literalSpans(content, RUBY_HEREDOC_RE)
-  if (ext === '.pl' || ext === '.pm') return literalSpans(content, PERL_REGEX_RE)
-  return []
+/** Start offset of each line's first word, keyed by that word, so a heredoc terminator is found in one pass over the lines rather than a rescan per opener. */
+function lineWordStarts(content: string): Map<string, number[]> {
+  const words = new Map<string, number[]>()
+  const re = /^[ \t]*([A-Za-z_]\w*)/gm
+  for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+    const word = m[1]!
+    const start = m.index + m[0].length - word.length
+    const starts = words.get(word)
+    if (starts === undefined) words.set(word, [start])
+    else starts.push(start)
+  }
+  return words
+}
+
+/** A heredoc body runs from the line after its opener (code after the tag is allowed) to the end of its terminator word, which may be indented and may end in CRLF. */
+function rubyLiteralSpans(content: string): Spans {
+  const spans: Array<[number, number]> = []
+  const words = lineWordStarts(content)
+  const re = new RegExp(RUBY_SCAN_RE)
+  for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+    const tag = m[2]
+    if (tag === undefined) {
+      if (!m[0].startsWith('#')) spans.push([m.index, m.index + m[0].length])
+      continue
+    }
+    const eol = content.indexOf('\n', m.index + m[0].length)
+    if (eol === -1) break
+    const starts = words.get(tag) ?? []
+    const at = firstAtOrAfter(starts, eol + 1)
+    if (at === -1) continue
+    const end = starts[at]! + tag.length
+    spans.push([eol + 1, end])
+    re.lastIndex = end
+  }
+  return spans
+}
+
+function perlLiteralSpans(content: string): Spans {
+  const spans: Array<[number, number]> = []
+  const re = new RegExp(PERL_SCAN_RE)
+  for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+    if (!m[0].startsWith('#')) spans.push([m.index, m.index + m[0].length])
+  }
+  return spans
+}
+
+/** Literal spans for the `#`-comment languages that have literal forms, or null for the rest. */
+function hashLiteralSpans(content: string, ext: string): Spans | null {
+  if (ext === '.nix') return nixLiteralSpans(content)
+  if (ext === '.rb') return rubyLiteralSpans(content)
+  if (ext === '.pl' || ext === '.pm') return perlLiteralSpans(content)
+  return null
 }
 
 /** Sorted, non-overlapping character ranges that a comment match may not start inside. */
@@ -404,7 +529,8 @@ export function stripComments(content: string, filePath: string): string {
   }
 
   if (HASH_COMMENT_EXTS.has(ext)) {
-    return stripLineComments(content, HASH_LINE_RE, lineStates, hashLiteralSpans(content, ext))
+    const scanned = hashLiteralSpans(content, ext)
+    return stripLineComments(content, HASH_LINE_RE, scanned === null ? lineStates : null, scanned ?? [])
   }
 
   if (ext === '.css' || ext === '.scss') {
