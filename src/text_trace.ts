@@ -111,7 +111,7 @@ function parseNodeBlock(lines: string[], start: number): TraceParseResult | null
   return { block: { frames, exception: header, innermostFirst: true }, nextIndex: i }
 }
 
-const RUST_PANIC_HEADER_RE = /^thread '[^']*' panicked at ([^:\r\n]+):(\d+):(\d+):\s*$/
+const RUST_PANIC_HEADER_RE = /^thread '[^']*'(?: \(\d+\))? panicked at ([^:\r\n]+):(\d+):(\d+):\s*$/
 const RUST_BACKTRACE_NOTE_RE = /^note: run with `RUST_BACKTRACE=1`/
 const RUST_BACKTRACE_NUM_RE = /^\s*\d+:\s+(.+)$/
 const RUST_BACKTRACE_AT_RE = /^\s+at\s+(.+):(\d+):(\d+)\s*$/

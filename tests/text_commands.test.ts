@@ -539,6 +539,33 @@ describe('trace command', () => {
     expect(r.stdout).not.toContain('MyApp.Program.Main')
   })
 
+  // CAPTURE: rustc 1.100.0, a panic run with RUST_BACKTRACE=1, which prints the thread id in parentheses after the thread name; the path is shortened to a project-relative one.
+  const RUST_HEADER_WITH_THREAD_ID = [
+    "thread 'main' (28952) panicked at src/main.rs:4:5:",
+    'called `Option::unwrap()` on a `None` value',
+  ].join('\n')
+
+  it('reads a Rust panic header that carries a thread id in parentheses', async () => {
+    const r = await run(['trace', '--json'], { input: RUST_HEADER_WITH_THREAD_ID, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number }>; exception: string }> }
+    expect(parsed.tracebacks.length).toBe(1)
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([{ file: 'src/main.rs', lineNo: 4 }])
+    expect(parsed.tracebacks[0]?.exception).toBe('called `Option::unwrap()` on a `None` value')
+  })
+
+  // The same header with a backtrace after it: the backtrace frames are kept, innermost first, as for the header without a thread id.
+  it('reads the backtrace frames behind a Rust panic header that carries a thread id', async () => {
+    const withBacktrace = RUST_TWO_FRAMES.replace("thread 'main' panicked at", "thread 'main' (28952) panicked at")
+    const r = await run(['trace', '--json'], { input: withBacktrace, cwd: tmpDir })
+    expect(r.status, r.stderr).toBe(0)
+    const parsed = JSON.parse(r.stdout) as { tracebacks: Array<{ frames: Array<{ file: string; lineNo: number; func: string }> }> }
+    expect(parsed.tracebacks[0]?.frames).toMatchObject([
+      { file: 'src/helper.rs', lineNo: 20, func: 'my_crate::helper' },
+      { file: 'src/main.rs', lineNo: 10, func: 'my_crate::main' },
+    ])
+  })
+
   // The elision notice is a plain-text-renderer concern only; --json is frozen this cycle, so the payload must stay byte-identical to what the same input produced before the notice existed.
   it('leaves --json output unchanged when --keep truncates', async () => {
     const r = await run(['trace', '--keep', '2', '--json'], { input: SIX_PROJECT_FRAMES, cwd: tmpDir })
