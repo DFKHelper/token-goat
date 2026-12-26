@@ -10,7 +10,7 @@ import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalida
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { compactDoc, compactPathFor, isCompactFresh, readCompactBody, buildExtractiveCompact, writeCompact } from './doc_compact.js'
-import { shrinkImage } from './image_shrink.js'
+import { isImagePath, probeAnyMeta, shrinkImage } from './image_shrink.js'
 import { findProject } from './project.js'
 import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
 import { listBlobs } from './disk_cache.js'
@@ -799,6 +799,10 @@ function extensionForContentType(contentType: string | undefined): string {
 }
 
 export async function cmdFetchImage(opts: { url: string; out?: string; json?: boolean }): Promise<void> {
+  // Refused before the request, so a page cannot plant a script or dotfile under a name the caller did not mean as an image.
+  if (opts.out !== undefined && !isImagePath(opts.out)) {
+    throw new CliError(`fetch-image: ${echoedValue(opts.out)} is not an image name; use an image extension such as .png, .jpg, .webp or .gif`)
+  }
   let fetched: FetchedImage
   try {
     fetched = await fetchBuffer(opts.url)
@@ -806,6 +810,11 @@ export async function cmdFetchImage(opts: { url: string; out?: string; json?: bo
     throw new CliError(`fetch-image: network error — ${extractErrorMessage(e)}`)
   }
   const buf = fetched.body
+  // Judged by the bytes, never by the content-type. SVG is text, so it is refused with the rest of the non-images.
+  const meta = await probeAnyMeta(buf)
+  if (meta === null || meta.format === 'svg') {
+    throw new CliError('fetch-image: the reply was not an image; nothing was written')
+  }
   // Default extension (when --out wasn't given) comes from the response content-type rather than a hardcoded `.bin`, so e.g. a JPEG response lands under `.jpg` even before any shrink.
   const outPath = opts.out ?? path.join(os.tmpdir(), `tg-fetch-${Date.now()}${extensionForContentType(fetched.contentType)}`)
   const originalBytes = buf.length

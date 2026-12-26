@@ -190,7 +190,7 @@ export { IMAGE_EXTENSIONS, isImagePath }
 export class ImageDecodeError extends Error {}
 
 /** Header-only probe of every format token-goat can describe. AVIF/HEIC/HEIF are probe-only (no decoder, so `canShrinkFormat` is false and every shrink path passes them through), and their parser loads only when the bytes open with an ISO-BMFF `ftyp` box, which keeps it out of the hook entry's eager set. */
-async function probeAnyMeta(input: Buffer): Promise<ImageMeta | null> {
+export async function probeAnyMeta(input: Buffer): Promise<ImageMeta | null> {
   const meta = probeBufferMeta(input)
   if (meta !== null || input.length < 16 || input.toString('latin1', 4, 8) !== 'ftyp') return meta
   const { probeIsoBmffMeta } = await import('./image_isobmff.js')
