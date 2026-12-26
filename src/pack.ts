@@ -172,7 +172,7 @@ const CSTYLE_EXTS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.hpp', '.cs', '.kt', '.swift', '.dart', '.mm', '.groovy', '.gvy',
   '.gradle', '.sol', '.glsl', '.vert', '.frag', '.comp', '.geom', '.tesc', '.tese', '.hlsl', '.hlsli', '.wgsl', '.metal',
 ])
-const HASH_COMMENT_EXTS = new Set(['.rb', '.sh', '.bash', '.zsh', '.fish', '.r', '.pm', '.nix'])
+const HASH_COMMENT_EXTS = new Set(['.rb', '.sh', '.bash', '.zsh', '.fish', '.r', '.pl', '.pm', '.nix'])
 
 /** Which quote character (if any) is currently open, tracked as a single mutually-exclusive state rather than independent per-quote-kind toggles -- a line of code is inside at most one kind of string at a time, since a `'`/`` ` `` can't open while a `"`-delimited string is already open (and vice versa). Independent toggles misread e.g. an apostrophe inside a double-quoted string (`"don't panic"`) as opening a single-quoted string that the double-quote's own closer never closes, permanently corrupting every subsequent line's quote state (see languages/common.ts's isInsideStringLiteral, which uses this same single-state approach for the same reason). */
 interface QuoteState {
@@ -281,9 +281,60 @@ function isInsideStringLiteral(text: string, index: number, lineStates: QuoteSta
 
 /** Applies a line-comment regex, skipping any match that starts inside a string literal. */
 function stripLineComments(content: string, pattern: RegExp, lineStates: QuoteState[], skip: Spans = []): string {
-  return content.replace(pattern, (match, offset: number) =>
-    isInsideStringLiteral(content, offset, lineStates) || inSpans(skip, offset) ? match : '',
-  )
+  // A match that starts inside a string resumes one character on, so a real comment later on its line still matches. Only the module's global constants reach here: a non-global pattern would never advance and loop forever.
+  if (!pattern.global) throw new Error('stripLineComments needs a global pattern')
+  pattern.lastIndex = 0
+  let out = ''
+  let last = 0
+  for (let m = pattern.exec(content); m !== null; m = pattern.exec(content)) {
+    if (isInsideStringLiteral(content, m.index, lineStates) || inSpans(skip, m.index)) {
+      pattern.lastIndex = m.index + 1
+      continue
+    }
+    out += content.slice(last, m.index)
+    last = m.index + m[0].length
+  }
+  return out + content.slice(last)
+}
+
+/** Lua: `--[[ ]]` comments go (newlines kept), `[[ ]]` long strings stay, `--` comments go. */
+const LUA_BRACKET_OR_COMMENT_RE = /([ \t]*--\[(=*)\[[\s\S]*?\]\2\])|(\[(=*)\[[\s\S]*?\]\4\])|[ \t]*--[^\r\n]*/g
+
+function stripLuaComments(content: string, lineStates: QuoteState[]): string {
+  const re = new RegExp(LUA_BRACKET_OR_COMMENT_RE)
+  let out = ''
+  let last = 0
+  for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+    if (isInsideStringLiteral(content, m.index, lineStates)) {
+      re.lastIndex = m.index + 1
+      continue
+    }
+    out += content.slice(last, m.index)
+    if (m[3] !== undefined) out += m[0]
+    else if (m[1] !== undefined) out += '\n'.repeat(m[0].split('\n').length - 1)
+    last = m.index + m[0].length
+  }
+  return out + content.slice(last)
+}
+
+/** Literal forms whose `#` is text: Nix `''` strings, Ruby heredocs, Perl regex literals. */
+const NIX_INDENTED_STRING_RE = /''[\s\S]*?''/g
+// limit: a heredoc with code after its tag on the opener line is not masked; revisit-when: a packed Ruby file shows one.
+const RUBY_HEREDOC_RE = /<<[~-]?(['"]?)([A-Z_]\w*)\1[ \t]*\n[\s\S]*?\n[ \t]*\2\b/g
+const PERL_REGEX_RE = /(?:\bm|\bqr|=~\s*)\/(?:\\.|[^/\\\n])*\//g
+
+function literalSpans(content: string, pattern: RegExp): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+  pattern.lastIndex = 0
+  for (let m = pattern.exec(content); m !== null; m = pattern.exec(content)) spans.push([m.index, m.index + m[0].length])
+  return spans
+}
+
+function hashLiteralSpans(content: string, ext: string): Spans {
+  if (ext === '.nix') return literalSpans(content, NIX_INDENTED_STRING_RE)
+  if (ext === '.rb') return literalSpans(content, RUBY_HEREDOC_RE)
+  if (ext === '.pl' || ext === '.pm') return literalSpans(content, PERL_REGEX_RE)
+  return []
 }
 
 /** Sorted, non-overlapping character ranges that a comment match may not start inside. */
@@ -336,7 +387,11 @@ export function stripComments(content: string, filePath: string): string {
     return stripLineComments(content, PY_LINE_COMMENT_RE, lineStates)
   }
 
-  if (ext === '.sql' || ext === '.lua') {
+  if (ext === '.lua') {
+    return stripLuaComments(content, lineStates)
+  }
+
+  if (ext === '.sql') {
     return stripLineComments(content, SQL_LINE_RE, lineStates)
   }
 
@@ -349,7 +404,7 @@ export function stripComments(content: string, filePath: string): string {
   }
 
   if (HASH_COMMENT_EXTS.has(ext)) {
-    return stripLineComments(content, HASH_LINE_RE, lineStates)
+    return stripLineComments(content, HASH_LINE_RE, lineStates, hashLiteralSpans(content, ext))
   }
 
   if (ext === '.css' || ext === '.scss') {
