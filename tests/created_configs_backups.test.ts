@@ -109,6 +109,36 @@ describe('removeCreatedBackups', () => {
     expect(createdBackupsFor(p)).toEqual([])
   })
 
+  it('keeps the record of a pruned backup it could not delete, so a later uninstall still reaches it', () => {
+    const p = configAt('settings.json')
+    const stamps = [
+      '2020-01-01T00-00-01-000Z',
+      '2020-01-01T00-00-02-000Z',
+      '2020-01-01T00-00-03-000Z',
+      '2020-01-01T00-00-04-000Z',
+      '2020-01-01T00-00-05-000Z',
+    ]
+    // HAND-DERIVED: a directory at the oldest backup's path makes unlink fail on every platform, so the prune cannot delete it.
+    const stuck = `${p}.bak.${stamps[0] as string}`
+    fs.mkdirSync(stuck)
+    recordCreatedBackup(stuck)
+    for (const stamp of stamps.slice(1)) {
+      const backup = `${p}.bak.${stamp}`
+      fs.writeFileSync(backup, 'old')
+      recordCreatedBackup(backup)
+    }
+
+    backupFile(p)
+
+    expect(fs.existsSync(stuck)).toBe(true)
+    // The ledger holds the folded spelling of each path, so match on the file name.
+    expect(createdBackupsFor(p).some((entry) => entry.endsWith(path.basename(stuck)))).toBe(true)
+
+    fs.rmdirSync(stuck)
+    removeCreatedBackups(p)
+    expect(createdBackupsFor(p)).toEqual([])
+  })
+
   it('drops a pruned backup from the ledger instead of leaving an entry pointing at nothing', () => {
     const p = configAt('settings.json')
     // backupFile keeps the 5 newest and prunes the rest, lowest stamp first. Six real calls would race the millisecond clock and could land on one name twice, so the first five are written and recorded by hand and only the sixth is a real one.
