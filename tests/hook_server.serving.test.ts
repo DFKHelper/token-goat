@@ -73,6 +73,9 @@ describe('serving hook calls', () => {
     const homeB = path.join(sb.base, 'home-b')
     const envFile = path.join(sb.proj, '.env')
     fs.writeFileSync(envFile, 'FOO=bar\n')
+    // Aged past the two-second tick so the first read is not racy: a file written moments before its first read counts as changed.
+    const aged = new Date(Date.now() - 60 * 1000)
+    fs.utimesSync(envFile, aged, aged)
     // Same session id from both homes: the .env re-read deny (src/hooks_read.ts) is keyed on session state under TOKEN_GOAT_HOME, so B must see a first read even after A has read the file.
     const read = JSON.stringify({ tool_name: 'Read', tool_input: { file_path: envFile }, session_id: 'hs-shared-session' })
     const decision = (out: string | null): string | undefined => {
