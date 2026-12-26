@@ -3620,7 +3620,7 @@ describe('read_commands', () => {
       mockResolveCallers.mockReturnValue([prodCaller])
       capture(() => { runBrief({ spec: 'f.ts::myFunc', excludeTests: true }) })
       // Filtering resolveCallers' default 500-row page would silently under-return whenever test refs occupy slots real callers would otherwise hold; the flag has to reach the query so the scan is unbounded before the filter runs.
-      expect(mockResolveCallers).toHaveBeenCalledWith('myFunc', undefined, 'f.ts', expect.anything(), true)
+      expect(mockResolveCallers).toHaveBeenCalledWith('myFunc', undefined, 'f.ts', expect.anything(), true, undefined, expect.objectContaining({ setAsideRows: 0 }))
     })
 
     it('--exclude-tests says the filter emptied the caller block rather than reporting zero callers', () => {
@@ -3692,7 +3692,7 @@ describe('read_commands', () => {
       mockQuerySymbols.mockReturnValue([briefSym as any])
       mockResolveCallers.mockReturnValue([prodCaller])
       capture(() => { runBrief({ spec: 'f.ts::myFunc', grep: 'prod' }) })
-      expect(mockResolveCallers).toHaveBeenCalledWith('myFunc', undefined, 'f.ts', expect.anything(), true)
+      expect(mockResolveCallers).toHaveBeenCalledWith('myFunc', undefined, 'f.ts', expect.anything(), true, undefined, expect.objectContaining({ setAsideRows: 0 }))
     })
 
     it('--grep filtering everything out is distinguished from a genuinely caller-less symbol', () => {
@@ -3819,7 +3819,7 @@ describe('read_commands', () => {
       mockFindContainingSection.mockReturnValue(null)
       const { stdout } = capture(() => { runBrief({ spec: 'f.ts::myFunc', limit: 5 }) })
       // resolveCallers must be queried for the true count, not capped at the display limit -- otherwise callers.length can never exceed shown.length and the elided message can't fire. Third arg is the resolved symbol's own filePath -- runBrief passes it through so resolveCallers can disambiguate a same-named symbol defined elsewhere (regression: task #136, same-project name-collision merging in callers/dead). Original intent preserved: no explicit limit is passed, so the elided count must come from the full scoped caller list, not from the display-limited slice. The trailing rootDir/excludeTests args arrived with `brief --exclude-tests`; rootDir is already resolved here, so threading it avoids a second git shell-out for the same value, and `true` pins that the unbounded scan is now unconditional so resolveCallers' own 500-row default page can never cut the total.
-      expect(mockResolveCallers).toHaveBeenCalledWith('myFunc', undefined, 'f.ts', expect.any(String), true)
+      expect(mockResolveCallers).toHaveBeenCalledWith('myFunc', undefined, 'f.ts', expect.any(String), true, undefined, expect.objectContaining({ setAsideRows: 0 }))
       expect(stdout).toContain('Callers (10):')
       expect(stdout).toContain('...(5 more elided)')
     })
