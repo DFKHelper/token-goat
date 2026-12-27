@@ -20,7 +20,7 @@ import { isIndexEmptyForProject, emptyIndexMessage } from './index_health.js'
 import { DIDYOUMEAN_LIMIT, didYouMean, findStructuredKeyPath, nearNamesSkippedNote, nearSymbolNames, rankSimilarNames } from './read_suggest.js'
 import { confinementRefusal, resolveProjectConfinement, stripHtmlIdSpelling } from './read_spec.js'
 import { formatStatsSuffix, hasRealDocstring } from './read_meta.js'
-import { dropDeniedRows } from './read_deny.js'
+import { dropDeniedRows, noteOmitted, readDenial } from './read_deny.js'
 import { DELETED_TAG, docCommentLines, fileIsGone, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, indexFreshness, largestFileSize, recordReadStat, recordStaleServed, resolveBody, sinkGoneRows, staleWarning, truncationFooter, type TruncationTotal } from './read_commands.js'
 import { canQuoteArg, echoedValue, fencedCommand, quotedArg } from './hint_suggestion_guard.js'
 import { forClient } from './mcp_client_text.js'
@@ -138,7 +138,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   if (opts.name !== undefined) queryOpts.name = queryOpts.filePath !== undefined ? stripHtmlIdSpelling(opts.name, queryOpts.filePath) : opts.name
   if (opts.kind !== undefined) queryOpts.kind = opts.kind
   // `--grep` filters client-side on NAME (no regex support in SQL) and `--exclude-tests`/`--exclude-vendored` on file path, so none of the three can become a SQL `LIMIT`: filtering after the slice returns however many of the top-N unfiltered rows happen to match, not N matching rows, and N test-file symbols could fill the result set and leave nothing to show, reporting "no matches" for a symbol that is indexed. That was papered over by over-fetching 20,000 rows first, which is a cap all the same -- three indexed projects on the machine this was measured on exceed it -- so the filtered path now walks the whole scope (src/symbol_scan.ts) and keeps only what it will print. The unfiltered path keeps its SQL `LIMIT`, which is exact there because nothing narrows the rows after the query.
-  const anyClientFilter = matchesGrep !== undefined || excludeTests || excludeVendored
+  let anyClientFilter = matchesGrep !== undefined || excludeTests || excludeVendored
   // Matches querySymbols's own fallback, so the unfiltered path's SQL `LIMIT` and the filtered path's keep-ceiling stay the same number rather than two spellings of it.
   const effectiveLimit = opts.limit ?? DEFAULT_QUERY_LIMIT
   if (!anyClientFilter && opts.limit !== undefined) {
@@ -167,11 +167,24 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
     return root === undefined || isNodeModulesPath(root) ? symbolDisplayRoot : root
   }
   const preferRoot = opts.file === undefined && queryOpts.rootDir === undefined ? resolveProjectRoot({ project: process.cwd() }) : undefined
+  // A denied file's rows are dropped as the sweep meets them, so they neither fill the page nor count toward its total; the path is said once.
+  const allowedFiles = new Map<string, boolean>()
+  const fileAllowed = (filePath: string): boolean => {
+    let ok = allowedFiles.get(filePath)
+    if (ok === undefined) {
+      const refusal = readDenial(filePath)
+      ok = refusal === null
+      allowedFiles.set(filePath, ok)
+      if (refusal !== null) noteOmitted(refusal)
+    }
+    return ok
+  }
   const rowKept = (s: { filePath: string; name: string }): boolean =>
-    (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(rowDisplayPath(s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, vendoredRoot(s.filePath)))
+    fileAllowed(s.filePath) && (matchesGrep === undefined || matchesGrep(s.name)) && !(excludeTests && isTestFile(rowDisplayPath(s.filePath))) && !(excludeVendored && isIgnoredIndexPath(s.filePath, vendoredRoot(s.filePath)))
   const runSweep = (): SymbolSweep => {
     const found: SymbolSweep = { kept: [], keptCount: 0, scanned: 0, hiddenByExcludeTests: 0, files: new Set(), mineCount: 0, mineKept: 0 }
     const admit = (s: { filePath: string; name: string }): boolean => {
+      if (!fileAllowed(s.filePath)) return false
       found.scanned++
       found.files.add(s.filePath)
       const nameKept = matchesGrep === undefined || matchesGrep(s.name)
@@ -210,6 +223,7 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
       const mineKeys = new Set(mineRows.map(rowKey))
       const all = querySymbols({ ...queryOpts, limit: effectiveLimit + mineRows.length })
       for (const row of all) admit(row)
+      for (const row of mineRows) fileAllowed(row.filePath)
       found.kept = [...mineRows, ...all.filter((r) => !mineKeys.has(rowKey(r)))].slice(0, effectiveLimit)
       found.mineCount = mineRows.length
     } else {
@@ -219,6 +233,12 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   }
 
   let sweep = runSweep()
+  // A page cut by the SQL limit before the deny rules ran may hold only denied rows: walk the scope instead, so allowed rows further on fill it and the totals count only what can print.
+  if (!anyClientFilter && allowedFiles.size > 0 && [...allowedFiles.values()].includes(false)) {
+    anyClientFilter = true
+    delete queryOpts.limit
+    sweep = runSweep()
+  }
   // A bare `symbol NAME` names no file, so the pre-query heal above never ran for it -- and that is the form `symbol --help` documents first. It answered from stale rows with no warning at all, while `read "file::symbol"` against the same file self-healed and returned the current body: the same data, two documented commands, two different answers. Heal whatever the query actually hit, then ask again.
   let stillStale: ReadonlySet<string> = EMPTY_PATH_SET
   if (opts.file === undefined) {

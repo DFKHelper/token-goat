@@ -86,6 +86,7 @@ import {
   extractGrepPipeChain,
   extractCurlUrl,
   extractTgSurgicalRead,
+  cliReadKey,
   isCurlGetCommand,
   isReadOnlyGhApi,
   extractCurlDownload,
@@ -783,7 +784,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // CLI surgical-read dedup: warn on an exact repeat `token-goat symbol|read|section` invocation, and cross-check against the Read-tool ledger (a file already fully Read this session may already cover the same content).
   const tgRead = extractTgSurgicalRead(cmd, runDir)
   if (tgRead !== null) {
-    const cliKey = tgRead.sub + '::' + tgRead.spec
+    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd)
     const notes = []
     if (wasCliReadThisSession(cliKey) && !wasHintShown('cli_repeat::' + cliKey)) {
       markHintShown('cli_repeat::' + cliKey)

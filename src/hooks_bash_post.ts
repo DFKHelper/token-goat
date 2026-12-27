@@ -78,6 +78,7 @@ import {
   extractCurlUrl,
   extractTgSurgicalRead,
   extractTgImageProbe,
+  cliReadKey,
   isCurlGetCommand,
   isReadOnlyGhApi,
   GH_VIEW_BATCH_HINT_KEY,
@@ -839,7 +840,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       }
     }
     if (tgRead !== null && (exitCode === null || exitCode === 0)) {
-      recordCliRead(tgRead.sub + '::' + tgRead.spec)
+      recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd))
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
       if (tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)

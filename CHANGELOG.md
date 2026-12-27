@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `read ... --sig` (or `--signature`) is no longer booked as if the whole body was shown, so a later Read of that body is not refused as a repeat and a Write that drops those lines is still caught; its repeat-run hint keeps its own key, and a test now checks every output-narrowing option of `read` against the booking pattern.
+- `symbol` and `refs` drop rows from files your Read rules deny before they cut the page to `--limit`, so an allowed match further on is listed instead of "No matches", and the totals count only rows that can print; a denied file is still left out and named once on stderr.
+- Names such as `id_map.ts` and `id_utils.go` are no longer treated as SSH key files and are embedded and found by `semantic` again, and existing projects pick this up on their next index pass because the embedding fingerprint changed; a name with no extension (`id_work`), one starting `id_rsa`, `id_dsa`, `id_ecdsa` or `id_ed25519` (`id_rsa.old`, `id_ed25519_work`) still counts as a key, and `.pub` files stay ordinary.
 - The JPEG and GIF codecs now load only when an image is decoded or encoded, so the hook's start-up bundle is about 85 KB smaller; a GIF's size and page count are still read from its header, and if the codecs cannot be loaded the image is passed through unshrunk with one stderr line.
 - `pack --strip-comments` no longer deletes code that follows a `/*` written after a `//` on the same line, and an unclosed single quote in JS, Rust, Dart and similar languages no longer hides a comment on the next line; a `//` or `/*` inside a string is still kept, and shell and SQL single quotes still span lines.
 - A `.pptx` slide or notes target that starts with `/` is now read from the package root, as the format says, so such decks keep their slide order and notes; relative targets resolve as before.

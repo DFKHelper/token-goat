@@ -41,6 +41,8 @@ beforeAll(() => {
   proj = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-readdeny-db-')))
   put('secrets/hidden.ts', code('hiddenFn'))
   put('open/visible.ts', code('visibleFn'))
+  put('secrets/dup.ts', code('dupFn'))
+  put('zopen/dup.ts', code('dupFn'))
   put('secrets/notes.md', `# Hidden Notes\n\n${SECRET} vault\n`)
   put('open/notes.md', `# Visible Notes\n\n${SECRET} ledger\n`)
   put('secrets/log.txt', `${SECRET} captured\n`)
@@ -136,6 +138,16 @@ describe('free-text denied rows name no file (Case F)', () => {
     const run = cli(['search', 'visibleFn'])
     expect(run.stderr).not.toContain('read refused')
     expect(run.stdout).toContain('visibleFn')
+  })
+})
+
+// HAND-DERIVED: rows sort by file path, so the denied `secrets/dup.ts` comes ahead of the allowed `zopen/dup.ts`; a page of one that is cut before the denied row is dropped holds only the denied row.
+describe('a denied row never takes the place of an allowed one on a short page', () => {
+  it.each([[['symbol', 'dupFn', '--limit', '1']], [['symbol', 'dupFn', '--limit', '1', '--json']], [['refs', 'dupFn', '--limit', '1']]])('%j finds the allowed match', (args) => {
+    const run = cli(args)
+    expect(run.stdout).toContain('zopen')
+    expect(run.stdout).not.toContain('secrets')
+    expect(run.status).toBe(0)
   })
 })
 

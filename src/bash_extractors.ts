@@ -1466,6 +1466,11 @@ export function extractTgImageProbe(
   }
 }
 
+/** The booking key of a surgical read: a signature-only run keeps its own key so it never stands for the plain run of the same spec. */
+export function cliReadKey(sub: string, spec: string, cmd: string): string {
+  return sub + '::' + spec + (/\s--sig(?:nature)?\b/.test(cmd) ? '::sig' : '')
+}
+
 /** Match a `token-goat symbol|read|section|skill-body|skill-compact|map <spec>` invocation. `spec` mirrors read_commands.ts's `file::target` split for read/section; skill-body/skill-compact/map dedup on the raw remainder (map's remainder is just an optional `--compact` flag, or empty). `stats` is intentionally excluded -- its output changes as the session progresses, so deduping it would suppress a legitimately different result. `cwd` is the bash command's working directory (from the hook event), used to resolve a relative file path the same way the CLI itself would. */
 export function extractTgSurgicalRead(
   cmd: string,

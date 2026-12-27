@@ -12,7 +12,8 @@ export function isSecretFileName(path: string): boolean {
   const lower = (parts[parts.length - 1] ?? '').toLowerCase()
   const parent = (parts[parts.length - 2] ?? '').toLowerCase()
   if (lower === '.env' || lower.startsWith('.env.')) return !ENV_TEMPLATES.has(lower)
-  if (lower.startsWith('id_')) return !lower.endsWith('.pub')
+  // An `id_` name is a key file when it has no extension or starts with a known key kind; `id_map.ts` and `id_utils.go` are code.
+  if (lower.startsWith('id_')) return !lower.endsWith('.pub') && (!lower.includes('.') || /^id_(?:rsa|dsa|ecdsa|ed25519)/.test(lower))
   if (lower === 'config' && parent === '.aws') return true
   return SECRET_BASE_NAMES.has(lower) || /\.(?:pem|key|p12|pfx|kdbx?|tfstate(?:\.backup)?)$|^\.n(?:pm|et)rc$|^credentials|^secrets\.ya?ml$/.test(lower)
 }
