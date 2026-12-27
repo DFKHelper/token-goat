@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A Copilot CLI `apply_patch` call that reaches the hook without the shim (the native route) is now an edit, so the files its patch names are queued for reindexing, and a call past the hook deadline is answered busy like `create` and `edit`; a `view` past the deadline still gets no answer.
+- A text file named `notes.db` or `notes.db3` is now read as text, decided by its first 16 bytes; a real SQLite file, an empty file, an unreadable file and any `.sqlite` or `.sqlite3` file are still refused with the database answer.
 - A MySQL script that sets `DELIMITER $$` now lists every procedure and table in it, because the delimiter is no longer read as the start of a PostgreSQL dollar quote; a real `$$` or `$tag$` body is still masked, and a `$$` that nothing closes no longer hides the rest of the file.
 - A T-SQL temp table name such as `#Totals` or `##Global` after `TABLE`, `INTO`, `FROM`, `JOIN`, `UPDATE`, `EXEC` and similar words is no longer taken for a MySQL `#` comment, so its procedure keeps its true end; a `#` comment anywhere else is still blanked.
 - A T-SQL procedure whose last `END` has no semicolon before `GO` now ends at that `END` instead of at an inner `END;`, and a trailing `DELIMITER` line is no longer counted in the statement above it.

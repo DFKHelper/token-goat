@@ -454,7 +454,10 @@ async function copilotRun(req: AdapterRequest, io: AdapterIo): Promise<string> {
   if (typeof response === 'string' && response !== '') canonical['last_assistant_message'] = response
   let originalToolArgs: object = {}
   if (toolName) {
-    originalToolArgs = parseMaybeJsonObject(get(payload, 'toolArgs'))
+    const rawArgs = get(payload, 'toolArgs')
+    originalToolArgs = parseMaybeJsonObject(rawArgs)
+    // An apply_patch can send its patch as a bare string, which is no JSON object: keep it under input, as the shim does.
+    if (typeof rawArgs === 'string' && Object.keys(originalToolArgs).length === 0 && foldToolName(String(toolName)) === 'applypatch') originalToolArgs = { input: rawArgs }
     canonical['tool_name'] = copilotCanonicalToolName(toolName)
     // The shim's remapToolInput (path to file_path, shellId to bash_id, old_str/new_str, view_range to offset/limit) is not repeated: normalizePayload's COPILOT_CLI_INPUT_KEY_MAP (src/hooks_cli.ts) renames the same keys on pre/post_tool_use, readRequestedSliceWindow reads view_range itself, and diagnoseEditFailure reads path and old_str on post_tool_use_failure, so the relay answers the same without it (the equivalence test's view and edit-failure cases).
     canonical['tool_input'] = originalToolArgs

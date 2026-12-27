@@ -7,6 +7,7 @@ export const COPILOT_CLI_TOOL_NAME_MAP: Record<string, string> = {
   view: 'Read',
   create: 'Write',
   edit: 'Edit',
+  apply_patch: 'Edit',
   web_fetch: 'WebFetch',
   web_search: 'WebSearch',
   grep: 'Grep',

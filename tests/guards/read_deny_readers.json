@@ -445,9 +445,9 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "hooks_read.ts": {
-    "reads": 6,
+    "reads": 7,
     "accessors": 4,
-    "reason": "guarded at hooks_read.ts:preReadHandler: asks hookReadDenied before preReadHandlerInner"
+    "reason": "guarded at hooks_read.ts:preReadHandler: asks hookReadDenied before preReadHandlerInner; the seventh read is the 16-byte readFilePrefix head of a .db or .db3 file, which only picks the database or text answer and emits no text"
   },
   "hooks_read_override.ts": {
     "reads": 5,
