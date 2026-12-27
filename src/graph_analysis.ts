@@ -333,7 +333,9 @@ export function runArch(opts: ArchOptions): number {
   }
   const cwd = opts.cwd ?? process.cwd()
   const top = opts.top ?? 10
-  const importGraph = buildImportGraph(cwd)
+  // The whole repository, so a sibling package's imports count; a file outside the folder's own project prints as an absolute path, which resolves from any folder.
+  const graphRoot = resolveProjectRoot({ project: cwd })
+  const importGraph = buildImportGraph(graphRoot)
   const { files, graph, importedBy } = importGraph
   const notTraced = formatUntraced(importGraph.untraced)
   if (files.length === 0 && opts.json !== true) {
@@ -350,7 +352,7 @@ export function runArch(opts: ArchOptions): number {
   const entryPoints = allEntryPoints.slice(0, top)
 
   const { cycles, truncated: cyclesTruncated } = findCyclesCapped(graph)
-  const moduleResult = opts.modules === true ? detectModules(importGraph, cwd, top) : null
+  const moduleResult = opts.modules === true ? detectModules(importGraph, graphRoot, top) : null
 
   if (opts.json === true) {
     const modulePayload = moduleResult === null ? {} : { modules: moduleResult.modules, modulesTotal: moduleResult.modulesTotal, modulesTruncated: moduleResult.modules.length < moduleResult.modulesTotal, modularity: moduleResult.modularity, isolatedCount: moduleResult.isolatedCount, crossImports: moduleResult.crossImports, crossImportsTotal: moduleResult.crossImportsTotal, crossImportsTruncated: moduleResult.crossImports.length < moduleResult.crossImportsTotal, noImportEdges: moduleResult.noEdges }

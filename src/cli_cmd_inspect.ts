@@ -303,7 +303,7 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
     .description('parallel multi-angle search fusing symbol, heading, text, and semantic channels concurrently via reciprocal rank fusion')
     .option('-l, --limit <n>', 'max results (default: 20)')
     .option('-c, --channels <list>', 'comma-separated channels to query (symbol,heading,text,semantic)')
-    .option('-p, --project [path]', 'scope search to one project root instead of the global index (defaults to cwd)')
+    .option('-p, --project [path]', 'scope search to one project root instead of the global index (defaults to the project the current folder is in)')
     .option('-j, --json', 'output as JSON')
     .option('--min-score <score>', 'minimum reciprocal rank fusion score threshold')
     .action(guard(handlers.cmdSearch))

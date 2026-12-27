@@ -3,7 +3,7 @@ import * as path from 'node:path'
 
 import { buildImportGraph, formatUntraced } from './import_graph.js'
 import { normalizePath, toDisplayPath, displaySafeJson, displaySafeText } from './paths.js'
-import { findProject } from './project.js'
+import { findProject, resolveProjectRoot } from './project.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { countNoun, foldPath, isTestFile } from './util.js'
 import { emit, emitErr } from './emit.js'
@@ -55,7 +55,9 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
   const depth = opts.depth ?? DEFAULT_AFFECTED_DEPTH
   // Scoped to the project root, not cwd, so a tests/ importer is seen from src/ and paths stay stable.
   const root = findProject(cwd)?.root ?? cwd
-  const importGraph = buildImportGraph(root)
+  // The walk covers the whole repository, so a sibling package's tests are reached; one outside `root` prints as an absolute path, which resolves from any folder.
+  const graphRoot = resolveProjectRoot({ project: cwd })
+  const importGraph = buildImportGraph(graphRoot)
   const { files, importedBy } = importGraph
   const notTraced = formatUntraced(importGraph.untraced)
 
@@ -70,7 +72,7 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
   for (const raw of opts.files) {
     const abs = normalizePath(path.resolve(cwd, raw))
     // A name from `git diff --name-only` is relative to the project root, which is not the current folder when run from a subfolder.
-    const tracked = trackedByFolded.get(foldPath(abs)) ?? trackedByFolded.get(foldPath(normalizePath(path.resolve(root, raw))))
+    const tracked = trackedByFolded.get(foldPath(abs)) ?? trackedByFolded.get(foldPath(normalizePath(path.resolve(graphRoot, raw)))) ?? trackedByFolded.get(foldPath(normalizePath(path.resolve(root, raw))))
     if (tracked === undefined) {
       unknownSeeds.push(raw)
       continue

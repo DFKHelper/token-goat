@@ -112,7 +112,7 @@ export async function searchWithNearRetry(options: SearchOptions): Promise<NearR
   const first = await executeParallelSearch(options, searchContext);
   if (first.totalHits > 0 || options.limit === 0) return { summary: first, answeredFrom: null, retries: 0 };
 
-  const near = nearSymbolNames(first.query, options.projectRoot ?? process.cwd());
+  const near = nearSymbolNames(first.query, options.projectRoot ?? resolveProjectRoot({ project: process.cwd() }));
   if (near.skipped) return { summary: first, answeredFrom: null, retries: 0 };
 
   const candidates = near.candidates.filter((name) => name !== first.query).slice(0, NEAR_RETRY.max);

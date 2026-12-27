@@ -16,6 +16,8 @@ import { countNoun } from '../util.js';
 import { bodyFromDeclaration } from '../read_suggest.js';
 import { pathPriorityWeight } from './path_weight.js';
 import { loadConfig } from '../config.js';
+import { resolveProjectRoot } from '../project.js';
+import { getEmbeddingCoverage } from '../index_health.js';
 import { redactReadText } from '../fence_cap.js';
 import { sourceLines } from '../source_lines.js';
 import { indexedSourceText } from '../indexed_source.js';
@@ -219,6 +221,19 @@ export async function searchTextChannel(query: string, limit: number, rootDir?: 
   }
 }
 
+/** Says how much of the project the vectors cover, so a page drawn from part of it does not read as the whole answer; a failed count says nothing. */
+function embeddingCoverageNote(rootDir: string | undefined): string | undefined {
+  try {
+    const { indexedFiles, embeddedFiles } = getEmbeddingCoverage(globalDbPath(), rootDir);
+    if (indexedFiles > 0 && embeddedFiles < indexedFiles) {
+      return `only ${embeddedFiles} of ${countNoun(indexedFiles, 'indexed file')} have embeddings, so these hits cover part of the project; run \`token-goat doctor\` for why`;
+    }
+  } catch {
+    // Coverage is a diagnostic aid, never a reason to fail a search that otherwise works.
+  }
+  return undefined;
+}
+
 /** Searches dense embeddings and semantic vectors, through the same relevance floor and weak-match label `semantic` applies, so a configured `semantic.max_distance` narrows both and a page of nearest-neighbour noise says so in both. */
 async function searchSemanticChannel(query: string, limit: number, rootDir?: string): Promise<{ hits: ChannelHit[]; degradedReason?: string; note?: string; lowConfidence?: SearchLowConfidence }> {
   try {
@@ -249,9 +264,10 @@ async function searchSemanticChannel(query: string, limit: number, rootDir?: str
     const merged = mergeNearbyHits(current);
     const floorEmptied = floorEmptiedPhrase(relevance);
     const weakPhrase = weakMatchPhrase(relevance);
-    const note = floorEmptied !== null
+    const relevanceNote = floorEmptied !== null
       ? `found ${floorEmptied}; raise semantic.max_distance to see weaker matches`
       : weakPhrase !== null ? `found nothing close (${weakPhrase}); its hits may be unrelated` : undefined;
+    const note = [relevanceNote, embeddingCoverageNote(rootDir)].filter((n): n is string => n !== undefined).join('; ') || undefined;
 
     const hits = merged.slice(0, limit).map((hit, idx) => ({
       channel: 'semantic' as SearchChannel,
@@ -279,7 +295,8 @@ export async function executeParallelSearch(options: SearchOptions, context: Sea
   const startTime = Date.now();
   const query = options.query.trim().slice(0, 500);
   const limit = options.limit ?? 15;
-  const projectRoot = options.projectRoot ?? process.cwd();
+  // The whole project, not the folder the command runs in: a sibling package holds matches too.
+  const projectRoot = options.projectRoot ?? resolveProjectRoot({ project: process.cwd() });
 
   if (options.limit === 0) {
     return {
