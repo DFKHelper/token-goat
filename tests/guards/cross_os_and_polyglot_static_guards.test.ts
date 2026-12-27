@@ -163,8 +163,8 @@ describe('cross-OS and polyglot static checks', () => {
   })
 
   it('does not use substring matching for home-tilde checks', () => {
-    // 600 -> 601: db_write_marks.ts added (601 files); 601 -> 602: semantic_query.ts added (602 files); 602 -> 604: project map modules added.
-    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 580, 604, true)
+    // 600 -> 601: db_write_marks.ts added (601 files); 601 -> 602: semantic_query.ts added (602 files); 602 -> 604: project map modules added; 604 -> 605: image_codecs.ts added.
+    const sources = pinnedFiles(path.join(ROOT, 'src'), '.ts', 580, 605, true)
     const offenders = sources.flatMap((file) => tildeMatcherCalls(file))
     expect(offenders, 'use equality or a path-boundary prefix for a leading tilde').toEqual([])
   })

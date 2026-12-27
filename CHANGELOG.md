@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The JPEG and GIF codecs now load only when an image is decoded or encoded, so the hook's start-up bundle is about 85 KB smaller; a GIF's size and page count are still read from its header, and if the codecs cannot be loaded the image is passed through unshrunk with one stderr line.
 - `pack --strip-comments` no longer deletes code that follows a `/*` written after a `//` on the same line, and an unclosed single quote in JS, Rust, Dart and similar languages no longer hides a comment on the next line; a `//` or `/*` inside a string is still kept, and shell and SQL single quotes still span lines.
 - A `.pptx` slide or notes target that starts with `/` is now read from the package root, as the format says, so such decks keep their slide order and notes; relative targets resolve as before.
 - `memory --fix` and the memory audit no longer treat a short fence inside a longer one as the end of a code block, so a repeated command in a four-backtick example is no longer reported as a duplicate; a real closing fence still ends the block.

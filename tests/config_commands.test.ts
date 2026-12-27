@@ -65,7 +65,7 @@ import { CONFIG_KEY_ENV_OVERRIDES, invalidateConfigCache, loadConfig, loadPersis
 import { storeBlob } from '../src/disk_cache.js'
 import { BASH_OUTPUT_SUBDIR } from '../src/bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from '../src/web_cache.js'
-import { encodeGif, encodeJpeg } from '../src/image_engine.js'
+import { encodeGif, encodeJpeg } from '../src/image_codecs.js'
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
 
 // ── Setup/teardown ──────────────────────────────────────────────────────────

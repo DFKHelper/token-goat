@@ -189,4 +189,19 @@ describe('dist chunks are shared, not duplicated', () => {
     const hits = eager.flatMap((f) => markers.filter((m) => text(f).includes(m)).map((m) => `${path.basename(f)} holds ${m}`))
     expect(hits, 'html-to-text code reached the hook eager set').toEqual([])
   })
+
+  it('keeps the JPEG and GIF npm codecs out of the hook eager set but reachable by dynamic import', () => {
+    // CAPTURE: the node_modules/jpeg-js and node_modules/omggif module markers esbuild wrote into token-goat-chunk-A36MT7CN.mjs
+    const codecs = (files: readonly string[]): string[] =>
+      files.flatMap((f) =>
+        [...fs.readFileSync(f, 'utf8').matchAll(/^\/\/ (node_modules\/(?:jpeg-js|omggif)\/[\w./-]+)$/gm)].map(
+          (m) => `${path.basename(f)} holds ${m[1]}`,
+        ),
+      )
+    const eager = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'static')].map((c) => path.join(DIST, c))]
+    const everywhere = [HOOK_BUNDLE, ...[...closure(HOOK_BUNDLE, 'any')].map((c) => path.join(DIST, c))]
+    // Non-vacuous: a wrong marker would otherwise pass because it matches nothing anywhere.
+    expect(codecs(everywhere).length, 'no chunk the hook reaches holds the codecs, so the check below reads nothing').toBeGreaterThan(0)
+    expect(codecs(eager), 'JPEG or GIF codec code reached the hook eager set').toEqual([])
+  })
 })

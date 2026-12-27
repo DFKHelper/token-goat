@@ -11,7 +11,7 @@ import { assetEmbedSha, canonicalizeIndexPath, indexFileEmbeddings, indexFileSyn
 import { DEFAULT_DIM, isAvailable, setPipelineFnForTesting } from '../src/embeddings.js'
 import { searchSemantic } from '../src/semantic_query.js'
 import { modelFilesPresent } from '../src/embed_model.js'
-import { encodeJpeg } from '../src/image_engine.js'
+import { encodeJpeg } from '../src/image_codecs.js'
 import { fingerprintFile } from '../src/fingerprint.js'
 import { getFileEntry } from '../src/index_reader.js'
 import { NON_TEXT_ASSET_SET_ID } from '../src/asset_extensions.js'

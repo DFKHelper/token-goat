@@ -7,6 +7,8 @@ import * as path from 'node:path'
 import { IMAGE_EXTENSIONS, isImagePath } from './asset_extensions.js'
 import { loadConfig, type VisionTier } from './config.js'
 import { DEFAULT_MAX_AGE_MS, tokenGoatHome } from './disk_cache.js'
+import type * as ImageCodecs from './image_codecs.js'
+import { createLazyModuleLoader } from './lazy_module.js'
 import {
   applyExifOrientation,
   type DecodedImage,
@@ -14,11 +16,8 @@ import {
   probeBufferMeta,
   decodePng,
   encodePng,
-  decodeJpeg,
-  encodeJpeg,
   flattenRgbaOverWhite,
   decodeBmp,
-  decodeGif,
   resizeRgba,
   calculateFitInside,
 } from './image_engine.js'
@@ -121,14 +120,24 @@ export const IMAGE_MAX_INPUT_BYTES = 64 * 1024 * 1024
 // Chunk size for readImageBounded; a bounded read never holds more than one chunk beyond the bytes it has kept.
 const IMAGE_READ_CHUNK_BYTES = 256 * 1024
 
+/** The JPEG and GIF codecs (jpeg-js, omggif), loaded on first use so the hook's start-up bundle does not compile them for every tool call. A failed load (broken or partial install) is cached as null after one stderr line, and {@link requireImageCodecs} turns it into the same thrown error an undecodable image gives. */
+const loadImageCodecs = createLazyModuleLoader(() => import('./image_codecs.js'), 'image codecs could not be loaded')
+
+/** The codec module, or a throw naming why there is none; every caller is already inside a try that treats a throw as an image it cannot process. */
+export async function requireImageCodecs(): Promise<typeof ImageCodecs> {
+  const codecs = await loadImageCodecs()
+  if (codecs === null) throw new Error('image codecs are unavailable')
+  return codecs
+}
+
 /** Every format the engine can decode to RGBA, and how. `probeImageMeta` reads headers for more formats than this -- webp, tiff and friends -- so the two lists must be asked separately: a probe that succeeds says only that the dimensions are known, never that a re-encode is possible. Callers derive {@link canShrinkFormat} from these keys rather than listing the formats again. When the dispatch was an if/else chain, `image-meta` answered "Shrink: no benefit (already small/optimal)" for a 3000x3000 webp, reporting a missing decoder as a measured verdict. */
-export const SINGLE_FRAME_DECODERS = new Map<string, (input: Buffer) => DecodedImage | null>([
-  ['png', (input) => decodePng(input)],
-  ['jpeg', (input) => decodeJpeg(input)],
-  ['bmp', (input) => decodeBmp(input)],
+export const SINGLE_FRAME_DECODERS = new Map<string, (input: Buffer) => Promise<DecodedImage | null>>([
+  ['png', async (input) => decodePng(input)],
+  ['jpeg', async (input) => (await requireImageCodecs()).decodeJpeg(input)],
+  ['bmp', async (input) => decodeBmp(input)],
   // The still-image path wants frame 0 and nothing else. Decoding the whole animation to index into it costs a full canvas per frame for frames that are then dropped, and a file can declare far more of them than it contains pixels.
-  ['gif', (input) => {
-    const decoded = decodeGif(input, { maxFrames: 1 })
+  ['gif', async (input) => {
+    const decoded = (await requireImageCodecs()).decodeGif(input, { maxFrames: 1 })
     const frame = decoded.frames[0]
     return frame === undefined ? null : { data: frame.data, width: frame.width, height: frame.height }
   }],
@@ -140,11 +149,11 @@ export function canShrinkFormat(format: string | null | undefined): boolean {
 }
 
 /** Why the decoder for `format` refuses `input`, or null when it decodes it (or there is no decoder). `shrinkImage` folds a refused decode into the same null a measured no-benefit returns, so a caller that must tell the two apart, `image-meta`, asks here: a 16-bit or interlaced PNG is a capability limit, not a verdict that the image is already small. */
-export function decoderRefusal(input: Buffer, format: string | null | undefined): string | null {
+export async function decoderRefusal(input: Buffer, format: string | null | undefined): Promise<string | null> {
   const decode = SINGLE_FRAME_DECODERS.get(format ?? '')
   if (decode === undefined) return null
   try {
-    decode(input)
+    await decode(input)
     return null
   } catch (e) {
     return e instanceof Error ? e.message : String(e)
@@ -271,7 +280,8 @@ export async function shrinkImage(
 
     // Animated GIF handling
     if (isAnimated && inputMeta.format === 'gif') {
-      const decodedGif = decodeGif(input)
+      const codecs = await requireImageCodecs()
+      const decodedGif = codecs.decodeGif(input)
       // Dynamically imported so the animated-GIF encoder stays out of the hook entry's eager set. A rejected import (missing chunk, corrupt install) lands in this function's own catch below and returns null, which is the same pass-through the size guard two lines down takes, so a failure here ships the original image rather than a broken one.
       const { encodeAnimatedGifDelta } = await import('./image_gif_encode.js')
       const data = encodeAnimatedGifDelta(decodedGif, targetW, targetH)
@@ -291,14 +301,14 @@ export async function shrinkImage(
     // Single-frame image handling
     const decode = SINGLE_FRAME_DECODERS.get(inputMeta.format ?? '')
     if (!decode) return null
-    const decoded = decode(input)
+    const decoded = await decode(input)
     if (decoded === null) return null
 
     // The decoder's own dimensions, not the probe's: for EXIF orientations 5-8 the probe reports display geometry, and reading this buffer at that stride shears every row. Rotating here is the only way the orientation survives, since the re-encode below writes no EXIF block.
     const oriented = applyExifOrientation(decoded.data, decoded.width, decoded.height, inputMeta.orientation)
     const dstRgba = resizeRgba(oriented.data, oriented.width, oriented.height, targetW, targetH)
 
-    const jpegBuf = encodeJpeg(targetW, targetH, flattenRgbaOverWhite(dstRgba), quality)
+    const jpegBuf = (await requireImageCodecs()).encodeJpeg(targetW, targetH, flattenRgbaOverWhite(dstRgba), quality)
     const pngBuf = encodePng(targetW, targetH, dstRgba)
 
     let data = jpegBuf
