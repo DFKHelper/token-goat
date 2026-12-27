@@ -200,7 +200,7 @@ export async function assertOwedDeliveredOnce(fixture: ReturnType<typeof treeFix
 }
 
 /** What a start that machine load pushed past its own deadline prints on stderr instead of the refusal a row provokes. */
-export const DEADLINE_FAIL_OPEN = /overall deadline exceeded|insufficient time for process-tree cleanup|timed out/
+export const DEADLINE_FAIL_OPEN = /overall deadline exceeded|input deadline exceeded|insufficient time for process-tree cleanup|timed out/
 
 // The drift notices reconcileNote prints when git's listing missed its deadline (src/hooks_session_start.ts::reconcileNote): the worker finishes that check, so either notice is a delivered start. A budget-exhausted sweep may put its own clause before the git clause.
 export const DEFERRED_DRIFT_NOTICE = /token-goat: index drift check (?:is running in the background worker|(?:\(sweep stopped[^\n]*?\) )?\(git did not answer in time listing the project files, so new files could not be found; the background worker is finishing the check\))/
