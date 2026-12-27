@@ -92,10 +92,10 @@ import {
 } from './bash_extractors.js'
 
 /** The stretches of a shell file read this session already served, withheld in place. The containment collapse this sits inside is all-or-nothing: it fires only when the whole output appears verbatim inside one earlier body. Measured over 201 session transcripts, that caught 0.49 MB across 211 of 3,848 shell range reads, while another 1.96 MB of already-served lines shipped again inside reads that merely overlapped rather than nested -- `sed -n '100,140p'` after `sed -n '120,160p'` is not contained in anything, yet half of it has been seen. This applies the per-stretch search the Read hook already uses, over the same per-file served store, differing only in that shell output carries no line-number gutter so a row's rendered form is the line itself. `unknownLineNumbers` is for a caller that has no file to pin rows to at all (a generic command's stdout): it skips `deliveredLineNumbers` and numbers every row null, which `servedRunNotice` already renders as a line count instead of a range -- the same fallback the compound-read case below relies on. Returns null when the numbering is unknowable, when nothing overlaps, or when no cut pays for the notice replacing it. */
-function elideServedShellLines(cmd: string, output: string, priorIds: readonly string[], unknownLineNumbers = false): FenceSpan[] | null {
+function elideServedShellLines(cmd: string, output: string, priorIds: readonly string[], unknownLineNumbers = false, shell?: string): FenceSpan[] | null {
   if (priorIds.length === 0) return null
   const lines = output.split('\n')
-  const numbers = unknownLineNumbers ? Array.from({ length: lines.length }, () => null) : deliveredLineNumbers(cmd, lines.length)
+  const numbers = unknownLineNumbers ? Array.from({ length: lines.length }, () => null) : deliveredLineNumbers(cmd, lines.length, shell)
   if (numbers === null) return null
   // `?? null` rather than `?? 0`: a row whose number the command does not determine has to stay unknown all the way to the notice, which then counts the lines instead of naming them. Coercing it to a number here would print `lines 0-0`, which reads exactly like a real answer.
   const rows: NumberedRow[] = lines.map((text, i) => ({ no: numbers[i] ?? null, text, raw: text }))
@@ -130,13 +130,13 @@ function elideServedShellLines(cmd: string, output: string, priorIds: readonly s
 }
 
 /** Fold the long bodies out of a shell read of a source file, the way the Read hook already folds its own first reads. Why this surface needs its own caller: measured over 814 session transcripts, 15.61 MB of source arrives through `cat`, `head` and `sed -n` rather than through the Read tool, and none of it is visible to the Read hook. It is a first-read surface, so every mechanism beside this one is useless on it -- the elision above needs an earlier delivery to withhold against, and on a first read there is not one. It cannot borrow the Read path's safety rule. That path declines any read carrying offset or limit, on the grounds that a window the caller deliberately narrowed is surgical already; here 14.61 MB of the 15.61 MB is a range, so the same rule would exempt the surface rather than protect it. What protects a range instead is `planBodyFolds` requiring a span's declaration to sit among the delivered rows, which is what stops a window landing inside one enormous function from folding away to a single notice. Returns null whenever the delivery cannot be pinned to file lines. A `tail` has no fixed first line, and a compound read interleaves its ranges with whatever the segments between them printed, so `deliveredLineNumbers` reports every row as unknown. Folding either would cut at a guessed line and then print that guess inside a notice, where it reads exactly like a real answer. */
-function foldShellReadBodies(cmd: string, output: string, fileKey: string, cwd: string | null): { text: string; folds: readonly BodyFold[] } | null {
+function foldShellReadBodies(cmd: string, output: string, fileKey: string, cwd: string | null, shell?: string): { text: string; folds: readonly BodyFold[] } | null {
   if (!foldingEnabled()) return null
   // Composing a rewrite makes this handler the author of what the model reads, and a file holding a secret would be handed back redacted. Declining is the honest move: a plain read gives the user more of their own file than a redacted rewrite would. Same call foldCodeBodies makes on the Read side.
   if (redactSecrets(output).count > 0) return null
 
   const lines = output.split('\n')
-  const numbers = deliveredLineNumbers(cmd, lines.length)
+  const numbers = deliveredLineNumbers(cmd, lines.length, shell)
   if (numbers === null) return null
   const rows: FoldRow[] = []
   for (let i = 0; i < lines.length; i++) {
@@ -157,8 +157,8 @@ function foldShellReadBodies(cmd: string, output: string, fileKey: string, cwd: 
 
 
 /** Replace a bare whole-file shell dump of a large document or source file with the same structural view the Read hook already gives the identical bytes: a heading tree for prose, a declaration skeleton for code. The planners are shared with hooks_read_post.ts (see fold_structure.ts), so `cat CLAUDE.arch.md` and `Read CLAUDE.arch.md` either both fold or both decline. What is local here is the proof the Read side gets for free from its tool input: that this stdout genuinely IS the file's bytes. That proof is the on-disk size check. A command whose output is the file has stdout exactly as long as the file, so a mismatch means something else happened -- the harness truncated the delivery, the command was not what the shape check took it for, or the file changed under it -- and any of those make a fold a claim the bytes do not support. It is also the only truncation guard available on this surface, which has no equivalent of the notice the Read tool prints. A `Get-Content` of a CRLF file, whose line-ending handling changes the byte count, fails it and is declined rather than folded on a guess. */
-function foldShellReadStructure(cmd: string, filePath: string, output: string, fileKey: string, cwd: string | null): { text: string; kind: string; detail: string } | null {
-  if (!isWholeFileDump(cmd, filePath)) return null
+function foldShellReadStructure(cmd: string, filePath: string, output: string, fileKey: string, cwd: string | null, shell?: string): { text: string; kind: string; detail: string } | null {
+  if (!isWholeFileDump(cmd, filePath, shell)) return null
   const originalBytes = Buffer.byteLength(output, 'utf-8')
   let onDisk: number
   try {
@@ -219,11 +219,12 @@ async function maybeCollapseIdenticalRead(
   cacheMinBytes: number,
   persisted = false,
   env = '',
+  shell?: string,
 ): Promise<HookOutput | null> {
   if (optedOut) return null
   // A failed read's output is an error message, not file content. Never store one as the baseline a later run would be collapsed against, and never collapse one away.
   if (exitCode !== null && exitCode !== 0) return null
-  const filePath = pureFileReadPath(cmd)
+  const filePath = pureFileReadPath(cmd, shell)
   if (filePath === null) return null
   const originalBytes = Buffer.byteLength(output, 'utf-8')
   if (originalBytes < Math.max(cacheMinBytes, IDENTICAL_READ_MIN_BODY_BYTES)) return null
@@ -248,7 +249,7 @@ async function maybeCollapseIdenticalRead(
   const sessionKey = bashRecallKey(cmd, runDir, env)
   if (containerId === null) {
     // Nothing served this session contains these lines whole. That is not the same as nothing having been served: a read overlapping an earlier one without nesting inside it lands here too, and used to ship every already-seen line again. Withhold just those stretches, then cache what was actually delivered so a later read is matched against what the model saw rather than what the command printed.
-    const elided = redactSecrets(output).count > 0 ? null : elideServedShellLines(cmd, output, priorIds)
+    const elided = redactSecrets(output).count > 0 ? null : elideServedShellLines(cmd, output, priorIds, false, shell)
     // Elision would re-ship this output's new lines raw, so a secret in them declines it like the folds do.
     const priced = (text: string): boolean => isRewriteWorthwhile({ originalBytes, rewrittenBytes: Buffer.byteLength(text, 'utf-8'), noticeBytes: 0, minNetSavingsBytes: resolveMinNetSavingsBytes() })
 
@@ -260,13 +261,13 @@ async function maybeCollapseIdenticalRead(
       if (priced(fenced)) rewrite = { text: fenced, reason: 'already-served file lines withheld', kind: 'bash_compress:served-elide' }
     } else {
       // Structural replacement ahead of the body fold, matching the order postReadHandler applies to the identical bytes arriving through the Read tool. It is also the coarser of the two and the only one that works without an index: the body fold needs symbol spans written by the current parser build, and measured on a real index that stamp sits stale on 95% of this project's rows, so on most first reads it plans nothing at all.
-      const structural = foldShellReadStructure(cmd, filePath, output, fileKey, cwd)
+      const structural = foldShellReadStructure(cmd, filePath, output, fileKey, cwd, shell)
       if (structural !== null && priced(structural.text)) {
         rewrite = { text: structural.text, reason: structural.kind === 'bash_compress:markdown-outline' ? 'document replaced with its heading tree' : 'source replaced with its structural skeleton', kind: structural.kind, detail: structural.detail }
       }
       if (rewrite === null) {
         // One untrusted span: unlike the elision above, every notice this fold splices in (`... N more lines of X folded`, the comment and prose variants beside it) is bracket-free, and the marker neutralizer only matches the bracketed forms -- so nothing token-goat authored is at risk from fencing the block whole. Same argument planSourceSkeleton already makes for the structural fold, which is why that path arrives fenced by its own producer.
-        const folded = foldShellReadBodies(cmd, output, fileKey, cwd)
+        const folded = foldShellReadBodies(cmd, output, fileKey, cwd, shell)
         if (folded !== null) {
           const fenced = fenceRewriteWithinCap([{ text: folded.text }])
           if (priced(fenced)) rewrite = { text: fenced, reason: 'code bodies folded', kind: 'bash_compress:body-fold', detail: foldDetail(fileKey, folded.folds) }
@@ -709,7 +710,7 @@ async function maybeEmitLargeUncompressedHint(
     extractLineRangeReadsCompound(cmd) !== null ||
     isRangeReadThroughOutputStages(cmd) ||
     // nor does compressing a whole-file read such as `cat f | head -200`: the file-read branch already folded whatever it could, and when it found nothing to fold this hint used to fire in its place.
-    pureFileReadPath(cmd) !== null ||
+    pureFileReadPath(cmd, postCallShell(event)) !== null ||
     (event.raw['_tg_harness'] !== 'vscode' && (isCompressibleSingleCommand(cmd) || !isUnwrapped))
   ) {
     return null
@@ -992,10 +993,10 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Only cache monitoring, build, and curl GET commands — not generic shell commands.
     const isMonitoring = getMonitoringRecallHint(cmd) !== null
     // A whole-file dump goes to the file-read branch even when a monitoring pattern also names it, and one does: MONITORING_COMMAND_PATTERNS carries `cat <file>.(ts|py|go|...)`, so every `cat` of a SOURCE file was classified as a monitored command and routed past this branch entirely, while the same `cat` of a document -- which no monitoring pattern names -- fell into it and folded normally. That left the whole first-read fold below unreachable for exactly the files it was written for. The branch still caches the output under the same key the monitoring path would (bashRecallKey, see maybeCollapseIdenticalRead), so recall by id is unaffected; what a source-file read gives up is the cross-run delta summary, in exchange for the stronger identical/contained collapse the same branch already applies to every other file read. The diversion is gated on pureFileReadPath alone. An additional whole-file SHAPE test was tried here on the theory that pureFileReadPath would also admit `tail -f app.log`, the live-log shape monitoring exists to summarise; measured against 15 fold controls and 6 monitoring shapes it changed no outcome, so it was dropped rather than kept as an unfalsifiable second opinion. Re-deciding the path's identity at this site is how a repo ends up with two parsers disagreeing: that check stays inside isWholeFileDump, where the fold weighs it against the on-disk size.
-    const isFileRead = pureFileReadPath(cmd) !== null
+    const isFileRead = pureFileReadPath(cmd, postCallShell(event)) !== null
     if (isFileRead || (!isMonitoring && !isBuildCommand(cmd) && !isCurlGetCommand(cmd))) {
       // A plain file read reaches here and, before this branch existed, left with nothing: no cache entry, no dedup, no compression, and only a pre-hook advisory the backoff ledger suppresses. Re-reading the same unchanged file therefore cost its full body every time. Collapse the byte-identical repeat first, since it is strictly cheaper than compressing a body the model has already been given verbatim.
-      const identical = await maybeCollapseIdenticalRead(cmd, runDir, optedOut, output, exitCode, cwd, cacheMinBytes, persisted, env)
+      const identical = await maybeCollapseIdenticalRead(cmd, runDir, optedOut, output, exitCode, cwd, cacheMinBytes, persisted, env, postCallShell(event))
       if (identical !== null) return identical
       // Before giving up, a compound/piped/redirect command (which the pre-hook could not wrap for compression) or an unwrapped single command gets its already-captured output compressed here. File reads are excluded: they are served or collapsed via file-reading semantics, not generic compression. Single commands are compressed via pre-hook wrapping (or unwrapped git diff earlier); compound/piped/redirect commands are compressed here.
       if (!isFileRead && (!isUnwrapped || !isCompressibleSingleCommand(cmd))) {
