@@ -193,6 +193,8 @@ export function extractFSharp(content: string, filePath: string): SymbolEntry[] 
   for (let idx = 0; idx < n; idx++) {
     const raw = rawLines[idx] ?? ''
     if (raw.length === 0 || /^\s/.test(raw)) continue // not top-level: blank or indented
+    if (/^#\s*(?:if|else|elif|endif)\b/.test(raw)) continue // a conditional-compilation line is not part of the layout
+    if (/^(?:[)\]}]|\|\]|>\])/.test(raw)) continue // a closing bracket at column 0 ends a literal, not the definition
     const maskedLine = maskedLines[idx] ?? ''
     const trimmed = maskedLine.trim()
     if (trimmed === '') continue // a full-line comment, masked away

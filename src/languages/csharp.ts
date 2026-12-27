@@ -3,7 +3,7 @@
 import type { RefEntry, SymbolEntry } from '../parser_types.js'
 import { pushAll } from '../util.js'
 import { conditionalArmOf, MAX_CONDITIONAL_NESTING } from './brace_engine.js'
-import { bodyBraceAt,bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
+import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
 import {
   stripBlockCommentSpan,
   stripLineComment,
@@ -89,6 +89,9 @@ function splitEventDeclarators(decl: string): string[] {
 const ALLMAN_ACCESSOR_RE = /^(?:get\s*;\s*set\s*;|set\s*;\s*get\s*;|get\s*;|set\s*;)$/
 // A real (non-shorthand) accessor body opener, e.g. `get { return 1; }` or `set {`. Safe to OR into the shorthand check below: PROPERTY_HEADER_RE already restricts the header line to a bare `Type Name` with no `(`, so in legal C# a following `{` plus a `get`/`set`-led line can only be a property/indexer/event accessor block, never a method body.
 const ALLMAN_ACCESSOR_BODY_RE = /^(?:get|set)\b/
+// Attribute lists in front of an accessor, and the access modifier it may carry (`private set;`).
+const LEADING_ATTRIBUTES_RE = /^(?:\[[^\]]*\]\s*)+/
+const ACCESSOR_MODIFIER_RE = /^(?:(?:private|protected|internal)\s+)+(?=(?:get|set|init)\b)/
 // Expression-bodied property (`public string Name => "value";` / `int Count => count;`) - the character classes used for the leading type/modifier filler exclude `(`/`)`, so this can never accidentally match an expression-bodied METHOD (`Add(int a, int b) => a + b;`), where the parens sit between the name and `=>`.
 const PROPERTY_ARROW_RE = new RegExp(
   `${MEMBER_INDENT}(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|new|readonly)\\s+)*` +
@@ -453,8 +456,15 @@ export function extractCsharp(
           // Allman-style auto-property: the `{`/`get;`/`set;` tokens live on their own following lines rather than trailing the header line, so PROPERTY_RE (which requires a same-line `{`) never matches. Peek the next two lines for that shape.
           headerM = PROPERTY_HEADER_RE.exec(lineNoAttr)
           if (headerM) {
-            const [braceLineNext = '', accessorLine = ''] = nextCodeLines(lines, i, 2)
-            if (braceLineNext === '{' && (ALLMAN_ACCESSOR_RE.test(accessorLine) || ALLMAN_ACCESSOR_BODY_RE.test(accessorLine))) {
+            const ahead = nextCodeLines(lines, i, 8)
+            const braceLineNext = ahead[0] ?? ''
+            // The first accessor line, past attribute-only lines, attributes sharing its line and an access modifier.
+            let accessorLine = ''
+            for (let k = 1; k < ahead.length; k++) {
+              accessorLine = (ahead[k] ?? '').replace(LEADING_ATTRIBUTES_RE, '').replace(ACCESSOR_MODIFIER_RE, '')
+              if (accessorLine !== '') break
+            }
+            if (braceLineNext.startsWith('=>') || (braceLineNext === '{' && (ALLMAN_ACCESSOR_RE.test(accessorLine) || ALLMAN_ACCESSOR_BODY_RE.test(accessorLine)))) {
               isPropertyLine = true
               const propName = stripVerbatim(headerM[1] ?? '')
               symbols.push(makeLineSymbol(filePath, propName, 'var', lineNum, stripped.slice(0, 200), frame.name, lines, 'c'))

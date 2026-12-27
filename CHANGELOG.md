@@ -183,6 +183,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Elixir definitions now stay whole when a map key is named `end`, when an `fn` head wraps over two lines, or when the character literal `?#` appears in a pattern; Haskell and F# definitions no longer end at a column-0 `#if`, `#else` or `#endif` line, nor (F#) at a column-0 closing bracket, though any other unindented line still ends them.
+- A C# property whose `=>` is on the next line, or whose accessor has an attribute line above it or an access modifier (`private set;`), is now listed.
+- An HTML comment that mentions a `<script>` tag no longer hides the page up to the next `</script>` from `outline` and `section`.
 - A function in Kotlin, C#, Swift, Scala, Dart, PHP or Groovy whose parameter list runs over many lines, or a C# arrow body over many lines, now keeps its whole body in the index instead of being cut after about 10 lines (a header whose brace is more than 400 lines away, or never comes, is still left as one line, and a body never reaches past the next symbol).
 - A wrapped expression line in a C# class (`new Regex("x");`, `select Convert(x);`, `from x in Source(1)`) or a Dart class (`home: const HomePage(),`, `await first()`) is no longer listed as a method, which used to cut the real member above it short; a C# constructor, a generic method, a `new` modifier and a Dart const constructor are still listed as before.
 - A Dart raw string that ends in a backslash (`r'\'`) no longer swallows the brace after it, so the method keeps its span; an ordinary string with an escaped quote is read as before.

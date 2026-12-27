@@ -81,6 +81,9 @@ const PRIVATE_FUNC_RE = /^defp\s+([A-Za-z_][A-Za-z0-9_!?]*|[+\-*/%=!<>&|^~]+)/
 // `defstruct field1: type, field2: type` — struct definition; `defexception` defines the module's struct as well (Elixir Kernel docs: defexception/1), so it is indexed the same way.
 const STRUCT_RE = /^def(?:struct|exception)\b/
 
+// The character literal `?#` (a `?` that is not the tail of an identifier such as `valid?`), which must not start a comment.
+const CHAR_HASH_RE = /(?<![A-Za-z0-9_])\?#/g
+
 export function extractElixir(
   content: string,
   filePath: string,
@@ -93,6 +96,7 @@ export function extractElixir(
   let mlState: MultilineStringState | null = null
   let pending: PendingDefHead | undefined
   let keywordBody: KeywordBody | undefined
+  let pendingFn = false
 
   // Widen a def's recorded span so it ends on `lineEnd`, re-slicing the stored body to match.
   const extendDefSpan = (symbolIndex: number, lineEnd: number): void => {
@@ -131,7 +135,7 @@ export function extractElixir(
     mlState = nextMlState
 
     // Strip a trailing `#` line comment (Elixir uses `#` for line comments).
-    const line = stripLineComment(masked, ['#']).trimEnd()
+    const line = stripLineComment(masked.replace(CHAR_HASH_RE, '?_'), ['#']).trimEnd()
     const stripped = line.trim()
 
     // A `do:` keyword body ends at a blank line or the first line that is not indented deeper than its def; deeper lines belong to the body, so they extend the def's span and are never read as new constructs.
@@ -147,6 +151,15 @@ export function extractElixir(
     }
 
     if (!stripped) {
+      continue
+    }
+
+    // An `fn` head wrapped over several lines opens its block on the line that carries the `->`.
+    if (pendingFn) {
+      if (stripped.includes('->')) {
+        moduleStack.push({ name: '', endKeywordNeeded: true, isBlock: true })
+        pendingFn = false
+      }
       continue
     }
 
@@ -253,9 +266,13 @@ export function extractElixir(
       moduleStack.push({ name: '', endKeywordNeeded: true, isBlock: true })
       continue
     }
+    if (/\bfn\b/.test(stripped) && !/\bend\b/.test(stripped) && !/\bfn\b.*->/.test(stripped)) {
+      pendingFn = true
+      continue
+    }
 
     // Pop finished frames when we see `end` keyword. `\b` after `end` (not just a following space or end-of-string) also matches the very common `end)`/`end,`/`end}` closers that appear when an anonymous fn or a nested block is itself the last argument of a call, e.g. `Enum.map(list, fn x -> x end)`: without the boundary check, that line matched none of the old three checks, so the fn block's frame was never popped and the NEXT real `end` in the file (the enclosing def's own) was consumed to close it instead, ballooning that def's span into everything after it and misattributing every following sibling's parent. Widen the popped def/defmodule's placeholder span to its real body (its `end` line) so `read "mod.ex::fn"` returns the whole function, not just its signature line. Block frames carry no symbolIndex and are skipped. Guarded on lineNum so a malformed source cannot produce an inverted span.
-    if (/^end\b/.test(stripped)) {
+    if (/^end\b(?!:)/.test(stripped)) {
       if (moduleStack.length > 0) {
         const popped = moduleStack.pop()
         if (popped !== undefined && popped.symbolIndex !== undefined) {

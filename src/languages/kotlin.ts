@@ -40,7 +40,7 @@ function isConstructorHeaderLine(stripped: string): boolean {
   return rest === '' || /^(?:(?:public|internal|protected|private)\s+)?constructor\b/.test(rest)
 }
 
-const RECEIVER_RE ='(?:[A-Za-z_(][A-Za-z0-9_<>?*.,()\\s\\-]*\\.)?' // also star projections (KClass<*>) and function types (() -> Unit)
+const RECEIVER_RE = '(?:[A-Za-z_(][A-Za-z0-9_<>?*.,()\\s\\-]*\\.)?' // also star projections (KClass<*>) and function types (() -> Unit)
 
 // Kotlin lets any declaration be named with a backtick-quoted identifier holding characters a bare identifier cannot (spaces, punctuation, even reserved words), and the JUnit/Kotest convention of writing test names as prose (fun `returns empty list when input is null`() {}) makes that spelling routine in real Kotlin sources. Every declaration pattern below only admitted the bare identifier class, so a backtick-quoted function, class, interface, object, or companion object produced no symbol at all -- and for a quoted class header, no frame was pushed either, so every member declared inside it was dropped too. NAME_RE admits both spellings; unquoteName strips the delimiters so the stored name is the identifier Kotlin code actually refers to.
 const NAME_RE = '(?:`[^`\\r\\n]+`|[A-Za-z_][A-Za-z0-9_]*)'
