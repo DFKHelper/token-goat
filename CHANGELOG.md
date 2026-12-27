@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A MySQL script that sets `DELIMITER $$` now lists every procedure and table in it, because the delimiter is no longer read as the start of a PostgreSQL dollar quote; a real `$$` or `$tag$` body is still masked, and a `$$` that nothing closes no longer hides the rest of the file.
+- A T-SQL temp table name such as `#Totals` or `##Global` after `TABLE`, `INTO`, `FROM`, `JOIN`, `UPDATE`, `EXEC` and similar words is no longer taken for a MySQL `#` comment, so its procedure keeps its true end; a `#` comment anywhere else is still blanked.
+- A T-SQL procedure whose last `END` has no semicolon before `GO` now ends at that `END` instead of at an inner `END;`, and a trailing `DELIMITER` line is no longer counted in the statement above it.
+
 - Lua functions now end at their own `end` when an inner callback closes with `end, { desc = "x" })`, `end, 100)` or `end)()`, and a block opened by `if(x) then` or by a condition wrapped over two lines is counted; a wrapped condition that does not reach its `then` or `do` within 12 lines, or before the next definition or `end`, is still not counted as a block.
 - Terraform no longer treats a heredoc opener inside a `#`, `//` or slash-star comment, or inside a quoted string, as a heredoc, and a quote inside a `${...}` or `%{...}` template hole (nested holes included) no longer ends its string, so a slash-star there opens no comment; a hole longer than 4096 characters or nested deeper than 16 levels is still read as before.
 - Elixir `fn` as an atom (`:fn`), a map key (`fn:`) or a field (`.fn`) no longer opens a block or a wait for an arrow, and a wait for the arrow of a wrapped `fn` ends at the next `def` form, `defmodule` or `end` line.
