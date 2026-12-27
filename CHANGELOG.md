@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A whole Read that came back as a heading tree, a symbol skeleton or folded bodies no longer counts as a full read, so a later Read of the lines it withheld is no longer refused as already read; a second Read of lines you were shown, and a second whole Read of a file that was delivered unfolded, are still refused.
+
 - The VS Code Show Stats command now types `token-goat stats --full` only into a terminal the extension created itself, never into the terminal you have focused, and makes a new one when its own was closed.
 - The VS Code Send Diff command now says the diff is over the 16 MiB limit when it is, instead of asking whether the folder is a git repository; any other git failure still says what git printed, or asks that question when git printed nothing.
 - The VS Code extension now sends the text on screen, unsaved edits included, for Send Symbol (as the cursor-window excerpt, since the index holds only the saved copy) and Send Errors; Send File no longer takes the old side of a comparison view for the working file, because it compares the whole address and not only the path.

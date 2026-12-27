@@ -10,7 +10,7 @@ import { canQuoteArg, leadWithCommand, quotedArg } from './hint_suggestion_guard
 import { indexServedBody, planServedElisions, type ServedBody, servedRunNotice } from './served_lines.js'
 import { IDENTICAL_READ_MIN_BODY_BYTES, statSize } from './util.js'
 import { loadConfig } from './config.js'
-import { clearFileTruncated, confirmFileReadDelivered, toolUseIdOf, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
+import { clearFileTruncated, clearWholeReadFolded, markWholeReadFolded,confirmFileReadDelivered, toolUseIdOf, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
 import { getBashOutput, storeBashOutputSync } from './bash_output_cache.js'
 import { writeSessionManifest } from './compact.js'
 import { store as snapshotStore } from './snapshots.js'
@@ -73,6 +73,7 @@ function postReadHandlerInner(event: HookEvent, suppressStructuralHint: boolean,
     if (!readRequestedSliceWindow(event).isExplicitSlice && lastServed !== undefined && lastServed >= 1) recordFileLineRange(normalized, 1, lastServed)
   } else if (!readRequestedSliceWindow(event).isExplicitSlice) {
     clearFileTruncated(normalized)
+    clearWholeReadFolded(normalized)
   }
 
   // Reuse one settings snapshot: loadConfig fingerprints both config files on every call.
@@ -454,6 +455,8 @@ export function postReadHandler(event: HookEvent): HookOutput {
   const out = applyHintTracking(event, postReadHandlerInner(event, rewrite !== null, respText), classifyReadHint)
   const deliveredRaw = outlined?.deliveredRaw ?? skeletoned?.deliveredRaw ?? folded?.deliveredRaw ?? null
   if (deliveredRaw !== null) forgetFoldedWindow(event)
+  // A whole Read that came back folded withheld lines, so it is not a full read: the withheld lines stay readable.
+  if (deliveredRaw !== null && deliveredPath !== undefined && !readRequestedSliceWindow(event).isExplicitSlice) markWholeReadFolded(deliveredPath)
   recordReadAsServedOutput(event, deliveredRaw)
   recordLastReadShape(event, respText, outlined !== null ? 'outline' : skeletoned !== null ? 'skeleton' : folded !== null ? 'fold' : null)
   if (event.raw['_tg_harness'] === 'hermes') return hermesReadOutput(event, rewrite, out)

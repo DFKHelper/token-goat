@@ -228,6 +228,7 @@ function asFileEntry(raw: unknown): FileEntry | null {
     sizeBytes: o['sizeBytes'],
   }
   if (o['wasTruncated'] === true) entry = { ...entry, wasTruncated: true }
+  if (o['wholeReadFolded'] === true) entry = { ...entry, wholeReadFolded: true }
   // Preserve the whole-file-read markers so a re-read's "unchanged since last read" denies survive a save -> load round-trip; without this a process boundary (every hook is a fresh process) silently drops them and a ranged-only read looks indistinguishable from a full one on the very next process, or vice versa.
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
@@ -528,6 +529,9 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   // The flag describes the latest whole read, so the side with the newer full-read stamp decides it; equal stamps keep the either-side rule.
   const truncated = mergedWholeReadFlag(a, b)
   if (truncated) merged = { ...merged, wasTruncated: true }
+  // The folded flag follows the same newest-whole-read rule as the truncation flag above.
+  const newerWhole = (a.lastFullReadAt ?? 0) === (b.lastFullReadAt ?? 0) ? undefined : (a.lastFullReadAt ?? 0) > (b.lastFullReadAt ?? 0) ? a : b
+  if (newerWhole === undefined ? a.wholeReadFolded === true || b.wholeReadFolded === true : newerWhole.wholeReadFolded === true) merged = { ...merged, wholeReadFolded: true }
   // The count belongs to the whole read that decides the flag, so the same side decides it.
   const repeats = mergedTruncatedRepeats(a, b)
   if (repeats !== undefined) merged = { ...merged, truncatedRepeats: repeats }

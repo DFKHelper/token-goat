@@ -111,6 +111,8 @@ export interface FileEntry {
   readonly sizeBytes: number
   /** True when the session saw this file's content delivered incompletely: a Read result carrying a `[Truncated:` marker, or a tail-style shell dump whose shown lines cannot be placed against the file. */
   readonly wasTruncated?: boolean
+  /** True when the latest whole Read came back folded (a heading tree, a skeleton, or folded bodies): lines were withheld, so that read does not count as a full read of the file. */
+  readonly wholeReadFolded?: boolean
   /** Symbol/section/range tokens this file was read *surgically* by this session (via `token-goat read|section "file::symbol"` and friends), as opposed to a whole-file Read. Non-empty means the file was engaged with narrowly, which compact.ts's `computeAdaptiveBudget` rewards with a manifest-budget bonus. Populated by {@link recordSymbolRead}; never touched by {@link recordFileRead} (whole-file Read tracking is unchanged). */
   readonly symbols_read?: string[]
   /** Cheap file identity (size + mtimeMs) captured by statSync at the moment the most recent line range was recorded via {@link recordFileLineRange}. Lets the repeated-range deny in hooks_read.ts tell whether disk has moved since without a snapshot or a hash: if a later statSync of the same file no longer matches, an external edit landed between the two reads and the recorded ranges must not keep denying. */
@@ -405,7 +407,7 @@ export function unrecordFailedRead(filePath: string, toolUseId?: string): void {
 
 /** Whether `entry`'s latest whole-file read is at or after `since` and still delivered: an entry from before whole-file counts existed carries no count, and counts as delivered. */
 function hasDeliveredFullRead(entry: FileEntry, since: number): boolean {
-  return entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= since && (entry.fullReadCount ?? 1) > 0
+  return entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= since && (entry.fullReadCount ?? 1) > 0 && entry.wholeReadFolded !== true
 }
 
 /** Upper bound on distinct symbol tokens tracked per file, so a session that reads many symbols of one file can't grow its entry unboundedly. */
@@ -1093,6 +1095,22 @@ export function markFileTruncated(filePath: string, isFullRead: boolean = true):
   const identity = trustedStatIdentity(normalized)
   const repeats = prev.wasTruncated === true && prev.truncatedRepeats?.epoch === _compactedAt && sameStatIdentity(prev.truncatedRepeats.identity, identity) ? prev.truncatedRepeats.count + 1 : 0
   _files.set(key, { ...prev, wasTruncated: true, truncatedRepeats: servedRepeatsRecord(repeats, identity) })
+}
+
+/** Mark the latest whole Read of `filePath` as folded: it withheld lines, so it no longer counts as a full read and a ranged Read of the withheld lines is not refused as already read. Called after a fold rewrote a whole Read; {@link clearWholeReadFolded} undoes it for the next whole Read that arrives unfolded. */
+export function markWholeReadFolded(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const prev = _files.get(key)
+  if (prev === undefined || prev.wholeReadFolded === true) return
+  _files.set(key, { ...prev, wholeReadFolded: true })
+}
+
+/** Clear the folded flag after a whole Read that the host delivered unfolded: the model then holds the file. Only a flag that is set is touched. */
+export function clearWholeReadFolded(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const prev = _files.get(key)
+  if (prev === undefined || prev.wholeReadFolded !== true) return
+  _files.set(key, { ...prev, wholeReadFolded: false })
 }
 
 /** True if the file was truncated during a Read this session. */
