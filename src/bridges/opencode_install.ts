@@ -32,10 +32,36 @@ function legacyWindowsPluginPath(): string | null {
   return path.join(root, 'opencode', 'plugins', 'token-goat.ts')
 }
 
+/** Real path when the file or its nearest existing ancestor resolves, so a junction or symlink spelling counts as the same file; lower-cased on Windows, whose paths ignore case. */
+function comparablePath(p: string): string {
+  const resolved = path.resolve(p)
+  let existing = resolved
+  const tail: string[] = []
+  for (;;) {
+    try {
+      existing = fs.realpathSync.native(existing)
+      break
+    } catch {
+      const parent = path.dirname(existing)
+      if (parent === existing) break
+      tail.unshift(path.basename(existing))
+      existing = parent
+    }
+  }
+  const full = path.join(existing, ...tail)
+  return process.platform === 'win32' ? full.toLowerCase() : full
+}
+
+function sameFilePath(a: string, b: string): boolean {
+  return comparablePath(a) === comparablePath(b)
+}
+
 /** Removes the plugin and sidecar an older token-goat left under %APPDATA% on Windows; true when the plugin was there. */
 function removeLegacyWindowsPlugin(): boolean {
   const legacy = legacyWindowsPluginPath()
   if (legacy === null) return false
+  // XDG_CONFIG_HOME can name the same directory as %APPDATA%; then the legacy file is the current plugin and must stay.
+  if (sameFilePath(legacy, opencodePluginPath())) return false
   return uninstallSingleFilePlugin(legacy, path.join(path.dirname(legacy), 'token-goat-entry.json'))
 }
 

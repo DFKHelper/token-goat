@@ -97,6 +97,8 @@ export function readIgnoreFile(root: string): string[] | undefined {
   return patterns.length > 0 ? patterns : undefined
 }
 
+const MAX_SKIPPED_LINES = 20
+
 export function cmdPack(
   patterns: string[] | undefined,
   opts: {
@@ -130,17 +132,16 @@ export function cmdPack(
       err(formatCommandError(`pack: no file matched ${displaySafeText(entry.pattern)}; skipped`))
     }
   }
+  const budgetN = opts.budget !== undefined ? requireInt('--budget', opts.budget) : undefined
+  const boundedOpts = budgetN !== undefined ? { ...collectOpts, budget_tokens: budgetN } : collectOpts
   const result =
     expandedList.length > 0
-      ? collectFiles(root, expandedList, collectOpts)
-      : collectFromStdin(root, collectOpts)
-  if (opts.budget !== undefined) {
-    const budgetN = requireInt('--budget', opts.budget)
-    if (result.total_tokens > budgetN) {
-      err(formatCommandError(`pack: token count ${result.total_tokens} exceeds budget ${budgetN}`))
-      process.exitCode = 3
-      return
-    }
+      ? collectFiles(root, expandedList, boundedOpts)
+      : collectFromStdin(root, boundedOpts)
+  if (budgetN !== undefined && result.total_tokens > budgetN) {
+    err(formatCommandError(`pack: token count exceeds budget ${budgetN} (stopped reading once it passed ${budgetN})`))
+    process.exitCode = 3
+    return
   }
   if (opts.scanSecrets === true) {
     const hits = scanSecrets(result.files)
@@ -157,6 +158,11 @@ export function cmdPack(
   if (opts.instructionFile !== undefined) {
     assertReadAllowed(opts.instructionFile)
     instruction = fs.readFileSync(opts.instructionFile, 'utf8')
+  }
+  if (style !== 'markdown') {
+    // The markdown form names skipped files in its own output; xml and plain say nothing, so stderr does.
+    for (const skipped of result.skipped.slice(0, MAX_SKIPPED_LINES)) err(formatCommandError(`pack: skipped ${displaySafeText(skipped)}`))
+    if (result.skipped.length > MAX_SKIPPED_LINES) err(formatCommandError(`pack: ${result.skipped.length - MAX_SKIPPED_LINES} more skipped`))
   }
   const formatted = redactReadText(formatPack(result, style, {
     ...(opts.lineNumbers === true ? { line_numbers: true } : {}),

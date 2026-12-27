@@ -148,6 +148,49 @@ describe('the plugin an older token-goat wrote under %APPDATA% on Windows', () =
   })
 })
 
+describe('when XDG_CONFIG_HOME is the same directory as %APPDATA% on Windows', () => {
+  const plant = (): void => {
+    process.env['XDG_CONFIG_HOME'] = process.env['APPDATA'] as string
+  }
+
+  it('install keeps the plugin it wrote: the legacy path and the current path are one file', () => {
+    setPlatform('win32')
+    plant()
+    const result = installOpencode()
+    expect(result.pluginPath).toBe(path.join(TMP, 'appdata', 'opencode', 'plugins', 'token-goat.ts'))
+    expect(fs.existsSync(result.pluginPath)).toBe(true)
+    expect(fs.existsSync(opencodeEntrySidecarPath())).toBe(true)
+  })
+
+  it('install keeps the plugin when the directory is spelled through a symlink', () => {
+    setPlatform('win32')
+    const real = path.join(TMP, 'appdata')
+    const link = path.join(TMP, 'appdata-link')
+    fs.mkdirSync(real, { recursive: true })
+    fs.symlinkSync(real, link, 'junction')
+    process.env['XDG_CONFIG_HOME'] = link
+    const result = installOpencode()
+    expect(fs.existsSync(result.pluginPath)).toBe(true)
+    expect(fs.existsSync(path.join(real, 'opencode', 'plugins', 'token-goat.ts'))).toBe(true)
+  })
+
+  it.skipIf(process.platform !== 'win32')('install keeps the plugin when the two paths differ only in case', () => {
+    process.env['XDG_CONFIG_HOME'] = (process.env['APPDATA'] as string).toUpperCase()
+    const result = installOpencode()
+    expect(fs.existsSync(result.pluginPath)).toBe(true)
+  })
+
+  it('a different XDG_CONFIG_HOME still gets the legacy copy removed', () => {
+    setPlatform('win32')
+    process.env['XDG_CONFIG_HOME'] = path.join(TMP, 'elsewhere')
+    const legacyDir = path.join(TMP, 'appdata', 'opencode', 'plugins')
+    fs.mkdirSync(legacyDir, { recursive: true })
+    fs.writeFileSync(path.join(legacyDir, 'token-goat.ts'), OPENCODE_PLUGIN_SCRIPT)
+    installOpencode()
+    expect(fs.readdirSync(legacyDir)).toEqual([])
+  })
+})
+
 describe('installOpencode', () => {
   it('writes the plugin file with the exact embedded template on a fresh install', () => {
     const result = installOpencode()

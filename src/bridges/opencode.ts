@@ -38,7 +38,7 @@ const ARGS_TO_TG = {
   grep: { pattern: "pattern", path: "path" },
   glob: { pattern: "pattern", path: "path" },
   webfetch: { url: "url" },
-  websearch: { query: "query" },
+  websearch: { query: "query", numResults: "numResults" },
   skill: { name: "skill" },
   task: { prompt: "prompt", subagent_type: "subagent_type", description: "description" },
 }
