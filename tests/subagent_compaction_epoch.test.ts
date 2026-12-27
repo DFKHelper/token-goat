@@ -173,7 +173,8 @@ describe('a compaction resets subagent dedup state (built bundle)', () => {
 describe('a compaction resets the repeat-deny key of a subagent (in-process relay)', () => {
   const guide = (): string => {
     const filler = 'Section prose that pads this fixture past the size floors the gated sites apply. '.repeat(20)
-    return '## Install\n\n' + filler + '\n\n## Usage\n\n' + filler + '\n'
+    // Blank lines take the file to 200 lines, below which `cat` is handed over whole.
+    return '## Install\n\n' + filler + '\n\n## Usage\n\n' + filler + '\n' + '\n'.repeat(200)
   }
 
   it('(g) the second deny is the short form, and the third after a compaction is full again', async () => {

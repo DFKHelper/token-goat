@@ -25,6 +25,8 @@ export interface ServedRun {
   readonly start: number
   readonly len: number
   readonly id: string
+  /** Index of the run's first line inside that body: the lines of the earlier output that hold it. */
+  readonly at: number
 }
 
 export function indexServedBody(id: string, output: string): ServedBody {
@@ -62,7 +64,7 @@ export function longestServedRun(
           k++
           if (--budget.left <= 0) return best !== null && best.len > 0 ? best : null
         }
-        if (best === null || k > best.len) best = { start: i, len: k, id: body.id }
+        if (best === null || k > best.len) best = { start: i, len: k, id: body.id, at: j }
       }
     }
   }
@@ -73,13 +75,13 @@ export function longestServedRun(
 export const MAX_SERVED_ELISIONS = 3
 
 /** The notice standing in for a withheld run, phrased so the line numbers it replaces stay visible. A caller that cannot know them passes null and gets a count instead: a wrong line number reads exactly like a right one, so there is no honest way to guess. */
-export function servedRunNotice(firstLine: number | null, lastLine: number | null, id: string, len: number): string {
+export function servedRunNotice(firstLine: number | null, lastLine: number | null, id: string, len: number, at: number | null = null): string {
   const which = firstLine !== null && lastLine !== null ? 'lines ' + firstLine + '-' + lastLine : len + ' lines here'
   return (
     '[token-goat] ' + which +
     ' were already served verbatim in this session; withheld here. ' +
     // `--full` is load-bearing, not decoration: without it every render path in cmdBashOutput elides the middle past head+tail, so the command this notice names returns less than the notice just withheld and following our own instruction still loses lines.
-    'Recall them with `token-goat bash-output ' + id + ' --full`.'
+    'Recall them with `token-goat bash-output ' + id + (at === null ? ' --full' : ' --lines ' + (at + 1) + '-' + (at + len)) + '`.'
   )
 }
 
@@ -114,7 +116,7 @@ export function planServedElisions(rows: readonly NumberedRow[], bodies: readonl
     const first = rows[bestRun.start]
     const last = rows[bestRun.start + bestRun.len - 1]
     if (first === undefined || last === undefined) break
-    const noticeBytes = Buffer.byteLength(servedRunNotice(first.no, last.no, bestRun.id, bestRun.len), 'utf-8') + 1
+    const noticeBytes = Buffer.byteLength(servedRunNotice(first.no, last.no, bestRun.id, bestRun.len, bestRun.at), 'utf-8') + 1
     if (renderedRunBytes(rows, bestRun.start, bestRun.len) <= noticeBytes) break
     cuts.push(bestRun)
     const chosen = spans[bestSpan]

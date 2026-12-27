@@ -126,15 +126,13 @@ describe('read paging ratchets', () => {
     }
   })
 
-  it('hard-denies instead of emitting partial redaction notices when at least half the requested rows were served', () => {
+  it('sends no refusal and no partial redaction notice after a range whose lines already arrived, when at least half were served', () => {
     postReadHandler(event('post_tool_use', { offset: 1, limit: 20, content: rendered(1, 20) }))
 
     const result = postReadHandler(event('post_tool_use', { offset: 1, limit: 40, content: rendered(1, 40) }))
 
-    expect(result.hookType).toBe('deny')
-    if (result.hookType === 'deny') {
-      expect(result.message).toContain('At least half of this requested line range was already served')
-      expect(result.message).not.toContain('already served verbatim in this session; withheld here')
-    }
+    expect(result.hookType).not.toBe('deny')
+    expect(JSON.stringify(result)).not.toContain('already served verbatim in this session; withheld here')
+    expect(JSON.stringify(result)).not.toContain('partial line redaction')
   })
 })

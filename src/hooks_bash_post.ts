@@ -122,7 +122,7 @@ function elideServedShellLines(cmd: string, output: string, priorIds: readonly s
     const first = rows[cut.start]
     const last = rows[cut.start + cut.len - 1]
     if (first === undefined || last === undefined) return null
-    push(servedRunNotice(first.no, last.no, cut.id, cut.len), true)
+    push(servedRunNotice(first.no, last.no, cut.id, cut.len, cut.at), true)
     at = cut.start + cut.len
   }
   for (let i = at; i < rows.length; i++) push(rows[i]?.raw ?? '', false)

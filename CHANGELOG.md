@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A command that holds one token-goat command next to only `date`, `echo`, `cd`, `pwd`, `true` or a variable assignment (`cd dir && token-goat read f`) is now treated as token-goat's own and its output is no longer compressed; a command with any other neighbour, or an `echo` that redirects or expands something, is compressed as before.
+- A whole read by shell (`cat`, or `sed`/`awk` over lines 1 to the end) of a file under 200 lines and under the Read tool's size limit now goes through; a secret file such as `.env`, a file of 200 lines or more, and a repeat of a file already read whole are still refused.
+- The line at the end of the session-start project notes that says entries were omitted now names `token-goat note list`, which shows every note.
+
 - On Codex CLI token-goat no longer sends a rewritten tool result, which Codex refuses along with the whole reply, so a result is no longer replaced there and no saving or redacted secret is counted for it; hint context and every deny are still sent.
 - In a sandbox that refuses piped output (Codex on Windows reports `spawn EPERM`), a rewritten command now runs once as typed with its output uncompressed instead of never running; a command that started and then failed is never run a second time, a missing program (ENOENT) keeps its message, and when inherited output is refused too one line names the command to run without the wrapper.
 - On Codex CLI a command whose output a script parses is no longer rewritten for compression: search (`grep`, `rg`, `git grep`, `findstr`, `Select-String`), listing (`ls`, `find`, `fd`, `dir`, `tree`, `git ls-files`) and JSON (`gh api`, any `--json` or `--format json` flag, `jq`) run as typed, while test and build output is still compressed.
@@ -353,6 +357,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- When a read or command output repeats lines already served, the notice now names the exact lines of the earlier output (`bash-output <id> --lines A-B`) instead of sending the model to the whole output, and a repeated line-range read whose lines mostly arrived is no longer refused after they were delivered.
 - A Copilot CLI view the host cut short is no longer counted one line too long, so the repeat is redirected to the lines the host never showed (3-6 after a view of lines 1-2) and not to the line after them; a view that reached the model whole is still refused on the second repeat.
 - An HTML page with a custom element named `constructor` no longer stops `html-query`, `outline` and lint with a TypeError.
 - A session that re-reads a file it already read no longer gets the "Verified cross-session evidence exists" note when the host's post event for that read named a different `tool_use_id` than its pre event (the read stayed unconfirmed and the session's own evidence was passed off as another session's); a different session reading the same unchanged file still gets the note.

@@ -2,7 +2,7 @@
 
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { contextOutput, denyOutput, emitRewrite, emitRewriteWithContext, extractToolResponseField, getCwd, getFilePath, getReadTarget, isReadEvent, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, passOutput } from './hooks_common.js'
+import { contextOutput, emitRewrite, emitRewriteWithContext, extractToolResponseField, getCwd, getFilePath, getReadTarget, isReadEvent, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, passOutput } from './hooks_common.js'
 import { type HookEvent, registerHook, sessionStateKey } from './hook_registry.js'
 import { applyHintTracking, classifyReadHint, logSuppressedDetection, meetsSavingsFloor } from './hint_stats.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath, toDisplayPath } from './paths.js'
@@ -267,12 +267,8 @@ function elideAlreadyServedLines(event: HookEvent, respText: string): HookOutput
   // Avoid fragmenting a tiny requested window, which provokes micro-shift retries. A complete repeat is safe to replace with its exact pointer; only a partial elision leaves a fragment that invites those retries.
   if (sliceWin.isExplicitSlice && parsed.rows.length <= 15 && partiallyElided) return null
 
-  if (sliceWin.isExplicitSlice && partiallyElided && withheldLines / parsed.rows.length >= 0.5) {
-    return denyOutput(
-      'At least half of this requested line range was already served; partial line redaction is blocked. ' +
-      'Use `token-goat read` for a named symbol or delegate bounded extraction to an explore subagent.',
-    )
-  }
+  // The lines have already reached the model, so a refusal here would only repeat them: this leaves the result as the host sent it.
+  if (sliceWin.isExplicitSlice && partiallyElided && withheldLines / parsed.rows.length >= 0.5) return null
 
   const layout = readLayout(event)
   const bodyRows: string[] = []
@@ -282,7 +278,7 @@ function elideAlreadyServedLines(event: HookEvent, respText: string): HookOutput
     const first = parsed.rows[cut.start]
     const last = parsed.rows[cut.start + cut.len - 1]
     if (first === undefined || last === undefined) return null
-    pushWithheld(bodyRows, servedRunNotice(first.no, last.no, cut.id, cut.len), cut.len, layout)
+    pushWithheld(bodyRows, servedRunNotice(first.no, last.no, cut.id, cut.len, cut.at), cut.len, layout)
     at = cut.start + cut.len
   }
   for (let i = at; i < parsed.rows.length; i++) bodyRows.push(parsed.rows[i]?.raw ?? '')

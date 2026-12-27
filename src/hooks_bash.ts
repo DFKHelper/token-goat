@@ -13,6 +13,8 @@ import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './
 import { getBashOutput, isBashEntryStale, isScopedGitStatusOrDiffStatCommand } from './bash_output_cache.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 import { loadConfig } from './config.js'
+import { largeFileDenyBytes } from './hooks_read.js'
+import { isSecretFileName } from './secret_file_names.js'
 import { detectHarness } from './bridges/registry.js'
 import { detectFromCommand, hasBareBackground } from './tool_filters/index.js'
 import { canRunWrappedShell, canRunPowerShell } from './shell.js'
@@ -236,6 +238,31 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   return counted(shellRewrite(event, 'shell-wrap', rawCmd, wrapped))
 }
 
+/** Files under this many lines are handed over whole, as the Read tool does, when they are also under its byte limit and not credentials. */
+const SHORT_FILE_LINES = 200
+
+function isShortWholeReadable(onDisk: string, size: number, lines: number): boolean {
+  return lines < SHORT_FILE_LINES && size < largeFileDenyBytes() && !isSecretFileName(onDisk)
+}
+
+/** The line count of a file already confirmed small enough to read; the one place this module reads file text to count lines. */
+function lineCountOf(onDisk: string): number {
+  return countTextLines(readFileSync(onDisk, 'utf8'))
+}
+
+/** True when a whole-file `cat` of `hintPath` may pass: a short file, not credentials, and not already held whole this session. */
+function shortCatPasses(hintPath: string, cwd: string): boolean {
+  try {
+    const onDisk = hostPathOfTypedPath(hintPath, cwd)
+    const st = statSync(onDisk)
+    if (!st.isFile() || st.size >= largeFileDenyBytes() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return false
+    if (!isShortWholeReadable(onDisk, st.size, lineCountOf(onDisk))) return false
+    return !wasFileFullyReadThisSession(resolveIndexPath(hintPath, cwd))
+  } catch {
+    return false
+  }
+}
+
 /** The single range of a `sed`/`awk` line-range read when it runs from line 1 to the file's last line, on a file `cat` would be refused for, with the reason to give. Null for any other range, and for a file past SLICE_ESTIMATE_SCAN_CAP_BYTES or unreadable, since counting its lines means reading it. */
 function wholeFileRange(
   filePath: string,
@@ -252,8 +279,8 @@ function wholeFileRange(
     const onDisk = hostPathOfTypedPath(hintPath, cwd)
     const st = statSync(onDisk)
     if (!st.isFile() || st.size > SLICE_ESTIMATE_SCAN_CAP_BYTES) return null
-    const total = countTextLines(readFileSync(onDisk, 'utf8'))
-    if (total === 0 || range[1] < total) return null
+    const total = lineCountOf(onDisk)
+    if (total === 0 || range[1] < total || isShortWholeReadable(onDisk, st.size, total)) return null
     return { start: range[0], end: range[1], cat, reason: '`' + tool + '` over lines ' + range[0] + '-' + range[1] + ' is the whole file (' + total + ' lines), and loads all of it into context.' }
   } catch {
     return null
@@ -541,6 +568,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml, cmd0, advisoryOnly } = catResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
     recordStat('session_hint', 0, 0)
+    if (shortCatPasses(hintPath, hintCwd)) return passOutput()
     const reason = '`' + cmd0 + '` loads the entire file into context.'
     if (isSql) return pathHint(hintPath, sqlTableHint(hintPath, targetFor(hintPath, 'table'), reason))
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, targetFor(hintPath, isEnv ? 'key' : undefined), reason)

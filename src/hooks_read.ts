@@ -121,7 +121,7 @@ const DENY_THRESHOLD_TIER_MULTIPLIERS: Record<'cool' | 'warm' | 'hot' | 'critica
 }
 
 /** First-read deny threshold: files this large are denied even on the first read (too expensive to load), tightened by the current session's context pressure. */
-function largeFileDenyBytes(): number {
+export function largeFileDenyBytes(): number {
   const base = loadConfig().hints.large_read_redirect_bytes
   const tier = getContextPressure(loadSessionCache(getSessionId()) ?? undefined, getTranscriptPath()).tier
   return Math.round(base * DENY_THRESHOLD_TIER_MULTIPLIERS[tier])

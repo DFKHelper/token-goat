@@ -2743,7 +2743,8 @@ describe('preBashHandler — awk line-range interception', () => {
 /** A line range from line 1 to the last line is `cat` spelled another way. Regression: pricing compared the range against a surgical read of the same lines, which is also the whole file, found no saving and declined, so `awk 'NR>=1 && NR<=324' SKILL.md` over the humanizer skill (324 lines, 53,931 bytes, the ~15.8k-token read named on a feedback card, measured 2026-09-24) passed with no word while `cat SKILL.md` was refused. Provenance: HAND-DERIVED. The fixture is a 40-line markdown file written here; the skill's line and byte counts are read off the file on disk. */
 describe('preBashHandler — a line range spanning the whole file', () => {
   let doc: string
-  const LINES = 40
+  // 200 lines or more is refused whole; a shorter file is handed over, as the Read tool does.
+  const LINES = 240
 
   beforeEach(() => {
     clearModuleCaches()
