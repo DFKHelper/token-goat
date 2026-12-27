@@ -320,9 +320,9 @@
     "reason": "guarded at dep_docs.ts:runDepDocs: readDenial runs before the package.json and doc reads"
   },
   "dirty_queue.ts": {
-    "reads": 7,
+    "reads": 8,
     "accessors": 0,
-    "reason": "own state: the dirty queue file and its .draining files in the data directory, including the two reads of the claimed file in compactDirtyQueue"
+    "reason": "own state: the dirty queue file and its .draining files in the data directory, including the two reads of the claimed file in compactDirtyQueue and the read of the few-byte compacted-size marker in readCompactedSize"
   },
   "disk_cache.ts": {
     "reads": 2,

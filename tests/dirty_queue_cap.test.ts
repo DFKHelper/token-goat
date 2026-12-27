@@ -8,12 +8,13 @@ import type * as NodeFsModule from 'node:fs'
 
 type NodeFs = typeof NodeFsModule
 
-const hook = vi.hoisted(() => ({ queuePath: '', afterClaim: null as null | (() => void), failLiveOpen: false, claimed: false }))
+const hook = vi.hoisted(() => ({ queuePath: '', afterClaim: null as null | (() => void), failLiveOpen: false, claimed: false, claims: 0, steal: false, stolen: 0 }))
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<NodeFs>()
   const renameSync = (from: Parameters<NodeFs['renameSync']>[0], to: Parameters<NodeFs['renameSync']>[1]): void => {
     actual.renameSync(from, to)
+    if (String(from) === hook.queuePath && String(to).includes('alt-compact')) hook.claims++
     if (String(from) === hook.queuePath) {
       hook.claimed = true
       const run = hook.afterClaim
@@ -23,7 +24,9 @@ vi.mock('node:fs', async (importOriginal) => {
   }
   const openSync = (file: Parameters<NodeFs['openSync']>[0], ...rest: unknown[]): number => {
     if (hook.failLiveOpen && hook.claimed && String(file) === hook.queuePath) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' })
-    return (actual.openSync as (...a: unknown[]) => number)(file, ...rest)
+    const fd = (actual.openSync as (...a: unknown[]) => number)(file, ...rest)
+    if (hook.steal && hook.claimed && String(file) === hook.queuePath) actual.renameSync(hook.queuePath, `${hook.queuePath}.draining.stolen-${hook.stolen++}`)
+    return fd
   }
   return { ...actual, default: { ...actual, renameSync, openSync }, renameSync, openSync }
 })
@@ -44,6 +47,9 @@ beforeEach(() => {
   hook.afterClaim = null
   hook.failLiveOpen = false
   hook.claimed = false
+  hook.claims = 0
+  hook.steal = false
+  hook.stolen = 0
 })
 
 afterEach(() => {
@@ -150,5 +156,49 @@ describe('a dirty queue past its byte cap', () => {
     drainOnce(dir, () => true, (p) => removed.push(p))
 
     expect(removed.sort()).toEqual([...distinct, path.join(tmp, 'gone_new.ts').replaceAll('\\', '/')].sort())
+  })
+
+  it('compacts once, not on every append, when nothing can shrink the queue', () => {
+    const distinct = Array.from({ length: Math.floor((DIRTY_QUEUE_MAX_BYTES - 300) / '/nowhere/a/f00000000.ts\n'.length) }, (_, i) => `/nowhere/a/f${String(i).padStart(8, '0')}.ts`)
+    fs.writeFileSync(hook.queuePath, `${distinct.join('\n')}\n`)
+    expect(queueBytes(), 'calibration: just under the cap').toBeLessThan(DIRTY_QUEUE_MAX_BYTES)
+    const added: string[] = []
+    for (let i = 0; i < 50; i++) {
+      added.push(`/nowhere/b/late_${String(i).padStart(4, '0')}.ts`)
+      appendDirtyQueuePaths(dir, [added[i] as string])
+    }
+    expect(queueBytes(), 'calibration: the queue crossed the cap').toBeGreaterThan(DIRTY_QUEUE_MAX_BYTES)
+    expect(hook.claims, 'compaction claims over 50 appends').toBeLessThanOrEqual(2)
+    expect(reachable().size).toBe(distinct.length + added.length)
+  })
+
+  it('shrinks to half the cap, not just under the cap, when a project can be replaced', () => {
+    const root = path.join(tmp, 'proj')
+    fs.mkdirSync(path.join(root, '.git'), { recursive: true })
+    const base = root.replaceAll('\\', '/')
+    const count = Math.floor((DIRTY_QUEUE_MAX_BYTES * 0.8) / (base.length + 20))
+    const inProject = Array.from({ length: count }, (_, i) => `${base}/s/m${String(i).padStart(7, '0')}.ts`)
+    fs.writeFileSync(hook.queuePath, `${inProject.join('\n')}\n${inProject.slice(0, 5000).join('\n')}\n`)
+    expect(queueBytes(), 'calibration: past the cap by repeats only').toBeGreaterThan(DIRTY_QUEUE_MAX_BYTES)
+
+    appendDirtyQueuePaths(dir, [`${base}/s/late.ts`])
+
+    expect(queueBytes()).toBeLessThanOrEqual(DIRTY_QUEUE_MAX_BYTES / 2)
+    const requested = parseReconcileRequests(fs.readFileSync(reconcileRequestPathFor(dir), 'utf8')).map((p) => p.replaceAll('\\', '/').toLowerCase())
+    expect(requested).toContain(base.toLowerCase())
+  })
+
+  it('keeps the claimed file when a kept path never reached the live queue', () => {
+    const distinct = Array.from({ length: 10 }, (_, i) => `/proj/src/file_${i}.ts`)
+    fillWithRepeats(distinct)
+    hook.steal = true
+
+    appendDirtyQueuePaths(dir, ['/proj/src/new.ts'])
+
+    expect(hook.claimed, 'calibration: a compaction claim happened').toBe(true)
+    expect(hook.stolen, 'calibration: the live append was refused').toBeGreaterThan(0)
+    const claimedFiles = fs.readdirSync(path.dirname(hook.queuePath)).filter((f) => f.includes('alt-compact'))
+    expect(claimedFiles.length, 'the claimed file stays for the drain').toBe(1)
+    for (const p of distinct) expect(reachable().has(p)).toBe(true)
   })
 })

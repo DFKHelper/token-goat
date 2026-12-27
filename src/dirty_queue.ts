@@ -226,11 +226,11 @@ export function appendDirtyQueueFile(filePath: string, absPaths: readonly string
 /** Append every path in `absPaths` to the dirty queue under `dir`, one path per line, in one filesystem append, and report whether they reached the live queue. Throws when the `queue/` directory or the file cannot be written. Creates both on first use. Uses append mode so concurrent producers accumulate; a trailing newline terminates each entry so {@link parseDirtyQueueLines} can split cleanly. The torn-line guard is consulted once for the whole batch, which is correct because the batch is written as a single append: only the first line of it can ever meet a partial line. The worker claims the queue by renaming it, and a handle opened before that rename still writes into the renamed file, which the worker deletes once it has read it a last time. A write landing after that read went out with the delete. So each append checks, after writing, that the file it wrote is still the one named `dirty.txt`, and writes again if a claim took it: from that point on the path is in a file the worker has yet to claim. A duplicate costs the drain one unchanged-sha skip. Every producer appends through here, the hooks and CLI through hooks_index.ts::appendDirtyPaths and the worker's own requeues through worker.ts::appendToDirtyQueue. */
 export function appendDirtyQueuePaths(dir: string, absPaths: readonly string[]): boolean {
   if (absPaths.length === 0) return true
-  return appendToClaimableFile(dirtyQueuePathFor(dir), renderDirtyQueueLines(absPaths), () => compactDirtyQueue(dir))
+  return appendToClaimableFile(dirtyQueuePathFor(dir), renderDirtyQueueLines(absPaths), (size) => compactDirtyQueue(dir, size))
 }
 
 /** Append `body` to the claimable queue-directory file at `queuePath`, creating the directory and the file on first use, and write again when a claim renamed the file under the write; see {@link appendDirtyQueuePaths} for why. When `compact` is given and the file ends up past {@link DIRTY_QUEUE_MAX_BYTES}, runs it after the write; the size comes from the stat the torn-line guard makes, so the normal path costs no extra call. Throws when the directory or file cannot be written; `compact` never changes the result. */
-function appendToClaimableFile(queuePath: string, body: string, compact?: () => void): boolean {
+function appendToClaimableFile(queuePath: string, body: string, compact?: (size: number) => void): boolean {
   const queueDir = path.dirname(queuePath)
   try {
     ensureDirSync(queueDir)
@@ -240,9 +240,10 @@ function appendToClaimableFile(queuePath: string, body: string, compact?: () => 
   for (let attempt = 0; attempt < 3; attempt++) {
     const tail = inspectQueueTail(queuePath)
     if (!appendToLiveQueue(queuePath, `${tail.lead}${body}`)) continue
-    if (compact !== undefined && tail.size + tail.lead.length + Buffer.byteLength(body) > DIRTY_QUEUE_MAX_BYTES) {
+    const size = tail.size + tail.lead.length + Buffer.byteLength(body)
+    if (compact !== undefined && size > DIRTY_QUEUE_MAX_BYTES) {
       try {
-        compact()
+        compact(size)
       } catch {
         // Best effort: the claimed file a failed compaction leaves is recovered by the drain, so no path is lost.
       }
@@ -252,9 +253,12 @@ function appendToClaimableFile(queuePath: string, body: string, compact?: () => 
   return false
 }
 
-/** Shrink the live queue under `dir` once it is past {@link DIRTY_QUEUE_MAX_BYTES}. Claims it by renaming it to a `.draining.alt-compact-*` name, the drain's own claim, so a writer racing the rename follows appendToLiveQueue's inode check into the fresh file, and a crash or a failed step leaves the claimed file for the drain's crash recovery: no path is lost. Repeated paths are dropped; when the distinct paths are still past the cap, the paths of the biggest projects are replaced by one reconcile request each (the worker sweeps the project against the index) until the rest is at most half the cap. Paths of no project stay queued. Reads the file once, only on the rare append that crosses the cap. Throws on a failed write, after which the claimed file remains. */
-function compactDirtyQueue(dir: string): void {
+/** Shrink the live queue under `dir` once it is past {@link DIRTY_QUEUE_MAX_BYTES}. Claims it by renaming it to a `.draining.alt-compact-*` name, the drain's own claim, so a writer racing the rename follows appendToLiveQueue's inode check into the fresh file, and a crash or a failed step leaves the claimed file for the drain's crash recovery: no path is lost. Repeated paths are dropped; when the distinct paths are still past the cap, the paths of the biggest projects are replaced by one reconcile request each (the worker sweeps the project against the index) until the rest is at most half the cap. Paths of no project stay queued. Reads the file once, only on the rare append that crosses the cap, and not again until the queue has grown by half the cap past the size a compaction that could not shrink it left (a marker file records that size). Throws on a failed write; the claimed file remains after a throw and after an append that did not reach the live queue. */
+function compactDirtyQueue(dir: string, size: number): void {
   const queuePath = dirtyQueuePathFor(dir)
+  const marker = compactedSizePathFor(dir)
+  const left = readCompactedSize(marker)
+  if (left !== null && size >= left && size < left + DIRTY_QUEUE_MAX_BYTES / 2) return
   const claimed = `${queuePath}.draining.alt-compact-${process.pid}-${Date.now()}`
   try {
     fs.renameSync(queuePath, claimed)
@@ -270,13 +274,41 @@ function compactDirtyQueue(dir: string): void {
   }
   const distinct = parseDirtyQueueLines(raw)
   const keep = replaceOversizedProjects(dir, distinct)
-  if (keep.length > 0) appendToClaimableFile(queuePath, renderDirtyQueueLines(keep))
+  let landed = keep.length === 0 || appendToClaimableFile(queuePath, renderDirtyQueueLines(keep))
   const recheck = fs.readFileSync(claimed, 'utf8')
   if (recheck !== raw) {
     const extra = parseDirtyQueueLines(recheck.startsWith(raw) ? recheck.slice(raw.length) : recheck)
-    if (extra.length > 0) appendToClaimableFile(queuePath, renderDirtyQueueLines(extra))
+    if (extra.length > 0 && !appendToClaimableFile(queuePath, renderDirtyQueueLines(extra))) landed = false
   }
+  if (!landed) return
   fs.rmSync(claimed, { force: true })
+  recordCompactedSize(marker, queuePath)
+}
+
+/** Absolute path to the marker holding the live queue's size after the last compaction that left it past the cap, a sibling of the queue like the reconcile file. */
+function compactedSizePathFor(dir: string): string {
+  return path.join(dir, 'queue', 'dirty.compacted-size')
+}
+
+/** The size the last compaction left the queue at, or null when there is no marker or it is unreadable. */
+function readCompactedSize(marker: string): number | null {
+  try {
+    const n = Number.parseInt(fs.readFileSync(marker, 'utf8'), 10)
+    return Number.isFinite(n) && n >= 0 ? n : null
+  } catch {
+    return null
+  }
+}
+
+/** Remember the size a compaction left the queue at when it is still past the cap (nothing more could shrink it), so appends compact again only after it grows by half the cap; drop the marker when the queue fits. Best effort: a failed write only costs a compaction per append. */
+function recordCompactedSize(marker: string, queuePath: string): void {
+  try {
+    const size = fs.statSync(queuePath, { throwIfNoEntry: false })?.size ?? 0
+    if (size > DIRTY_QUEUE_MAX_BYTES) fs.writeFileSync(marker, String(size))
+    else fs.rmSync(marker, { force: true })
+  } catch {
+    // Best effort, see above.
+  }
 }
 
 /** The paths of `distinct` that stay in the queue: all of them while they fit in half the cap, otherwise those of no known project plus the projects too small to matter, with each replaced project recorded as a reconcile request first. */
@@ -284,7 +316,7 @@ function replaceOversizedProjects(dir: string, distinct: string[]): string[] {
   const budget = DIRTY_QUEUE_MAX_BYTES / 2
   const sizeOf = (p: string): number => Buffer.byteLength(encodeDirtyQueueLine(p)) + 1
   let total = distinct.reduce((n, p) => n + sizeOf(p), 0)
-  if (total <= DIRTY_QUEUE_MAX_BYTES) return distinct
+  if (total <= budget) return distinct
   const rootOf = new Map<string, string | null>()
   const roots: string[] = []
   const bytesByRoot = new Map<string, number>()
