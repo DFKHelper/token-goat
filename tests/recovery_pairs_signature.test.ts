@@ -214,5 +214,40 @@ describe('scoring', () => {
     await teach(cwd, 'pytest', ['uv sync'])
     expect(loadRecoveryPairs(cwd).map((p) => p.fix)).toEqual(['uv sync'])
   })
+
+  async function retire(cwd: string, helpFirst: boolean): Promise<void> {
+    await teachTwice(cwd, 'pytest', [INSTALL])
+    if (helpFirst) {
+      const helped = session()
+      await failed(helped, cwd, 'pytest')
+      await succeeded(helped, cwd, INSTALL)
+      await succeeded(helped, cwd, 'pytest')
+    }
+    for (let i = 0; i < 2; i++) {
+      const s = session()
+      await failed(s, cwd, 'pytest')
+      await succeeded(s, cwd, INSTALL)
+      await failed(s, cwd, 'pytest')
+    }
+  }
+
+  // HAND-DERIVED: two hurts and no help retire the pair; a replacement learned later must not delete the tombstone, or the bad fix is relearned.
+  it('keeps a retired pair when another fix is learned, and offers only the new one', async () => {
+    const { cwd } = freshProject()
+    await retire(cwd, false)
+    expect(pairState(cwd)).toEqual([[0, 2]])
+    await teachTwice(cwd, 'pytest', ['uv sync'])
+    expect(loadRecoveryPairs(cwd).map((p) => p.fix).sort()).toEqual([INSTALL, 'uv sync'].sort())
+    expect(contextOf(await failed(session(), cwd, 'pytest'))).toContain('uv sync')
+  })
+
+  it('a retired pair that once helped does not block its replacement', async () => {
+    const { cwd } = freshProject()
+    await retire(cwd, true)
+    expect(pairState(cwd)).toEqual([[1, 2]])
+    await teachTwice(cwd, 'pytest', ['uv sync'])
+    expect(loadRecoveryPairs(cwd).map((p) => p.fix).sort()).toEqual([INSTALL, 'uv sync'].sort())
+    expect(contextOf(await failed(session(), cwd, 'pytest'))).toContain('uv sync')
+  })
 })
 

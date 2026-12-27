@@ -224,6 +224,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A Read that was declined or failed after a compaction no longer leaves the file counted as read, so a later Read of it is no longer refused as already read; a Read the host delivered still counts.
+- On a system that ignores letter case, a path spelled all in lower case now shares the session entry of the same file spelled another way; on Linux two spellings are still two files.
+- A retired failure and fix pair is now kept when another fix is learned, and a retired pair that once helped no longer blocks its replacement; the retired fix is still never offered again.
 - A symbol or heading search that cannot read its index now fails with the database error, so `search` names the failed channel instead of printing no hits; a missing search table or a query the search syntax rejects still gives an empty answer.
 - The large text and CSV refusals clip each previewed line to 200 characters after redaction and say how many characters were cut, and a text file of ten lines or fewer no longer lists its lines twice.
 - A file changed by a Copilot CLI `apply_patch` call or a Hermes patch edit is now queued for reindexing, using the paths in the patch headers (Add, Update, Move to and Delete); a patch with no readable header queues nothing.

@@ -246,7 +246,6 @@ function fileSize(absPath: string): number {
 function resolveFilesKey(normalized: string): string {
   if (_files.has(normalized)) return normalized
   const folded = foldPath(normalized)
-  if (folded === normalized) return normalized
   for (const existingKey of _files.keys()) {
     if (foldPath(existingKey) === folded) return existingKey
   }
@@ -503,8 +502,7 @@ export function getSessionFiles(): ReadonlyMap<string, FileEntry> {
 /** True if `filePath` was read at least once this session (`readCount > 0`) AND that read is still in the model's context (its `lastReadAt` is at or after the last compaction epoch). A file that was only edited (never read) returns false, matching the re-read-hint semantics: there is no prior read to dedup against. This means "content is currently in the model's context", not "this session touched this file at some point" -- consumers that want the historical fact (the compact manifest's read rows, stats, hot/recent listings, edit tracking) must read `getSessionFiles()`/`readCount` directly instead of calling this, and those that want how many of its reads are still in context call {@link epochReadCounts}. */
 export function wasFileReadThisSession(filePath: string): boolean {
   const stored = _files.get(resolveFilesKey(normalizePath(filePath)))
-  const entry = stored === undefined ? undefined : confirmedView(stored)
-  return entry !== undefined && entry.readCount > 0 && entry.lastReadAt >= _compactedAt
+  return stored !== undefined && epochReadCounts(stored).reads > 0
 }
 
 /** True if `filePath` had at least one whole-file (unranged) read this session that is still in context (same compaction-epoch rule as {@link wasFileReadThisSession}). A file read only via offset/limit/view-range slices returns false here even though `wasFileReadThisSession` returns true for it -- the model has only ever seen the requested windows, never the whole file, so any deny that claims "unchanged since last read" of the *whole file* must gate on this, not on `wasFileReadThisSession`. */
