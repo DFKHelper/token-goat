@@ -575,6 +575,25 @@ describe('redactSecrets — credentials in a url', () => {
     expect(text).toContain('[REDACTED:url_credentials]')
   })
 
+  // HAND-DERIVED: a registry token such as a `ya29.` OAuth token or a JWT in a password slot runs past the old 256-character bound.
+  it.each([
+    ['300 characters', 300],
+    ['2000 characters', 2000],
+  ])('redacts a %s password in a url', (_label, length) => {
+    const secret = `ya29.${'aB3_-'.repeat(Math.ceil(length / 5)).slice(0, length - 5)}`
+    const { text, count } = redactSecrets(`npm config: https://user:${secret}@registry.example/pkg`)
+    expect(count).toBe(1)
+    expect(text).not.toContain(secret.slice(0, 40))
+    expect(text).toContain('[REDACTED:url_credentials]')
+  })
+
+  it('still leaves a password beyond the bound alone rather than scan without limit, and a long line of urls without credentials unchanged', () => {
+    const line = 'x://:' + 'p'.repeat(5000) + '@h '.repeat(1) + 'see http://host:8080/a '.repeat(2000)
+    const out = redactSecrets(line)
+    expect(out.count).toBe(0)
+    expect(out.text).toBe(line)
+  })
+
   // The '@' is what separates a credential from a port. Without requiring it, every `host:port` in every url in the output would be redacted as a credential.
   it.each([
     ['a url with a port but no credentials', 'http://example.com:8080/path'],

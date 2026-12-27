@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveBrowserExecutablePath, takeScreenshot } from '../src/screenshot.js'
+import { configPath } from '../src/constants.js'
+import { browserCandidatePaths, resolveBrowserExecutablePath, takeScreenshot } from '../src/screenshot.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { shrinkImage } from '../src/image_shrink.js'
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
@@ -71,9 +72,8 @@ describe('resolveBrowserExecutablePath', () => {
 
   it('returns null when nothing resolves (no explicit path, no config, no env, no real install found)', () => {
     const dir = makeTmpDir()
-    const nonexistent = path.join(dir, 'no-such-chrome.exe')
     withIsolatedWindowsCandidates(dir, () => {
-      expect(resolveBrowserExecutablePath(nonexistent)).toBeNull()
+      expect(resolveBrowserExecutablePath()).toBeNull()
     })
   })
 
@@ -85,13 +85,74 @@ describe('resolveBrowserExecutablePath', () => {
     expect(resolveBrowserExecutablePath(fakeChrome)).toBe(fakeChrome)
   })
 
-  it('ignores an explicit path that does not exist and falls through to other sources', () => {
+  // The user named a browser: starting another one would drive clicks in a browser they did not choose, so a named path that is missing stops the command and says where it was set.
+  it('stops with an error naming an explicit path that does not exist, never falling through to another browser', () => {
     const dir = makeTmpDir()
     const missing = path.join(dir, 'missing-chrome.exe')
+    const real = path.join(dir, 'ms-playwright', 'chromium-1223', 'chrome-win64')
+    fs.mkdirSync(real, { recursive: true })
+    fs.writeFileSync(path.join(real, 'chrome.exe'), 'would be found')
 
     withIsolatedWindowsCandidates(dir, () => {
-      expect(resolveBrowserExecutablePath(missing)).toBeNull()
-    })
+      expect(() => resolveBrowserExecutablePath(missing)).toThrow(new RegExp(`${missing.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}.*--executable-path`))
+    }, dir)
+  })
+
+  it('stops with an error naming TOKEN_GOAT_CHROME_PATH when the path set there does not exist', () => {
+    const dir = makeTmpDir()
+    const missing = path.join(dir, 'missing-env-chrome.exe')
+    const prev = process.env['TOKEN_GOAT_CHROME_PATH']
+    process.env['TOKEN_GOAT_CHROME_PATH'] = missing
+    try {
+      withIsolatedWindowsCandidates(dir, () => {
+        expect(() => resolveBrowserExecutablePath()).toThrow(/missing-env-chrome\.exe.*TOKEN_GOAT_CHROME_PATH/)
+      })
+    } finally {
+      if (prev === undefined) delete process.env['TOKEN_GOAT_CHROME_PATH']
+      else process.env['TOKEN_GOAT_CHROME_PATH'] = prev
+    }
+  })
+
+  it('stops with an error naming screenshot.chrome_path when the path set in the config does not exist', () => {
+    const dir = makeTmpDir()
+    const cfg = configPath()
+    fs.mkdirSync(path.dirname(cfg), { recursive: true })
+    const before = fs.existsSync(cfg) ? fs.readFileSync(cfg, 'utf8') : null
+    fs.writeFileSync(cfg, '[screenshot]\nchrome_path = "missing-config-chrome.exe"\n')
+    clearModuleCaches()
+    try {
+      withIsolatedWindowsCandidates(dir, () => {
+        expect(() => resolveBrowserExecutablePath()).toThrow(/missing-config-chrome\.exe.*screenshot\.chrome_path/)
+      })
+    } finally {
+      if (before === null) fs.rmSync(cfg, { force: true })
+      else fs.writeFileSync(cfg, before)
+      clearModuleCaches()
+    }
+  })
+
+  // FORMAT-DERIVED: playwright-core 1.61.0-alpha coreBundle.js, EXECUTABLE_PATHS.chromium (linux-x64 chrome-linux64/chrome, linux-arm64 chrome-linux/chrome, mac-x64 and mac-arm64 chrome-mac-*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing, win-x64 chrome-win64/chrome.exe) and defaultCacheDirectory (linux XDG_CACHE_HOME or ~/.cache, darwin ~/Library/Caches, win32 LOCALAPPDATA), each joined with ms-playwright/chromium-<revision>.
+  describe('the Playwright Chromium folders of each platform', () => {
+    const dir = path.join(os.tmpdir(), 'tg-pw-candidates')
+    const rows: Array<[NodeJS.Platform, NodeJS.ProcessEnv, string[]]> = [
+      ['win32', { LOCALAPPDATA: dir }, [path.join(dir, 'ms-playwright', 'chromium-1223', 'chrome-win64', 'chrome.exe')]],
+      ['darwin', { HOME: dir }, [path.join(dir, 'Library', 'Caches', 'ms-playwright', 'chromium-1223', 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'), path.join(dir, 'Library', 'Caches', 'ms-playwright', 'chromium-1223', 'chrome-mac-x64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing')]],
+      ['linux', { HOME: dir }, [path.join(dir, '.cache', 'ms-playwright', 'chromium-1223', 'chrome-linux64', 'chrome'), path.join(dir, '.cache', 'ms-playwright', 'chromium-1223', 'chrome-linux', 'chrome')]],
+      ['linux', { HOME: dir, XDG_CACHE_HOME: path.join(dir, 'xdg') }, [path.join(dir, 'xdg', 'ms-playwright', 'chromium-1223', 'chrome-linux64', 'chrome')]],
+    ]
+    for (const [platform, env, expected] of rows) {
+      it(`${platform}${env['XDG_CACHE_HOME'] === undefined ? '' : ' with XDG_CACHE_HOME'} lists its own folder and file names`, () => {
+        const root = platform === 'win32' ? path.join(dir, 'ms-playwright') : platform === 'darwin' ? path.join(dir, 'Library', 'Caches', 'ms-playwright') : path.join(env['XDG_CACHE_HOME'] ?? path.join(dir, '.cache'), 'ms-playwright')
+        fs.mkdirSync(path.join(root, 'chromium-1223'), { recursive: true })
+        try {
+          const found = browserCandidatePaths(platform, env)
+          for (const want of expected) expect(found).toContain(want)
+          expect(found.some((c) => c.endsWith('chrome.exe'))).toBe(platform === 'win32')
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      })
+    }
   })
 
   it('finds a Playwright Chrome-for-Testing cache install and prefers the highest version dir', () => {

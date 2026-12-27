@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ADAPTER_EXTRACTORS } from '../src/languages/registry.js'
+import { findCsharpRegionHeaders } from '../src/section_regions.js'
 
 // Fixtures are HAND-DERIVED from the C# lexical rules: a `#` directive line is not code, so an apostrophe in it is text; in an interpolated verbatim string `{{` is an escaped brace, not a hole.
 
@@ -134,5 +135,21 @@ describe('C# interpolated verbatim strings with doubled braces', () => {
       '}', // 8
     ].join('\n')
     expect(methodSpans(content)).toEqual({ Gen: '1-8', Emit: '3-6', After: '7-7' })
+  })
+})
+
+describe('C# region titles are text, not code', () => {
+  // HAND-DERIVED from the C# preprocessing rules: a region directive's text runs to the end of its line and is never lexed, so a slash and star in it opens no comment.
+  it('keeps the regions after a #region title holding a slash and star', () => {
+    const lines = ['#region Routes /api/*', 'class A {}', '#endregion', '#region Later', 'class B {}', '#endregion']
+    expect(findCsharpRegionHeaders(lines).map((h) => [h.heading, h.index, h.endIndex])).toEqual([
+      ['Routes /api/*', 0, 3],
+      ['Later', 3, 6],
+    ])
+  })
+
+  it('still ignores a #region line that sits inside a block comment', () => {
+    const lines = ['/*', '#region Hidden', '*/', '#region Shown', '#endregion']
+    expect(findCsharpRegionHeaders(lines).map((h) => h.heading)).toEqual(['Shown'])
   })
 })
