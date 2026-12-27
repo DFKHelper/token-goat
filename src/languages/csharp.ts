@@ -2,7 +2,8 @@
 
 import type { RefEntry, SymbolEntry } from '../parser_types.js'
 import { pushAll } from '../util.js'
-import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
+import { conditionalArmOf, MAX_CONDITIONAL_NESTING } from './brace_engine.js'
+import { bodyBraceAt,bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
 import {
   stripBlockCommentSpan,
   stripLineComment,
@@ -310,6 +311,8 @@ export function extractCsharp(
   let braceDepth = 0
   let inComment = false
   let mlState: MultilineStringState | null = null
+  // The brace depth and class-stack height at each `#if` still open, null past the nesting limit.
+  const arms: ({ depth: number; frames: number } | null)[] = []
   let inFalseBlock = false
   let falseNesting = 0
   let currentMember: string | undefined
@@ -342,6 +345,17 @@ export function extractCsharp(
 
     // Preprocessor directives are not code: a brace inside one (`#region {`, a very common way to label a region after an opening brace) previously incremented braceDepth with no matching decrement, leaving the enclosing type "open" for the rest of the file - its own members were lost and every later top-level type was recorded as nested inside it.
     if (stripped.startsWith('#')) {
+      const arm = conditionalArmOf(stripped)
+      if (arm === 'if') arms.push(arms.length < MAX_CONDITIONAL_NESTING ? { depth: braceDepth, frames: classStack.length } : null)
+      else if (arm === 'endif') arms.pop()
+      else if (arm === 'else') {
+        // The other arm of a conditional starts from the depth the first one did, so its braces are not added to those of the arm before it.
+        const saved = arms[arms.length - 1]
+        if (saved !== undefined && saved !== null) {
+          braceDepth = saved.depth
+          if (classStack.length > saved.frames) classStack.length = saved.frames
+        }
+      }
       if (inFalseBlock) {
         if (/^#if\b/.test(stripped)) falseNesting++
         else if (/^#endif\b/.test(stripped)) {

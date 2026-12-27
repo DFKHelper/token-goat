@@ -183,6 +183,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A function in Kotlin, C#, Swift, Scala, Dart, PHP or Groovy whose parameter list runs over many lines, or a C# arrow body over many lines, now keeps its whole body in the index instead of being cut after about 10 lines (a header whose brace is more than 400 lines away, or never comes, is still left as one line, and a body never reaches past the next symbol).
+- A Kotlin class whose annotation or constructor stands on its own line now keeps its members.
+- In C# and in the brace languages that skip `#` directives, when the two arms of an `#if`/`#else` each open a brace, only one arm now counts, so the class and symbols after the block get the right lines; symbols in both arms are still listed.
 - A line with a backtick run and another backtick later on it (a one-line code span) no longer opens a code fence in document compaction, Google Drive section listing and the agent spawn briefing, so the text after it is read as text; fences with an info word, tilde fences, indented fences and longer closing fences still work as before.
 - The edit callers note no longer rebuilds the whole file for every match of a replace-all edit, and it stops once it has the first 20 changed lines.
 - `token-goat doctor --probe` now ends the whole process tree of the harness when the probe times out or its output overflows, not only the harness's launcher.

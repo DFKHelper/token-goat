@@ -75,6 +75,8 @@ const MAX_SYMBOLS = 10_000
 const MAX_NAME_LENGTH = 200
 // A declaration header waits this many lines for its `{` before it is kept as a one-line symbol.
 const PENDING_MAX_LINES = 12
+// Lines inside an unclosed parenthesis do not count against that wait; this is the absolute limit that does count them.
+const PENDING_HARD_MAX_LINES = 400
 const HEADER_MAX_LINES = 12
 const HEADER_MAX_CHARS = 2000
 
@@ -252,6 +254,17 @@ interface Item {
   nameAfterClose: boolean
 }
 
+/** Nested `#if` blocks whose arms are tracked; a deeper one is read as plain lines. */
+export const MAX_CONDITIONAL_NESTING = 64
+
+/** What a trimmed `#` line does to a conditional block: opens one, starts another arm of it, closes it, or nothing. */
+export function conditionalArmOf(trimmed: string): 'if' | 'else' | 'endif' | null {
+  if (/^#\s*if(?:n?def)?\b/.test(trimmed)) return 'if'
+  if (/^#\s*(?:else|elif|elifn?def)\b/.test(trimmed)) return 'else'
+  if (/^#\s*endif\b/.test(trimmed)) return 'endif'
+  return null
+}
+
 interface Frame {
   /** The item this brace or keyword opened, or -1 for an unnamed block. */
   readonly item: number
@@ -270,8 +283,10 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
   // `parens` counts the unclosed `(` of the pending header, so a parameter line inside it is not read as a new declaration.
   let pending: { item: number; depth: number; line: number; parens: number; dropPrototype: boolean } | null = null
   let continuation = false
+  // The depth and open frames at each `#if` still open, null past the nesting limit, so a file of unclosed `#if` lines costs a bounded copy per line.
+  const arms: ({ depth: number; frames: Frame[] } | null)[] = []
 
-  const close = (index: number, line: number): void => {
+  const close =(index: number, line: number): void => {
     const it = items[index]!
     it.lineEnd = Math.max(it.lineStart, line)
   }
@@ -282,6 +297,22 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
     const trimmed = code.trim()
     const directive = lang.preprocessor === true && (continuation || trimmed.startsWith('#'))
     if (directive) {
+      if (!continuation) {
+        const arm = conditionalArmOf(trimmed)
+        if (arm === 'if') arms.push(arms.length < MAX_CONDITIONAL_NESTING ? { depth, frames: frames.slice() } : null)
+        else if (arm === 'endif') arms.pop()
+        else if (arm === 'else') {
+          // The other arm of a conditional starts from the depth the first one did, so its braces are not added to those of the arm before it; the items the first arm left open end where it ended.
+          const saved = arms[arms.length - 1]
+          if (saved !== undefined && saved !== null) {
+            for (const f of frames) if (f.item >= 0 && !saved.frames.includes(f)) close(f.item, i)
+            frames.length = 0
+            frames.push(...saved.frames)
+            depth = saved.depth
+            pending = null
+          }
+        }
+      }
       continuation = trimmed.endsWith('\\')
       const target = lang.importOf?.(trimmed, raw) ?? null
       if (target !== null && target !== '') imports.push({ kind: 'import', target, line: i + 1 })
@@ -371,7 +402,7 @@ export function scanBraceLanguage(content: string, filePath: string, lang: Brace
         pending = null
       }
     }
-    if (pending !== null && i - pending.line >= PENDING_MAX_LINES) pending = null
+    if (pending !== null && (i - pending.line >= PENDING_HARD_MAX_LINES || (i - pending.line >= PENDING_MAX_LINES && pending.parens === 0))) pending = null
   }
 
   const symbols: SymbolEntry[] = items
