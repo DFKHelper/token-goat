@@ -125,6 +125,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A refusal of a disk-wide or home-directory walk, of a fetch of a cloud metadata address or a URL your fetch rules deny, and of a write that breaks a safety rule is now refused every time instead of being let through on the third identical call; refusals that only advise against a repeated read still give way as before.
+- A hint's file text is no longer rewritten by the command-safety check when a line in the file looks like a command; the same check still removes unsafe commands from the hint text outside the file text, even when a file line equals the closing tag.
+- The note about files that changed since an earlier session no longer lists files that were deleted, and it stops hashing files once it has reached its limit.
+- A hint shown to one agent is no longer counted as ignored when a different agent of the same session reads the file; a host that sends no agent id is scored as before.
 - The VS Code extension's Send Symbol no longer sends another document's excerpt when you switch editors while the symbol lookup runs; its fallback excerpt now comes from the document and cursor line taken when the command started.
 - The VS Code extension's Send File, Send Errors, the chat `/file` and `/errors` commands, and Analyze Folder now leave out a file over 16 MiB (a folder over 16 MiB in all) and say which file was left out and why, instead of reading it whole; a file of exactly 16 MiB is still sent, and a folder with nothing left to send is refused with the file names.
 - The VS Code chat command `/file`, and Send File on a file that is open in any editor, now send the text on screen, unsaved edits included; before, `/file` with no argument read the saved copy from disk. A file no editor holds is still read from disk.

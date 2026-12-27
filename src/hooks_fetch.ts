@@ -1,7 +1,7 @@
 import type { HookEvent } from './hook_registry.js';
 import { registerHook } from './hook_registry.js';
 import type { HookOutput } from './types.js';
-import { passOutput, getToolName, getToolInput, getCwd, denyOutput, extractToolResponseField, BODY_FIRST_TOOL_RESPONSE_KEYS, emitRewrite, emitRewriteIfChanged } from './hooks_common.js';
+import { passOutput, getToolName, getToolInput, getCwd, denyOutput, policyDenyOutput, extractToolResponseField, BODY_FIRST_TOOL_RESPONSE_KEYS, emitRewrite, emitRewriteIfChanged } from './hooks_common.js';
 import { recordStat, savedTokensFromBytes } from './stats.js';
 import { storeWebOutput, getWebOutput, WEB_OUTPUT_SUBDIR } from './web_cache.js';
 import { recordWebFetch, getWebFetchCacheId } from './session.js';
@@ -171,22 +171,22 @@ export function preFetchHandler(event: HookEvent): HookOutput {
       // Unconditional, and ahead of the configurable policy: an operator's allow/deny list is about which ordinary hosts they want reached, not about whether the machine's own cloud credentials are reachable through a fetched URL.
       const metadataRefusal = metadataEndpointRefusal(url);
       if (metadataRefusal !== null) {
-        return denyOutput(`WebFetch blocked: ${metadataRefusal}.`);
+        return policyDenyOutput(`WebFetch blocked: ${metadataRefusal}.`);
       }
       if (config === null) {
         try {
           config = loadFetchConfig(event);
         } catch (err) {
           // A deny list the hook cannot read is not an empty one: refuse the call and name the failure rather than letting the outer catch pass it.
-          return denyOutput(`WebFetch blocked: the token-goat config could not be read, so webfetch.allow and webfetch.deny cannot be applied (${displaySafeText(extractErrorMessage(err))}).`);
+          return policyDenyOutput(`WebFetch blocked: the token-goat config could not be read, so webfetch.allow and webfetch.deny cannot be applied (${displaySafeText(extractErrorMessage(err))}).`);
         }
       }
       const wfCfg = config.webfetch;
       if (wfCfg.deny.length > 0 && matchesDenyPattern(url, wfCfg.deny)) {
-        return denyOutput(`WebFetch blocked: URL matches a configured webfetch.deny pattern.`);
+        return policyDenyOutput(`WebFetch blocked: URL matches a configured webfetch.deny pattern.`);
       }
       if (wfCfg.allow.length > 0 && !matchesAllowPattern(url, wfCfg.allow)) {
-        return denyOutput(`WebFetch blocked: URL does not match any configured webfetch.allow pattern.`);
+        return policyDenyOutput(`WebFetch blocked: URL does not match any configured webfetch.allow pattern.`);
       }
     }
 

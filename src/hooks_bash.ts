@@ -3,7 +3,7 @@
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
 import { leadWithCommand, docSectionHint, fileSubject, nameSubject, quotedArg, quotedArgs, sentenceStart, stripUnsafeSuggestions, jsonQueryExample, xmlXPathQueryCommand } from './hint_suggestion_guard.js'
-import { contextOutput, denyOutput, passOutput, getCwd } from './hooks_common.js'
+import { contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd } from './hooks_common.js'
 import { applyHintTracking, classifyBashHint, meetsSavingsFloor, logSuppressedDetection } from './hint_stats.js'
 import type { HookOutput } from './types.js'
 import { getBashOutputId, getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
@@ -922,7 +922,7 @@ export async function walkRefusal(event: HookEvent): Promise<HookOutput | null> 
     )
     if (walk === null) return null
     recordStat('session_hint', 0, 0)
-    return syntaxOutput(denyOutput(walk.message))
+    return syntaxOutput(policyDenyOutput(walk.message))
   } catch {
     return null
   }

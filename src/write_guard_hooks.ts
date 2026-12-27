@@ -3,7 +3,7 @@
 import { fingerprintContent } from './fingerprint.js'
 import type { HookEvent } from './hook_registry.js'
 import { sessionStateKey } from './hook_registry.js'
-import { passOutput, contextOutput, denyOutput, getToolName, getToolInput, getFilePath, getCwd, resolveEventPath } from './hooks_common.js'
+import { passOutput, contextOutput, denyOutput, policyDenyOutput, getToolName, getToolInput, getFilePath, getCwd, resolveEventPath } from './hooks_common.js'
 import { preToolPathDeclined } from './vscode_path_gate.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
@@ -115,7 +115,7 @@ function syntaxIssueOutput(filePath: string, issue: SyntaxIssue): HookOutput {
 }
 
 function safetyViolationOutput(filePath: string, violation: SafetyViolation): HookOutput {
-  return denyOutput(
+  return policyDenyOutput(
     `Safety violation (${violation.rule}) in ${displaySafePath(filePath)} at line ${violation.line}, column ${violation.column}, token ${JSON.stringify(violation.token)}: ${violation.message}`,
   )
 }

@@ -251,6 +251,21 @@ export function denyOutput(message: string): HookOutput {
   return { hookType: 'deny', message: `[tg] ${neutralizeOutsideFences(message)}` }
 }
 
+/** The policy refusals (a walk of a whole disk, a blocked fetch, a write-safety stop) built by {@link policyDenyOutput}; hint_target.ts's sharpenRepeatedDeny never turns one into an allow. */
+const POLICY_DENIES = new WeakSet<HookOutput>()
+
+/** A `deny` that guards the machine or a configured rule, not advice about a read: the repeat-deny circuit breaker leaves it a refusal however often the call returns. */
+export function policyDenyOutput(message: string): HookOutput {
+  const output = denyOutput(message)
+  POLICY_DENIES.add(output)
+  return output
+}
+
+/** True for an output {@link policyDenyOutput} built. */
+export function isPolicyDeny(output: HookOutput): boolean {
+  return POLICY_DENIES.has(output)
+}
+
 /** Build a `context` output — let the call proceed but inject `context`. `correlators` names the file path(s) the hint points at, for efficacy tracking only; it is stripped in relay.ts before the output reaches a harness, so passing it never changes a single byte the model sees. Omit it only when the hint genuinely names no file. */
 export function contextOutput(context: string, correlators?: readonly string[]): HookOutput {
   return correlators === undefined ? { hookType: 'context', context } : { hookType: 'context', context, correlators }

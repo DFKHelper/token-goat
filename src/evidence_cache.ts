@@ -312,17 +312,19 @@ export async function searchEvidenceSemantically(projectRoot: string, query: str
 
 export function buildDeltaCapsule(projectRoot: string, limit = 8): string | null {
   const root = normalizePath(projectRoot)
-  const changed = load()
-    .filter((entry) => entry.projectRoot === root && entry.representation === 'file')
-    .filter((entry) => {
-      try {
-        const current = readEvidenceFileText(entry.source)
-        return current === null || hash(current) !== entry.contentHash
-      } catch {
-        return true
-      }
-    })
-    .slice(0, limit)
+  const changed: EvidenceEntry[] = []
+  for (const entry of load()) {
+    if (changed.length >= limit) break
+    if (entry.projectRoot !== root || entry.representation !== 'file') continue
+    try {
+      // A file that is gone has nothing left to read afresh: naming it would repeat at every session start and crowd out a changed one.
+      if (statSize(hostPathOfIndexKey(entry.source)) === null) continue
+      const current = readEvidenceFileText(entry.source)
+      if (current === null || hash(current) !== entry.contentHash) changed.push(entry)
+    } catch {
+      changed.push(entry)
+    }
+  }
   if (changed.length === 0) return null
   // The path is repository-authored: it comes from whatever file a Read touched, and this capsule is delivered as a SessionStart context block token-goat speaks in its own voice. A checkout containing a file named with our own marker would otherwise put an instruction-shaped line into that block, so the path goes through the same display helper every other model-facing path in this codebase uses.
   return `Cross-session evidence changed since it was cached:\n${changed.map((entry) => `- ${displaySafePath(entry.source)} (use a fresh surgical read)`).join('\n')}`

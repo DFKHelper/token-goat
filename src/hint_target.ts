@@ -17,7 +17,7 @@ import { shortFingerprint } from './fingerprint.js'
 import { sessionStateKey, type HookEvent } from './hook_registry.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
 import { RANGE_LOCK_MESSAGE_PREFIX } from './read_range_evasion.js'
-import { contextOutput } from './hooks_common.js'
+import { contextOutput, isPolicyDeny } from './hooks_common.js'
 import type { HookOutput } from './types.js'
 import { sourceLines } from './source_lines.js'
 
@@ -413,7 +413,7 @@ export function sharpenRepeatedDeny(event: HookEvent, output: HookOutput): HookO
     markHintShown(againKey)
     return { hookType: 'deny', message: '[tg] ' + lead + 'Repeat refusal of this exact call; the earlier refusal this session has the full reason.' }
   }
-  if (command !== undefined) {
+  if (command !== undefined && !isPolicyDeny(output)) {
     return contextOutput('[tg] Circuit breaker: repeated call allowed to prevent agent deadlock. Tip: Run `' + command + '` next time for token savings.')
   }
   return { hookType: 'deny', message: '[tg] ' + lead + 'Repeat refusal of this exact call; the earlier refusal this session has the full reason.' }
