@@ -125,6 +125,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The VS Code extension's Send Symbol no longer sends another document's excerpt when you switch editors while the symbol lookup runs; its fallback excerpt now comes from the document and cursor line taken when the command started.
+- The VS Code extension's Send File, Send Errors, the chat `/file` and `/errors` commands, and Analyze Folder now leave out a file over 16 MiB (a folder over 16 MiB in all) and say which file was left out and why, instead of reading it whole; a file of exactly 16 MiB is still sent, and a folder with nothing left to send is refused with the file names.
+- The VS Code chat command `/file`, and Send File on a file that is open in any editor, now send the text on screen, unsaved edits included; before, `/file` with no argument read the saved copy from disk. A file no editor holds is still read from disk.
 - A hook no longer waits on, or reads in full, whatever sits at the hook server key path, in the Node client and the native one alike: only a regular file of exactly 32 bytes, owner-only on Linux and macOS, is read, through a non-blocking open and a read of at most 32 bytes. A named pipe, a directory or an oversized file there now means "no key", so the hook takes the slow path as it does for a missing key; a key of any other size is still refused.
 - A session save whose secret redaction fails now writes one line to the worker error log and keeps the state in memory for the next save in that process; before, it returned as if it had saved and the state was dropped without a trace.
 - The dirty queue past its 1 MiB cap is now thinned to half the cap, as documented, and is compacted again only after it grows by half the cap past the size a compaction that could not shrink it left; a compaction whose kept paths did not all reach the queue no longer deletes the claimed file the drain recovers them from.
