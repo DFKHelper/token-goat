@@ -129,6 +129,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
     const callersWithContext = (opts.context ?? 0) > 0
       ? shown.map((c) => ({ ...c, contextLines: buildContextWindow(c.file, c.line, opts.context ?? 0) ?? [] }))
       : shown
+    const freshness = indexFreshness(match.filePath)
     const result: BriefResult = {
       symbol: { ...match, body: resolveBody(match), filePath: toDisplayPath(rootDir, match.filePath) },
       callers: callersWithContext.map((c) => ({ ...c, file: toDisplayPath(rootDir, c.file) })),
@@ -138,10 +139,11 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
       ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}),
       // Mirrors runRead's json branch: emitting the row verbatim would hand a JSON consumer a deleted file's stale body with no signal it is no longer live.
       ...(fileIsGone(match.filePath) ? { deleted: true } : {}),
+      ...(freshness === 'stale' ? { stale: true } : {}),
       section,
     }
     const jsonText = redactReadJson(result)
-    recordStaleServed('brief', indexFreshness(match.filePath))
+    recordStaleServed('brief', freshness)
     if (opts.suppressStat !== true) recordReadStat('brief_view', fullSourceBytes, jsonText, opts.spec)
     return { text: jsonText, code: 0 }
   }

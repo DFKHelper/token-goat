@@ -6,7 +6,7 @@ import { StringDecoder } from 'node:string_decoder'
 
 import { projectTranscriptsDir } from './claude_config_dir.js'
 import { estimateTokens } from './overflow_guard.js'
-import { commandHash, getBashOutput, normalizeCommandForCacheKey } from './bash_output_cache.js'
+import { commandHash, getBashOutput, normalizeCommandForCacheKey, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { resolveBashCall } from './hooks_bash_commands.js'
 import { redactOrWithhold } from './redact_or_withhold.js'
 import {
@@ -95,7 +95,7 @@ function extractFilePath(name: string, input: unknown): string | null {
 }
 
 function extractCommand(name: string, input: unknown): string | null {
-  if (name !== 'Bash') return null
+  if (name !== 'Bash' && name !== 'PowerShell') return null
   if (input === null || typeof input !== 'object') return null
   const cmd = (input as Record<string, unknown>)['command']
   return typeof cmd === 'string' ? cmd : null
@@ -318,12 +318,17 @@ export interface RepeatedBashCommand {
   avgTokens: number
 }
 
+/** The shell a recorded call ran in, as the post hook keys it: the PowerShell tool runs PowerShell, the Bash tool a POSIX shell. */
+function recordedShell(name: string): CommandShell {
+  return name === 'PowerShell' ? 'ps' : 'posix'
+}
+
 /** Bash commands run 2+ times in the session (grouped by `normalizeCommandForCacheKey`) where none of the repeat runs hit token-goat's own bash-output cache (`bash_output_cache.ts`). Cache membership is checked best-effort via `commandHash` + `getBashOutput` for each occurrence under the command and directory `resolveBashCall` derives from its recorded command and cwd, the key the Bash post hook stored its output under; a lookup that throws (e.g. a transient fingerprint probe failure) is treated as a miss rather than aborting the whole report. Note this check reflects the *current* on-disk cache state, not the cache state at the time each historical command ran -- a git-mutable command (`git status`/`git diff`) in particular is fingerprinted against live repo state, so a session-old invocation will usually miss even if it was cached when it originally ran. Treat this list as "still uncached as of right now", not a perfect historical replay. */
 export async function repeatedUncompressedBashCommands(costs: ToolCallCost[]): Promise<RepeatedBashCommand[]> {
   const groups = new Map<string, ToolCallCost[]>()
   for (const c of costs) {
-    if (c.name !== 'Bash' || c.command === null) continue
-    const norm = normalizeCommandForCacheKey(c.command)
+    if ((c.name !== 'Bash' && c.name !== 'PowerShell') || c.command === null) continue
+    const norm = normalizeCommandForCacheKey(c.command, recordedShell(c.name))
     const arr = groups.get(norm) ?? []
     arr.push(c)
     groups.set(norm, arr)
@@ -338,7 +343,7 @@ export async function repeatedUncompressedBashCommands(costs: ToolCallCost[]): P
       try {
         // Looked up under the key the post hook stored the call's output under, not the command as written: a cd prefix, leading assignments, a subshell group or a compress wrapper would otherwise hash to a key nothing is ever stored under.
         const { cmd, runDir } = resolveBashCall(c.command as string, c.cwd)
-        const hash = await commandHash(cmd, runDir)
+        const hash = await withRequestGitState(() => commandHash(cmd, runDir), recordedShell(c.name))
         if (getBashOutput(hash) !== null) {
           cached = true
           break

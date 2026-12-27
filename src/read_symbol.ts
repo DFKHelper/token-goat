@@ -345,13 +345,14 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
       truncatedFlag = capped.truncated || trueTotal > results.length
     }
     // `filePath` rewritten to the same root-relative spelling the human blocks below render (toDisplayPath(symbolDisplayRoot, ...)) -- root-relative is reproducible while absolute is specific to one machine and one drive-letter casing, matching outline/skeleton/refs --json.
+    const namedFileStale = opts.file !== undefined && indexFreshness(resolveSpecPath(opts.file, opts.projectRoot ?? process.cwd())) === 'stale'
     const items = capped.items.map((s) => ({
       ...s,
       ...(opts.sig === true ? { body: extractSignature(resolveBody(s), s.kind, s.filePath) } : {}),
       filePath: toDisplayPath(symbolDisplayRoot, s.filePath),
       // Only present when true, so a result set of live files stays byte-identical to what this command has always emitted and only the genuinely-gone rows grow a field.
       ...(fileIsGone(s.filePath) ? { deleted: true } : {}),
-      ...(stillStale.has(s.filePath) ? { stale: true } : {}),
+      ...(stillStale.has(s.filePath) || namedFileStale ? { stale: true } : {}),
       ...(refCounts !== undefined ? { refCount: refCounts.get(s.name) ?? 0, hasDoc: hasRealDocstring(s.docstring) } : {}),
     }))
     const payload = { items, truncated: truncatedFlag, totalCount: trueTotal }

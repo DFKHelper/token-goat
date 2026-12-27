@@ -325,14 +325,16 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
         : {}),
     }))
     const capped = guardJsonRows(rows)
+    const freshness = indexFreshness(resolved)
     const payload = {
       items: capped.items,
       truncated: capped.truncated || symbolsTruncated,
       totalCount: symbolsTruncated ? Math.max(trueSymbolCount ?? 0, capped.totalCount) : capped.totalCount,
       ...(fileIsGone(resolved) ? { deleted: true } : {}),
+      ...(freshness === 'stale' ? { stale: true } : {}),
     }
     const text = redactReadJson(payload)
-    recordStaleServed('skeleton', indexFreshness(resolved))
+    recordStaleServed('skeleton', freshness)
     recordReadStat('stub_view', fullSourceBytes, text, opts.file)
     return { text, code: 0 }
   }
@@ -395,15 +397,17 @@ export function runOutline(opts: OutlineOptions): { text: string; code: number }
       ...(refCounts !== undefined ? { refCount: refCounts.get(s.name) ?? 0, hasDoc: hasRealDocstring(s.docstring) } : {}),
     }))
     const capped = guardJsonRows(rows)
+    const freshness = indexFreshness(resolved)
     const payload = {
       items: capped.items,
       truncated: capped.truncated || symbolsTruncated || leftOut !== null,
       totalCount: symbolsTruncated ? Math.max(trueSymbolCount ?? 0, capped.totalCount) : leftOut !== null ? Math.max(leftOut.total, capped.totalCount) : capped.totalCount,
       ...(leftOut !== null ? { leftOut: { count: leftOut.count, command: leftOut.command } } : {}),
       ...(fileIsGone(resolved) ? { deleted: true } : {}),
+      ...(freshness === 'stale' ? { stale: true } : {}),
     }
     const text = redactReadJson(payload)
-    recordStaleServed('outline', indexFreshness(resolved))
+    recordStaleServed('outline', freshness)
     recordReadStat('outline', fullSourceBytes, text, opts.file)
     return { text, code: 0 }
   }

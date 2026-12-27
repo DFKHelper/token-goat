@@ -777,7 +777,8 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
       : undefined
 
   if (opts.json === true) {
-    recordStaleServed('read', indexFreshness(match.filePath))
+    const freshness = indexFreshness(match.filePath)
+    recordStaleServed('read', freshness)
     const resolved = resolveBody(match)
     const bodyText = opts.sig === true ? extractSignature(resolved, match.kind, match.filePath) : resolved
     // Serialize the resolved body, not the raw row. `symbols.body` is stored empty for symbols an extractor emits without text and for any symbol over parser.ts's MAX_SYMBOL_BODY_CHARS (deliberately elided so it can be re-derived here rather than stored truncated). Emitting the row verbatim would hand a JSON consumer `"body": ""` for those, which is the one output shape with no honest signal that the text is available elsewhere -- the text form below already resolves it.
@@ -787,6 +788,7 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
         body: bodyText,
         // The text branch below prepends staleWarning's DELETED line; without this the JSON form would be the one surface that still passes a deleted file's body off as a live read.
         ...(fileIsGone(match.filePath) ? { deleted: true } : {}),
+        ...(freshness === 'stale' ? { stale: true } : {}),
         ...(refCounts !== undefined ? { refCount: refCounts.get(match.name) ?? 0 } : {}),
       })
     if (opts.suppressStat !== true) recordReadStat('read_replacement', fullSourceBytes, text, opts.spec)

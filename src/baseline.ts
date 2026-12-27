@@ -12,7 +12,7 @@ import { extractExportNames } from './import_export_extract.js'
 import { regexLiteralEnd, scanQuotedStringEnd, startsRegexLiteral } from './languages/common.js'
 import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { formatSymbolLocation } from './indexed_source.js'
-import { suggestedIndexCommand } from './index_health.js'
+import { isIndexEmptyForProject, suggestedIndexCommand } from './index_health.js'
 import { projectScopeClause } from './sql_path.js'
 import { GENERATED_OUTPUT_DIRS } from './path_containment.js'
 import { foldPath, isCaseInsensitiveFs, isTestFile } from './util.js'
@@ -448,6 +448,10 @@ export function formatProjectMap(map: ProjectMap, compact = false): string {
     // A read rule hid every ranked row the map looked at, so the list is empty for that reason and not for want of an index.
     lines.push('')
     lines.push(`## Top symbols: none shown — a read rule withheld the ${map.topSymbolsWithheld} top-ranked rows it reached`)
+  } else if (!isIndexEmptyForProject(globalDbPath(), map.rootDir)) {
+    // The index holds this project and only the symbol list came back empty, so advising an index run would send the reader off to repeat work already done.
+    lines.push('')
+    lines.push('## Top symbols: none — the files indexed for this project hold no symbols to rank')
   } else {
     // Reuses checkSymbolCount's wording (cli_doctor_index.ts) for the same empty-index condition, so a `map` against an unindexed project says so instead of silently omitting the whole section -- otherwise the missing heading reads as "this project has no notable symbols" rather than "this project has never been indexed". The command is built by suggestedIndexCommand rather than hardcoded: a bare `token-goat index .` refuses outright in a non-git folder, which is exactly the case this branch fires in most, so the hardcoded form printed a command that could not run as shown.
     lines.push('')
