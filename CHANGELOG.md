@@ -125,6 +125,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Repeated reads of a cut-short file are counted again when a saved record of an older file version carries the same whole-read time as this process's own record: the tie now goes to this process, so the repeat count is no longer reset to 0 and a repeat whole read is still refused.
+- A ranged Read that the host confirmed now arms the refusal of the same line window again even with `bash_compress.enabled = false`; a ranged Read whose post event never came still arms nothing.
+- When a host sends a tool-use id, a post or failure event settles only the Read booking with that id, so a failed whole Read no longer stays counted as read, and a failed ranged Read no longer leaves its window refused, while another Read of the same file is delivered; with two Reads of one file in flight the file still has one booking slot, so the Read that was booked first is not counted as delivered. A host that sends no id settles the open booking as before.
 - A session save whose secret redaction fails now writes one line to the worker error log and keeps the state in memory for the next save in that process; before, it returned as if it had saved and the state was dropped without a trace.
 - The dirty queue past its 1 MiB cap is now thinned to half the cap, as documented, and is compacted again only after it grows by half the cap past the size a compaction that could not shrink it left; a compaction whose kept paths did not all reach the queue no longer deletes the claimed file the drain recovers them from.
 - A cached config load now restores the global `config.toml` parse error of the load that filled the cache, so the error reported in a long-lived process no longer describes another read of the file.

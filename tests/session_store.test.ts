@@ -390,6 +390,18 @@ describe('wasTruncated merge-on-save follows the newer whole read on disk', () =
     loadSessionState('sid-trunc-repeats-roundtrip')
     expect(exportSessionState().files.find((f) => f.path === '/d.ts')?.truncatedRepeats).toEqual(repeats)
   })
+
+  it('on equal whole-read stamps the repeat count of this process wins over the disk record of another file version', () => {
+    const diskRepeats = { epoch: 0, count: 0, identity: { size: 10, mtimeMs: 1_700_000_000_000 } }
+    const memRepeats = { epoch: 0, count: 3, identity: { size: 12, mtimeMs: 1_700_000_000_500 } }
+    fs.mkdirSync(path.join(tmpHome, 'sessions'), { recursive: true })
+    fs.writeFileSync(sessionFile('sid-trunc-repeats-tie'), JSON.stringify({ ...empty(), files: [file('/e.ts', 100, { lastFullReadAt: 100, wasTruncated: true, truncatedRepeats: diskRepeats })] }))
+    importSessionState({ ...empty(), files: [file('/e.ts', 100, { lastFullReadAt: 100, wasTruncated: true, truncatedRepeats: memRepeats })] })
+    saveSessionState('sid-trunc-repeats-tie')
+
+    const disk = JSON.parse(fs.readFileSync(sessionFile('sid-trunc-repeats-tie'), 'utf8')) as SerializedSession
+    expect(disk.files.find((f) => f.path === '/e.ts')?.truncatedRepeats).toEqual(memRepeats)
+  })
 })
 
 describe('pendingLargeFileHints merge (consumed hints stay consumed)', () => {
