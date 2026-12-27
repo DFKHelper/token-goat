@@ -19,7 +19,7 @@ export function registerSystemCommands(program: Command, guard: GuardFn, handler
     .action((opts: { check?: boolean; json?: boolean }) =>
       guard(async () => {
         const { cmdUpgrade } = await import('./cli_upgrade.js')
-        await cmdUpgrade(opts, () => handlers.cmdInstall({}))
+        await cmdUpgrade(opts, () => handlers.cmdInstall({ skipProjectGates: true }))
       })(),
     )
 

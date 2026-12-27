@@ -87,6 +87,9 @@ const SPECS: readonly Spec[] = [
   { label: 'pi-local', rel: '.pi/extensions/token-goat.ts', args: ['install', '--pi', '--local', '--dev'] },
   // Plain `install -p` writes project-scope Claude Code hooks. It is only safe to spawn here because HOME and USERPROFILE are redirected below: its CLAUDE.md upsert and skill write are USER scope and would otherwise land in the real `~/.claude`.
   { label: 'claude-p', rel: '.claude/settings.json', args: ['install', '-p', '--dev'] },
+  // The doctor repair writes the routing gate into the project's instruction files, and each one can be a link out of a clone. FORMAT-DERIVED from findInstructionGateCandidates in src/cli_doctor_guidance.ts.
+  { label: 'doctor-fix agents', rel: 'AGENTS.md', args: ['doctor', '--fix', '--dev'] },
+  { label: 'doctor-fix copilot', rel: '.github/copilot-instructions.md', args: ['doctor', '--fix', '--dev'] },
 ]
 
 let BASE: string | null = null
@@ -305,6 +308,13 @@ describe('installer writes are contained by construction', () => {
         'below one deletes the file at its target. Route it through the helper, which is the only ' +
         'place assertWriteInScope is called.',
     ).toEqual([])
+  })
+
+  it('makes the doctor repair writers declare an install scope too', () => {
+    // They write repo-relative instruction files through upsertDelimitedBlock but export no install* entry point, so projectScopeWriters never sees them.
+    const doctorWriters = ['cli_doctor_guidance.ts']
+    const undeclared = doctorWriters.filter((rel) => !declaresScope(rel))
+    expect(undeclared, 'a doctor repair writes a project instruction file with no withInstallScope, so a checked-in link out of the clone is followed').toEqual([])
   })
 
   it('names no exemption that has stopped being a writer', () => {

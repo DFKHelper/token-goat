@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `replace` no longer prints a secret from the file when an old line does not match: the closest region is masked as `read` masks it and fenced as file text; the old text you passed is shown as given.
+- `doctor --fix` refuses an instruction file (`CLAUDE.md`, `AGENTS.md`, `.github/copilot-instructions.md`) that links outside the project and says so, writes one block when two names are one file, and `upgrade` no longer adds a gate to the working directory.
 - `importers`, `affected`, `arch` and `modules` now name the languages whose imports they do not trace (Go, Rust, Java, C and C++, C#, PHP, Ruby, Swift, Kotlin and others, and TypeScript path aliases such as `@/`), in plain and `--json` output, instead of answering that nothing imports a file; Python imports (absolute from a source root or the importing file's folder, and relative) are now resolved inside the project.
 - A Rust `use` group written over several lines now records every name in it.
 - `refs` and `callers` with a `FILE::SYMBOL` spec say once which file answered when FILE is not on disk (on stderr under `--json`), and `refs "a,b" --top --json` gives a missing name the same `reason` as without `--top`.

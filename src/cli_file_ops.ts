@@ -37,6 +37,8 @@ import {
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { fileNotFoundError } from './could_not_read.js'
 import { assertReadAllowed } from './read_deny.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
+import { fenceFileText } from './untrusted_fence.js'
 
 /** The one write path for these commands: the shared atomic writer, which writes through a symlink to the file it names. */
 function atomicWriteBuffer(dest: string, data: Buffer): void {
@@ -740,7 +742,8 @@ export function cmdReplace(file: string, opts: { oldFrom?: string; newFrom?: str
     }
     const closest = findClosestLineWindow(targetBuf.toString('utf8'), normalizedOldBytes.toString('utf8'))
     if (closest !== undefined) {
-      const diff = buildLineDiff(closest.region, normalizedOldBytes.toString('utf8'), file)
+      // The region is the file's own text: masked as a read masks it, then fenced as untrusted file text.
+      const diff = fenceFileText(buildLineDiff(redactOrWithhold(closest.region, true), normalizedOldBytes.toString('utf8'), file))
       throw new CliError(
         `old string not found in ${file} — closest match at line ${closest.lineStart} (showing: what's actually there vs. what --old-from/--old-b64 searched for):\n${diff}`,
       )

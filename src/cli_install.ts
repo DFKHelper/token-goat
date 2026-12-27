@@ -171,6 +171,8 @@ export async function cmdInstall(opts: {
   user?: boolean
   /** Registers a git checkout build as the hook entry; refused without it (see assertHookEntryAllowed). */
   dev?: boolean
+  /** Set by `upgrade`: the working directory is not a project the user named, so no instruction gate is written into it. */
+  skipProjectGates?: boolean
   /** Commander's negation of `--no-index`: false only when the user passed it. */
   index?: boolean
   /** The upgrade's sync: the Claude Code base is refreshed only where its hooks are already wired. */
@@ -601,8 +603,11 @@ export async function cmdInstall(opts: {
       const hookRepair = repairHarnessHooks(process.cwd(), { dev: opts.dev === true })
       for (const r of hookRepair.repairs) out(`  • Re-established hook: ${r}`)
       for (const r of hookRepair.errors) err(formatCommandError(r))
-      const gateRepair = repairInstructionGates(process.cwd())
-      for (const r of gateRepair.repairs) out(`  • Refreshed instruction gate: ${r}`)
+      if (opts.skipProjectGates !== true) {
+        const gateRepair = repairInstructionGates(process.cwd())
+        for (const r of gateRepair.repairs) out(`  • Refreshed instruction gate: ${r}`)
+        for (const r of gateRepair.errors) err(formatCommandError(r))
+      }
     } catch (e) {
       // Non-fatal: base installation already succeeded, but the refusal is still printed
       err(formatCommandError(e))

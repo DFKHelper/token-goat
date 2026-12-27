@@ -3,6 +3,7 @@ import * as path from 'node:path'
 import type { DoctorResult } from './doctor_result.js'
 import { recordCreatedBy } from './bridges/created_configs.js'
 import { buildGuidanceBlock } from './bridges/guidance_block.js'
+import { assertProjectScopeTarget, withInstallScope } from './bridges/project_scope_guard.js'
 import { upsertDelimitedBlock } from './util.js'
 import { loadConfig } from './config.js'
 import { claudeMdPath, isInstalled } from './install.js'
@@ -162,6 +163,20 @@ export function checkInstructionGates(rootDir: string = process.cwd()): DoctorRe
 
 /** Injects the routing gate into the project's instruction files, only when no gate is active anywhere: a user-level gate written by `token-goat install` already reaches every project, and copying it into a project file the user commits would duplicate guidance loaded every session, in a block nothing refreshes or uninstalls. */
 export function repairInstructionGates(rootDir: string = process.cwd()): { repairs: string[]; errors: string[] } {
+  // Confined to the project: a clone can check an instruction file in as a link to a private file, and the repair would back that file up into the tree and append to it.
+  return withInstallScope(rootDir, () => repairInstructionGatesScoped(rootDir))
+}
+
+/** The real path of an existing file (so CLAUDE.md linked to AGENTS.md is one file), or the path itself when it is not there. */
+function realPathOrSelf(p: string): string {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
+function repairInstructionGatesScoped(rootDir: string): { repairs: string[]; errors: string[] } {
   const repairs: string[] = []
   const errors: string[] = []
   const candidates = findInstructionGateCandidates(rootDir)
@@ -175,8 +190,13 @@ export function repairInstructionGates(rootDir: string = process.cwd()): { repai
   const cfg = loadConfig(rootDir)
   const gdrive = cfg.gdrive?.enabled ?? true
 
+  const done = new Set<string>()
   for (const target of targets) {
     try {
+      assertProjectScopeTarget(target.fullPath, rootDir)
+      const real = realPathOrSelf(target.fullPath)
+      if (done.has(real)) continue
+      done.add(real)
       const block = buildGuidanceBlock({
         beginMarker: target.beginMarker,
         endMarker: target.endMarker,
