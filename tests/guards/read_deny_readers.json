@@ -650,9 +650,9 @@
     "reason": "guarded at read_inspect.ts:runListSections: assertReadAllowed first; find/locate filter"
   },
   "read_outline.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 2,
-    "reason": "guarded at read_outline.ts:prepareSymbolListing: assertReadAllowed runs first; allowedRefCounts drops references of denied files through deniedFileFilter once denyRulesInForce finds a loaded rule; stats listings are never cached, so no count outlives a rule change"
+    "reason": "guarded at read_outline.ts:prepareSymbolListing: assertReadAllowed runs first, and the second read (entriesPastIndexLimit, which only counts entries past the index cap and prints none of the text) runs after it inside runOutline;allowedRefCounts drops references of denied files through deniedFileFilter once denyRulesInForce finds a loaded rule; stats listings are never cached, so no count outlives a rule change"
   },
   "read_outline_cache.ts": {
     "reads": 0,

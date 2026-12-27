@@ -99,26 +99,85 @@ export interface CommentSyntax {
   readonly line: readonly string[]
   readonly open?: string
   readonly close?: string
+  /** Multi-line string forms; absent means the backtick alone for a `/* *\/` language and none otherwise. */
+  readonly strings?: StringForms
 }
 
+/** The multi-line string forms a language has, which decide where a comment-looking row is really string content. `triple` lists the quote characters that make a triple-quoted string. */
+export interface StringForms {
+  readonly backtick?: boolean
+  readonly triple?: string
+  readonly verbatim?: boolean
+  readonly heredoc?: boolean
+}
+
+type StringState = null | { readonly kind: 'template' } | { readonly kind: 'verbatim' } | { readonly kind: 'heredoc'; readonly id: string } | { readonly kind: 'triple'; readonly quote: string; readonly count: number }
+
 const SLASH_STAR: CommentSyntax = { line: ['//'], open: '/*', close: '*/' }
+const BACKTICK_ONLY: StringForms = { backtick: true }
 
 /** Advance the "am I inside a template literal" state across one row, for the `/* *\/` languages only. {@link planCommentFolds} is purely lexical over delivered text and carried no string state at all, so a row whose trimmed text merely *began* with the block-open marker latched a comment run open until some later row happened to contain a close marker. Swept over 870 files of this repository with the shipping constants, that produced one real hit: `tests/languages.test.ts` folded rows 4393-5155, 598 of them executable code, opened by a `/*`-looking sequence inside a SQL template literal and closed 764 rows later by an unrelated comment inside a protobuf fixture. The notice then asserted the removed rows were comments, so nothing in the delivered output suggested code had gone missing. A backtick is the only string delimiter that spans rows in these languages, which is what makes cross-row state necessary and also what keeps this short of a lexer: single- and double-quoted spans end at the row that opens them, so they are handled within the row and never leak. `${...}` substitutions are deliberately not parsed. A backtick inside one flips the state twice on the same row and cancels out; one that does not is a mismatch this can get wrong, and it gets it wrong in the direction of folding less, which costs bytes rather than content. */
-function advanceTemplateState(text: string, inTemplate: boolean): boolean {
-  let t = inTemplate
+function advanceStringState(text: string, state: StringState, forms: StringForms, linePrefixes: readonly string[]): StringState {
+  let s = state
   for (let i = 0; i < text.length; i++) {
     const c = text[i]
+    if (s !== null) {
+      if (s.kind === 'heredoc') {
+        // The closing identifier may be indented (PHP 7.3+) and ends at the first non-identifier character; the rest of the row is ordinary code.
+        const rest = text.trimStart()
+        if (rest.startsWith(s.id) && !/^\w/.test(rest.slice(s.id.length))) {
+          i = text.length - rest.length + s.id.length - 1
+          s = null
+        } else return s
+        continue
+      }
+      if (s.kind === 'verbatim') {
+        if (c === '"') {
+          if (text[i + 1] === '"') i++
+          else s = null
+        }
+        continue
+      }
+      if (c === '\\') {
+        i++
+        continue
+      }
+      if (s.kind === 'template') {
+        if (c === '`') s = null
+        continue
+      }
+      if (c === s.quote && text.startsWith(s.quote.repeat(s.count), i)) {
+        i += s.count - 1
+        s = null
+      }
+      continue
+    }
     if (c === '\\') {
       i++
       continue
     }
-    if (c === '`') {
-      t = !t
+    if (c === '`' && forms.backtick === true) {
+      s = { kind: 'template' }
       continue
     }
-    if (t) continue
-    // Outside a template, the rest of the row cannot open one once a line comment starts, and a quoted span cannot contain a template-opening backtick that survives the row.
-    if (c === '/' && text[i + 1] === '/') return t
+    if (forms.heredoc === true && text.startsWith('<<<', i)) {
+      const m = /^<<<[ \t]*(['"]?)([A-Za-z_]\w*)\1/.exec(text.slice(i))
+      if (m !== null) return { kind: 'heredoc', id: m[2] ?? '' }
+    }
+    if (forms.verbatim === true && c === '@' && text[i + 1] === '"') {
+      s = { kind: 'verbatim' }
+      i++
+      continue
+    }
+    if ((c === '"' || c === "'") && forms.triple?.includes(c) === true && text.startsWith(c.repeat(3), i)) {
+      let n = 3
+      while (text[i + n] === c) n++
+      s = { kind: 'triple', quote: c, count: n }
+      i += n - 1
+      continue
+    }
+    // Outside a string, the rest of the row cannot open one once a line comment starts, and a quoted span cannot contain a string-opening mark that survives the row.
+    if (linePrefixes.some(p => text.startsWith(p, i))) return s
     if (c === "'" || c === '"') {
       const q = c
       i++
@@ -128,16 +187,25 @@ function advanceTemplateState(text: string, inTemplate: boolean): boolean {
       }
     }
   }
-  return t
+  return s
 }
 const HASH: CommentSyntax = { line: ['#'] }
 const DOUBLE_DASH: CommentSyntax = { line: ['--'] }
 
+const TRIPLE_DOUBLE: CommentSyntax = { ...SLASH_STAR, strings: { backtick: true, triple: '"' } }
+const CSHARP: CommentSyntax = { ...SLASH_STAR, strings: { backtick: true, triple: '"', verbatim: true } }
+const PHP: CommentSyntax = { ...SLASH_STAR, strings: { backtick: true, heredoc: true } }
+const DART: CommentSyntax = { ...SLASH_STAR, strings: { backtick: true, triple: `"'` } }
+const PYTHON: CommentSyntax = { ...HASH, strings: { triple: `"'` } }
+
 const COMMENT_SYNTAX: ReadonlyMap<string, CommentSyntax> = new Map<string, CommentSyntax>([
-  ...['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'java', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'go', 'rs', 'swift', 'kt', 'scala', 'php', 'dart'].map(
-    (ext): [string, CommentSyntax] => [ext, SLASH_STAR],
-  ),
-  ...['py', 'rb', 'sh', 'bash', 'zsh', 'pl', 'r'].map((ext): [string, CommentSyntax] => [ext, HASH]),
+  ...['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'c', 'h', 'cc', 'cpp', 'hpp', 'go', 'rs'].map((ext): [string, CommentSyntax] => [ext, SLASH_STAR]),
+  ...['java', 'swift', 'kt', 'scala'].map((ext): [string, CommentSyntax] => [ext, TRIPLE_DOUBLE]),
+  ['cs', CSHARP],
+  ['php', PHP],
+  ['dart', DART],
+  ['py', PYTHON],
+  ...['rb', 'sh', 'bash', 'zsh', 'pl', 'r'].map((ext): [string, CommentSyntax] => [ext, HASH]),
   ...['sql', 'lua', 'hs'].map((ext): [string, CommentSyntax] => [ext, DOUBLE_DASH]),
 ])
 
@@ -161,20 +229,20 @@ export function planCommentFolds(
   const folds: BodyFold[] = []
   let i = 0
   let inBlock = false
-  // Tracked only where a template literal exists, which is exactly the syntax whose block-open marker can appear inside one. See {@link advanceTemplateState}.
-  const tracksTemplates = syntax.open === '/*'
-  let inTemplate = false
+  // Tracked wherever the language has a multi-line string, so a row inside one is never read as a comment. See {@link advanceStringState}.
+  const forms = syntax.strings ?? (syntax.open === '/*' ? BACKTICK_ONLY : undefined)
+  let stringState: StringState = null
   while (i < rows.length) {
     const start = i
     // Walk forward while rows stay comment. `inBlock` persists across the loop body so a `/* ... */` spanning many rows counts as one run rather than restarting at each line.
     while (i < rows.length) {
       const text = rows[i]?.text ?? ''
       const trimmed = text.trim()
-      if (tracksTemplates) {
-        const wasInTemplate = inTemplate
-        inTemplate = advanceTemplateState(text, inTemplate)
-        // A row that is string content cannot open, continue, or close a comment run. Breaking rather than skipping ends the current run here, which is right: the rows on either side of a template literal are not one contiguous comment block.
-        if (wasInTemplate || inTemplate) {
+      if (forms !== undefined) {
+        const wasInString = stringState !== null
+        stringState = advanceStringState(text, stringState, forms, syntax.line)
+        // A row that is string content cannot open, continue, or close a comment run. Breaking rather than skipping ends the current run here, which is right: the rows on either side of a multi-line string are not one contiguous comment block.
+        if (wasInString || stringState !== null) {
           inBlock = false
           break
         }

@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Comment folding no longer folds text inside a multi-line string: PHP heredoc and nowdoc, Python triple quotes, C# verbatim and raw strings and Java, Kotlin, Scala, Swift and Dart text blocks are tracked next to the backtick template; a string that never closes stops folding after it, and a comment block after a closed string still folds. Other languages' multi-line strings (Rust raw strings, Ruby heredocs) are not tracked yet.
+- `outline` of an `.ini`, `.cfg`, `.conf` or env file with more than 200 entries now says how many it left out (the index keeps the first 200) and prints the `token-goat read` command that shows them; `--json` carries `truncated: true`, the true `totalCount` and `leftOut`.
+
 - `context-stats --fix --json` now applies the fix first and reports it in the JSON under `fix` (what it removed, or that nothing needed pruning); before, `--json` skipped the fix. In that case the diff preview is not printed, so stdout stays one JSON document.
 - `stats --hooks --json` now prints the hook latency rows as JSON (`hook_latency` and `lock_holder_marks`); before, `--json` was ignored and the text table printed.
 - `skill-body` and `skill-section` now hide secrets in the skill text the way `read` does; a skill with no secret prints as before.

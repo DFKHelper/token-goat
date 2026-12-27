@@ -614,6 +614,42 @@ describe('planCommentFolds', () => {
     const lines = ['/* short */', 'code1()', 'code2()', ...Array.from({ length: 20 }, (_, i) => `real${i}()`)]
     expect(planCommentFolds(crows(lines), ts, 2, 12, new Set())).toEqual([])
   })
+
+  // HAND-DERIVED: each fixture is a language's documented multi-line string form (PHP manual heredoc/nowdoc, PEP 257 triple quotes, C# verbatim and raw string literals, Java/Kotlin text blocks) with comment-looking rows inside.
+  describe('multi-line string forms are not comment runs', () => {
+    const notes = Array.from({ length: 14 }, (_, i) => `// note ${i}`)
+    const hashNotes = Array.from({ length: 14 }, (_, i) => `# note ${i}`)
+    const cases: Array<[string, string, string[]]> = [
+      ['PHP heredoc', 'x.php', ['$a = <<<EOT', ...notes, 'EOT;', 'code()']],
+      ['PHP nowdoc', 'x.php', ["$a = <<<'EOT'", ...notes, 'EOT;', 'code()']],
+      ['PHP indented heredoc close', 'x.php', ['$a = <<<"EOT"', ...notes, '    EOT;', 'code()']],
+      ['Python triple double quotes', 'x.py', ['a = """', ...hashNotes, '"""', 'code()']],
+      ['Python triple single quotes', 'x.py', ["a = '''", ...hashNotes, "'''", 'code()']],
+      ['C# verbatim string', 'x.cs', ['var s = @"', ...notes, '";', 'code();']],
+      ['C# raw string', 'x.cs', ['var s = """', ...notes, '""";', 'code();']],
+      ['Java text block', 'x.java', ['String s = """', ...notes, '""";', 'code();']],
+      ['Kotlin raw string', 'x.kt', ['val s = """', ...notes, '"""', 'code()']],
+    ]
+    for (const [name, file, lines] of cases) {
+      it(`${name}: folds nothing inside it`, () => {
+        expect(planCommentFolds(crows(lines), commentSyntaxFor(file), 2, 12, new Set())).toEqual([])
+      })
+    }
+
+    it('folds nothing after a string that never closes', () => {
+      const lines = ['$a = <<<EOT', 'text', 'EOTX', ...notes, 'code()']
+      expect(planCommentFolds(crows(lines), commentSyntaxFor('x.php'), 2, 12, new Set())).toEqual([])
+    })
+
+    it('still folds a real comment block after a closed string', () => {
+      const lines = ['var s = @"', 'text ""quoted""', '";', ...notes, 'code();']
+      const folds = planCommentFolds(crows(lines), commentSyntaxFor('x.cs'), 2, 12, new Set())
+      expect(folds).toHaveLength(1)
+      expect(folds[0]?.firstLine).toBe(6)
+      const phpLines = ['$a = <<<EOT', 'text', 'EOT;', ...notes, 'code()']
+      expect(planCommentFolds(crows(phpLines), commentSyntaxFor('x.php'), 2, 12, new Set())).toHaveLength(1)
+    })
+  })
 })
 
 describe('mergeFolds', () => {
