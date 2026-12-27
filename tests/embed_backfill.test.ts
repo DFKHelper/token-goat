@@ -189,3 +189,19 @@ describe('the sweep restamps each pruned file with the verdict the live gate wou
     expect(chunkCount(db, 'c:/proj/assets/orphan.jpg')).toBe(0)
   })
 })
+
+describe('pruneUnembeddableChunks keeps each file whole', () => {
+  // HAND-DERIVED: the failure is forced by a marker that throws, standing in for any error between a file's delete and its restamp; the expected state (chunks and stamp both untouched) follows from the one-transaction-per-file rule alone.
+  it('rolls a file back to its chunks and stamp when its restamp fails, and leaves the ledger unstamped', () => {
+    const db = getDb(path.join(TMP, 'index.db'))
+    seedChunks(db, 'c:/proj/assets/photo.jpg', 5)
+    seedFile(db, 'c:/proj/assets/photo.jpg', 'sha-photo')
+    const failing = { asset: (): string => { throw new Error('restamp failed') }, maxChunks: maxChunksEmbedSha }
+
+    expect(() => pruneUnembeddableChunks(db, 600, deleteFileEmbeddings, failing)).toThrow('restamp failed')
+
+    expect(chunkCount(db, 'c:/proj/assets/photo.jpg')).toBe(5)
+    expect(storedEmbedSha(db, 'c:/proj/assets/photo.jpg')).toBe('sha-photo')
+    expect(db.prepare('SELECT COUNT(*) c FROM index_migrations WHERE key = ?').pluck().get(BACKFILL_META_KEY)).toBe(0)
+  })
+})

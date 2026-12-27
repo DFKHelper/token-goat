@@ -969,6 +969,14 @@ export async function indexFileEmbeddings(
     // Binary document formats (PDF/DOCX/PPTX/XLSX) need format-specific extraction, not a raw utf8 read of the file's bytes -- must run before the generic read below, which would otherwise reinterpret binary content as garbage text. detectLanguage() returns 'unknown' for these extensions (no Language union member, no code symbols), so none of the ipynb/large-file/salesforce branches above or below apply to them.
     let extracted: string | null
     let refusedOnTheClock = false
+    const hashOnDisk = async (): Promise<string | null> => {
+      try {
+        return fingerprintContent(await fs.promises.readFile(filePath))
+      } catch {
+        return null
+      }
+    }
+    const hashBefore = await hashOnDisk()
     try {
       extracted = await extractEmbeddableDocumentText(filePath)
     } catch (err) {
@@ -980,6 +988,8 @@ export async function indexFileEmbeddings(
       refusedOnTheClock = isTransientDocumentRefusal(err)
       extracted = null
     }
+    // A document rewritten while it was extracted waits for its own pass, as the text branch below does: the bytes are hashed before and after extraction and the two must agree.
+    if (hashBefore !== null && (await hashOnDisk()) !== hashBefore) return
     if (extracted === null || extracted.trim().length === 0) {
       // A refused document or one with no extractable text is a terminal deliberately-never-embed state, same shape as the .profile-meta.xml skip above: stamp the real sha so an unchanged file is not re-read into extraction on every worker drain / index run. Except when the refusal was the work clock, which is terminal in neither direction: re-reading it every drain would re-spend the whole minute the clock exists to cap, and a bare sha would bury the document forever over one busy minute. The clock-bearing marker is the middle: settled for as long as this clock is, re-examined the moment it moves.
       const db = getDb(dbPath)

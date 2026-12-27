@@ -11,7 +11,7 @@ import { emitErr } from './emit.js'
 import { ORT_WEB_WASM, RUNTIME_UNAVAILABLE_ADVICE } from './embed_runtime.js'
 import { isAvailable as embeddingModelAvailable, embeddingBackendLoadError, type EmbeddingPreflightResult, type SearchHit } from './embeddings.js'
 import { searchSemantic, OVER_FETCH_FACTOR, MAX_OVER_FETCH } from './semantic_query.js'
-import { mergeNearbyHits } from './semantic_merge.js'
+import { currentChunkRange, mergeNearbyHits } from './semantic_merge.js'
 import { commentSyntaxFor, type CommentSyntax } from './code_fold.js'
 import { checkSemanticReadiness, foregroundDownloadDeferred, modelDownloadHeld, WARM_COMMAND } from './embed_preflight.js'
 import { withExplicitDownload } from './model_download_gate.js'
@@ -319,15 +319,6 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
       // Coverage is a diagnostic aid, never a reason to fail a search that otherwise works.
     }
   }
-  // The silent filter above already removed every denied hit; this is the checked backstop before a stored chunk can become a preview.
-  const mergedHits = keepAllowedRows(mergeNearbyHits(rawHits), (h) => h.filePath)
-  // BM25 full-text search over symbol names/bodies/docstrings, over-fetched for the same reason as the dense side above: searchSymbolsFts caps at the DB level via its own SQL LIMIT, so a post-hoc filter (--grep/--exclude-tests) or a post-hoc fusion rank on an already-`n`-capped result would silently under-represent this list relative to the dense one -- always called now (previously gated behind the dense branch returning zero hits), reusing the same OVER_FETCH_FACTOR/MAX_OVER_FETCH ratio the dense branch already uses.
-  const overFetchFts = Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
-  const ftsFound = searchSymbolsFts(query, overFetchFts, undefined, rootDir)
-  const ftsRows = keepAllowedRows(ftsFound, (s) => s.filePath)
-
-  // Fuse both candidate lists with Reciprocal Rank Fusion -- a row is keyed by its enclosing symbol (filePath + name + the symbol's own lineStart) when one is known, since that is the only identity both a dense chunk and a BM25 symbol row can genuinely share; the lineStart component matters because name alone is not unique within a file (e.g. a same-named method on two different classes), and dropping it would silently collapse two distinct symbols into one fused row. A dense hit with no resolvable enclosing symbol falls back to filePath + start line, which an FTS row (always symbol-backed) can never collide with, so it simply stays its own row.
-  const fused = new Map<string, FusedSemanticHit>()
   // One read per hit file: several chunks of the same file each check their trailing lines against it.
   const fileLines = new Map<string, readonly string[] | null>()
   const linesOf = (p: string): readonly string[] | null => {
@@ -345,6 +336,28 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
     }
     return fileLines.get(p) ?? null
   }
+  // A chunk is stored with the file's sha, so a file edited after it was cut can still match its sha while the chunk text sits at old line numbers; compare each chunk with the disk and move or drop it.
+  let outdatedChunks = 0
+  const currentHits = rawHits.flatMap((h) => {
+    const current = currentChunkRange(h, linesOf(h.filePath))
+    if (current === null) {
+      outdatedChunks++
+      return []
+    }
+    return [current === h ? h : { ...h, startLine: current.startLine, endLine: current.endLine }]
+  })
+  if (outdatedChunks > 0) {
+    console.warn(`Left out ${countNoun(outdatedChunks, 'match')} whose indexed text no longer matches the file on disk (outdated until the worker reindexes it).`)
+  }
+  // The silent filter above already removed every denied hit; this is the checked backstop before a stored chunk can become a preview.
+  const mergedHits = keepAllowedRows(mergeNearbyHits(currentHits), (h) => h.filePath)
+  // BM25 full-text search over symbol names/bodies/docstrings, over-fetched for the same reason as the dense side above: searchSymbolsFts caps at the DB level via its own SQL LIMIT, so a post-hoc filter (--grep/--exclude-tests) or a post-hoc fusion rank on an already-`n`-capped result would silently under-represent this list relative to the dense one -- always called now (previously gated behind the dense branch returning zero hits), reusing the same OVER_FETCH_FACTOR/MAX_OVER_FETCH ratio the dense branch already uses.
+  const overFetchFts = Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
+  const ftsFound = searchSymbolsFts(query, overFetchFts, undefined, rootDir)
+  const ftsRows = keepAllowedRows(ftsFound, (s) => s.filePath)
+
+  // Fuse both candidate lists with Reciprocal Rank Fusion -- a row is keyed by its enclosing symbol (filePath + name + the symbol's own lineStart) when one is known, since that is the only identity both a dense chunk and a BM25 symbol row can genuinely share; the lineStart component matters because name alone is not unique within a file (e.g. a same-named method on two different classes), and dropping it would silently collapse two distinct symbols into one fused row. A dense hit with no resolvable enclosing symbol falls back to filePath + start line, which an FTS row (always symbol-backed) can never collide with, so it simply stays its own row.
+  const fused = new Map<string, FusedSemanticHit>()
   mergedHits.forEach((h, denseRank) => {
     const enclosing = resolveEnclosingSymbol(h.filePath, h.startLine, h.endLine, linesOf)
     const key = enclosing !== null ? `${h.filePath}::${enclosing.name}@${enclosing.lineStart}` : `${h.filePath}::L${h.startLine}`

@@ -585,7 +585,7 @@
     "reason": "guarded at pack.ts:collectFiles: readDenial runs before a collected file is opened"
   },
   "parser.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
     "reason": "in-process: prints nothing; callers ask read_deny.ts:indexVerdict before parser.ts:indexFileSync"
   },

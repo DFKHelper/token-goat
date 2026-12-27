@@ -54,13 +54,17 @@ export function pruneUnembeddableChunks(
   const restamp = db.prepare(`UPDATE files SET embed_sha = ? WHERE ${pathEqClause('path')} AND sha = ?`)
   let chunks = 0
   for (const target of targets) {
-    deleteForFile(db, target.filePath)
+    // One transaction per file: a failure between the delete and the restamp would otherwise leave the chunks gone while the bare embed_sha still reads fresh, so the file is never embedded again.
+    db.transaction(() => {
+      deleteForFile(db, target.filePath)
+      const folded = foldPath(target.filePath)
+      // A chunk row whose file row is gone (or never carried a sha) has nothing to stamp against, and no gate will ever read it either. Deleting its chunks was the whole job.
+      const sha = readSha.get(folded) as string | null | undefined
+      if (typeof sha === 'string' && sha !== '') {
+        restamp.run(isNonTextAsset(target.filePath) ? markers.asset(sha) : markers.maxChunks(sha, maxChunksPerFile), folded, sha)
+      }
+    }).immediate()
     chunks += target.chunks
-    const folded = foldPath(target.filePath)
-    // A chunk row whose file row is gone (or never carried a sha) has nothing to stamp against, and no gate will ever read it either. Deleting its chunks was the whole job.
-    const sha = readSha.get(folded) as string | null | undefined
-    if (typeof sha !== 'string' || sha === '') continue
-    restamp.run(isNonTextAsset(target.filePath) ? markers.asset(sha) : markers.maxChunks(sha, maxChunksPerFile), folded, sha)
   }
   const stamp = db.prepare('INSERT INTO index_migrations (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
   stamp.run(BACKFILL_META_KEY, VERSION)

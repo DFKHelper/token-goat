@@ -4,7 +4,7 @@ import { getReadDb } from '../db.js';
 import { globalDbPath } from '../constants.js';
 import { DEFAULT_MODEL, DEFAULT_DISTANCE_THRESHOLD } from '../embeddings.js'
 import { searchSemantic } from '../semantic_query.js';
-import { mergeNearbyHits } from '../semantic_merge.js';
+import { currentChunkRange, mergeNearbyHits } from '../semantic_merge.js';
 import { checkSemanticReadiness } from '../embed_preflight.js';
 import { getOwnProjectFileEntries } from '../index_reader.js';
 import { searchSymbolsFtsByKind } from './symbol_fts.js';
@@ -227,7 +227,25 @@ async function searchSemanticChannel(query: string, limit: number, rootDir?: str
     }
     const db = getReadDb(globalDbPath());
     const relevance = assessDenseRelevance(await searchSemantic(db, query, limit * 2, DEFAULT_MODEL, DEFAULT_DISTANCE_THRESHOLD, rootDir));
-    const merged = mergeNearbyHits(relevance.kept);
+    // A chunk whose text no longer matches the file moves to its new lines, or is left out: its stored line numbers would point at other text.
+    const diskLines = new Map<string, readonly string[] | null>();
+    const linesOf = (p: string): readonly string[] | null => {
+      if (!diskLines.has(p)) {
+        try {
+          const text = readFileText(p);
+          diskLines.set(p, text === null ? null : sourceLines(text));
+        } catch (err) {
+          if (!(err instanceof ReadDeniedError)) throw err;
+          diskLines.set(p, null);
+        }
+      }
+      return diskLines.get(p) ?? null;
+    };
+    const current = relevance.kept.flatMap((h) => {
+      const range = currentChunkRange(h, linesOf(h.filePath));
+      return range === null ? [] : [range === h ? h : { ...h, startLine: range.startLine, endLine: range.endLine }];
+    });
+    const merged = mergeNearbyHits(current);
     const floorEmptied = floorEmptiedPhrase(relevance);
     const weakPhrase = weakMatchPhrase(relevance);
     const note = floorEmptied !== null
