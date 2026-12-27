@@ -145,6 +145,8 @@ function globToRegex(glob: string, escapes: boolean): RegExp {
         let body = g.slice(i + 1, close)
         const neg = body.startsWith('!') || body.startsWith('^')
         if (neg) body = body.slice(1)
+        // a backwards range is dropped as the ignore package does, since the RegExp constructor would throw on it
+        body = body.replace(/([0-z])-([0-z])/g, (m, from: string, to: string) => (from.charCodeAt(0) <= to.charCodeAt(0) ? m : ''))
         re += `(?:(?!/)[${neg ? '^' : ''}${body.replace(/[\\^\]]/g, '\\$&')}])`
         i = close
       }

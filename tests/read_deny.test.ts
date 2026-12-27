@@ -394,3 +394,25 @@ describe('glob metacharacters in the folder a rule is anchored to', () => {
     expect(check(proj, path.join(home, '.ssh', 'id'), { home })).toContain('Read(~/.ssh/**)')
   })
 })
+
+// HAND-DERIVED from sanitizeRange in node_modules/ignore/index.js (5.3.2): a backwards range is dropped, so [user-id] means [used].
+describe('a bracket with a backwards range', () => {
+  it('one such rule no longer refuses every other file', () => {
+    const proj = tmp()
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(app/[user-id]/.env)'] }))
+    expect(check(proj, path.join(proj, 'src', 'app.ts'))).toBeNull()
+  })
+
+  it('the rule still refuses what ignore would match once the range is dropped', () => {
+    const proj = tmp()
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(app/[user-id]/.env)'] }))
+    expect(check(proj, path.join(proj, 'app', 'd', '.env'))).toContain('Read(app/[user-id]/.env)')
+    expect(check(proj, path.join(proj, 'app', 'x', '.env'))).toBeNull()
+  })
+
+  it('a plain rule keeps refusing its own file', () => {
+    const proj = tmp()
+    put(path.join(proj, '.claude', 'settings.json'), settingsJson({ deny: ['Read(secrets/key.pem)'] }))
+    expect(check(proj, path.join(proj, 'secrets', 'key.pem'))).toContain('Read(secrets/key.pem)')
+  })
+})

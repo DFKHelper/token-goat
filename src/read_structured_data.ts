@@ -1004,7 +1004,7 @@ export function runOpenApiOutline(opts: OpenApiOutlineCliOptions): number {
   if (operations === null) return 1
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = displaySafeJson(operations, 0)
+    const jsonText = redactReadJson(operations, 0)
     emit(jsonText)
     recordReadStat('openapi_outline', fullSourceBytes, jsonText, opts.file)
   } else {
@@ -1037,7 +1037,7 @@ export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
 
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = displaySafeJson(match, 0)
+    const jsonText = redactReadJson(match, 0)
     emit(jsonText)
     recordReadStat('openapi_op', fullSourceBytes, jsonText, opts.operation)
   } else {

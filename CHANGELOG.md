@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A deny rule with a bracket whose range runs backwards (`Read(app/[user-id]/.env)`, a Next.js folder name) no longer refuses every read: the backwards range is dropped as the `ignore` package does, so the rule still refuses the files it matches and a rule that cannot be compiled at all still refuses everything.
+- `conflicts` on a folder now skips a file a deny rule covers and says on stderr how many it left out, where it used to stop with exit 1 at the first one; a file named on the command line is still refused.
+- `openapi-op --json` and `openapi-outline --json` now hide secret-shaped values the way `json-query` does; every other `--json` branch of the structured-data commands already did, and a test now pins each.
 - Indexing a file with one declaration that holds thousands of names (a JS `var` list, a Go `const (...)` block) now takes time in proportion to the file size, not its square: the declaration's names are counted once per parse.
 - `outline` and the index of a Dockerfile now follow the `# escape=` directive on its first lines: with ``# escape=` `` a trailing backslash (a Windows path such as `WORKDIR C:\app\`) no longer swallows the next instruction and a trailing backtick continues one; a directive after a comment, a blank line or an instruction, or with any value but a backslash or a backtick, is ignored and the backslash stays.
 - `refs`, `callers`, `impact` and `dead` now list a Rust call written inside a macro's arguments (`assert_eq!(judge(1), 2)`), a JSX handler or child named in braces (`onClick={handleClick}`, TSX and JSX), and a member call whose method is named like a builtin (Python `cache.set(k)`, Go `b.delete(k)`); a bare builtin call such as `len(x)`, a nested macro name and a Rust keyword are still not recorded, and `{props.onSave}` is still not recorded.

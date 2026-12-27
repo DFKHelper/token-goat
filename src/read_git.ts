@@ -11,7 +11,7 @@ import { parseSymbolsAsIndexed } from './parser.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { emitGuarded, guardJsonRows, guardText, healStaleIndex, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
-import { dropDeniedRows, noteOmitted, readDenial } from './read_deny.js'
+import { dropDeniedRows, noteOmitted, noteUnsearchedDenied, ReadDeniedError, readDenial } from './read_deny.js'
 import { type GitResult } from './types.js'
 import { parseColonLineRange, parseCrossFileMultiSpec, parseReadSpec, resolveProjectConfinement, resolveSymbolSpecOrEmitError } from './read_spec.js'
 import { trimBlankLines } from './read_suggest.js'
@@ -68,8 +68,18 @@ export function runConflicts(opts: ConflictsCliOptions): number {
   const contextLines = opts.context !== undefined ? opts.context : 3
   const results: ReturnType<typeof parseConflicts>[] = []
   let unreadable = 0
+  let deniedSkipped = 0
+  const namedFile = opts.path !== undefined && files.length === 1 && files[0] === path.resolve(opts.path)
   for (const f of files) {
-    const text = readFileText(f)
+    let text: string | null
+    try {
+      text = readFileText(f)
+    } catch (err) {
+      // A denied file met in a folder walk is skipped and counted; a file the user named is still refused.
+      if (!(err instanceof ReadDeniedError) || namedFile) throw err
+      deniedSkipped++
+      continue
+    }
     if (text === null) {
       // A file named on the command line that cannot be read is an error, not "no conflicts"; in a tree it is counted and said so below.
       if (opts.path !== undefined && files.length === 1 && files[0] === path.resolve(opts.path)) {
@@ -83,6 +93,7 @@ export function runConflicts(opts: ConflictsCliOptions): number {
     if (parsed.regions.length > 0 || parsed.warnings.length > 0) results.push(parsed)
   }
 
+  noteUnsearchedDenied(deniedSkipped)
   if (unreadable > 0) emitErr(`${countNoun(unreadable, 'file')} could not be read and ${unreadable === 1 ? 'was' : 'were'} skipped.`)
   const fullSourceBytes = sumFileSizes(files)
   const detail = opts.path ?? '.'
