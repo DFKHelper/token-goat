@@ -93,15 +93,11 @@ function exceedsMaxDepth(value: unknown, depth: number): boolean {
   return false
 }
 
-/** Recursively drop {@link isEmptyValue} entries from `value` and return the pruned structure, incrementing `counter.dropped` once per dropped key (object) or element (array). Children are pruned before their parent is tested for emptiness, so a container that becomes empty only after its own children were dropped collapses too in this single pass -- no separate fixed-point loop is needed. */
+/** Recursively drop {@link isEmptyValue} object keys from `value` and return the pruned structure, incrementing `counter.dropped` once per dropped key. An array keeps every element in place at every depth, because a positional row's cell index is its column. Children are pruned before their parent key is tested for emptiness, so an object that becomes empty only after its own keys were dropped collapses too in this single pass. */
 function pruneEmpty(value: unknown, counter: { dropped: number }): unknown {
   if (Array.isArray(value)) {
     const out: unknown[] = []
-    for (const el of value) {
-      const prunedEl = pruneEmpty(el, counter)
-      if (isEmptyValue(prunedEl)) counter.dropped++
-      else out.push(prunedEl)
-    }
+    for (const el of value) out.push(pruneEmpty(el, counter))
     return out
   }
   if (value !== null && typeof value === 'object') {

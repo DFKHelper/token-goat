@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The MCP result trimmer now drops only empty object keys and keeps every array element in place, so a null or empty cell in a row no longer shifts the cells after it; the "dropped N" count now counts only keys really dropped.
+- A `json-query`, `yaml-query` or `read` filter note, a multi-key projection and a renamed projection now hide the value of a secret-named field (`password`, `token` and the like), judged by the source field's name even after a rename or for a nested field, in text and `--json` output; a field with any other name prints as before and the value of a secret nested inside an object is still hidden under its own key.
+- `manifest-sweep` and `lockdeps --package` now hide a login token in a dependency address (`https://user:token@host/...`), in text and JSON; an address with no login part and an ssh `git@` address print unchanged.
+- An MCP call that names no `projectRoot` now uses the server's own project when it defines the file or symbol; only when it does not, it looks in the other indexed projects in path order and a stderr line names the project the answer came from.
 - An upgrade no longer writes the token-goat routing gate into the `CLAUDE.md` of the folder it was started in; the gate in your user-level files and in a project that already holds our block is still refreshed, and `doctor --repair` run by hand still writes it.
 - `doctor --repair` and `install` no longer rewrite a project settings file that token-goat did not create on this machine and whose hooks name no launcher of this machine: the file is left byte for byte as it is and one notice names it. A file we created, or one that names this machine's launcher with an old path, is still repaired.
 - `doctor` now reads the Zed shim's paths only from the line that starts the program, so a quoted comment or echo no longer reads as a missing path; a shim whose program path is really gone is still reported.

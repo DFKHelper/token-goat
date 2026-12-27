@@ -134,6 +134,24 @@ function forCompare(p: string): string {
 }
 
 /** CONFINEMENT INVARIANT: the base the gate resolves a relative target against MUST be the exact base the execution layer resolves it against. Every tool handler resolves the root exactly ONCE, here, and then uses that single absolute value for BOTH the {@link confineTargets} check and the `projectRoot` option handed to the `run*` handler. Resolving a second time inside the gate (as this file used to) let the two bases diverge: the gate validated `<projectRoot>/x` while the read resolved `<server cwd>/x`, so confinement was only sound when the server process's cwd happened to equal the project root. `resolveProjectRoot` also walks up to the git toplevel, so even an explicitly supplied `projectRoot` pointing at a subdirectory of a repo resolves to a different base than the raw value -- one resolution site is the only way to guarantee the two agree. */
+function ownRoot(): string {
+  try {
+    return resolveProjectRoot({})
+  } catch {
+    return process.cwd()
+  }
+}
+
+function isUnderRoot(filePath: string, root: string): boolean {
+  const prefix = normalizePath(root).toLowerCase().replace(/\/+$/, '') + '/'
+  return normalizePath(filePath).toLowerCase().startsWith(prefix)
+}
+
+/** The one line that says which project an inferred answer came from, so a caller who named no projectRoot can see the answer is not from the server's own project. */
+export function inferredRootNote(target: string, root: string): string {
+  return `token-goat: ${echoedValue(target)} was not found in this server's project, so the answer comes from the project at ${normalizePath(root)}\n`
+}
+
 export function inferProjectRootFromTarget(target: string): string | null {
   const file = specFilePart(target)
   if (!file) return null
@@ -170,6 +188,7 @@ export function inferProjectRootFromTarget(target: string): string | null {
         .prepare(`SELECT path FROM files WHERE ${suffix.clause} ORDER BY length(path), path LIMIT 5`)
         .all(...suffix.params(normalizePath(file))) as { path: string }[]
 
+      if (rows.some((row) => isUnderRoot(row.path, ownRoot()))) return null
       for (const row of rows) {
         if (fs.existsSync(row.path)) {
           return resolveProjectRoot({ project: path.dirname(row.path) })
@@ -185,7 +204,8 @@ export function inferProjectRootFromTarget(target: string): string | null {
     if (fs.existsSync(dbPath)) {
       try {
         const db = getDb(dbPath)
-        const rows = db.prepare(`SELECT file_path FROM symbols WHERE name = ? LIMIT 5`).all(file) as { file_path: string }[]
+        const rows = db.prepare(`SELECT file_path FROM symbols WHERE name = ? ORDER BY file_path LIMIT 50`).all(file) as { file_path: string }[]
+        if (rows.some((row) => isUnderRoot(row.file_path, ownRoot()))) return null
         for (const row of rows) {
           if (fs.existsSync(row.file_path)) {
             return resolveProjectRoot({ project: path.dirname(row.file_path) })
@@ -227,6 +247,7 @@ function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: rea
       if (inferred && rootHasIndexedFiles(inferred)) {
         try {
           assertRootAllowed(inferred)
+          process.stderr.write(inferredRootNote(target, inferred))
           return inferred
         } catch {
           // If inferred root is not in allowed_roots, skip it

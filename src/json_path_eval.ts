@@ -1,3 +1,4 @@
+import { redactKeyedValue } from './fence_cap.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { displaySafeText } from './paths.js'
 import { countNoun, pushAll } from './util.js'
@@ -288,6 +289,23 @@ const MISS_SHOWN_NAMES = 3
 const NOTICE_TEXT_MAX = 32
 const NOTICE_SAFE_TEXT = /^[\w.:@/+-]*$/
 
+/** The name a field path ends at, which the value under it sits at in the document: `creds.password` and `users[0].password` both name `password`. */
+function leafName(field: string): string {
+  const parts = field.replace(/\[\d+\]/g, '').split('.')
+  return parts[parts.length - 1] ?? ''
+}
+
+/** A projected scalar as the key it is read from marks it: a secret under `password` is hidden whatever name the projection gives it or whatever position it sits at. A container is left for the print path, which redacts each leaf under its own document key. */
+function projectedValue(field: string, val: unknown): unknown {
+  if (val === undefined) return null
+  if (typeof val === 'string') return redactKeyedValue(leafName(field), val)
+  if (val instanceof LargeInteger) {
+    const hidden = redactKeyedValue(leafName(field), val.digits)
+    return hidden === val.digits ? val : hidden
+  }
+  return val
+}
+
 function noticeText(s: string): string | null {
   return s.length <= NOTICE_TEXT_MAX && NOTICE_SAFE_TEXT.test(s) ? echoedValue(s) : null
 }
@@ -345,8 +363,15 @@ function similarFieldNames(query: string, names: ReadonlyMap<string, number>): s
 }
 
 /** What a field holds across the sampled elements: its range when every value is a number, otherwise the commonest values with counts. */
-function describeObservedValues(label: string, values: readonly unknown[], plural = false): string {
-  if (values.length > 0 && values.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+function describeObservedValues(label: string, values: readonly unknown[], plural = false, fieldKey = ''): string {
+  // A value the field's own name marks as secret is shown as its placeholder, numbers included, and never in a range.
+  const hiddenText = (v: unknown): string | null => {
+    const text = typeof v === 'string' ? v : typeof v === 'number' ? String(v) : null
+    if (text === null) return null
+    const hidden = redactKeyedValue(fieldKey, text)
+    return hidden === text ? null : hidden
+  }
+  if (values.length > 0 && values.every((v) => typeof v === 'number' && Number.isFinite(v) && hiddenText(v) === null)) {
     const nums = values as number[]
     let min = nums[0] as number
     let max = min
@@ -358,7 +383,7 @@ function describeObservedValues(label: string, values: readonly unknown[], plura
   }
   const counts = new Map<string, number>()
   for (const v of values) {
-    const key = typeof v === 'string' ? (noticeText(v) ?? 'other text') : v === null ? 'null' : Array.isArray(v) ? 'an array' : typeof v === 'object' ? 'an object' : String(v)
+    const key = hiddenText(v) ?? (typeof v === 'string' ? (noticeText(v) ?? 'other text') : v === null ? 'null' : Array.isArray(v) ? 'an array' : typeof v === 'object' ? 'an object' : String(v))
     if (counts.has(key) || counts.size < 50) counts.set(key, (counts.get(key) ?? 0) + 1)
   }
   const ranked = [...counts].sort((a, b) => b[1] - a[1])
@@ -382,11 +407,12 @@ function explainLeaf(cond: FilterCondition, elements: readonly unknown[], object
     const seen = [...names].sort((a, b) => b[1] - a[1]).map(([name]) => noticeText(name)).filter((s): s is string => s !== null).slice(0, 8)
     return seen.length > 0 ? `no element has the field ${label}; the fields seen are ${seen.join(', ')}` : `no element has the field ${label}`
   }
-  let note = describeObservedValues(label, present)
+  const fieldKey = leafName(field)
+  let note = describeObservedValues(label, present, false, fieldKey)
   if (present.length < objects.length) note += `, on ${present.length} of ${objects.length} elements`
   if (cond.kind === 'compare' && cond.op === '=' && !cond.caseInsensitive) {
     const folded = present.find((v): v is string => typeof v === 'string' && v !== cond.value.text && v.toLowerCase() === cond.value.text.toLowerCase())
-    const shown = folded === undefined ? null : noticeText(folded)
+    const shown = folded === undefined || redactKeyedValue(fieldKey, folded) !== folded ? null : noticeText(folded)
     if (shown !== null) note += `; ${shown} differs only in case, and an i after a quoted value ignores case, as in [${field}=${echoedValue(cond.value.text)} i]`
   }
   return note
@@ -513,10 +539,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
           fanned = true
           for (const el of item) {
             next.push(
-              op.fields.map((f) => {
-                const val = getNestedField(el, f)
-                return val === undefined ? null : val
-              }),
+              op.fields.map((f) => projectedValue(f, getNestedField(el, f))),
             )
           }
         } else if (!isContainer(item)) {
@@ -526,10 +549,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
           next.push(op.fields.map(() => null))
         } else {
           next.push(
-            op.fields.map((f) => {
-              const val = getNestedField(item, f)
-              return val === undefined ? null : val
-            }),
+            op.fields.map((f) => projectedValue(f, getNestedField(item, f))),
           )
         }
       } else if (op.kind === 'project_object') {
@@ -538,8 +558,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
           for (const el of item) {
             const row: Record<string, unknown> = {}
             for (const f of op.fields) {
-              const val = getNestedField(el, f.sourcePath)
-              row[f.targetKey] = val === undefined ? null : val
+              row[f.targetKey] = projectedValue(f.sourcePath, getNestedField(el, f.sourcePath))
             }
             next.push(row)
           }
@@ -555,8 +574,7 @@ export function evalJsonPath(data: unknown, ops: readonly PathOp[]): JsonQueryRe
         } else {
           const row: Record<string, unknown> = {}
           for (const f of op.fields) {
-            const val = getNestedField(item, f.sourcePath)
-            row[f.targetKey] = val === undefined ? null : val
+            row[f.targetKey] = projectedValue(f.sourcePath, getNestedField(item, f.sourcePath))
           }
           next.push(row)
         }

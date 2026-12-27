@@ -75,6 +75,23 @@ describe('lockdeps hides credentials inside package addresses', () => {
     }
   })
 
+  it('the dependency names listed under --package, text and JSON', () => {
+    const lock = put(
+      'package-lock.json',
+      JSON.stringify({
+        lockfileVersion: 1,
+        dependencies: {
+          app: { version: '1.0.0', requires: { [`https://deploy:${CREDENTIAL}@github.com/acme/dep.git`]: '1.0.0' } },
+        },
+      }),
+    )
+    for (const json of [false, true]) {
+      const out = captureStdout(() => cmdLockdeps(lock, { package: 'app', json }))
+      expect(out).toContain('github.com/acme/dep.git')
+      expect(out).not.toContain(CREDENTIAL)
+    }
+  })
+
   it('an address with no credentials, and a plain git@ ssh address, print unchanged', () => {
     const lock = put(
       'package-lock.json',

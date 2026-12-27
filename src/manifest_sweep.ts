@@ -1,9 +1,10 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { SKIP_DIRS } from './baseline.js'
-import { displaySafeJson, displaySafeText } from './paths.js'
+import { redactReadJson, redactReadText } from './fence_cap.js'
+import { displaySafeText } from './paths.js'
 import { assertReadAllowed } from './read_deny.js'
-import { findLockfile, parseLockFile, type DepEntry } from './text_commands.js'
+import { findLockfile, hideAddressCredentials, parseLockFile, type DepEntry } from './text_commands.js'
 
 const MAX_WALK_DEPTH = 32
 const MAX_WALK_DIRECTORIES = 50_000
@@ -281,10 +282,32 @@ export function collectManifestSweep(options: ManifestSweepQuery = {}): Manifest
   }
 }
 
+/** The report with every address's login hidden in the names, versions and ranges a manifest or lockfile holds: they are third-party text, and a git address may carry a token. */
+function withHiddenCredentials(report: ManifestSweepReport): ManifestSweepReport {
+  return {
+    ...report,
+    manifests: report.manifests.map((manifest) => ({
+      ...manifest,
+      name: manifest.name === null ? null : hideAddressCredentials(manifest.name),
+      version: manifest.version === null ? null : hideAddressCredentials(manifest.version),
+      dependencies: manifest.dependencies.map((d) => ({ ...d, name: hideAddressCredentials(d.name), range: hideAddressCredentials(d.range) })),
+      lockfiles: manifest.lockfiles.map((lockfile) => ({
+        ...lockfile,
+        coordinates: lockfile.coordinates.map((c) => ({ ...c, name: hideAddressCredentials(c.name), version: hideAddressCredentials(c.version) })),
+      })),
+    })),
+  }
+}
+
+/** Third-party text as printed: any secret-shaped value hidden, control characters escaped. */
+function shown(text: string): string {
+  return displaySafeText(redactReadText(text))
+}
+
 export function cmdManifestSweep(options: ManifestSweepOptions = {}): void {
-  const report = collectManifestSweep(options)
+  const report = withHiddenCredentials(collectManifestSweep(options))
   if (options.output === 'json') {
-    process.stdout.write(displaySafeJson(report) + '\n')
+    process.stdout.write(redactReadJson(report) + '\n')
     return
   }
 
@@ -299,10 +322,10 @@ export function cmdManifestSweep(options: ManifestSweepOptions = {}): void {
   }
 
   for (const manifest of report.manifests) {
-    const identity = [manifest.name, manifest.version].filter((value): value is string => value !== null)
-    lines.push(`${displaySafeText(manifest.path)}${identity.length > 0 ? ` (${identity.map(displaySafeText).join('@')})` : ''}`)
+    const identity = [manifest.name, manifest.version].filter((value): value is string => value !== null).map((value) => displaySafeText(redactReadText(value)))
+    lines.push(`${displaySafeText(manifest.path)}${identity.length > 0 ? ` (${identity.join('@')})` : ''}`)
     const dependencies = manifest.dependencies
-      .map((dependency) => `${displaySafeText(dependency.name)}@${displaySafeText(dependency.range)} [${dependency.section}]`)
+      .map((dependency) => `${shown(dependency.name)}@${shown(dependency.range)} [${dependency.section}]`)
       .join(', ')
     lines.push(`  declared: ${dependencies || '(none)'}`)
     if (manifest.lockfiles.length === 0) lines.push('  lockfiles: none')
@@ -310,7 +333,7 @@ export function cmdManifestSweep(options: ManifestSweepOptions = {}): void {
       const coordinates = lockfile.coordinates
         .map(
           (coordinate) =>
-            `${displaySafeText(coordinate.name)}@${displaySafeText(coordinate.version)} [${coordinate.kind}]`,
+            `${shown(coordinate.name)}@${shown(coordinate.version)} [${coordinate.kind}]`,
         )
         .join(', ')
       lines.push(
