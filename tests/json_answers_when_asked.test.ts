@@ -103,6 +103,7 @@ describe('--json answers are JSON when there is nothing to list', () => {
     expect(doc.symbol).toBe('stableFn')
     expect(doc.hunks).toEqual([])
     expect(doc.totalCount).toBe(0)
+    expect(run(() => runDiff({ spec: `${file}::stableFn`, projectRoot: dir })).stdout).toBe('No changes to "stableFn" in "a.ts".\n')
   })
 
   it('diff on a symbol the changes do not touch prints an empty hunk list', () => {

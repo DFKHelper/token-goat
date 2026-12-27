@@ -801,7 +801,7 @@ export function runDiff(opts: DiffOptions): number {
       if ('error' in emptySpan) return reportCommandError(emptySpan.error)
       return emptyHunksJson(emptySpan.lineStart, emptySpan.lineEnd)
     }
-    emit(`No changes to ${echoedValue(match.name)} in${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    emit(`No changes to ${echoedValue(match.name)} in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
 
