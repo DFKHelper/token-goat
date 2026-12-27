@@ -44,7 +44,7 @@ import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 import { countNoun, extractErrorMessage, foldPath, isUnderBlockedRoot } from './util.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerCooldown, clearWorkerHealthCheckMarker, type PidFileWriter, positiveIntEnv, readPidFile, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeWorkerCooldown } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerCooldown, clearWorkerHealthCheckMarker, type PidFileWriter, positiveIntEnv, readKnownRootsSweepMs, readPidFile, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -1193,10 +1193,11 @@ export function maybeSpawnRssSuccessor(
   let state: WorkerRssHandoffState = { lastHandoffMs: 0, handoffTimestampsMs: [] }
   try {
     const parsed = readWorkerRssHandoffState(dir)
-    if (!isWorkerRssHandoffState(parsed)) return false
-    state = parsed
+    // A file of the wrong shape counts as empty; the whole file written below replaces it, and the limit counts from there.
+    if (isWorkerRssHandoffState(parsed)) state = parsed
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    // Half-written JSON counts as empty too; any other failure (oversized, unreadable) starts no successor.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) return false
   }
 
   const next = nextWorkerRssHandoffState(state, nowMs)
@@ -1213,9 +1214,17 @@ export function maybeSpawnRssSuccessor(
     }
   }
 
+  // Written to a temp file and renamed over the state, so a crash mid-write leaves the old file whole.
+  const tmpPath = `${handoffPath}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(handoffPath, `${JSON.stringify(next)}\n`, 'utf8')
+    fs.writeFileSync(tmpPath, `${JSON.stringify(next)}\n`, 'utf8')
+    fs.renameSync(tmpPath, handoffPath)
   } catch {
+    try {
+      fs.rmSync(tmpPath, { force: true })
+    } catch {
+      // A temp file that stays is overwritten by the next try of this process.
+    }
     return false
   }
   try {
@@ -1268,7 +1277,8 @@ export async function runWorkerLoop(
   await loadRegexExtractors()
   // Local to this loop invocation (not module-level) so each call starts its own fresh throttle window instead of sharing state across unrelated runWorkerLoop calls (e.g. across tests in the same process).
   let lastSnapshotCleanupMs = 0
-  let lastKnownRootsSweepMs = 0
+  // The last sweep's time comes from disk: daemons end after 30 idle minutes, and a clock that starts at zero in each one ran the 24-hour pass many times a day.
+  let lastKnownRootsSweepMs = readKnownRootsSweepMs(dir)
   let lastIdleVacuumMs = 0
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
@@ -1604,6 +1614,7 @@ export async function runWorkerLoop(
         // Best-effort housekeeping; a sweep failure must not kill the daemon either.
       }
       lastKnownRootsSweepMs = Date.now()
+      writeKnownRootsSweepMs(dir, lastKnownRootsSweepMs)
     }
     // Perform off-peak idle space reclamation / vacuum on global.db when the daemon has been continuously idle (no dirty items) for at least IDLE_VACUUM_COOLDOWN_MS and at least IDLE_VACUUM_INTERVAL_MS has elapsed since the last vacuum.
     const now = Date.now()

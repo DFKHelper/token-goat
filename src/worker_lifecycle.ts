@@ -331,6 +331,30 @@ export function readPidFile(dir: string): number | null {
   }
 }
 
+function knownRootsSweepStampPath(dir: string): string {
+  return path.join(dir, 'queue', 'known-roots-sweep.json')
+}
+
+/** When the last known-roots sweep ran, from the stamp on disk, so a daemon that ends after 30 idle minutes does not make the next one sweep again. 0 (never run) when the stamp is missing or unreadable, and when it names a time after `nowMs`: a clock moved back must not hold the sweep off until that time. */
+export function readKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): number {
+  try {
+    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(knownRootsSweepStampPath(dir)))
+    const last = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>)['lastMs'] : undefined
+    return typeof last === 'number' && Number.isFinite(last) && last > 0 && last <= nowMs ? last : 0
+  } catch {
+    return 0
+  }
+}
+
+/** Record that a known-roots sweep ran at `nowMs`; best effort, since a stamp that is not saved only brings the sweep back sooner. */
+export function writeKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): void {
+  try {
+    atomicWriteText(knownRootsSweepStampPath(dir), JSON.stringify({ lastMs: nowMs }))
+  } catch {
+    // Best effort, as above.
+  }
+}
+
 /** Read the serialized handoff state for a retiring RSS-limited worker. */
 export function readWorkerRssHandoffState(dir: string): unknown {
   return JSON.parse(readBoundedWorkerStateText(path.join(dir, 'worker-rss-handoff.json')))

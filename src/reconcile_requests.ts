@@ -58,6 +58,35 @@ const NO_PROGRESS_CUT_DROP_AFTER = 6
 // Per listing key: consecutive budget cuts that saved no resume point.
 const cutsWithoutProgress = new Map<string, number>()
 
+// limit: the fifth failed sweep of one project in a row, counted on disk, drops its request; revisit-when: failures there are transient for longer
+const FAILED_SWEEP_DROP_AFTER = 5
+
+function failedTriesPath(dir: string): string {
+  return `${reconcileRequestPathFor(dir)}.tries`
+}
+
+// The failed-try counts, per requested directory, kept on disk so a restarted daemon continues the count; an unreadable file counts as empty.
+function readFailedTries(dir: string): Record<string, number> {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(failedTriesPath(dir), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(parsed)) if (typeof v === 'number' && Number.isInteger(v) && v > 0) out[k] = v
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeFailedTries(dir: string, tries: Record<string, number>): void {
+  try {
+    if (Object.keys(tries).length === 0) fs.rmSync(failedTriesPath(dir), { force: true })
+    else fs.writeFileSync(failedTriesPath(dir), JSON.stringify(tries))
+  } catch {
+    // Best effort: a count that is not saved restarts at zero, which retries more and never loses a request.
+  }
+}
+
 function requestKey(dir: string, projectDir: string): string {
   return `${dir}\u0000${projectDir}`
 }
@@ -127,6 +156,9 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   if (requested.length === 0 && claimed === null) return 0
   const dbPath = path.join(dir, 'global.db')
   const requeue: string[] = []
+  const failedThisDrain = new Set<string>()
+  const failedTries = fs.existsSync(failedTriesPath(dir)) ? readFailedTries(dir) : {}
+  let triesChanged = false
   const seenRoots = new Set<string>()
   let swept = 0
   let busy = 0
@@ -222,8 +254,26 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
       logOutcome(dir, projectDir, `swept ${root}: ${result.scanned} scanned, ${result.enqueued} queued${result.gitTimedOut ? ', git did not answer in time listing the files, retrying after the sweep window' : result.budgetExhausted ? ', budget spent, continuing next cycle' : ''}`)
     } catch (e) {
       logOutcome(dir, projectDir, `failed: ${e instanceof Error ? e.message : String(e)}`)
+      // A sweep that threw (lock held, disk full) is not spent: the request goes back, up to a count that survives a restart.
+      const tries = (failedTries[projectDir] ?? 0) + 1
+      failedThisDrain.add(projectDir)
+      triesChanged = true
+      if (tries >= FAILED_SWEEP_DROP_AFTER) {
+        delete failedTries[projectDir]
+        logOutcome(dir, projectDir, `gave up after ${FAILED_SWEEP_DROP_AFTER} failed tries, the request is dropped`)
+      } else {
+        failedTries[projectDir] = tries
+        requeue.push(projectDir)
+      }
     }
   }
+  for (const projectDir of requested) {
+    if (!failedThisDrain.has(projectDir) && failedTries[projectDir] !== undefined) {
+      delete failedTries[projectDir]
+      triesChanged = true
+    }
+  }
+  if (triesChanged) writeFailedTries(dir, failedTries)
   // Removed only after every sweep has run, so a kill mid-sweep leaves the claim for the next cycle (a sweep is idempotent) rather than losing the requests it named.
   if (claimed !== null) {
     try {

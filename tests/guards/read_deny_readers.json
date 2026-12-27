@@ -700,7 +700,7 @@
     "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows"
   },
   "reconcile_requests.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
