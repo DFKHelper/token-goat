@@ -6,6 +6,7 @@ import { displaySafeJson, displaySafeText } from './paths.js'
 import {
   extractNodeText,
   formatHtmlOutline,
+  htmlParseOptionsFor,
   lintHtml,
   outlineHtml,
   queryHtml,
@@ -37,6 +38,7 @@ import {
   serializeXmlNode,
   tryDecodeEmbeddedXml,
   xmlNodeToJson,
+  type XmlNode,
   type XmlOutlineSummary,
 } from './xml_query.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
@@ -575,6 +577,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
           const decoded = tryDecodeEmbeddedXml(val)
           if (decoded.decoded) val = decoded.text
         }
+        val = redactKeyedValue(limitedNodes?.[0]?.attrName ?? '', val)
         let outText = ''
         if (opts.json === true) {
           if (opts.withLines && limitedNodes && limitedNodes[0]) {
@@ -592,13 +595,13 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
             outText = val
           }
         }
-        emit(outText)
+        emitGuarded(outText, 'xml-query')
         recordReadStat('xml_query', fullSourceBytes, outText, detail)
         return 0
       }
 
       if (opts.json === true) {
-        let itemsToSerialize: unknown[] = limited
+        let itemsToSerialize: unknown[] = limited.map((val, i) => redactKeyedValue(limitedNodes?.[i]?.attrName ?? '', val))
         if (opts.withLines && limitedNodes) {
           itemsToSerialize = limitedNodes.map((an) => {
             let val = an.value
@@ -606,6 +609,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
               const decoded = tryDecodeEmbeddedXml(val)
               if (decoded.decoded) val = decoded.text
             }
+            val = redactKeyedValue(an.attrName, val)
             return {
               value: val,
               lineStart: an.node.line,
@@ -613,9 +617,9 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
             }
           })
         } else if (opts.decodeEmbeddedXml) {
-          itemsToSerialize = limited.map((val) => {
+          itemsToSerialize = limited.map((val, i) => {
             const decoded = tryDecodeEmbeddedXml(val)
-            return decoded.decoded ? decoded.text : val
+            return redactKeyedValue(limitedNodes?.[i]?.attrName ?? '', decoded.decoded ? decoded.text : val)
           })
         }
         const capped = guardJsonRows(itemsToSerialize)
@@ -634,6 +638,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
             if (decoded.decoded) val = decoded.text
           }
           const nodeInfo = limitedNodes ? limitedNodes[i] : undefined
+          val = redactKeyedValue(nodeInfo?.attrName ?? '', val)
           if (opts.withLines && nodeInfo) {
             lines.push(`# Line: L${nodeInfo.node.line}\n${val}`)
           } else {
@@ -664,7 +669,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     }
 
     if (!result.fanned && result.items.length === 1) {
-      const node = result.items[0]!
+      const node = redactXmlNodeSecrets(result.items[0]!)
       if (opts.json === true) {
         const jsonVal = xmlNodeToJson(node, {
           ...(opts.withLines ? { withLines: true } : {}),
@@ -689,7 +694,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     }
 
     const totalCount = result.items.length
-    const limited = head !== undefined ? result.items.slice(0, head) : result.items
+    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map(redactXmlNodeSecrets)
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {
@@ -732,6 +737,20 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
   }
 }
 
+/** An XML node with every value redacted under the name it sits at: its text under its tag, each attribute under its own name, so a `<password>` element or a `password` attribute prints as the shared key-anchored rule redacts that key. Plain and `--json` output both print from this copy. */
+function redactXmlNodeSecrets(node: XmlNode): XmlNode {
+  const attributes = Object.fromEntries(Object.entries(node.attributes).map(([k, v]) => [k, redactKeyedValue(k, v)]))
+  return {
+    ...node,
+    attributes,
+    text: redactKeyedValue(node.tag, node.text),
+    children: node.children.map(redactXmlNodeSecrets),
+    ...(node.mixed
+      ? { mixed: node.mixed.map((part) => (typeof part === 'string' ? redactKeyedValue(node.tag, part) : redactXmlNodeSecrets(part))) }
+      : {}),
+  }
+}
+
 export interface HtmlOutlineCliOptions {
   file: string
   json?: boolean
@@ -744,7 +763,7 @@ export function runHtmlOutline(opts: HtmlOutlineCliOptions): number {
     return 1
   }
 
-  const summary = outlineHtml(text)
+  const summary = outlineHtml(text, htmlParseOptionsFor(opts.file))
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
     const jsonText = displaySafeJson(fenceJsonStrings(summary, fenceHtmlFieldIfMatched))
@@ -789,7 +808,7 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
     }
 
     const querySelector = opts.attr ? `${opts.selector}@${opts.attr}` : opts.selector
-    const result = queryHtml(text, querySelector)
+    const result = queryHtml(text, querySelector, htmlParseOptionsFor(opts.file))
     if (opts.content === true && result.attributeValues !== undefined) {
       throw new Error('--content cannot be combined with attribute selectors')
     }
@@ -808,7 +827,8 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
           emit(jsonText)
           recordReadStat('html_query', fullSourceBytes, jsonText, opts.file)
         } else {
-          emit(`No attributes matched selector: ${echoedValue(opts.selector)}`)
+          emitErr(formatCommandError(`No attributes matched selector: ${echoedValue(opts.selector)}`))
+          return 1
         }
         return 0
       }
@@ -840,7 +860,8 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
         emit(jsonText)
         recordReadStat('html_query', fullSourceBytes, jsonText, opts.file)
       } else {
-        emit(`No elements matched selector: ${echoedValue(opts.selector)}`)
+        emitErr(formatCommandError(`No elements matched selector: ${echoedValue(opts.selector)}`))
+        return 1
       }
       return 0
     }
@@ -913,7 +934,8 @@ export function runHtmlLint(opts: HtmlLintCliOptions): number {
     return 1
   }
 
-  const report = lintHtml(text)
+  const parseOptions = htmlParseOptionsFor(opts.file)
+  const report = lintHtml(text, parseOptions)
   const isClean = opts.strict ? (report.errors.length === 0 && report.warnings.length === 0) : report.errors.length === 0
 
   if (opts.json === true) {

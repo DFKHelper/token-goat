@@ -966,7 +966,12 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       // Before giving up, a compound/piped/redirect command (which the pre-hook could not wrap for compression) or an unwrapped single command gets its already-captured output compressed here. File reads are excluded: they are served or collapsed via file-reading semantics, not generic compression. Single commands are compressed via pre-hook wrapping (or unwrapped git diff earlier); compound/piped/redirect commands are compressed here.
       if (!isFileRead && (!isUnwrapped || !isCompressibleSingleCommand(cmd))) {
         const compound = await maybeCompressCompoundOutput(cmd, optedOut, output, exitCode, runDir, cacheMinBytes, isUnwrapped)
-        if (compound !== null) return compound
+        if (compound !== null) {
+          // The rewrite withholds lines the pre-hook booked as shown, so a Read of them must not be refused as already read.
+          forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
+          for (const hf of [extractHeadFile(cmd)]) if (hf !== null) resetFileLineRanges(resolveIndexPath(hf.filePath, runDir ?? process.cwd()))
+          return compound
+        }
       }
       // A file read stays out of the generic list entirely, including the two-or-more-file compound shape `pureFileReadPath` itself declines to name (a single `filePath` has nowhere to put a second file): it already has its own per-file served store above, and letting a `sed`/`awk` range read's content leak into the session-wide list here is how a second, unrelated file that happens to share text with the first gets a stretch of itself withheld on the strength of a read of a DIFFERENT file -- exactly what the per-file scoping above exists to prevent.
       if (!isFileRead && extractLineRangeReadsCompound(cmd) === null &&

@@ -8,32 +8,10 @@ import { describe, expect, it } from 'vitest'
 
 import { pinnedPopulation } from './population.js'
 import { stripComments } from './reachability.js'
+import { serializedSessionFields } from './serialized_session_fields.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const SESSION_TS = path.join(HERE, '..', '..', 'src', 'session.ts')
 const SRC_DIR = path.join(HERE, '..', '..', 'src')
-
-/** Extract the field names of `export interface SerializedSession { ... }` by brace-matching from the interface keyword, then reading each top-level `name?:`/`name:` line inside it. Comments are stripped first so a field name mentioned only in a doc comment (e.g. this guard's own header text) is never picked up as a real field. */
-function serializedSessionFields(): readonly string[] {
-  const raw = fs.readFileSync(SESSION_TS, 'utf8')
-  const code = stripComments(raw)
-  const startMatch = /export interface SerializedSession\s*\{/.exec(code)
-  if (!startMatch) throw new Error('SerializedSession interface not found -- session.ts moved or was renamed')
-  let depth = 1
-  let i = startMatch.index + startMatch[0].length
-  const bodyStart = i
-  while (depth > 0 && i < code.length) {
-    if (code[i] === '{') depth++
-    else if (code[i] === '}') depth--
-    i++
-  }
-  const body = code.slice(bodyStart, i - 1)
-  const fieldRe = /^\s*([A-Za-z_][A-Za-z0-9_]*)\??\s*:/gm
-  const fields: string[] = []
-  let m: RegExpExecArray | null
-  while ((m = fieldRe.exec(body)) !== null) fields.push(m[1]!)
-  return fields
-}
 
 type Coverage =
   /** Every free-text sub-value is passed through redactSecrets() at the writer before being pushed into the in-memory state that this field serializes from. */

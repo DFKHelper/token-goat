@@ -64,6 +64,8 @@ describe('handleHtml', () => {
       '<h1>Main Title</h1>',
       '<h2>Section One</h2>',
       '<h3>Subsection</h3>',
+      '<script>var a = 1</script>',
+      '<style>p { color: red }</style>',
       ...Array.from({ length: 100 }, (_, i) => `<p>Paragraph ${i}</p>`),
       '</body></html>',
     ]
@@ -75,6 +77,15 @@ describe('handleHtml', () => {
     expect(result.message).toContain('token-goat html-outline "/path/to/page.html"')
     expect(result.message).toContain('token-goat html-query "/path/to/page.html" script --content')
     expect(result.message).toContain('token-goat html-query "/path/to/page.html" style --content')
+  })
+
+  it('offers no html-query command for a page with no script or style element', () => {
+    const lines = ['<html><head><title>My Page</title></head><body>', ...Array.from({ length: 100 }, (_, i) => `<p>Paragraph ${i}</p>`), '</body></html>']
+    const content = lines.join('\n') + makeStr(FILE_TYPE_THRESHOLDS.html)
+    const result = handleHtml('/path/to/page.html', content)
+    expect(result.shouldBlock).toBe(true)
+    expect(result.message).toContain('token-goat html-outline "/path/to/page.html"')
+    expect(result.message).not.toContain('html-query')
   })
 
   it('does not report a heading that is inside an HTML comment (regression: the hand-rolled heading regex scanned raw unmasked content instead of going through the shared findHtmlHeadingMatches/maskHtmlNoise helper, so a commented-out <h1> was reported as a live heading)', () => {
@@ -94,7 +105,7 @@ describe('handleHtml', () => {
 
   it('blocks minified HTML with minified notice', () => {
     // Minified: very long single line
-    const content = makeStr(FILE_TYPE_THRESHOLDS.html + 1, 'a')
+    const content = '<script>var a = 1</script>' + makeStr(FILE_TYPE_THRESHOLDS.html + 1, 'a')
     const result = handleHtml('/path/to/min.html', content)
     expect(result.shouldBlock).toBe(true)
     expect(result.message).toContain('minified')
@@ -152,7 +163,8 @@ describe('handleHtml', () => {
     expect(result.message).toContain('4.8 MB')
     expect(result.message).not.toContain('appears minified')
     expect(result.message).toContain('token-goat html-outline "/path/to/huge page.html"')
-    expect(result.message).toContain('token-goat html-query "/path/to/huge page.html" script --content')
+    // The skipped content cannot show a script or style element, so no html-query command is offered that could find no match.
+    expect(result.message).not.toContain('html-query')
   })
 })
 

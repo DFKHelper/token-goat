@@ -176,6 +176,8 @@ describe('a ranged Read of a CSV the universal file-type handler reads', () => {
     const sid = newSessionId()
     const file = makeCsv('data.csv')
     await relayInProcess('pre_tool_use', readEnvelope(sid, 'PreToolUse', file, 1, 50))
+    // The window counts once the Read's result arrived: the host's PostToolUse follows the allowed pre event.
+    await relayInProcess('post_tool_use', { ...readEnvelope(sid, 'PostToolUse', file, 1, 50), tool_response: { file: { filePath: file, content: 'a,b', numLines: 1, startLine: 1, totalLines: 4001 } } })
     expect(denyReason(await relayInProcess('pre_tool_use', readEnvelope(sid, 'PreToolUse', file, 1, 50)))).not.toBeNull()
   })
 

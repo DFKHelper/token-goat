@@ -90,9 +90,13 @@ describe('serving hook calls', () => {
     const b1 = relay(sb, 'pre_tool_use', read, { env: { TOKEN_GOAT_HOME: homeB } })
     expect(b1).toBe(a1)
     await expectServedTotal(sb, 2)
+    // The host ran A's Read and sent its PostToolUse: a read counts once its result arrived, and the refusal below rests on that. FORMAT-DERIVED: post Read payload shape as in tests/hook_registry_policy_spawns_e2e.test.ts.
+    const readDone = JSON.stringify({ tool_name: 'Read', tool_input: { file_path: envFile }, tool_response: { file: { content: 'FOO=bar' } }, session_id: 'hs-shared-session' })
+    relay(sb, 'post_tool_use', readDone, { env: { TOKEN_GOAT_HOME: homeA } })
+    await expectServedTotal(sb, 3)
     const a2 = relay(sb, 'pre_tool_use', read, { env: { TOKEN_GOAT_HOME: homeA } })
     expect(decision(a2), `second read answered ${String(a2)}`).toBe('block')
-    await expectServedTotal(sb, 3)
+    await expectServedTotal(sb, 4)
     expect(fs.existsSync(path.join(homeA, 'sessions', 'hs-shared-session.json'))).toBe(true)
     expect(fs.existsSync(path.join(homeB, 'sessions', 'hs-shared-session.json'))).toBe(true)
     expect(fs.existsSync(path.join(sb.home, 'sessions', 'hs-shared-session.json'))).toBe(false)
@@ -106,7 +110,7 @@ describe('serving hook calls', () => {
     fs.writeFileSync(path.join(dirB, 'doc.md'), '# B\n\n## Part\n\nfrom directory B\n')
     expect(cli(sb, ['section', 'doc.md::Part'], { cwd: dirA }).stdout).toContain('from directory A')
     expect(cli(sb, ['section', 'doc.md::Part'], { cwd: dirB }).stdout).toContain('from directory B')
-    await expectServedTotal(sb, 5)
+    await expectServedTotal(sb, 6)
   })
 })
 

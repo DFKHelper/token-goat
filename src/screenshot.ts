@@ -33,10 +33,16 @@ interface PuppeteerRequest {
   continue(): Promise<void>
   frame?(): unknown
 }
+interface PuppeteerResponse {
+  url(): string
+  request(): PuppeteerRequest
+  remoteAddress(): { ip?: string }
+}
 interface PuppeteerPage {
   setViewport(opts: { width: number; height: number }): Promise<void>
   setRequestInterception(enabled: boolean): Promise<void>
   on(event: 'request', handler: (req: PuppeteerRequest) => void): void
+  on(event: 'response', handler: (res: PuppeteerResponse) => void): void
   goto(url: string, opts: { waitUntil: string; timeout: number }): Promise<unknown>
   screenshot(opts: { type: string; fullPage: boolean }): Promise<Buffer>
   mainFrame?(): unknown
@@ -221,6 +227,9 @@ async function resolveHostAddresses(host: string, mapRules: Map<string, string>)
   return answers.map((a) => a.address)
 }
 
+const BLOCK_OPT_IN =
+  'Set screenshot.block_private_targets = false in token-goat config to opt in for legitimate internal-service screenshots.'
+
 /** The async half of the screenshot target policy: resolve the host, then apply the identical address ranges the synchronous literal check uses. Returns the resolved addresses alongside the verdict so an allowed host can be *pinned* to exactly what was validated. */
 export async function resolveTargetForPolicy(
   rawUrl: string,
@@ -233,22 +242,21 @@ export async function resolveTargetForPolicy(
     return { reason: `Invalid screenshot URL: ${redactUrlQuery(rawUrl)}`, host: '', addresses: [] }
   }
   const host = parsed.hostname
-  const optIn = 'Set screenshot.block_private_targets = false in token-goat config to opt in for legitimate internal-service screenshots.'
   let addresses: string[]
   try {
     addresses = await resolveHostAddresses(host, mapRules)
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)
     // Fail closed: an unresolvable name must not be handed to the browser to resolve unchecked.
-    return { reason: `Rejected screenshot target ${echoedValue(host)}: DNS resolution failed (${detail}). ${optIn}`, host, addresses: [] }
+    return { reason: `Rejected screenshot target ${echoedValue(host)}: DNS resolution failed (${detail}). ${BLOCK_OPT_IN}`, host, addresses: [] }
   }
   if (addresses.length === 0) {
-    return { reason: `Rejected screenshot target ${echoedValue(host)}: DNS returned no addresses. ${optIn}`, host, addresses: [] }
+    return { reason: `Rejected screenshot target ${echoedValue(host)}: DNS returned no addresses. ${BLOCK_OPT_IN}`, host, addresses: [] }
   }
   const blocked = blockedAddressAmong(addresses)
   if (blocked !== null) {
     return {
-      reason: `Rejected screenshot target ${echoedValue(host)} (resolves to ${blocked}, a loopback/link-local/private IP). ${optIn}`,
+      reason: `Rejected screenshot target ${echoedValue(host)} (resolves to ${blocked}, a loopback/link-local/private IP). ${BLOCK_OPT_IN}`,
       host,
       addresses,
     }
@@ -293,6 +301,63 @@ interface CaptureContext {
   opts: ScreenshotOptions | undefined
 }
 
+/** The address a response's socket reports, bracket-free, or null when there is none. */
+function connectedAddress(res: PuppeteerResponse): string | null {
+  let ip: string | undefined
+  try {
+    ip = res.remoteAddress().ip
+  } catch {
+    // No socket to judge (a cache hit, a data URL, a service worker): not a refusal.
+    return null
+  }
+  const bare = (ip ?? '').replace(/^\[/, '').replace(/\]$/, '').trim()
+  return bare === '' ? null : bare
+}
+
+/** True when two addresses name one host; IPv6 compares by its eight groups. */
+function sameAddress(a: string, b: string): boolean {
+  const ga = parseIpv6Groups(a)
+  const gb = parseIpv6Groups(b)
+  if (ga !== null && gb !== null) return ga.every((v, i) => v === gb[i])
+  return a.toLowerCase() === b.toLowerCase()
+}
+
+interface PeerCheck {
+  onResponse(res: PuppeteerResponse): void
+  refusal(): string | null
+}
+
+/** Judges the address each response connected to; responses before the main document's wait for it. */
+function createPeerCheck(ctx: CaptureContext, mainFrame: unknown): PeerCheck {
+  const held: Array<{ host: string; ip: string }> = []
+  let mainAnswered = false
+  let proxied = false
+  let reason: string | null = null
+  const judge = (host: string, ip: string): void => {
+    if (proxied || reason !== null || !isBlockedIpAddress(ip)) return
+    reason = `Rejected screenshot target ${echoedValue(host)} (connected to ${ip}, a loopback/link-local/private IP). ${BLOCK_OPT_IN}`
+  }
+  return {
+    onResponse(res) {
+      const req = res.request()
+      const host = hostKey(res.url())
+      const ip = connectedAddress(res)
+      if (req.isNavigationRequest() && (mainFrame === undefined || req.frame?.() === mainFrame)) {
+        mainAnswered = true
+        const pin = ctx.pins.get(host)
+        // A system proxy reports its own address for every response, so a main document off its pin means proxied.
+        if (ip !== null && pin !== undefined && !sameAddress(ip, pin)) proxied = true
+        for (const entry of held.splice(0)) judge(entry.host, entry.ip)
+        return
+      }
+      if (ip === null || ctx.mapRules.has(host)) return
+      if (mainAnswered) judge(host, ip)
+      else held.push({ host, ip })
+    },
+    refusal: () => reason,
+  }
+}
+
 /** One browser launch + navigation. Resolves to the captured bytes, or -- when the main frame tries to navigate to a host that is not yet pinned (a cross-host redirect) -- to that hop's URL, so the caller can validate and pin it and try again. */
 async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: Buffer } | { redirectTo: string }> {
   const browser = await ctx.puppeteer.launch({ headless: true, executablePath: ctx.executablePath, args: ctx.launchArgs })
@@ -300,6 +365,9 @@ async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: 
     const page = await browser.newPage()
     await page.setViewport({ width: ctx.opts?.width ?? 1280, height: ctx.opts?.height ?? 800 })
     const mainFrame = typeof page.mainFrame === 'function' ? page.mainFrame() : undefined
+    const peers = ctx.enforce ? createPeerCheck(ctx, mainFrame) : null
+    if (peers !== null) page.on('response', (res) => peers.onResponse(res))
+    const peerRefusal = (): string | null => peers?.refusal() ?? null
 
     // The pre-flight validation only sees the FIRST url; page.goto follows redirects, so `http://attacker.example/r` answering `302 Location: http://169.254.169.254/` would otherwise render cloud metadata. Request interception re-applies the identical policy -- now including the DNS-resolution half -- to every request the page makes: each redirect hop arrives as its own request event, and so does every sub-resource (image/script/iframe/XHR).
     //
@@ -349,11 +417,16 @@ async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: 
     try {
       await page.goto(url, { waitUntil: 'networkidle2', timeout: 60_000 })
     } catch (err) {
+      const refused = peerRefusal()
+      if (refused !== null) throw new Error(refused, { cause: err })
       if (hop.url !== null) return { redirectTo: hop.url }
       // An aborted main-frame navigation surfaces as a generic net::ERR_FAILED, which would hide why it failed -- report the policy refusal instead.
       if (navRefusal.reason !== null) throw new Error(navRefusal.reason, { cause: err })
       throw err
     }
+    // A connection refusal outranks a redirect: a retry would drop the refused responses with this launch.
+    const refusedAfterLoad = peerRefusal()
+    if (refusedAfterLoad !== null) throw new Error(refusedAfterLoad)
     if (hop.url !== null) return { redirectTo: hop.url }
     // A blocked redirect can also resolve without rejecting (the browser lands on an error page), so refuse on any recorded navigation refusal rather than trusting goto's outcome alone.
     if (navRefusal.reason !== null) throw new Error(navRefusal.reason)

@@ -4,7 +4,7 @@ import os from 'os'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { HookEvent } from '../src/hook_registry.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { recordFileRead, takePendingLargeFileHint, recordLargeFileHintPending } from '../src/session.js'

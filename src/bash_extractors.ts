@@ -7,7 +7,7 @@ import { hostPathOfIndexKey, resolveIndexPath, normalizePath, TOOL_RESULTS_ID_CH
 import type { HookEvent } from './hook_registry.js'
 import { hasBareBackgroundOrNewline, hasUnquotedOperator, isRedirectAmpersand } from './tool_filters/index.js'
 import { dropFileLineRangesIfChanged, getFileLineRanges } from './session.js'
-import { escapeRegExp } from './util.js'
+import { escapeRegExp, pushAll } from './util.js'
 import { FALSY_ENV_VALUES } from './env.js'
 import { leadWithCommand, docSectionHint, grepLinesHint, configGetCommand, quotedArg, quotedArgs, xmlQueryHint } from './hint_suggestion_guard.js'
 import type { HintTarget } from './hint_target.js'
@@ -799,10 +799,10 @@ export function extractLineRangeRead(cmd: string): { filePath: string; ranges: A
   return null
 }
 
-// A pipe stage or standalone segment that only reformats or truncates the bytes flowing through it (fold/cut/cat/nl/head/tail with flag or numeric arguments and no file operand): the upstream line-range read is still the same read of the same span, so such stages must not hide it from the hint.
-export const FORMATTING_STAGE_RE = /^(?:fold|cut|cat|nl|head|tail)(?:\s+(?:-\S+|[\d,+-]+))*\s*$/
+// Only a plain cat passes every line through; head, tail, cut, fold and nl can drop or rewrite lines.
+export const PASS_EVERY_LINE_STAGE_RE = /^cat\s*$/
 
-/** Compound spelling of the same line-range read: `sed -n 'A,Bp' f1; echo "=== f2 ==="; sed -n 'C,Dp' f2` (also with `&&` or newline separators), or a single read piped through formatting-only stages (`sed -n 'A,Bp' f | fold -w 160`). Loop-45 corpus measurement: these two families were 1,200+ and 550+ of the 6,438 real sed commands the single-command extractor missed, all of them ordinary reads. Every segment must be a line-range read, a bare echo separator, or a formatting-only stage; any other segment (a redirect into a file, an edit, an unknown command) rejects the whole command so nothing is described wrongly. Returns the per-file reads in first-seen order, ranges merged per file, or null. */
+/** Per-file line-range reads of a compound command, or null if a segment is not a range, echo or cat. */
 export function extractLineRangeReadsCompound(cmd: string): Array<{ filePath: string; ranges: Array<readonly [number, number]>; tool: 'sed' | 'awk' }> | null {
   // `2>&1` and `2>/dev/null` are stripped up front: splitShellSegments treats a bare `&` as a separator, so an inline `2>&1` would otherwise shear the segment in two.
   const cleaned = cmd.replace(/\s2>(?:&1|\/dev\/null)/g, '')
@@ -816,14 +816,14 @@ export function extractLineRangeReadsCompound(cmd: string): Array<{ filePath: st
       continue
     }
     if (/^echo\b[^<>]*$/.test(seg)) continue
-    if (FORMATTING_STAGE_RE.test(seg)) continue
+    if (PASS_EVERY_LINE_STAGE_RE.test(seg)) continue
     return null
   }
   if (reads.length === 0) return null
   const merged = new Map<string, { filePath: string; ranges: Array<readonly [number, number]>; tool: 'sed' | 'awk' }>()
   for (const r of reads) {
     const prev = merged.get(r.filePath)
-    if (prev !== undefined) prev.ranges.push(...r.ranges)
+    if (prev !== undefined) pushAll(prev.ranges, r.ranges)
     else merged.set(r.filePath, { filePath: r.filePath, ranges: [...r.ranges], tool: r.tool })
   }
   return [...merged.values()]

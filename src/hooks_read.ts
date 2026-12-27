@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, bookFileRead, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, recordFileLineRange, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -40,6 +40,7 @@ import {
   countTextLines,
   estimateTruncatedLineCount,
   editAnywayHint,
+  editAnywayHelpHint,
   truncatedReadDenyMessage,
   readWindowFromDisk,
   SLICE_ESTIMATE_SCAN_CAP_BYTES,
@@ -616,7 +617,12 @@ function recordActualRead(event: HookEvent, filePath: string): void {
   if (recordedReadEvents.has(event)) return
   recordedReadEvents.add(event)
   bookFileRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
+  // A host that sends no post event for its Read would leave the booking open for good, and every repeat read would pass; there the pre event is the only confirmation there is.
+  if (HOSTS_WITHOUT_READ_POST_EVENT.has(detectHarness())) confirmFileReadDelivered(filePath)
 }
+
+// Hermes answers post events only through its transform_tool_result plugin, which skips a non-string result and one over 1 MiB (bridges/hermes_plugin.ts); every other host with hooks wires a post event for its read tool (install.ts toolMatcherFor, the per-host install writers), and the hostless installs (Cursor, JetBrains, Zed, Neovim, Visual Studio) have no hooks at all.
+const HOSTS_WITHOUT_READ_POST_EVENT: ReadonlySet<string> = new Set(['hermes'])
 
 /** Turns the first-read policy's decision into hook output, booking the same stats at both call sites. A deny withholds a whole-file read, so it books the counterfactual credit the large-file deny books for the same withheld read. A warn on a file under LARGE_FILE_BYTES lets the read proceed and leaves the pending large-file hint for hint-stats; a bigger file returns null so the large-file gate below advises on it. */
 function firstReadSymbolOutput(decision: ReadPolicyDecision, policyContext: ReadPolicyContext, hints: HintsConfig, recordRead: boolean, hashNow?: CurrentFileHash): HookOutput | null {
@@ -659,8 +665,8 @@ export function recordActualSlice(event: HookEvent, filePath: string, hashNow?: 
   const window = readRequestedSliceWindow(event)
   const span = requestedSliceSpan(window)
   if (window.isExplicitSlice && span !== undefined) {
-    recordFileLineRange(filePath, span.start, span.end, hashNow)
-    recordRecentReadRange(foldPath(normalizePath(filePath)), [span.start, span.end])
+    // A window held for the host's confirmation is no slice the model saw yet; the post event records it.
+    if (bookReadWindow(filePath, span.start, span.end, hashNow) === 'recorded') recordRecentReadRange(foldPath(normalizePath(filePath)), [span.start, span.end])
   }
 }
 
@@ -1013,7 +1019,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     if (isCompactFresh(compactPath, onDisk)) {
       const compactBody = readCompactBody(compactPath)
       if (compactBody !== null) {
-        recordActualRead(event, normalized)
+        // The lossy extract is not the file: booking it would refuse the offset/limit read this deny advises as already read.
         const fullSize = statSize(onDisk) ?? 0
         const savedBytes = counterfactualCredit(fullSize, compactBody.length)
         recordStat('session_hint', savedBytes, savedTokensFromBytes(savedBytes), undefined, 'stable-doc-compact')
@@ -1180,7 +1186,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
             const safeSectionCommand = safeHeading === null ? null : addSectionReadReceipt(sliceCommand(shown, headingTarget))
             return denyOutput(
                 (safeSectionCommand !== null ? leadWithCommand(safeSectionCommand, 'to read surgically', explanation) : explanation) +
-              '\n' + editAnywayHint(normalized)
+              '\n' + editAnywayHelpHint()
             )
           }
           // A genuinely-first read that's blocked outright (tooLargeForFirstRead, not alreadyRead) never actually happened, so don't record it against re-read dedup -- mirrors the generic large-file path's same rule further below. Otherwise a retry (offset/limit) on the same file hits the "already read this session" 2nd-read deny instead of this same heading-tree guidance, which a genuinely-unread file should still get. A deny that IS because of a real prior read (alreadyRead) still records, same as every other re-read-deny branch in this file, and preReadHandler takes that record back when the deny hands over neither the file nor a diff of it.
@@ -1958,6 +1964,9 @@ export function preReadHandler(event: HookEvent): HookOutput {
   // The re-read denies record the Read before refusing it; one that hands over neither the file nor a diff of it left the model holding what it held, so the read is taken back and a repeated refusal neither inflates the counts it quotes nor the manifest's re-read tally.
   if (output.hookType === 'deny' && event.toolName === 'Read' && target !== undefined && !DELIVERS_CONTENT_RE.test(output.message) && !output.message.includes(SNAPSHOT_DIFF_LEAD)) {
     unrecordRefusedRead(target, before)
+  } else if (output.hookType === 'deny' && event.toolName === 'Read' && target !== undefined) {
+    // No post event follows a denied call, and this deny put the content in front of the model, so the booking is the delivery.
+    confirmFileReadDelivered(target)
   }
   if (advisory !== null && output === advisory) recordStat('evidence_cache_hit', 0)
   const tracked = applyHintTracking(event, output, classifyReadHint)

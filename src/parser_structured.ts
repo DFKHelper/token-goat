@@ -6,6 +6,7 @@ import { eachUnfencedLine } from './markdown_lines.js'
 import { ATX_DOT_BREAK_RE, matchAtxHeading, matchCssSelectorSpan, matchTomlSectionName } from './line_matchers.js'
 import { frontMatterEndIndex } from './markdown_frontmatter.js'
 import type { SymbolEntry } from './parser_types.js'
+import { fanOutElidesBodies } from './constants.js'
 
 /** Return the offset one past the end of the JSON value starting at `start`. Handles the three value shapes separately: a quoted string (walk to the matching close quote, honoring backslash escapes), a container (`{`/`[` — walk to the matching close brace/bracket, skipping over string contents so a brace inside a string cannot unbalance the count), and a primitive (number / `true` / `false` / `null` — ends at the first delimiter). Each walk is linear in the length of the value it scans, so scanning every top-level value of a document costs O(document), not O(keys × document). An unterminated value (malformed/truncated JSON) yields `content.length` rather than throwing; the caller already treats extraction as best-effort. */
 function scanJsonValueEnd(content: string, start: number): number {
@@ -618,18 +619,27 @@ export function extractCssSymbols(content: string, filePath: string): SymbolEntr
   const lineComments = /\.(?:scss|sass|less)$/i.test(filePath)
   const blanked = lines.map((l) => (lineComments ? stripCssLineComment(stripStringLiterals(l)) : stripStringLiterals(l)))
   // A rule's lineEnd and body run from its own start line to the rule's closing brace (endIdx), so read returns the whole rule rather than the selector line.
-  const spanEntry = (name: string, startIdx: number, endIdx: number): SymbolEntry => ({
+  const spanEntry = (name: string, startIdx: number, endIdx: number, elideBody = false): SymbolEntry => ({
     filePath,
     name,
     kind: 'selector',
     lineStart: startIdx + 1,
     lineEnd: endIdx + 1,
-    body: endIdx > startIdx ? rawLines.slice(startIdx, endIdx + 1).join('\n') : (lines[startIdx] ?? '').trim(),
+    body: endIdx > startIdx ? (elideBody ? '' : rawLines.slice(startIdx, endIdx + 1).join('\n')) : (lines[startIdx] ?? '').trim(),
     docstring: '',
     parent: '',
   })
-  const flushPending = (endIdx: number): void => {
-    for (const p of pending) out.push(spanEntry(p.name, p.line - 1, endIdx))
+  // The selectors of one rule share its span, so N of them would store the rule's text N times; past the shared cap their bodies are left empty and `read` re-slices the rule from the file.
+  const spanElidesBodies = (nameCount: number, firstIdx: number, endIdx: number): boolean => {
+    if (nameCount < 2) return false
+    let chars = 0
+    for (let k = firstIdx; k <= endIdx; k++) chars += (rawLines[k]?.length ?? 0) + 1
+    return fanOutElidesBodies(nameCount, chars)
+  }
+  const flushPending = (endIdx: number, extraNames = 0, extraStartIdx = endIdx): void => {
+    const first = pending[0]
+    const elide = first !== undefined && spanElidesBodies(pending.length + extraNames, Math.min(first.line - 1, extraStartIdx), endIdx)
+    for (const p of pending) out.push(spanEntry(p.name, p.line - 1, endIdx, elide))
     pending = []
   }
 
@@ -649,15 +659,13 @@ export function extractCssSymbols(content: string, filePath: string): SymbolEntr
     const selectorSpan = matchCssSelectorSpan(strippedLine)
     if (selectorSpan !== null) {
       const endIdx = ruleEndIdx(blanked, i, selectorSpan.end)
-      flushPending(endIdx)
       const rawCapture = line.slice(selectorSpan.start, selectorSpan.end)
       const strippedCapture = strippedLine.slice(selectorSpan.start, selectorSpan.end)
-      for (const part of splitTopLevelSelectors(rawCapture, strippedCapture)) {
-        const name = part.trim()
-        if (name) {
-          out.push(spanEntry(name, i, endIdx))
-        }
-      }
+      const names = splitTopLevelSelectors(rawCapture, strippedCapture).map((part) => part.trim()).filter((name) => name !== '')
+      const firstPendingIdx = pending[0] === undefined ? i : pending[0].line - 1
+      const elide = spanElidesBodies(pending.length + names.length, Math.min(firstPendingIdx, i), endIdx)
+      flushPending(endIdx, names.length, i)
+      for (const name of names) out.push(spanEntry(name, i, endIdx, elide))
       continue
     }
 

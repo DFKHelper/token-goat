@@ -18,7 +18,7 @@ const _testConfigPath = tempConfigPath('tg-hooks-compact-epoch-config-test.toml'
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { preCompactHandler } from '../src/hooks_compact.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'

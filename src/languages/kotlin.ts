@@ -13,6 +13,7 @@ import {
   makeLineSymbol,
 } from './common.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
+import { pushAll } from '../util.js'
 
 interface ClassFrame {
   name: string
@@ -101,7 +102,7 @@ function inlineKotlinMembers(line: string, code: string, segs: readonly BodySegm
       members.push(typeSym)
       if (brace !== -1) {
         const inner = inlineKotlinMembers(line, code, bodySegments(code, brace + 1), name, filePath, lineNum, level + 1)
-        members.push(...inner.members)
+        pushAll(members, inner.members)
         if (seg.open) opens.push({ sym: typeSym, level, isType: true }, ...inner.opens)
       }
       continue
@@ -249,9 +250,9 @@ export function extractKotlin(
     const lineOpens: OpenMember[] = []
     const queueMembers = (segs: readonly BodySegment[], parent: string | undefined, bodyDepth: number): void => {
       const { members, opens } = inlineKotlinMembers(line, braceLine, segs, parent, filePath, lineNum)
-      symbols.push(...members)
+      pushAll(symbols, members)
       for (const m of members) settled.add(m)
-      lineOpens.push(...openMembersOf(opens, bodyDepth))
+      pushAll(lineOpens, openMembersOf(opens, bodyDepth))
       for (const o of opens) if (o.isType) classStack.push({ name: o.sym.name, braceDepth: bodyDepth + o.level, bodyEntered: true, parenBalance: 0, pendingPop: false })
     }
     const lineSegs = bodySegments(braceLine, 0)
@@ -280,7 +281,7 @@ export function extractKotlin(
       }
     }
     openMembers = endOpenMembers(symbols, settled, openMembers, braceDepth, lineNum, lines)
-    openMembers.push(...lineOpens)
+    pushAll(openMembers, lineOpens)
     // A body-less class/interface/object header (`data class Point(val x: Int, val y: Int)`, no trailing `{`) never flips bodyEntered, so the bodyEntered-gated pop below would leave it on the stack forever, silently misattributing every later top-level declaration as one of its members. Once this frame's own constructor parens (if any) are back in balance and no body brace opened on this same line, its header *might* be complete -- but a wrapped supertype list can still continue onto a later line (trailing `:`/`,` on this line, or a leading `:`/`,` on the next), so this only arms a pending pop; the top-of-loop check above resolves it once a following line proves no continuation follows.
     if (frame !== null && !frame.bodyEntered && frame.parenBalance <= 0) {
       frame.pendingPop = !(stripped.endsWith(':') || stripped.endsWith(','))

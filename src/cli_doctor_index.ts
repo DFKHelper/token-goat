@@ -8,7 +8,7 @@ import { displaySafeText } from './paths.js'
 import { isUnderSystemTemp } from './project.js'
 import { projectScopeClause } from './sql_path.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
-import { isWorkerRunning, readWorkerCooldown } from './worker_lifecycle.js'
+import { isWorkerRunning, readSetAside, readWorkerCooldown } from './worker_lifecycle.js'
 import { emptyIndexMessage, suggestedIndexCommand, getProjectIndexCounts, getEmbeddingCoverage, getParserFreshness } from './index_health.js'
 import { loadConfig } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
@@ -516,6 +516,18 @@ export function checkDirtyQueueHealth(dataDir: string): DoctorResult {
       name: 'Dirty queue',
       status: 'warn',
       message: `${countNoun(pendingCount, 'file')} pending reindex -- the worker may be falling behind or stalled; check \`token-goat worker status\``,
+    }
+  }
+
+  // Files the worker set aside after daemons kept dying inside them (worker.ts::processDirtyBatch): they are skipped until their content changes, so the user needs the names.
+  const setAside = Object.entries(readSetAside(dataDir)).filter(([, entry]) => entry.setAside)
+  if (setAside.length > 0) {
+    const names = setAside.slice(0, 5).map(([file]) => file).join(', ')
+    const more = setAside.length > 5 ? ` and ${setAside.length - 5} more` : ''
+    return {
+      name: 'Dirty queue',
+      status: 'warn',
+      message: `${countNoun(setAside.length, 'file')} set aside after the worker died while indexing ${setAside.length === 1 ? 'it' : 'them'}: ${names}${more}; ${setAside.length === 1 ? 'it is' : 'they are'} indexed again once the content changes`,
     }
   }
 

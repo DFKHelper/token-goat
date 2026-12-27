@@ -163,7 +163,8 @@ function planSourceSkeletonRuns(rows: readonly FoldRow[], symbols: readonly Symb
   const base = rows[0]?.no ?? 1
   const keep = new Set<number>()
   // The preamble is every line ahead of the first declaration: imports, a package or module clause, the file's header comment. It is what says how to read the declarations that follow, and it is the part of a source file a skeleton is least able to reconstruct.
-  const firstDeclLine = Math.min(...symbols.map((s) => s.lineStart))
+  let firstDeclLine = Infinity
+  for (const s of symbols) if (s.lineStart < firstDeclLine) firstDeclLine = s.lineStart
   for (let n = base; n < firstDeclLine; n++) keep.add(n)
   for (const sym of symbols) keep.add(sym.lineStart)
 

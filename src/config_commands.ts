@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { parse } from 'smol-toml'
 
@@ -10,7 +11,7 @@ import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalida
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { compactDoc, compactPathFor, isCompactFresh, readCompactBody, buildExtractiveCompact, writeCompact } from './doc_compact.js'
-import { shrinkImage } from './image_shrink.js'
+import { isImagePath, probeAnyMeta, shrinkImage } from './image_shrink.js'
 import { findProject } from './project.js'
 import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
 import { listBlobs } from './disk_cache.js'
@@ -408,6 +409,12 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
           throw new Error(`config set: ${key} = ${echoedValue(coercedValue)} is not valid; must be one of: ${allowed.join(', ')}`)
         }
       }
+      // The loader decides what a key holds: a value it would not keep as set (a fraction for a whole-number key, a value its table-array parser drops) is refused here, not saved and changed at load.
+      const loaded = walkGet(buildPersistedConfig(cfg) as unknown as Record<string, unknown>, parts)
+      if (!loaded.found || !isDeepStrictEqual(loaded.value, coercedValue)) {
+        const loadsAs = loaded.found ? displaySafeJson(loaded.value, 0) : 'nothing'
+        throw new Error(`config set: ${key} = ${displaySafeJson(coercedValue, 0)} is not kept as set (the loader reads it as ${loadsAs}); rejected`)
+      }
       return { changed: true, result: coercedValue }
     })
     // The write above only ever touches the env-free persisted config, so if any higher layer overrides this same key, loadConfig() (env- and project-layered, same as `get`/`list`) keeps returning that layer's value instead of what was just saved — surface the shadowing here or the user is told the change succeeded when it has no runtime effect.
@@ -801,6 +808,10 @@ function extensionForContentType(contentType: string | undefined): string {
 }
 
 export async function cmdFetchImage(opts: { url: string; out?: string; json?: boolean }): Promise<void> {
+  // Refused before the request, so a page cannot plant a script or dotfile under a name the caller did not mean as an image.
+  if (opts.out !== undefined && !isImagePath(opts.out)) {
+    throw new CliError(`fetch-image: ${echoedValue(opts.out)} is not an image name; use an image extension such as .png, .jpg, .webp or .gif`)
+  }
   let fetched: FetchedImage
   try {
     fetched = await fetchBuffer(opts.url)
@@ -808,6 +819,11 @@ export async function cmdFetchImage(opts: { url: string; out?: string; json?: bo
     throw new CliError(`fetch-image: network error — ${extractErrorMessage(e)}`)
   }
   const buf = fetched.body
+  // Judged by the bytes, never by the content-type. SVG is text, so it is refused with the rest of the non-images.
+  const meta = await probeAnyMeta(buf)
+  if (meta === null || meta.format === 'svg') {
+    throw new CliError('fetch-image: the reply was not an image; nothing was written')
+  }
   // Default extension (when --out wasn't given) comes from the response content-type rather than a hardcoded `.bin`, so e.g. a JPEG response lands under `.jpg` even before any shrink.
   const outPath = opts.out ?? path.join(os.tmpdir(), `tg-fetch-${Date.now()}${extensionForContentType(fetched.contentType)}`)
   const originalBytes = buf.length

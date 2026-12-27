@@ -3,7 +3,7 @@ import type { HookEvent } from './hook_registry.js'
 import { getReadNavigationEvidence, type NavigationEvidence } from './read_navigation_evidence.js'
 import {
   describeSliceAdvice,
-  editAnywayHint,
+  editAnywayHelpHint,
   estimateRequestedSlice,
   isSmallSlice,
   readRequestedSliceWindow,
@@ -133,7 +133,7 @@ export function evaluateFirstReadSymbolPolicy(ctx: ReadPolicyContext): ReadPolic
         `This file is large (${kb}KB with ${symbolDetails}). Whole-file first read denied by first_read_symbol_policy. ` +
         `Use ${fencedCommand(outlineCommand)} or ${fencedCommand(skeletonCommand)} to map structure${sliceAdvice}`,
       ) +
-      '\n' + editAnywayHint(normalizedPath)
+      '\n' + editAnywayHelpHint()
 
     return { action: 'deny', message }
   }

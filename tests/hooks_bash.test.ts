@@ -1256,15 +1256,15 @@ describe('preBashHandler — cat source file recall', () => {
     expect(result.hookType).toBe('pass')
   })
 
-  it('sees through a formatting-only pipe stage (the read is the same span)', () => {
-    // Priced gate: these fixture paths are not on disk, so the replacement cannot be priced and no hint is emitted (bash_range_savings.ts). What this case is really about -- that the command shape is recognized and resolves to this file and range -- is asserted on the extractor, which is a stricter oracle than the sentence the hint used to render.
-    expect(extractLineRangeRead("sed -n '10,20p' src/pipe_fold_demo.tsx | fold -w 160") ?? extractLineRangeReadsCompound("sed -n '10,20p' src/pipe_fold_demo.tsx | fold -w 160")?.[0]).toMatchObject({ filePath: 'src/pipe_fold_demo.tsx', ranges: [[10, 20]] })
+  it('books no range for a sed read piped through fold, which can change its lines', () => {
+    // Not a booking: fold can change the lines a pipe shows, so no range is read.
+    expect(extractLineRangeRead("sed -n '10,20p' src/pipe_fold_demo.tsx | fold -w 160") ?? extractLineRangeReadsCompound("sed -n '10,20p' src/pipe_fold_demo.tsx | fold -w 160")).toBeNull()
     expect(preBashHandler(makeBashEvent("sed -n '10,20p' src/pipe_fold_demo.tsx | fold -w 160")).hookType).toBe('pass')
   })
 
-  it('sees through chained formatting stages (cat -A then head)', () => {
-    // Priced gate: these fixture paths are not on disk, so the replacement cannot be priced and no hint is emitted (bash_range_savings.ts). What this case is really about -- that the command shape is recognized and resolves to this file and range -- is asserted on the extractor, which is a stricter oracle than the sentence the hint used to render.
-    expect(extractLineRangeRead("sed -n '30,60p' src/pipe_cata_demo.ts | cat -A | head -50") ?? extractLineRangeReadsCompound("sed -n '30,60p' src/pipe_cata_demo.ts | cat -A | head -50")?.[0]).toMatchObject({ filePath: 'src/pipe_cata_demo.ts', ranges: [[30, 60]] })
+  it('books no range for a sed read piped through cat -A then head, which can drop lines', () => {
+    // Not a booking: cat -A is not a plain cat, and head can drop lines, so no range is read.
+    expect(extractLineRangeRead("sed -n '30,60p' src/pipe_cata_demo.ts | cat -A | head -50") ?? extractLineRangeReadsCompound("sed -n '30,60p' src/pipe_cata_demo.ts | cat -A | head -50")).toBeNull()
     expect(preBashHandler(makeBashEvent("sed -n '30,60p' src/pipe_cata_demo.ts | cat -A | head -50")).hookType).toBe('pass')
   })
 

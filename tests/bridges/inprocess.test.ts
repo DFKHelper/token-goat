@@ -77,6 +77,14 @@ function setupPoisonedEntryWithRealHookLib(_cwd: string): { entryPath: string; m
 }
 
 /** Writes a `.env` fixture into `cwd` and returns its path. `.env` files get real session-state-backed re-read denial in hooks_read.ts (deny after the first read, unconditionally -- unlike package.json's manifest hint, which never denies, or the generic manifest/tsconfig branches, which return a *different context hint* rather than a hard deny on re-read). It's the cleanest fixture for proving the in-process hook call really reached the real, session-persisted hook registry logic: pass-through on the first call, `{decision:"block"}` on the second. */
+/** The host's own after-hook for a Read it ran: a read counts once its result arrived, so the re-read refusals below rest on it. FORMAT-DERIVED: the bridge handlers' own event shapes in src/bridges/opencode.ts, openclaw.ts and pi.ts. */
+async function opencodeReadDone(hooks: Record<string, (input: unknown, output: unknown) => Promise<void>>, sessionID: string, file: string): Promise<void> {
+  await hooks['tool.execute.after']!({ tool: 'read', sessionID, args: { filePath: file } }, { title: '', output: 'FOO=bar', metadata: {} })
+}
+async function piReadDone(handlers: Record<string, (...args: unknown[]) => unknown>, file: string, ctx: Record<string, unknown>): Promise<void> {
+  await handlers['tool_result']!({ toolName: 'read', input: { path: file }, content: [{ type: 'text', text: 'FOO=bar' }], isError: false }, ctx)
+}
+
 function makeEnvFixture(cwd: string): string {
   const envPath = join(cwd, '.env')
   writeFileSync(envPath, 'FOO=bar\n', 'utf8')
@@ -119,6 +127,15 @@ describe('codex/claude code shims: in-process hook call replaces the second node
       expect(first.status).toBe(0)
       const firstParsed = JSON.parse(first.stdout || '{}')
       expect(firstParsed.decision).not.toBe('block')
+
+      // The host ran the Read: its PostToolUse is what makes the read count (a declined Read never sends one). FORMAT-DERIVED: post Read payload shape as in tests/hook_registry_policy_spawns_e2e.test.ts.
+      const done = spawnSync(process.execPath, [scriptPath, 'post_tool_use', entryPath], {
+        cwd,
+        input: JSON.stringify({ ...JSON.parse(payload), tool_response: { file: { content: 'FOO=bar' } } }),
+        encoding: 'utf8',
+        timeout: 15000,
+      })
+      expect(done.status).toBe(0)
 
       // Second read of the same .env file, same session: real session-state-backed re-read dedup in hooks_read.ts denies it outright.
       const second = spawnSync(process.execPath, [scriptPath, 'pre_tool_use', entryPath], {
@@ -233,6 +250,7 @@ describe('opencode plugin: in-process hook call replaces the second node spawn',
 
     const output1 = { args: { filePath: envPath }, output: '' }
     await hooks['tool.execute.before']!({ tool: 'read', sessionID, args: {} }, output1)
+    await opencodeReadDone(hooks, sessionID, envPath)
     // First read passes through without throwing (session state now records it). The second read's deny (a throw) is the real, observable proof that the in-process call reached the real, session-persisted hook registry logic.
 
     const output2 = { args: { filePath: envPath }, output: '' }
@@ -275,6 +293,7 @@ describe('opencode plugin: in-process hook call replaces the second node spawn',
     const second = 'inprocess-second-' + Math.random().toString(36).slice(2)
 
     await read(first)
+    await opencodeReadDone(hooks, first, envPath)
     await expect(read(second)).resolves.toBeUndefined()
     await expect(read(first)).rejects.toThrow(/already read/)
   })
@@ -295,6 +314,7 @@ describe('opencode plugin: in-process hook call replaces the second node spawn',
     const first = 'inprocess-before-noid-' + Math.random().toString(36).slice(2)
 
     await read(first)
+    await opencodeReadDone(hooks, first, envPath)
     await expect(read(undefined)).resolves.toBeUndefined()
     await expect(read(first)).rejects.toThrow(/already read/)
   })
@@ -592,6 +612,7 @@ describe('openclaw plugin: in-process hook call replaces the second node spawn',
       ctx,
     )) as BeforeToolCallResult
     expect(first?.block).toBeFalsy()
+    await handlers['after_tool_call']!({ toolName: 'read', params: { file_path: envPath }, result: { output: 'FOO=bar' } }, ctx)
 
     const second = (await handlers['before_tool_call']!(
       { toolName: 'read', params: { file_path: envPath } },
@@ -628,6 +649,7 @@ describe('pi extension: tool paths are rewritten and resolved the way pi resolve
     const envPath = makeEnvFixture(workspace)
     const first = (await handlers['tool_call']!({ toolName: 'read', input: { path: '@.env' } }, { cwd: workspace })) as ToolCallResult
     expect(first?.block).toBeFalsy()
+    await piReadDone(handlers, '@.env', { cwd: workspace })
     const second = (await handlers['tool_call']!({ toolName: 'read', input: { path: envPath } }, { cwd: workspace })) as ToolCallResult
     expect(second?.block).toBe(true)
     expect(second?.reason).toContain('already read')
@@ -642,6 +664,7 @@ describe('pi extension: tool paths are rewritten and resolved the way pi resolve
     const envPath = makeEnvFixture(realDir)
     const first = (await handlers['tool_call']!({ toolName: 'read', input: { path: 'Shot 10.00.00 AM.d/.env' } }, { cwd: workspace })) as ToolCallResult
     expect(first?.block).toBeFalsy()
+    await piReadDone(handlers, 'Shot 10.00.00 AM.d/.env', { cwd: workspace })
     // The re-read below goes through the same unicode-space rewrite, so it would match a read recorded under the plain-space path that does not exist too: the recorded path is what tells the two apart. The extension's session id falls back to its own pid when pi hands it no session file.
     const recorded = (readSessionStateFile(`pi-${process.pid}`)?.files ?? []).map((f) => f.path)
     expect(recorded).toContain(normalizePath(envPath))
@@ -656,6 +679,7 @@ describe('pi extension: tool paths are rewritten and resolved the way pi resolve
     const shellPath = '/' + envPath[0]!.toLowerCase() + envPath.slice(2)
     const first = (await handlers['tool_call']!({ toolName: 'read', input: { path: shellPath } }, { cwd: workspace })) as ToolCallResult
     expect(first?.block).toBeFalsy()
+    await piReadDone(handlers, shellPath, { cwd: workspace })
     const second = (await handlers['tool_call']!({ toolName: 'read', input: { path: envPath } }, { cwd: workspace })) as ToolCallResult
     expect(second?.block).toBe(true)
   })
@@ -690,6 +714,7 @@ describe('pi extension: in-process hook call replaces the second node spawn', ()
     type ToolCallResult = { block?: boolean; reason?: string } | undefined
     const first = (await handlers['tool_call']!({ toolName: 'read', input: { path: envPath } }, {})) as ToolCallResult
     expect(first?.block).toBeFalsy()
+    await piReadDone(handlers, envPath, {})
 
     const second = (await handlers['tool_call']!({ toolName: 'read', input: { path: envPath } }, {})) as ToolCallResult
     expect(second?.block).toBe(true)
@@ -931,6 +956,7 @@ describe('image shrink materialization: the shrink payload becomes a rewritten p
     type BeforeToolCallResult = { block?: boolean; blockReason?: string } | undefined
     const first = (await handlers['before_tool_call']!({ toolName: 'read', params: { path: envPath } }, ctx)) as BeforeToolCallResult
     expect(first?.block).toBeFalsy()
+    await handlers['after_tool_call']!({ toolName: 'read', params: { path: envPath }, result: { output: 'FOO=bar' } }, ctx)
     const second = (await handlers['before_tool_call']!({ toolName: 'read', params: { path: envPath } }, ctx)) as BeforeToolCallResult
     expect(second?.block).toBe(true)
     expect(second?.blockReason).toContain('already read')

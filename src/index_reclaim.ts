@@ -23,6 +23,8 @@ export interface ReclaimResult {
   dropped: Record<string, number>
   /** Whether derived rows were dropped (vs. a vacuum-only run). */
   rebuilt: boolean
+  /** True when a rebuild left `chunk_vectors` and `chunks` untouched because the vector table is present but sqlite-vec cannot be loaded. */
+  vectorsKept?: boolean
   /** Whether embeddings-only rows were dropped. */
   embeddingsOnly?: boolean
   /** True when SQLite declined to truncate the WAL because a reader held it. */
@@ -76,6 +78,18 @@ function tableExists(db: ReturnType<typeof getDb>, table: string): boolean {
   return row?.present === 1
 }
 
+/** True when `chunk_vectors` exists but SQLite cannot open it for want of its module; any other error is not this case and propagates. */
+function vectorTableUnreadable(db: ReturnType<typeof getDb>): boolean {
+  if (!tableExists(db, 'chunk_vectors')) return false
+  try {
+    db.prepare('SELECT count(*) AS c FROM "chunk_vectors"').get()
+    return false
+  } catch (err) {
+    if (/no such module/i.test(err instanceof Error ? err.message : String(err))) return true
+    throw err
+  }
+}
+
 /** Reclaim space in the index DB, optionally rebuilding derived rows first. Returns before/after sizes so the caller can report what was actually recovered rather than asserting success blindly. `waitForReaders: false` makes both checkpoints and the VACUUM answer busy at once instead of waiting out the connection's busy_timeout for a reader or writer to leave, for a caller that asks again on a later cycle (the worker's idle pass); the default waits. */
 export function reclaimIndex(dbPath: string, opts: { rebuild?: boolean; embeddingsOnly?: boolean; waitForReaders?: boolean } = {}): ReclaimResult {
   const noWait = opts.waitForReaders === false
@@ -87,8 +101,13 @@ export function reclaimIndex(dbPath: string, opts: { rebuild?: boolean; embeddin
   const db = getDb(dbPath)
   const dropped: Record<string, number> = {}
 
+  // With the vector table present but its module not loadable (sqlite-vec missing or broken), any statement on it fails and would roll the whole rebuild back; its data cannot be dropped honestly either, so it is left alone along with `chunks`, whose rowids its vectors are keyed by.
+  const vectorsKept = (rebuild || embeddingsOnly) && vectorTableUnreadable(db)
+  if (vectorsKept && embeddingsOnly) {
+    throw new Error('the embeddings cannot be cleared: the chunk_vectors table is present but sqlite-vec cannot be loaded, and nothing else holds them. Fix the sqlite-vec install (`token-goat doctor`) and re-run; no vector was dropped.')
+  }
   if (rebuild || embeddingsOnly) {
-    const tablesToDrop = embeddingsOnly ? (['chunk_vectors', 'chunks'] as const) : DERIVED_TABLES
+    const tablesToDrop = embeddingsOnly ? (['chunk_vectors', 'chunks'] as const) : vectorsKept ? DERIVED_TABLES.filter((t) => t !== 'chunk_vectors' && t !== 'chunks') : DERIVED_TABLES
     // One transaction so a failure partway through cannot leave `files` rows claiming a freshness SHA for symbols that were already deleted -- that combination would make the next index run's SHA gate skip the very files whose symbols are gone, silently leaving them unsearchable until each one happens to be edited.
     db.transaction(() => {
       for (const table of tablesToDrop) {
@@ -126,6 +145,7 @@ export function reclaimIndex(dbPath: string, opts: { rebuild?: boolean; embeddin
     afterDbBytes: dbFileBytes(dbPath),
     dropped,
     rebuilt: rebuild,
+    ...(vectorsKept ? { vectorsKept: true } : {}),
     embeddingsOnly,
     checkpointBusy: checkpointBusyAny,
     vacuumDeferred,
@@ -224,6 +244,9 @@ export function cmdReclaimIndex(opts: {
 /** The follow-up notes a reclaim run owes its reader, in the wording `reclaim-index` prints and the doctor's auto-reclaim row reuses, so one outcome is never described two ways. */
 export function reclaimNotes(result: ReclaimResult, dbName: string): string[] {
   const notes: string[] = []
+  if (result.vectorsKept === true) {
+    notes.push('the vector table could not be opened (sqlite-vec is not loadable), so chunk_vectors and chunks were left as they are and no vector was dropped; fix the sqlite-vec install and re-run to clear them')
+  }
   if (result.vacuumDeferred) {
     // Not a failure of the run: the deletes committed, only the page-reclaim is outstanding. Naming the follow-up command matters, because the on-disk size will not have moved and that otherwise reads as "the command did nothing".
     notes.push(

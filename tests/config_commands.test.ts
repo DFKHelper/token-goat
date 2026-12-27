@@ -65,6 +65,7 @@ import { invalidateConfigCache, loadConfig, loadPersistedConfig, saveConfig, def
 import { storeBlob } from '../src/disk_cache.js'
 import { BASH_OUTPUT_SUBDIR } from '../src/bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from '../src/web_cache.js'
+import { encodeGif, encodeJpeg } from '../src/image_engine.js'
 import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
 
 // ── Setup/teardown ──────────────────────────────────────────────────────────
@@ -580,6 +581,20 @@ describe('cmdConfig layer attribution', () => {
 // ── config set → get round-trip (mutation-verify target) ─────────────────────
 
 describe('cmdConfig set', () => {
+  it('refuses a fraction for a whole-number key, names the key, and saves nothing', () => {
+    const before = fs.existsSync(_testConfigPath) ? fs.readFileSync(_testConfigPath, 'utf8') : ''
+    expect(() => cmdConfig({ action: 'set', key: 'indexing.max_db_size_mb', value: '60.5' })).toThrow(/indexing\.max_db_size_mb/)
+    expect(fs.existsSync(_testConfigPath) ? fs.readFileSync(_testConfigPath, 'utf8') : '').toBe(before)
+  })
+
+  it('accepts a whole value for a whole-number key and a fraction for a float key', () => {
+    cmdConfig({ action: 'set', key: 'indexing.max_db_size_mb', value: '60.0' })
+    cmdConfig({ action: 'set', key: 'compact_assist.auto_trigger_multiplier', value: '2.5' })
+    invalidateConfigCache()
+    expect(loadPersistedConfig().indexing.max_db_size_mb).toBe(60)
+    expect(loadPersistedConfig().compact_assist.auto_trigger_multiplier).toBe(2.5)
+  })
+
   it('warns that a project .token-goat.toml shadows the key it just saved', () => {
     inProjectDir('[compact_assist]\nmax_manifest_chars = 500\n', () => {
       cmdConfig({ action: 'set', key: 'compact_assist.max_manifest_chars', value: '77' })
@@ -1820,14 +1835,16 @@ describe('cmdCompactDoc extractive sidecar pipeline', () => {
 describe('cmdFetchImage security hardening (regression: fetchBuffer now routes through webfetch.ts\'s SSRF/size/redirect-capped performHttpFetch instead of a bare, unguarded http.get)', () => {
   allowNetworkInDescribe()
   it('rejects a loopback/private-IP URL with a clear SSRF error, using the real (unmocked) SSRF check', async () => {
-    const out = path.join(tmpHome, 'ssrf-blocked.bin')
+    const out = path.join(tmpHome, 'ssrf-blocked.png')
     await expect(cmdFetchImage({ url: 'http://127.0.0.1:1/image.png', out })).rejects.toThrow(/blocked by ssrf safety check/i)
     expect(capturedErr()).toBe('')
     expect(fs.existsSync(out)).toBe(false)
   })
 
   it('still fetches a normal public URL (network mocked) and writes the returned bytes to disk', async () => {
-    const fakeBytes = Buffer.from('fake-image-bytes')
+    const fakeBytes = makeSolidColorPng(2, 2, 40, 160, 40)
+    // Shrink declines, so the returned bytes are what lands on disk.
+    shrinkImageMock.mockResolvedValueOnce(null)
     performHttpFetchMock.mockImplementationOnce(
       async (url: string, opts: { maxSizeBytes: number; timeoutSec: number; redirectsLeft: number }) => {
         expect(url).toBe('http://example.test/image.png')
@@ -1838,7 +1855,7 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
         return { status: 200, statusText: 'OK', headers: {}, body: fakeBytes }
       },
     )
-    const out = path.join(tmpHome, 'happy-path.bin')
+    const out = path.join(tmpHome, 'happy-path.png')
     await cmdFetchImage({ url: 'http://example.test/image.png', out })
     expect(fs.readFileSync(out)).toEqual(fakeBytes)
   })
@@ -1850,7 +1867,7 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
       headers: {},
       body: Buffer.alloc(0),
     }))
-    const out = path.join(tmpHome, 'not-found.bin')
+    const out = path.join(tmpHome, 'not-found.png')
     await expect(cmdFetchImage({ url: 'http://example.test/missing.png', out })).rejects.toThrow(/HTTP 404/)
     expect(capturedErr()).toBe('')
   })
@@ -1859,7 +1876,7 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
     performHttpFetchMock.mockImplementationOnce(async () => {
       throw new Error('Too many redirects fetching http://redirect-loop.example.test/start')
     })
-    const out = path.join(tmpHome, 'redirect-loop.bin')
+    const out = path.join(tmpHome, 'redirect-loop.png')
     await expect(cmdFetchImage({ url: 'http://redirect-loop.example.test/start', out })).rejects.toThrow(/too many redirects/i)
     expect(capturedErr()).toBe('')
   })
@@ -1870,8 +1887,10 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
       status: 200,
       statusText: 'OK',
       headers: { 'content-type': 'image/jpeg' },
-      body: Buffer.from('fake-jpeg-bytes'),
+      body: encodeJpeg(2, 2, new Uint8Array(2 * 2 * 4).fill(200), 80),
     }))
+    // Shrink declines so the extension can only come from the content-type; a real re-encode may pick another container.
+    shrinkImageMock.mockResolvedValueOnce(null)
     await cmdFetchImage({ url: 'http://example.test/photo.jpg', json: true })
     const parsed = JSON.parse(captured()) as { out: string }
     expect(parsed.out.endsWith('.jpg')).toBe(true)
@@ -1884,7 +1903,7 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
       status: 200,
       statusText: 'OK',
       headers: { 'content-type': 'image/png' },
-      body: Buffer.from('fake-png-bytes'),
+      body: makeSolidColorPng(2, 2, 90, 90, 90),
     }))
     shrinkImageMock.mockResolvedValueOnce({
       data: Buffer.from('fake-jpeg-bytes'),
@@ -1904,7 +1923,7 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
       status: 200,
       statusText: 'OK',
       headers: { 'content-type': 'image/png' },
-      body: Buffer.from('fake-png-bytes'),
+      body: makeSolidColorPng(2, 2, 90, 90, 90),
     }))
     shrinkImageMock.mockResolvedValueOnce({
       data: Buffer.from('fake-jpeg-bytes'),
@@ -1924,14 +1943,14 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
 
   // Regression: cmdFetchImage wrote the fetched/shrunk bytes to the destination path via a bare fs.writeFileSync instead of the atomic temp-file+rename helper every other disk-cache write path in this codebase uses (webfetch.ts's cachePath/shrunkPath, screenshot.ts's takeScreenshot). A direct writeFileSync truncates the destination in place, so a concurrent reader of the same --out path (e.g. two overlapping `fetch-image` invocations targeting the same file, or a hook reading the file while a second fetch is mid-write) can observe a truncated/partial file instead of either the old or the new complete content.
   it('writes the fetched image to disk via the atomic write helper, not a direct truncating write', async () => {
-    const fakeBytes = Buffer.from('atomic-write-regression-bytes')
+    const fakeBytes = makeSolidColorPng(2, 2, 10, 20, 30)
     performHttpFetchMock.mockImplementationOnce(async () => ({
       status: 200,
       statusText: 'OK',
       headers: {},
       body: fakeBytes,
     }))
-    const out = path.join(tmpHome, 'atomic-write-check.bin')
+    const out = path.join(tmpHome, 'atomic-write-check.png')
 
     await cmdFetchImage({ url: 'http://example.test/atomic.png', out })
 
@@ -1958,6 +1977,63 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
     await cmdFetchImage({ url: 'http://example.test/huge-dimension.png', out })
     const written = fs.readFileSync(out)
     expect(written.length).toBeLessThan(solidColorPng.length)
+  })
+})
+
+/** A 1x1 lossless WebP reduced to its container and VP8L header, which is all the probe reads. HAND-DERIVED from the layout only: RIFF size is the file length minus 8, and the VP8L header is signature 0x2f then 14-bit width-1, 14-bit height-1, alpha bit and 3-bit version. */
+function webpHeaderOnly1x1(): Buffer {
+  const chunk = Buffer.concat([Buffer.from('VP8L'), Buffer.from([5, 0, 0, 0]), Buffer.from([0x2f, 0, 0, 0, 0]), Buffer.from([0])])
+  const riff = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), chunk])
+  riff.writeUInt32LE(riff.length - 8, 4)
+  return riff
+}
+
+describe('cmdFetchImage writes only a recognised image', () => {
+  allowNetworkInDescribe()
+  const rgba2x2 = new Uint8Array(2 * 2 * 4).fill(200)
+  const smallImages: Array<[string, string, Buffer]> = [
+    ['PNG', '.png', makeSolidColorPng(2, 2, 200, 30, 30)],
+    ['JPEG', '.jpg', encodeJpeg(2, 2, rgba2x2, 80)],
+    ['WebP', '.webp', webpHeaderOnly1x1()],
+    ['GIF', '.gif', encodeGif(2, 2, rgba2x2)],
+  ]
+  const refusals: Array<[string, Buffer]> = [
+    ['an HTML page', Buffer.from('<!doctype html><html><body>hi</body></html>')],
+    ['an empty body', Buffer.alloc(0)],
+    ['a script served as image/png', Buffer.from('<script>fetch("http://evil.example/x")</script>')],
+    ['an SVG document', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>')],
+  ]
+
+  it.each(smallImages)('writes a small %s byte for byte when shrinking declines it', async (_label, ext, bytes) => {
+    performHttpFetchMock.mockImplementationOnce(async () => ({ status: 200, statusText: 'OK', headers: {}, body: bytes }))
+    shrinkImageMock.mockResolvedValueOnce(null)
+    const out = path.join(tmpHome, `small-declined${ext}`)
+    await cmdFetchImage({ url: 'http://example.test/small', out })
+    expect(fs.readFileSync(out)).toEqual(bytes)
+  })
+
+  it.each(refusals)('refuses %s with a not-an-image error and writes nothing', async (_label, body) => {
+    performHttpFetchMock.mockImplementationOnce(async () => ({ status: 200, statusText: 'OK', headers: { 'content-type': 'image/png' }, body }))
+    const out = path.join(tmpHome, 'refused-reply.png')
+    await expect(cmdFetchImage({ url: 'http://example.test/reply', out })).rejects.toThrow(/not an image/)
+    expect(fs.existsSync(out)).toBe(false)
+  })
+
+  it('refuses an HTML reply before shrinking, so the raw body is never written under the image name', async () => {
+    performHttpFetchMock.mockImplementationOnce(async () => ({ status: 200, statusText: 'OK', headers: { 'content-type': 'image/png' }, body: Buffer.from('<html>x</html>') }))
+    shrinkImageMock.mockClear()
+    const out = path.join(tmpHome, 'html-before-shrink.png')
+    await expect(cmdFetchImage({ url: 'http://example.test/html', out })).rejects.toThrow(/not an image/)
+    expect(shrinkImageMock).not.toHaveBeenCalled()
+    expect(fs.existsSync(out)).toBe(false)
+  })
+
+  it.each(['page.html', 'run.sh', 'no-extension'])('refuses an --out named %s before any network request', async (name) => {
+    performHttpFetchMock.mockClear()
+    const out = path.join(tmpHome, name)
+    await expect(cmdFetchImage({ url: 'http://example.test/ext', out })).rejects.toThrow(/image extension such as \.png/)
+    expect(performHttpFetchMock).not.toHaveBeenCalled()
+    expect(fs.existsSync(out)).toBe(false)
   })
 })
 

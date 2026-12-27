@@ -22,6 +22,7 @@ const { compactPathFor, isCompactFresh, writeCompact, buildExtractiveCompact } =
   '../src/doc_compact.js'
 )
 const { clearModuleCaches } = await import('../src/reset.js')
+const { wasFileReadThisSession } = await import('../src/session.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
 
 const tmpFiles: string[] = []
@@ -95,6 +96,19 @@ describe('preReadHandler — stable-doc compact serving', () => {
       expect(result.message).not.toContain('Line 4')
       expect(result.message).toContain('compact-doc')
     }
+  })
+
+  it('books no read for the compact it served, so the offset/limit read it advises passes', () => {
+    const src = makeMdFile('# Title\nLine 1\nLine 2\nLine 3\nLine 4\n')
+    writeCompact(compactPathFor(src), src, buildExtractiveCompact(fs.readFileSync(src, 'utf-8')))
+    const first = preReadHandler(readEvent(src))
+    expect(first.hookType).toBe('deny')
+    expect(wasFileReadThisSession(src)).toBe(false)
+    const ranged = preReadHandler(makeHookEvent({ toolName: 'Read', toolInput: { file_path: src, offset: 1, limit: 3 }, sessionId: 'test' }))
+    expect(resultText(ranged)).not.toContain('already read')
+    expect(ranged.hookType).not.toBe('deny')
+    const again = preReadHandler(readEvent(src))
+    expect(resultText(again)).toContain('Serving the extractive compact sidecar')
   })
 
   it('does not serve a compact when no sidecar exists for the file', () => {

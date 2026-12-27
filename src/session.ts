@@ -56,6 +56,8 @@ export interface OpenBooking {
   readonly full: boolean
   /** `lastFullReadAt` before the booking, restored when a whole-file booking is taken back. */
   readonly priorLastFullReadAt?: number
+  /** The line window of a ranged read, held here until the host confirms it: a window never shown must not stand as read. */
+  readonly range?: readonly [number, number]
 }
 
 /** Tracks reads/edits of a single file within the session. Mirrors the load-bearing fields of `session.py::FileEntry` used by the re-read dedup hint: read count, last-read timestamp, whether the file was edited (which invalidates any cached read window), and its size at last read. */
@@ -308,6 +310,8 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
 /** Record a Read the Read pre-hook let through. Unlike {@link recordFileRead} alone, it leaves the booking open, so a PostToolUseFailure can take back exactly this read and nothing else. Only the Read pre-hook calls it: a booking from another path (an image probe, a Bash dump) must never be taken back by a failed Read it did not make. */
 export function bookFileRead(filePath: string, isFullRead: boolean): void {
   const key = resolveFilesKey(normalizePath(filePath))
+  // A booking still open now never got a post event (the user declined it, or another hook blocked it), so the model holds nothing from it: take it back before this read books its own.
+  unrecordFailedRead(filePath)
   const priorLastFullReadAt = _files.get(key)?.lastFullReadAt
   recordFileRead(filePath, isFullRead)
   const booked = _files.get(key)
@@ -328,7 +332,35 @@ export function confirmFileReadDelivered(filePath: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
   if (current?.openBooking?.status !== 'open') return
-  _files.set(key, { ...current, openBooking: { ...current.openBooking, status: 'delivered' } })
+  const { range, ...booking } = current.openBooking
+  _files.set(key, { ...current, openBooking: { ...booking, status: 'delivered' } })
+  if (range !== undefined) recordFileLineRange(filePath, range[0], range[1])
+}
+
+/** Hold the line window of the ranged Read just booked until the host confirms it. With no open booking (a path that booked nothing) the window is recorded at once, as before. */
+export function bookReadWindow(filePath: string, start: number, end: number, hashNow?: CurrentFileHash): 'held' | 'recorded' {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const current = _files.get(key)
+  if (current?.openBooking?.status !== 'open') {
+    recordFileLineRange(filePath, start, end, hashNow)
+    return 'recorded'
+  }
+  _files.set(key, { ...current, openBooking: { ...current.openBooking, range: [start, end] } })
+  return 'held'
+}
+
+/** `entry` as the model holds it: a booking the host has not confirmed is no read yet, so its counts come off. Every refusal and every "already read" hint reads through this. */
+function confirmedView(entry: FileEntry): FileEntry {
+  const booking = entry.openBooking
+  if (booking?.status !== 'open' || entry.readCount === 0) return entry
+  const { lastFullReadAt: _lastFullReadAt, ...rest } = entry
+  const restoredLastFullReadAt = booking.full ? booking.priorLastFullReadAt : entry.lastFullReadAt
+  return {
+    ...rest,
+    readCount: entry.readCount - 1,
+    ...(booking.full && entry.fullReadCount !== undefined ? { fullReadCount: Math.max(0, entry.fullReadCount - 1) } : {}),
+    ...(restoredLastFullReadAt !== undefined ? { lastFullReadAt: restoredLastFullReadAt } : {}),
+  }
 }
 
 /** Take back the read {@link bookFileRead} left open for a Read the host failed: a failed Read hands the model nothing, so it must not count as "already read". With no open booking (the pre-hook booked nothing, or the read was already delivered or taken back) it changes nothing. Runs in the PostToolUseFailure process, so the decrement is recorded as a delta that session_store.ts's merge applies on top of the freshest disk count. `lastReadAt` keeps the attempt, as in {@link unrecordRefusedRead}; a whole-file booking also restores `lastFullReadAt`, so {@link hasDeliveredFullRead} does not see a whole-file read the model never got. */
@@ -450,18 +482,21 @@ export function getSessionFiles(): ReadonlyMap<string, FileEntry> {
 
 /** True if `filePath` was read at least once this session (`readCount > 0`) AND that read is still in the model's context (its `lastReadAt` is at or after the last compaction epoch). A file that was only edited (never read) returns false, matching the re-read-hint semantics: there is no prior read to dedup against. This means "content is currently in the model's context", not "this session touched this file at some point" -- consumers that want the historical fact (the compact manifest's read rows, stats, hot/recent listings, edit tracking) must read `getSessionFiles()`/`readCount` directly instead of calling this, and those that want how many of its reads are still in context call {@link epochReadCounts}. */
 export function wasFileReadThisSession(filePath: string): boolean {
-  const entry = _files.get(resolveFilesKey(normalizePath(filePath)))
+  const stored = _files.get(resolveFilesKey(normalizePath(filePath)))
+  const entry = stored === undefined ? undefined : confirmedView(stored)
   return entry !== undefined && entry.readCount > 0 && entry.lastReadAt >= _compactedAt
 }
 
 /** True if `filePath` had at least one whole-file (unranged) read this session that is still in context (same compaction-epoch rule as {@link wasFileReadThisSession}). A file read only via offset/limit/view-range slices returns false here even though `wasFileReadThisSession` returns true for it -- the model has only ever seen the requested windows, never the whole file, so any deny that claims "unchanged since last read" of the *whole file* must gate on this, not on `wasFileReadThisSession`. */
 export function wasFileFullyReadThisSession(filePath: string): boolean {
-  const entry = _files.get(resolveFilesKey(normalizePath(filePath)))
+  const stored = _files.get(resolveFilesKey(normalizePath(filePath)))
+  const entry = stored === undefined ? undefined : confirmedView(stored)
   return entry !== undefined && hasDeliveredFullRead(entry, _compactedAt)
 }
 
 /** How many of `entry`'s reads, and of its whole-file reads, landed since the compaction stamped at `compactedAt` (default: this session's last one), i.e. are still in the model's context. Subtracts the {@link FileEntry.epochBase} taken at that epoch. An entry created after a known compaction carries a zero base for it, so one read inside the epoch with no base for it was recorded by a process that had not yet seen the compaction and could not tell how many of its counts came before: it counts as one read, which can let a re-read through but never refuses one. Whole-file reads count only while the latest one is inside the epoch. */
-export function epochReadCounts(entry: FileEntry, compactedAt: number = _compactedAt): { reads: number; fullReads: number } {
+export function epochReadCounts(stored: FileEntry, compactedAt: number = _compactedAt): { reads: number; fullReads: number } {
+  const entry = confirmedView(stored)
   if (entry.lastReadAt < compactedAt) return { reads: 0, fullReads: 0 }
   const base = entry.epochBase !== undefined && entry.epochBase.at === compactedAt ? entry.epochBase : undefined
   const fullInEpoch = hasDeliveredFullRead(entry, compactedAt)
@@ -502,6 +537,9 @@ export function markCompacted(now: number = Date.now()): void {
   _cliReads = new Set()
   // The same, for the WebFetch record: a repeat fetch after compaction is no longer in the model's context, so it must not be refused as a repeat.
   _webFetches = new Map()
+  // The same for screenshot and Tab Context records: a block shown before compaction is out of context.
+  _seenImageHashes = []
+  _lastTabContext = null
 }
 
 /** Case-fold-aware lookup of a file's session entry -- resolves `filePath` through {@link resolveFilesKey} the same way `recordFileRead`/`wasFileReadThisSession` do, so a caller that only has a differently-cased path than the one first recorded (case-insensitive filesystems) still finds the existing entry instead of missing it. Use this instead of a direct `getSessionFiles().get(filePath)` for any single-entry lookup. */

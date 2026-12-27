@@ -37,6 +37,9 @@ const _TF_PLAN_ATTR_DIFF_RE = /^\s+[~+-]\s+\S/
 const _TF_PLAN_ACTION_HDR_RE =
   /^\s*#\s+\S+\s+(?:will be|must be|has been|has moved|will no longer be)\b/
 
+// Any `# <address> ...` header, whatever words follow the address ("is tainted, so must be replaced", "(deposed object x) will be destroyed"): a fixed verb list loses the wordings it does not list.
+const _TF_PLAN_ADDRESS_HDR_RE = /^\s*#\s+[A-Za-z_]\S*\.\S/
+
 const _TF_KNOWN_AFTER_APPLY_RE = /\(known after apply\)/
 
 const _TF_INIT_PROVIDER_RE =
@@ -208,7 +211,7 @@ export class TerraformFilter extends ToolFilter {
       const tailStart = Math.max(0, tailLines.length - 20)
       const head = tailLines.slice(0, tailStart)
       // Everything above the tail used to be discarded outright and without a marker, so a plan long enough to matter reported its own summary over three unrelated attribute lines and lost every resource action above them -- including a "must be replaced" on a production database. Keep the one-line action header for each of those resources and account for the detail lines that really were dropped.
-      const headActions = head.filter((ln) => _TF_PLAN_ACTION_HDR_RE.test(ln))
+      const headActions = head.filter((ln) => _TF_PLAN_ACTION_HDR_RE.test(ln) || _TF_PLAN_ADDRESS_HDR_RE.test(ln))
       finalKept = [summaryLine, ...headActions]
       const omitted = head.length - headActions.length
       if (omitted > 0) finalKept.push(`[token-goat: ${omitted} plan detail lines omitted]`)
@@ -363,6 +366,8 @@ const _ANSIBLE_HEADER_RE = /^(PLAY|TASK|HANDLER|RUNNING HANDLER|META)(?:\s*\[|\s
 const _ANSIBLE_RECAP_RE = /^PLAY RECAP/
 const _ANSIBLE_FAIL_RE = /^(fatal|failed|unreachable|FAILED|ERROR|\[WARNING\]):/
 const _ANSIBLE_LINT_RULE_RE = /^[a-z0-9][a-z0-9-]*(?:\[[a-z0-9_-]+\])?:\s+/
+// The second line of a violation in the default format: `path:line[:col]` then optional details (ansible-lint formatters/__init__.py Formatter.apply)
+const _ANSIBLE_LINT_LOCATION_RE = /^\S+:\d+(?::\d+)?(?:\s.*)?$/
 const _ANSIBLE_LINT_LEGACY_RE =
   /^\.?[^:\s]+\.ya?ml:\d+:\d+:\s+[a-z0-9][a-z0-9-]*(?:\[[a-z0-9_-]+\])?:/
 
@@ -503,17 +508,25 @@ export class AnsibleFilter extends ToolFilter {
     }
 
     const nonViolations: string[] = []
-    const byRule = new Map<string, string[]>()
+    // One entry per violation: the rule line, plus the `path:line[:col] [details]` line the default formatter prints under it
+    const byRule = new Map<string, string[][]>()
     const ruleOrder: string[] = []
 
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
       const code = getRuleCode(line)
       if (code !== null) {
         if (!byRule.has(code)) {
           byRule.set(code, [])
           ruleOrder.push(code)
         }
-        byRule.get(code)!.push(line)
+        const record = [line]
+        const next = lines[i + 1]
+        if (next !== undefined && getRuleCode(next) === null && _ANSIBLE_LINT_LOCATION_RE.test(next)) {
+          record.push(next)
+          i++
+        }
+        byRule.get(code)!.push(record)
       } else {
         nonViolations.push(line)
       }
@@ -524,7 +537,7 @@ export class AnsibleFilter extends ToolFilter {
     const kept: string[] = []
     for (const code of ruleOrder) {
       const ruleLines = byRule.get(code)!
-      kept.push(...ruleLines.slice(0, 3))
+      for (const record of ruleLines.slice(0, 3)) kept.push(...record)
       const extra = ruleLines.length - 3
       if (extra > 0) {
         kept.push(

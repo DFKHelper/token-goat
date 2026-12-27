@@ -1,6 +1,22 @@
 /** Merges semantic search hits from the same file around the best-matching chunk, kept out of embeddings.ts so an edit here does not move EMBED_FINGERPRINT and re-embed every index. */
 import type { SearchHit } from './embeddings.js'
 import { redactCutSecrets } from './secret_redact.js'
+import { isEmbeddableDocument } from './doc_embed_extract.js'
+
+/** The range `hit`'s stored text occupies in the file now, the hit itself when it is still there, or null when the text is gone. Compared in the stored form (the raw decoded lines, trimmed, as chunkFile cuts them), so a redacted secret, CRLF or surrounding blanks never read as a change. A document's text was extracted, has no lines on disk, and is not judged; an unreadable or denied file (`lines` null) keeps its hit. */
+export function currentChunkRange(hit: SearchHit, lines: readonly string[] | null): SearchHit | { startLine: number; endLine: number } | null {
+  if (lines === null || isEmbeddableDocument(hit.filePath)) return hit
+  const want = hit.text.trim()
+  if (want.length === 0) return hit
+  if (hit.startLine >= 1 && lines.slice(hit.startLine - 1, hit.endLine).join('\n').includes(want)) return hit
+  const wantLines = want.split('\n').length
+  for (let start = 1; start <= lines.length; start++) {
+    if (lines.slice(start - 1, start - 1 + wantLines).join('\n').includes(want)) {
+      return { startLine: start, endLine: start + Math.max(hit.endLine - hit.startLine, wantLines - 1) }
+    }
+  }
+  return null
+}
 
 /** Chunk kinds that are one distinct unit each (one symbol, one heading section): neighbours of these are different things, so only lines they truly share may fuse them. */
 const STRUCTURAL_CHUNK_KINDS: ReadonlySet<string> = new Set(['symbol', 'section'])

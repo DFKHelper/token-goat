@@ -44,7 +44,7 @@ import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 import { countNoun, extractErrorMessage, foldPath, isUnderBlockedRoot } from './util.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerCooldown, clearWorkerHealthCheckMarker, type PidFileWriter, positiveIntEnv, readPidFile, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeWorkerCooldown } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearInFlight, clearWorkerCooldown, clearWorkerHealthCheckMarker, markInFlight, type PidFileWriter, positiveIntEnv, readKnownRootsSweepMs, readPidFile, readSetAside, recoverInFlight, type SetAsideEntry, writeSetAside, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -239,7 +239,7 @@ function requeueSetAsideDraining(dir: string, file: string): boolean {
     return false
   }
   const paths = parseDirtyQueueLines(content)
-  if (paths.length > 0 && !appendToDirtyQueue(dir, ...paths)) return false
+  if (paths.length > 0 && !appendToDirtyQueue(dir, paths)) return false
   try {
     fs.rmSync(file, { force: true })
   } catch {
@@ -501,7 +501,7 @@ function bumpAndCheckRetry(dir: string, absPath: string, stamp?: PreHashStamp): 
 }
 
 // The worker's own append to the queue under `dir`, the one processDirtyBatch/drainOnce were given (an isolated dir under test). Best-effort: if the write fails, the path is lost for this cycle, but the failure is still captured via logTransientReadFailure above. Returns whether the paths reached the queue, for a caller that can keep them and try again.
-function appendToDirtyQueue(dir: string, ...absPaths: string[]): boolean {
+function appendToDirtyQueue(dir: string, absPaths: readonly string[]): boolean {
   try {
     const appended = appendDirtyQueuePaths(dir, absPaths)
     if (appended) noteOwnQueueWrite(dir)
@@ -513,7 +513,7 @@ function appendToDirtyQueue(dir: string, ...absPaths: string[]): boolean {
 
 // Re-adds `absPath` to the live dirty queue after a transient read failure. This is the default `requeue` callback processDirtyBatch uses outside of drainOnce (e.g. direct callers/tests); drainOnce itself injects a callback that defers the appendToDirtyQueue half -- see its doc comment for why.
 function requeueDirtyPath(dir: string, absPath: string, stamp?: PreHashStamp): void {
-  if (bumpAndCheckRetry(dir, absPath, stamp)) appendToDirtyQueue(dir, absPath)
+  if (bumpAndCheckRetry(dir, absPath, stamp)) appendToDirtyQueue(dir, [absPath])
 }
 
 /** Answers, for a file, which project's configuration decides whether it is embedded and what that configuration decides: `indexing.embeddings_enabled` from the `.token-goat.toml` that {@link configProjectRootFor} picks for the file's directory. Never the working directory's: the daemon runs in the temp directory and `token-goat index` runs wherever it was typed, and deciding by the working directory made the index and the drain stamp one file two ways, each undoing the other. The drain, the backlog sweep and cmdIndex all decide through one of these, built once per drain, sweep cycle or index run: each directory is walked once, since every level of the walk probes nine project markers, and each root's configuration is read once, and a `.token-goat.toml` added, removed or edited is seen by the next one. */
@@ -665,7 +665,7 @@ export function processDirtyBatch(
   dir: string = dataDir(),
   requeue: (dir: string, absPath: string, stamp?: PreHashStamp) => void = requeueDirtyPath,
   handBack: (dir: string, absPath: string) => boolean | void = (handBackDir, absPath) => {
-    return appendToDirtyQueue(handBackDir, absPath)
+    return appendToDirtyQueue(handBackDir, [absPath])
   },
   cpuGuard?: CpuSaturationGuard,
   onCpuSample?: (sample: CpuSaturationSample) => void,
@@ -676,7 +676,7 @@ export function processDirtyBatch(
   const projectRootCache = new Map<string, string | null>()
   let indexed = 0
   const persistHandback = (unreached: string[]): void => {
-    if (unreached.length === 0 || appendToDirtyQueue(dir, ...unreached)) return
+    if (unreached.length === 0 || appendToDirtyQueue(dir, unreached)) return
     let persisted = true
     for (const q of unreached) {
       try {
@@ -698,6 +698,12 @@ export function processDirtyBatch(
     requeue(dir, absPath, stamp)
     return false
   }
+  // Files a dead daemon left in flight twice with the same content are skipped here; read once per batch and saved once, only when it changed.
+  let asideTable: Record<string, SetAsideEntry> | null = null
+  let asideChanged = false
+  const aside = (): Record<string, SetAsideEntry> => (asideTable ??= readSetAside(dir))
+  // The try below is deliberately not re-indented, to keep this hunk small: the record of the file in flight must be cleared on every way out of the loop, a throw included.
+  try {
   for (let i = 0; i < paths.length; i++) {
     const p = paths[i]
     if (!p) continue
@@ -763,6 +769,16 @@ export function processDirtyBatch(
     } catch {
       // best-effort signal only -- never let project-root discovery abort a real index.
     }
+    const held = aside()[p]
+    if (held !== undefined && held.sha !== fingerprint.sha) {
+      delete aside()[p]
+      asideChanged = true
+    } else if (held?.setAside === true) {
+      held.skipped += 1
+      asideChanged = true
+      continue
+    }
+    markInFlight(dir, p, fingerprint.sha)
     // `false` means the sha-gate skipped a no-op reindex; INDEX_FAILED means the default indexer's catch swallowed a genuine failure (logged separately -- see makeIndexer). Any other return value (including void/undefined from callers that don't bother returning anything) counts as indexed.
     const result = index(p, fingerprint.sha, stamp, fingerprint.bytes)
     if (isIndexLockFailure(result)) {
@@ -778,6 +794,14 @@ export function processDirtyBatch(
     clearRetryCount(path.join(dir, 'global.db'), p)
     recordIndexingProgress(dir)
     if (result !== false) indexed += 1
+    if (aside()[p] !== undefined) {
+      delete aside()[p]
+      asideChanged = true
+    }
+  }
+  } finally {
+    clearInFlight(dir)
+    if (asideChanged) writeSetAside(dir, aside())
   }
   return indexed
 }
@@ -832,7 +856,7 @@ export function drainOnce(
     deferAppend(absPath)
   }
   // Unreached paths of a retiring drain go straight to the live queue, never through the transient retry budget.
-  const handBackFn = (handBackDir: string, absPath: string): boolean => appendToDirtyQueue(handBackDir, absPath)
+  const handBackFn = (handBackDir: string, absPath: string): boolean => appendToDirtyQueue(handBackDir, [absPath])
 
   // (a) Crash recovery: absorb any `.draining` (and `.draining.alt-*` fallback) files abandoned by a previous crashed or stuck drain. Multiple files can accumulate when a Windows sharing violation keeps the primary `.draining` name locked across cycles (see stage (b)'s fallback-claim comment) -- recover every one of them, not just the first, so a single stuck file can never starve the rest of the queue from ever draining.
   const liveDrainingFiles = listDrainingFiles(queuePath)
@@ -883,7 +907,7 @@ export function drainOnce(
   }
   // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): paths past the cap go to the live queue before the batch runs and before the recovered files are cleared, so a crash in between leaves them queued. A failed append keeps the recovered files for the next cycle.
   const freshList = [...freshPaths]
-  if (freshList.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, ...freshList.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
+  if (freshList.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, freshList.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
   const freshBatch = freshList.slice(0, DRAIN_BATCH_MAX_PATHS)
   if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
   // Stage (b) gets only what this cycle has left, so both stages together never exceed DRAIN_BATCH_MAX_PATHS.
@@ -931,7 +955,7 @@ export function drainOnce(
       if (readOk) {
         // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): the paths past the cap go back to the live queue before this batch runs, so a crash in between leaves them queued (a duplicate of the claimed file's tail is harmless, since an unchanged sha is skipped). A failed append hands the claimed file back to the next cycle instead of clearing it.
         const claimedPaths = parseDirtyQueueLines(claimedContent)
-        if (claimedPaths.length > stageBBudget && !appendToDirtyQueue(dir, ...claimedPaths.slice(stageBBudget))) handBackPersistenceFailed = true
+        if (claimedPaths.length > stageBBudget && !appendToDirtyQueue(dir, claimedPaths.slice(stageBBudget))) handBackPersistenceFailed = true
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
         processed += processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
@@ -940,7 +964,7 @@ export function drainOnce(
           if (recheck !== claimedContent) {
             const extra = recheck.startsWith(claimedContent) ? recheck.slice(claimedContent.length) : recheck
             const extraPaths = parseDirtyQueueLines(extra)
-            if (extraPaths.length > 0 && !appendToDirtyQueue(dir, ...extraPaths)) handBackPersistenceFailed = true
+            if (extraPaths.length > 0 && !appendToDirtyQueue(dir, extraPaths)) handBackPersistenceFailed = true
           }
         } catch {
           handBackPersistenceFailed = true
@@ -965,7 +989,7 @@ export function drainOnce(
   // limit: an idle exit after 5 failed claims leaves queued paths revisit-when: a path sits unindexed
 
   // Now that both stages above have finished claiming/processing their batches for this cycle, it is safe to actually append this cycle's transient-failure requeues to the live queue -- see deferredRequeues' doc comment above for why this must not happen sooner. It runs before the prune sweep so a slow sweep does not hold them in memory, and the sidecar goes only once they are in the live queue.
-  if (deferredRequeues.length > 0 && appendToDirtyQueue(dir, ...deferredRequeues)) {
+  if (deferredRequeues.length > 0 && appendToDirtyQueue(dir, deferredRequeues)) {
     try {
       fs.rmSync(requeueSidecar, { force: true })
     } catch {
@@ -1079,7 +1103,7 @@ export function requeueStaleEmbeddings(dir: string, cursor: string): string | nu
     if (owed.length === EMBED_BACKLOG_BATCH) break
   }
   // A batch that never reached the queue is read again next cycle rather than stepped past.
-  if (!appendToDirtyQueue(dir, ...owed)) return cursor
+  if (!appendToDirtyQueue(dir, owed)) return cursor
   if (handedBack) return resumeAfter ?? cursor
   return owed.length === EMBED_BACKLOG_BATCH || rows.length === EMBED_BACKLOG_SCAN ? resumeAfter : null
 }
@@ -1193,10 +1217,11 @@ export function maybeSpawnRssSuccessor(
   let state: WorkerRssHandoffState = { lastHandoffMs: 0, handoffTimestampsMs: [] }
   try {
     const parsed = readWorkerRssHandoffState(dir)
-    if (!isWorkerRssHandoffState(parsed)) return false
-    state = parsed
+    // A file of the wrong shape counts as empty; the whole file written below replaces it, and the limit counts from there.
+    if (isWorkerRssHandoffState(parsed)) state = parsed
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    // Half-written JSON counts as empty too; any other failure (oversized, unreadable) starts no successor.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) return false
   }
 
   const next = nextWorkerRssHandoffState(state, nowMs)
@@ -1213,9 +1238,17 @@ export function maybeSpawnRssSuccessor(
     }
   }
 
+  // Written to a temp file and renamed over the state, so a crash mid-write leaves the old file whole.
+  const tmpPath = `${handoffPath}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(handoffPath, `${JSON.stringify(next)}\n`, 'utf8')
+    fs.writeFileSync(tmpPath, `${JSON.stringify(next)}\n`, 'utf8')
+    fs.renameSync(tmpPath, handoffPath)
   } catch {
+    try {
+      fs.rmSync(tmpPath, { force: true })
+    } catch {
+      // A temp file that stays is overwritten by the next try of this process.
+    }
     return false
   }
   try {
@@ -1266,9 +1299,12 @@ export async function runWorkerLoop(
   const rssBytes = retire?.rssBytes ?? (() => process.memoryUsage().rss)
   // The drain indexes files, and the regex language adapters it needs are behind a dynamic import (see loadRegexExtractors): load them before the first cycle, since drainOnce and the index callback under it are synchronous.
   await loadRegexExtractors()
+  // A record left by a daemon that died inside one file is read before the first drain, so that file is counted (and, the second time, set aside) before it can kill this daemon too.
+  recoverInFlight(dir)
   // Local to this loop invocation (not module-level) so each call starts its own fresh throttle window instead of sharing state across unrelated runWorkerLoop calls (e.g. across tests in the same process).
   let lastSnapshotCleanupMs = 0
-  let lastKnownRootsSweepMs = 0
+  // The last sweep's time comes from disk: daemons end after 30 idle minutes, and a clock that starts at zero in each one ran the 24-hour pass many times a day.
+  let lastKnownRootsSweepMs = readKnownRootsSweepMs(dir)
   let lastIdleVacuumMs = 0
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
@@ -1596,7 +1632,7 @@ export async function runWorkerLoop(
     // Auto-prune dead file rows across every known project root -- see sweepKnownRoots' docstring for the safety guarantees (grace period before treating an unreachable root as gone, anomaly-ratio guard against a mount-point outage under a live root). This is what keeps the shared global.db from silently accumulating dead rows indefinitely the way it used to, when pruning only ever ran via a manually-invoked `token-goat index`.
     if (!foregroundBusy && Date.now() - lastKnownRootsSweepMs >= KNOWN_ROOTS_SWEEP_INTERVAL_MS) {
       try {
-        const result = sweepKnownRoots(path.join(dir, 'global.db'))
+        const result = sweepKnownRoots(path.join(dir, 'global.db'), { onRoot: () => writeDrainHeartbeat(dir) })
         if (result.flaggedRoots.length > 0) {
           appendWorkerErrorLog(dir, flaggedRootsLogLine(result.flaggedRoots, new Date().toISOString()))
         }
@@ -1604,6 +1640,7 @@ export async function runWorkerLoop(
         // Best-effort housekeeping; a sweep failure must not kill the daemon either.
       }
       lastKnownRootsSweepMs = Date.now()
+      writeKnownRootsSweepMs(dir, lastKnownRootsSweepMs)
     }
     // Perform off-peak idle space reclamation / vacuum on global.db when the daemon has been continuously idle (no dirty items) for at least IDLE_VACUUM_COOLDOWN_MS and at least IDLE_VACUUM_INTERVAL_MS has elapsed since the last vacuum.
     const now = Date.now()

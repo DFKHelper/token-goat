@@ -4,7 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { extractTgImageProbe, extractTgSurgicalRead } from '../src/bash_extractors.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postBashHandler } from '../src/hooks_bash_post.js'
 import { getConsumedSectionTargets, getFileLineRanges } from '../src/session.js'
 import {

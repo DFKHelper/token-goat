@@ -484,6 +484,11 @@ export function editAnywayHint(rawPath: string): string {
   )
 }
 
+/** The edit-anyway advice with no placeholder argument: each command it prints runs as printed (`--help`) and the flags are prose. The first-read policy deny uses it, since a printed command must run as printed (tests/guards/read_hook_commands_run_as_printed.test.ts). */
+export function editAnywayHelpHint(): string {
+  return 'To edit it anyway, run `token-goat replace --help` (a snippet edit: --old-b64 and --new-b64 take base64 text and need no temp files; --old-from and --new-from take files) or `token-goat write-file --help` (a whole-file rewrite: --b64 takes base64 text, --from takes a file), then pass the file path first — Read/Edit\'s own precondition can\'t be satisfied after this deny.'
+}
+
 export function truncatedReadDenyMessage(rawPath: string): string {
   const normalized = displaySafePath(rawPath)
   const reason = 'File was truncated on last read (>33K tokens).'

@@ -6,7 +6,7 @@ import { copilotSkillPath } from './copilot_skill_path.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { dataDir } from './constants.js'
 import { shortFingerprint } from './fingerprint.js'
-import { atomicWriteText, ensureDirSync, isCodeFenceDelimiter, stripLower } from './util.js'
+import { atomicWriteText, ensureDirSync, isCodeFenceDelimiter, safeSlice, stripLower } from './util.js'
 import { registerReset } from './reset.js'
 import { readdirSync, readFileSync, existsSync, statSync, unlinkSync } from 'node:fs'
 import { DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
@@ -85,6 +85,9 @@ export function contentHash(content: string): string {
   return shortFingerprint(content)
 }
 
+const UUID_SHAPED_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Keeps the first 16 safe characters of the id, as it always has, for ids that fit in that space and for UUIDs. Any other id is keyed by a digest of the whole id: two long ids that share their first 16 characters must not share a fragment, or one session's skill reads as loaded by the other.
 function safeSessionFragment(sessionId: string): string {
   let result = ''
   for (const c of sessionId) {
@@ -93,7 +96,9 @@ function safeSessionFragment(sessionId: string): string {
       result += c
     }
   }
-  return result.slice(0, 16)
+  const fitsFragment = sessionId.length <= 16 && [...sessionId].every((c) => /[a-zA-Z0-9_-]/.test(c))
+  if (fitsFragment || UUID_SHAPED_SESSION_ID.test(sessionId)) return result.slice(0, 16)
+  return shortFingerprint(sessionId)
 }
 
 export function safeSkillName(skillName: string): string | null {
@@ -323,7 +328,7 @@ export function extractChecklistSection(body: string): string | null {
   const maxChars = 2000
   if (text.length > maxChars) {
     const cut = maxChars - 1
-    text = text.slice(0, cut).trimEnd() + '…'
+    text = safeSlice(text, cut).trimEnd() + '…'
   }
 
   return text || null
@@ -575,7 +580,7 @@ export async function getCompact(sessionId: string, skillName: string): Promise<
   }
 }
 
-// Exact '@'-delimited compact-cache suffix for a skill name, or null if the name is invalid. '@' cannot occur in a sanitized name (outside safeSkillName's charset), so matching this exact suffix (not a raw substring) can never match a differently-named skill whose sanitized name merely ends with this one's text (e.g. name 'loop' must not match a stored file for 'ralph-loop'). Shared by getCompactAnySession/getCompactAnySessionSync so the collision-safe matching logic can't drift between the two.
+// Exact '@'-delimited compact-cache suffix for a skill name, or null if the name is invalid. '@' cannot occur in a sanitized name (outside safeSkillName's charset), so matching this exact suffix (not a raw substring) can never match a differently-named skill whose sanitized name merely ends with this one's text (e.g. name 'loop' must not match a stored file for 'ralph-loop'). Shared by getCompactAnySessionSync so the collision-safe matching logic can't drift between the two.
 function compactSessionSuffix(skillName: string): string | null {
   const name = safeSkillName(skillName)
   return name ? `@${sanitizeSkillId(name)}@compact` : null
@@ -585,32 +590,7 @@ function matchesCompactSuffix(entryName: string, isFile: boolean, suffix: string
   return isFile && entryName.endsWith('@compact') && entryName.endsWith(suffix)
 }
 
-export async function getCompactAnySession(skillName: string): Promise<string | null> {
-  try {
-    const suffix = compactSessionSuffix(skillName)
-    if (!suffix) return null
-
-    const dir = skillOutputsDir()
-    const entries = await fs.readdir(dir, { withFileTypes: true })
-
-    for (const entry of entries) {
-      if (!matchesCompactSuffix(entry.name, entry.isFile(), suffix)) continue
-
-      try {
-        const text = await fs.readFile(resolve(dir, entry.name), 'utf-8')
-        if (text.trim()) return text
-      } catch {
-        continue
-      }
-    }
-
-    return null
-  } catch {
-    return null
-  }
-}
-
-// Synchronous sibling of getCompactAnySession for the hot pre-read path: first non-empty cached compact body for a skill across sessions, or null.
+// Synchronous lookup for the hot pre-read path: first non-empty cached compact body for a skill across sessions, or null.
 export function getCompactAnySessionSync(skillName: string): string | null {
   try {
     const suffix = compactSessionSuffix(skillName)

@@ -585,7 +585,7 @@
     "reason": "guarded at pack.ts:collectFiles: readDenial runs before a collected file is opened"
   },
   "parser.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
     "reason": "in-process: prints nothing; callers ask read_deny.ts:indexVerdict before parser.ts:indexFileSync"
   },
@@ -700,7 +700,7 @@
     "reason": "guarded at read_symbol.ts:runSymbol: dropDeniedRows filters the rows"
   },
   "reconcile_requests.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
     "reason": "own state: ledger files in the token-goat data directory"
   },
@@ -790,7 +790,7 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "skill_cache.ts": {
-    "reads": 10,
+    "reads": 9,
     "accessors": 0,
     "reason": "own state: cache and spool files in the token-goat data directory"
   },

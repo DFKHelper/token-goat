@@ -13,6 +13,7 @@ import {
 import { buildEvent } from '../src/relay.js'
 import { runHook } from '../src/hook_registry.js'
 import { getBashOutput } from '../src/bash_output_cache.js'
+import { compressAtlassianMcpResult } from '../src/mcp_compress_packs.js'
 import { unfence } from './helpers/unfence.js'
 
 // --- fixtures ----------------------------------------------------------------
@@ -771,5 +772,13 @@ describe('a Gmail reply written between or below quotes is kept', () => {
     const compressed = compressGWorkspaceMcpResult('mcp__gmail__search_messages', JSON.stringify({ messages }))
     expect(compressed).not.toBeNull()
     expect(compressed).toContain('Only HTML text here 0.')
+  })
+
+  it('decodes a Confluence entity in one pass: &amp;lt; stays the literal text &lt;', () => {
+    // HAND-DERIVED: one decoding pass over '&amp;lt;b&amp;gt;' leaves '&lt;b&gt;' as text.
+    const raw = JSON.stringify({ storage: { value: '<p>&amp;lt;b&amp;gt;</p>' } })
+    const compressed = compressAtlassianMcpResult('mcp__atlassian_mcp_jira_search', raw)
+    expect(compressed).toContain('&lt;b&gt;')
+    expect(compressed).not.toContain('<b>')
   })
 })

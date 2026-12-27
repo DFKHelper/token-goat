@@ -125,6 +125,7 @@ beforeAll(() => {
     'trace.txt': TRACE_TEXT,
     'crlines.txt': CR_LINES_TEXT,
     'big_doc.ts': BIG_DOC_TS,
+    'code_lines.ts': 'private token: string;\nconst token = stripped.slice(0, -1)\n',
   })) fs.writeFileSync(path.join(project, name), text)
   // The host config is indexed on its own, as the machine-wide index holds files from outside the root a later command runs from.
   const idxHost = bundleTg(host, env, ['index', '.', '--walk'])
@@ -176,6 +177,12 @@ describe('the built bundle redacts secret-shaped values in the file text a read 
 
   it('read prints the symbol form redacted', () => {
     expectRedacted(tg(['read', `${hostFile}::trusted_token`]))
+  })
+
+  it('read keeps a type and a call written on code lines, as a file of source would show them', () => {
+    const out = tg(['read', 'code_lines.ts@1-2'])
+    expect(out).toContain('private token: string;')
+    expect(out).toContain('const token = stripped.slice(0, -1)')
   })
 
   it('read prints the line-range form redacted and keeps the unrelated lines', () => {

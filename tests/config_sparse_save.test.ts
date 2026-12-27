@@ -12,7 +12,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 const _testConfigPath = tempConfigPath('tg-config-sparse-test.toml')
 const _testProjectConfigPath = tempConfigPath('tg-config-sparse-project-test.toml')
 
-import { defaultConfig, invalidateConfigCache, loadConfig, loadPersistedConfig, saveConfig } from '../src/config.js'
+import { defaultConfig, invalidateConfigCache, loadConfig, loadPersistedConfig, numericFieldBounds, saveConfig, validateEnumField } from '../src/config.js'
 import { cmdConfig } from '../src/config_commands.js'
 
 // Provenance: HAND-DERIVED. Counts are of TOML assignment lines computed from the input, independent of the serializer; the 123-assignment figure for the old full snapshot is a CAPTURE of `config set bash_compress.max_lines 200` on an empty isolated home against the 2.9.29 bundle.
@@ -102,5 +102,74 @@ describe('saveConfig keeps the keys and sections this build does not model', () 
     saveConfig(loadPersistedConfig())
     const raw = parse(fs.readFileSync(_testConfigPath, 'utf8')) as Record<string, unknown>
     expect(raw['stats']).toBeUndefined()
+  })
+})
+
+/** Every leaf of the default config as [dotted key, default], read from defaultConfig() itself, so a key added later is covered with no list kept here. */
+function defaultLeaves(obj: Record<string, unknown>, prefix = ''): Array<[string, unknown]> {
+  return Object.entries(obj).flatMap(([k, v]): Array<[string, unknown]> => {
+    const dotted = prefix === '' ? k : `${prefix}.${k}`
+    return v !== null && typeof v === 'object' && !Array.isArray(v) ? defaultLeaves(v as Record<string, unknown>, dotted) : [[dotted, v]]
+  })
+}
+
+/** A value `config set` must accept for `key` that differs from its default, chosen from the field's own declared bounds, enum or type. `text` is what the command receives; `expected` is what must reload. */
+function otherValidValue(key: string, def: unknown): { text: string; expected: unknown } {
+  if (typeof def === 'boolean') return { text: String(!def), expected: !def }
+  if (typeof def === 'number') {
+    const bounds = numericFieldBounds(key)
+    // def + 1 keeps the value clear of cross-key clamps (e.g. keep_lines must stay below min_lines), unless it leaves the bounds.
+    const n = bounds && def + 1 > bounds.max ? bounds.min : def + 1
+    return { text: String(n), expected: n }
+  }
+  if (Array.isArray(def)) {
+    if (def.some((x) => x !== null && typeof x === 'object')) {
+      const table = [{ keywords: ['x-value'], hint: 'x-value' }]
+      return { text: JSON.stringify(table), expected: table }
+    }
+    const list = typeof def[0] === 'number' ? [1, 2] : ['/data']
+    return { text: JSON.stringify(list), expected: list }
+  }
+  if (typeof def === 'string') {
+    const allowed = validateEnumField(key, 'x-value')
+    const text = allowed === undefined ? 'x-value' : (allowed.find((v) => v !== def) ?? def)
+    return { text, expected: text }
+  }
+  throw new Error(`no test value for ${key}: default has type ${typeof def}`)
+}
+
+const DEFAULT_KEY_LEAVES = defaultLeaves(defaultConfig() as unknown as Record<string, unknown>)
+
+describe('config set saves every default key, and a reload returns the value set', () => {
+  beforeEach(() => {
+    invalidateConfigCache()
+    try { fs.unlinkSync(_testConfigPath) } catch { /* ok */ }
+    try { fs.unlinkSync(_testProjectConfigPath) } catch { /* ok */ }
+  })
+  afterEach(() => {
+    invalidateConfigCache()
+    try { fs.unlinkSync(_testConfigPath) } catch { /* ok */ }
+  })
+
+  // A floor on the walked table: a default config with no leaves would register zero cases and still report green.
+  it('walks at least 100 default keys', () => {
+    expect(DEFAULT_KEY_LEAVES.length).toBeGreaterThanOrEqual(100)
+  })
+
+  // A key `config set` refuses is an honest answer and must leave config.toml unchanged; a save that does not reload as set is the defect.
+  it.each(DEFAULT_KEY_LEAVES)('%s', (key, def) => {
+    const { text, expected } = otherValidValue(key, def)
+    const readOrEmpty = (): string => (fs.existsSync(_testConfigPath) ? fs.readFileSync(_testConfigPath, 'utf8') : '')
+    const before = readOrEmpty()
+    try {
+      cmdConfig({ action: 'set', key, value: text })
+    } catch {
+      expect(readOrEmpty()).toBe(before)
+      return
+    }
+    invalidateConfigCache()
+    let got: unknown = loadPersistedConfig()
+    for (const part of key.split('.')) got = (got as Record<string, unknown>)[part]
+    expect(got).toEqual(expected)
   })
 })

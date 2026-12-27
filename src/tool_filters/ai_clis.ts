@@ -6,7 +6,7 @@
 
 import { ToolFilter } from './base.js'
 import { makeAiCliFilter } from './families.js'
-import { ERROR_SIGNAL_RE, pathStem, pathName, positionalArgs } from './helpers.js'
+import { ERROR_SIGNAL_RE, GH_GLOBAL_VALUE_FLAGS, pathStem, pathName, positionalArgs } from './helpers.js'
 import { countNoun } from '../util.js'
 
 // --------------------------------------------------------------------------- Shared regex constants — GhCopilot / Copilot (standalone) ---------------------------------------------------------------------------
@@ -117,7 +117,7 @@ export const ghCopilotFilter = makeAiCliFilter({
     const stem = pathStem(first).toLowerCase()
     const name = pathName(first).toLowerCase()
     if (stem !== 'gh' && name !== 'gh') return false
-    const pos = positionalArgs(argv.slice(1))
+    const pos = positionalArgs(argv.slice(1), GH_GLOBAL_VALUE_FLAGS)
     return pos.length >= 2 && pos[0] === 'copilot' && (pos[1] === 'explain' || pos[1] === 'suggest')
   },
 })

@@ -424,7 +424,7 @@ function purgeDotenvEmbeddings(conn: SqliteDatabase): void {
 }
 
 /** Drop both FTS5 mirrors, re-create them from {@link FTS_SQL}, and repopulate each from its content table. Every other migration step here exists because `CREATE TABLE IF NOT EXISTS` cannot alter a populated table. This one exists because `CREATE VIRTUAL TABLE IF NOT EXISTS` cannot alter an EMPTY one either: against an existing table of that name it is a silent no-op, so a changed `tokenize=` argument would otherwise reach new databases only. Both tables are external-content (`content='symbols'` / `content='cache_recall'`), so the rows are not lost by the drop and `'rebuild'` re-derives the whole index from the base table. The triggers are left alone: they name the tables rather than depending on their declaration, and FTS_SQL's `CREATE TRIGGER IF NOT EXISTS` keeps them in place. A SQLite build without FTS5 has neither table, and every statement here throws at prepare time. That is not a migration failure -- higher layers already fall back to LIKE when the mirrors are absent (see the FTS_SQL call site in ensureSchema), and the same build could not have created them in the first place. Runs as one immediate transaction, which every previous step could do without. They add columns; this one drops a table that the `symbols` triggers write to, so between the DROP and the CREATE there is a window where an ordinary insert by another process fails with "no such table: main.symbols_fts" -- observed, not theorised: tests/index_concurrent_write_race.test.ts caught exactly that on the first run of this step, with one of eleven concurrently indexed files lost. Measured across six runs each way, that test fails 5 times in 6 without the transaction and 0 in 6 with it, so a single green run of it is not evidence this step is safe -- repeat it if this function changes. Taking the write lock up front instead makes that process wait out the rebuild under the 15s busy_timeout set in initConnection. `.immediate()` rather than the deferred default for the reason given on Database.transaction: a deferred transaction takes the lock at its first write, which here is already past the DROP. */
-function rebuildFtsAtCurrentTokenizer(conn: SqliteDatabase): boolean {
+export function rebuildFtsAtCurrentTokenizer(conn: SqliteDatabase): boolean {
   try {
     // Every migration step runs on a brand-new database too, which is stamped 0 and so walks the whole ladder. FTS_SQL created both tables at the current tokenizer moments earlier, so without this check a first-ever open would drop and re-create them for nothing -- and, less obviously, so would every test that opens a fresh index. Ask the database what it has rather than inferring it from the stamped version, which is also the honest check for a database whose tables were created by a build where FTS5 was missing and later restored.
     const declarations = conn
@@ -443,8 +443,8 @@ function rebuildFtsAtCurrentTokenizer(conn: SqliteDatabase): boolean {
   } catch (err) {
     // A lock held by another connection is not a missing FTS5: return false so this open keeps the old tables and the next open retries.
     if (isLockContention(err)) return false
-    // FTS5 unavailable in this SQLite build -- search is already on the LIKE fallback path.
-    return true
+    // Only the missing-module error means FTS5 is unavailable (search is already on the LIKE fallback); anything else (full disk, I/O error) returns false so the step is not stamped and runs again.
+    return /no such module:\s*fts5/i.test(err instanceof Error ? err.message : String(err))
   }
 }
 
@@ -621,8 +621,22 @@ function initConnection(conn: SqliteDatabase, walStopOn?: (e: unknown) => boolea
     const reached = runMigrations(conn, storedVersion, SCHEMA_VERSION)
     // Stamping is a write, which a held lock refuses: an open that made no progress must not attempt it.
     if (reached !== storedVersion) conn.pragma(`user_version = ${reached}`)
+  } else if (hasSqliteVec) {
+    restoreMissingChunkVectors(conn)
   }
+}
 
+/** A database first created while sqlite-vec could not load is stamped current with no `chunk_vectors`, and the one CREATE above runs only below that version. When the extension loads and the table is absent, create it and clear every embed stamp, since those stamps claim vectors that do not exist. A healthy database costs one catalog lookup and no write; a refused write (lock, read-only file) leaves semantic search off until a later open. */
+function restoreMissingChunkVectors(conn: SqliteDatabase): void {
+  try {
+    if (conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'chunk_vectors'").get() !== undefined) return
+    conn.transaction(() => {
+      conn.exec('CREATE VIRTUAL TABLE chunk_vectors USING vec0(embedding float[384]);')
+      conn.exec('UPDATE files SET embed_sha = NULL WHERE embed_sha IS NOT NULL')
+    }).immediate()
+  } catch {
+    // Locked, read-only or no vec0: the table stays absent and the next open tries again.
+  }
 }
 
 // Keep the optional path accepted for existing callers; SQLite page metadata is now the size source.

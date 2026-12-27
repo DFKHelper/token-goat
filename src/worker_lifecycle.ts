@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { dataDir } from './constants.js'
+import { liveWriteMarks } from './db_write_marks.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
@@ -69,11 +70,18 @@ export function writeDrainHeartbeat(dir: string, force = false): void {
 function hasFreshWorkerHeartbeat(dir: string, pid: number): boolean {
   try {
     const heartbeatPath = drainHeartbeatPathFor(dir)
-    if (Date.now() - fs.statSync(heartbeatPath).mtimeMs > WORKER_HEARTBEAT_STALE_MS) return false
-    return fs.readFileSync(heartbeatPath, 'utf8').trim() === String(pid)
+    if (fs.readFileSync(heartbeatPath, 'utf8').trim() !== String(pid)) return false
+    if (Date.now() - fs.statSync(heartbeatPath).mtimeMs <= WORKER_HEARTBEAT_STALE_MS) return true
   } catch {
     return false
   }
+  return holdsLiveReclaimMark(dir, pid)
+}
+
+// The idle VACUUM blocks the event loop and writes no heartbeat, so a live `reclaim` mark naming this same pid stands in for it until the mark's own age limit (WRITE_MARK_MAX_AGE_MS); any other kind, another pid or an older mark gives no lease, and a daemon stuck past the limit is replaced.
+function holdsLiveReclaimMark(dir: string, pid: number): boolean {
+  const marks = liveWriteMarks(dir)
+  return marks !== null && marks.some((m) => m.pid === pid && m.kind === 'reclaim')
 }
 
 /** Where the pid file stands against the startup grace: written less than the grace ago ('within', strict), older ('elapsed'), or not readable at all ('no-file'). */
@@ -323,6 +331,138 @@ export function readPidFile(dir: string): number | null {
   }
 }
 
+function knownRootsSweepStampPath(dir: string): string {
+  return path.join(dir, 'queue', 'known-roots-sweep.json')
+}
+
+/** When the last known-roots sweep ran, from the stamp on disk, so a daemon that ends after 30 idle minutes does not make the next one sweep again. 0 (never run) when the stamp is missing or unreadable, and when it names a time after `nowMs`: a clock moved back must not hold the sweep off until that time. */
+export function readKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): number {
+  try {
+    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(knownRootsSweepStampPath(dir)))
+    const last = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>)['lastMs'] : undefined
+    return typeof last === 'number' && Number.isFinite(last) && last > 0 && last <= nowMs ? last : 0
+  } catch {
+    return 0
+  }
+}
+
+/** Record that a known-roots sweep ran at `nowMs`; best effort, since a stamp that is not saved only brings the sweep back sooner. */
+export function writeKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): void {
+  try {
+    atomicWriteText(knownRootsSweepStampPath(dir), JSON.stringify({ lastMs: nowMs }))
+  } catch {
+    // Best effort, as above.
+  }
+}
+
+/** What the queue knows about a file that was being indexed when a daemon died: how many dead daemons left it in flight for this content, whether it is now set aside, and how many drains skipped it. */
+export interface SetAsideEntry {
+  sha: string
+  strikes: number
+  setAside: boolean
+  skipped: number
+}
+
+/** Dead daemons that must leave the same file in flight, for the same content, before it is set aside: one death may be the user's stop or a shutdown, a second is the file. */
+export const SET_ASIDE_AFTER_STRIKES = 2
+
+function inFlightPath(dir: string): string {
+  return path.join(dir, 'queue', 'in-flight.json')
+}
+
+function setAsidePath(dir: string): string {
+  return path.join(dir, 'queue', 'set-aside.json')
+}
+
+/** The set-aside table, keyed by absolute path; empty when the file is missing, unreadable or the wrong shape. */
+export function readSetAside(dir: string): Record<string, SetAsideEntry> {
+  const out: Record<string, SetAsideEntry> = {}
+  try {
+    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(setAsidePath(dir)))
+    if (typeof parsed !== 'object' || parsed === null) return out
+    for (const [file, raw] of Object.entries(parsed)) {
+      const e = raw as Partial<SetAsideEntry> | null
+      if (e === null || typeof e !== 'object' || typeof e.sha !== 'string' || typeof e.strikes !== 'number' || typeof e.setAside !== 'boolean') continue
+      out[file] = { sha: e.sha, strikes: e.strikes, setAside: e.setAside, skipped: typeof e.skipped === 'number' ? e.skipped : 0 }
+    }
+  } catch {
+    // Missing or torn: nothing is set aside, which only means a bad file gets its retries again.
+  }
+  return out
+}
+
+/** Save the set-aside table; an empty table removes the file. Best effort: a failed save only forgets a strike. */
+export function writeSetAside(dir: string, table: Record<string, SetAsideEntry>): void {
+  try {
+    if (Object.keys(table).length === 0) fs.rmSync(setAsidePath(dir), { force: true })
+    else atomicWriteText(setAsidePath(dir), JSON.stringify(table))
+  } catch {
+    // Best effort, as above.
+  }
+}
+
+/** Record the file about to be indexed, so a successor can tell what killed this daemon. One small unsynced write; the batch's `finally` clears it, so an orderly stop or a memory handoff, which both end between files, leaves nothing behind. */
+export function markInFlight(dir: string, file: string, sha: string): void {
+  const body = JSON.stringify({ pid: process.pid, path: file, sha })
+  try {
+    fs.writeFileSync(inFlightPath(dir), body)
+  } catch {
+    try {
+      ensureDirSync(path.join(dir, 'queue'))
+      fs.writeFileSync(inFlightPath(dir), body)
+    } catch {
+      // Best effort: with no record a deadly file is simply not set aside.
+    }
+  }
+}
+
+/** Remove the in-flight record. */
+export function clearInFlight(dir: string): void {
+  try {
+    fs.rmSync(inFlightPath(dir), { force: true })
+  } catch {
+    // Best effort, as above.
+  }
+}
+
+/** A stop that confirmed the end of a daemon removes the in-flight record that names that pid, so the next daemon counts no strike for a death it was asked to die; a record naming any other pid is left alone. */
+export function clearInFlightOf(dir: string, pids: readonly number[]): void {
+  if (pids.length === 0) return
+  try {
+    const parsed = JSON.parse(readBoundedWorkerStateText(inFlightPath(dir))) as Record<string, unknown>
+    if (typeof parsed['pid'] === 'number' && pids.includes(parsed['pid'])) clearInFlight(dir)
+  } catch {
+    // No record, or an unreadable one that recoverInFlight clears itself.
+  }
+}
+
+/** At daemon start: a record left by a daemon that is no longer alive means it died inside that file. Count a strike for that path and content; the second strike sets the file aside and names it in the worker log. A record whose pid is alive belongs to a running daemon and is left alone. */
+export function recoverInFlight(dir: string): void {
+  let record: { pid: number; path: string; sha: string }
+  try {
+    const parsed = JSON.parse(readBoundedWorkerStateText(inFlightPath(dir))) as Record<string, unknown>
+    if (typeof parsed['pid'] !== 'number' || typeof parsed['path'] !== 'string' || typeof parsed['sha'] !== 'string') {
+      clearInFlight(dir)
+      return
+    }
+    record = { pid: parsed['pid'], path: parsed['path'], sha: parsed['sha'] }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') clearInFlight(dir)
+    return
+  }
+  if (record.pid === process.pid || pidAlive(record.pid)) return
+  const table = readSetAside(dir)
+  const prev = table[record.path]
+  const strikes = prev !== undefined && prev.sha === record.sha ? prev.strikes + 1 : 1
+  const setAside = strikes >= SET_ASIDE_AFTER_STRIKES
+  table[record.path] = { sha: record.sha, strikes, setAside, skipped: setAside && prev?.setAside === true ? prev.skipped : 0 }
+  writeSetAside(dir, table)
+  clearInFlight(dir)
+  if (setAside) {
+    appendWorkerErrorLog(dir, `set aside ${record.path}: ${strikes} daemons died while indexing it with this content; it is retried when its content changes`)
+  }
+}
+
 /** Read the serialized handoff state for a retiring RSS-limited worker. */
 export function readWorkerRssHandoffState(dir: string): unknown {
   return JSON.parse(readBoundedWorkerStateText(path.join(dir, 'worker-rss-handoff.json')))
@@ -342,6 +482,14 @@ export function isWorkerRunning(dir: string = dataDir()): boolean {
     default:
       return assertNever(lease)
   }
+}
+
+/** Could a worker still run for `dir` by pid identity, not heartbeat? Unreadable identity counts. */
+export function workerIdentityUnsettled(dir: string = dataDir()): boolean {
+  const pid = readPidFile(dir)
+  if (pid === null) return false
+  const identity = judgeDaemonIdentity(pid, {}, readInstallIdOrNull(dir))
+  return identity === 'ours' || identity === 'unknown'
 }
 
 /** Absolute path to the auto-heal rate-limit marker for `dir`. */
@@ -463,6 +611,7 @@ export async function stopWorkerAndStraysDetailed(dir: string = dataDir(), expec
     ...(residents.notTried ?? []),
     ...(residents.unconfirmed ?? []),
   ]
+  clearInFlightOf(dir, residents.retired)
   const confirmedGone = primary.stopped || residents.retired.length > 0
   const clean = residents.unreadable === undefined && unresolved.length === 0
   return {
@@ -602,6 +751,7 @@ export function stopWorkerDetailed(dir: string = dataDir(), expectedPid?: number
       // best-effort cleanup
     }
   }
+  if (outcome === 'ended') clearInFlightOf(dir, [pid])
   return { stopped: outcome === 'ended', leftRunning: null }
 }
 
@@ -794,7 +944,7 @@ export function retireDisplacedWorker(dir: string, opts: DisplacedRetireOptions 
     if (cmd === null || !isThisInstallWorker(cmd)) continue
     // The query above can take seconds on a cold machine, and the OS may have reused the pid since: signal only what a second read, taken right before, still shows as this install's daemon.
     const latest = lineOf(holder)
-    if (latest !== null && isThisInstallWorker(latest)) terminateProcessTree(holder, false)
+    if (latest !== null && isThisInstallWorker(latest) && terminateProcessTree(holder, false)) clearInFlightOf(dir, [holder])
   }
 }
 

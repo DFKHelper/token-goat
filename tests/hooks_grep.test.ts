@@ -127,6 +127,15 @@ describe('postGrepHandler content-mode path folding', () => {
     expect(result.updatedOutput).toContain('  20: const key = "[REDACTED:aws_access_key]" // 20')
   })
 
+  it('keeps a call written on a code line in the folded result it hands the model', () => {
+    const lines: string[] = []
+    for (let i = 1; i <= 20; i++) lines.push(`${FOLD_PATH}:${i}:const token = stripped.slice(0, -1)`)
+    const result = postGrepHandler(contentEvent(lines.join('\n')))
+    expect(result.hookType).toBe('rewriteOutput')
+    if (result.hookType !== 'rewriteOutput') return
+    expect(result.updatedOutput).toContain('  20: const token = stripped.slice(0, -1)')
+  })
+
   it('records a grep:fold stat with the correct UTF-8 byte delta, including a non-ASCII match line', () => {
     // A CJK line inflates String.length vs UTF-8 byte length differently, so this would fail under a `.length`-based (rather than Buffer.byteLength-based) delta calculation.
     const lines: string[] = []

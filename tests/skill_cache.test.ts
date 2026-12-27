@@ -88,7 +88,6 @@ import {
   isCompactStale,
   formatAge,
   hasSessionOutput,
-  getCompactAnySession,
   getCompactAnySessionSync,
   pruneSkillOutputs,
   sessionOutputBodyBytes,
@@ -139,7 +138,8 @@ describe('contentHash', () => {
 
 describe('outputIdFor', () => {
   it('builds filesystem-safe ID', () => {
-    const id = outputIdFor('sess123456789012345', 'myskill', 'abc123')
+    // A 16-character id keeps its own characters as the fragment; longer ids are keyed by digest (see the collision row below).
+    const id = outputIdFor('sess123456789012', 'myskill', 'abc123')
     expect(id).toMatch(/^sess123456789012-myskill-abc123$/)
   })
 
@@ -851,20 +851,40 @@ describe('hasSessionOutput', () => {
   })
 })
 
-describe('getCompactAnySession / getCompactAnySessionSync', () => {
+describe('extractChecklistSection cuts on a character boundary', () => {
+  it('does not leave a lone high surrogate when the 2000-character cap falls inside an emoji', () => {
+    // The emoji is two UTF-16 code units at indexes 1998-1999; the cap cuts at index 1999, between them.
+    const body = `## Checklist\n${'x'.repeat(1998)}\u{1F600}${'y'.repeat(10)}\n`
+    const section = extractChecklistSection(body)
+    expect(section).not.toBeNull()
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(section!)).toBe(false)
+    expect(section!.endsWith('…')).toBe(true)
+  })
+})
+
+describe('session fragment keeps sessions with a shared 16-character beginning apart', () => {
+  it('does not report a skill loaded by one long session as loaded by another that shares its first 16 characters', async () => {
+    await storeOutput('session-analysis-alpha', 'shared', 'Body A')
+    expect(await hasSessionOutput('session-analysis-alpha', 'shared')).toBe(true)
+    expect(await hasSessionOutput('session-analysis-beta', 'shared')).toBe(false)
+    const alphaSkills = await listSkills('session-analysis-alpha')
+    expect(alphaSkills.map((s) => s.name)).toEqual(['shared'])
+    expect(await listSkills('session-analysis-beta')).toEqual([])
+  })
+})
+
+describe('getCompactAnySessionSync', () => {
   it('finds a compact stored by a different session', async () => {
     await storeCompact('otherSession1234', 'myskill', 'Cross-session compact')
-    expect(await getCompactAnySession('myskill')).toContain('Cross-session compact')
     expect(getCompactAnySessionSync('myskill')).toContain('Cross-session compact')
   })
 
   it('does not substring-match a differently-named skill whose sanitized name is a hyphen-bounded suffix of this one (fail-on-buggy: filename.includes(name) let "loop" match a stored "ralph-loop" compact)', async () => {
     await storeCompact('sessionABC12345', 'ralph-loop', 'Compact for ralph-loop')
 
-    expect(await getCompactAnySession('loop')).toBeNull()
     expect(getCompactAnySessionSync('loop')).toBeNull()
     // sanity: the actual name still resolves
-    expect(await getCompactAnySession('ralph-loop')).toContain('Compact for ralph-loop')
+    expect(getCompactAnySessionSync('ralph-loop')).toContain('Compact for ralph-loop')
   })
 })
 

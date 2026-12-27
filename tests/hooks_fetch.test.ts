@@ -32,6 +32,7 @@ import { getWebOutput, getWebOutputRaw } from '../src/web_cache.js';
 import { clearModuleCaches } from '../src/reset.js';
 import { recordStat } from '../src/stats.js';
 import { getWebFetchCacheId, markCompacted } from '../src/session.js';
+import { loadSessionState, saveSessionState } from '../src/session_store.js';
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js';
 
 beforeEach(() => {
@@ -1309,6 +1310,16 @@ describe('a repeat fetch is refused only within the session and compaction epoch
     await seed('scope-compact-session');
     markCompacted(Date.now() + 1000);
     expect(repeat('scope-compact-session').hookType).toBe('pass');
+  });
+
+  it('allows the same URL and prompt after a compaction once the state has been saved and read back from disk', async () => {
+    await seed('scope-compact-saved-session');
+    saveSessionState('scope-compact-saved-session');
+    markCompacted(Date.now() + 1000);
+    saveSessionState('scope-compact-saved-session');
+    clearModuleCaches();
+    loadSessionState('scope-compact-saved-session');
+    expect(repeat('scope-compact-saved-session').hookType).toBe('pass');
   });
 
   it('allows a repeat after an error result, and does not store the error page for the next fetch', async () => {

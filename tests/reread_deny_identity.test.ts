@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HookEvent } from '../src/hook_registry.js'
 import { invalidateConfigCache } from '../src/config.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { getGlobalDb } from '../src/stats.js'

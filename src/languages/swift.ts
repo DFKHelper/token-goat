@@ -14,6 +14,7 @@ import {
   makeLineSymbol,
 } from './common.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
+import { pushAll } from '../util.js'
 
 const SWIFT_STRIP: StripStringOpts = { swiftInterpolation: true }
 
@@ -185,7 +186,7 @@ function inlineSwiftMembers(line: string, code: string, segs: readonly BodySegme
       members.push(typeSym)
       if (brace !== -1) {
         const inner = inlineSwiftMembers(line, code, bodySegments(code, brace + 1), name, filePath, lineNum, level + 1)
-        members.push(...inner.members)
+        pushAll(members, inner.members)
         if (seg.open) opens.push({ sym: typeSym, level, isType: true }, ...inner.opens)
       }
       continue
@@ -194,7 +195,7 @@ function inlineSwiftMembers(line: string, code: string, segs: readonly BodySegme
     const found = am
       ? [makeLineSymbol(filePath, unquoteIdent(am[2] ?? ''), am[1] === 'macro' ? 'macro' : 'type', lineNum, text, parent)]
       : memberSymbols(text, parent, text, { filePath, lineNum })
-    members.push(...found)
+    pushAll(members, found)
     if (seg.open && found.length > 0) opens.push({ sym: found[found.length - 1]!, level, isType: false })
   }
   return { members, opens }
@@ -219,7 +220,7 @@ export function extractSwift(
 
   /** Emit whichever member declaration `text` holds, if any, as the first declaration on line `lineNum`. */
   function pushMembers(text: string, parent: string | undefined, lineNum: number, sig: string): void {
-    symbols.push(...memberSymbols(text, parent, sig, { filePath, lineNum, lines }))
+    pushAll(symbols, memberSymbols(text, parent, sig, { filePath, lineNum, lines }))
   }
 
   for (let i = 0; i < lines.length; i++) {
@@ -298,9 +299,9 @@ export function extractSwift(
     const lineOpens: OpenMember[] = []
     const queueMembers = (segs: readonly BodySegment[], parent: string | undefined, bodyDepth: number): void => {
       const { members, opens } = inlineSwiftMembers(line, braceLine, segs, parent, filePath, lineNum)
-      symbols.push(...members)
+      pushAll(symbols, members)
       for (const m of members) settled.add(m)
-      lineOpens.push(...openMembersOf(opens, bodyDepth))
+      pushAll(lineOpens, openMembersOf(opens, bodyDepth))
       for (const o of opens) {
         if (!o.isType) continue
         const enclosing = typeStack[typeStack.length - 1]
@@ -331,7 +332,7 @@ export function extractSwift(
       }
     }
     openMembers = endOpenMembers(symbols, settled, openMembers, braceDepth, lineNum, lines)
-    openMembers.push(...lineOpens)
+    pushAll(openMembers, lineOpens)
     // Pop finished type frames. A frame only pops once its own opening brace has actually been entered (bodyEntered) -- this guards a type whose header spans multiple lines (Allman- style `struct Foo` / `{`, or a multi-line `where` clause), where braceDepth still equals the frame's start depth on the header line itself. Every Swift type declaration requires a `{ }` body (unlike Kotlin's brace-less primary-constructor-only data class), so no separate "pending pop" tracking is needed here.
     while (typeStack.length > 0) {
       const top = typeStack[typeStack.length - 1]!

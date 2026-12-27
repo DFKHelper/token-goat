@@ -1,6 +1,5 @@
 /** Tree-sitter symbol extractors for typed and compiled languages (TS/JS, Python, Go, Rust, Ruby, Java, C/C++). */
 
-import { SYMBOL_BODY_CHAR_CAP as MAX_SYMBOL_BODY_CHARS } from './constants.js'
 import { precedingDocComment, type DocCommentStyle } from './doc_comment.js'
 import type {
   TsNode,
@@ -10,6 +9,7 @@ import type {
   TsTypeImportBinding,
 } from './parser_ts_types.js'
 import type { SymbolEntry } from './parser_types.js'
+import { fanOutElidesBodies } from './constants.js'
 // TS/JS node types that name a top-level or nested definition, mapped to the `kind` stored in the index.
 const TSJS_KIND_BY_TYPE: ReadonlyMap<string, string> = new Map([
   ['function_declaration', 'function'],
@@ -153,10 +153,6 @@ function makeSymbol(
   }
 }
 
-// One declaration node can name hundreds of symbols, and each of them would otherwise store the whole declaration's text. `const [v0, ..., v899] = source` turned a 4.4 KB line into 3.9 MB of stored bodies, roughly 900x, and Go's `var v0, ..., v599 = ...` does the same thing -- the same quadratic growth MAX_SYMBOL_BODY_CHARS bounds for a single oversized row, spread across many small rows instead so no individual row ever trips that cap. Elide the bodies once the declaration's total contribution would pass the same cap. Elided means the empty string, not a truncated copy, because resolveBody re-slices an empty body from the file at read time -- so `read` still serves the whole declaration.
-function fanOutElidesBodies(nameCount: number, declarationChars: number): boolean {
-  return nameCount > 1 && nameCount * declarationChars > MAX_SYMBOL_BODY_CHARS
-}
 
 // Collect the bound local identifiers from a destructuring pattern node (object_pattern / array_pattern, including nested patterns, rest elements, defaults, and renames). A renamed key (`{ a: b }`) binds the value `b`; the key `a` is a property_identifier and is intentionally skipped.
 function collectPatternBindings(node: TsNode): string[] {
@@ -988,9 +984,11 @@ function extractSimpleSymbols(
       const found = nameFor(node)
       // One node may name several things (a C typedef with several declarators); each name gets its own symbol.
       const names: readonly (string | null)[] = typeof found === 'object' && found !== null ? found : [found]
+      const elideBodies = names.length > 1 && fanOutElidesBodies(names.length, widenToDeclaration(node).text.length)
       for (const name of names) {
         if (name !== null && name !== '') {
-          const sym = makeSymbol(filePath, name, kind, node, lines, style)
+          const made = makeSymbol(filePath, name, kind, node, lines, style)
+          const sym = elideBodies ? { ...made, body: '' } : made
           const parent = parentFor === undefined ? '' : parentFor(node)
           out.push(parent !== '' ? { ...sym, parent } : sym)
         }

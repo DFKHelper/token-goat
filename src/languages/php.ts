@@ -11,6 +11,7 @@ import {
   makeLineSymbol,
 } from './common.js'
 import { bodyResumeAt, bodySegments, endOpenMember, type BodySegment, type OpenMember } from './body_segments.js'
+import { pushAll } from '../util.js'
 
 // PHP keywords are case-insensitive (PHP Manual, "Language Reference" > "Classes and Objects" > "The Basics", and "Functions" > "User-defined functions"), so `Class Repo`, `Public Function run()` and `Var $x` are legal and still turn up in older code. Matching them case-sensitively dropped the entire declaration, and with it every member the class context would have scoped. Each matcher below therefore carries `i`, which changes only the literal keywords: every capture here is `[A-Za-z_]`/`[\w\\]`/`[^'"]`, already case-agnostic, so a name is still indexed with the exact case the source wrote it in.
 const NAMESPACE_RE = /^namespace\s+([\w\\]+)\s*;/i
@@ -360,7 +361,7 @@ function extractPhpInternal(
     return open
   }
   const flushMembers = (): void => {
-    symbols.push(...lineMembers)
+    pushAll(symbols, lineMembers)
     lineMembers = []
   }
 
@@ -593,7 +594,7 @@ function extractPhpInternal(
   }
   if (evalDepth === 0) {
     const evalSymbols = extractPhpEvalSymbols(codeLines, lines, filePath)
-    spannedSymbols.push(...evalSymbols)
+    pushAll(spannedSymbols, evalSymbols)
     for (const symbol of evalSymbols) spannedSettled.add(symbol)
   }
   return { symbols: spannedSymbols, imports, settled: spannedSettled }

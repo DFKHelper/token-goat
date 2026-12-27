@@ -290,7 +290,9 @@ function parseOpenBooking(raw: unknown): OpenBooking | undefined {
   const o = raw as Record<string, unknown>
   if (typeof o['at'] !== 'number' || typeof o['full'] !== 'boolean' || !isBookingStatus(o['status'])) return undefined
   const prior = o['priorLastFullReadAt']
-  return { at: o['at'], status: o['status'], full: o['full'], ...(typeof prior === 'number' ? { priorLastFullReadAt: prior } : {}) }
+  const range = o['range']
+  const window = Array.isArray(range) && range.length === 2 && typeof range[0] === 'number' && typeof range[1] === 'number' ? ([range[0], range[1]] as const) : undefined
+  return { at: o['at'], status: o['status'], full: o['full'], ...(typeof prior === 'number' ? { priorLastFullReadAt: prior } : {}), ...(window !== undefined ? { range: window } : {}) }
 }
 
 /** Parse one entry from a Python-format `files` dict value into a {@link FileEntry}. Returns null for any malformed entry so the caller can skip it safely. Python fields: rel_or_abs (string), read_count (int), last_read_ts (float seconds), read_size (bytes), last_edit_ts (float seconds, may be absent). The dict key itself is used as the path fallback when rel_or_abs is missing. */
@@ -465,7 +467,8 @@ const BOOKING_RANK: Record<OpenBooking['status'], number> = { open: 0, delivered
 function pickOpenBooking(a: OpenBooking | undefined, b: OpenBooking | undefined): OpenBooking | undefined {
   if (a === undefined || b === undefined) return a ?? b
   if (a.at !== b.at) return a.at > b.at ? a : b
-  return BOOKING_RANK[b.status] > BOOKING_RANK[a.status] ? b : a
+  if (BOOKING_RANK[b.status] !== BOOKING_RANK[a.status]) return BOOKING_RANK[b.status] > BOOKING_RANK[a.status] ? b : a
+  return a.range === undefined && b.range !== undefined ? b : a
 }
 
 /** The in-process takeback delta is the one FileEntry field that must never reach disk; the merge has already applied it. */
@@ -689,6 +692,14 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   const memServed = (mem.compactedAt ?? 0) === compactedAt ? (mem.fileServedOutputs ?? []) : []
   const rawDiskCliReads = (disk.compactedAt ?? 0) === compactedAt ? (disk.cliReads ?? []) : []
   const memCliReads = (mem.compactedAt ?? 0) === compactedAt ? (mem.cliReads ?? []) : []
+  // A WebFetch recorded before the winning compaction is out of context: filter it by epoch as cliReads is.
+  const rawDiskWebFetches = (disk.compactedAt ?? 0) === compactedAt ? disk.webFetches : []
+  const memWebFetches = (mem.compactedAt ?? 0) === compactedAt ? mem.webFetches : []
+  // Screenshot and Tab Context records from before the winning compaction are out of context.
+  const diskSeenImages = (disk.compactedAt ?? 0) === compactedAt ? (disk.seenImageHashes ?? []) : []
+  const memSeenImages = (mem.compactedAt ?? 0) === compactedAt ? (mem.seenImageHashes ?? []) : []
+  const diskTabContext = (disk.compactedAt ?? 0) === compactedAt ? disk.lastTabContextDigest : undefined
+  const memTabContext = (mem.compactedAt ?? 0) === compactedAt ? mem.lastTabContextDigest : undefined
   // One verification run per command, the later of the two when both processes saw it, oldest first and capped at MAX_VERIFICATION_RUNS; empty is omitted from the blob like the other optional lists.
   const latestRuns = new Map<string, VerificationRun>()
   for (const run of [...(disk.verificationRuns ?? []), ...(mem.verificationRuns ?? [])]) {
@@ -726,7 +737,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     files: Array.from(byPath.values()),
     hintsShown: Array.from(hintsByScope.values()),
     scheduledPromptCounts: mergeMaxNumberPairs(disk.scheduledPromptCounts ?? [], mem.scheduledPromptCounts ?? []),
-    webFetches: mergePairs(disk.webFetches, mem.webFetches, _pairsAtLoad.webFetches),
+    webFetches: mergePairs(rawDiskWebFetches, memWebFetches, _pairsAtLoad.webFetches),
     bashOutputs: mergePairs(disk.bashOutputs, mem.bashOutputs, _pairsAtLoad.bashOutputs),
     curlDownloads: mergeCurlDownloads(disk.curlDownloads, mem.curlDownloads),
     fileLineRanges,
@@ -743,14 +754,14 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     globQueries: mergePairs(disk.globQueries ?? [], mem.globQueries ?? [], _pairsAtLoad.globQueries),
     outstandingAgentSpawns: mergeOutstandingAgentSpawns(disk.outstandingAgentSpawns ?? [], mem.outstandingAgentSpawns ?? []),
     // An accumulating collection, so union rather than pick a winner: two hook processes can each see a screenshot the other never did. Disk first, then mem, so the order stays oldest-to-newest and the cap evicts the oldest -- the same policy recordSeenImage applies in memory, applied again here because a union of two capped lists can exceed the cap.
-    seenImageHashes: mergeSeenImageHashes(disk.seenImageHashes ?? [], mem.seenImageHashes ?? []),
+    seenImageHashes: mergeSeenImageHashes(diskSeenImages, memSeenImages),
     ...(mergedTasks !== undefined ? { tasks: mergedTasks } : {}),
     ...(verificationRuns.length > 0 ? { verificationRuns } : {}),
     // Last-seen scalar, not an accumulating collection: prefer mem's value (this process's freshest observation) over disk's, since a newer write always supersedes an older one.
-    ...(mem.lastTabContextDigest !== undefined
-      ? { lastTabContextDigest: mem.lastTabContextDigest }
-      : disk.lastTabContextDigest !== undefined
-        ? { lastTabContextDigest: disk.lastTabContextDigest }
+    ...(memTabContext !== undefined
+      ? { lastTabContextDigest: memTabContext }
+      : diskTabContext !== undefined
+        ? { lastTabContextDigest: diskTabContext }
         : {}),
     // Prefer the value already on disk: it marks the original creation time, and must never be bumped forward to the merge's "now". `mem` never carries one (it is not tracked in memory), so this is really "keep whatever disk has".
     ...(disk.created_ts !== undefined

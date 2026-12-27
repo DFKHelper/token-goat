@@ -163,7 +163,7 @@ export function readPendingDirtyPathsStrict(dir: string, io: DirtyQueueReadIo = 
       if (isEnoent(err)) continue
       throw err
     }
-    paths.push(...parseDirtyQueueLines(raw))
+    for (const p of parseDirtyQueueLines(raw)) paths.push(p)
   }
   return paths
 }

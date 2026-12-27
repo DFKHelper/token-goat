@@ -254,8 +254,9 @@ function describeContentNamedInToolRoot(id: string): string | null {
 class RootNotAllowedError extends Error {}
 
 /** Refuse a resolved root that the operator has not allowed. This check used to live inside {@link confineTargets}, which meant two things it should not have. Four tools -- `semantic`, `index_status`, `map` and `changed` -- resolve a caller-supplied root but read no individual file path, so they never call that function and were never checked at all: naming any directory on the machine returned its file inventory, headline symbols, indexed content chunks, or changed symbols and diff hunks, straight past the allowlist. And `confineTargets` returns early when `confine_reads_to_project_root` is off, so turning off the traversal guard silently voided the root allowlist for the other thirteen tools too, even though they are separate operator policies answering separate questions. Sitting on the one function that resolves a caller's root instead means a tool is covered by construction rather than by remembering, and the allowlist holds whatever the traversal guard is set to. Deliberately loadConfig() with NO argument -- the server's own config, never the caller-chosen root's -- which is the exact INVERSE of what mcp_server_confine_reads_config_scoping.test.ts pins for `confine_reads_to_project_root`. That is intentional: `confine_reads_to_project_root` is a workspace's policy about ITSELF, so it must be read from that workspace, while `allowed_roots` is the operator's policy about WHICH workspaces may be named at all, so reading it from the resolved root would let the root being restricted supply the setting that restricts it -- a repo could ship a project config listing itself and the allowlist would authorise the very root it exists to reject. */
-/** Standard user skill directories, prompt assets, and transcript storage that token-goat permits for cross-workspace inspections. The two Claude Code entries hang off {@link claudeConfigDir}, which is `CLAUDE_CONFIG_DIR` when set and `<home>/.claude` otherwise, because that is how Claude Code itself resolves its config home: a user who relocates it keeps skills and transcripts there and nowhere else, so a hardcoded `~/.claude` named a tree the product no longer writes and these tools refused the only copy that exists. The relocated pair REPLACES the home-relative pair rather than joining it -- this is an allowlist on a confinement boundary, and the narrower set is the correct one when the wider one admits a directory Claude Code does not use; with the variable unset the two are the same path anyway. Always the named CHILDREN of the config home, never the config home itself: `CLAUDE_CONFIG_DIR=C:/` must grant `C:/skills` and `C:/projects`, not the whole drive. */
-function getStandardAuxiliaryRoots(targetPath?: string): string[] {
+/** Fixed user folders (skills, projects, sessions, editor storage) allowed without an allowlist entry. */
+function getStandardAuxiliaryRoots(): string[] {
+  // Only named children of the config home: CLAUDE_CONFIG_DIR=C:/ must grant C:/skills, not the drive.
   const home = os.homedir()
   const claudeHome = claudeConfigDir(home)
   const roots: string[] = [
@@ -276,21 +277,26 @@ function getStandardAuxiliaryRoots(targetPath?: string): string[] {
     path.join(home, '.config', 'Code - Insiders', 'User', 'workspaceStorage'),
     path.join(home, '.config', 'Cursor', 'User', 'workspaceStorage'),
   )
-  if (targetPath) {
-    const norm = normalizePath(targetPath)
-    const promptIdx = norm.toLowerCase().indexOf('/resources/app/extensions/')
-    if (promptIdx !== -1) {
-      roots.push(norm.slice(0, promptIdx + '/resources/app/extensions/'.length))
-    }
-  }
   return roots
+}
+
+/** Editor extension folder beside the running executable, by real path; empty when the folder is absent. */
+function editorAssetRoots(): string[] {
+  const folder = path.join(path.dirname(process.execPath), 'resources', 'app', 'extensions')
+  try {
+    if (!fs.statSync(folder).isDirectory()) return []
+  } catch {
+    return []
+  }
+  const real = realPathForContainment(folder)
+  return real === null ? [] : [real]
 }
 
 function assertRootAllowed(resolvedRoot: string): void {
   const allowedRoots = loadConfig().mcp.allowed_roots
   if (allowedRoots.length === 0) return
   if (allowedRoots.some((allowed) => checkWithinProjectRoot(resolvedRoot, allowed).inside)) return
-  if (getStandardAuxiliaryRoots(resolvedRoot).some((aux) => checkWithinProjectRoot(resolvedRoot, aux).inside)) return
+  if (getStandardAuxiliaryRoots().some((aux) => checkWithinProjectRoot(resolvedRoot, aux).inside)) return
   throw new RootNotAllowedError(
     `refused: ${echoedValue(resolvedRoot)} is not inside any root listed in mcp.allowed_roots. ` +
       'A caller-supplied projectRoot is untrusted input, so this deployment pins which roots may be named; ' +
@@ -436,7 +442,7 @@ function confineTargets(targets: readonly string[], resolvedRoot: string, splitC
           }
         }
         if (!check.inside) {
-          for (const aux of getStandardAuxiliaryRoots(file)) {
+          for (const aux of [...getStandardAuxiliaryRoots(), ...editorAssetRoots()]) {
             const auxCheck = checkWithinProjectRoot(file, aux, resolvedRoot)
             if (auxCheck.inside) {
               check = auxCheck

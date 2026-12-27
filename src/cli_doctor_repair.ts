@@ -64,7 +64,7 @@ export function repairBlocker(key: string, effectiveCfg: Config, projectInfo: Re
 async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]; notices: string[]; errors: string[] }> {
   const { retireStrayResidents, unreadableNotice, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
   const { sweepInstallId } = await import('./resident_process.js')
-  const { readPidFile, daemonEntryScript } = await import('./worker_lifecycle.js')
+  const { clearInFlightOf, readPidFile, daemonEntryScript } = await import('./worker_lifecycle.js')
   const { serverStatusSweep } = await import('./hook_client.js')
   const { serverKeyPath } = await import('./hook_ipc.js')
   const { readAllProcesses } = await import('./cli_doctor_process.js')
@@ -94,6 +94,7 @@ async function retireStraysKeepingLive(dir: string): Promise<{ repairs: string[]
   // No key at the start: a hook server exits alone. Unsettled: a slot may hide one. Either way none is ended then.
   const kinds = sweep.conclusive && keyAtStart ? UPGRADE_RESIDENT_KINDS : UPGRADE_RESIDENT_KINDS.filter((kind) => kind !== 'hook-server')
   const report = await retireStrayResidents({ kinds, skip: [...live.keys()], installId: id.installId, pidFileWorker: () => readPidFile(dir), candidates })
+  clearInFlightOf(dir, report.retired)
   const notTried = report.notTried ?? []
   const repairs = report.retired.map((pid) => `Ended stray token-goat background process pid ${pid}; no pid file or live hook server names it.`)
   const notices = [...live].map(([pid, label]) => `Kept live: ${label}, pid ${pid}.`)

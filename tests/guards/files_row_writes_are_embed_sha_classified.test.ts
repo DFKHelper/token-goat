@@ -93,6 +93,13 @@ const CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'db.ts::UPDATE files SET embed_sha = NULL WHERE embed_sha ',
+    {
+      bucket: 'deliberately-clears-embed-sha',
+      reason: 'Runs once when an index that lost its chunk_vectors table is reopened with sqlite-vec loaded: every stamp claims vectors that no longer exist, so each is cleared and the files are queued to be embedded again.',
+    },
+  ],
+  [
     'db.ts::UPDATE files SET embed_sha = NULL WHERE path = ?',
     {
       bucket: 'deliberately-clears-embed-sha',
