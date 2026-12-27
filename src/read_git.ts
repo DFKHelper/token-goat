@@ -899,10 +899,12 @@ function parseLogDashLOutput(stdout: string): LogEntry[] {
 }
 
 // The line range `match` had at `ref`, read from that revision's own text. `log -L` traces history from `ref`, so the range must be where the symbol sat there, not where the index places it now.
-function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string): { lineStart: number; lineEnd: number } | { error: string } {
+function symbolLinesAtRevision(match: SymbolEntry, ref: string, cwd: string, command: 'log' | 'diff'): { lineStart: number; lineEnd: number } | { error: string } {
   const rel = path.relative(realSpelling(cwd), realSpelling(match.filePath)).split(path.sep).join('/')
   const shown = displaySafeText(match.name)
   const show = runGit(['show', `${ref}:./${rel}`], { cwd })
+  // Outside a repository no revision holds any file: name the repository, not a file that is missing at that revision.
+  if (show.exitCode !== 0 && /not a git repository/i.test(show.stderr)) return { error: `git ${command} failed: not a git repository` }
   if (show.exitCode !== 0) return { error: `${echoedValue(match.filePath)} does not exist at ${echoedValue(ref)}` }
   const symbols = parseSymbolsAsIndexed(show.stdout, match.filePath, detectLanguage(match.filePath))
   if (symbols.length === 0) {
@@ -927,7 +929,7 @@ function rangeNewSide(ref: string | undefined): string | undefined {
 function diffSpan(match: SymbolEntry, ref: string | undefined, cwd: string): { lineStart: number; lineEnd: number } | { error: string } {
   const side = rangeNewSide(ref)
   if (side === undefined) return { lineStart: match.lineStart, lineEnd: match.lineEnd }
-  return symbolLinesAtRevision(match, side, cwd)
+  return symbolLinesAtRevision(match, side, cwd, 'diff')
 }
 
 // Prints a failure as a token-goat error and returns the exit code it sets.
@@ -950,7 +952,7 @@ export function runLog(opts: LogOptions): number {
   let span = { lineStart: match.lineStart, lineEnd: match.lineEnd }
   if (!fileScoped) {
     // With no ref git reads the lines against HEAD, so the edited file's lines are mapped to HEAD first.
-    const atRef = symbolLinesAtRevision(match, opts.ref !== undefined ? rangeNewSide(opts.ref) ?? opts.ref : 'HEAD', cwd)
+    const atRef = symbolLinesAtRevision(match, opts.ref !== undefined ? rangeNewSide(opts.ref) ?? opts.ref : 'HEAD', cwd, 'log')
     if ('error' in atRef) {
       return reportCommandError(atRef.error)
     }

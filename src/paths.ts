@@ -7,6 +7,7 @@ import { neutralizeOutsideFences, neutralizeSpokenMarkers } from './injection_sc
 /** Top-level names token-goat writes under its data root or home root (`dataDir()`, `tokenGoatHome()`), plus the `native` hook targets. `uninstall --purge` deletes only these from a root a variable names. A path helper that writes a new top-level name adds it here: tests/purge.test.ts scans src for literal joins and checks a producer table for the names joined through a variable. */
 export const KNOWN_DATA_NAMES: ReadonlySet<string> = new Set([
   'projects',
+  'nb_strip',
   'global.db',
   'models',
   'update_check.json',

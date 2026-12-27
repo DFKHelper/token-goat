@@ -318,6 +318,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `token-goat log`, and `diff` with a revision range, run outside a git repository, say "not a git repository" again instead of claiming the file does not exist at that revision; a file truly missing at the revision inside a repository still gets the "does not exist at" message.
+- `uninstall --purge` removes the `nb_strip` folder of stripped notebook copies from a data root a variable names, as it does the other folders token-goat writes there; files that are not token-goat's are still kept.
 - A whole-file Write over lines this session wrote itself is no longer refused as dropping unseen lines after a ranged Read of that file; a Write is still refused when something else changed the file since, after a compaction, and for an agent that never saw the file.
 - A screenshot shown again moves to the newest place in the list of seen pictures even when another process saved the list in between, and the list keeps the order on disk when this process showed no picture.
 - A subagent's cached WebSearch and MCP results are kept apart from the main thread's, so one is no longer refused a repeat it never made; a write to an MCP server still ends every agent's stored results for it.

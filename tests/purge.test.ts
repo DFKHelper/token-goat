@@ -171,7 +171,7 @@ describe('purgeDataDirectories with a root from a variable', () => {
 
   it('removes every top-level name token-goat writes and keeps only the user file beside them', () => {
     const { data } = variableRoots()
-    const dirs = new Set(['projects', 'models', 'cache', 'recovery_pairs', 'web_cache', 'vscode-dedupe', 'queue', 'probe', 'sessions', 'session_snapshots', 'ocr-cache', 'image_shrink_cache', 'bash_repair', 'native', 'bash_outputs', 'web_outputs', 'content', 'doc_compacts'])
+    const dirs = new Set(['projects', 'nb_strip', 'models', 'cache', 'recovery_pairs', 'web_cache', 'vscode-dedupe', 'queue', 'probe', 'sessions', 'session_snapshots', 'ocr-cache', 'image_shrink_cache', 'bash_repair', 'native', 'bash_outputs', 'web_outputs', 'content', 'doc_compacts'])
     for (const name of KNOWN_DATA_NAMES) {
       if (dirs.has(name)) seed(path.join(data, name), 'x.txt', 1)
       else seed(data, name, 1)
