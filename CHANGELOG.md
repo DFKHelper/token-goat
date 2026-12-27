@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `log` without a ref now maps the function's lines to `HEAD` before asking git, as it already did for an explicit ref, so lines you inserted and have not committed no longer show another function's history; a function that is not in `HEAD` yet is reported as such.
+- `section "doc.md::A,B"` now counts a section as shown only when its text was printed: a heading that matched twice prints only its list of matches, so a section inside it prints its own text instead of "already included".
+- `yaml-query`, `config-get` and the other YAML readers now read a file that holds a type tag such as `port: !!int "8080"`; a file that is not valid YAML still fails.
 - A deny rule with a bracket whose range runs backwards (`Read(app/[user-id]/.env)`, a Next.js folder name) no longer refuses every read: the backwards range is dropped as the `ignore` package does, so the rule still refuses the files it matches and a rule that cannot be compiled at all still refuses everything.
 - `conflicts` on a folder now skips a file a deny rule covers and says on stderr how many it left out, where it used to stop with exit 1 at the first one; a file named on the command line is still refused.
 - `openapi-op --json` and `openapi-outline --json` now hide secret-shaped values the way `json-query` does; every other `--json` branch of the structured-data commands already did, and a test now pins each.

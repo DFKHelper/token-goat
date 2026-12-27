@@ -426,7 +426,12 @@ export function parseYamlDocument(text: string): unknown {
 
 /** The same document with every scalar kept as the text it was written as (`2.0` stays `2.0`, `~` stays `~`), for printing one value back the way the file spells it. */
 export function parseYamlDocumentAsWritten(text: string): unknown {
-  return loadYamlDocument(text, { schema: FAILSAFE_SCHEMA })
+  try {
+    return loadYamlDocument(text, { schema: FAILSAFE_SCHEMA })
+  } catch {
+    // The as-written load rejects a type tag (`!!int "8080"`); the typed load keeps the values, and a file that is not YAML still throws from it.
+    return loadYamlDocument(text)
+  }
 }
 
 function loadYamlDocument(text: string, options?: LoadOptions): unknown {
@@ -443,7 +448,12 @@ function selectYamlDocuments(docs: unknown[]): unknown {
 /** Like `parseYamlDocument`, but an integer too large for a JS number keeps the digits the file wrote. */
 export function parseYamlDocumentKeepingIntegers(text: string): unknown {
   const plain = loadAllYaml(text).map((doc) => resolveYamlMergeKeys(doc))
-  const written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+  let written: unknown[] = []
+  try {
+    written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+  } catch {
+    // The as-written load rejects a type tag, so the first load's values stand and no large integer keeps its digits.
+  }
   return selectYamlDocuments(plain.map((doc, i) => keepYamlLargeIntegers(doc, written[i], new WeakSet<object>())))
 }
 

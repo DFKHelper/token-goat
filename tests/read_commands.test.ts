@@ -7175,11 +7175,11 @@ describe('read_commands', () => {
     }
 
     it('shows the symbol\'s scoped history', () => {
-      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '' }
+      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '', parent: '' }
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       mockQuerySymbols.mockReturnValue([sym as any])
-      mockRunGit.mockReturnValue({ unfinished: false, exitCode: 0, stdout: oneCommitLogDashL('a.ts'), stderr: '' })
+      routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       const { stdout, stderr } = capture(() => {
         expect(runLog({ spec: 'a.ts::touchedFn' })).toBe(0)
       })
@@ -7189,12 +7189,13 @@ describe('read_commands', () => {
     })
 
     it('builds a `git log -L<start>,<end>:<file> --max-count=<default>` call with no ref', () => {
-      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '' }
+      const sym: MockSymbol = { name: 'touchedFn', kind: 'function', filePath: 'a.ts', lineStart: 10, lineEnd: 12, body: '', docstring: '', parent: '' }
       //
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       mockQuerySymbols.mockReturnValue([sym as any])
-      mockRunGit.mockReturnValue({ unfinished: false, exitCode: 0, stdout: oneCommitLogDashL('a.ts'), stderr: '' })
+      routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn' })
+      expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD:./a.ts'], expect.anything())
       expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=20'], expect.anything())
     })
 

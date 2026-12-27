@@ -937,8 +937,9 @@ export function runLog(opts: LogOptions): number {
 
   const fileScoped = isVirtualIndexedPath(match.filePath)
   let span = { lineStart: match.lineStart, lineEnd: match.lineEnd }
-  if (opts.ref !== undefined && !fileScoped) {
-    const atRef = symbolLinesAtRevision(match, rangeNewSide(opts.ref) ?? opts.ref, cwd)
+  if (!fileScoped) {
+    // With no ref git reads the lines against HEAD, so the edited file's lines are mapped to HEAD first.
+    const atRef = symbolLinesAtRevision(match, opts.ref !== undefined ? rangeNewSide(opts.ref) ?? opts.ref : 'HEAD', cwd)
     if ('error' in atRef) {
       return reportCommandError(atRef.error)
     }
