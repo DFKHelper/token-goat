@@ -338,8 +338,12 @@ function knownRootsSweepStampPath(dir: string): string {
 
 /** When the last known-roots sweep ran, from the stamp on disk, so a daemon that ends after 30 idle minutes does not make the next one sweep again. 0 (never run) when the stamp is missing or unreadable, and when it names a time after `nowMs`: a clock moved back must not hold the sweep off until that time. */
 export function readKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): number {
+  return readStampMs(knownRootsSweepStampPath(dir), nowMs)
+}
+
+function readStampMs(stampPath: string, nowMs: number): number {
   try {
-    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(knownRootsSweepStampPath(dir)))
+    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(stampPath))
     const last = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>)['lastMs'] : undefined
     return typeof last === 'number' && Number.isFinite(last) && last > 0 && last <= nowMs ? last : 0
   } catch {
@@ -349,11 +353,29 @@ export function readKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): 
 
 /** Record that a known-roots sweep ran at `nowMs`; best effort, since a stamp that is not saved only brings the sweep back sooner. */
 export function writeKnownRootsSweepMs(dir: string, nowMs: number = Date.now()): void {
+  writeStampMs(knownRootsSweepStampPath(dir), nowMs)
+}
+
+function writeStampMs(stampPath: string, nowMs: number): void {
   try {
-    atomicWriteText(knownRootsSweepStampPath(dir), JSON.stringify({ lastMs: nowMs }))
+    atomicWriteText(stampPath, JSON.stringify({ lastMs: nowMs }))
   } catch {
     // Best effort, as above.
   }
+}
+
+function idleVacuumStampPath(dir: string): string {
+  return path.join(dir, 'queue', 'idle-vacuum.json')
+}
+
+/** When the worker's idle rewrite of global.db last finished or failed, from the stamp on disk, so a worker that restarts often does not rewrite after each start. 0 when the stamp is missing, unreadable or names a time after `nowMs`. */
+export function readIdleVacuumMs(dir: string, nowMs: number = Date.now()): number {
+  return readStampMs(idleVacuumStampPath(dir), nowMs)
+}
+
+/** Record the time of an idle rewrite that finished or failed; best effort, since a stamp that is not saved only brings the next try sooner. */
+export function writeIdleVacuumMs(dir: string, nowMs: number = Date.now()): void {
+  writeStampMs(idleVacuumStampPath(dir), nowMs)
 }
 
 /** What the queue knows about a file that was being indexed when a daemon died: how many dead daemons left it in flight for this content, whether it is now set aside, and how many drains skipped it. */

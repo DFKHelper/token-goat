@@ -46,7 +46,7 @@ import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 import { countNoun, extractErrorMessage, foldPath, isUnderBlockedRoot } from './util.js'
 import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearInFlight, clearWorkerCooldown, clearWorkerHealthCheckMarker, markInFlight, type PidFileWriter, positiveIntEnv, readKnownRootsSweepMs, readPidFile, readSetAside, recoverInFlight, type SetAsideEntry, writeSetAside, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearInFlight, clearWorkerCooldown, clearWorkerHealthCheckMarker, markInFlight, type PidFileWriter, positiveIntEnv, readIdleVacuumMs, writeIdleVacuumMs, readKnownRootsSweepMs, readPidFile, readSetAside, recoverInFlight, type SetAsideEntry, writeSetAside, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -1098,7 +1098,7 @@ const IDLE_VACUUM_COOLDOWN_MS = 5 * 60 * 1000
 const IDLE_VACUUM_MIN_FREE_SHARE = 0.1
 
 /** One idle reclaim pass over the database at `dbPath`: vacuum it when at least {@link IDLE_VACUUM_MIN_FREE_SHARE} of the file is free pages, otherwise only fold and truncate its -wal (a checkpoint writes the live frames once and rewrites nothing else). True when the pass is settled for this interval (vacuumed, or nothing worth reclaiming); false when there is no database yet, the vacuum could not get its lock, or a reader refused the truncating checkpoint (after a vacuum or alone), so the next cycle tries again. That retry is a checkpoint that does not wait for the reader and, while the reader still holds the log, copies no frames (those written after the reader's snapshot stay in the log until it leaves); the vacuumed file has no free pages left, so it is never a second rewrite. */
-export function idleReclaim(dbPath: string): boolean {
+export function idleReclaim(dbPath: string, outcome?: { failed: boolean }): boolean {
   if (!fs.existsSync(dbPath)) return false
   const db = getDb(dbPath)
   const free = Number(db.pragma('freelist_count', { simple: true }))
@@ -1108,7 +1108,15 @@ export function idleReclaim(dbPath: string): boolean {
     return !walCheckpointBusyNoWait(db)
   }
   // Neither of the pass's own checkpoints waits for a reader either: while one stays, a wait would hold the whole worker for the connection's busy_timeout on every poll.
-  const reclaimed = reclaimIndex(dbPath, { rebuild: false, waitForReaders: false })
+  let reclaimed: ReturnType<typeof reclaimIndex>
+  try {
+    reclaimed = reclaimIndex(dbPath, { rebuild: false, waitForReaders: false })
+  } catch (err) {
+    // The database opened, so this is a VACUUM that started and failed: the caller waits the interval instead of repeating it.
+    if (outcome !== undefined) outcome.failed = true
+    throw err
+  }
+  if (outcome !== undefined && reclaimed.vacuumShortOfRoom !== undefined) outcome.failed = true
   // A vacuum rewrites every page through the log, so a refused truncation after it leaves a log as large as the database. The retry cannot vacuum again (no free pages remain) and is the non-waiting checkpoint above.
   return !reclaimed.vacuumDeferred && !reclaimed.checkpointBusy
 }
@@ -1373,7 +1381,11 @@ export async function runWorkerLoop(
   let lastSnapshotCleanupMs = 0
   // The last sweep's time comes from disk: daemons end after 30 idle minutes, and a clock that starts at zero in each one ran the 24-hour pass many times a day.
   let lastKnownRootsSweepMs = readKnownRootsSweepMs(dir)
-  let lastIdleVacuumMs = 0
+  let lastIdleVacuumMs = readIdleVacuumMs(dir)
+  const markIdleVacuum = (ms: number): void => {
+    lastIdleVacuumMs = ms
+    writeIdleVacuumMs(dir, ms)
+  }
   const idleReclaimRefusals: IdleReclaimRefusals = { polls: 0 }
   let lastActiveMs = Date.now()
   let embedBacklogCursor: string | null = ''
@@ -1720,11 +1732,13 @@ export async function runWorkerLoop(
       const reclaimTarget = path.join(dir, 'global.db')
       // No database yet is nothing to reclaim, not a refusal: it neither counts nor logs, and the mark stays put so the next cycle looks again. idleReclaim keeps its own false for a missing file, which tests/wal_size_bounded.test.ts pins.
       if (fs.existsSync(reclaimTarget)) {
+        const outcome = { failed: false }
         try {
-          const settled = idleReclaim(reclaimTarget)
-          if (settled) lastIdleVacuumMs = now
+          const settled = idleReclaim(reclaimTarget, outcome)
+          if (settled || outcome.failed) markIdleVacuum(now)
           logIdleReclaimPoll(dir, reclaimTarget, idleReclaimRefusals, { settled })
         } catch (err) {
+          if (outcome.failed) markIdleVacuum(now)
           // Best-effort non-blocking maintenance; a pass that threw counts as refused so the log still says the reclaim is not getting done.
           logIdleReclaimPoll(dir, reclaimTarget, idleReclaimRefusals, { settled: false, error: err })
         }
