@@ -240,7 +240,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
     const plainMiss = results.length === 0 && !(opts.grep !== undefined && preGrepCount > 0) && !(opts.excludeTests === true && suppressed > 0)
     const missReasons: string[] = []
     if (plainMiss) {
-      const verdict = zeroRefsReason(symbol, file !== undefined, queryOpts, defFileHint, opts)
+      const verdict = zeroRefsReason(queryOpts.name ?? symbol, file !== undefined, queryOpts, defFileHint, opts)
       missReasons.push(verdict.message)
       if (verdict.partialNote !== undefined) missReasons.push(verdict.partialNote)
     }

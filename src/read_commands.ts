@@ -694,7 +694,9 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
       }
       return { text: couldNotReadError(file).message, code: 1 }
     }
-    return { text: guardText(text, 'symbol'), code: 0 }
+    const guarded = guardText(text, 'symbol')
+    if (opts.json === true) return { text: redactReadJson({ filePath: normalizePath(resolveAgainstProjectRoot(file, opts.projectRoot)), body: guarded }), code: 0 }
+    return { text: guarded, code: 0 }
   }
 
   const resolution = resolveSymbolSpec(opts.spec, opts.forceRefresh, opts.projectRoot)

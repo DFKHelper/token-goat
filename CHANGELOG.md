@@ -169,6 +169,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `exports --json`, `imports --json`, `diff --json`, `log --json` and `read --json` on a bare path now print JSON when there is nothing to list (an empty list or envelope; `read` wraps the file text as `filePath` and `body`), where they used to print a sentence or the raw text; exit codes are unchanged.
+- `refs "file::A.x,B.y"` now says no references were found for a method that is indexed but unused, where it used to call it not found.
+- `config-get` on an INI value now cuts at a `#` or `;` only after white space, so `conn=Server=db;Database=app` and `color=#ff0000` come back whole; a marker straight after the equals sign still starts a comment when white space follows it, and git config files (`.gitconfig`, `.gitmodules`, `.git/config`) keep cutting at any marker.
 - An empty shared string, an empty cell format or a cell with no reference in an `.xlsx` file no longer shifts the entries after it, so later cells show their own text.
 - A number under a date format that a date cannot hold (a phone number, say) is now shown as that number, and the rest of the `.xlsx` file still reads, instead of every `.xlsx` command failing.
 - `xml-outline` and the other XML commands no longer stall on a document type declaration with many bracket groups and an unclosed quote; the declaration is now read in one pass, and one that never closes is read as absent.

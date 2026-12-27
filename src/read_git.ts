@@ -790,8 +790,18 @@ export function runDiff(opts: DiffOptions): number {
     return 1
   }
 
+  const emptyHunksJson = (lineStart: number, lineEnd: number): number => {
+    emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart, lineEnd, hunks: [], truncated: false, totalCount: 0 }))
+    return 0
+  }
+
   if (diffResult.stdout.trim() === '') {
-    emit(`No changes to ${echoedValue(match.name)} in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
+    if (opts.json === true) {
+      const emptySpan = diffSpan(match, opts.ref, cwd)
+      if ('error' in emptySpan) return reportCommandError(emptySpan.error)
+      return emptyHunksJson(emptySpan.lineStart, emptySpan.lineEnd)
+    }
+    emit(`No changes to ${echoedValue(match.name)} in${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
 
@@ -802,6 +812,7 @@ export function runDiff(opts: DiffOptions): number {
   const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
 
   if (overlapping.length === 0) {
+    if (opts.json === true) return emptyHunksJson(span.lineStart, span.lineEnd)
     emit(`No changes to ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
@@ -968,6 +979,10 @@ export function runLog(opts: LogOptions): number {
   }
 
   if (logResult.stdout.trim() === '') {
+    if (opts.json === true) {
+      emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart: span.lineStart, lineEnd: span.lineEnd, commits: [], truncated: false, totalCount: 0 }))
+      return 0
+    }
     emit(`No history for ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
