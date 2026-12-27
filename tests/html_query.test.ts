@@ -435,6 +435,20 @@ describe('a selector this engine cannot read is refused by queryHtml', () => {
     })
   }
 
+  // HAND-DERIVED: CSS Selectors Level 3 names + (adjacent sibling) and ~ (general sibling) as combinators.
+  for (const selector of ['div + p', 'div+p', 'div ~ p', 'div~p', 'div + p, span', 'div > p + span']) {
+    it(`refuses the sibling combinator in ${JSON.stringify(selector)} by name`, () => {
+      expect(() => queryHtml(page, selector)).toThrow(/unsupported selector/)
+    })
+  }
+
+  it('keeps reading + and ~ held inside an attribute selector', () => {
+    const doc = '<div data-k="a+b" class="x y"><p>one</p></div><span data-k="a~b">two</span>'
+    expect(queryHtml(doc, '[data-k="a+b"]').elements.map((node) => node.tag)).toEqual(['div'])
+    expect(queryHtml(doc, '[data-k="a~b"]').elements.map((node) => node.tag)).toEqual(['span'])
+    expect(queryHtml(doc, '[class~=y]').elements.map((node) => node.tag)).toEqual(['div'])
+  })
+
   it('still answers a valid child selector, div > p', () => {
     expect(queryHtml(page, 'div > p').elements.map((node) => node.tag)).toEqual(['p'])
   })

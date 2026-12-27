@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import { execFileSync } from 'node:child_process'
 import * as path from 'node:path'
-import { runXmlQuery } from '../../src/read_structured_data.js'
+import { runHtmlOutline, runJsonOutline, runJsonQuery, runXmlOutline, runXmlQuery, runYamlOutline, runYamlQuery } from '../../src/read_structured_data.js'
 import { runCoverageReportGaps } from '../../src/read_inspect.js'
 import { runDiff } from '../../src/read_git.js'
 import { runRead } from '../../src/read_commands.js'
@@ -15,6 +15,12 @@ import { captureStdout } from '../helpers/capture-stdout.js'
 const DUMMY_KEY = 'AKIAIOSFODNN7EXAMPLE'
 // A dummy password built from parts at run time, so no literal in this file reads as a credential.
 const NAMED_SECRET = ['hunter', 'two', 'example', 'pw'].join('-')
+// One dummy per redaction line of redactXmlNodeSecrets, so removing a line leaks exactly its own value.
+const ATTR_SECRET = ['attr', 'held', 'example', 'pw'].join('-')
+const CHILD_SECRET = ['child', 'held', 'example', 'pw'].join('-')
+const MIXED_SECRET = ['mixed', 'held', 'example', 'pw'].join('-')
+// One dummy for the json, yaml and html files the lone-value query and outline rows read.
+const DOC_SECRET = ['doc', 'held', 'example', 'pw'].join('-')
 
 // One row per command and output form that can print a file's text. Each row must print no byte of the dummy key.
 describe('data commands never print a secret, in any output form', () => {
@@ -23,6 +29,10 @@ describe('data commands never print a secret, in any output form', () => {
   let lcovFile: string
   let tsFile: string
   let namesFile: string
+  let shapesFile: string
+  let jsonFile: string
+  let yamlFile: string
+  let htmlFile: string
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-data-redact-'))
@@ -31,6 +41,15 @@ describe('data commands never print a secret, in any output form', () => {
     // A secret held under a name rather than a key-value shape: the value is built at run time so the scanner stays quiet.
     namesFile = path.join(tempDir, 'names.xml')
     fs.writeFileSync(namesFile, `<creds><password>${NAMED_SECRET}</password><password>${NAMED_SECRET}</password><user password="${NAMED_SECRET}"/></creds>\n`, 'utf-8')
+    // A user element holding a password attribute, a wrapper whose child element is a password, and a password element mixing text with a child element.
+    shapesFile = path.join(tempDir, 'shapes.xml')
+    fs.writeFileSync(shapesFile, `<creds><user password="${ATTR_SECRET}"/><wrap><password>${CHILD_SECRET}</password></wrap><password><i>x</i>${MIXED_SECRET}</password></creds>\n`, 'utf-8')
+    jsonFile = path.join(tempDir, 'doc.json')
+    fs.writeFileSync(jsonFile, JSON.stringify({ a: { password: DOC_SECRET, list: [DOC_SECRET, 1] } }), 'utf-8')
+    yamlFile = path.join(tempDir, 'doc.yaml')
+    fs.writeFileSync(yamlFile, `a:\n  password: ${DOC_SECRET}\n  list: [${DOC_SECRET}, 1]\n`, 'utf-8')
+    htmlFile = path.join(tempDir, 'doc.html')
+    fs.writeFileSync(htmlFile, `<html><head><title>password: ${DOC_SECRET}</title></head><body><h1>password: ${DOC_SECRET}</h1><form method="post" action="/go?password=${DOC_SECRET}"><input name="x"></form></body></html>`, 'utf-8')
     lcovFile = path.join(tempDir, 'lcov.info')
     fs.writeFileSync(lcovFile, `SF:src/${DUMMY_KEY}.ts\nDA:1,0\nLF:1\nLH:0\nend_of_record\n`, 'utf-8')
     // A committed base with no key, then a working-tree edit that adds the key to a docstring: the diff row needs hunks that carry it.
@@ -50,27 +69,45 @@ describe('data commands never print a secret, in any output form', () => {
     fs.rmSync(tempDir, { recursive: true, force: true })
   })
 
-  const rows: Array<{ name: string; run: () => string }> = [
+  const rows: Array<{ name: string; run: () => string; secret?: string }> = [
     { name: 'xml-query one attribute, text', run: () => captureStdout(() => { runXmlQuery({ file: xmlFile, path: 'creds/key/@value' }) }) },
     { name: 'xml-query one attribute, --json', run: () => captureStdout(() => { runXmlQuery({ file: xmlFile, path: 'creds/key[1]/@value', json: true }) }) },
     { name: 'xml-query attribute list, text', run: () => captureStdout(() => { runXmlQuery({ file: xmlFile, path: 'creds/key/@value', head: '5' }) }) },
     { name: 'xml-query attribute list, --json', run: () => captureStdout(() => { runXmlQuery({ file: xmlFile, path: 'creds/key/@value', json: true }) }) },
-    { name: 'xml-query one element by name, text', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password[1]' }) }) },
-    { name: 'xml-query one element by name, --json', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password[1]', json: true }) }) },
-    { name: 'xml-query element list by name, text', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password' }) }) },
-    { name: 'xml-query element list by name, --json', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password', json: true }) }) },
-    { name: 'xml-query one attribute by name, text', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/user/@password' }) }) },
-    { name: 'xml-query one attribute by name, --json', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/user/@password', json: true }) }) },
+    { name: 'xml-query one element by name, text', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password[1]' }) }), secret: NAMED_SECRET },
+    { name: 'xml-query one element by name, --json', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password[1]', json: true }) }), secret: NAMED_SECRET },
+    { name: 'xml-query element list by name, text', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password' }) }), secret: NAMED_SECRET },
+    { name: 'xml-query element list by name, --json', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/password', json: true }) }), secret: NAMED_SECRET },
+    { name: 'xml-query one attribute by name, text', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/user/@password' }) }), secret: NAMED_SECRET },
+    { name: 'xml-query one attribute by name, --json', run: () => captureStdout(() => { runXmlQuery({ file: namesFile, path: 'creds/user/@password', json: true }) }), secret: NAMED_SECRET },
+    { name: 'xml-query element holding an attribute secret, text', run: () => captureStdout(() => { runXmlQuery({ file: shapesFile, path: 'creds/user' }) }), secret: ATTR_SECRET },
+    { name: 'xml-query element holding an attribute secret, --json', run: () => captureStdout(() => { runXmlQuery({ file: shapesFile, path: 'creds/user', json: true }) }), secret: ATTR_SECRET },
+    { name: 'xml-query wrapper holding a child secret, text', run: () => captureStdout(() => { runXmlQuery({ file: shapesFile, path: 'creds/wrap' }) }), secret: CHILD_SECRET },
+    { name: 'xml-query wrapper holding a child secret, --json', run: () => captureStdout(() => { runXmlQuery({ file: shapesFile, path: 'creds/wrap', json: true }) }), secret: CHILD_SECRET },
+    { name: 'xml-query mixed content secret, text', run: () => captureStdout(() => { runXmlQuery({ file: shapesFile, path: 'creds/password' }) }), secret: MIXED_SECRET },
+    { name: 'xml-query mixed content secret, --json', run: () => captureStdout(() => { runXmlQuery({ file: shapesFile, path: 'creds/password', json: true }) }), secret: MIXED_SECRET },
+    { name: 'json-query one value by key name, text', run: () => captureStdout(() => { runJsonQuery({ file: jsonFile, path: 'a.password' }) }), secret: DOC_SECRET },
+    { name: 'json-query one value by key name, --json', run: () => captureStdout(() => { runJsonQuery({ file: jsonFile, path: 'a.password', json: true }) }), secret: DOC_SECRET },
+    { name: 'yaml-query one value by key name, text', run: () => captureStdout(() => { runYamlQuery({ file: yamlFile, path: 'a.password' }) }), secret: DOC_SECRET },
+    { name: 'yaml-query one value by key name, --json', run: () => captureStdout(() => { runYamlQuery({ file: yamlFile, path: 'a.password', json: true }) }), secret: DOC_SECRET },
+    { name: 'json-outline, text', run: () => captureStdout(() => { runJsonOutline({ file: jsonFile }) }), secret: DOC_SECRET },
+    { name: 'json-outline, --json', run: () => captureStdout(() => { runJsonOutline({ file: jsonFile, json: true }) }), secret: DOC_SECRET },
+    { name: 'yaml-outline, text', run: () => captureStdout(() => { runYamlOutline({ file: yamlFile }) }), secret: DOC_SECRET },
+    { name: 'yaml-outline, --json', run: () => captureStdout(() => { runYamlOutline({ file: yamlFile, json: true }) }), secret: DOC_SECRET },
+    { name: 'xml-outline attribute by name, text', run: () => captureStdout(() => { runXmlOutline({ file: shapesFile }) }), secret: ATTR_SECRET },
+    { name: 'xml-outline attribute by name, --json', run: () => captureStdout(() => { runXmlOutline({ file: shapesFile, json: true }) }), secret: ATTR_SECRET },
+    { name: 'html-outline title, heading and form action, text', run: () => captureStdout(() => { runHtmlOutline({ file: htmlFile }) }), secret: DOC_SECRET },
+    { name: 'html-outline title, heading and form action, --json', run: () => captureStdout(() => { runHtmlOutline({ file: htmlFile, json: true }) }), secret: DOC_SECRET },
     { name: 'coverage-report-gaps, --json', run: () => captureStdout(() => { runCoverageReportGaps({ file: lcovFile, json: true }) }) },
     { name: 'diff file::a,b, --json', run: () => captureStdout(() => { runDiff({ spec: `${tsFile}::rotate,revoke`, json: true, projectRoot: tempDir }) }) },
     { name: 'read file::symbol, --json (docstring)', run: () => runRead({ spec: `${tsFile}::rotate`, json: true, projectRoot: tempDir }).text },
   ]
 
   for (const row of rows) {
-    it(`${row.name} prints no byte of the dummy key`, () => {
+    it(`${row.name} prints no byte of its dummy secret`, () => {
       const stdout = row.run()
       expect(stdout.length).toBeGreaterThan(0)
-      expect(stdout).not.toContain(DUMMY_KEY)
+      expect(stdout).not.toContain(row.secret ?? DUMMY_KEY)
     })
   }
 })

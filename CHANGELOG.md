@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `xml-outline --json` now masks a secret held in an attribute by its name (`password`, `token`), as the plain form and `xml-query` already did; `html-query` still refuses `+` and `~` sibling selectors by name, and `[attr~=word]` and `+` or `~` inside an attribute value still read as before.
 - `token-goat config env` lists every config key an environment variable can override, with the variable names (`--json` for a map), so those names no longer have to be found in the source.
 - docs/architecture-qa.html no longer names an environment flag that nothing reads; it says token-goat is turned off with `token-goat uninstall`, and that no environment flag or config key switches the hooks off while they stay installed.
 - A guard test now also fails when README.md, docs/cli.md, docs/install.md or docs/security.md names a `token-goat` command that is not registered, or when a flag in a docs/cli.md command row is not one that command registers; flags named outside a row's first cell are not checked.

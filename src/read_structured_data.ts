@@ -500,7 +500,7 @@ export function runXmlOutline(opts: XmlOutlineCliOptions): number {
 
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = displaySafeJson(summary)
+    const jsonText = redactReadJson(summary)
     emit(jsonText)
     recordReadStat('xml_outline', fullSourceBytes, jsonText, opts.file)
   } else {
