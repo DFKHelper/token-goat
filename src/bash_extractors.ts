@@ -261,12 +261,13 @@ export function classifyCatPath(
   return { filePath, ...flags, cmd0 }
 }
 
-export function extractCatFile(cmd: string): { filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean; cmd0: string; advisoryOnly: boolean } | null {
+// `type` and `gc` read a file only in PowerShell and cmd: in a posix shell `type` is a builtin that names a command and `gc` is some other program, so both extractors below skip them there; a call without a shell keeps the wider list.
+export function extractCatFile(cmd: string, shell?: string): { filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean; cmd0: string; advisoryOnly: boolean } | null {
   // A bounded read belongs to the head and tail handlers. Its parameter starts a token, so a name such as `precision-first-low-promotion/SKILL.md` is not one.
   if (/(?:^|\s)-(?:TotalCount|Head|First|Tail)\b/i.test(cmd)) return null
   // Loop-46 census (8,179 real cat-headed commands): 144 qualifying reads spelled the identical read with a trailing `2>&1` or `2>/dev/null` and got no hint at all, so the suffix is accepted like extractSedRange already does. The `2>/dev/null` spelling signals an existence-tolerant read (dominated by memory-recall probes of files that may not exist), so it is admitted advisory-only: denying it would push the agent at a possibly missing file.
   const m = /^(cat|bat|type|Get-Content|gc)(?:\s+(?:-[a-zA-Z]+|--[a-zA-Z-]+))*\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(cmd)
-  if (!m) return null
+  if (!m || (shell === 'posix' && /^(?:type|gc)$/i.test(m[1]!))) return null
   let suffix = cmd.slice(m[0].length).trimEnd()
   const redirect = /\s+2>(&1|\/dev\/null)$/.exec(suffix)
   const advisoryOnly = redirect?.[1] === '/dev/null'
@@ -285,11 +286,12 @@ export function extractCatFile(cmd: string): { filePath: string; isDoc: boolean;
 // Multi-file variant: `cat a.ts b.ts` (2+ path args) slips past the single-path extractCatFile (its `$` anchor rejects a trailing second path), so a multi-file cat used to bypass the deny entirely. Tokenizes every path argument and returns the qualifying ones so the same per-path deny/hint fires. Returns null unless the command is a bare cat/bat/type/Get-Content with 2+ arguments and at least one qualifying path.
 export function extractCatFilesMulti(
   cmd: string,
+  shell?: string,
 ): Array<{ filePath: string; isDoc: boolean; isEnv: boolean; isConfig: boolean; isSql: boolean; isXml: boolean; cmd0: string }> | null {
   // Only a bare `cat a b c`: bail on any pipe/redirect/chain/substitution so a piped single read (`cat -n f | jq`, `cat f | grep`) still passes through untouched, the same way the `$`-anchored single-path extractCatFile never matched those.
   if (/[|<>;&`]/.test(cmd) || cmd.includes('$(')) return null
   const m = /^(cat|bat|type|Get-Content|gc)\s+(.+)$/i.exec(cmd.trimEnd())
-  if (!m) return null
+  if (!m || (shell === 'posix' && /^(?:type|gc)$/i.test(m[1]!))) return null
   const cmd0 = m[1]!
   const tokens = m[2]!.match(/"[^"]+"|'[^']+'|\S+/g) ?? []
   const paths = tokens.filter((t) => !/^-/.test(t)).map((t) => t.replace(/^["']|["']$/g, ''))

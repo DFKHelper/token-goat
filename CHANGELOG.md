@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- On Copilot CLI a shell command whose output ends with `<shellId: ID completed with exit code N>` is booked by that exit code: a failed `curl -o` no longer counts as a download, a failed check no longer counts as passed, and a retry runs; a trailer printed mid-output, or the same text on Claude Code, is still not read as an exit code.
+- A command Claude Code moved to the background after it ran past its limit (its answer holds `backgroundTaskId`) is treated like a `run_in_background` call: it records no check result, output cache, download or recovery pair, and an earlier failure of the same command stays; Copilot CLI sends no such field, so nothing changes there.
+- `type` and `gc` count as file readers only in PowerShell and cmd, so in a bash or other posix call they no longer book a read or draw a read refusal; `cat`, `bat` and `Get-Content` are still checked everywhere, and `type` or `gc` in a PowerShell call (including Copilot CLI and Codex on Windows) is still refused as before.
 - `session-slice` now hides secrets in the turns it prints, in the text form and in `--json`, and wraps the text form in the untrusted-content fence the way `bash-output` does.
 - A secret-named key whose value is JSON text (such as `credentials` holding a JSON document) is now hidden whole in serialized JSON, while an ordinary key holding JSON text is still searched inside for secrets.
 - The `git diff --stat` the resume packet and the compaction manifest run no longer refreshes the git index, so it takes no `index.lock` and a file that was only touched is not listed; `git diff` without `--stat` runs as before.

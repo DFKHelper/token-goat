@@ -44,6 +44,7 @@ import {
   CD_PREFIX_RE,
   PWSH_LOCATION_PREFIX_RE,
   stripPwshLocationHead,
+  shellOfEvent,
 } from './hooks_bash_commands.js'
 
 import {
@@ -504,7 +505,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     )
   }
 
-  const catResult = extractCatFile(cmd)
+  const catResult = extractCatFile(cmd, shellOfEvent(event))
   if (catResult !== null) {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml, cmd0, advisoryOnly } = catResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
@@ -516,7 +517,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     return cdStripped || advisoryOnly ? pathHint(hintPath, hint) : denyOutput(hint)
   }
 
-  const catMulti = extractCatFilesMulti(cmd)
+  const catMulti = extractCatFilesMulti(cmd, shellOfEvent(event))
   if (catMulti !== null) {
     recordStat('session_hint', 0, 0)
     const cmd0 = catMulti[0]!.cmd0
