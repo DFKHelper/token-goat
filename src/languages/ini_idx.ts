@@ -15,7 +15,24 @@ const HEADER_RE = /^\[([^\]\r\n]+)\]\s*(?:[;#].*)?$/
 // Optional leading `export ` (shell-sourced .env / direnv .envrc) is consumed so the captured key is the variable name, not the literal `export`. A var literally named `export` (`export=5`, no following space) still captures as `export` because the prefix group requires whitespace. A bare URL on its own line (e.g. `https://example.com`) must NOT match as a false `https` key - the colon there is a URL scheme separator immediately followed by `//`, not a key/value split. Mirrors the same `:(?!\/\/)` guard the live section reader's KEYVALUE_HEADER_RE already applies (section_reader.ts). Matches ENV_KEYVALUE_HEADER_RE in section_reader.ts - includes '.'/'-' so keys like NODE-ENV or DB.HOST are indexed the same as the live section reader finds them.
 const ENV_KEY_RE = /^(?:export\s+)?([A-Za-z_][\w.-]*)\s*(?:=|:(?!\/\/))/
 
+/** How many entries the indexer keeps from one ini or env file; a file with more is cut here. */
+export const INI_ENTRY_CAP = MAX_SECTIONS
+
+/** Every `[header]` the file holds, past the cap the indexer stores: lets a listing count what it left out. */
+export function extractIniUncapped(content: string, filePath: string): SymbolEntry[] {
+  return scanIni(content, filePath, Infinity)
+}
+
+/** Every key the file holds, past the cap the indexer stores. */
+export function extractEnvUncapped(content: string, filePath: string): SymbolEntry[] {
+  return scanEnv(content, filePath, Infinity)
+}
+
 export function extractIni(content: string, filePath: string): SymbolEntry[] {
+  return scanIni(content, filePath, MAX_SECTIONS)
+}
+
+function scanIni(content: string, filePath: string, max: number): SymbolEntry[] {
   const symbols: SymbolEntry[] = []
   const sections: MiniSection[] = []
   const seen = new Set<string>()
@@ -23,7 +40,7 @@ export function extractIni(content: string, filePath: string): SymbolEntry[] {
   const totalLines = countContentLines(content)
 
   for (let i = 0; i < lines.length; i++) {
-    if (symbols.length >= MAX_SECTIONS) break
+    if (symbols.length >= max) break
     const line = lines[i] ?? ''
     if (!line || line[0] !== '[') continue
     const m = HEADER_RE.exec(line)
@@ -75,6 +92,10 @@ export function _detectOpenQuote(value: string): string | null {
 }
 
 export function extractEnv(content: string, filePath: string): SymbolEntry[] {
+  return scanEnv(content, filePath, MAX_ENV_KEYS)
+}
+
+function scanEnv(content: string, filePath: string, max: number): SymbolEntry[] {
   const symbols: SymbolEntry[] = []
   const seen = new Set<string>()
   const lines = content.split(/\r?\n/)
@@ -82,7 +103,7 @@ export function extractEnv(content: string, filePath: string): SymbolEntry[] {
   let openQuote: string | null = null
 
   for (let i = 0; i < lines.length; i++) {
-    if (symbols.length >= MAX_ENV_KEYS) break
+    if (symbols.length >= max) break
     const line = lines[i] ?? ''
 
     if (openQuote !== null) {

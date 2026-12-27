@@ -3,7 +3,8 @@ import * as path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { applyExifOrientation, decodeJpeg, decodePng, encodeJpeg, probeBufferMeta } from '../src/image_engine.js'
+import { decodeJpeg, encodeJpeg } from '../src/image_codecs.js'
+import { applyExifOrientation, decodePng, probeBufferMeta } from '../src/image_engine.js'
 import { SHRINK_ENGINE_REVISION, preReadImageHandler, shrinkCacheKeyForRevision } from '../src/image_shrink.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 import { withHarnessOverride } from './helpers/harness-env.js'

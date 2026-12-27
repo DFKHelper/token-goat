@@ -14,6 +14,8 @@ import {
   getFileEntry,
 } from './index_reader.js'
 import { SKELETON_SYMBOL_CAP, globalDbPath } from './constants.js'
+import { INI_ENTRY_CAP, extractEnvUncapped, extractIniUncapped } from './languages/ini_idx.js'
+import { quotedArg } from './hint_suggestion_guard.js'
 import { compileGrepMatcher, countContentLines, countNoun } from './util.js'
 import { filtersFilteredToEmptyNotice } from './filter_notice.js'
 import { resolveProjectRoot, getDisplayRoot } from './project.js'
@@ -347,6 +349,29 @@ export function runSkeleton(opts: SkeletonOptions): { text: string; code: number
   return { text, code: 0 }
 }
 
+interface EntriesPastIndexLimit {
+  count: number
+  total: number
+  kind: string
+  command: string
+}
+
+/** The entries of an ini or env file the indexer's own cap kept out of the listing, counted from the file itself, or null when none were. The indexer keeps the first INI_ENTRY_CAP entries and the listing shows what it kept, so a file with more looked complete. */
+function entriesPastIndexLimit(resolved: string, file: string, scanned: number, kind: string | undefined): EntriesPastIndexLimit | null {
+  if (scanned < INI_ENTRY_CAP || (kind !== 'ini_section' && kind !== 'env_key')) return null
+  let text: string
+  try {
+    text = indexedSourceText(resolved, fs.readFileSync(resolved, 'utf8'))
+  } catch {
+    return null
+  }
+  const all = kind === 'ini_section' ? extractIniUncapped(text, resolved) : extractEnvUncapped(text, resolved)
+  const first = all[scanned]
+  if (first === undefined) return null
+  const window = `${first.lineStart}-${Math.max(countContentLines(text), first.lineStart)}`
+  return { count: all.length - scanned, total: all.length, kind, command: `token-goat read ${quotedArg(file)} ${quotedArg(window)}` }
+}
+
 export function runOutline(opts: OutlineOptions): { text: string; code: number } {
   const multiFiles = parseMultiFileSpec(opts.file)
   if (multiFiles !== null) return runPerFileListing(multiFiles, (file) => runOutline({ ...opts, file, includeFilePath: true }), opts.json === true)
@@ -356,6 +381,7 @@ export function runOutline(opts: OutlineOptions): { text: string; code: number }
     return { text: prep.text, code: 1 }
   }
   const { resolved, displayRoot, filtered, preFilterCount, refCounts, fullSourceBytes, symbolsTruncated, trueSymbolCount } = prep
+  const leftOut = entriesPastIndexLimit(resolved, opts.file, preFilterCount, filtered[0]?.kind)
 
   if (opts.json === true) {
     const rows = filtered.map((s) => ({
@@ -371,8 +397,9 @@ export function runOutline(opts: OutlineOptions): { text: string; code: number }
     const capped = guardJsonRows(rows)
     const payload = {
       items: capped.items,
-      truncated: capped.truncated || symbolsTruncated,
-      totalCount: symbolsTruncated ? Math.max(trueSymbolCount ?? 0, capped.totalCount) : capped.totalCount,
+      truncated: capped.truncated || symbolsTruncated || leftOut !== null,
+      totalCount: symbolsTruncated ? Math.max(trueSymbolCount ?? 0, capped.totalCount) : leftOut !== null ? Math.max(leftOut.total, capped.totalCount) : capped.totalCount,
+      ...(leftOut !== null ? { leftOut: { count: leftOut.count, command: leftOut.command } } : {}),
       ...(fileIsGone(resolved) ? { deleted: true } : {}),
     }
     const text = redactReadJson(payload)
@@ -392,7 +419,8 @@ export function runOutline(opts: OutlineOptions): { text: string; code: number }
     const notebookSuffix = isVirtualIndexedPath(sym.filePath) ? NOTEBOOK_CELL_LINES_SUFFIX : ''
     lines.push(`  ${rangeStr}  ${kindStr}  ${displaySafeText(sym.name)}  (${bodyLen}ℓ)${docFirst}${statsStr}${notebookSuffix}`)
   }
-  const text = guardText(staleWarning(resolved, 'outline') + lines.join('\n'), 'symbol')
+  const guarded = guardText(staleWarning(resolved, 'outline') + lines.join('\n'), 'symbol')
+  const text = leftOut === null ? guarded : `${guarded}\nNot listed: ${countNoun(leftOut.count, leftOut.kind)}, because the index keeps the first ${INI_ENTRY_CAP} of ${leftOut.total}. Show them with: ${leftOut.command}`
   recordReadStat('outline', fullSourceBytes, text, opts.file)
   return { text, code: 0 }
 }

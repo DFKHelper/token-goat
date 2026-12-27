@@ -1065,12 +1065,16 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   // Notebook output stripping: .ipynb reads get code-cell `outputs` and `execution_count` fields stripped before the content reaches the model (cell source and metadata are preserved). Restores the original Python-era behavior, which was never config-gated, unlike the doc-compact block above, which always applies for eligible files. Falls through unchanged for malformed/non-notebook JSON, binary files, or when stripping wouldn't save enough to be worth denying the original Read over.
   const isNotebook = /\.ipynb$/i.test(basename)
   // Grep needs to search the notebook's actual content, not the output-stripped sidecar this intercept would serve instead — exempt it from this intercept (same rationale as the doc-compact exemption above).
-  if (event.toolName !== 'Grep' && isNotebook) {
+  const insideStripFolder = isNotebook && (() => { // already the stripped copy: stripping it again could only refuse the one way to see the lines a deny withheld
+    const rel = path.relative(path.join(dataDir(), 'nb_strip'), onDisk)
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+  })()
+  if (event.toolName !== 'Grep' && isNotebook && !insideStripFolder) {
     try {
       const rawBytes = readPreimageBytes()
       const [sidecarPath] = getOrCreateSidecar(rawBytes, dataDir())
       const sidecarContent = fs.readFileSync(sidecarPath, 'utf-8')
-      const savedBytes = rawBytes.length - sidecarContent.length
+      const savedBytes = rawBytes.length - Buffer.byteLength(sidecarContent, 'utf8')
       if (savedBytes >= NB_STRIP_MIN_SAVINGS) {
         recordActualRead(event, normalized)
         // Held to INLINE_SYMBOL_MAX_BYTES, the cap every deny that inlines a body is held to; the withheld lines name a Read of the sidecar.

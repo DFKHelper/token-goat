@@ -197,6 +197,7 @@
     ["src/util_context.ts","Configuration and Utilities"],
     ["src/util_suggest.ts","Configuration and Utilities"],
     ["src/version.ts","Configuration and Utilities"],
+    ["src/image_codecs.ts","Media, Documents, and Structured Formats"],
     ["src/image_engine.ts","Media, Documents, and Structured Formats"],
     ["src/image_gif_encode.ts","Media, Documents, and Structured Formats"],
     ["src/image_isobmff.ts","Media, Documents, and Structured Formats"],

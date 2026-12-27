@@ -84,7 +84,7 @@ async function slidePathsInPresentationOrder(entries: Record<string, Uint8Array>
     if (rid === undefined) continue
     const target = ridToTarget.get(rid)
     if (target === undefined) continue
-    const normalized = target.startsWith('slides/') ? `ppt/${target}` : `ppt/slides/${target}`
+    const normalized = target.startsWith('/') ? resolveRelativeTarget('', target) : target.startsWith('slides/') ? `ppt/${target}` : `ppt/slides/${target}`
     if (entries[normalized] === undefined || seen.has(normalized)) continue
     seen.add(normalized)
     ordered.push(normalized)
@@ -113,7 +113,7 @@ function relsPathFor(slidePath: string): string {
 }
 
 function resolveRelativeTarget(basePath: string, target: string): string {
-  const baseDir = basePath.slice(0, basePath.lastIndexOf('/'))
+  const baseDir = target.startsWith('/') ? '' : basePath.slice(0, basePath.lastIndexOf('/')) // a leading slash names a part from the package root (ECMA-376 part 2)
   const segments = `${baseDir}/${target}`.split('/')
   const resolved: string[] = []
   for (const segment of segments) {

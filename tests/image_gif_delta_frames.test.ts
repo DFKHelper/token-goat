@@ -4,7 +4,8 @@ import * as path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import omggif from 'omggif'
 
-import { decodeGif, GIF_WEB_PALETTE, quantizeRgbaToIndexed } from '../src/image_engine.js'
+import { decodeGif } from '../src/image_codecs.js'
+import { GIF_WEB_PALETTE, quantizeRgbaToIndexed } from '../src/image_engine.js'
 import { gifFrameDelta, sliceIndexedRect, unionRects } from '../src/image_gif_encode.js'
 import { shrinkImage } from '../src/image_shrink.js'
 

@@ -1,11 +1,9 @@
 /** Pure TypeScript / JavaScript Image Processing Engine for token-goat. Provides zero-native-dependency image metadata extraction, decoding, resampling, and re-encoding for PNG, JPEG, GIF, BMP, WebP, TIFF, and SVG formats. No native decoder, so none of the C buffer-overflow classes that come with one. That is not the same as being safe on untrusted input, and the difference is what {@link MAX_DECODED_BYTES} and its call sites below exist for: every buffer here is sized from a number an attacker wrote in a file header, and a size check is the only thing standing between that number and the allocator. */
 
 import * as zlib from "node:zlib"
-import jpeg from "jpeg-js"
-import omggif from "omggif"
 
 /** Ceiling on the pixel buffer a single decode may allocate, in bytes. Every decoder below sizes its output from the image's own header, so without a ceiling the file chooses how much memory token-goat allocates. Measured on this engine before the ceiling existed: a 3.7 KB GIF declaring a 1600x1600 canvas and 160 frames allocated 1,562 MB, linearly, because each frame is a full canvas and all of them are held at once -- 500 frames fits in 11.5 KB and comes to 5.1 GB. `image_shrink.max_image_pixels` does not stop it: that gate is `width * height` and never looks at the frame count, so 1600x1600 passes with 96% of the budget to spare (measured against this file's current 64,000,000 default). 256 MB leaves only about a 4.9% margin over the largest a still image at the default 64 MP gate in image_shrink.ts admits (64,000,000 x 4 bytes of RGBA = 256,000,000 bytes, against the 268,435,456-byte ceiling here) -- a much tighter relationship than an earlier, lower default left, because this check is the actual hard bound regardless of what that header-level gate allows through: raising the gate does not raise this. What the margin still has room for is the multi-frame case, where roughly 26 frames fit at the 1568px resize target and around 130 at 800x600. Refusing is cheap: {@link shrinkImage} catches the throw and returns null, which passes the original file through to the model untouched. Declining to shrink a very long animation is a better outcome than allocating gigabytes to do it. */
-const MAX_DECODED_BYTES = 256 * 1024 * 1024
+export const MAX_DECODED_BYTES = 256 * 1024 * 1024
 
 /** Throw unless a `width * height * bytesPerPixel * frames` buffer is within {@link MAX_DECODED_BYTES}. Takes the dimensions rather than the product so the multiplication happens here, where it is checked, instead of at each call site where an overflow to `Infinity` or a negative from a signed header field would be passed in already collapsed to something that compares as safe. Exported because the decoders are not the only place a frame count sizes a buffer: the animated branch of {@link shrinkImage} allocates its GIF output the same way, and one ceiling covering both is the only way peak memory is actually the number this file advertises. */
 export function assertDecodableSize(
@@ -83,6 +81,54 @@ function paethPredictor(a: number, b: number, c: number): number {
   if (pa <= pb && pa <= pc) return a
   if (pb <= pc) return b
   return c
+}
+
+/** Frame count of a GIF by walking its block structure, throwing where omggif's GifReader constructor throws. A port of that walk (omggif 1.0.10 omggif.js, the GifReader constructor) so the header probe needs no codec: the hook's start-up bundle carries this function and loads omggif only when pixels are decoded. The fallback in {@link probeBufferMeta} counts image separators when this throws, as it did when the reader threw. */
+function countGifFrames(buf: Buffer): number {
+  let p = 13
+  if ((buf[10]! & 0x80) !== 0) p += (1 << ((buf[10]! & 0x7) + 1)) * 3
+  const skipSubBlocks = (): void => {
+    for (;;) {
+      const size = buf[p++]
+      if (size === undefined) throw new Error("Invalid block size")
+      if (size === 0) return
+      p += size
+    }
+  }
+  let frames = 0
+  while (p < buf.length) {
+    const block = buf[p++]
+    if (block === 0x3b) break
+    if (block === 0x21) {
+      const label = buf[p++]
+      if (label === 0xff) {
+        const netscape = [0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30].every((v, i) => buf[p + 1 + i] === v)
+        if (buf[p] !== 0x0b || (netscape && buf[p + 12] === 0x03 && buf[p + 13] === 0x01 && buf[p + 16] === 0)) {
+          p += 17
+        } else {
+          p += 12
+          skipSubBlocks()
+        }
+      } else if (label === 0xf9) {
+        if (buf[p++] !== 0x4 || buf[p + 4] !== 0) throw new Error("Invalid graphics extension block.")
+        p += 5
+      } else if (label === 0xfe) {
+        skipSubBlocks()
+      } else {
+        throw new Error("Unknown graphic control label")
+      }
+    } else if (block === 0x2c) {
+      const packed = buf[p + 8]!
+      p += 9
+      if ((packed & 0x80) !== 0) p += (1 << ((packed & 0x7) + 1)) * 3
+      p++
+      skipSubBlocks()
+      frames++
+    } else {
+      throw new Error("Unknown gif block")
+    }
+  }
+  return frames
 }
 
 /** Directory entries one file may make probeBufferMeta read, over its Exif directory and every TIFF page together: overlapping directories can name thousands of distinct offsets that each claim tens of thousands of entries, and a real file has a few dozen. */
@@ -180,8 +226,7 @@ export function probeBufferMeta(buf: Buffer, stats: ProbeWalkStats = { entriesWa
     const height = buf.readUInt16LE(8)
     let pages: number
     try {
-      const reader = new omggif.GifReader(buf)
-      pages = reader.numFrames()
+      pages = countGifFrames(buf)
     } catch {
       let count = 0
       for (let i = 13; i < buf.length - 9; i++) {
@@ -597,69 +642,6 @@ export function decodeBmp(buf: Buffer): DecodedImage {
   return { width, height, data: outRgba }
 }
 
-/** Clear one frame rectangle of an RGBA canvas back to fully transparent (GIF disposal 2). */
-function clearCanvasRect(canvas: Buffer, canvasWidth: number, rect: { x: number; y: number; width: number; height: number }): void {
-  for (let row = 0; row < rect.height; row++) {
-    const start = ((rect.y + row) * canvasWidth + rect.x) * 4
-    canvas.fill(0, start, start + rect.width * 4)
-  }
-}
-
-/** Decode a GIF's frames. `maxFrames` stops after that many. A caller that wants a still out of an animation should pass 1 rather than take `frames[0]` from a full decode, which pays for every frame to use one. */
-export function decodeGif(buf: Buffer, opts?: { maxFrames?: number }): DecodedAnimatedGif {
-  const reader = new omggif.GifReader(buf)
-  const width = reader.width
-  const height = reader.height
-  const wanted = Math.min(reader.numFrames(), opts?.maxFrames ?? Number.POSITIVE_INFINITY)
-
-  // Every frame is a full canvas and every one is kept, so the cost is the canvas times the frame count, not the canvas. Frames are cheap to declare -- an empty 1x1 sub-frame is about 23 bytes -- so the ratio between the file and what it costs to decode is effectively unbounded. This is the one check that has to happen before the loop rather than inside it: catching it on frame 400 means 399 canvases have already been allocated.
-  //
-  // The ceiling doubles as a time budget, which is why raising it would not simply buy more capability. Measured end to end through the pre-read hook, a 1600x1600 frame costs about 87 ms to decode, resize and quantize; 256 MB of canvas is 26 such frames, or roughly 2.3 seconds, which is already as long as a hook standing between an agent and its Read ought to take. A larger ceiling would mostly convert an out-of-memory into a wait.
-  //
-  // Compositing adds one persistent canvas below, and one more saved copy while a disposal-3 frame is in flight, so peak memory is `wanted + 2` canvases rather than `wanted`. Two canvases do not move a ceiling expressed in tens of them, which is why the count passed here is still `wanted`.
-  assertDecodableSize("GIF", width, height, 4, wanted)
-
-  const frames: AnimatedGifFrame[] = []
-
-  // One persistent canvas that every frame composites onto, plus at most one saved copy for disposal 3. `decodeAndBlitFrameRGBA` paints only the frame's own sub-rectangle and skips its transparent pixels, so a fresh zeroed canvas per frame leaves everything outside that rectangle black -- correct only for the full-canvas opaque frames that every fixture happened to use. Compositing is what the format means by a frame.
-  const canvas = Buffer.alloc(width * height * 4)
-  let previous: { x: number; y: number; width: number; height: number; disposal: number } | null = null
-  let restore: Buffer | null = null
-
-  for (let i = 0; i < wanted; i++) {
-    if (previous?.disposal === 2) {
-      clearCanvasRect(canvas, width, previous)
-    } else if (previous?.disposal === 3 && restore) {
-      restore.copy(canvas)
-    }
-
-    const frameInfo = reader.frameInfo(i)
-    restore = frameInfo.disposal === 3 ? Buffer.from(canvas) : null
-    reader.decodeAndBlitFrameRGBA(i, canvas)
-    previous = { x: frameInfo.x, y: frameInfo.y, width: frameInfo.width, height: frameInfo.height, disposal: frameInfo.disposal }
-
-    frames.push({
-      width,
-      height,
-      x: frameInfo.x,
-      y: frameInfo.y,
-      delay: frameInfo.delay,
-      disposal: frameInfo.disposal,
-      // A copy: pushing the canvas itself would alias every frame to the last one composited.
-      data: Buffer.from(canvas),
-    })
-  }
-
-  return { width, height, frames }
-}
-
-export function encodeGif(width: number, height: number, rgba: Uint8Array): Buffer {
-  const buf = Buffer.alloc(width * height * 5 + 1024)
-  const gifWriter = new omggif.GifWriter(buf, width, height, { loop: 0 })
-  const { indexedPixels, palette } = quantizeRgbaToIndexed(rgba, width, height)
-  gifWriter.addFrame(0, 0, width, height, indexedPixels, { palette })
-  return buf.subarray(0, gifWriter.end())
-}
 
 /** The fixed 8x8x4 web palette every quantized GIF frame is written against. Built once and shared rather than rebuilt per frame so that a GIF writer can declare it as the single global colour table: a sub-rectangle frame carries no palette of its own, and a per-frame local table would cost 768 bytes a frame on top of that. Callers must treat it as read-only. */
 export const GIF_WEB_PALETTE: number[] = (() => {
@@ -706,28 +688,6 @@ export function quantizeRgbaToIndexed(rgba: Uint8Array, width: number, height: n
   return { indexedPixels, palette, transparentIndex }
 }
 
-/** Decode a JPEG to RGBA. This is the one decoder here that cannot call {@link assertDecodableSize} first -- jpeg-js reads the frame header itself and allocates before returning anything this file could measure -- so the bound is handed to the library instead of checked around it, and without these options a JPEG decode is bounded only by whatever jpeg-js happens to default to. The resolution limit is {@link MAX_DECODED_BYTES} in this file's own unit, 67.1MP at 4 bytes a pixel, which is tighter than jpeg-js's 100MP default and is the same ceiling every other decoder here is held to. The memory limit is deliberately not derived from that ceiling: jpeg-js counts its own coefficient buffers, not the RGBA output, and measured on this machine a 20.3MP photo needs about 281MB through its accounting -- roughly 14 bytes a pixel, so a figure computed at 4 would refuse a routine camera photo, and one computed at 14 would come to ~925MB and be looser than the library's own default. 512MB is that default, passed explicitly so the number is one this file states rather than one a future jpeg-js release picks; at ~14 bytes a pixel it is the limit that actually binds first, well before the resolution one. */
-export function decodeJpeg(buf: Buffer): DecodedImage {
-  const decoded = jpeg.decode(buf, {
-    useTArray: true,
-    maxResolutionInMP: MAX_DECODED_BYTES / 4 / 1_000_000,
-    maxMemoryUsageInMB: 512,
-  })
-  return {
-    width: decoded.width,
-    height: decoded.height,
-    data: Buffer.from(decoded.data),
-  }
-}
-
-export function encodeJpeg(width: number, height: number, rgba: Uint8Array, quality: number = 80): Buffer {
-  const encoded = jpeg.encode({
-    data: Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength),
-    width,
-    height,
-  }, quality)
-  return encoded.data
-}
 
 /** Composite RGBA over opaque white and return fully opaque RGBA. A JPEG has no alpha, so without this a clear pixel keeps its stored colour (usually black). An opaque pixel is returned unchanged. */
 export function flattenRgbaOverWhite(rgba: Uint8Array): Uint8Array {

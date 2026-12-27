@@ -69,9 +69,11 @@ export interface RunGitOptions {
   readonly timeoutMs?: number | typeof GIT_UNBOUNDED
   /** Text written to git's stdin, for a subcommand that reads a batch of queries (`cat-file --batch-check`) so one spawn answers them all. */
   readonly input?: string
+  /** Variables set for this one git child, merged over the inherited environment and the pathspec switches, never replacing them; used for a setting an older git ignores where a global option would be rejected. */
+  readonly env?: Readonly<Record<string, string>>
 }
 
-/** Options accepted by `runGitAsync`: those of `runGit` plus a signal whose abort ends the git process tree and settles the call with exit -1. */
-export interface RunGitAsyncOptions extends RunGitOptions {
+/** Options accepted by `runGitAsync`: those of `runGit` (its `env` is not applied by the async runner) plus a signal whose abort ends the git process tree and settles the call with exit -1. */
+export interface RunGitAsyncOptions extends Omit<RunGitOptions, 'env'> {
   readonly signal?: AbortSignal
 }

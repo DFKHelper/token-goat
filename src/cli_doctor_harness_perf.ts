@@ -14,6 +14,9 @@ export const DEFAULT_MAX_HARNESS_SESSION_BYTES = 5 * 1024 * 1024 * 1024
 /** Maximum files to inspect per directory when checking harness session bloat to ensure fast execution. */
 export const MAX_SESSION_SCAN_FILES = 1000
 
+/** How many times the stat limit the walk may go on counting files it did not measure, so a size estimate has a file total to scale to. */
+const UNMEASURED_COUNT_FACTOR = 20
+
 /** Canonical disclaimer regarding the security tradeoff of AV/EDR exclusions. */
 export const AV_EXCLUSION_DISCLAIMER =
   '(disclaimer): Exclusions create an antivirus blind spot for downloaded packages, cloned repos, and build artifacts. Only apply exclusions that comply with your organization\'s security policy, and prefer process-scoped rules over broad directory exemptions.'
@@ -33,13 +36,17 @@ export function getHarnessStorageCandidates(homeDir: string = os.homedir()): Har
 }
 
 /** Recursively measures approximate directory size in bytes, bounded to avoid excessive I/O. */
-export function measureDirectoryBytes(dirPath: string, maxFiles: number = MAX_SESSION_SCAN_FILES): { sizeBytes: number; fileCount: number; truncated: boolean } {
+export function measureDirectoryBytes(dirPath: string, maxFiles: number = MAX_SESSION_SCAN_FILES): { sizeBytes: number; fileCount: number; truncated: boolean; unmeasuredFiles: number; unmeasuredLimitHit: boolean } {
   let sizeBytes = 0
   let fileCount = 0
   let truncated = false
+  // Past the stat limit the walk goes on only to count what it did not measure (a directory read, no stat per file), and that count stops at UNMEASURED_COUNT_FACTOR times the stat limit, which bounds the extra I/O.
+  let unmeasuredEntries = 0
+  let unmeasuredFiles = 0
+  let unmeasuredLimitHit = false
 
   if (!fs.existsSync(dirPath)) {
-    return { sizeBytes: 0, fileCount: 0, truncated: false }
+    return { sizeBytes: 0, fileCount: 0, truncated: false, unmeasuredFiles: 0, unmeasuredLimitHit: false }
   }
 
   const stack: string[] = [dirPath]
@@ -54,11 +61,17 @@ export function measureDirectoryBytes(dirPath: string, maxFiles: number = MAX_SE
     }
 
     for (const entry of entries) {
+      const full = path.join(current, entry.name)
       if (fileCount >= maxFiles) {
         truncated = true
-        break
+        if (++unmeasuredEntries > maxFiles * UNMEASURED_COUNT_FACTOR) {
+          unmeasuredLimitHit = true
+          break
+        }
+        if (entry.isDirectory()) stack.push(full)
+        else if (entry.isFile()) unmeasuredFiles++
+        continue
       }
-      const full = path.join(current, entry.name)
       if (entry.isDirectory()) {
         stack.push(full)
       } else if (entry.isFile()) {
@@ -72,10 +85,10 @@ export function measureDirectoryBytes(dirPath: string, maxFiles: number = MAX_SE
       }
     }
 
-    if (truncated) break
+    if (unmeasuredLimitHit) break
   }
 
-  return { sizeBytes, fileCount, truncated }
+  return { sizeBytes, fileCount, truncated, unmeasuredFiles, unmeasuredLimitHit }
 }
 
 function formatBytes(bytes: number): string {
@@ -88,16 +101,21 @@ function formatBytes(bytes: number): string {
 /** Checks for large AI harness session state accumulation that causes memory/startup lag. */
 export function checkHarnessSessionStorage(
   homeDir: string = os.homedir(),
-  thresholdBytes: number = DEFAULT_MAX_HARNESS_SESSION_BYTES
+  thresholdBytes: number = DEFAULT_MAX_HARNESS_SESSION_BYTES,
+  maxFiles: number = MAX_SESSION_SCAN_FILES,
 ): DoctorResult | null {
   const candidates = getHarnessStorageCandidates(homeDir)
-  const bloated: { harness: string; dir: string; sizeBytes: number; fileCount: number }[] = []
+  const bloated: { harness: string; dir: string; sizeBytes: number; fileCount: number; estimate: { measured: number; counted: number; atLeast: boolean } | null }[] = []
 
   for (const cand of candidates) {
     if (fs.existsSync(cand.dirPath)) {
-      const { sizeBytes, fileCount } = measureDirectoryBytes(cand.dirPath)
+      const m = measureDirectoryBytes(cand.dirPath, maxFiles)
+      // A scan that stopped at its stat limit holds only the files it measured: scale their mean size to every file the walk counted, and say the figure is an estimate.
+      const counted = m.fileCount + m.unmeasuredFiles
+      const estimated = m.truncated && m.fileCount > 0
+      const sizeBytes = estimated ? Math.round((m.sizeBytes / m.fileCount) * counted) : m.sizeBytes
       if (sizeBytes > thresholdBytes) {
-        bloated.push({ harness: cand.harness, dir: cand.dirPath, sizeBytes, fileCount })
+        bloated.push({ harness: cand.harness, dir: cand.dirPath, sizeBytes, fileCount: estimated ? counted : m.fileCount, estimate: estimated ? { measured: m.fileCount, counted, atLeast: m.unmeasuredLimitHit } : null })
       }
     }
   }
@@ -107,7 +125,12 @@ export function checkHarnessSessionStorage(
   }
 
   const details = bloated
-    .map((b) => `${b.harness} (${formatBytes(b.sizeBytes)}, ${b.fileCount} files at ${displaySafeText(b.dir)})`)
+    .map((b) => {
+      const where = displaySafeText(b.dir)
+      if (b.estimate === null) return `${b.harness} (${formatBytes(b.sizeBytes)}, ${b.fileCount} files at ${where})`
+      const total = `${b.estimate.atLeast ? 'at least ' : ''}${b.estimate.counted} files`
+      return `${b.harness} (estimated ${formatBytes(b.sizeBytes)} from the mean size of the ${b.estimate.measured} files measured, ${total} at ${where})`
+    })
     .join('; ')
 
   return {

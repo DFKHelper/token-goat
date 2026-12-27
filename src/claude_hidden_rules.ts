@@ -14,7 +14,7 @@ export interface HiddenRuleHelpers {
   readonly managedDirs: () => string[]
   readonly selfAndAncestors: (dir: string) => string[]
   readonly sourceAllowed: (source: string) => boolean
-  readonly runGit: (args: string[], opts: { cwd: string; timeoutMs: number; input?: string }) => { readonly exitCode: number; readonly stdout: string }
+  readonly runGit: (args: string[], opts: { cwd: string; timeoutMs: number; input?: string; env?: Readonly<Record<string, string>> }) => { readonly exitCode: number; readonly stdout: string }
 }
 
 /** What one check is about beyond its session: the clock, and the subagent the hook fired in (the payload's `agent_type`). */
@@ -492,12 +492,12 @@ function walkForClaudeDirs(dir: string, scan: Scan, depth = 0): void {
 
 const INDEXED_BLOB_CAP = 256
 
-/** One `git cat-file --batch` for every tracked rule file that is gone from disk; a file git does not hand back, or any answer that does not parse, reads as null (the doubtful case). `--no-lazy-fetch` keeps git off the network and was only checked on git 2.53.0, where an older git that rejects it also reads as doubtful. */
+/** One `git cat-file --batch` for every tracked rule file that is gone from disk; a file git does not hand back, or any answer that does not parse, reads as null (the doubtful case). GIT_NO_LAZY_FETCH=1 keeps git off the network; it is an environment variable because git before 2.45 rejects the `--no-lazy-fetch` option and an older git ignores the variable, so a missing file still reads from the index there. */
 function readIndexedBlobs(project: string, objects: Map<string, string>, scan: Scan): Map<string, string | null> {
   const out = new Map<string, string | null>()
   const files = [...objects.keys()].filter((file) => !fs.existsSync(file)).slice(0, INDEXED_BLOB_CAP)
   if (files.length === 0) return out
-  const res = scan.helpers.runGit(['--no-lazy-fetch', 'cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, input: `${files.map((f) => objects.get(f)).join('\n')}\n` })
+  const res = scan.helpers.runGit(['cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, env: { GIT_NO_LAZY_FETCH: '1' }, input: `${files.map((f) => objects.get(f)).join('\n')}\n` })
   if (res.exitCode !== 0) return out
   const buf = Buffer.from(res.stdout, 'utf8')
   let pos = 0

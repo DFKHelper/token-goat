@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { estimateTokens } from './compact.js'
 import { loadConfig } from './config.js'
 import * as embeddings from './embeddings.js'
+import { eachUnfencedLine } from './markdown_lines.js'
 import { noteOmitted, readDenial } from './read_deny.js'
 import { atomicWriteText, foldPath } from './util.js'
 
@@ -14,9 +15,6 @@ const ENTRY_RE = /^\s*-\s*\[(?<title>[^\]]+)\]\((?<target>[^)]+?\.md)\)/
 
 // A target with a `scheme://` URL prefix (https://, etc.) is never a local sibling file -- it can't be "dead" in the local-filesystem sense, so it must always be treated as valid rather than fs.existsSync-checked. Requires `://`, so a scheme without it (e.g. mailto:) wouldn't match here, but ENTRY_RE above only ever captures targets ending in `.md`, so a non-`//` scheme link is never captured as an entry in the first place.
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i
-
-// A fence marker opens or closes a code block; the lines inside it are code, never prose.
-const FENCE_RE = /^\s*(```|~~~)/
 
 // Only prose and list lines are removable: headings, table rows, rules and indented code are structure.
 function isProseLine(line: string): boolean {
@@ -29,14 +27,9 @@ function isProseLine(line: string): boolean {
 // The shared removal rule: 0-based index and trimmed text of each prose line outside a code block.
 function proseLines(lines: string[]): Array<[number, string]> {
   const out: Array<[number, string]> = []
-  let inFence = false
-  lines.forEach((line, i) => {
-    if (FENCE_RE.test(line)) {
-      inFence = !inFence
-    } else if (!inFence && isProseLine(line)) {
-      out.push([i, line.trim()])
-    }
-  })
+  for (const [i, line] of eachUnfencedLine(lines)) {
+    if (isProseLine(line)) out.push([i, line.trim()])
+  }
   return out
 }
 

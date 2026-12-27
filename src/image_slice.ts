@@ -4,9 +4,9 @@ import * as fs from 'node:fs'
 import { isImagePath } from './asset_extensions.js'
 import { couldNotReadError } from './could_not_read.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { displaySafePath } from './paths.js'
 import {
   applyExifOrientation,
-  encodeJpeg,
   encodePng,
   flattenRgbaOverWhite,
 } from './image_engine.js'
@@ -15,6 +15,7 @@ import {
   IMAGE_MAX_INPUT_BYTES,
   probeImageMeta,
   readImageBounded,
+  requireImageCodecs,
   SINGLE_FRAME_DECODERS,
 } from './image_shrink.js'
 
@@ -66,12 +67,12 @@ export interface ImageDiffResult {
   readonly framesB?: number
 }
 
-function decodeImageRgba(data: Buffer, format: string | null, orientation?: number): { width: number; height: number; data: Uint8Array } {
+async function decodeImageRgba(data: Buffer, format: string | null, orientation?: number): Promise<{ width: number; height: number; data: Uint8Array }> {
   const decode = SINGLE_FRAME_DECODERS.get(format ?? '')
   if (!decode) {
     throw new Error(`Unsupported image format for decoding: ${format ?? 'unknown'}`)
   }
-  const decoded = decode(data)
+  const decoded = await decode(data)
   if (!decoded) {
     throw new Error(`Failed to decode image format: ${format ?? 'unknown'}`)
   }
@@ -86,7 +87,7 @@ export function readBoundedImage(filePath: string): Buffer {
   // Stat without throwing: the file may be gone since readImageBounded looked, and then the size is left out.
   const size = fs.statSync(filePath, { throwIfNoEntry: false })?.size
   const sized = size === undefined ? ' is' : ` is ${size} bytes,`
-  throw new Error(`${filePath}${sized} over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
+  throw new Error(`${displaySafePath(filePath)}${sized} over the ${IMAGE_MAX_INPUT_BYTES}-byte limit`)
 }
 
 /** Crop/slice an image to a specific bounding sub-rectangle without full image token overhead. */
@@ -95,20 +96,20 @@ export async function sliceImage(filePath: string, opts: ImageSliceOptions = {})
     throw couldNotReadError(filePath)
   }
   if (!isImagePath(filePath)) {
-    throw new Error(`Not an image file: ${filePath}`)
+    throw new Error(`Not an image file: ${displaySafePath(filePath)}`)
   }
 
   const rawBytes = readBoundedImage(filePath)
   const probe = await probeImageMeta(rawBytes)
   if (!probe || probe.width <= 0 || probe.height <= 0) {
-    throw new Error(`${filePath} is not a readable image`)
+    throw new Error(`${displaySafePath(filePath)} is not a readable image`)
   }
 
   if (!canShrinkFormat(probe.format)) {
     throw new Error(`Cannot slice image format ${echoedValue(probe.format ?? 'unknown')}: decoder unavailable`)
   }
 
-  const decoded = decodeImageRgba(rawBytes, probe.format, probe.orientation)
+  const decoded = await decodeImageRgba(rawBytes, probe.format, probe.orientation)
 
   const origW = decoded.width
   const origH = decoded.height
@@ -138,7 +139,7 @@ export async function sliceImage(filePath: string, opts: ImageSliceOptions = {})
   }
 
   const outData = targetFormat === 'jpeg'
-    ? encodeJpeg(cropW, cropH, flattenRgbaOverWhite(croppedRgba), opts.quality ?? 85)
+    ? (await requireImageCodecs()).encodeJpeg(cropW, cropH, flattenRgbaOverWhite(croppedRgba), opts.quality ?? 85)
     : encodePng(cropW, cropH, croppedRgba)
 
   return {
@@ -162,8 +163,8 @@ export async function diffImages(
 ): Promise<ImageDiffResult> {
   if (!fs.existsSync(fileA)) throw couldNotReadError(fileA)
   if (!fs.existsSync(fileB)) throw couldNotReadError(fileB)
-  if (!isImagePath(fileA)) throw new Error(`Not an image file: ${fileA}`)
-  if (!isImagePath(fileB)) throw new Error(`Not an image file: ${fileB}`)
+  if (!isImagePath(fileA)) throw new Error(`Not an image file: ${displaySafePath(fileA)}`)
+  if (!isImagePath(fileB)) throw new Error(`Not an image file: ${displaySafePath(fileB)}`)
 
   const bytesA = readBoundedImage(fileA)
   const bytesB = readBoundedImage(fileB)
@@ -171,11 +172,11 @@ export async function diffImages(
   const probeA = await probeImageMeta(bytesA)
   const probeB = await probeImageMeta(bytesB)
 
-  if (!probeA || probeA.width <= 0 || probeA.height <= 0) throw new Error(`${fileA} is not a readable image`)
-  if (!probeB || probeB.width <= 0 || probeB.height <= 0) throw new Error(`${fileB} is not a readable image`)
+  if (!probeA || probeA.width <= 0 || probeA.height <= 0) throw new Error(`${displaySafePath(fileA)} is not a readable image`)
+  if (!probeB || probeB.width <= 0 || probeB.height <= 0) throw new Error(`${displaySafePath(fileB)} is not a readable image`)
 
-  const decodedA = decodeImageRgba(bytesA, probeA.format, probeA.orientation)
-  const decodedB = decodeImageRgba(bytesB, probeB.format, probeB.orientation)
+  const decodedA = await decodeImageRgba(bytesA, probeA.format, probeA.orientation)
+  const decodedB = await decodeImageRgba(bytesB, probeB.format, probeB.orientation)
 
   if (decodedA.width !== decodedB.width || decodedA.height !== decodedB.height) {
     throw new Error(

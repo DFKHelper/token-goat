@@ -1130,7 +1130,7 @@ export async function runImageMeta(file: string): Promise<ImageMeta> {
     shrinkable,
     wouldShrink: shrink !== null,
     shrunkBytes: shrink !== null ? shrink.shrunkBytes : null,
-    shrinkRefusal: shrinkable && shrink === null ? decoderRefusal(data, probe.format) : null,
+    shrinkRefusal: shrinkable && shrink === null ? await decoderRefusal(data, probe.format) : null,
   }
 }
 

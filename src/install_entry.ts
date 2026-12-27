@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { installedLauncher, npmInvocation } from './cli_upgrade.js'
 import { quotedArg } from './hint_suggestion_guard.js'
+import { displaySafePath } from './paths.js'
 
 // limit: npm root -g bound, 2x the 29.6 s measured here; revisit-when: npm root -g takes over 60 s on a supported host.
 const NPM_ROOT_TIMEOUT_MS = 60_000
@@ -38,5 +39,5 @@ export function assertHookEntryAllowed(entryPath: string | undefined, opts: { de
   const installed = (opts.globalEntry ?? globalEntryPath)()
   const devFlag = installed !== null && isDevCheckoutEntry(installed) ? ' --dev' : ''
   const instead = installed === null ? 'the npm global install (npm install -g token-goat)' : `node ${quotedArg(installed)} install${devFlag}`
-  throw new Error(`refusing to register ${entryPath} as the hook entry: it runs from a git checkout. Run ${instead} instead, or re-run token-goat install --dev to register this checkout on purpose.`)
+  throw new Error(`refusing to register ${displaySafePath(entryPath ?? '')} as the hook entry: it runs from a git checkout. Run ${instead} instead, or re-run token-goat install --dev to register this checkout on purpose.`)
 }

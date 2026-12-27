@@ -97,7 +97,7 @@ export function extractExportNames(text: string, ext: string): string[] {
     }
   } else if (e === '.rs') {
     for (const line of lines) {
-      const m = /^\s*pub(?:\s*\([^)]*\))?\s+(?:async\s+)?(?:fn|struct|enum|trait|type|const|mod|static)\s+([\p{XID_Start}_][\p{XID_Continue}]*)/u.exec(line)
+      const m = /^\s*pub(?:\s*\([^)]*\))?\s+(?:(?:const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*(?:fn|struct|enum|trait|type|const|mod|static)\s+(?:mut\s+)?([\p{XID_Start}_][\p{XID_Continue}]*)/u.exec(line)
       if (m) push(m[1])
     }
   } else if (e === '.java') {

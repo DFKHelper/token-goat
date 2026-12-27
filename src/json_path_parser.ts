@@ -132,6 +132,13 @@ function isValidFieldPath(str: string): boolean {
 function parseListProjectionFields(inner: string, fullSpec: string): string[] {
   const rawParts = splitByUnquotedChar(inner, ',')
   const fields: string[] = []
+  const condition = rawParts.map((p) => p.trim()).find((p) => findFilterOperator(p) !== null)
+  if (condition !== undefined) {
+    const eq = splitEquality(condition)
+    const rest = rawParts.map((p) => p.trim()).filter((p) => p !== condition && findFilterOperator(p) === null)
+    const hint = eq === null ? 'write each condition out and join them with ||' : `write [${[eq.value, ...rest].map((v) => `${eq.field}=${v}`).join(' || ')}]`
+    throw new Error(`invalid bracket ${echoedValue('[' + inner + ']')} in path spec ${echoedValue(fullSpec)}: a comma lists fields, not values to match, so ${echoedValue(condition)} is not a list of values; ${hint}`)
+  }
   for (const raw of rawParts) {
     const trimmed = raw.trim()
     // An empty inner list is reported below as having no fields; an empty entry between commas is a typo to refuse.

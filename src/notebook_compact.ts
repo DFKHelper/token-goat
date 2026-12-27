@@ -4,7 +4,11 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { fingerprintContent } from './fingerprint.js'
+import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, atomicWriteBytes } from './util.js'
+
+// Written beside each stripped copy once its text went through redactSecrets; a copy lacking it came from a version that did not redact.
+const SIDECAR_REDACTED_MARKER = 'redacted.v1'
 
 // Minimum bytes saved by output stripping before a redirect is worth emitting.
 export const NB_STRIP_MIN_SAVINGS = 4096
@@ -116,7 +120,9 @@ export function getOrCreateSidecar(
   const sidecarDir = path.join(cacheRoot, 'nb_strip', sha)
   const sidecarPath = path.join(sidecarDir, 'stripped.ipynb')
 
-  if (fs.existsSync(sidecarPath)) {
+  // A copy without the marker was stored by a version that kept secrets in plain form: it is never served, and the rewrite below replaces it.
+  const markerPath = path.join(sidecarDir, SIDECAR_REDACTED_MARKER)
+  if (fs.existsSync(sidecarPath) && fs.existsSync(markerPath)) {
     return [sidecarPath, false]
   }
 
@@ -143,8 +149,9 @@ export function getOrCreateSidecar(
     }
   }
 
-  const strippedJson = JSON.stringify(stripped, null, 2) + '\n'
+  const strippedJson = redactSecrets(JSON.stringify(stripped, null, 2) + '\n', undefined, { keepLineCount: true }).text
   atomicWriteBytes(sidecarPath, Buffer.from(strippedJson, 'utf-8'))
+  atomicWriteBytes(markerPath, Buffer.from('1\n', 'utf-8'))
 
   pruneSidecars(cacheRoot, opts.maxCount ?? SIDECAR_DEFAULT_MAX_COUNT, opts.maxAgeMs ?? SIDECAR_DEFAULT_MAX_AGE_MS)
 

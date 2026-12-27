@@ -9,6 +9,7 @@ import { findProject, isUnderSystemTemp } from './project.js'
 import { reconcileProject } from './reconcile.js'
 import { listTrackedFiles } from './repomap.js'
 import { canonicalize, foldPath } from './path_containment.js'
+import { displaySafeText } from './paths.js'
 import { countNoun, extractErrorMessage, isUnderBlockedRoot, runGit } from './util.js'
 import { assertWalkableRoot } from './walk_index.js'
 
@@ -70,26 +71,26 @@ export function queueInstallIndex(cwd: string, opts: { enabled?: boolean | undef
 /** The one line install prints for a result, or null when there is nothing worth saying. An already-indexed project and a disabled index stay silent: the first is the steady state of every reinstall, the second is what the user asked for. */
 export function formatInstallIndexResult(result: InstallIndexResult): string | null {
   if (result.status === 'queued') {
-    return `Indexing ${result.root} in the background (${countNoun(result.files, 'file')} queued); \`token-goat doctor\` shows progress.`
+    return `Indexing ${displaySafeText(result.root)} in the background (${countNoun(result.files, 'file')} queued); \`token-goat doctor\` shows progress.`
   }
   if (result.status === 'failed') {
-    return `Could not queue this project for indexing (${result.error}); run \`token-goat index\` inside it instead.`
+    return `Could not queue this project for indexing (${displaySafeText(result.error)}); run \`token-goat index\` inside it instead.`
   }
   switch (result.reason) {
     case 'no-project':
       return 'No project here to index. Run `token-goat index` inside a project, or start a session in one after it has been indexed.'
     case 'broad-root':
-      return `${result.root ?? 'This folder'} is too broad to index automatically (a home or drive root); run \`token-goat index\` inside a specific project.`
+      return `${displaySafeText(result.root ?? 'This folder')} is too broad to index automatically (a home or drive root); run \`token-goat index\` inside a specific project.`
     case 'temp':
-      return `${result.root ?? 'This folder'} is under the system temp directory, so install does not index it automatically; run \`token-goat index\` there to index it.`
+      return `${displaySafeText(result.root ?? 'This folder')} is under the system temp directory, so install does not index it automatically; run \`token-goat index\` there to index it.`
     case 'not-git':
-      return `${result.root ?? 'This folder'} is not a git repository, so it was not indexed. Run \`token-goat index --walk\` inside it to index it anyway.`
+      return `${displaySafeText(result.root ?? 'This folder')} is not a git repository, so it was not indexed. Run \`token-goat index --walk\` inside it to index it anyway.`
     case 'untracked':
-      return `${result.root ?? 'This folder'} is a git repository with no tracked files yet, so it was not indexed. Run \`token-goat index --walk\` inside it, or \`git add\` the files and run \`token-goat index\`.`
+      return `${displaySafeText(result.root ?? 'This folder')} is a git repository with no tracked files yet, so it was not indexed. Run \`token-goat index --walk\` inside it, or \`git add\` the files and run \`token-goat index\`.`
     case 'git-timeout':
-      return `${result.root ?? 'This folder'} was not indexed because git did not answer in time. Run \`token-goat index\` inside it once git responds.`
+      return `${displaySafeText(result.root ?? 'This folder')} was not indexed because git did not answer in time. Run \`token-goat index\` inside it once git responds.`
     case 'blocked':
-      return `${result.root ?? 'This folder'} is excluded by worker.blocked_roots, so it was not indexed.`
+      return `${displaySafeText(result.root ?? 'This folder')} is excluded by worker.blocked_roots, so it was not indexed.`
     default:
       return null
   }

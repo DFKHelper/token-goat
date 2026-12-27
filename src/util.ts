@@ -158,7 +158,7 @@ export function runGit(args: string[], opts: RunGitOptions = {}): GitResult {
     // graceful: on POSIX SIGTERM lets git remove its lock files; on win32 SIGTERM ends git at once
     ...(timeout !== undefined ? { timeout, killSignal: 'SIGTERM' } : {}),
     ...(opts.input !== undefined ? { input: opts.input } : {}),
-    env: gitSpawnEnv(),
+    env: opts.env !== undefined ? { ...gitSpawnEnv(), ...opts.env } : gitSpawnEnv(),
     encoding: 'utf-8',
     windowsHide: true,
     maxBuffer: 200 * 1024 * 1024,

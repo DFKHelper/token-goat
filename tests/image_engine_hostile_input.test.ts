@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest'
 
 import jpeg from 'jpeg-js'
 
-import { decodeBmp, decodeGif, decodeJpeg, decodePng, probeBufferMeta } from '../src/image_engine.js'
+import { decodeGif, decodeJpeg } from '../src/image_codecs.js'
+import { decodeBmp, decodePng, probeBufferMeta } from '../src/image_engine.js'
 import { shrinkImage } from '../src/image_shrink.js'
 
 // --- PNG construction -------------------------------------------------------------------------
