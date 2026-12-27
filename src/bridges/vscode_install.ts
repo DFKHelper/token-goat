@@ -266,6 +266,8 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
       `token-goat is already registered in VS Code project scope (${otherPath}). Installing into user scope too would register it twice and duplicate its tool schemas in this workspace. Run \`token-goat uninstall --vscode --project\` first if you want to move it, or drop --vscode from this run.`,
     )
   }
+  // Written and proved before anything else changes: a malformed hooks file or a failed self-test then ends the run with the user-scope install and its hooks untouched.
+  const hooks = installCopilotHooksFile(vscodeHooksDir(opts), 'vscode')
   // Remembered before the write, because afterwards the file exists either way and nothing in it says who made it.
   const mcpExisted = fs.existsSync(mcpPath)
   ensureDirSync(path.dirname(mcpPath))
@@ -290,7 +292,6 @@ function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
     // keepBackups: this call is a migration STEP OF AN INSTALL, not an uninstall. It rewrites a user-scope file the user did not ask it to touch, so the recovery copies it makes on the way have to survive it -- uninstallVscode's own backup sweep would otherwise delete, seconds after creating it, the only copy of what that file held before this run.
     migratedFromUserScope = uninstallVscode({ keepBackups: true })
   }
-  const hooks = installCopilotHooksFile(vscodeHooksDir(opts), 'vscode')
   // chat.useClaudeHooks is a user-wide setting covering every Claude hook in VS Code, so only a user-scope install, itself user-wide, changes it. A project-scope install writes only this workspace's .github/hooks and leaves it alone; install prints a note naming the setting instead.
   let disabledClaudeHooks = false
   if (scope === 'user' && vscodeRunsTokenGoatClaudeHooks()) {
