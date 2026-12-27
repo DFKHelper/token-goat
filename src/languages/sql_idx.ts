@@ -138,6 +138,8 @@ function stripSqlStringLiterals(text: string): string {
   let out = ''
   // A MySQL client `DELIMITER $$` (or other dollar-based token) is a statement terminator, not a PostgreSQL dollar quote, until `DELIMITER ;` resets it.
   let mysqlDelimiter: string | null = null
+  const missingTags = new Set<string>()
+  let failedScan = 0
   let i = 0
   while (i < text.length) {
     const ch = text[i]
@@ -149,13 +151,18 @@ function stripSqlStringLiterals(text: string): string {
         continue
       }
       DOLLAR_TAG_RE.lastIndex = i
-      const tagMatch = DOLLAR_TAG_RE.exec(text)
-      if (tagMatch) {
+      const tagMatch = i > 0 && /[A-Za-z0-9_$]/.test(text[i - 1]!) ? null : DOLLAR_TAG_RE.exec(text)
+      if (tagMatch && !missingTags.has(tagMatch[0]) && failedScan <= 4 * text.length) {
         const delim = tagMatch[0]
         out += delim
         i += delim.length
         const closeIdx = text.indexOf(delim, i)
-        if (closeIdx === -1) continue
+        if (closeIdx === -1) {
+          // limit: one failed scan per distinct tag, all together capped at 4x the file; revisit-when: a real script has more than that many distinct unclosed tags
+          missingTags.add(delim)
+          failedScan += text.length - i
+          continue
+        }
         const end = closeIdx
         while (i < end) {
           out += text[i] === '\n' ? '\n' : ' '

@@ -272,7 +272,7 @@ export async function cmdSkillDiff(name: string): Promise<void> {
   const newer = versions[0]!
   const older = versions[1]!
   // A stored body outlives a rule that now denies its source, so the source paths are judged at print time.
-  const sources = [newer.sourcePath, older.sourcePath, await getSkillFilePath(name)]
+  const sources = [newer.sourcePath, older.sourcePath, await getSkillFilePath(name), await getSkillFilePath(name, { sessionId: getSessionId() })]
   for (const source of new Set(sources.filter((s): s is string => typeof s === 'string' && s !== ''))) {
     const denial = readDenial(source)
     if (denial !== null) {
@@ -308,11 +308,11 @@ export async function cmdSkillSection(nameHeading: string, headingArg?: string):
     heading = nameHeading.slice(sepIdx + 2)
   }
 
-  let filePath = await getSkillFilePath(skillName)
+  let filePath = await getSkillFilePath(skillName, { sessionId: getSessionId() })
   // A heading holding `::` makes the last-`::` split cut inside it; retry the other separators, first to last, until one names a skill.
   for (let idx = nameHeading.indexOf('::'); !filePath && !headingArg && idx !== -1 && idx < skillName.length; idx = nameHeading.indexOf('::', idx + 1)) {
     const candidate = nameHeading.slice(0, idx)
-    const candidatePath = idx > 0 ? await getSkillFilePath(candidate) : undefined
+    const candidatePath = idx > 0 ? await getSkillFilePath(candidate, { sessionId: getSessionId() }) : undefined
     if (candidatePath) {
       filePath = candidatePath
       skillName = candidate

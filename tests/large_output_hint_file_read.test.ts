@@ -1,4 +1,4 @@
-/** A line-range file read with an output pipeline, or a compound of such reads, must not draw the compress hint: compressing a file read saves nothing. Built bundle, fresh home. Provenance: the stdout is CAPTURE, the leading lines of src/served_lines.ts read at run time, as many as it takes to pass 4500 bytes, so it sits above the 4 KB hint floor and below the generic filter's 2000-token cap (about 7000 characters) however that file's comments are wrapped; a fixed 120 lines grew past the cap once its comments were folded, and the control below was then compressed instead of hinted. The comment-free stdout in the whole-file pipeline case is HAND-DERIVED. The command shapes are CAPTURE from real transcripts (`sed -n A,Bp f | cut -c1-N`, `cd D && sed -n ... | cut`, `sed -n ...; echo ....; sed -n ...`). The mixed read-plus-script control is HAND-DERIVED. */
+/** A line-range file read with an output pipeline, or a compound of such reads, must not draw the compress hint: compressing a file read saves nothing. Built bundle, fresh home. Provenance: the stdout is CAPTURE, the leading lines of src/served_lines.ts read at run time, as many as it takes to pass 8500 bytes, so it sits above the 8 KB hint floor however that file's comments are wrapped; the control below proves the hint is drawn at this size and not replaced by a compressed rewrite. The comment-free stdout in the whole-file pipeline case is HAND-DERIVED. The command shapes are CAPTURE from real transcripts (`sed -n A,Bp f | cut -c1-N`, `cd D && sed -n ... | cut`, `sed -n ...; echo ....; sed -n ...`). The mixed read-plus-script control is HAND-DERIVED. */
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -30,18 +30,21 @@ function leadingLinesPast(text: string, bytes: number): string {
   return kept.join('\n') + '\n'
 }
 
-const BODY = leadingLinesPast(readFileSync(join(ROOT, 'src', 'served_lines.ts'), 'utf-8'), 4500)
-// Nothing in it for the file-read branch's comment fold to collapse, which is the case where a whole-file pipeline read used to fall through to the compress hint.
-const PLAIN_BODY = Array.from({ length: 100 }, (_, i) => `export const value${i} = compute(${i}, 'segment-${i}')`).join('\n') + '\n'
+const BODY = leadingLinesPast(readFileSync(join(ROOT, 'src', 'served_lines.ts'), 'utf-8'), 8500)
+// Nothing in it for the file-read branch's comment fold to collapse, which is the case where a whole-file pipeline read used to fall through to the compress hint. 200 lines of about 55 bytes pass the 8192-byte floor.
+const PLAIN_BODY = Array.from({ length: 200 },(_, i) => `export const value${i} = compute(${i}, 'segment-${i}')`).join('\n') + '\n'
 const HINT = 'uncompressed'
+// A file-read-shaped command with stdout past 8192 bytes is always above the generic filter's 2000-token cap, so the file-read branch answers with a capped rewrite that names the stored output (HAND-DERIVED from the estimator's 3 characters per token); the hint itself is reached only by a command the branch leaves alone. Either way the model is told where the full output is, never left with silence.
+const DRAWN = /uncompressed|token-goat bash-output [0-9a-f]+ --full/
 
 describe('large-output hint on file reads', () => {
   it('precondition: this stdout draws the hint under a foreign command', () => {
-    expect(Buffer.byteLength(BODY)).toBeGreaterThan(4096)
-    expect(BODY.length / 3.5).toBeLessThan(2000)
-    expect(Buffer.byteLength(PLAIN_BODY)).toBeGreaterThan(4096)
+    expect(Buffer.byteLength(BODY)).toBeGreaterThan(8192)
+    expect(Buffer.byteLength(PLAIN_BODY)).toBeGreaterThan(8192)
     expect(run('curl http://example.com/api && echo plain', 'pre-plain', PLAIN_BODY).hint).toContain(HINT)
-    expect(run('curl http://example.com/api && echo done', 'pre', BODY).hint).toContain(HINT)
+    const foreign = run('curl http://example.com/api && echo done', 'pre', BODY)
+    expect(foreign.hint).toContain(HINT)
+    expect(foreign.rewritten, 'the generic filter compressed the stdout instead of leaving it for the hint').toBe(false)
   })
 
   it('stays silent on a line-range read with an output pipeline', () => {
@@ -57,7 +60,7 @@ describe('large-output hint on file reads', () => {
   })
 
   it('still hints a line-range read piped into a stage that is not an output trim', () => {
-    expect(run('sed -n 1,120p src/served_lines.ts | curl -s -d @- http://example.com/api', 'pipe-curl', BODY).hint).toContain(HINT)
+    expect(run('sed -n 1,120p src/served_lines.ts | curl -s -d @- http://example.com/api', 'pipe-curl', PLAIN_BODY).raw).toMatch(DRAWN)
   })
 
   it('stays silent on a compound of line-range reads', () => {
@@ -77,6 +80,6 @@ describe('large-output hint on file reads', () => {
   })
 
   it('control: a read followed by a script still draws the hint', () => {
-    expect(run('head -c 1500 x.mjs && curl http://example.com/api', 'mixed', BODY).hint).toContain(HINT)
+    expect(run('head -c 1500 x.mjs && curl http://example.com/api', 'mixed', PLAIN_BODY).raw).toMatch(DRAWN)
   })
 })

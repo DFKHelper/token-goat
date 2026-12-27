@@ -709,6 +709,43 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(result.errors.filter((e) => e.includes('pgrade'))).toHaveLength(0)
     })
 
+    it('names an unfinished repair after an upgrade as an error, not a plain success', async () => {
+      // HAND-DERIVED: performUpgrade returns { ok: true, repairUnfinished: true } when its inner doctor run exits non-zero (src/cli_upgrade.ts), and the decision is stubbed because this suite runs from a development checkout.
+      seedUpdateCheck('99.0.0')
+      vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
+      vi.spyOn(cliUpgrade, 'performUpgrade').mockResolvedValue({ ok: true, repairUnfinished: true })
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue({
+        mcp: { confine_reads_to_project_root: false },
+        indexing: { cross_project_symbols: true, embeddings_enabled: true },
+        network: { offline: false },
+      } as unknown as Config)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+
+      const result = await runDoctorRepair({ rootDir: projectRoot })
+
+      expect(result.repairs.some((r) => r.startsWith('Upgraded token-goat') && r.includes('-> v99.0.0'))).toBe(true)
+      expect(result.errors.some((e) => e.includes('token-goat doctor --repair'))).toBe(true)
+    })
+
+    it('reports a finished upgrade with no error', async () => {
+      seedUpdateCheck('99.0.0')
+      vi.spyOn(cliUpgrade, 'currentUpgradeDecision').mockReturnValue('install')
+      vi.spyOn(cliUpgrade, 'performUpgrade').mockResolvedValue({ ok: true })
+      vi.spyOn(configModule, 'loadConfig').mockReturnValue({
+        mcp: { confine_reads_to_project_root: false },
+        indexing: { cross_project_symbols: true, embeddings_enabled: true },
+        network: { offline: false },
+      } as unknown as Config)
+      vi.spyOn(configModule, 'saveConfig').mockImplementation(() => undefined)
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+
+      const result = await runDoctorRepair({ rootDir: projectRoot })
+
+      expect(result.repairs.some((r) => r.startsWith('Upgraded token-goat'))).toBe(true)
+      expect(result.errors.filter((e) => e.includes('doctor --repair'))).toHaveLength(0)
+    })
+
     it('reports nothing about updates when offline, even with one cached', async () => {
       seedUpdateCheck('99.0.0')
       vi.spyOn(configModule, 'loadConfig').mockReturnValue({

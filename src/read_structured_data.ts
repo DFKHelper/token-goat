@@ -24,7 +24,7 @@ import {
   parseOpenApiSpec,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactReadJson, redactReadTree, redactResultByColumn } from './fence_cap.js'
+import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactKeyedValueUnder, redactReadJson, redactReadTree, redactResultByColumn, secretKeyOrEmpty } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
@@ -704,7 +704,7 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
     }
 
     const totalCount = result.items.length
-    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map(redactXmlNodeSecrets)
+    const limited = (head !== undefined ? result.items.slice(0, head) : result.items).map((n) => redactXmlNodeSecrets(n))
     const headTruncated = limited.length < totalCount
 
     if (opts.json === true) {
@@ -748,15 +748,16 @@ export function runXmlQuery(opts: XmlQueryCliOptions): number {
 }
 
 /** An XML node with every value redacted under the name it sits at: its text under its tag, each attribute under its own name, so a `<password>` element or a `password` attribute prints as the shared key-anchored rule redacts that key. Plain and `--json` output both print from this copy. */
-function redactXmlNodeSecrets(node: XmlNode): XmlNode {
-  const attributes = Object.fromEntries(Object.entries(node.attributes).map(([k, v]) => [k, redactKeyedValue(k, v)]))
+function redactXmlNodeSecrets(node: XmlNode, outer = ''): XmlNode {
+  const below = outer || secretKeyOrEmpty(node.tag)
+  const attributes = Object.fromEntries(Object.entries(node.attributes).map(([k, v]) => [k, redactKeyedValueUnder(k, below, v)]))
   return {
     ...node,
     attributes,
-    text: redactKeyedValue(node.tag, node.text),
-    children: node.children.map(redactXmlNodeSecrets),
+    text: redactKeyedValueUnder(node.tag, outer, node.text),
+    children: node.children.map((c) => redactXmlNodeSecrets(c, below)),
     ...(node.mixed
-      ? { mixed: node.mixed.map((part) => (typeof part === 'string' ? redactKeyedValue(node.tag, part) : redactXmlNodeSecrets(part))) }
+      ? { mixed: node.mixed.map((part) => (typeof part === 'string' ? redactKeyedValueUnder(node.tag, outer, part) : redactXmlNodeSecrets(part, below))) }
       : {}),
   }
 }

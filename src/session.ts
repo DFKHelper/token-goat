@@ -336,17 +336,51 @@ export function bookFileRead(filePath: string, isFullRead: boolean, toolUseId?: 
   recordFileRead(filePath, isFullRead)
   const booked = _files.get(key)
   if (booked === undefined) return
+  // A delivered whole read is kept beside open earlier ones, so the confirmed view knows where their stamps stop.
+  const carry = inFlight ?? (prior?.status === 'delivered' && prior.full && booked.earlierBookings?.some((b) => b.status === 'open' && b.full) ? prior : undefined)
+  let list = carry !== undefined ? [...(booked.earlierBookings ?? []), carry] : (booked.earlierBookings ?? [])
+  let newPrior = priorLastFullReadAt
+  let stamp = booked.lastFullReadAt
+  let gone = 0
+  let goneFull = 0
+  // A booking the bounded list drops is forgotten, so its counts come back now; the next whole read after it takes over the stamp it replaced.
+  while (list.length > MAX_EARLIER_BOOKINGS) {
+    const [dropped, ...rest] = list
+    list = rest
+    if (dropped?.status !== 'open') continue
+    gone++
+    if (!dropped.full) continue
+    goneFull++
+    const next = list.findIndex((b) => b.full)
+    if (next >= 0) list = list.map((b, j) => (j === next ? withPriorStamp(b, dropped.priorLastFullReadAt) : b))
+    else if (isFullRead) newPrior = dropped.priorLastFullReadAt
+    else stamp = dropped.priorLastFullReadAt
+  }
+  const { lastFullReadAt: _stamp, ...bare } = booked
   _files.set(key, {
-    ...booked,
-    ...(inFlight !== undefined ? { earlierBookings: [...(booked.earlierBookings ?? []), inFlight].slice(-MAX_EARLIER_BOOKINGS) } : {}),
+    ...bare,
+    ...(stamp !== undefined ? { lastFullReadAt: stamp } : {}),
+    ...(carry !== undefined ? { earlierBookings: list } : {}),
+    ...(gone > 0
+      ? {
+          readCount: Math.max(0, booked.readCount - gone),
+          ...(goneFull > 0 && booked.fullReadCount !== undefined ? { fullReadCount: Math.max(0, booked.fullReadCount - goneFull) } : {}),
+          failedTakebacks: { reads: (booked.failedTakebacks?.reads ?? 0) + gone, fullReads: (booked.failedTakebacks?.fullReads ?? 0) + goneFull },
+        }
+      : {}),
     openBooking: {
       at: booked.lastReadAt,
       status: 'open',
       full: isFullRead,
-      ...(priorLastFullReadAt !== undefined ? { priorLastFullReadAt } : {}),
+      ...(newPrior !== undefined ? { priorLastFullReadAt: newPrior } : {}),
       ...(toolUseId !== undefined ? { toolUseId } : {}),
     },
   })
+}
+
+function withPriorStamp(booking: OpenBooking, stamp: number | undefined): OpenBooking {
+  const { priorLastFullReadAt: _prior, ...rest } = booking
+  return stamp === undefined ? rest : { ...rest, priorLastFullReadAt: stamp }
 }
 
 export const MAX_EARLIER_BOOKINGS = 8
@@ -408,14 +442,23 @@ export function bookReadWindow(filePath: string, start: number, end: number, has
 
 /** `entry` as the model holds it: a booking the host has not confirmed is no read yet, so its counts come off. Every refusal and every "already read" hint reads through this. */
 function confirmedView(entry: FileEntry): FileEntry {
-  const booking = entry.openBooking
-  if (booking?.status !== 'open' || entry.readCount === 0) return entry
+  const bookings = [...(entry.earlierBookings ?? []), ...(entry.openBooking !== undefined ? [entry.openBooking] : [])]
+  const open = bookings.filter((b) => b.status === 'open')
+  if (open.length === 0 || entry.readCount === 0) return entry
   const { lastFullReadAt: _lastFullReadAt, ...rest } = entry
-  const restoredLastFullReadAt = booking.full ? booking.priorLastFullReadAt : entry.lastFullReadAt
+  // Newest to oldest: each open whole read hands back the stamp it replaced; a delivered whole read holds the stamp it set.
+  let restoredLastFullReadAt = entry.lastFullReadAt
+  for (let k = bookings.length - 1; k >= 0; k--) {
+    const b = bookings[k]!
+    if (!b.full || b.status === 'taken') continue
+    if (b.status === 'delivered') break
+    restoredLastFullReadAt = b.priorLastFullReadAt
+  }
+  const openFull = open.filter((b) => b.full).length
   return {
     ...rest,
-    readCount: entry.readCount - 1,
-    ...(booking.full && entry.fullReadCount !== undefined ? { fullReadCount: Math.max(0, entry.fullReadCount - 1) } : {}),
+    readCount: Math.max(0, entry.readCount - open.length),
+    ...(openFull > 0 && entry.fullReadCount !== undefined ? { fullReadCount: Math.max(0, entry.fullReadCount - openFull) } : {}),
     ...(restoredLastFullReadAt !== undefined ? { lastFullReadAt: restoredLastFullReadAt } : {}),
   }
 }
@@ -542,6 +585,12 @@ export function getSessionFiles(): ReadonlyMap<string, FileEntry> {
 export function wasFileReadThisSession(filePath: string): boolean {
   const stored = _files.get(resolveFilesKey(normalizePath(filePath)))
   return stored !== undefined && epochReadCounts(stored).reads > 0
+}
+
+/** True if this session booked a read of `filePath` since its last compaction, confirmed by the host or not. A host whose post event names another tool_use_id than the pre event leaves the booking open, so {@link wasFileReadThisSession} says no while the session's own evidence is already stored; the cross-session note must not call that evidence another session's. */
+export function wasFileReadOrBookedThisSession(filePath: string): boolean {
+  const stored = _files.get(resolveFilesKey(normalizePath(filePath)))
+  return stored !== undefined && stored.readCount > 0 && stored.lastReadAt >= _compactedAt
 }
 
 /** True if `filePath` had at least one whole-file (unranged) read this session that is still in context (same compaction-epoch rule as {@link wasFileReadThisSession}). A file read only via offset/limit/view-range slices returns false here even though `wasFileReadThisSession` returns true for it -- the model has only ever seen the requested windows, never the whole file, so any deny that claims "unchanged since last read" of the *whole file* must gate on this, not on `wasFileReadThisSession`. */

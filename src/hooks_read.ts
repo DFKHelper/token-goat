@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileReadOrBookedThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -932,7 +932,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
 
   // The advisory is the weakest thing this hook can say, so it is only offered here: preReadHandler delivers it when no gate below spoke, never in place of a lock-file, markdown or large-file answer. A re-read in this session falls through to the same-session path below; cross-session wording is for a file this session has not read.
-  if (event.toolName === 'Read' && loadConfig().hints.cross_session_read_dedup && !wasFileReadThisSession(normalized)) {
+  if (event.toolName === 'Read' && loadConfig().hints.cross_session_read_dedup && !wasFileReadOrBookedThisSession(normalized)) {
     deferred.evidenceAdvisory = () => {
       try {
         const cwd = getCwd(event) ?? process.cwd()

@@ -50,7 +50,7 @@ export interface SettingsDoc {
   /** The file or registry key the document was read from. */
   readonly file?: string
   /** For a local file: false when it is tracked by git or its `.claude` directory is a symlink, the two cases Claude Code does not trust its allow rules in. */
-  readonly localTrusted?: boolean
+  readonly localTrusted?: boolean | (() => boolean)
 }
 
 export interface RewriteRequest {
@@ -424,7 +424,7 @@ export function snapshotFromDocs(docs: readonly SettingsDoc[]): PermissionSnapsh
         trusted = !managedOnly
         break
       case 'local':
-        trusted = !managedOnly && doc.localTrusted === true
+        trusted = !managedOnly && (doc.localTrusted === true || typeof doc.localTrusted === 'function')
         break
       default:
         trusted = false
@@ -437,7 +437,12 @@ export function snapshotFromDocs(docs: readonly SettingsDoc[]): PermissionSnapsh
       }
       // An ancestor directory's settings are not ones Claude Code applies to this session, so only their restrictions count.
       if (key === 'allow' && doc.role === 'ancestor') continue
-      for (const entry of entries) list.push(parseRule(entry, key === 'allow' && trusted, doc.file))
+      for (const entry of entries) {
+        const rule = parseRule(entry, key === 'allow' && trusted, doc.file)
+        // A trust that is a function is asked on the first read of an allow rule, so a snapshot nobody reads one from never asks git.
+        if (typeof doc.localTrusted === 'function' && rule.trustedAllow) Object.defineProperty(rule, 'trustedAllow', { enumerable: true, get: doc.localTrusted })
+        list.push(rule)
+      }
     }
   }
   return { allow, deny, ask, blockReadsOutside, permissionHooks }
@@ -800,7 +805,8 @@ export function loadPermissionSnapshotOrThrow(
       const perms = asObject(local['permissions'])
       const hasAllow = Array.isArray(perms?.['allow']) && (perms['allow'] as unknown[]).length > 0
       if (localDir !== undefined && samePath(dir, localDir)) {
-        const localTrusted = hasAllow && localFileTrusted(localFile)
+        let answer: boolean | undefined
+        const localTrusted = (): boolean => (answer ??= hasAllow && localFileTrusted(localFile))
         docs.push({ role: 'local', json: local, localTrusted, file: localFile })
       } else {
         docs.push({ role: 'ancestor', json: local, file: localFile })

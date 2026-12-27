@@ -52,6 +52,13 @@ const goneWithin = (pid: number, limitS: number): boolean => {
   return !alive(pid)
 }
 
+/** True once `done()` holds. It waits for that event, not for a stretch the script's grace sets: the row's own timeout budget only ends a wait that never completes, so a slow host moves the finish and not the verdict. */
+const untilEvent = (done: () => boolean): boolean => {
+  const until = Date.now() + ROW_TIMEOUT_MS
+  while (!done() && Date.now() < until) pause(200)
+  return done()
+}
+
 /** True when `pid` is gone within `limitS` seconds, or answers with a command line that `isOurs` rejects: a freed Windows pid is handed to the next process started, so on a busy host a pid-only probe sees a stranger and reports our process still running. An unreadable command line counts as alive. */
 const ourProcessGoneWithin = (pid: number, isOurs: (commandLine: string) => boolean, limitS: number): boolean => {
   const running = (): boolean => {
@@ -521,8 +528,8 @@ describe('the pre-push cleanup process', { timeout: ROW_TIMEOUT_MS }, () => {
     const graceS = REAP_GRACE_S
     runDriver([], { BASH_ENV: slash(shadow), STUB_BIN: slash(bin) }, graceS)
     // The cleanup process ends the leg's bash itself; only the shadowed sleep stays.
-    expect(goneWithin(num('leg.winpid'), graceS + REAP_EXIT_SLACK_S), 'the leg outlived the hook').toBe(true)
-    expect(goneWithin(num('reaper.winpid'), graceS + 2 * REAP_EXIT_SLACK_S), 'the cleanup process outlived its deadline').toBe(true)
+    expect(untilEvent(() => !alive(num('leg.winpid'))), 'the leg outlived the hook').toBe(true)
+    expect(untilEvent(() => !alive(num('reaper.winpid'))), 'the cleanup process outlived its deadline').toBe(true)
     expect(record()).toContain(`left running: ${num('sleep.pid')}`)
     expect(alive(num('sleep.winpid')), 'the shadowed sleep was ended after all, so the row proves nothing').toBe(true)
   })

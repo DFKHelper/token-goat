@@ -13,7 +13,8 @@ import type { IndexingConfig } from './config.js'
 import { isDotenvPath, redactIfDotenv } from './dotenv_redact.js'
 import { isSecretFileName } from './secret_file_names.js'
 import { redactSecrets } from './secret_redact.js'
-import { chunkFile, deleteFileEmbeddings, indexFile as embedIndexFile } from './embeddings.js'
+import { deleteFileEmbeddings } from './chunk_vectors.js'
+import type * as Embeddings from './embeddings.js'
 import { buildEmbeddingBoundaries } from './embedding_boundaries.js'
 import { EMBED_FINGERPRINT } from './embed_fingerprint.js'
 import { isEmbeddableDocument, extractEmbeddableDocumentText, isDocumentRefusal, isTransientDocumentRefusal } from './doc_embed_extract.js'
@@ -926,6 +927,9 @@ export function dropExcludedSecretChunks(dbPath: string, filePath: string): void
   if (isEmbedExcludedSecretFile(filePath)) deleteFileEmbeddings(getDb(dbPath), filePath)
 }
 
+// The embedding pipeline loads on first use: only the index writer embeds, and the hook bundle reaches this file without ever embedding.
+const loadEmbeddings = (): Promise<typeof Embeddings> => import('./embeddings.js')
+
 /** `sha`, when provided, is stamped into `files.embed_sha` after {@link embedIndexFile} commits successfully -- tracked separately from `files.sha` (the parse-freshness gate) so a crash or thrown error mid-embedding never gets masked by the parse-sha gate: the embed_sha column is left at its previous (stale/empty) value on any early return or thrown error below, so a later touch of byte-identical content still re-triggers embedding instead of being permanently sha-gate-skipped. See makeIndexer in worker.ts for the read side of this gate. */
 export async function indexFileEmbeddings(
   rawPath: string,
@@ -1008,7 +1012,7 @@ export async function indexFileEmbeddings(
     try {
       const db = getDb(dbPath)
       // No symbol table exists for these formats, so boundaries is empty -- the whole extracted text goes through chunkFile's generic windowed chunking instead of symbol-aligned chunks.
-      const outcome = await embedIndexFile(db, filePath, extracted, [], sha)
+      const outcome = await (await loadEmbeddings()).indexFile(db, filePath, extracted, [], sha)
       // The file was reindexed while it embedded; the newer run owns the vectors and the stamp
       if (outcome === 'stale') return
       // Documents reach this point without having passed the chunk-count gate below, which sits in the generic-content branch this one returns before. A PDF or spreadsheet whose extracted text is under the byte threshold was therefore embedded with no ceiling at all, on the same windowed cut that the ceiling exists to bound. Enforcing it here rather than adding a second pre-count keeps one rule for both branches.
@@ -1058,7 +1062,7 @@ export async function indexFileEmbeddings(
   }
   const boundaries = buildEmbeddingBoundaries(filePath, content, dbPath)
   // Count what this file would contribute before embedding any of it. Byte size is already gated above and does not catch this case: chunk cuts snap to structure, so a generated data snapshot of a few hundred kilobytes -- thousands of one-line keys, each its own boundary -- becomes thousands of near-identical chunks, while a source file of the same size becomes a few hundred meaningful ones. On one real index the worst 32 files were nearly all under the byte threshold and held 22% of every chunk on the machine. This cut is pure string work against content already in memory and costs nothing next to the model inference this gate exists to avoid; it is deliberately NOT hoisted into embeddings.ts, because that file is hashed into EMBED_FINGERPRINT and editing it would force every already-embedded file on every machine to be re-embedded. It is a LOWER bound, not the count that will be stored. embedIndexFile cuts again with the model's tokenizer whenever the embedding deps are present, and that cut is strictly finer, so clearing the ceiling here does not mean the rows will. enforceStoredChunkCap re-applies the ceiling to what actually landed; this stays as the free rejection of the files that are already over it on the coarse cut, which saves their inference entirely.
-  const chunkCount = chunkFile(filePath, content, undefined, undefined, boundaries).length
+  const chunkCount = (await loadEmbeddings()).chunkFile(filePath, content, undefined, undefined, boundaries).length
   if (chunkCount > ixCfg.max_chunks_per_file) {
     const db = getDb(dbPath)
     deleteFileEmbeddings(db, filePath)
@@ -1067,7 +1071,7 @@ export async function indexFileEmbeddings(
   }
   try {
     const db = getDb(dbPath)
-    const outcome = await embedIndexFile(db, filePath, content, boundaries, sha)
+    const outcome = await (await loadEmbeddings()).indexFile(db, filePath, content, boundaries, sha)
     // The file was reindexed while it embedded; the newer run owns the vectors and the stamp
     if (outcome === 'stale') return
     if (outcome !== 'unavailable' && enforceStoredChunkCap(db, filePath, sha, ixCfg.max_chunks_per_file)) return

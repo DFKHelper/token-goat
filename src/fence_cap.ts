@@ -84,20 +84,45 @@ export function redactKeyedValue(key: string, leaf: string): string {
 
 const LEADING_PLACEHOLDER = /^\[REDACTED:[A-Za-z0-9_]+\]/
 
+/** The key when a plain word written under it is hidden, so what sits below it is hidden as that key; empty for a key no rule names. */
+export function secretKeyOrEmpty(key: string): string {
+  if (key === '') return ''
+  let secret = SECRET_KEY_MEMO.get(key)
+  if (secret === undefined) {
+    secret = redactReadText(`${key}: plainword`) !== `${key}: plainword`
+    if (SECRET_KEY_MEMO.size >= 256) SECRET_KEY_MEMO.clear()
+    SECRET_KEY_MEMO.set(key, secret)
+  }
+  return secret ? key : ''
+}
+
+/** Answers of {@link secretKeyOrEmpty} by key, so a list of many objects under one key asks once; cleared at 256 keys. */
+const SECRET_KEY_MEMO = new Map<string, boolean>()
+
+/** A leaf hidden under its own key, or under the secret key `outer` it sits below when its own key hides nothing. */
+export function redactKeyedValueUnder(key: string, outer: string, leaf: string): string {
+  const own = redactKeyedValue(key, leaf)
+  return outer !== '' && outer !== key && own === leaf ? redactKeyedValue(outer, leaf) : own
+}
+
 /** A `--json` value with every string leaf redacted on its own, the way {@link redactReadText} redacts text, so a secret is matched as the characters the file holds rather than as the JSON escaping of them, a placeholder never lands unquoted in the document and the elements of a list never merge. Numbers, booleans, null and keys are left as they are. */
-function redactJsonLeaves(value: unknown, key: string): unknown {
-  if (typeof value === 'string') return redactKeyedValue(key, value)
+function redactJsonLeaves(value: unknown, key: string, outer = ''): unknown {
+  if (typeof value === 'string') return redactKeyedValueUnder(key, outer, value)
   if (Array.isArray(value)) {
     if (LINE_ARRAY_KEYS.has(key) && value.every((v) => typeof v === 'string')) return redactReadLines(value as string[])
-    return value.map((v) => redactJsonLeaves(v, key))
+    return value.map((v) => redactJsonLeaves(v, key, outer))
   }
   if (value instanceof LargeInteger) {
     // The digits the file wrote go through the key-anchored redaction a string leaf gets; the number is kept only when nothing matched.
     const digits = JSON.stringify(value)
-    const hidden = redactKeyedValue(key, digits)
+    const hidden = redactKeyedValueUnder(key, outer, digits)
     return hidden === digits ? value : hidden
   }
-  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactJsonLeaves(v, k)]))
+  // An object under a secret key hides every leaf below it as that key, whatever its own child keys are called.
+  if (value !== null && typeof value === 'object') {
+    const below = outer || secretKeyOrEmpty(key)
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactJsonLeaves(v, k, below)]))
+  }
   return value
 }
 

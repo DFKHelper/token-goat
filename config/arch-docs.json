@@ -49,6 +49,7 @@
     ["src/section_regions.ts","Storage and Database"],
     ["src/stats.ts","Storage and Database"],
     ["src/stats_report.ts","Storage and Database"],
+    ["src/chunk_vectors.ts","Embeddings and Semantic Search"],
     ["src/embed_backfill.ts","Embeddings and Semantic Search"],
     ["src/embed_fingerprint.ts","Embeddings and Semantic Search"],
     ["src/embed_model.ts","Embeddings and Semantic Search"],

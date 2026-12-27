@@ -248,6 +248,18 @@ describe('postBrowserImageHandler', () => {
     }
   })
 
+  // FORMAT-DERIVED: the Anthropic Messages API image block source is either {type:'base64',media_type,data} or {type:'url',url} (docs.anthropic.com, Vision, "Image" content block); only the base64 form carries a data address.
+  it('keeps a picture block given by link as it was when another block of the same answer changed', async () => {
+    const linkBlock = { type: 'image', source: { type: 'url', url: 'https://example.invalid/shot.png' } }
+    const result = await postBrowserImageHandler(imageEvent(largeJpegB64, 'mcp__claude-in-chrome__computer', [linkBlock]))
+    expect(result.hookType).toBe('rewriteOutput')
+    if (result.hookType === 'rewriteOutput') {
+      expect(result.updatedOutput).toContain('https://example.invalid/shot.png')
+      expect(result.updatedOutput).not.toContain('base64,\n')
+      expect(result.updatedOutput).not.toMatch(/base64,$/)
+    }
+  })
+
   it('ignores a non-browser MCP tool name', async () => {
     const result = await postBrowserImageHandler(imageEvent(largeJpegB64, 'mcp__plugin_github_github__search_issues'))
     expect(result.hookType).toBe('pass')

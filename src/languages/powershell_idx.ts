@@ -51,11 +51,11 @@ function blankCompletedBlockComments(line: string): string {
   }
 }
 
-/** The index just past the `)` that closes the `$(` subexpression whose body starts at `from`, skipping quoted text and nested parentheses inside it, or -1 when the line ends first. */
-function subexpressionEnd(line: string, from: number): number {
+/** The index just past the `)` that closes the `$(` subexpression whose body starts at `from`, skipping quoted text and nested parentheses inside it, or -1 when the line ends or `work.left` characters have been read first; the budget is shared by every opener on the line, so a line of unclosed openers costs a few times its length, not its length squared. */
+function subexpressionEnd(line: string, from: number, work: { left: number }): number {
   let depth = 1
   let quote = ''
-  for (let i = from; i < line.length; i++) {
+  for (let i = from; i < line.length && work.left-- > 0; i++) {
     const ch = line[i]!
     if (quote !== '') {
       if (ch === '`' && quote === '"') i++
@@ -68,13 +68,14 @@ function subexpressionEnd(line: string, from: number): number {
 }
 
 /** Blanks the contents of PowerShell string literals, carrying an unterminated quote across lines, and neutralises backtick escapes outside strings. Two faults live here. A quoted string may span lines in PowerShell, but the quote state used to reset on every line, so the body of one was read as code: a `{` in it desynced the brace counter and suppressed every later top-level declaration, and a `function` word in it was indexed as a real declaration. Separately, a backtick escapes the next character outside a string too, so `` Write-Output `{ `` passes a literal brace as an argument; counting it left the depth stuck above zero for the rest of the file, and `` `# `` was read as a comment marker that swallowed a real closing brace. PowerShell does NOT use backslash as an escape character - a backslash is a literal, most often in a Windows path like `"C:\Temp\"`. Its real rules are: a doubled quote of the same kind is a literal quote, and a backtick escapes the following character inside a double-quoted string (but not inside a single-quoted one). */
-function maskPowershellStrings(
+export function maskPowershellStrings(
   line: string,
   openQuote: '"' | "'" | null,
 ): { code: string; quote: '"' | "'" | null } {
   let out = ''
   let quote = openQuote
   let i = 0
+  const work = { left: 2 * line.length + 64 }
   // A carried-over quote resumes mid-line, so the opening delimiter is not on this line at all.
   while (i < line.length) {
     if (quote !== null) {
@@ -85,7 +86,7 @@ function maskPowershellStrings(
         continue
       }
       if (quote === '"' && c === '$' && line[i + 1] === '(') {
-        const end = subexpressionEnd(line, i + 2)
+        const end = subexpressionEnd(line, i + 2, work)
         if (end > 0) {
           out += ' '.repeat(end - i)
           i = end

@@ -116,6 +116,16 @@ describe('MakeFilter compiler and linker diagnostics', () => {
     expect(result).not.toContain('gcc -O2 -c g2.c -o g2.o')
   })
 
+  // HAND-DERIVED: the linker wording named in the brief (`ld: fatal: ...` has no `error` word); not captured from a live toolchain here
+  it('keeps a linker line that says fatal without the word error', () => {
+    const LD_FATAL = 'ld: fatal: library -lfoo: not found'
+    const out = [...plain(10), LD_FATAL, ...plain(5, 'g')].join('\n') + '\n'
+    const result = apply(f, out, '', 1, ['make']).split('\n')
+    expect(result).toContain(LD_FATAL)
+    expect(result).not.toContain('gcc -O2 -c f3.c -o f3.o')
+    expect(result).not.toContain('gcc -O2 -c g2.c -o g2.o')
+  })
+
   it('still folds compiler lines that carry -Wno-error or a file named error.c', () => {
     const noisy = [...Array.from({ length: 12 }, (_, i) => `gcc -Wno-error -Wall -c error${i}.c -o error${i}.o`), 'cc -Werror=format -c error.c -o error.o', 'g++ -DNO_ERROR -c b.cc -o b.o', ...plain(8)]
     const result = apply(f, noisy.join('\n') + '\n', '', 0, ['make'])

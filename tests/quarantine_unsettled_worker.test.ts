@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import type * as FsModule from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
@@ -23,9 +24,23 @@ vi.mock('../src/worker_lifecycle.js', async (importOriginal) => {
   }
 })
 
+// HAND-DERIVED: a rename that throws is how a locked or full volume answers fs.renameSync; the wrapper passes every other call through.
+const renameFault = vi.hoisted(() => ({ failTargetSuffix: null as string | null, failBackSource: null as string | null }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsModule>()
+  const renameSync: typeof actual.renameSync = (from, to) => {
+    if (renameFault.failTargetSuffix !== null && String(to).endsWith(renameFault.failTargetSuffix)) throw new Error('rename refused')
+    if (renameFault.failBackSource !== null && String(from).endsWith(renameFault.failBackSource)) throw new Error('rename back refused')
+    actual.renameSync(from, to)
+  }
+  return { ...actual, default: { ...actual, renameSync }, renameSync }
+})
+
 let root = ''
 let db = ''
 beforeEach(() => {
+  renameFault.failTargetSuffix = null
+  renameFault.failBackSource = null
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-quarantine-'))
   db = path.join(root, 'index.db')
   fs.writeFileSync(db, 'damaged')
@@ -50,6 +65,28 @@ describe('quarantining a damaged database beside a worker that cannot be identif
     expect(result.status).toBe('quarantined')
     expect(worker.stopCalls).toBe(1)
     expect(fs.existsSync(db)).toBe(false)
+  })
+
+  it('puts the main file back when the write-ahead file cannot be moved', () => {
+    fs.writeFileSync(`${db}-wal`, 'wal')
+    renameFault.failTargetSuffix = '.malformed-wal'
+    const result = quarantineMalformedDb(db, root)
+    expect(result.status).toBe('failed')
+    expect(fs.readFileSync(db, 'utf8')).toBe('damaged')
+    expect(fs.readFileSync(`${db}-wal`, 'utf8')).toBe('wal')
+    expect(fs.readdirSync(root).filter((n) => n.includes('.malformed'))).toEqual([])
+  })
+
+  it('names where the data now lies when putting it back fails too', () => {
+    fs.writeFileSync(`${db}-wal`, 'wal')
+    renameFault.failTargetSuffix = '.malformed-wal'
+    renameFault.failBackSource = '.malformed'
+    const result = quarantineMalformedDb(db, root)
+    expect(result.status).toBe('failed')
+    const error = result.status === 'failed' ? result.error : ''
+    const moved = fs.readdirSync(root).find((n) => n.endsWith('.malformed'))
+    expect(moved).toBeDefined()
+    expect(error).toContain(path.join(root, moved ?? ''))
   })
 
   it('does not stop anything when no worker is running or unsettled', () => {
