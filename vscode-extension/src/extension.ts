@@ -342,7 +342,14 @@ export async function refreshSavingsBar(): Promise<void> {
   }
 }
 
-async function displaySavingsStatus(): Promise<void> {
+// The terminal this extension created for the stats command; the one the user has focused is never typed into.
+let ownTerminal: vscode.Terminal | undefined
+
+export function resetOwnTerminalForTests(): void {
+  ownTerminal = undefined
+}
+
+export async function displaySavingsStatus(): Promise<void> {
   await refreshSavingsBar()
   const rendered = formatSavingsBar(lastParsedStats)
   const choice = await vscode.window.showInformationMessage(
@@ -350,7 +357,9 @@ async function displaySavingsStatus(): Promise<void> {
     'Run `token-goat stats --full` in Terminal',
   )
   if (choice) {
-    const terminal = vscode.window.activeTerminal ?? vscode.window.createTerminal('token-goat')
+    // A closed terminal is never reused: its exit status is set once it has ended.
+    if (!ownTerminal || ownTerminal.exitStatus !== undefined) ownTerminal = vscode.window.createTerminal('token-goat')
+    const terminal = ownTerminal
     terminal.show()
     terminal.sendText('token-goat stats --full')
   }

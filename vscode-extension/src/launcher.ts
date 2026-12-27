@@ -293,7 +293,10 @@ export function runGitDiff(repoPath: string, options: ExecOptions = {}): Promise
     args: ['-C', repoPath, 'diff', '--no-ext-diff', '--no-textconv', 'HEAD'],
     maxBuffer: 16 * 1024 * 1024,
     env: process.env,
-    describeError: (_error, stderr) => stderr.trim() || 'git diff failed — is this a git repository?',
+    describeError: (error, stderr) =>
+      error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+        ? 'The diff is over the 16 MiB limit, so it was not sent. Send a narrower diff, or a file or selection.'
+        : stderr.trim() || 'git diff failed — is this a git repository?',
     transform: (stdout) => stdout,
   }), options.execFileImpl ?? execFile, options.signal)
 }

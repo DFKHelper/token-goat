@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The VS Code Show Stats command now types `token-goat stats --full` only into a terminal the extension created itself, never into the terminal you have focused, and makes a new one when its own was closed.
+- The VS Code Send Diff command now says the diff is over the 16 MiB limit when it is, instead of asking whether the folder is a git repository; any other git failure still says what git printed, or asks that question when git printed nothing.
 - The VS Code extension now sends the text on screen, unsaved edits included, for Send Symbol (as the cursor-window excerpt, since the index holds only the saved copy) and Send Errors; Send File no longer takes the old side of a comparison view for the working file, because it compares the whole address and not only the path.
 - The VS Code extension now decodes a UTF-16 (either byte order) or UTF-8-with-mark file before scrubbing it in Send Errors, Send File and Analyze Folder, so an address in such a log no longer arrives; the archive listing is now scrubbed and fenced like every other payload, and a guard test fails if a new payload builder skips the scrubber.
 - Phone scrubbing now also removes `(555)123-4567` and `+15551234567`; version numbers, commit hashes, millisecond timestamps, address and port pairs and long plain ids are still not treated as phone numbers by these two patterns.
