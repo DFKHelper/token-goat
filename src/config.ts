@@ -343,6 +343,8 @@ interface CacheEntry {
   envFp: string
   projectRoot: string
   projectContentFp: string
+  // The global file's own parse or read error: loadPersistedConfig() overwrites the shared field with a read of the same file, so a hit restores this one.
+  parseError: string | null
   // The per-project read and lock results are part of what a hit must restore: loadConfig() returns early, so without these a hit would report no parse error and no ignored keys for a file that has them.
   projectParseError: string | null
   projectLockedKeys: string[]
@@ -515,6 +517,7 @@ export function loadConfig(projectRoot?: string): Config {
     _cached.projectRoot === root &&
     _cached.projectContentFp === projectContentFp
   ) {
+    _lastConfigParseError = _cached.parseError
     _lastProjectConfigParseError = _cached.projectParseError
     setLastProjectConfigLockedKeys(_cached.projectLockedKeys)
     return _cached.config
@@ -553,6 +556,7 @@ export function loadConfig(projectRoot?: string): Config {
     envFp,
     projectRoot: root,
     projectContentFp,
+    parseError: _lastConfigParseError,
     projectParseError: _lastProjectConfigParseError,
     projectLockedKeys: stripLockedProjectKeys(projectRaw).dropped,
   }

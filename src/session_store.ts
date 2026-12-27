@@ -5,7 +5,9 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { registerReset } from './reset.js'
-import { ensureDirSync, atomicWriteText, foldPath, sanitizeIdForFilename, withFileLock, withRetryOnLock } from './util.js'
+import { dataDir } from './constants.js'
+import { appendWorkerErrorLog } from './worker_lifecycle.js'
+import { ensureDirSync, atomicWriteText, extractErrorMessage, foldPath, sanitizeIdForFilename, withFileLock, withRetryOnLock } from './util.js'
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
@@ -913,7 +915,10 @@ export function saveSessionState(sessionId: string): void {
       let json: string
       try {
         json = redactSerializedJson(JSON.stringify({ ...merged, files: merged.files.map(stripInProcessFields) })).text
-      } catch {
+      } catch (e) {
+        // Nothing reached disk, so keep what this save held for the next one and say so in the error log: the save used to return as if it had written.
+        _pendingUnsavedBySession.set(sessionId, capFiles(local, MAX_FILES))
+        appendWorkerErrorLog(dataDir(), `${new Date().toISOString()} session state not saved: redaction failed (${extractErrorMessage(e).slice(0, 160)}); kept for the next save\n`)
         return true
       }
       atomicWriteText(p, json)

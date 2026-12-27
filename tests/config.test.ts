@@ -550,6 +550,38 @@ describe('loadConfig / loadPersistedConfig distinguish a parse failure from a mi
     expect(getLastConfigParseError()).not.toBeNull()
   })
 
+  it('a cache hit reports the global parse error of the load that filled it, not the last load of another view', () => {
+    // Provenance: HAND-DERIVED. Two different broken files give two different messages; the persisted view reads the second, then the file is put back to the first, so the next loadConfig() is a cache hit.
+    const first = 'this is not [ valid toml ===\n'
+    fs.writeFileSync(_testConfigPath, first, 'utf8')
+    invalidateConfigCache()
+    loadConfig()
+    const firstError = getLastConfigParseError()
+    expect(firstError).not.toBeNull()
+
+    fs.writeFileSync(_testConfigPath, 'a = = 1\nb = [\n', 'utf8')
+    loadPersistedConfig()
+    expect(getLastConfigParseError(), 'calibration: the persisted view read the second file').not.toBe(firstError)
+
+    fs.writeFileSync(_testConfigPath, first, 'utf8')
+    loadConfig()
+    expect(getLastConfigParseError()).toBe(firstError)
+  })
+
+  it('a broken global file reports the same error across a second project and back to the first', () => {
+    fs.writeFileSync(_testConfigPath, 'this is not [ valid toml ===\n', 'utf8')
+    invalidateConfigCache()
+    loadConfig('/proj/first')
+    const firstError = getLastConfigParseError()
+    expect(firstError).not.toBeNull()
+    loadConfig('/proj/second')
+    expect(getLastConfigParseError()).toBe(firstError)
+    loadConfig('/proj/first')
+    expect(getLastConfigParseError()).toBe(firstError)
+    loadConfig('/proj/first')
+    expect(getLastConfigParseError()).toBe(firstError)
+  })
+
   it('loadPersistedConfig() ignores a transient TOKEN_GOAT_GLOB_DEDUP_MIN_MATCHES env override instead of baking it into the persisted-on-disk view (regression: withoutConfigEnv only cleared its hand-maintained ENV_KEYS list, which omitted this var, so an env override active for the current invocation leaked through and would get permanently written to config.toml by a `config set` on any unrelated key)', () => {
     const orig = process.env['TOKEN_GOAT_GLOB_DEDUP_MIN_MATCHES']
     try {

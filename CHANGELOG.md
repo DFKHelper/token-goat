@@ -101,6 +101,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A session save whose secret redaction fails now writes one line to the worker error log and keeps the state in memory for the next save in that process; before, it returned as if it had saved and the state was dropped without a trace.
+- The dirty queue past its 1 MiB cap is now thinned to half the cap, as documented, and is compacted again only after it grows by half the cap past the size a compaction that could not shrink it left; a compaction whose kept paths did not all reach the queue no longer deletes the claimed file the drain recovers them from.
+- A cached config load now restores the global `config.toml` parse error of the load that filled the cache, so the error reported in a long-lived process no longer describes another read of the file.
+- The unused `project_symbol_discoveries` store (its record, find, search, list and delete functions, which nothing in token-goat called) is removed, and new data directories no longer create its table; an existing table is left as it is.
 - A screenshot of a page whose address Chromium reports in the `::ffff:` form (for example `::ffff:93.184.216.34` for `93.184.216.34`) is no longer taken for a proxy, so its sub-resources are checked again; a sub-resource connected to a loopback, link-local or private address is still refused.
 - While `screenshot.block_private_targets` is on, a page can no longer open a WebSocket, register a service worker or open a popup window, because Chromium did not route those through the private-address check; with the setting off nothing changes, and a page that needs a WebSocket or a service worker will not render those parts.
 - The worker's dirty queue (`queue/dirty.txt`) is now kept under 1 MiB: when an append takes it past that size, repeated paths are dropped, and a project whose paths still do not fit is replaced by one full reconcile request for it; no path is lost, and a path outside any project stays queued.

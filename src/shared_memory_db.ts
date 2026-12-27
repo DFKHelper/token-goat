@@ -18,22 +18,6 @@ CREATE TABLE IF NOT EXISTS shared_session_values (
 );
 CREATE INDEX IF NOT EXISTS idx_shared_session_values_recent
   ON shared_session_values (session_hash, updated_at DESC, key_display, key_hash);
-
-CREATE TABLE IF NOT EXISTS project_symbol_discoveries (
-  project_hash TEXT NOT NULL,
-  file_hash TEXT NOT NULL,
-  symbol_hash TEXT NOT NULL,
-  file_display TEXT NOT NULL,
-  symbol_display TEXT NOT NULL,
-  summary TEXT NOT NULL,
-  dependencies_json TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (project_hash, file_hash, symbol_hash)
-);
-CREATE INDEX IF NOT EXISTS idx_project_symbol_discoveries_symbol
-  ON project_symbol_discoveries (project_hash, symbol_hash, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_project_symbol_discoveries_recent
-  ON project_symbol_discoveries (project_hash, updated_at DESC);
 `;
 
 const connections = new Map<string, Database>();
