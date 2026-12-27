@@ -69,6 +69,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A dirty queue of more than about 120,000 paths no longer stops the indexer.** The worker passed the whole queue to one call, which threw and left the same file to throw again on every later cycle and daemon, so no project was indexed. It now passes arrays, and the strict queue reader does the same.
 - **A path under a `resources/app/extensions` folder no longer vouches for itself in the MCP root and read checks.** The only exception left is the extension folder beside the running editor's executable, compared by real path. Where that folder is not found, the refusal names `mcp.allowed_roots`.
 - **The project map leaves out files a host Read rule denies, including a map saved before the rule was added.** A denied file's symbols and its recent-file line are dropped from `map` and from the spawn briefing, and the symbol list is refilled from allowed files. Files the rules do not deny are still listed as before.
 - **An agent spawn no longer waits on a project map build.** The background worker rebuilds the saved map only while no foreground turn runs. The briefing says how old the map is.

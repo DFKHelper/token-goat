@@ -239,7 +239,7 @@ function requeueSetAsideDraining(dir: string, file: string): boolean {
     return false
   }
   const paths = parseDirtyQueueLines(content)
-  if (paths.length > 0 && !appendToDirtyQueue(dir, ...paths)) return false
+  if (paths.length > 0 && !appendToDirtyQueue(dir, paths)) return false
   try {
     fs.rmSync(file, { force: true })
   } catch {
@@ -501,7 +501,7 @@ function bumpAndCheckRetry(dir: string, absPath: string, stamp?: PreHashStamp): 
 }
 
 // The worker's own append to the queue under `dir`, the one processDirtyBatch/drainOnce were given (an isolated dir under test). Best-effort: if the write fails, the path is lost for this cycle, but the failure is still captured via logTransientReadFailure above. Returns whether the paths reached the queue, for a caller that can keep them and try again.
-function appendToDirtyQueue(dir: string, ...absPaths: string[]): boolean {
+function appendToDirtyQueue(dir: string, absPaths: readonly string[]): boolean {
   try {
     const appended = appendDirtyQueuePaths(dir, absPaths)
     if (appended) noteOwnQueueWrite(dir)
@@ -513,7 +513,7 @@ function appendToDirtyQueue(dir: string, ...absPaths: string[]): boolean {
 
 // Re-adds `absPath` to the live dirty queue after a transient read failure. This is the default `requeue` callback processDirtyBatch uses outside of drainOnce (e.g. direct callers/tests); drainOnce itself injects a callback that defers the appendToDirtyQueue half -- see its doc comment for why.
 function requeueDirtyPath(dir: string, absPath: string, stamp?: PreHashStamp): void {
-  if (bumpAndCheckRetry(dir, absPath, stamp)) appendToDirtyQueue(dir, absPath)
+  if (bumpAndCheckRetry(dir, absPath, stamp)) appendToDirtyQueue(dir, [absPath])
 }
 
 /** Answers, for a file, which project's configuration decides whether it is embedded and what that configuration decides: `indexing.embeddings_enabled` from the `.token-goat.toml` that {@link configProjectRootFor} picks for the file's directory. Never the working directory's: the daemon runs in the temp directory and `token-goat index` runs wherever it was typed, and deciding by the working directory made the index and the drain stamp one file two ways, each undoing the other. The drain, the backlog sweep and cmdIndex all decide through one of these, built once per drain, sweep cycle or index run: each directory is walked once, since every level of the walk probes nine project markers, and each root's configuration is read once, and a `.token-goat.toml` added, removed or edited is seen by the next one. */
@@ -665,7 +665,7 @@ export function processDirtyBatch(
   dir: string = dataDir(),
   requeue: (dir: string, absPath: string, stamp?: PreHashStamp) => void = requeueDirtyPath,
   handBack: (dir: string, absPath: string) => boolean | void = (handBackDir, absPath) => {
-    return appendToDirtyQueue(handBackDir, absPath)
+    return appendToDirtyQueue(handBackDir, [absPath])
   },
   cpuGuard?: CpuSaturationGuard,
   onCpuSample?: (sample: CpuSaturationSample) => void,
@@ -676,7 +676,7 @@ export function processDirtyBatch(
   const projectRootCache = new Map<string, string | null>()
   let indexed = 0
   const persistHandback = (unreached: string[]): void => {
-    if (unreached.length === 0 || appendToDirtyQueue(dir, ...unreached)) return
+    if (unreached.length === 0 || appendToDirtyQueue(dir, unreached)) return
     let persisted = true
     for (const q of unreached) {
       try {
@@ -832,7 +832,7 @@ export function drainOnce(
     deferAppend(absPath)
   }
   // Unreached paths of a retiring drain go straight to the live queue, never through the transient retry budget.
-  const handBackFn = (handBackDir: string, absPath: string): boolean => appendToDirtyQueue(handBackDir, absPath)
+  const handBackFn = (handBackDir: string, absPath: string): boolean => appendToDirtyQueue(handBackDir, [absPath])
 
   // (a) Crash recovery: absorb any `.draining` (and `.draining.alt-*` fallback) files abandoned by a previous crashed or stuck drain. Multiple files can accumulate when a Windows sharing violation keeps the primary `.draining` name locked across cycles (see stage (b)'s fallback-claim comment) -- recover every one of them, not just the first, so a single stuck file can never starve the rest of the queue from ever draining.
   const liveDrainingFiles = listDrainingFiles(queuePath)
@@ -883,7 +883,7 @@ export function drainOnce(
   }
   // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): paths past the cap go to the live queue before the batch runs and before the recovered files are cleared, so a crash in between leaves them queued. A failed append keeps the recovered files for the next cycle.
   const freshList = [...freshPaths]
-  if (freshList.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, ...freshList.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
+  if (freshList.length > DRAIN_BATCH_MAX_PATHS && !appendToDirtyQueue(dir, freshList.slice(DRAIN_BATCH_MAX_PATHS))) handBackPersistenceFailed = true
   const freshBatch = freshList.slice(0, DRAIN_BATCH_MAX_PATHS)
   if (freshBatch.length > 0) processed += processDirtyBatch(freshBatch, indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
   // Stage (b) gets only what this cycle has left, so both stages together never exceed DRAIN_BATCH_MAX_PATHS.
@@ -931,7 +931,7 @@ export function drainOnce(
       if (readOk) {
         // Bounded per cycle (see DRAIN_BATCH_MAX_PATHS): the paths past the cap go back to the live queue before this batch runs, so a crash in between leaves them queued (a duplicate of the claimed file's tail is harmless, since an unchanged sha is skipped). A failed append hands the claimed file back to the next cycle instead of clearing it.
         const claimedPaths = parseDirtyQueueLines(claimedContent)
-        if (claimedPaths.length > stageBBudget && !appendToDirtyQueue(dir, ...claimedPaths.slice(stageBBudget))) handBackPersistenceFailed = true
+        if (claimedPaths.length > stageBBudget && !appendToDirtyQueue(dir, claimedPaths.slice(stageBBudget))) handBackPersistenceFailed = true
         // Deliberately NOT wrapped in the try above: a throw from processDirtyBatch (e.g. the process crashing mid-batch) must propagate to the caller, not be swallowed as a "read failure", so the cleanup below never runs and the claimed file survives.
         processed += processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)
         // Re-read the claimed file ONE more time, right before deleting it, to catch a path appended by a writer that raced the claim-rename above. The rename-to-claim pattern assumes no other writer can touch the live queue's underlying file once it has been renamed to the claim target -- but that isn't guaranteed on Windows (FILE_SHARE_DELETE lets a concurrent open-for-append follow the same underlying file object across the rename) or on POSIX (a narrow rename/open race exists there too). A dirty path appended during that window would otherwise be silently deleted along with the rest of this cycle's already-processed content and never reindexed. Forward anything found beyond what was already processed back into the live queue so the next drain cycle picks it up.
@@ -940,7 +940,7 @@ export function drainOnce(
           if (recheck !== claimedContent) {
             const extra = recheck.startsWith(claimedContent) ? recheck.slice(claimedContent.length) : recheck
             const extraPaths = parseDirtyQueueLines(extra)
-            if (extraPaths.length > 0 && !appendToDirtyQueue(dir, ...extraPaths)) handBackPersistenceFailed = true
+            if (extraPaths.length > 0 && !appendToDirtyQueue(dir, extraPaths)) handBackPersistenceFailed = true
           }
         } catch {
           handBackPersistenceFailed = true
@@ -965,7 +965,7 @@ export function drainOnce(
   // limit: an idle exit after 5 failed claims leaves queued paths revisit-when: a path sits unindexed
 
   // Now that both stages above have finished claiming/processing their batches for this cycle, it is safe to actually append this cycle's transient-failure requeues to the live queue -- see deferredRequeues' doc comment above for why this must not happen sooner. It runs before the prune sweep so a slow sweep does not hold them in memory, and the sidecar goes only once they are in the live queue.
-  if (deferredRequeues.length > 0 && appendToDirtyQueue(dir, ...deferredRequeues)) {
+  if (deferredRequeues.length > 0 && appendToDirtyQueue(dir, deferredRequeues)) {
     try {
       fs.rmSync(requeueSidecar, { force: true })
     } catch {
@@ -1079,7 +1079,7 @@ export function requeueStaleEmbeddings(dir: string, cursor: string): string | nu
     if (owed.length === EMBED_BACKLOG_BATCH) break
   }
   // A batch that never reached the queue is read again next cycle rather than stepped past.
-  if (!appendToDirtyQueue(dir, ...owed)) return cursor
+  if (!appendToDirtyQueue(dir, owed)) return cursor
   if (handedBack) return resumeAfter ?? cursor
   return owed.length === EMBED_BACKLOG_BATCH || rows.length === EMBED_BACKLOG_SCAN ? resumeAfter : null
 }
