@@ -188,10 +188,20 @@ export function extractR(
 
     // Function assignment — top-level only
     if (!isIndented) {
-      const fm = FUNC_ASSIGN_RE.exec(stripped)
+      let fm = FUNC_ASSIGN_RE.exec(stripped)
+      let parenLineIndex = lineIndex[i] ?? 0
+      if (!fm) {
+        // `name <-` ending its line with `function(` opening the next one is the same definition; the next line is the only one looked at.
+        const dangling = /^(?:`[^`]+`|[A-Za-z._][A-Za-z0-9_.]*)\s*(?:<<?-|=)$/.exec(stripped)
+        const nextLine = (lines[i + 1] ?? '').trim()
+        if (dangling !== null && /^(?:function|\\)\s*\(/.test(nextLine)) {
+          fm = FUNC_ASSIGN_RE.exec(`${stripped} ${nextLine}`)
+          parenLineIndex = (lineIndex[i + 1] ?? 0) - (stripped.length + 1) + ((lines[i + 1] ?? '').length - (lines[i + 1] ?? '').trimStart().length)
+        }
+      }
       if (fm) {
         // The line is unindented, so `stripped` starts where the raw line does and the match's own offsets carry straight over to `content`. The match ends on the `(` of the parameter list.
-        const parenIndex = (lineIndex[i] ?? 0) + fm[0].length - 1
+        const parenIndex = parenLineIndex + fm[0].length - 1
         const endLine = bracedBodyEndLine(content, lineIndex, parenIndex, totalLines, lineNum, parens)
         // Group 1 is the backtick-quoted spelling, group 2 the plain one; only one ever matches. The stored name drops the backticks so `token-goat symbol '%+%'` resolves it by the name R code actually calls it by.
         symbols.push(makeSpanSymbol(filePath, fm[1] ?? fm[2] ?? '', 'function', { startLine: lineNum, endLine, body: spanBody(lineNum, endLine) }, undefined, lines, 'hash'))

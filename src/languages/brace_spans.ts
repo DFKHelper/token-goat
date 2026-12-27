@@ -247,6 +247,12 @@ export function findMatchingBraceEndLine(
       i = end === -1 ? content.length : end - 1
       continue
     }
+    // Swift: a `/` after `=`, `(`, `,` or `:` opens a regex literal that closes on the same line, so a quote inside it is text.
+    if (ch === '/' && interpolation === 'swift' && content[i + 1] !== '/' && content[i + 1] !== '*' && /[=(,:]\s*$/.test(content.slice(Math.max(0, i - 8), i))) {
+      let j = i + 1
+      while (j < content.length && content[j] !== '\n' && content[j] !== '/') j += content[j] === '\\' ? 2 : 1
+      if (content[j] === '/') { i = j; continue }
+    }
     if (ch === "'" && opts?.symbolLiterals === true) {
       const charLen = scalaCharLiteralLength(content, i)
       if (charLen > 0) i += charLen - 1

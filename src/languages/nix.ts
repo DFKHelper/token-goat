@@ -166,7 +166,7 @@ function classifyLine(maskedLine: string, letDepthBefore: number): Def | undefin
   return { kind, name }
 }
 
-const MAX_DEFS = 500
+const MAX_DEFS = 10_000 // raised from 500: the cap every sibling adapter uses, see makeSymbolEmitter's comment in common.ts
 const MAX_NAME_LEN = 200
 
 export function extractNix(content: string, filePath: string): SymbolEntry[] {

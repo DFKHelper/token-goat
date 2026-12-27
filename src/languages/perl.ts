@@ -18,7 +18,7 @@ type LineClass = 'code' | 'blank' | 'comment' | 'skip'
 
 const SUB_RE = /^\s*sub\s+([A-Za-z_][\w:']*)/
 const PACKAGE_RE = /^\s*package\s+([A-Za-z_][\w:]*)/
-const HEREDOC_RE = /<<(~?)(?:"([^"\n]*)"|'([^'\n]*)'|([A-Za-z_]\w*))/g
+const HEREDOC_RE = /<<(~?)(?:[ \t]*"([^"\n]*)"|[ \t]*'([^'\n]*)'|([A-Za-z_]\w*))/g
 const Q_OPEN_RE = /(?<![\w$@%&])q[qwrx]?\s*([{([<])/g
 // A `->` or `sub` before the operator makes it a method or a sub name (`$o->y(1)`, `sub s {`), never a literal.
 const QUOTE_OP_AT_RE = /(?<![\w$@%&]|->|\bsub\s{1,64})(q[qwrx]?|m|s|tr|y)\s*(?=[{([</!|])/y

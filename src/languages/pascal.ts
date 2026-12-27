@@ -288,6 +288,9 @@ class PascalParser {
     while (this.p < this.toks.length) {
       const t = this.toks[this.p++]!
       if (t.type !== 'id') continue
+      // A word after a dot is a member name (`Range.End[xlUp]`), never a block keyword.
+      const before = this.toks[this.p - 2]
+      if (before?.type === 'sym' && before.text === '.') continue
       if (t.upper === 'BEGIN' || t.upper === 'CASE' || t.upper === 'TRY' || t.upper === 'ASM') depth++
       else if (t.upper === 'END' && --depth <= 0) return t.line
     }

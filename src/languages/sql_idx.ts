@@ -15,7 +15,8 @@ const MAX_SYMBOLS = 10_000 // raised from 500: see makeSymbolEmitter's own comme
 const MAX_HEADING_LEN = 128
 
 // SQL identifier: bare, double-quoted, backtick-quoted, or bracket-quoted. Qualified names are captured as a single token, up to the four parts SQL Server permits (server.database.schema.object); BigQuery/Snowflake/SQL Server three-part names (project.dataset.table, db.schema.table) are common, and capturing only two segments would name the symbol after its schema and silently drop the real object name.
-const BARE = '[A-Za-z_][A-Za-z0-9_$]*'
+const LETTER = 'A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u167F\u1681-\u1FFF'
+const BARE = `[${LETTER}_][${LETTER}0-9_$]*`
 // Every one of the three delimited-identifier forms escapes its own closing delimiter by doubling it: `""` in a SQL:2016 delimited identifier, ` `` ` in a MySQL backtick-quoted identifier, `]]` in a T-SQL bracketed identifier. Without the doubled alternative the match stops at the first half of the escape, so `"a.""b".c` was captured as `"a."` and indexed under the name `a.`, which is a name the file never declares. The two branches of each alternation are disjoint on their first character, so the repetition cannot backtrack ambiguously.
 const QUOTED = '"(?:[^"]|""){1,128}"|`(?:[^`]|``){1,128}`|\\[(?:[^\\]]|\\]\\]){1,128}\\]'
 const NAME_PAT = `(?:${QUOTED}|${BARE})(?:\\.(?:${QUOTED}|${BARE})){0,3}`
@@ -41,7 +42,7 @@ const FUNCTION_RE = makeCreateRe('FUNCTION', `${OR_REPLACE}${EDITIONING}`)
 const PROCEDURE_RE = makeCreateRe('PROC(?:EDURE)?', `${OR_REPLACE}${EDITIONING}`)
 const SEQUENCE_RE = makeCreateRe('SEQUENCE', PERSISTENCE)
 const INDEX_RE = new RegExp(
-  `(?<!\\w)CREATE\\s+(?:UNIQUE\\s+)?INDEX(?:\\s+CONCURRENTLY)?\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${NAME_PAT})`,
+  `(?<!\\w)CREATE\\s+(?:UNIQUE\\s+)?INDEX(?:\\s+CONCURRENTLY)?\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?!ON\\b)(${NAME_PAT})`,
   'gi',
 )
 const TRIGGER_RE = makeCreateRe('TRIGGER', `${OR_REPLACE}${EDITIONING}(?:CONSTRAINT\\s+)?`)
