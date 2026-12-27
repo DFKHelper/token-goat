@@ -44,7 +44,12 @@ const ASSIGN_FUNC_RE = /^(?:local\s+)?([A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za
 const LOCAL_VAR_RE = /^local\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*>)?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*>)?)*)/
 
 // Non-function control-flow blocks that also close with `end` (`if ... then`, `for ... do`, `while ... do`, bare `do ... end`). elseif/else don't open their own block (they share the enclosing if's `end`) and so are deliberately excluded by the leading `^if\s`/`^for\s`/etc anchors. `repeat ... until` closes with `until`, not `end`, so it needs no frame at all.
-const BLOCK_OPEN_RE = /^(?:if\s.*\bthen|for\s.*\bdo|while\s.*\bdo|do)\s*$/
+const BLOCK_OPEN_RE = /^(?:if\b.*\bthen|for\b.*\bdo|while\b.*\bdo|do)\s*$/
+
+// A condition head that has not reached its `then`/`do` yet (`if a and` with `b then` on the next line). The wait is bounded by this many lines and ends at the next definition or `end`.
+const WRAPPED_HEAD_LINES = 12
+const WRAPPED_IF_RE = /^if\b/
+const WRAPPED_LOOP_RE = /^(?:for|while)\b/
 
 // Whether a single line already closes every block it opens (a one-liner like `function foo() return 1 end` or `function foo() if x then y end end`). Counts `function`/`do`/`if` as opens (one `end` each; `if` rather than `then` so a multi-branch `if ... elseif ... then ... end` -- one `end` for multiple `then`s -- doesn't false-negative) against `end` as closes. If a function's own opening line is already balanced, it must NOT push a scope frame -- doing so unconditionally left the frame permanently unpopped (no later bare `end` line exists to close it), corrupting parent attribution for every subsequent top-level function in the file.
 function lineClosesItself(strippedLine: string): boolean {
@@ -109,6 +114,7 @@ export function extractLua(
   const funcStack: FunctionFrame[] = []
   // Non-null while inside an unterminated long-bracket comment or string; carries its level.
   let longBracketLevel: number | null = null
+  let wrappedHead: { closer: RegExp; left: number } | undefined
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
@@ -122,6 +128,21 @@ export function extractLua(
 
     if (!stripped) {
       continue
+    }
+
+    if (wrappedHead !== undefined) {
+      const definesOrEnds = /^(?:local\s+function\b|function\b|end\b)/.test(stripped) || ASSIGN_FUNC_RE.test(stripped)
+      if (definesOrEnds) {
+        wrappedHead = undefined
+      } else {
+        if (wrappedHead.closer.test(stripped)) {
+          funcStack.push({ name: '', endKeywordNeeded: true, isBlock: true })
+          wrappedHead = undefined
+        } else if (--wrappedHead.left <= 0) {
+          wrappedHead = undefined
+        }
+        continue
+      }
     }
 
     const isIndented = line[0] === ' ' || line[0] === '\t'
@@ -200,10 +221,21 @@ export function extractLua(
       funcStack.push({ name: '', endKeywordNeeded: true, isBlock: true })
       continue
     }
+    if (WRAPPED_IF_RE.test(stripped) && !/\bthen\b/.test(stripped)) {
+      wrappedHead = { closer: /\bthen\s*$/, left: WRAPPED_HEAD_LINES }
+      continue
+    }
+    if (WRAPPED_LOOP_RE.test(stripped) && !/\bdo\b/.test(stripped)) {
+      wrappedHead = { closer: /\bdo\s*$/, left: WRAPPED_HEAD_LINES }
+      continue
+    }
 
-    // Pop finished function/block frames when we see `end` keyword(s). A line can close multiple nested blocks at once (`end end`, `end end end` -- a common compact style for stacked closes), so the whole line must consist of nothing but `end` tokens (each followed by whitespace or end-of-line) before popping once PER `end` token; popping only once regardless of count left a stale frame on the stack, corrupting parent attribution for every symbol declared afterward in the enclosing scope. Trailing `)`/`}`/`,`/`;` count as closing punctuation, not as code: an anonymous callback body ends on `end)`, and a function stored in a table literal ends on `end,`. Requiring the line to be bare `end` tokens left those frames on the stack forever, so the *enclosing* function's own `end` popped the stale frame instead and every symbol declared after it was attributed to a parent that had already closed.
-    if (/^(?:\bend\b[\s),;}]*)+$/.test(stripped)) {
-      const popCount = (stripped.match(/\bend\b/g) ?? []).length
+    // Pop finished function/block frames when we see `end` keyword(s). A line can close multiple nested blocks at once (`end end`, `end end end` -- a common compact style for stacked closes), so the whole line must consist of nothing but `end` tokens (each followed by whitespace or end-of-line) before popping once PER `end` token; popping only once regardless of count left a stale frame on the stack, corrupting parent attribution for every symbol declared afterward in the enclosing scope. Trailing `)`/`}`/`,`/`;` count as closing punctuation, not as code: an anonymous callback body ends on `end)`, and a function stored in a table literal ends on `end,`. Requiring the line to be bare `end` tokens left those frames on the stack forever, so the *enclosing* function's own `end` popped the stale frame instead and every symbol declared after it was attributed to a parent that had already closed. A line that starts with `end` may carry more after it (`end, { desc = "x" })`, `end, 100)`, `end)()`): count its `end` tokens against the openers it holds, outside strings.
+    if (/^end\b/.test(stripped)) {
+      const noStrings = stripStringLiterals(stripped)
+      const closes = (noStrings.match(/\bend\b/g) ?? []).length
+      const opens = (noStrings.match(/\b(?:function|do|if)\b/g) ?? []).length
+      const popCount = closes - opens
       for (let k = 0; k < popCount && funcStack.length > 0; k++) {
         const popped = funcStack.pop()
         // Widen the function's one-line placeholder span to its real body, now that its matching `end` is known. Block frames carry no symbolIndex, so control flow closing on this line never rewrites a symbol. Uses this loop's own frame accounting rather than a second scan for `end`, so a nested block's `end` cannot be mistaken for the function's.

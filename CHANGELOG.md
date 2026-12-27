@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Lua functions now end at their own `end` when an inner callback closes with `end, { desc = "x" })`, `end, 100)` or `end)()`, and a block opened by `if(x) then` or by a condition wrapped over two lines is counted; a wrapped condition that does not reach its `then` or `do` within 12 lines, or before the next definition or `end`, is still not counted as a block.
+- Terraform no longer treats a heredoc opener inside a `#`, `//` or slash-star comment, or inside a quoted string, as a heredoc, and a quote inside a `${...}` or `%{...}` template hole (nested holes included) no longer ends its string, so a slash-star there opens no comment; a hole longer than 4096 characters or nested deeper than 16 levels is still read as before.
+- Elixir `fn` as an atom (`:fn`), a map key (`fn:`) or a field (`.fn`) no longer opens a block or a wait for an arrow, and a wait for the arrow of a wrapped `fn` ends at the next `def` form, `defmodule` or `end` line.
+- COBOL: a `$SET` directive line, or an `END-EXEC` without a period, no longer hides the paragraph name that follows it in free format; a name that continues an unfinished sentence is still not read as a paragraph.
 - `git push` no longer reads a pytest summary such as `1 xfailed` or `0 failed` as a failed pre-push hook; only a non-zero failed, error or errored count marks the push FAILED.
 - `grep -r` counts files only from paths among its operands or below them, and a search of one file no longer reports a file count read from the text, so a sentence such as `Release v1.2: shipped` is no longer counted as a file name.
 - `helm template` keeps the `# Source:` line of every rendered document, so the template names survive the shrink.

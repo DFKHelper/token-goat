@@ -149,7 +149,8 @@ function toLines(rawLines: readonly string[]): CobolLine[] {
     const leadingComments = pendingComments.join('\n')
     pendingComments.length = 0
     out.push({ line: i + 1, text: text.trimStart(), code: blankStrings(text.trimStart()), offset: offset + lead, areaA, leadingComments, raw })
-    prevEndedSentence = text.endsWith('.')
+    // A compiler directive line (`$SET ...`) is no part of a sentence; an `END-EXEC` closes its embedded statement, so the next name starts a header.
+    if (!/^\s*\$\s*SET\b/i.test(text)) prevEndedSentence = text.endsWith('.') || /\bEND-EXEC$/i.test(text)
   }
   return out
 }
