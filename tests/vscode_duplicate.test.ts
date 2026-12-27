@@ -195,6 +195,26 @@ describe('shouldSuppressDuplicateVscodeHook', () => {
     expect(shouldSuppressDuplicateVscodeHook(pathlessEvent(rootA), 'vscode')).toBe(true)
   })
 
+  it('keeps two parallel calls of one millisecond apart by tool use id, and still pairs copies of one call', () => {
+    // HAND-DERIVED: two calls in one millisecond share session, event and timestamp, so only tool_use_id tells them apart.
+    const rootA = makeWorkspace('rootA', true)
+    const rootB = makeWorkspace('rootB', true)
+    const withId = (cwd: string, id?: string) => {
+      const payload: Record<string, unknown> = { ...sessionStartPayload(cwd) }
+      if (id !== undefined) payload['tool_use_id'] = id
+      return buildEvent('session_start', payload)
+    }
+    process.env[VSCODE_HOOKS_DIR_ENV] = path.join(rootA, '.github', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(withId(rootA, 'call_one'), 'vscode')).toBe(false)
+    expect(shouldSuppressDuplicateVscodeHook(withId(rootA, 'call_two'), 'vscode')).toBe(false)
+    process.env[VSCODE_HOOKS_DIR_ENV] = path.join(rootB, '.github', 'hooks')
+    expect(shouldSuppressDuplicateVscodeHook(withId(rootB, 'call_one'), 'vscode')).toBe(true)
+    expect(shouldSuppressDuplicateVscodeHook(withId(rootB, 'call_two'), 'vscode')).toBe(true)
+    // No id: the present behaviour, the key is session, event and timestamp alone.
+    expect(shouldSuppressDuplicateVscodeHook(withId(rootA), 'vscode')).toBe(false)
+    expect(shouldSuppressDuplicateVscodeHook(withId(rootB), 'vscode')).toBe(true)
+  })
+
   it('elects exactly one copy of a pathless Copilot CLI event', () => {
     const rootA = makeCopilotWorkspace('copilotA')
     const rootB = makeCopilotWorkspace('copilotB')

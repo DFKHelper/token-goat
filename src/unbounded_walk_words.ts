@@ -78,7 +78,7 @@ function isRootSpelling(text: string, glob: boolean): boolean {
   if (/^\/Volumes(\/+[^/]+)?\/*$/i.test(text)) return true
   // `/home` and `/Users` (also under a drive) hold every user's home directory.
   if (/^\/+(home|Users)\/*$/i.test(text)) return true
-  const drive = String.raw`(?:[A-Za-z]:|\/(?:mnt|cygdrive)\/+[A-Za-z]|\/[A-Za-z])`
+  const drive = String.raw`^(?:[A-Za-z]:|\/(?:mnt|cygdrive)\/+[A-Za-z]|\/[A-Za-z])`
   if (new RegExp(drive + String.raw`[\\/]+(home|Users)[\\/]*$`, 'i').test(text)) return true
   return /^[\\/]{2}[?.][\\/]+UNC[\\/]+[^\\/]+[\\/]+[^\\/]+[\\/]*$/i.test(text) || isHomeOrGlobRoot(text, glob)
 }

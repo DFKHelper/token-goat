@@ -126,8 +126,8 @@ function inspectXargs(
     i += XARGS_VALUED.test(args[i]!.text) ? 2 : 1
   }
   const rest = args.slice(i)
-  // No command word: a bare `xargs` runs echo, but the scanner also splits a backtick command off its segment.
-  if (rest.length === 0) return listerProven(seg, prev, fromRoot, ctx) ? null : refuse('xargs')
+  // No command word: a bare `xargs` runs echo; a backtick command split off its segment is judged as a segment of its own.
+  if (rest.length === 0) return null
   // A list read from a file is not the lister's output, so no lister can vouch for it.
   if (args.slice(0, i).some((w) => XARGS_FILE_OPTION.test(w.text))) return refuse('xargs')
   const inner: Segment = { ...seg, words: rest, pipedIn: true, stdin: [], subs: [] }
@@ -285,7 +285,7 @@ function walkScan(
 ): WalkRefusal | null {
   // Whether the shell sits in a root or the home directory, per `( ... )` group: a subshell starts from its parent's state and its `cd` does not reach the commands after it.
   const atRoot = new Map<number, boolean>([[0, startsAtRoot]])
-  const { segments } = scan(command, posix, psEscape)
+  const { segments } = scan(command, posix, psEscape, !ctx.powershell)
   for (const [n, seg] of segments.entries()) {
     if (!atRoot.has(seg.group)) atRoot.set(seg.group, atRoot.get(seg.parentGroup) ?? startsAtRoot)
     const fromRoot = atRoot.get(seg.group)!
