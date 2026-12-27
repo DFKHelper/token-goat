@@ -650,6 +650,7 @@ export async function cmdInstall(opts: {
       const hookRepair = repairHarnessHooks(process.cwd(), { dev: opts.dev === true })
       for (const r of hookRepair.repairs) out(`  • Re-established hook: ${r}`)
       for (const r of hookRepair.errors) err(formatCommandError(r))
+      for (const r of hookRepair.notices) out(`  • ${r}`)
       if (opts.skipProjectGates !== true) {
         const gateRepair = repairInstructionGates(process.cwd())
         for (const r of gateRepair.repairs) out(`  • Refreshed instruction gate: ${r}`)

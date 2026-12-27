@@ -315,16 +315,19 @@ export async function runDoctorRepair(opts?: {
     }
   }
 
-  // 6. Repair missing instruction gates
-  const gateRepair = repairInstructionGates(opts?.rootDir)
-  repairs.push(...gateRepair.repairs)
-  errors.push(...gateRepair.errors)
+  // 6. Repair missing instruction gates; an upgrade runs in whatever folder it was started in, which the user did not name as a project, so it writes no gate there.
+  if (!upgradeDriven) {
+    const gateRepair = repairInstructionGates(opts?.rootDir)
+    repairs.push(...gateRepair.repairs)
+    errors.push(...gateRepair.errors)
+  }
 
   // 6b. Repair stale or outdated harness hooks and shims
   const { repairHarnessHooks } = await import('./cli_doctor_hooks.js')
   const hookRepair = repairHarnessHooks(opts?.rootDir, { dev: opts?.dev === true })
   repairs.push(...hookRepair.repairs)
   errors.push(...hookRepair.errors)
+  notices.push(...hookRepair.notices)
   if (hookRepair.errors.length === 0) {
     try {
       const { clearHookBroken, hookBrokenPath } = await import('./hook_pointer.js')
