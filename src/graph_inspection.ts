@@ -20,7 +20,7 @@ import { buildImportGraph, untracedLanguageOf, untracedNoticeFor } from './impor
 import type { RefEntry, SymbolEntry } from './parser_types.js'
 import { globalDbPath } from './constants.js'
 import { formatSymbolLocation } from './indexed_source.js'
-import { isIndexEmptyForProject, emptyIndexMessage } from './index_health.js'
+import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import {
   ALL_SYMBOLS_IN_FILE_LIMIT,
   DEFAULT_REF_QUERY_LIMIT,
@@ -148,6 +148,10 @@ export function runDead(opts: DeadOptions): number {
     emitErr(`Note: ${countNoun(refBlindByLanguage, 'symbol')} skipped -- defined in a language whose call sites token-goat does not index, so deadness cannot be determined for them.`)
   }
 
+  // Every answer here is made of rows, so a file the index does not hold cannot show up as used or as defined; the line says how much of the project the list rests on.
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
+  if (partialLine !== undefined && opts.json !== true) emitErr(partialLine)
+
   const preGrepCount = results.length
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   const grepped = matchesGrep !== undefined ? results.filter((r) => matchesGrep(r.name)) : results
@@ -168,6 +172,7 @@ export function runDead(opts: DeadOptions): number {
       ...(opts.excludeTests === true && suppressed > 0 ? { hiddenByExcludeTests: suppressed } : {}),
       ...(blindKinds.length > 0 ? { excludedKinds: blindKinds, excludedKindsReason: REF_BLIND_KIND_REASON } : {}),
       ...(refBlindByLanguage > 0 ? { unassessableByLanguage: refBlindByLanguage } : {}),
+      ...(partialLine !== undefined ? { indexCoverage: partialLine } : {}),
     }))
     return 0
   }

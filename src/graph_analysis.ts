@@ -22,7 +22,7 @@ import { runGit, isTestFile, extractErrorMessage, countNoun, foldPath } from './
 import { filteredSubject } from './filter_notice.js'
 import { globalDbPath } from './constants.js'
 import { formatSymbolLocation } from './indexed_source.js'
-import { isIndexEmptyForProject, emptyIndexMessage } from './index_health.js'
+import { isIndexEmptyForProject, emptyIndexMessage, indexCoverageLine } from './index_health.js'
 import {
   ALL_SYMBOLS_IN_FILE_LIMIT,
   UNBOUNDED_REF_LIMIT,
@@ -300,6 +300,9 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
   }
 
   if (leftOutNote !== null) emitErr(leftOutNote)
+  // A function whose tests sit in a file the index does not hold reads as untested, so the line goes out beside the list (stderr keeps the JSON a bare array).
+  const partialLine = indexCoverageLine(globalDbPath(), rootDir, true)
+  if (partialLine !== undefined) emitErr(partialLine)
   if (opts.json === true) {
     emit(redactReadJson(sliced))
     return 0
