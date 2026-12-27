@@ -156,8 +156,36 @@ export function parseXml(xmlText: string): XmlNode {
   return root
 }
 
+/** The text of the first `<!DOCTYPE ...>` declaration, or null when none opens or the first one never closes. Read by hand, one character once: a quoted literal and an internal subset (`[...]`) may hold a `>`, and a stray `]` or an unclosed quote or subset ends the search. A pattern for this took time exponential in the number of bracket groups on a hostile document. */
+function scanDoctype(scanText: string): string | null {
+  const open = /<!DOCTYPE\s+/i.exec(scanText)
+  if (open === null) return null
+  const start = open.index + open[0].length
+  let i = start
+  while (i < scanText.length) {
+    const ch = scanText[i]!
+    if (ch === '>') return scanText.slice(start, i).trim()
+    if (ch === '"' || ch === "'") {
+      const close = scanText.indexOf(ch, i + 1)
+      if (close < 0) return null
+      i = close + 1
+    } else if (ch === '[') {
+      const close = scanText.indexOf(']', i + 1)
+      if (close < 0) return null
+      i = close + 1
+    } else if (ch === ']') {
+      return null
+    } else {
+      i++
+    }
+  }
+  return null
+}
+
 export function parseXmlTree(xmlText: string): {
   root: XmlNode | null
+  /** Every top-level element in document order; `root` is the first. */
+  roots: XmlNode[]
   namespaces: Record<string, string>
   doctype: string | null
   totalElements: number
@@ -168,21 +196,13 @@ export function parseXmlTree(xmlText: string): {
   let lineOffset = (xmlText.slice(0, leadingTrim).match(/\n/g) ?? []).length
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1) // Strip BOM
 
-  let doctype: string | null = null
   const namespaces: Record<string, string> = {}
   let totalElements = 0
 
   const scanText = xmlTokenScanText(text)
 
   // Match DOCTYPE if present
-  const doctypeMatch = new RegExp(
-    // eslint-disable-next-line regexp/no-super-linear-backtracking
-    `<!DOCTYPE\\s+((?:[^>[\\]"']|"[^"]*"|'[^']*'|\\[[\\s\\S]*?\\])*)\\s*>`,
-    'i',
-  ).exec(scanText)
-  if (doctypeMatch) {
-    doctype = doctypeMatch[1]?.trim() ?? null
-  }
+  const doctype = scanDoctype(scanText)
 
   function parseAttributes(attrString: string): Record<string, string> {
     const attrs: Record<string, string> = {}
@@ -206,6 +226,7 @@ export function parseXmlTree(xmlText: string): {
 
   const stack: XmlNode[] = []
   let rootNode: XmlNode | null = null
+  const roots: XmlNode[] = []
   let lastIndex = 0
   let lineScan = 0
 
@@ -282,6 +303,7 @@ export function parseXmlTree(xmlText: string): {
 
       if (stack.length === 0) {
         if (!rootNode) rootNode = newNode
+        roots.push(newNode)
       } else {
         const parent = stack[stack.length - 1]!
         parent.children.push(newNode)
@@ -303,7 +325,7 @@ export function parseXmlTree(xmlText: string): {
     }
   }
 
-  return { root: rootNode, namespaces, doctype, totalElements }
+  return { root: rootNode, roots, namespaces, doctype, totalElements }
 }
 
 /** Builds a structural outline of an XML document bounded by maxDepth. */
@@ -464,10 +486,10 @@ export function tryDecodeEmbeddedXml(
   }
 
   try {
-    const { root } = parseXmlTree(candidate)
-    if (!root) return { decoded: false, text: content }
+    const { roots } = parseXmlTree(candidate)
+    if (roots.length === 0) return { decoded: false, text: content }
 
-    const formatted = serializeXmlNode(root, 0)
+    const formatted = roots.map((r) => serializeXmlNode(r, 0)).join('\n')
     const lines = formatted.split('\n')
     if (lines.length > maxLines) {
       const bounded = lines.slice(0, maxLines)

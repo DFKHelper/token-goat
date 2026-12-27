@@ -311,6 +311,43 @@ describe('neverTouchedAgain', () => {
     const costs = costPerCall(parseTranscript(transcript))
     expect(neverTouchedAgain(costs)).toHaveLength(0)
   })
+
+  // Provenance: HAND-DERIVED. JSON text doubles each backslash of a Windows path (RFC 8259 section 7), and a recorded tool input is searched as JSON text.
+  it('finds a Windows path in a later Bash command, where JSON holds its backslashes doubled', () => {
+    const winPath = String.raw`C:\proj\src\a.ts`
+    const transcript = writeFixture(tempDir, [
+      toolUseLine('t1', 'Read', { file_path: winPath }),
+      toolResultLine('t1', 'a'.repeat(50)),
+      toolUseLine('t2', 'Bash', { command: `cat ${winPath}` }),
+      toolResultLine('t2', 'ok'),
+    ])
+    const costs = costPerCall(parseTranscript(transcript))
+    expect(neverTouchedAgain(costs)).toHaveLength(0)
+  })
+
+  it('still flags a Windows path no later call names', () => {
+    const transcript = writeFixture(tempDir, [
+      toolUseLine('t1', 'Read', { file_path: String.raw`C:\proj\src\a.ts` }),
+      toolResultLine('t1', 'a'.repeat(50)),
+      toolUseLine('t2', 'Bash', { command: String.raw`cat C:\proj\src\b.ts` }),
+      toolResultLine('t2', 'ok'),
+    ])
+    expect(neverTouchedAgain(costPerCall(parseTranscript(transcript)))).toHaveLength(1)
+  })
+})
+
+describe('the summary of a recorded Bash command', () => {
+  // Provenance: FORMAT-DERIVED. AWS's documentation example access key id (AKIAIOSFODNN7EXAMPLE), joined at run time.
+  it('does not print a secret held in the command', () => {
+    const key = 'AKIA' + 'IOSFODNN7EXAMPLE'
+    const transcript = writeFixture(tempDir, [
+      toolUseLine('t1', 'Bash', { command: `AWS_ACCESS_KEY_ID=${key} aws s3 ls` }),
+      toolResultLine('t1', 'ok'),
+    ])
+    const [call] = costPerCall(parseTranscript(transcript))
+    expect(call?.summary).not.toContain(key)
+    expect(call?.summary).toContain('aws s3 ls')
+  })
 })
 
 describe('repeatedUncompressedBashCommands', () => {

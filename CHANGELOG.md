@@ -150,6 +150,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 - An empty shared string, an empty cell format or a cell with no reference in an `.xlsx` file no longer shifts the entries after it, so later cells show their own text.
 - A number under a date format that a date cannot hold (a phone number, say) is now shown as that number, and the rest of the `.xlsx` file still reads, instead of every `.xlsx` command failing.
+- `xml-outline` and the other XML commands no longer stall on a document type declaration with many bracket groups and an unclosed quote; the declaration is now read in one pass, and one that never closes is read as absent.
+- An `--xpath` or path predicate that compares a child (`book[author='B']`) now matches when any child of that name matches, not only the first; `!=` likewise matches when any such child differs, and an element with no such child is still handled as before.
+- `--decode-embedded-xml` now prints every top-level element of the embedded XML, not only the first.
+- `waste` now masks secrets in the Bash commands it lists, as it does elsewhere, and a file path with backslashes (Windows) that a later call names is no longer listed as never touched again.
 - A `.xlsx` workbook written with a namespace prefix on its elements (`<x:workbook>`) is now read; a file with no workbook part is still refused as not a valid `.xlsx`.
 - Repeated reads of a cut-short file are counted again when a saved record of an older file version carries the same whole-read time as this process's own record: the tie now goes to this process, so the repeat count is no longer reset to 0 and a repeat whole read is still refused.
 - A ranged Read that the host confirmed now arms the refusal of the same line window again even with `bash_compress.enabled = false`; a ranged Read whose post event never came still arms nothing.
