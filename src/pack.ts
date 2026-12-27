@@ -424,6 +424,8 @@ function lineWordStarts(content: string): Map<string, number[]> {
   return words
 }
 
+const HEREDOC_TERMINATOR_REST_RE = /[ \t]*\r?(?:\n|$)/y
+
 /** A heredoc body runs from the line after its opener (code after the tag is allowed) to the end of its terminator word, which may be indented and may end in CRLF. */
 function rubyLiteralSpans(content: string): Spans {
   const spans: Array<[number, number]> = []
@@ -438,7 +440,14 @@ function rubyLiteralSpans(content: string): Spans {
     const eol = content.indexOf('\n', m.index + m[0].length)
     if (eol === -1) break
     const starts = words.get(tag) ?? []
-    const at = firstAtOrAfter(starts, eol + 1)
+    let at = firstAtOrAfter(starts, eol + 1)
+    // Only a line holding nothing but the tag ends the body.
+    while (at !== -1) {
+      const rest = new RegExp(HEREDOC_TERMINATOR_REST_RE)
+      rest.lastIndex = starts[at]! + tag.length
+      if (rest.test(content)) break
+      at = at + 1 < starts.length ? at + 1 : -1
+    }
     if (at === -1) continue
     const end = starts[at]! + tag.length
     spans.push([eol + 1, end])
@@ -505,8 +514,116 @@ function stripBlockComments(content: string, pattern: RegExp, lineStates: QuoteS
   )
 }
 
+const JS_REGEX_EXTS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx'])
+const REGEX_MARK = '\uE000'
+const REGEX_PRECEDERS = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^'])
+const REGEX_KEYWORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await'])
+
+/** End offset (past the closing slash) of a regex literal opening at `start`, or -1 when the line holds no closing slash. */
+function regexLiteralEnd(content: string, start: number): number {
+  let inClass = false
+  for (let i = start + 1; i < content.length; i++) {
+    const ch = content[i]
+    if (ch === '\n' || ch === '\r') return -1
+    if (ch === '\\') i++
+    else if (ch === '[') inClass = true
+    else if (ch === ']') inClass = false
+    else if (ch === '/' && !inClass) return i + 1
+  }
+  return -1
+}
+
+/** True when a `/` at `at` can open a regex: the last code token before it is an operator, an opening bracket, a keyword, or nothing. A `)`, `]`, `}`, name or number before it makes it a division; `}` is unclear and counts as a division so the text is kept as before. */
+function slashOpensRegex(content: string, at: number, prevCodeEnd: number): boolean {
+  if (prevCodeEnd < 0) return true
+  const prev = content[prevCodeEnd]!
+  if (prev === '}' || prev === ')' || prev === ']') return false
+  if ((prev === '+' || prev === '-') && content[prevCodeEnd - 1] === prev) return false
+  if (REGEX_PRECEDERS.has(prev)) return true
+  let from = prevCodeEnd
+  while (from > 0 && /[A-Za-z0-9_$]/.test(content[from - 1]!)) from--
+  return at > prevCodeEnd && REGEX_KEYWORDS.has(content.slice(from, prevCodeEnd + 1))
+}
+
+/** Swaps each JS regex literal for a mark that holds no quote, slash or newline, so the quote-state scan and the comment passes cannot misread its body; `restore` puts them back. A null result means the text already holds the mark, and the caller leaves it alone. */
+function maskRegexLiterals(content: string): { masked: string; regexes: string[] } | null {
+  if (content.includes(REGEX_MARK)) return null
+  const regexes: string[] = []
+  let out = ''
+  let last = 0
+  let prevCodeEnd = -1
+  const templateDepths: number[] = []
+  let braces = 0
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i]!
+    const next = content[i + 1]
+    if (ch === '/' && next === '/') {
+      const nl = content.indexOf('\n', i)
+      if (nl === -1) break
+      i = nl - 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      const close = content.indexOf('*/', i + 2)
+      if (close === -1) break
+      i = close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1
+      while (j < content.length && content[j] !== ch && content[j] !== '\n') j += content[j] === '\\' ? 2 : 1
+      i = j
+      prevCodeEnd = i
+      continue
+    }
+    if (ch === '`' || (ch === '}' && templateDepths.length > 0 && templateDepths[templateDepths.length - 1] === braces)) {
+      if (ch === '}') templateDepths.pop()
+      let j = i + 1
+      while (j < content.length && content[j] !== '`' && !(content[j] === '$' && content[j + 1] === '{')) j += content[j] === '\\' ? 2 : 1
+      if (content[j] === '$') {
+        templateDepths.push(braces)
+        i = j + 1
+        prevCodeEnd = i
+        continue
+      }
+      i = j
+      prevCodeEnd = i
+      continue
+    }
+    if (ch === '/' && slashOpensRegex(content, i, prevCodeEnd)) {
+      const end = regexLiteralEnd(content, i)
+      if (end !== -1) {
+        out += content.slice(last, i) + REGEX_MARK + regexes.length + REGEX_MARK
+        regexes.push(content.slice(i, end))
+        last = end
+        i = end - 1
+        prevCodeEnd = i
+        continue
+      }
+    }
+    if (ch === '{') braces++
+    else if (ch === '}') braces--
+    if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') prevCodeEnd = i
+  }
+  return { masked: out + content.slice(last), regexes }
+}
+
+function restoreRegexLiterals(text: string, regexes: string[]): string {
+  return text.replace(new RegExp(`${REGEX_MARK}(\\d+)${REGEX_MARK}`, 'g'), (_m, n: string) => regexes[Number(n)]!)
+}
+
 export function stripComments(content: string, filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
+  if (JS_REGEX_EXTS.has(ext)) {
+    const masking = maskRegexLiterals(content)
+    if (masking !== null && masking.regexes.length > 0) {
+      return restoreRegexLiterals(stripCommentsOf(masking.masked, ext), masking.regexes)
+    }
+  }
+  return stripCommentsOf(content, ext)
+}
+
+function stripCommentsOf(content: string, ext: string): string {
   const syntax = commentSyntax(ext)
   const lineStates = computeLineStartQuoteStates(content, syntax)
 
@@ -843,6 +960,12 @@ export function estimateBudget(
 
   for (const { p, rel, fd, stat } of resolveOpenCandidates(projectRoot, patterns, rootReal, opts.ignore_patterns, seen, result.skipped)) {
     try {
+      const denial = readDenial(p)
+      if (denial !== null) {
+        noteOmitted(denial)
+        result.skipped.push(`${rel} (denied by the host Read rules)`)
+        continue
+      }
       const size = stat.size
       if (size > maxFileBytes) {
         result.skipped.push(`${rel} (>${Math.floor(maxFileBytes / 1024 / 1024)}MB)`)

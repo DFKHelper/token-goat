@@ -857,9 +857,9 @@ export class GitStatusVerboseFilter extends GitBaseFilter {
 
 // --------------------------------------------------------------------------- GitBlameFilter — "git blame" ---------------------------------------------------------------------------
 
-const _GIT_BLAME_AUTHOR_RE = /^\^?([0-9a-f]{7,40})\s+(?:\S+\s+)?\(([^)]+?)\s+\d{4}-\d\d-\d\d/
-const _GIT_BLAME_PORCELAIN_RE = /^[0-9a-f]{40} \d+ \d+/
-const _GIT_BLAME_PORCELAIN_HEADER_RE = /^([0-9a-f]{40}) (\d+) (\d+)(?: (\d+))?$/
+const _GIT_BLAME_AUTHOR_RE = /^\^?([0-9a-f]{7,64})\s+(?:\S+\s+)?\(([^)]+?)\s+\d{4}-\d\d-\d\d/
+const _GIT_BLAME_PORCELAIN_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})? \d+ \d+/
+const _GIT_BLAME_PORCELAIN_HEADER_RE = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (\d+) (\d+)(?: (\d+))?$/
 const _GIT_BLAME_AUTHOR_LINE_RE = /^author (.+)/
 
 /** Collapse same-commit consecutive runs in annotated blame output. */

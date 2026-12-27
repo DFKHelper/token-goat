@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **`pack --strip-comments` keeps a JavaScript or TypeScript regular expression whole, so a `//` or a quote inside one no longer cuts the line or hides the comment-stripping from the rest of the file.** Only a slash that follows an operator, an opening bracket or a keyword such as `return` is read as a regex; after a name, a number or a closing bracket it is a division, and a regex with no closing slash on its line is left as plain text.
+- **`conflicts` on a file it cannot read now prints the could-not-read error and exits 1, instead of reporting no conflicts.** On a directory it still skips such a file, and says how many it skipped.
+- **`log` and `git blame` read the commit ids of a sha256 repository whole, 64 characters, where they cut them to 40 or did not see them as commits.** Ids of 40 characters read as before.
+- **`diff "file::a,b" --json` prints git's error and exits 1 when git fails, and `pack --budget` skips a file a Read rule hides, naming it, as `pack` does.** A Ruby heredoc under `pack --strip-comments` now ends only at a line holding nothing but its tag.
 - **`trivy` keeps its timestamped ERROR and FATAL log lines, so a failed scan shows why it failed.** Only INFO, WARN and DEBUG log lines are still dropped, and the note says so.
 - **The catch-all CI log filter no longer claims `cat deployment-workflow.md`, `cat changelogs.md` or any other `cat`, `head`, `tail`, `less`, `bat`, `type`, `Get-Content`, `sed` or `awk` of a file, so a file's own text is not thinned or stripped of timestamps.** It still claims such a command when the file ends in `.log` and the command names `logs`, `pipeline`, `workflow` or `--log`; it now matches those words whole, so `workflows-ng` no longer counts.
 - **An index that lost its `chunk_vectors` table gets it back the next time it opens, and every file is queued to be embedded again.** This happens only when sqlite-vec loads; when it does not load, nothing is created and the index is left as it is.

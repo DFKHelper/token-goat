@@ -57,13 +57,23 @@ export function runConflicts(opts: ConflictsCliOptions): number {
 
   const contextLines = opts.context !== undefined ? opts.context : 3
   const results: ReturnType<typeof parseConflicts>[] = []
+  let unreadable = 0
   for (const f of files) {
     const text = readFileText(f)
-    if (text === null) continue
+    if (text === null) {
+      // A file named on the command line that cannot be read is an error, not "no conflicts"; in a tree it is counted and said so below.
+      if (opts.path !== undefined && files.length === 1 && files[0] === path.resolve(opts.path)) {
+        emitErr(formatCommandError(couldNotReadError(opts.path)))
+        return 1
+      }
+      unreadable++
+      continue
+    }
     const parsed = parseConflicts(f, text, contextLines)
     if (parsed.regions.length > 0 || parsed.warnings.length > 0) results.push(parsed)
   }
 
+  if (unreadable > 0) emitErr(`${countNoun(unreadable, 'file')} could not be read and ${unreadable === 1 ? 'was' : 'were'} skipped.`)
   const fullSourceBytes = sumFileSizes(files)
   const detail = opts.path ?? '.'
   if (opts.json === true) {
@@ -703,11 +713,13 @@ export function runDiff(opts: DiffOptions): number {
           try {
             diffResult = runFileDiff(opts.ref, match.filePath, cwd)
           } catch {
+            emitErr(formatCommandError(`Could not run git diff for ${echoedValue(match.filePath)}`))
             exitCode = 1
             continue
           }
           if (diffResult.exitCode !== 0) {
-            exitCode = diffResult.exitCode
+            emitErr(formatGitFailure('diff', diffResult.stderr))
+            exitCode = 1
             continue
           }
           const span = diffSpan(match, opts.ref, cwd)
@@ -816,7 +828,7 @@ const DEFAULT_LOG_MAX_COUNT = 20
 
 function parseLogDashLOutput(stdout: string): LogEntry[] {
   const lines = stdout.split(/\r?\n/)
-  const commitHeaderRe = /^commit ([0-9a-f]{40})/
+  const commitHeaderRe = /^commit ([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9a-f])/
   const entries: LogEntry[] = []
   let i = 0
   while (i < lines.length) {
