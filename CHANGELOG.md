@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The `skill-body` command the refusal of a subagent's second skill load names now prints the copy that subagent loaded, instead of a newer copy of the same name from another session; a copy another session stored is still used when this session has none.
+- A file written by a second PowerShell command after a double-quoted folder that ends in a backslash is now queued for reindexing, on a successful and a failed call alike; the same text in a posix shell is still read as one quoted string.
 - A PowerShell `Set-Location` or `sl` at the head of a shell line now moves the folder a read is judged in, as `cd` already did; a `Set-Location` later in the line is still not a prefix.
 - `find ... | xargs grep -l` is now refused only when `-name` and `-type` (or `-iname`, `-maxdepth`, `-mindepth`, `-print`) are the only tests, so a find that also tests time, size or newness, or joins tests with `-o`, goes through; a plain name search piped to `xargs grep -l` is still refused.
 - `grep A | grep B` no longer draws the `rg -e A -e B` advice, which meant "either" where the pipe means "both".

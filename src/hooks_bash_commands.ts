@@ -487,8 +487,8 @@ export async function gitRepoRootOrNull(gitDir: string): Promise<string | null> 
 }
 
 /** Enqueue every file rewritten by a working-tree mutation that does NOT move HEAD (`git restore`, `git stash pop|apply`, the plain shell in-place writes, the formatters), so the index does not keep serving pre-mutation symbols. Loaded on use: the hook entry's eager set is size-guarded (tests/guards/dist_chunks_deduped.test.ts). See shell_writes.ts. */
-export async function enqueueNonHeadMovingRewrites(cmd: string, scope: WriteScope, exitCode?: number | null): Promise<void> {
-  await (await import('./shell_writes.js')).enqueueNonHeadMovingRewrites(cmd, scope, exitCode)
+export async function enqueueNonHeadMovingRewrites(cmd: string, scope: WriteScope, exitCode?: number | null, shell: 'posix' | 'powershell' = 'posix'): Promise<void> {
+  await (await import('./shell_writes.js')).enqueueNonHeadMovingRewrites(cmd, scope, exitCode, shell)
 }
 
 /** Request the reconciles a head-moving git command needs, one per repository root, and report whether the reflog diff of `runDir` may stand in for it. Loaded on use, like {@link enqueueNonHeadMovingRewrites}. See shell_writes.ts. */
