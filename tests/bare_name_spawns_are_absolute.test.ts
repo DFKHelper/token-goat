@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { commandLineRuleSource } from '../src/claude_hidden_rules.js'
+import { runPhpLintProcess } from '../src/cli_structured.js'
 import { readAllProcesses } from '../src/cli_doctor_process.js'
 import { killProcessTree, recheckChild } from '../src/process_tree.js'
 import { queryProcessStartTime, zombiePids } from '../src/resident_process.js'
@@ -12,11 +13,17 @@ import { installPosixPs, type PosixPsSeam } from './helpers/posix_ps_seam.js'
 
 // Every spawnSync file in call order, and the stdout the next run prints.
 const spawned = vi.hoisted(() => ({ files: [] as string[], stdout: '' }))
+const spawnedAsync = vi.hoisted(() => ({ files: [] as string[] }))
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof ChildProcessModule>()
   return {
     ...real,
+    // Records the program of every async spawn and runs it for real; the files these rows name do not exist, so nothing starts.
+    spawn: (file: string, ...rest: unknown[]) => {
+      spawnedAsync.files.push(file)
+      return (real.spawn as (...a: unknown[]) => ChildProcessModule.ChildProcess)(file, ...rest)
+    },
     spawnSync: (file: string) => {
       spawned.files.push(file)
       return { status: 0, stdout: spawned.stdout, stderr: '', pid: 0, output: [], signal: null, error: undefined }
@@ -40,6 +47,7 @@ function setEnv(name: string, value: string | undefined): void {
 beforeEach(() => {
   spawned.files = []
   spawned.stdout = ''
+  spawnedAsync.files = []
   vi.spyOn(process, 'kill').mockImplementation(() => true)
 })
 
@@ -109,6 +117,20 @@ describe('every ps and taskkill the process paths run is named by an absolute pa
     commandLineRuleSource({ CLAUDE_PID: '101', CLAUDE_CODE_ENTRYPOINT: 'cli' })
     expect(spawned.files.length, 'the command line was queried').toBeGreaterThan(0)
     for (const file of spawned.files) expect(file, 'ps was spawned by a bare name').toBe(seam.target)
+  })
+
+  // A name that arrives as a parameter and is handed on to spawnOwned is the shape the old bare `php` took.
+  it('php-lint starts the php it was named by an absolute path, even when named bare and absent from PATH', async () => {
+    const savedPath = process.env['PATH']
+    setEnv('PATH', path.join(path.parse(process.execPath).root, 'no-such-dir-for-php'))
+    try {
+      const result = await runPhpLintProcess('php', ['-l', 'a.php'], 10_000)
+      expect(result.errorCode, 'the spawn reached the OS and found nothing').toBe('ENOENT')
+    } finally {
+      setEnv('PATH', savedPath)
+    }
+    expect(spawnedAsync.files, 'php was spawned once').toHaveLength(1)
+    expect(path.isAbsolute(spawnedAsync.files[0] ?? ''), `php was spawned by the name ${spawnedAsync.files[0]}`).toBe(true)
   })
 
   it('killProcessTree signals neither pid 1 nor this process', () => {

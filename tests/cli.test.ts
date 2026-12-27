@@ -1718,6 +1718,11 @@ describe('skill-compact --path / skill-list --json (isolated data dir)', () => {
         expect(r.status, r.stderr).toBe(0)
       }
       fs.rmSync(path.dirname(doomed), { recursive: true, force: true })
+      // A skill whose source file is gone is still read from its stored body (1083184c0), so it is unresolvable only once that body is gone too.
+      const storedBodies = (fs.readdirSync(dataDir, { recursive: true }) as string[]).filter((f) => f.endsWith('.txt')).map((f) => path.join(dataDir, f))
+      const doomedBodies = storedBodies.filter((f) => fs.readFileSync(f, 'utf8').includes('Cached then deleted'))
+      expect(doomedBodies.length).toBeGreaterThan(0)
+      for (const f of doomedBodies) fs.rmSync(f)
       const all = runIsolated(['skill-compact', '--all'], dataDir, env)
       expect(all.status, all.stderr).toBe(0)
       expect(all.stdout.trim().split('\n')).toEqual([

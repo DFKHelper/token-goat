@@ -170,7 +170,7 @@ export function parsePsProcessList(stdout: string): ProcessInfo[] {
 }
 
 /** Every running process on a POSIX host, or a {@link ProcessListFailure} when `ps` could not be read. */
-export function readPosixProcesses():ProcessInfo[] | ProcessListFailure {
+export function readPosixProcesses(): ProcessInfo[] | ProcessListFailure {
   const ps = psBinary()
   if (ps === null) return { reason: 'no absolute ps was found on PATH, so the process table was not read' }
   const result = spawnSync(ps, ['-A', '-ww', '-o', 'pid=,ppid=,lstart=,args='], { encoding: 'utf8', timeout: PROCESS_LIST_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, env: cLocaleEnv() })
