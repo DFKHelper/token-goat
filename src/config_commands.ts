@@ -154,8 +154,9 @@ function unknownConfigKeyFindings(raw: Record<string, unknown>, defCfg: Record<s
   return findings
 }
 
-/** ` (did you mean: a, b?)` suffix for an unrecognized dotted config key, or '' if no near match. */
+/** ` (did you mean: a, b?)` suffix for an unrecognized dotted config key, or '' if no near match; a retired key says so instead, since it is not a typo. */
 function didYouMeanKeySuffix(unknownKey: string): string {
+  if (RETIRED_CONFIG_KEYS.has(unknownKey)) return ' (this key is retired: nothing reads it any more, so it is ignored when config.toml still carries it)'
   const knownKeys = flattenConfig(defaultConfig() as unknown as Record<string, unknown>).map(([k]) => k)
   const suggestions = closestKeys(unknownKey, knownKeys)
   return suggestions.length > 0 ? ` (did you mean: ${suggestions.join(', ')}?)` : ''

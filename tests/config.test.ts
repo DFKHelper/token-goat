@@ -107,7 +107,7 @@ describe('loadConfig', () => {
     expect(cfg.compact_assist.max_manifest_chars).toBe(def.compact_assist.max_manifest_chars)
     expect(cfg.bash_compress.max_lines).toBe(def.bash_compress.max_lines)
     expect(cfg.hints.backoff_thresholds).toEqual(def.hints.backoff_thresholds)
-    expect(cfg.skill_preservation.orphan_age_secs).toBe(def.skill_preservation.orphan_age_secs)
+    expect(cfg.skill_preservation.pre_skill_enabled).toBe(def.skill_preservation.pre_skill_enabled)
   })
 
   it('applies env var override for TOKEN_GOAT_COMPACT_ASSIST', () => {
@@ -140,7 +140,7 @@ describe('loadConfig', () => {
     }
   })
 
-  // Regression: overflow_guard.enabled/max_tokens and hints.json_sidecar/large_read_redirect_bytes were validated from TOML in _buildConfig but never given an envBool/envInt call afterward, unlike every sibling field -- so their documented env vars (present in CHANGELOG.md since v1.0.0-v1.6.0) silently had zero effect on the loaded config.
+  // Regression: overflow_guard.enabled/max_tokens and hints.large_read_redirect_bytes were validated from TOML in _buildConfig but never given an envBool/envInt call afterward, unlike every sibling field -- so their documented env vars (present in CHANGELOG.md since v1.0.0-v1.6.0) silently had zero effect on the loaded config.
   it('applies env var override for TOKEN_GOAT_OVERFLOW_GUARD', () => {
     const orig = process.env['TOKEN_GOAT_OVERFLOW_GUARD']
     try {
@@ -167,21 +167,6 @@ describe('loadConfig', () => {
         delete process.env['TOKEN_GOAT_OVERFLOW_MAX_TOKENS']
       } else {
         process.env['TOKEN_GOAT_OVERFLOW_MAX_TOKENS'] = orig
-      }
-    }
-  })
-
-  it('applies env var override for TOKEN_GOAT_HINT_JSON_SIDECAR', () => {
-    const orig = process.env['TOKEN_GOAT_HINT_JSON_SIDECAR']
-    try {
-      process.env['TOKEN_GOAT_HINT_JSON_SIDECAR'] = '1'
-      const cfg = loadConfig()
-      expect(cfg.hints.json_sidecar).toBe(true)
-    } finally {
-      if (orig === undefined) {
-        delete process.env['TOKEN_GOAT_HINT_JSON_SIDECAR']
-      } else {
-        process.env['TOKEN_GOAT_HINT_JSON_SIDECAR'] = orig
       }
     }
   })
@@ -629,10 +614,7 @@ describe('defaultConfig field spot-checks', () => {
 
   it('SkillPreservationConfig defaults', () => {
     const cfg = defaultConfig()
-    expect(cfg.skill_preservation.orphan_age_secs).toBe(604800)
-    expect(cfg.skill_preservation.compress_bodies).toBe(true)
-    expect(cfg.skill_preservation.first_load_compact).toBe(false)
-    expect(cfg.skill_preservation.post_compact_full_loads).toBe(false)
+    expect(cfg.skill_preservation).toEqual({ enabled: true, pre_skill_enabled: true })
   })
 
   it('HintsConfig defaults', () => {

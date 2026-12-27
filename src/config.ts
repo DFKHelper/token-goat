@@ -170,10 +170,6 @@ const NUMERIC_FIELD_BOUNDS: Record<string, {min: number, max: number, clampTo?: 
   'bash_severity_log.context_lines': {min: 0, max: 100},
   'bash_severity_log.score_threshold': {min: 0.0, max: 1.0},
   'post_read_code_compress.min_lines': {min: 0, max: 1_000_000},
-  'skill_preservation.max_cache_bytes': {min: 64 * 1024, max: 512 * 1024 * 1024},
-  'skill_preservation.orphan_age_secs': {min: 1, max: 2_592_000},
-  'skill_preservation.truncation_budget_tokens': {min: 0, max: 8000},
-  'skill_preservation.compress_min_bytes': {min: 1024, max: 10 * 1024 * 1024},
   'image_shrink.jpeg_quality': {min: 1, max: 100},
   'image_shrink.max_image_pixels': {min: 0, max: 1_000_000_000},
   'image_shrink.ocr_min_confidence': {min: 0, max: 100},
@@ -292,7 +288,6 @@ const ENV_KEYS = [
   'TOKEN_GOAT_REPOMAP_EXCLUDE_TESTS',
   'TOKEN_GOAT_OVERFLOW_GUARD',
   'TOKEN_GOAT_OVERFLOW_MAX_TOKENS',
-  'TOKEN_GOAT_HINT_JSON_SIDECAR',
   'TOKEN_GOAT_LARGE_READ_BYTES',
   'TOKEN_GOAT_WEB_COMPRESS',
   'TOKEN_GOAT_WORKER_WATCHDOG',
@@ -309,9 +304,7 @@ const ENV_KEYS = [
   'TOKEN_GOAT_BASH_CACHE_MAX_BYTES',
   'TOKEN_GOAT_BASH_CACHE_MAX_BYTES_PER_OUTPUT',
   'TOKEN_GOAT_SESSION_HINT_MIN_BYTES',
-  'TOKEN_GOAT_SKILL_COMPRESS',
   'TOKEN_GOAT_PRE_SKILL',
-  'TOKEN_GOAT_ORPHAN_SWEEP',
   'TOKEN_GOAT_WARN_UNBALANCED_SHELL_QUOTING',
   'TOKEN_GOAT_DENY_BASH_DOUBLE_BACKSLASH',
   'TOKEN_GOAT_LOG_LARGE_FILE_HINT_OUTCOMES',
@@ -675,20 +668,9 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   const sp_raw = section(raw, 'skill_preservation')
   const sp = getDefaultConfig('skill_preservation') as SkillPreservationConfig
   sp.enabled = validatedBool(sp_raw['enabled'], sp.enabled)
-  sp.max_cache_bytes = validatedInt(sp_raw['max_cache_bytes'], sp.max_cache_bytes, ...boundsOf('skill_preservation.max_cache_bytes'))
-  sp.orphan_sweep_enabled = validatedBool(sp_raw['orphan_sweep_enabled'], sp.orphan_sweep_enabled)
-  sp.orphan_age_secs = validatedInt(sp_raw['orphan_age_secs'], sp.orphan_age_secs, ...boundsOf('skill_preservation.orphan_age_secs'))
-  sp.truncation_budget_tokens = validatedInt(sp_raw['truncation_budget_tokens'], sp.truncation_budget_tokens, ...boundsOf('skill_preservation.truncation_budget_tokens'))
-  sp.compress_bodies = validatedBool(sp_raw['compress_bodies'], sp.compress_bodies)
-  sp.compress_min_bytes = validatedInt(sp_raw['compress_min_bytes'], sp.compress_min_bytes, ...boundsOf('skill_preservation.compress_min_bytes'))
-  sp.inline_snippets = validatedBool(sp_raw['inline_snippets'], sp.inline_snippets)
   sp.pre_skill_enabled = validatedBool(sp_raw['pre_skill_enabled'], sp.pre_skill_enabled)
-  sp.first_load_compact = validatedBool(sp_raw['first_load_compact'], sp.first_load_compact)
-  sp.post_compact_full_loads = validatedBool(sp_raw['post_compact_full_loads'], sp.post_compact_full_loads)
   sp.enabled = envBool('TOKEN_GOAT_SKILL_PRESERVATION', sp.enabled)
-  sp.compress_bodies = envBool('TOKEN_GOAT_SKILL_COMPRESS', sp.compress_bodies)
   sp.pre_skill_enabled = envBool('TOKEN_GOAT_PRE_SKILL', sp.pre_skill_enabled)
-  sp.orphan_sweep_enabled = envBool('TOKEN_GOAT_ORPHAN_SWEEP', sp.orphan_sweep_enabled)
 
   const is_raw = section(raw, 'image_shrink')
   const is_cfg = getDefaultConfig('image_shrink') as ImageShrinkConfig
@@ -727,7 +709,6 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   const hi_raw = section(raw, 'hints')
   const hi = getDefaultConfig('hints') as HintsConfig
   hi.quiet_hours = validatedStr(hi_raw['quiet_hours'], hi.quiet_hours)
-  hi.json_sidecar = validatedBool(hi_raw['json_sidecar'], hi.json_sidecar)
   hi.min_file_lines_for_hint = validatedInt(hi_raw['min_file_lines_for_hint'], hi.min_file_lines_for_hint, ...boundsOf('hints.min_file_lines_for_hint'))
   hi.bash_dedup_min_bytes = validatedInt(hi_raw['bash_dedup_min_bytes'], hi.bash_dedup_min_bytes, ...boundsOf('hints.bash_dedup_min_bytes'))
   hi.bash_dedup_min_bytes = envInt('TOKEN_GOAT_BASH_DEDUP_MIN_BYTES', hi.bash_dedup_min_bytes, ...boundsOf('hints.bash_dedup_min_bytes'))
@@ -784,7 +765,6 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   hi.agent_scoped_spawn_deny = envBool('TOKEN_GOAT_AGENT_SCOPED_SPAWN_DENY', hi.agent_scoped_spawn_deny)
   hi.inline_symbol_body = envBool('TOKEN_GOAT_INLINE_SYMBOL_BODY', hi.inline_symbol_body)
   hi.log_large_file_hint_outcomes = envBool('TOKEN_GOAT_LOG_LARGE_FILE_HINT_OUTCOMES', hi.log_large_file_hint_outcomes)
-  hi.json_sidecar = envBool('TOKEN_GOAT_HINT_JSON_SIDECAR', hi.json_sidecar)
   hi.large_read_redirect_bytes = envInt('TOKEN_GOAT_LARGE_READ_BYTES', hi.large_read_redirect_bytes, ...boundsOf('hints.large_read_redirect_bytes'))
   hi.cross_session_read_dedup = validatedBool(hi_raw['cross_session_read_dedup'], hi.cross_session_read_dedup)
   hi.cross_session_read_dedup_ttl_secs = validatedInt(hi_raw['cross_session_read_dedup_ttl_secs'], hi.cross_session_read_dedup_ttl_secs, ...boundsOf('hints.cross_session_read_dedup_ttl_secs'))
@@ -819,17 +799,6 @@ function _buildConfig(raw: Record<string, unknown>, projectRaw: Record<string, u
   hi.stop_verification_advisory = envBool('TOKEN_GOAT_STOP_VERIFICATION_ADVISORY', hi.stop_verification_advisory)
   hi.agent_receipt = envBool('TOKEN_GOAT_AGENT_RECEIPT', hi.agent_receipt)
   hi.quiet_hours = envStr('TOKEN_GOAT_QUIET_HOURS', hi.quiet_hours)
-  // parse prompt_triggers
-  const triggers_raw = hi_raw['prompt_triggers']
-  if (Array.isArray(triggers_raw)) {
-    hi.prompt_triggers = triggers_raw
-      .filter((t): t is Record<string, unknown> => t !== null && typeof t === 'object' && !Array.isArray(t))
-      .map((t) => ({
-        keywords: validatedStrList(t['keywords'], []),
-        hint: validatedStr(t['hint'], ''),
-      }))
-      .filter((t) => t.keywords.length > 0 && t.hint.length > 0)
-  }
 
   const hk_raw = section(raw, 'hooks')
   const hk = getDefaultConfig('hooks') as HooksConfig
@@ -990,9 +959,7 @@ export const CONFIG_KEY_ENV_OVERRIDES: Readonly<Record<string, readonly string[]
   'agent_report.fence_collapse_keep_lines': ['TOKEN_GOAT_AGENT_REPORT_FENCE_KEEP_LINES'],
   'session_brief.enabled': ['TOKEN_GOAT_SESSION_BRIEF'],
   'skill_preservation.enabled': ['TOKEN_GOAT_SKILL_PRESERVATION'],
-  'skill_preservation.compress_bodies': ['TOKEN_GOAT_SKILL_COMPRESS'],
   'skill_preservation.pre_skill_enabled': ['TOKEN_GOAT_PRE_SKILL'],
-  'skill_preservation.orphan_sweep_enabled': ['TOKEN_GOAT_ORPHAN_SWEEP'],
   'image_shrink.max_image_pixels': ['TOKEN_GOAT_MAX_IMAGE_PIXELS'],
   'image_shrink.ocr_lang': ['TOKEN_GOAT_OCR_LANG'],
   'image_shrink.vision_tier': ['TOKEN_GOAT_VISION_TIER'],
@@ -1001,7 +968,6 @@ export const CONFIG_KEY_ENV_OVERRIDES: Readonly<Record<string, readonly string[]
   'repomap.exclude_tests': ['TOKEN_GOAT_REPOMAP_EXCLUDE_TESTS'],
   'overflow_guard.enabled': ['TOKEN_GOAT_OVERFLOW_GUARD'],
   'overflow_guard.max_tokens': ['TOKEN_GOAT_OVERFLOW_MAX_TOKENS'],
-  'hints.json_sidecar': ['TOKEN_GOAT_HINT_JSON_SIDECAR'],
   'hints.bash_dedup_min_bytes': ['TOKEN_GOAT_BASH_DEDUP_MIN_BYTES'],
   'hints.web_dedup_min_bytes': ['TOKEN_GOAT_WEB_DEDUP_MIN_BYTES'],
   'hints.grep_dedup_min_matches': ['TOKEN_GOAT_GREP_DEDUP_MIN_MATCHES'],
@@ -1164,16 +1130,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
     },
     skill_preservation: {
       enabled: sp.enabled,
-      max_cache_bytes: sp.max_cache_bytes,
-      orphan_sweep_enabled: sp.orphan_sweep_enabled,
-      orphan_age_secs: sp.orphan_age_secs,
-      truncation_budget_tokens: sp.truncation_budget_tokens,
-      compress_bodies: sp.compress_bodies,
-      compress_min_bytes: sp.compress_min_bytes,
-      inline_snippets: sp.inline_snippets,
       pre_skill_enabled: sp.pre_skill_enabled,
-      first_load_compact: sp.first_load_compact,
-      post_compact_full_loads: sp.post_compact_full_loads,
     },
     image_shrink: {
       enabled: is_cfg.enabled,
@@ -1198,7 +1155,6 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
     },
     hints: {
       quiet_hours: config.hints.quiet_hours,
-      json_sidecar: config.hints.json_sidecar,
       min_file_lines_for_hint: config.hints.min_file_lines_for_hint,
       bash_dedup_min_bytes: config.hints.bash_dedup_min_bytes,
       web_dedup_min_bytes: config.hints.web_dedup_min_bytes,
@@ -1236,7 +1192,6 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
       skeleton_large_sources: config.hints.skeleton_large_sources,
       truncated_read_min_lines: config.hints.truncated_read_min_lines,
       protect_recent_reads: config.hints.protect_recent_reads,
-      prompt_triggers: config.hints.prompt_triggers,
       warn_unbalanced_shell_quoting: config.hints.warn_unbalanced_shell_quoting,
       deny_bash_double_backslash: config.hints.deny_bash_double_backslash,
       log_large_file_hint_outcomes: config.hints.log_large_file_hint_outcomes,

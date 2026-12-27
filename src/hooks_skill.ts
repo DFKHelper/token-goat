@@ -112,7 +112,8 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
     const nameArg = quotedArg(skillName);
     const skillSubject = sentenceStart(nameSubject('skill', skillName));
 
-    if (!loadConfig().hints.pre_skill_advisory) {
+    const config = loadConfig();
+    if (!config.hints.pre_skill_advisory || !config.skill_preservation.pre_skill_enabled) {
       return passOutput();
     }
 
@@ -208,6 +209,11 @@ export async function postSkillHandler(event: HookEvent): Promise<HookOutput> {
     const { skillName } = ctx;
 
     recordStat('skill_load');
+
+    // skill_preservation.enabled off: no skill text is read or stored.
+    if (!loadConfig().skill_preservation.enabled) {
+      return passOutput();
+    }
 
     let body: string;
     let sourcePath: string | null;

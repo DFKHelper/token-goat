@@ -69,16 +69,7 @@ export interface SessionBriefConfig {
 
 export interface SkillPreservationConfig {
   enabled: boolean
-  max_cache_bytes: number
-  orphan_sweep_enabled: boolean
-  orphan_age_secs: number
-  truncation_budget_tokens: number
-  compress_bodies: boolean
-  compress_min_bytes: number
-  inline_snippets: boolean
   pre_skill_enabled: boolean
-  first_load_compact: boolean
-  post_compact_full_loads: boolean
 }
 
 /** The resolution tier of the model that will be shown an image, which decides what its pixels cost. Anthropic runs two and they bill the same image very differently; see `image_shrink.ts::visionTokens`. */
@@ -113,18 +104,12 @@ export interface OverflowGuardConfig {
   max_tokens: number
 }
 
-export interface PromptTrigger {
-  keywords: string[]
-  hint: string
-}
-
 export type FirstReadSymbolPolicy = 'warn' | 'deny' | 'off'
 
 export type WriteBlindDropPolicy = 'deny' | 'warn' | 'off'
 
 export interface HintsConfig {
   quiet_hours: string
-  json_sidecar: boolean
   min_file_lines_for_hint: number
   bash_dedup_min_bytes: number
   web_dedup_min_bytes: number
@@ -177,7 +162,6 @@ export interface HintsConfig {
   protect_recent_reads: number
   warn_unbalanced_shell_quoting: boolean
   deny_bash_double_backslash: boolean
-  prompt_triggers: PromptTrigger[]
   log_large_file_hint_outcomes: boolean
   cross_session_read_dedup: boolean
   cross_session_read_dedup_ttl_secs: number

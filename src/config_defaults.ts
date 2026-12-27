@@ -32,8 +32,22 @@ import type {
   SemanticConfig,
 } from './config_types.js'
 
-/** Dotted keys token-goat once read and no longer does. Saves before sparse persistence wrote every key, so many config.toml files still spell these out; loading already ignores them, and `config validate` skips them rather than flagging a file the user never edited, while the next save drops them. `stats.record_zero_savings` gated zero-saving stat rows in the Python version and was carried into the TypeScript port as a parsed key nothing read: the TypeScript stats deliberately record zero-saving events as counts. `image_shrink.ocr_enabled` switched the Read hook's OCR of a text-heavy screenshot, which the hook no longer runs: its text sat beside a Read that still loaded the image. */
-export const RETIRED_CONFIG_KEYS: ReadonlySet<string> = new Set(['stats.record_zero_savings', 'image_shrink.ocr_enabled'])
+/** Dotted keys token-goat once read and no longer does. Saves before sparse persistence wrote every key, so many config.toml files still spell these out; loading already ignores them, and `config validate` skips them rather than flagging a file the user never edited, while the next save drops them. `stats.record_zero_savings` gated zero-saving stat rows in the Python version and was carried into the TypeScript port as a parsed key nothing read: the TypeScript stats deliberately record zero-saving events as counts. `image_shrink.ocr_enabled` switched the Read hook's OCR of a text-heavy screenshot, which the hook no longer runs: its text sat beside a Read that still loaded the image. The nine `skill_preservation` keys listed below and `hints.json_sidecar` and `hints.prompt_triggers` were parsed, saved and listed with no reader: the skill cache sizes and prunes itself with fixed constants, an oversized first load is gated by hooks_skill.ts alone, and no sidecar or prompt-trigger feature exists. */
+export const RETIRED_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'stats.record_zero_savings',
+  'image_shrink.ocr_enabled',
+  'skill_preservation.max_cache_bytes',
+  'skill_preservation.orphan_sweep_enabled',
+  'skill_preservation.orphan_age_secs',
+  'skill_preservation.truncation_budget_tokens',
+  'skill_preservation.compress_bodies',
+  'skill_preservation.compress_min_bytes',
+  'skill_preservation.inline_snippets',
+  'skill_preservation.first_load_compact',
+  'skill_preservation.post_compact_full_loads',
+  'hints.json_sidecar',
+  'hints.prompt_triggers',
+])
 
 export const CONFIG_DEFAULTS: Record<string, object> = {
   compact_assist: {
@@ -81,16 +95,7 @@ export const CONFIG_DEFAULTS: Record<string, object> = {
   },
   skill_preservation: {
     enabled: true,
-    max_cache_bytes: 5 * 1024 * 1024,
-    orphan_sweep_enabled: true,
-    orphan_age_secs: 604800,
-    truncation_budget_tokens: 800,
-    compress_bodies: true,
-    compress_min_bytes: 16 * 1024,
-    inline_snippets: true,
     pre_skill_enabled: true,
-    first_load_compact: false,
-    post_compact_full_loads: false,
   },
   image_shrink: {
     enabled: true,
@@ -118,7 +123,6 @@ export const CONFIG_DEFAULTS: Record<string, object> = {
   },
   hints: {
     quiet_hours: '',
-    json_sidecar: false,
     min_file_lines_for_hint: 0,
     bash_dedup_min_bytes: 200,
     web_dedup_min_bytes: 200,
@@ -173,14 +177,12 @@ export const CONFIG_DEFAULTS: Record<string, object> = {
     warn_unbalanced_shell_quoting: true,
     // On. Claude Code's Bash tool on Windows hands the command to Git Bash as a `-c` argument, and the argv quoting plus the MSYS2 runtime's decoding turn every run of two or more backslashes into half as many, so `printf 'a\\nb'` or a `C:\\Users` path arrives changed and nothing says so. Only that pairing is denied: another platform, another harness, or a command without a doubled backslash passes untouched.
     deny_bash_double_backslash: true,
-    prompt_triggers: [],
     log_large_file_hint_outcomes: false,
     // On. A file another session already read unchanged gets an advisory instead of a full re-read; off with `hints.cross_session_read_dedup = false` or TOKEN_GOAT_CROSS_SESSION_READ_DEDUP=0.
     cross_session_read_dedup: true,
     cross_session_read_dedup_ttl_secs: 2700,
     mcp_dedup_ttl_secs: 45,
-    session_start_reminder: true,
-  },
+    session_start_reminder: true,  },
   hooks: {
     latency_budget_ms: 1500,
     server: true,

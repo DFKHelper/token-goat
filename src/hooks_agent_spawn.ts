@@ -58,6 +58,7 @@ function describeCachedOutput(entry: { command: string; output: string; storedAt
 /** Build a compact subagent briefing block. Returns a brief formatted string with: 1. One-line project-map summary (top-level structure only) 2. 2-3 recent cached output IDs as re-use hints 3. One-line surgical-read reminder Returns empty string if the briefing cannot be built (project unavailable, etc.). Estimated length is kept under BRIEFING_TARGET_TOKENS for efficient context usage. `projectRoot` is the directory the map summary walks, and null skips the map. See {@link briefingRoot} for why that is not always process.cwd(). */
 function buildSubagentBriefing(projectRoot: string | null): string {
   try {
+    if (!loadConfig().session_brief.enabled) return ''
     const head: string[] = []
     head.push('')
     head.push('## Session briefing (for context)')

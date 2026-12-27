@@ -1142,6 +1142,42 @@ describe('cmdConfig validate', () => {
     })
   })
 
+  // HAND-DERIVED: an old full-snapshot save wrote each of these keys; none has a reader, so the loader must still accept the file while `config set` says why the key is gone.
+  describe('the retired skill_preservation and hints keys with no reader', () => {
+    const OLD_SAVE = '[skill_preservation]\nmax_cache_bytes = 1\ncompress_bodies = false\nenabled = false\n\n[hints]\njson_sidecar = true\nmin_file_lines_for_hint = 7\n'
+
+    it('config set names the key as retired', () => {
+      expect(() => cmdConfig({ action: 'set', key: 'skill_preservation.max_cache_bytes', value: '1' })).toThrow('retired')
+      expect(() => cmdConfig({ action: 'set', key: 'hints.json_sidecar', value: 'true' })).toThrow('retired')
+    })
+
+    it('still loads from an old config.toml with the live keys intact', () => {
+      fs.writeFileSync(_testConfigPath, OLD_SAVE, 'utf8')
+      invalidateConfigCache()
+      expect(loadConfig().skill_preservation.enabled).toBe(false)
+      expect(loadConfig().hints.min_file_lines_for_hint).toBe(7)
+    })
+
+    it('gives validate nothing to report', () => {
+      fs.writeFileSync(_testConfigPath, OLD_SAVE, 'utf8')
+      invalidateConfigCache()
+      process.exitCode = undefined
+      cmdConfig({ action: 'validate' })
+      expect(captured()).toContain('no issues found')
+      expect(process.exitCode).toBeUndefined()
+    })
+
+    it('drops out of config.toml on the next save', () => {
+      fs.writeFileSync(_testConfigPath, OLD_SAVE, 'utf8')
+      invalidateConfigCache()
+      cmdConfig({ action: 'set', key: 'hints.min_file_lines_for_hint', value: '9' })
+      const saved = fs.readFileSync(_testConfigPath, 'utf8')
+      expect(saved).not.toContain('max_cache_bytes')
+      expect(saved).not.toContain('json_sidecar')
+      expect(saved).toContain('min_file_lines_for_hint = 9')
+    })
+  })
+
   // HAND-DERIVED: `[image_shrink] ocr_enabled = true` is what every full-snapshot save wrote while the key existed (its default was true); the hook OCR it switched was removed in 0b292b91, so the key now switches nothing. Unlike [stats], [image_shrink] stays a live section, so validate's known-section path is the one that has to skip it.
   describe('the retired image_shrink.ocr_enabled key', () => {
     const OLD_SAVE = '[image_shrink]\nocr_enabled = false\njpeg_quality = 61\n\n[hints]\nmin_file_lines_for_hint = 7\n'
