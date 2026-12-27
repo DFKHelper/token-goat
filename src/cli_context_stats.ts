@@ -197,11 +197,11 @@ export async function runContextStats(opts: ContextStatsOptions = {}): Promise<v
       if (!pruneResult.changed || pruneResult.after === undefined) {
         process.stdout.write('[--fix] MEMORY.md already clean; nothing to prune.\n')
       } else {
-        const before = fs.readFileSync(memPath, 'utf-8')
         const applyResult = await confirmAndApply(
-          [{ path: memPath, before, after: pruneResult.after, label: 'MEMORY.md' }],
+          [{ path: memPath, before: pruneResult.before ?? '', after: pruneResult.after, label: 'MEMORY.md' }],
           opts.yes === true ? { yes: true } : {},
         )
+        if (applyResult.failed.length > 0) process.exitCode = 1
         if (applyResult.applied.length > 0) {
           process.stdout.write('[--fix] Pruned MEMORY.md\n')
           process.stdout.write(`  removed ${countNoun(pruneResult.removedDead.length, 'dead-link entry', 'dead-link entries')}\n`)

@@ -112,6 +112,8 @@ export interface PruneResult {
   tokensSaved: number
   /** Reconstructed MEMORY.md content, present only when `changed` is true (set regardless of `dryRun`). */
   after?: string
+  /** The MEMORY.md text `after` was built from, present with `after`. */
+  before?: string
 }
 
 /** Read MEMORY.md, drop dead-link and exact-dup-target entries, rewrite atomically. `memoryDir` is the directory containing MEMORY.md and its siblings. When `dryRun` is true the file is never written; the returned result still reflects what *would* have been removed. Returns `PruneResult(changed=false)` when the file is absent, unreadable, or already clean. Never throws — caller decides on logging. */
@@ -186,6 +188,7 @@ export function pruneIndex(memoryDir: string, opts?: { dryRun?: boolean }): Prun
   }
 
   result.after = reconstructed
+  result.before = text
 
   if (opts?.dryRun) {
     return result
@@ -383,6 +386,8 @@ export async function findContentDuplicates(
 /** Audit findings for a single CLAUDE.md file. */
 export interface ClaudeMdReport {
   path: string
+  /** The exact text the line numbers below were taken from. */
+  text: string
   tokens: number
   exactDupLines: Array<[number, number, string]>
   dupSections: Array<[string, number[]]>
@@ -444,6 +449,7 @@ export function auditClaudeMd(files: string[]): ClaudeMdReport[] {
 
     reports.push({
       path: filePath,
+      text,
       tokens,
       exactDupLines: exactDups,
       dupSections,

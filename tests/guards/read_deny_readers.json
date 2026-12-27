@@ -164,11 +164,6 @@
     "accessors": 0,
     "reason": "guarded at cli_cached_output.ts:readRecallFile: assertReadAllowed runs before the --file read"
   },
-  "cli_context_stats.ts": {
-    "reads": 1,
-    "accessors": 0,
-    "reason": "own state: the memory report file token-goat wrote"
-  },
   "cli_diagnostics.ts": {
     "reads": 4,
     "accessors": 0,
@@ -224,11 +219,6 @@
     "accessors": 0,
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
   },
-  "cli_memory.ts": {
-    "reads": 1,
-    "accessors": 0,
-    "reason": "guarded at memory_prune.ts:auditClaudeMd: --fix rereads only files that passed the check"
-  },
   "cli_payloads.ts": {
     "reads": 1,
     "accessors": 0,
@@ -277,7 +267,7 @@
   "confirm_apply.ts": {
     "reads": 1,
     "accessors": 0,
-    "reason": "in-process: compared with the previewed text and never printed; a skip names only the label"
+    "reason": "in-process: compared with the previewed text and never printed; a skip names only the label and the path"
   },
   "copilot_host_config.ts": {
     "reads": 1,

@@ -93,7 +93,7 @@ describe('confirmAndApply', () => {
 
   it('handles an empty change list as a no-op', async () => {
     const result = await confirmAndApply([], { yes: true, write: () => {} })
-    expect(result).toEqual({ applied: [], skipped: [], dryRun: false })
+    expect(result).toEqual({ applied: [], skipped: [], failed: [], dryRun: false })
   })
 
   it('yes bypasses the confirm prompt entirely even on a TTY (mutation-testing gap: yes must short-circuit before the TTY branch, not only apply when non-interactive)', async () => {

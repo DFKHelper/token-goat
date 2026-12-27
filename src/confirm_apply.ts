@@ -29,24 +29,33 @@ export interface ConfirmAndApplyOptions {
 export interface ConfirmAndApplyResult {
   applied: FileChange[]
   skipped: FileChange[]
+  /** Changes refused because the file is not valid UTF-8 text, so a rewrite would replace its bytes; the caller exits 1. */
+  failed: FileChange[]
   /** True when nothing was written because stdin was not a TTY and `--yes` was absent. */
   dryRun: boolean
 }
 
-/** Writes `change.after` only while the file still holds the `before` text its preview was built from; any other content, or a read failure, is refused. */
-function applyIfUnchanged(change: FileChange, write: (text: string) => void): boolean {
-  let current: string | undefined
+type ApplyOutcome = 'applied' | 'changed' | 'invalid-utf8'
+
+/** Writes `change.after` only while the file still holds the `before` text its preview was built from; any other content, or a read failure, is refused. A file whose bytes are not valid UTF-8 is refused too: its decode and the preview both hold U+FFFD for the bad bytes, so they match and the write would replace every such letter for good. */
+function applyIfUnchanged(change: FileChange, write: (text: string) => void): ApplyOutcome {
+  let bytes: Buffer | undefined
   try {
-    current = fs.readFileSync(change.path, 'utf-8')
+    bytes = fs.readFileSync(change.path)
   } catch {
-    current = undefined
+    bytes = undefined
+  }
+  const current = bytes?.toString('utf-8')
+  if (bytes !== undefined && Buffer.compare(Buffer.from(current!, 'utf-8'), bytes) !== 0) {
+    write(`Not applied to ${change.label ?? change.path} (${change.path}): the file is not valid UTF-8 text, and a rewrite would replace its invalid bytes. Convert it to UTF-8 first.\n`)
+    return 'invalid-utf8'
   }
   if (current !== change.before) {
     write(`Not applied to ${change.label ?? change.path}: the file changed after the preview. Re-run to preview the current file.\n`)
-    return false
+    return 'changed'
   }
   atomicWriteText(change.path, change.after)
-  return true
+  return 'applied'
 }
 
 async function defaultConfirm(question: string): Promise<boolean> {
@@ -71,6 +80,7 @@ export async function confirmAndApply(
 
   const applied: FileChange[] = []
   const skipped: FileChange[] = []
+  const failed: FileChange[] = []
 
   for (const change of changes) {
     const label = change.label ?? change.path
@@ -78,8 +88,12 @@ export async function confirmAndApply(
     write(`\n${diff}\n`)
 
     if (opts.yes === true) {
-      if (applyIfUnchanged(change, write)) applied.push(change)
-      else skipped.push(change)
+      const outcome = applyIfUnchanged(change, write)
+      if (outcome === 'applied') applied.push(change)
+      else {
+        skipped.push(change)
+        if (outcome === 'invalid-utf8') failed.push(change)
+      }
       continue
     }
 
@@ -89,10 +103,12 @@ export async function confirmAndApply(
     }
 
     const ok = await confirmFn(`Apply this change to ${label}? [y/N] `)
-    if (ok && applyIfUnchanged(change, write)) {
+    const outcome = ok ? applyIfUnchanged(change, write) : 'changed'
+    if (outcome === 'applied') {
       applied.push(change)
     } else {
       skipped.push(change)
+      if (outcome === 'invalid-utf8') failed.push(change)
     }
   }
 
@@ -103,5 +119,5 @@ export async function confirmAndApply(
     )
   }
 
-  return { applied, skipped, dryRun }
+  return { applied, skipped, failed, dryRun }
 }

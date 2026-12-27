@@ -133,6 +133,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `memory --fix` and `context-stats --fix` now refuse to rewrite a file that is not valid UTF-8, name it, and exit 1, where they used to replace every accented letter in it, and they now delete only the lines their audit found, so a file edited during the run is left as it is and reported as changed after the preview.
 - `failures --json`, both `--delta` forms and the saved delta snapshot now mask secrets in test names and output the way the text form does, and two different masked names stay apart in the delta through a short digest kept beside the masked name, without storing the secret.
 - `failures` now counts Cargo doctest and should-panic failures, and counts only the FAILED, ERROR and SUBFAILED rows of the pytest summary, so skip rows and the final tally no longer inflate the count.
 - `logfold` now keeps a pip or cargo progress-shaped line that names a failure, and says how many progress lines it dropped (on stderr, or as `droppedLines` in `--json`); other progress lines are still dropped.
