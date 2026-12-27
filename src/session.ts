@@ -790,9 +790,9 @@ export function recordVerificationRun(
 /** Upper bound on screenshot fingerprints remembered per session. Bounded for the same reason MAX_OUTSTANDING_AGENT_SPAWNS is: a long browsing session takes hundreds of screenshots and this list is written to disk on every hook. Oldest is evicted first, which is also the right policy on merit -- a screenshot from an hour ago being repeated now is a coincidence, while one from three tool calls ago is a poll loop. */
 export const MAX_SEEN_IMAGE_HASHES = 16
 
-/** True when a screenshot with this fingerprint has already been shown this session. */
-export function hasSeenImage(hash: string): boolean {
-  return _seenImageHashes.includes(hash)
+/** True when this fingerprint is the most recent screenshot shown this session. Only the latest counts: a match with an older one, with a different picture between them, is a page that changed and changed back, which the model has not been told. */
+export function isLatestSeenImage(hash: string): boolean {
+  return _seenImageHashes[_seenImageHashes.length - 1] === hash
 }
 
 /** Remember a screenshot fingerprint, evicting the oldest once {@link MAX_SEEN_IMAGE_HASHES} is reached. */

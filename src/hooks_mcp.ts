@@ -2,6 +2,7 @@
 
 import { registerHook, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
+import { shrinkPreservedScreenshots } from './browser_screenshot_shrink.js'
 import { getToolName, getToolInput, passOutput, denyOutput, extractToolResultText, isMcpErrorResponse, emitRewrite, emitRewriteIfChanged, mcpContentBlocks, isTextualContentBlock, withPreservedBlocks } from './hooks_common.js'
 import { isMcpReadOnly, getMcpOutput, markMcpServerWrite, mcpOutputBytes, storeMcpOutput } from './mcp_cache.js'
 import { PER_FILE_COUNTERFACTUAL_CEILING } from './util.js'
@@ -221,4 +222,8 @@ function postMcpHandler(event: HookEvent): HookOutput {
 // The pre handler takes `mcp__` names; the post handler also takes token-goat's `mcp_<server>_` names.
 const POST_MCP_TOOL_PATTERN = [MCP_TOOL_PATTERN, ...TOKEN_GOAT_MCP_SERVER_NAMES.map((server) => `^mcp_${server}_`)].join('|')
 registerHook('pre_tool_use', preMcpHandler, { toolPattern: MCP_TOOL_PATTERN })
-registerHook('post_tool_use', postMcpHandler, { toolPattern: POST_MCP_TOOL_PATTERN })
+// A result with text beside its screenshot is answered here, so the screenshot hook registered after this one never sees it; the picture is shrunk on this answer instead.
+async function postMcpWithScreenshots(event: HookEvent): Promise<HookOutput> {
+  return shrinkPreservedScreenshots(event, postMcpHandler(event))
+}
+registerHook('post_tool_use', postMcpWithScreenshots, { toolPattern: POST_MCP_TOOL_PATTERN })
