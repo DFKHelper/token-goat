@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `refs`, `callers`, `impact` and `brief` now keep a call whose name comes from a destructured import (`const { f } = await import('./m.js')`): the property is followed to its declaration, a same-named export of another module is still left out, and the call is kept when the checker cannot tell.
+- A shell `cp`, `mv`, `rm` or PowerShell `Copy-Item`, `Move-Item`, `Remove-Item` that names more than one file, or copies a folder (`cp -r`, `cp -a`, `-Recurse`), now names no file and asks for the project check; a move or copy of one named file still queues just that file.
 - `trace` now keeps the throw site of a Node error whose message runs over several lines before the stack (an `AssertionError`), a Python frame with no `, in <name>` part (a syntax error), and a .NET trace whose first frame has no line number; a .NET block with no frame at all that names a file and line is still not a trace.
 - `todo` now says on stderr when its file walk stopped at the 20000-file limit and adds `truncated: true` to its `--json` object, and `conflicts` says so on stderr only, since its `--json` output stays a bare array.
 - `lockdeps` now refuses a file whose name is not a known lock file (a `.txt` requirements file is still read) and hides the user and password in a dependency address such as `https://user:token@host/x`; the `git@` form of an address is left as it is.
