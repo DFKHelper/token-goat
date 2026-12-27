@@ -903,16 +903,18 @@ export function loadSessionState(sessionId: string): void {
 /** Sidecar holding the epoch of the latest compaction of a session, written by PreCompact whatever agent it carries. */
 export const COMPACTED_AT_SUFFIX = '.compacted-at'
 
-/** A subagent's state is keyed `<sid>:agent:<id>` but its PreCompact arrives without an `agent_id`, so the epoch is stamped on the parent's state, never its own. Reading the few-byte sidecar the stamp also writes brings the subagent's served-lines, line-range, CLI-read and repeat-deny state up to that compaction without parsing the parent's state file. The main session reads it too: its own PreCompact save is skipped when another process holds the session lock past saveSessionState's budget, and the sidecar, written outside that lock, is then the only place the epoch survives, so without it every read before the compaction would count as still in context. */
+/** A PreCompact that names an agent stamps that agent's key (`<sid>:agent:<id>`) and a PreCompact without one stamps the session's, which every agent reads too, so a subagent's compaction resets only that subagent. Reading the few-byte sidecar the stamp also writes brings the subagent's served-lines, line-range, CLI-read and repeat-deny state up to that compaction without parsing the parent's state file. The main session reads it too: its own PreCompact save is skipped when another process holds the session lock past saveSessionState's budget, and the sidecar, written outside that lock, is then the only place the epoch survives, so without it every read before the compaction would count as still in context. */
 function applySessionCompaction(stateKey: string): void {
   const at = stateKey.indexOf(':agent:')
-  const p = sessionSidecarPath(at < 0 ? stateKey : stateKey.slice(0, at), COMPACTED_AT_SUFFIX)
-  if (!p) return
-  try {
-    const epoch = Number(fs.readFileSync(p, 'utf8').trim())
-    if (Number.isFinite(epoch) && epoch > 0) markCompacted(epoch)
-  } catch {
-    // fail-soft: no sidecar means no compaction has been recorded for this session
+  for (const key of at < 0 ? [stateKey] : [stateKey.slice(0, at), stateKey]) {
+    const p = sessionSidecarPath(key, COMPACTED_AT_SUFFIX)
+    if (!p) continue
+    try {
+      const epoch = Number(fs.readFileSync(p, 'utf8').trim())
+      if (Number.isFinite(epoch) && epoch > 0) markCompacted(epoch)
+    } catch {
+      // fail-soft: no sidecar means no compaction has been recorded for this key
+    }
   }
 }
 

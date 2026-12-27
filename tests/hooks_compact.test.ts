@@ -27,12 +27,11 @@ import { normalizePath } from '../src/paths.js'
 import { storeWebOutputOrThrow } from './helpers/web_output_store.js'
 import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
 
-// `mem epoch` (Item I) shells out via spawnSync -- mocked so the suite is deterministic regardless of whether a real `mem` binary happens to be on the machine running it, and so the ENOENT/non-zero/timeout fail-open paths can be exercised without a real absent/hanging binary.
+// Any program the manifest's git signals start is mocked, so the suite is deterministic whatever binaries the machine has.
 const spawnSyncMock = vi.fn()
 vi.mock('node:child_process', () => ({
   spawnSync: (...args: unknown[]) => spawnSyncMock(...args),
 }))
-// PATH resolution and the Windows shim launch are covered against a real shim in tests/manifest_mem_epoch_shim.test.ts; here only the spawn outcome is scripted.
 vi.mock('../src/process_util.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   resolveOnPath: (label: string) => label,
@@ -61,7 +60,7 @@ const compactEvent: HookEvent = {
 beforeEach(() => {
   clearModuleCaches()
   spawnSyncMock.mockReset()
-  // Default: `mem` absent from PATH (ENOENT), matching most dev/CI machines and keeping pre-existing tests that don't care about mem epoch from seeing the new section.
+  // Default: every spawned program is absent (ENOENT), so the git-driven rows are the same on every machine.
   spawnSyncMock.mockReturnValue({ error: new Error('ENOENT'), status: null, stdout: '' })
 })
 
@@ -513,69 +512,6 @@ describe('SAFE_TO_DISCARD section', () => {
 
     const manifest = buildManifest()
     expect(manifest).toContain('SAFE_TO_DISCARD (2 items')
-  })
-})
-
-describe('mem epoch section', () => {
-  it('includes the epoch value when `mem epoch` succeeds', () => {
-    spawnSyncMock.mockReturnValue({ error: undefined, status: 0, stdout: '42\n' })
-
-    const manifest = buildManifest()
-
-    expect(manifest).toContain('### mem epoch')
-    expect(manifest).toContain('mem epoch: 42')
-    expect(manifest).toContain('no live TGMEM block is tracked')
-    expect(spawnSyncMock).toHaveBeenCalledWith('mem', ['epoch'], expect.objectContaining({ timeout: expect.any(Number) }))
-  })
-
-  it('omits the section cleanly when `mem` is absent from PATH (ENOENT)', () => {
-    spawnSyncMock.mockReturnValue({ error: new Error('spawnSync mem ENOENT'), status: null, stdout: '' })
-
-    const manifest = buildManifest()
-
-    expect(manifest).not.toContain('mem epoch')
-  })
-
-  it('omits the section cleanly when `mem epoch` exits non-zero', () => {
-    spawnSyncMock.mockReturnValue({ error: undefined, status: 1, stdout: '' })
-
-    const manifest = buildManifest()
-
-    expect(manifest).not.toContain('mem epoch')
-  })
-
-  it('omits the section cleanly when `mem epoch` times out', () => {
-    // node's spawnSync surfaces a timeout as result.error with code ETIMEDOUT and status null.
-    const err = Object.assign(new Error('spawnSync mem ETIMEDOUT'), { code: 'ETIMEDOUT' })
-    spawnSyncMock.mockReturnValue({ error: err, status: null, stdout: '', signal: 'SIGTERM' })
-
-    const manifest = buildManifest()
-
-    expect(manifest).not.toContain('mem epoch')
-  })
-
-  it('omits the section cleanly when spawnSync itself throws', () => {
-    spawnSyncMock.mockImplementation(() => {
-      throw new Error('unexpected spawn failure')
-    })
-
-    const manifest = buildManifest()
-
-    expect(manifest).not.toContain('mem epoch')
-  })
-
-  it('omits the section cleanly when stdout is not a bare integer', () => {
-    spawnSyncMock.mockReturnValue({ error: undefined, status: 0, stdout: 'not-a-number\n' })
-
-    const manifest = buildManifest()
-
-    expect(manifest).not.toContain('mem epoch')
-  })
-
-  it('never throws or hangs the manifest build when mem is absent', () => {
-    spawnSyncMock.mockReturnValue({ error: new Error('ENOENT'), status: null, stdout: '' })
-
-    expect(() => buildManifest()).not.toThrow()
   })
 })
 

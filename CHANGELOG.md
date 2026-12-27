@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A compaction now resets only the agent that compacted: a subagent's compaction no longer makes the main thread and its sibling subagents treat their earlier reads as lost, while a main-thread compaction still resets every agent, and a host that sends no agent id behaves as before.
+- A subagent's compaction manifest now lists only that subagent's own edits and reads, not the whole session's; the main thread's manifest still merges every agent's.
+- The compaction manifest no longer runs `mem epoch` or prints a `mem epoch` line, which started a process twice per compaction and which nothing read.
 - `doctor --repair` now repairs only the hosts that are installed: a hooks file that only `install --vscode` put in place is refreshed for VS Code and no longer becomes a Copilot CLI install (an install owned by both, or an old one with no owner record, is still repaired in full), and a leftover shim of Copilot CLI, Codex, Grok or Kimi with no wired hook entry is refreshed alone without wiring the host; a host with a wired entry and a missing shim is still restored.
 - `purge` now reads a config with comments or a trailing comma as valid JSON when it looks for hooks that still name a shim, so such a file no longer keeps the shim; a file that is not valid JSON or JSONC is still treated as unreadable.
 - `upgrade` now finishes a half-done upgrade and names what it leaves behind: both npm failure messages tell you to run `token-goat install` afterwards; the up-to-date answer syncs the hooks of the installed hosts when the hook pointer names another version than the running one (an equal version, a missing pointer or an unreadable one starts nothing); and a process in the worker pid file that could not be confirmed as this install's worker is reported with its pid and `token-goat worker stop`, and still never signalled.

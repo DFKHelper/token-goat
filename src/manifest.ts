@@ -3,12 +3,9 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
-import { resolveOnPath, spawnResolvedSync } from './process_util.js'
-
 import { WEB_FETCH_KEY_SEP, epochReadCounts, getSessionFiles, getSessionWebFetches, getSessionBashOutputs, getSessionBashReruns, mergeEpochBase, wasEditedSinceCompaction } from './session.js'
 import { mergedWholeReadFlag } from './session.js'
 import type { FileEntry, SerializedSession } from './session.js'
-import { HOOK_PROBE_ENV } from './stats.js'
 import { isEphemeralScratchPath, listSiblingSessionStates } from './session_store.js'
 import { foldPath, toKB } from './util.js'
 import { gitFindings } from './git_hint.js'
@@ -23,9 +20,6 @@ import { projectNotesFor } from './project_memory.js'
 import { fitSections } from './manifest_fit.js'
 import type { FitSection } from './manifest_fit.js'
 import { MAX_OPEN_TASK_ROWS, openTaskRows, taskState } from './task_list.js'
-
-/** Bound on how long we'll wait for `mem epoch` before giving up -- see {@link buildMemEpochSection}. The launcher is a `.cmd` file on Windows, so each call pays a cmd.exe start: 20 calls to an echo-only one took 93-213 ms with 3 stalls of 729-1043 ms on a loaded machine, and the earlier 800 ms cap dropped the epoch on those. 2000 ms clears the worst stall about twice over and stays a small share of SHIM_FALLBACK_TIMEOUT_MS.claudecode (src/bridges/shim_common.ts), the whole budget the Claude Code shim gives a spawned hook; tests/manifest_mem_epoch_shim.test.ts fails if the two drift apart. */
-export const MEM_EPOCH_TIMEOUT_MS = 2000
 
 /** Cap on read/edit/web rows so a huge session can't blow the token budget. */
 const MAX_ROWS = 40
@@ -119,10 +113,13 @@ function selectManifestWebFetches(siblings: readonly SerializedSession[]): [stri
   return [...merged.entries()]
 }
 
+/** Whose work a manifest lists: `ownOnly` is the compacting subagent's own session state, otherwise the main thread's merged with every subagent's. */
+export interface ManifestScope { readonly ownOnly?: boolean }
+
 /** The paths {@link buildManifest} actually prints, in print order, capped at `limit`. The post-compaction survival canary counts how many of these the summary reproduced, so it must draw from the same selection the manifest printed rather than from the raw session file list. A path the manifest filtered out can never survive, so sampling one inflates the denominator and drives the canary's ratio down for a reason that has nothing to do with the channel it watches -- a false "channel dead" alarm, which is the one failure a canary must not raise. Paths come back in the spelling the rows print -- `displaySafePath` applied to the stored path, the same call every renderer makes -- so a caller comparing against the manifest is comparing like with like. Case tolerance belongs at that comparison, where both sides get folded together. `cwd` and `transcriptPath` must be whatever the emitting hook passed to {@link buildManifest}: they feed the adaptive character budget, and rebuilding under a different budget prints a different set of rows. */
-export function manifestPrintedPaths(sessionId: string | undefined, limit: number, cwd?: string, transcriptPath?: string): string[] {
+export function manifestPrintedPaths(sessionId: string | undefined, limit: number, cwd?: string, transcriptPath?: string, scope?: ManifestScope): string[] {
   // Taken from what the render step recorded, not parsed back out of its own output. Re-deriving from selectManifestFiles sampled the uncapped lists, so rows past each section's MAX_ROWS counted despite never being shown; capping at MAX_ROWS here instead would still have been a guess, because capManifestChars applies a character budget to the joined string afterwards. Re-parsing the rendered text was the next wrong answer: a path containing a space stops at the space, the `- ...and N more` overflow notice is itself a bullet, and with no web section to stop at the scan runs on into SAFE_TO_DISCARD and reads cached shell commands as paths. A path the model was never shown cannot survive into the summary, so every one of those counts retained context as lost.
-  const { printed } = buildManifestParts(sessionId, cwd, transcriptPath)
+  const { printed } = buildManifestParts(sessionId, cwd, transcriptPath, scope)
   return printed.slice(0, limit)
 }
 
@@ -131,10 +128,11 @@ function buildManifestParts(
   sessionId?: string,
   cwd?: string,
   transcriptPath?: string,
+  scope?: ManifestScope,
   options?: { forRecovery?: boolean },
 ): { text: string; printed: string[] } {
   // Read once and shared by both selections below. Each sibling scan is a directory listing plus a JSON parse per blob, and the two sections have no reason to disagree about which subagents ran.
-  const siblings = sessionId !== undefined ? listSiblingSessionStates(sessionId) : []
+  const siblings = sessionId !== undefined && scope?.ownOnly !== true ? listSiblingSessionStates(sessionId) : []
   const { files, readFiles, editedFiles, symbolOnlyFiles } = selectManifestFiles(siblings)
   const webFetches = selectManifestWebFetches(siblings)
 
@@ -160,7 +158,6 @@ function buildManifestParts(
     ...fileSection('### Read files', readFiles, renderReadRow, 4),
     ...(webRows.length === 0 ? [] : [{ header: ['', '### Web URLs fetched'], rows: webRows, priority: 5, maxRows: MAX_ROWS }]),
     ...(forRecovery ? [] : buildSafeToDiscardSection(files)),
-    ...buildMemEpochSection(),
   ]
 
   const fit = fitManifest(sections, sessionId, cwd, transcriptPath)
@@ -181,13 +178,13 @@ function buildManifestParts(
 }
 
 /** The compaction manifest for `sessionId`, as text -- {@link buildManifestParts} without the survival sample its other caller needs. */
-export function buildManifest(sessionId?: string, cwd?: string, transcriptPath?: string): string {
-  return buildManifestParts(sessionId, cwd, transcriptPath).text
+export function buildManifest(sessionId?: string, cwd?: string, transcriptPath?: string, scope?: ManifestScope): string {
+  return buildManifestParts(sessionId, cwd, transcriptPath, scope).text
 }
 
 /** The recovery manifest for `sessionId`, as text -- omits summarizer-targeted SAFE_TO_DISCARD sections to avoid triggering model prompt-injection defenses during tool execution. */
-export function buildRecoveryManifest(sessionId?: string, cwd?: string, transcriptPath?: string): string {
-  return buildManifestParts(sessionId, cwd, transcriptPath, { forRecovery: true }).text
+export function buildRecoveryManifest(sessionId?: string, cwd?: string, transcriptPath?: string, scope?: ManifestScope): string {
+  return buildManifestParts(sessionId, cwd, transcriptPath, scope, { forRecovery: true }).text
 }
 
 /** Whether `cwd` or an ancestor holds a `.git` entry (a directory, or the file a linked worktree or submodule has), the marker git itself walks up for. An exported GIT_DIR names a repository independent of the directory, so it counts as inside. Looks only at the filesystem, so the answer does not depend on how long a process takes to start. */
@@ -333,33 +330,6 @@ function buildSafeToDiscardSection(files: FileEntry[]): FitSection[] {
     sections.push({ header: sections.length === 0 ? ['', title, '', header] : ['', header], rows, priority: 9, reserved: true, maxRows: MAX_ROWS })
   }
   return sections
-}
-/** Fold `mem epoch` (token-goat-mem's monotonic counter, when the `mem` binary is on PATH) into the compaction manifest, so a resumed session can tell whether mem's fact store has advanced since this transcript was captured. FINDING (searched for at implementation time): this codebase has no existing tracking of a "current live TGMEM block" anywhere -- no `TGMEM` marker, no in-session summary of facts mem currently holds. `hooks_compact.ts`'s manifest tracks only file reads/edits/web fetches/bash-output caching (see {@link buildManifest}); nothing here shadows mem's own state. Per spec, that gap is reported rather than papered over with a fabricated block-tracking mechanism: this section folds in `mem epoch`'s bare integer alone, with an explicit note that no live TGMEM block is tracked in this session. Must fail open: `mem` may be absent from PATH, may error, or may hang. `mem` is resolved on PATH and launched through `spawnResolvedSync`, because an npm or cargo install leaves a `.cmd` shim on Windows that a bare `spawnSync('mem')` cannot start; the timeout bounds the wait to {@link MEM_EPOCH_TIMEOUT_MS} and any failure -- not on PATH, non-zero exit, timeout kill, unparsable stdout -- silently omits the section. No error is ever surfaced and compaction never blocks or fails because of this. */
-export function buildMemEpochSection(timeoutMs: number = MEM_EPOCH_TIMEOUT_MS): FitSection[] {
-  let result: ReturnType<typeof spawnResolvedSync>
-  // A diagnostic call (the install self-test) must not run a foreign mem that writes state under the home.
-  if (process.env[HOOK_PROBE_ENV] === '1') return []
-  try {
-    const resolved = resolveOnPath('mem')
-    if (resolved === null) return []
-    result = spawnResolvedSync(resolved, ['epoch'], {
-      encoding: 'utf-8',
-      timeout: timeoutMs,
-      windowsHide: true,
-    })
-  } catch {
-    return []
-  }
-  if (result.error !== undefined || result.status !== 0) return []
-
-  const stdout = typeof result.stdout === 'string' ? result.stdout.trim() : ''
-  if (!/^\d+$/.test(stdout)) return []
-
-  return [{
-    header: ['', '### mem epoch', `mem epoch: ${stdout} (no live TGMEM block is tracked in this session -- only the epoch counter is folded in; see buildMemEpochSection's doc comment)`],
-    priority: 9,
-    reserved: true,
-  }]
 }
 
 /** Framing in front of the manifest, addressed to whoever writes the compaction summary. Reaches the summarizer as raw `customInstructions`: `hook_registry.ts` lists `pre_compact` in EVENTS_WITH_RAW_STDOUT_CONTEXT, so this text is handed over unwrapped rather than rendered as a tool result. That is the only lever token-goat holds on the compaction channel. An earlier revision asked for preservation and deliberately not for brevity, reasoning that trading a summary's completeness for tokens was a bad trade to make on a user's behalf without being asked. The budget below exists because the user asked. It does not replace that reasoning: preservation stays the first instruction, the budget is a target rather than a cap, and {@link BUDGET_ESCALATION_MARKER} lets a session that genuinely cannot fit exceed it on the record instead of silently dropping state. */
