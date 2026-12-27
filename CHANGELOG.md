@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A search of a file read earlier is no longer refused as a repeat read, and `hints.reread_deny=false` is now honoured for `.improve-state-*.json` files; a second whole Read of the same file is still refused.
+- The failed-tool-call ledger now keeps one list per agent, and a failure on a missing file counts as a repeat only for the same path, so two different missing files, or two agents, are no longer told they repeated a call; one agent making the same failing call twice is still told so.
 - On Copilot CLI, a `view` of a range now names its own lines (it started counting at line 1 whatever range was asked, and read a file whose lines look numbered as a numbered listing), and a whole `view` answered with less than a quarter of the file's size, such as a short preview and a path for a huge file, is no longer recorded as the whole file, so a later range of the rest is read instead of refused; a whole `view` delivered in full is still recorded and its repeat still refused.
 - On Copilot CLI, an inline script that reads a file (`python -c`, a heredoc, `node -e`) now runs instead of being refused, and its long output is shortened with a recall id afterwards; it is still refused with output shortening off, with the generic filter off, when the line switches shortening off itself, and on every other host.
 - On Copilot CLI, the subagent receipt now looks up a subagent's recorded checks and edits under its own id, and no longer says it recorded no edit when nothing is stored under that id; a report that claims a change with a stored record that shows no edit on a clean tree is still flagged.

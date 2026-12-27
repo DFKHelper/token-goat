@@ -1276,7 +1276,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
 
   // Item 5: .improve-state-*.json re-read denial
-  if (/^\.improve-state-.*\.json$/.test(basename) && wasFileReadThisSession(normalized) && !knownChangedSinceRead(event, normalized)) {
+  if (/^\.improve-state-.*\.json$/.test(basename) && wasFileReadThisSession(normalized) && !exemptFromEarlyRefusal(event, normalized)) {
     recordActualRead(event, normalized)
     recordStat('session_hint', 0, 0)
     return readDedupDeny(
@@ -1375,6 +1375,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   const isDocDiffable = /\.(md|mdx|markdown|rst|txt)$/i.test(basename)
   const isSourceDiffable = loadConfig().hints.serve_diff_on_reread && isDiffableSource(basename)
   if (
+    event.toolName !== 'Grep' &&
     (isDocDiffable || isSourceDiffable) &&
     wasFileFullyReadThisSession(normalized) &&
     !isProtectedRecentRead(normalized, loadConfig().hints.protect_recent_reads) &&
