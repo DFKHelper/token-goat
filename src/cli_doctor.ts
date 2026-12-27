@@ -75,6 +75,8 @@ export function checkInstall(): DoctorResult {
     // The `.CMD` shim a global npm install puts on PATH on Windows is the usual answer here, and spawnResolvedSync is what runs one. Reported as a FAIL by the shipped build until this was run for real: the resolver was correct and the spawn was the part that broke.
     const result = spawnResolvedSync(resolved, ['--version'], { encoding: 'utf-8', timeout: 15000, windowsHide: true })
     if (result.status === 0) return { name: 'Installation', status: 'ok', message: (result.stdout ?? '').trim() }
+    const why = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'did not finish within its 15 s time limit' : `failed with exit code ${String(result.status)}`
+    return { name: 'Installation', status: 'fail', message: `token-goat was found at ${resolved} but \`--version\` ${why}; reinstall with: npm install -g ${PACKAGE_NAME}` }
   }
   // The package name is read from the manifest rather than written here: it was hardcoded as `token-goat-ts`, which is not the published name and is an unregistered, claimable npm package. This message prints exactly when a user's install is broken and they are most likely to run the command in it, and it installs globally.
   return { name: 'Installation', status: 'fail', message: `token-goat command not found; run: npm install -g ${PACKAGE_NAME}` }

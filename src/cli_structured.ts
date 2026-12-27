@@ -7,6 +7,7 @@ import { runCsvProfile, runCsvQuery, runHtmlLint, runHtmlOutline, runHtmlQuery, 
 import { runZipList, runZipRead } from './read_inspect.js'
 import { detectLanguage } from './parser_types.js'
 import { spawnOwned } from './process_tree.js'
+import { resolveSpawnTarget } from './process_util.js'
 import { collectWalkIndexFiles } from './walk_index.js'
 import { countNoun } from './util.js'
 
@@ -133,20 +134,29 @@ interface PhpLintRunResult {
   runtimeMissing: boolean
 }
 
-type PhpLintProcessRunner = (executable: string, args: string[]) => Promise<PhpLintProcessResult>
+type PhpLintProcessRunner = (executable: string, args: string[], timeoutMs?: number) => Promise<PhpLintProcessResult>
 
 interface PhpLintOptions {
   php?: string
   jobs?: string
   cwd?: string
+  timeoutMs?: number
   runProcess?: PhpLintProcessRunner
 }
 
-function runPhpLintProcess(executable: string, args: string[]): Promise<PhpLintProcessResult> {
+// limit: 30 s for one php -l of one file. revisit-when: a lint of a single PHP file legitimately runs longer
+const PHP_LINT_TIMEOUT_MS = 30_000
+
+/** A name typed with a folder is the file the user pointed at; a bare name is looked up on PATH only, never in the working folder. */
+function phpSpawnTarget(executable: string): string {
+  return executable.includes('/') || executable.includes('\\') ? resolve(executable) : resolveSpawnTarget(executable)
+}
+
+export function runPhpLintProcess(executable: string, args: string[], timeoutMs: number = PHP_LINT_TIMEOUT_MS): Promise<PhpLintProcessResult> {
   return new Promise((resolveResult) => {
     let owned: ReturnType<typeof spawnOwned>
     try {
-      owned = spawnOwned(executable, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      owned = spawnOwned(phpSpawnTarget(executable), args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     } catch (error) {
       resolveResult({
         exitCode: -1,
@@ -161,9 +171,16 @@ function runPhpLintProcess(executable: string, args: string[]): Promise<PhpLintP
     let stdout = ''
     let stderr = ''
     let settled = false
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      owned.kill()
+    }, timeoutMs)
+    timer.unref()
     const finish = (result: PhpLintProcessResult): void => {
       if (settled) return
       settled = true
+      clearTimeout(timer)
       resolveResult(result)
     }
 
@@ -185,10 +202,10 @@ function runPhpLintProcess(executable: string, args: string[]): Promise<PhpLintP
     })
     child.once('close', (code, signal) => {
       finish({
-        exitCode: code ?? -1,
+        exitCode: timedOut ? -1 : (code ?? -1),
         stdout,
         stderr,
-        ...(code === null ? { error: `php -l ended from signal ${signal ?? 'unknown'}` } : {}),
+        ...(timedOut ? { error: `php -l timed out after ${timeoutMs} ms` } : code === null ? { error: `php -l ended from signal ${signal ?? 'unknown'}` } : {}),
       })
     })
   })
@@ -240,7 +257,7 @@ export async function runPhpLint(paths: string[], opts: PhpLintOptions = {}): Pr
 
       let outcome: PhpLintProcessResult
       try {
-        outcome = await runner(php, ['-l', file])
+        outcome = await runner(php, ['-l', file], opts.timeoutMs)
       } catch (error) {
         outcome = {
           exitCode: -1,

@@ -56,6 +56,15 @@ describe('compress, run and bash hand the wrapped command its words as typed', (
     })
   }
 
+  for (const lead of [['--cwd', SCRATCH], [`--cwd=${SCRATCH}`], ['--notice', 'hello', '--cwd', SCRATCH]]) {
+    it(`a global option before the verb (${lead[0]?.split('=')[0]} x${lead.length}) leaves the wrapped command its flags`, () => {
+      const r = spawnSync(process.execPath, [BUNDLE, ...lead, 'run', '--no-compress', 'node', PRINT_ARGS, '-v', 'x'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
+      expect(r.stderr.toString()).toBe('')
+      expect(r.stdout.toString().trim().split('\n').pop()).toBe('["-v","x"]')
+      expect(r.status).toBe(0)
+    })
+  }
+
   it('one word is still a whole command line', () => {
     const r = spawnSync(process.execPath, [BUNDLE, 'run', '--no-compress', 'node -e "console.log(1+1)"'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
     expect(r.stdout.toString().trim()).toBe('2')

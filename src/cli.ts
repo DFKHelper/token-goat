@@ -840,11 +840,20 @@ function cmdPrSlice(pr: string, slice: string, opts: { repo?: string; json?: boo
 const WRAPPER_VERBS: ReadonlySet<string> = new Set(['compress', 'bash', 'run'])
 const WRAPPER_VALUE_FLAGS: ReadonlySet<string> = new Set(['-c', '--cmd', '--cmd-b64', '--shell', '-f', '--filter', '--timeout', '--profile', '--max-tokens', '--cap-hint-b64'])
 
-/** Puts `--` before the first word of a `compress`, `bash` or `run` line, so every flag after it belongs to the wrapped command and the program parser never reads it (`compress pytest -v` printed the version and ran nothing). The wrapper's own flags before that word still apply. `argv[from]` is the verb; any other line comes back unchanged. */
+const PROGRAM_VALUE_OPTIONS: ReadonlySet<string> = new Set(['--cwd', '--notice'])
+
+/** Puts `--` before the first word of a `compress`, `bash` or `run` line, so every flag after it belongs to the wrapped command and the program parser never reads it (`compress pytest -v` printed the version and ran nothing). The wrapper's own flags before that word still apply. The verb is `argv[from]` after any `--cwd` or `--notice` of the program itself; any other line comes back unchanged. */
 export function fenceWrappedCommand(argv: readonly string[], from = 2): string[] {
-  const verb = argv[from]
+  let verbAt = from
+  while (argv[verbAt] !== undefined) {
+    const tok = argv[verbAt]!
+    if (PROGRAM_VALUE_OPTIONS.has(tok)) verbAt += 2
+    else if (/^--(cwd|notice)=/.test(tok)) verbAt += 1
+    else break
+  }
+  const verb = argv[verbAt]
   if (verb === undefined || !WRAPPER_VERBS.has(verb)) return [...argv]
-  for (let i = from + 1; i < argv.length; i++) {
+  for (let i = verbAt + 1; i < argv.length; i++) {
     const tok = argv[i]!
     if (tok === '--') break
     if (tok.length > 1 && tok.startsWith('-')) {

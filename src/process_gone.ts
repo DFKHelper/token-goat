@@ -23,6 +23,11 @@ export interface TreeEndSeam {
   groupBusy?: (pgid: number, budgetMs: number) => boolean
 }
 
+/** The environment for a child whose printed dates or words this code parses: the user's own, with the C locale so the text is not translated. */
+export function cLocaleEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, LC_ALL: 'C' }
+}
+
 /** The absolute ps on POSIX, found on PATH; null on win32 (never runs ps) and when none is found. */
 export function psBinary(): string | null {
   if (process.platform === 'win32') return null

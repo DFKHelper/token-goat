@@ -12,6 +12,8 @@ import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget
 import { loadConfig } from './config.js'
 import {
   extractFailures,
+  getFailureCount,
+  type FailureResult,
   formatFailuresJson,
   formatFailuresText,
   failureSignatures,
@@ -240,6 +242,13 @@ export function cmdBudget(
   }
 }
 
+// A passing run still counts: a pass count, a runner's own summary or a bare PASS/ok line is a result; anything else is not.
+const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|^(?:ok|PASS)\b/im
+
+function holdsTestResult(text: string, result: FailureResult): boolean {
+  return getFailureCount(result) > 0 || result.statsLine !== '' || PASS_RESULT.test(text)
+}
+
 export function cmdFailures(
   src: string | undefined,
   opts: { runner?: string; json?: boolean; delta?: boolean; key?: string },
@@ -251,6 +260,10 @@ export function cmdFailures(
   if (opts.delta !== true) {
     out(opts.json === true ? formatFailuresJson(result) : formatFailuresText(result))
     return
+  }
+
+  if (!holdsTestResult(text, result)) {
+    throw new CliError('no test result in the input; the saved baseline was kept')
   }
 
   // --delta needs a project identity to scope the persisted baseline to (see failures_state.ts's module doc for why project hash + an explicit --key, not a (sessionId, bash_id) pair, is the right key here).

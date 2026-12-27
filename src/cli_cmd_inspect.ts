@@ -35,7 +35,7 @@ function fileExistsExactName(name: string): boolean {
   }
 }
 
-type GuardFn =(fn: (...a: never[]) => void | Promise<void>) => (...args: unknown[]) => Promise<void>
+type GuardFn = (fn: (...a: never[]) => void | Promise<void>) => (...args: unknown[]) => Promise<void>
 
 interface InspectCommandHandlers {
   cmdSemantic: (
@@ -258,7 +258,7 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
               !selector.includes('::') &&
               fileExists(spec) &&
               !fileExists(`${spec} ${selector}`)
-                ?`${spec}::${selector}`
+                ? `${spec}::${selector}`
                 : undefined
             const execute = (sectionSpec: string) =>
               runSection({

@@ -5,7 +5,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { GONE_BUDGET_MS, LEADER_TREE_END, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
+import { GONE_BUDGET_MS, LEADER_TREE_END, cLocaleEnv, psBinary, stillRunning, type TreeEndSeam } from './process_gone.js'
 import { powerShellTextQueryArgs, windowsPowerShellPath } from './windows_powershell.js'
 import { windowsSystem32Exe } from './windows_system32.js'
 
@@ -456,7 +456,7 @@ export function queryProcessStartTime(pid: number): string | null {
   }
   const ps = psBinary()
   if (ps === null) return null
-  return queryOutput(spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' }))
+  return queryOutput(spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS, killSignal: 'SIGKILL', env: cLocaleEnv() }))
 }
 
 /** Resident set size of `pid` in bytes, or null when gone or unreadable (POSIX ps reports KiB). */
