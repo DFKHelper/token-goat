@@ -313,6 +313,26 @@ describe('sqlite_query', () => {
       expect(result.rowCapped).toBe(false)
     })
 
+    // HAND-DERIVED: the users table seeded above has 3 rows, so a limit of 1 must stop the read at 2 rows (one past the limit) and say the limit cut it.
+    it('stops one row past the limit instead of loading every row', () => {
+      const result = runReadOnlySqliteQuery(dbPath, 'SELECT id FROM users ORDER BY id', { limit: 1 })
+      expect(result.rows).toHaveLength(2)
+      expect(result.limitCut).toBe(true)
+    })
+
+    it('does not flag limitCut when the result fits the limit', () => {
+      const result = runReadOnlySqliteQuery(dbPath, 'SELECT id FROM users ORDER BY id', { limit: 3 })
+      expect(result.rows).toHaveLength(3)
+      expect(result.limitCut).toBe(false)
+    })
+
+    it('stops at the byte cap, keeps the first row and says so in the table', () => {
+      const result = runReadOnlySqliteQuery(dbPath, 'SELECT name FROM users ORDER BY id', { byteCap: 1 })
+      expect(result.rows).toHaveLength(1)
+      expect(result.byteCapped).toBe(true)
+      expect(formatSqliteQueryTable(result)).toContain('byte memory cap')
+    })
+
     it('exports a sane default row cap', () => {
       expect(SQLITE_QUERY_ROW_CAP).toBeGreaterThan(0)
     })

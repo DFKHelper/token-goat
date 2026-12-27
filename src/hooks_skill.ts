@@ -14,6 +14,7 @@ import {
   incrementSkillHit,
   hasSessionOutput,
   sessionOutputBodyBytes,
+  skillRecallPrintsLoaded,
   extractCompactFromMarker,
 } from './skill_cache.js';
 import { recordSkillVersionSnapshot } from './skill_version_drift.js';
@@ -129,6 +130,10 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
       const cachedBytes = await sessionOutputBodyBytes(event.sessionId, skillName);
       const denyCredit = cachedBytes !== null ? Math.min(cachedBytes, PER_FILE_COUNTERFACTUAL_CEILING) : 0;
       recordStat('session_hint', denyCredit, savedTokensFromBytes(denyCredit), undefined, 'skill-reload-deny');
+      // A recall command is named only when it would print this loaded skill: with another project's skill of the same name in reach, the command answers with the wrong text.
+      if (!(await skillRecallPrintsLoaded(event.sessionId, skillName, reloadCwd ?? null))) {
+        return denyOutput(skillSubject + ' was already loaded this session, so its text is already in the conversation; it is not loaded again.');
+      }
       return denyOutput(
         skillSubject + ' was already loaded this session and is cached. Use `token-goat skill-section ' +
           nameArg + ' ' + skillSectionArg(reloadPath) + '` to recall a section, `token-goat skill-body ' +

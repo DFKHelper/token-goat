@@ -255,7 +255,8 @@ export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
       throw new Error('No active Copilot session SQLite database was found')
     }
 
-    const result = runReadOnlySqliteQuery(databasePath, opts.sql)
+    // The --json object reports the true row count, which a read that stops one row past --head cannot know, so only the table form stops early.
+    const result = runReadOnlySqliteQuery(databasePath, opts.sql, head === undefined || opts.json === true ? {} : { limit: head })
     const totalCount = result.rows.length
     const headTruncated = head !== undefined && result.rows.length > head
     const rows = head !== undefined ? result.rows.slice(0, head) : result.rows
@@ -265,7 +266,7 @@ export function runSqliteQuery(opts: SqliteQueryCliOptions): number {
       const jsonText = displaySafeJson({
         columns: result.columns.map(fenceFileFieldIfMatched),
         items: capped.items,
-        truncated: capped.truncated || headTruncated || result.rowCapped,
+        truncated: capped.truncated || headTruncated || result.rowCapped || result.byteCapped === true,
         totalCount,
         rowCapped: result.rowCapped,
       }, 0)

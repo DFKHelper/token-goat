@@ -414,27 +414,12 @@ export async function describeTarget(
 /** Diagnostic helper that inspects SQL tool failures and returns surgical column/table guidance. */
 export function diagnoseSqlFailure(event: HookEvent, errorText: string): string | null {
   const toolName = (getToolName(event) || '').toLowerCase()
-  const isSqlTool =
-    toolName === 'session_store_sql' ||
-    toolName === 'sql' ||
-    toolName === 'sqlite_query' ||
-    toolName === 'sqlite-query' ||
-    /sql/i.test(toolName)
-
-  // Look for column or table not found errors
-  const isColumnError =
-    /referenced column\s*["']?([^"'\s]+)["']?\s*not found/i.test(errorText) ||
-    /no such column:\s*([^\s,;]+)/i.test(errorText) ||
-    /column\s*["']?([^"'\s]+)["']?\s*(?:does not exist|not found)/i.test(errorText) ||
-    /has no column named\s*([^\s,;]+)/i.test(errorText)
+  // Only Copilot CLI's own session tools query the session store; any other tool failing with a like message (an MCP database tool, a shell) has tables of its own.
+  if (toolName !== 'session_store_sql' && toolName !== 'sql') return null
 
   const isTableError =
     /table\s*["']?([^"'\s]+)["']?\s*(?:does not exist|not found)/i.test(errorText) ||
     /no such table:\s*([^\s,;]+)/i.test(errorText)
-
-  if (!isColumnError && !isTableError && !isSqlTool) {
-    return null
-  }
 
   // Extract query from tool input if available
   const query =
