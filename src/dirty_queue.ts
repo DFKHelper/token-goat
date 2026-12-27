@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { normalizePath } from './paths.js'
+import { isIndexedRoot } from './indexed_roots.js'
 import { findProject } from './project.js'
 import { ensureDirSync, foldPath } from './util.js'
 
@@ -314,16 +315,9 @@ function recordCompactedSize(marker: string, queuePath: string): void {
   }
 }
 
-/** Whether the sweep will accept a reconcile request for the project at `root` under data directory `dir`. */
-type ReconcileRootAcceptor = (dir: string, root: string) => boolean
-
-// Without the worker's check (a hook process never loads the index database) a repository counts as accepted: a git root is the only kind the sweep resolves.
-const gitRootOnly: ReconcileRootAcceptor = (_dir, root) => findProject(root)?.marker === '.git'
-let acceptsReconcileRoot: ReconcileRootAcceptor = gitRootOnly
-
-/** Replace the default root check with the sweep's own (reconcile_requests.ts registers it as it loads): a request the sweep would drop must not stand in for paths. */
-export function setReconcileRootAcceptor(accept: ReconcileRootAcceptor | null): void {
-  acceptsReconcileRoot = accept ?? gitRootOnly
+/** Whether the sweep will accept a reconcile request for the project at `root` under data directory `dir`: a git root marked indexed on purpose, the only kind reconcile_requests.ts does not drop. Checked here, not registered by the worker, because a hook process compacts the queue too and never loads the worker's modules: a request the sweep would drop must not stand in for paths. */
+function acceptsReconcileRoot(dir: string, root: string): boolean {
+  return findProject(root)?.marker === '.git' && isIndexedRoot(root, path.join(dir, 'global.db'))
 }
 
 /** The paths of `distinct` that stay in the queue: all of them while they fit in half the cap. Otherwise the projects the sweep accepts, biggest first, are each recorded as a reconcile request until the rest fits, and a replaced project keeps as many of its paths as the remaining budget holds, so every compaction leaves the drain work and the sweep queues the rest. Paths of no project, and of a root the sweep would drop, all stay, even past the budget. */

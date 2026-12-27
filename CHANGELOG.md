@@ -18,6 +18,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - A typed declaration whose whole value is None, null, nil, undefined, true or false (`password: str = None`) now prints as written; any longer value that merely starts with one of those words, and every other typed value, is still masked.
 - A text value under a key that is no secret name, such as a note, now hides only the token inside it and keeps the rest of the sentence; a value under a secret-named key is still masked whole.
 
+- A file indexed while its language's tree-sitter grammar is missing but the tree-sitter core loads is now parsed again once the grammar is installed, and only once; a file whose parse throws with the grammar present is still not retried on every check.
+- A hook that compacts a full dirty queue no longer swaps the paths of a git repository that was not indexed on purpose for a reconcile request the worker drops; those paths stay queued, and a repository indexed on purpose is still replaced by one request.
 - `semantic` and `search` keep the hits of a Jupyter notebook: a stored chunk is now compared with the notebook's flattened cell source, the text that was embedded, and no longer with the JSON on disk, so a notebook hit is no longer called outdated or dropped in silence; a chunk whose text is gone from the notebook is still dropped.
 - A script in a `.vue`, `.svelte` or `.astro` file that holds a regex literal (`/'/g`) or a comment with a quote or backtick inside a template literal's `${}` keeps every declaration after it; a `/` after a value still divides.
 - A one-line stylesheet with thousands of selectors in one rule stores no body text per selector, as a multi-line rule already did, and `read` takes the rule from the file.

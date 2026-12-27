@@ -68,7 +68,7 @@ export function getParserFreshness(
     indexedFiles += row.c
     // `?? 'unknown'` matches how getFileEntry reads the same column, so the two resolve a language-less row to the same stamp.
     const language = row.language ?? 'unknown'
-    const regexFallbackCurrent = row.parser_sha === regexFallbackParserStamp(language) && !treeSitterCoreAvailable()
+    const regexFallbackCurrent = row.parser_sha === regexFallbackParserStamp(language) && !treeSitterCoreAvailable(language)
     if (row.parser_sha !== null && (row.parser_sha === expectedFor(language) || foreignStampCurrent(db, row.parser_sha) || regexFallbackCurrent)) currentFiles += row.c
   }
   return { indexedFiles, currentFiles }

@@ -3,16 +3,12 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { appendReconcileRequest, parseReconcileRequests, reconcileRequestPathFor, setReconcileRootAcceptor } from './dirty_queue.js'
+import { appendReconcileRequest, parseReconcileRequests, reconcileRequestPathFor } from './dirty_queue.js'
 import { isIndexedRoot } from './indexed_roots.js'
-import { findProject } from './project.js'
 import { reconcileProjectWith } from './reconcile.js'
 import { listTrackedFilesAsync } from './repomap.js'
 import { foldPath, runGitAsyncLazy } from './util.js'
 import { appendWorkerErrorLog, writeDrainHeartbeat } from './worker_lifecycle.js'
-
-// The queue cap replaces a project's paths by a request only for a root this sweep accepts: a git root marked indexed on purpose.
-setReconcileRootAcceptor((dir, root) => findProject(root)?.marker === '.git' && isIndexedRoot(root, path.join(dir, 'global.db')))
 
 /** What became of one requested project, for the worker's error log. */
 function logOutcome(dir: string, projectDir: string, outcome: string): void {
