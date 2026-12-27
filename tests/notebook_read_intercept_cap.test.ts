@@ -3,13 +3,24 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { INLINE_SYMBOL_MAX_BYTES } from '../src/constants.js'
-import { preReadHandler } from '../src/hooks_read.js'
+import { PREIMAGE_READ_MAX_BYTES, preReadHandler } from '../src/hooks_read.js'
 import { invalidateConfigCache } from '../src/config.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { makeHookEvent } from './helpers/hook-event.js'
+
+const readsOf = vi.hoisted(() => ({ watch: null as string | null, count: 0 }))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>()
+  const readFileSync = ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (readsOf.watch !== null && typeof p === 'string' && path.resolve(p) === readsOf.watch) readsOf.count++
+    return (actual.readFileSync as (...args: unknown[]) => unknown)(p, ...rest)
+  }) as typeof actual.readFileSync
+  return { ...actual, readFileSync, default: { ...actual, readFileSync } }
+})
 
 const tmpDirs: string[] = []
 
@@ -91,5 +102,38 @@ describe('preReadHandler serves an output-stripped notebook under the inline cap
     if (result.hookType !== 'deny') return
     expect(result.message, 'a notebook under the cap is inlined to its last cell').toContain('SMALL_TAIL_MARKER = 1')
     expect(result.message, 'a notebook under the cap gets no cut notice').not.toContain('withheld from the stripped notebook')
+  })
+})
+
+describe('preReadHandler reads no notebook over the preimage cap', () => {
+  // HAND-DERIVED: a one-cell nbformat 4 notebook padded through its output text to land a chosen distance from the cap.
+  const sizedNotebook = (delta: number): string => {
+    const base = notebookText(1, 1, 'SIZED_MARKER = 1', 0).length
+    return notebookText(1, 1, 'SIZED_MARKER = 1', PREIMAGE_READ_MAX_BYTES + delta - base)
+  }
+
+  it('strips a notebook just under the cap', () => {
+    const file = writeNotebook(sizedNotebook(-64))
+    expect(fs.statSync(file).size).toBeLessThanOrEqual(PREIMAGE_READ_MAX_BYTES)
+    expect(preReadHandler(readEvent(file)).hookType).toBe('deny')
+  })
+
+  it('falls through, with no error, on a notebook just over the cap', () => {
+    const file = writeNotebook(sizedNotebook(64))
+    expect(fs.statSync(file).size).toBeGreaterThan(PREIMAGE_READ_MAX_BYTES)
+    const result = preReadHandler(readEvent(file))
+    expect(result.hookType === 'deny' ? result.message : '', 'no stripped notebook is served').not.toContain('stripped')
+  })
+
+  it('never reads the bytes of a notebook over the cap', () => {
+    const file = writeNotebook(sizedNotebook(64))
+    readsOf.watch = path.resolve(file)
+    readsOf.count = 0
+    try {
+      preReadHandler(readEvent(file))
+      expect(readsOf.count).toBe(0)
+    } finally {
+      readsOf.watch = null
+    }
   })
 })

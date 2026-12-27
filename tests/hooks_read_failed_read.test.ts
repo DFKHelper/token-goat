@@ -8,7 +8,9 @@ import { preReadHandler } from '../src/hooks_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { postToolUseFailureWithExtras } from '../src/hooks_tool_failure.js'
 import { normalizePath } from '../src/paths.js'
-import { exportSessionState, markCompacted, recordFileRead, unrecordRefusedRead } from '../src/session.js'
+import { confirmFileReadDelivered, exportSessionState, getFileLineRanges, markCompacted, recordFileRead, unrecordRefusedRead } from '../src/session.js'
+import { getRecentReadRanges } from '../src/read_range_evasion.js'
+import { foldPath } from '../src/path_containment.js'
 import { loadSessionState, saveSessionState, sessionSidecarPath } from '../src/session_store.js'
 import { clearModuleCaches } from '../src/reset.js'
 
@@ -259,5 +261,65 @@ describe('a failed Copilot CLI view takes back its own read (stored entry)', () 
     await asHook(sid, () => postToolUseFailureWithExtras(viewFailure(sid, file)))
     loadSessionState(sid)
     expect(exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.readCount).toBe(0)
+  })
+})
+
+// HAND-DERIVED: a Copilot CLI view_range is [start, end] (hooks_read_slice.ts readRequestedSliceWindow); the retry of the same window after a host failure must not meet "already read".
+function viewRangeEvent(sid: string, filePath: string, name: 'pre_tool_use' | 'post_tool_use_failure', range: [number, number]): HookEvent {
+  const toolInput: Record<string, unknown> = { path: filePath, view_range: range }
+  return { eventName: name, toolName: 'view', toolInput, sessionId: sid, agentId: undefined, raw: { tool_name: 'view', tool_input: toolInput, error: TOO_LARGE_TEXT } }
+}
+
+function viewWhole(sid: string, filePath: string, name: 'pre_tool_use' | 'post_tool_use'): HookEvent {
+  const toolInput: Record<string, unknown> = { path: filePath, file_path: filePath }
+  const raw: Record<string, unknown> = { tool_name: 'view', tool_input: toolInput, ...(name === 'post_tool_use' ? { tool_response: { type: 'text', file: { content: DOC } } } : {}) }
+  return { eventName: name, toolName: 'view', toolInput, sessionId: sid, agentId: undefined, raw }
+}
+
+describe('a refused view is taken back like a refused Read', () => {
+  it('a refused repeat view leaves the stored read count where the delivered view left it', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(viewWhole(sid, file, 'pre_tool_use')))
+    // The host's post event for a view is not registered, so the delivery is confirmed by hand.
+    await asHook(sid, () => confirmFileReadDelivered(file))
+    const refused = await asHook(sid, () => preReadHandler(viewWhole(sid, file, 'pre_tool_use')))
+    expect(refused.hookType).toBe('deny')
+    loadSessionState(sid)
+    expect(exportSessionState().files.find((e) => e.path.endsWith('GUIDE.md'))?.readCount).toBe(1)
+  })
+})
+
+describe('a failed ranged read takes its window back out of the range ledger', () => {
+  it('Claude Code Read: the same window retried after a host failure is not refused', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    const first = await asHook(sid, () => preReadHandler(readEvent(sid, file, 1, 50)))
+    expect(first.hookType).not.toBe('deny')
+    await asHook(sid, () => postToolUseFailureWithExtras(readFailure(sid, file, TOO_LARGE_TEXT, 1, 50)))
+    const retry = await asHook(sid, () => preReadHandler(readEvent(sid, file, 1, 50)))
+    expect(retry.hookType).not.toBe('deny')
+  })
+
+  it('Copilot CLI view with a view_range: the same window retried after a host failure is not refused', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    const first = await asHook(sid, () => preReadHandler(viewRangeEvent(sid, file, 'pre_tool_use', [1, 50])))
+    expect(first.hookType).not.toBe('deny')
+    await asHook(sid, () => postToolUseFailureWithExtras(viewRangeEvent(sid, file, 'post_tool_use_failure', [1, 50])))
+    const retry = await asHook(sid, () => preReadHandler(viewRangeEvent(sid, file, 'pre_tool_use', [1, 50])))
+    expect(retry.hookType).not.toBe('deny')
+  })
+
+  it('a later window of a file read before: the same window retried after a host failure is not refused', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(readEvent(sid, file, 1, 50)))
+    await asHook(sid, () => postReadHandler(readSuccess(sid, file, DOC)))
+    await asHook(sid, () => preReadHandler(readEvent(sid, file, 400, 50)))
+    await asHook(sid, () => postToolUseFailureWithExtras(readFailure(sid, file, TOO_LARGE_TEXT, 400, 50)))
+    loadSessionState(sid)
+    expect(getFileLineRanges(file)).not.toContainEqual([400, 449])
+    expect(getRecentReadRanges(foldPath(normalizePath(file)))).not.toContainEqual([400, 449])
   })
 })

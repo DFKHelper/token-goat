@@ -3,7 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { getCwd, getFilePath, getReadTarget, resolveEventPath } from './hooks_common.js'
+import { getCwd, getFilePath, getReadTarget, isReadEvent, resolveEventPath } from './hooks_common.js'
 import type { HintsConfig } from './config_types.js'
 import type { HookEvent } from './hook_registry.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
@@ -22,7 +22,7 @@ import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNT
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
 import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
-import { clearReadRangeIfChanged, evaluateRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
+import { clearReadRangeIfChanged, evaluateRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
 import { contextOutput, passOutput, denyOutput } from './hooks_common.js'
@@ -61,7 +61,7 @@ import {
   type ReadPolicyDecision,
 } from './hooks_read_policy.js'
 import { buildPackageManifestHint } from './hints.js'
-import { querySymbols, getFileEntry } from './index_reader.js'
+import { querySymbolSpans, getFileEntry } from './index_reader.js'
 import { getReadNavigationEvidence } from './read_navigation_evidence.js'
 import { extractShellBannerHeading } from './section_reader.js'
 import { isLockFile, isManifestFile, isInBuildDir, isGeneratedFile } from './hints/lang_patterns.js'
@@ -74,7 +74,14 @@ import {
 } from './hints/markdown_hints.js'
 import { dispatchFileTypeHandler, FILE_TYPE_THRESHOLDS, LARGE_SYMBOL_LINE_THRESHOLD, TEXT_PREFIX_PROBE_BYTES } from './hints/file_type_handler.js'
 import { fenceUntrustedFileContent } from './injection_scan.js'
-import { recordStat, savedTokensFromBytes } from './stats.js'
+import { recordStat as writeStat, savedTokensFromBytes } from './stats.js'
+
+/** Stat rows of the pre-read call in flight; null outside one. A refusal that a host rule turns into a pass drops them, so a deny that never reached the model books nothing. */
+let statJournal: Parameters<typeof writeStat>[] | null = null
+function recordStat(...args: Parameters<typeof writeStat>): void {
+  if (statJournal !== null) statJournal.push(args)
+  else writeStat(...args)
+}
 import { findProject, makeProjectAt } from './project.js'
 import { isCompactStale, contentHash, getCompactAnySessionSync } from './skill_cache.js'
 import { isImagePath } from './image_shrink.js'
@@ -350,9 +357,9 @@ const HINT_NAME_SCAN_LIMIT = 500
 const HINT_NAME_COUNT = 3
 
 /** Index-backed names for a surgical-read hint: over-fetch, drop what escapeHintName refuses, then take three. Filtering after a `limit: 3` query put the cap before the predicate, so three unusable names hid every usable one behind them and collapsed the hint to its generic placeholder. This mirrors the in-memory sibling below, which filters the whole heading list before slicing. */
-function indexedHintNames(opts: Parameters<typeof querySymbols>[0]): string[] {
+function indexedHintNames(opts: Parameters<typeof querySymbolSpans>[0]): string[] {
   hintIndexProbe.attempted = true
-  const rows = querySymbols({ ...opts, limit: HINT_NAME_SCAN_LIMIT })
+  const rows = querySymbolSpans({ ...opts, limit: HINT_NAME_SCAN_LIMIT })
   if (rows.length > 0) hintIndexProbe.rowFound = true
   return rows
     .map((symbol) => escapeHintName(symbol.name))
@@ -369,7 +376,9 @@ export function surgicalHint(filePath: string, basename: string, lineCount: numb
     return surgicalHintUncached(filePath, basename, lineCount)
   }
   const threshold = loadConfig().hints.min_file_lines_for_hint
-  const extra = JSON.stringify([basename, lineCount, threshold])
+  // The sections already read shape a Markdown hint's lead name, so they are part of the key.
+  const consumed = /\.(md|mdx|markdown|rst)$/i.test(basename) ? [...getConsumedSectionTargets(filePath)].sort() : []
+  const extra = JSON.stringify([basename, lineCount, threshold, consumed])
   // A hint that read the index and found no row for the file is recomputed next time, so it picks up the row once indexed.
   return memoByFileIdentity(surgicalHintMemo, filePath, extra, compute, () => !hintIndexProbe.attempted || hintIndexProbe.rowFound)
 }
@@ -458,7 +467,7 @@ function surgicalHintUncached(filePath: string, basename: string, lineCount: num
     // The DB, not fileContent's naive regex scan, is what knows a symbol's real line span -- consulted here purely as a size check even on the fileContent-available path, so a symbol this large is never recommended for a whole-body read regardless of which branch found its name.
     if (samples.length > 0) {
       try {
-        const indexed = querySymbols({ filePath, name: sym, limit: 1 })[0]
+        const indexed = querySymbolSpans({ filePath, name: sym, limit: 1 })[0]
         if (indexed !== undefined && isLargeSymbolSpan(indexed.lineStart, indexed.lineEnd, filePath)) {
           return `${sentenceStart(nameSubject('symbol', sym))} spans ${indexed.lineEnd - indexed.lineStart + 1} lines -- use \`${symbolSliceCommand(filePath, indexed.lineStart, indexed.lineEnd)}\` for a slice inside it, or \`token-goat scope ${quotedArg(`${filePath}:${indexed.lineStart}`)}\` to confirm the enclosing symbol.`
         }
@@ -506,7 +515,7 @@ function symbolsMeetingRange(
     const last = page.length === SYMBOL_HINT_PAGE ? page[page.length - 1] : undefined
     if (last === undefined || last.lineStart > range.end) break
     offset += SYMBOL_HINT_PAGE
-    page = querySymbols({ filePath, limit: SYMBOL_HINT_PAGE, offset })
+    page = querySymbolSpans({ filePath, limit: SYMBOL_HINT_PAGE, offset })
       .map((s) => ({ name: escapeHintName(s.name), lineStart: s.lineStart, lineEnd: s.lineEnd }))
     for (const symbol of page) if (meets(symbol)) found.push(symbol)
   }
@@ -517,7 +526,7 @@ function symbolsMeetingRange(
 export function realSymbolReadHint(filePath: string, shown: string, range?: { start: number; end: number }): string {
   let candidates: { name: string; lineStart: number; lineEnd: number }[]
   try {
-    const all = querySymbols({ filePath, limit: SYMBOL_HINT_PAGE }).map((s) => ({ name: escapeHintName(s.name), lineStart: s.lineStart, lineEnd: s.lineEnd }))
+    const all = querySymbolSpans({ filePath, limit: SYMBOL_HINT_PAGE }).map((s) => ({ name: escapeHintName(s.name), lineStart: s.lineStart, lineEnd: s.lineEnd }))
     const overlapping = range !== undefined ? symbolsMeetingRange(filePath, range, all) : []
     candidates = (overlapping.length > 0 ? overlapping : all).filter((s) => s.name !== '')
   } catch {
@@ -687,6 +696,8 @@ function readDedupDeny(message: string): HookOutput {
 
 // limit: 1 MiB hash cap on Hermes re-reads. revisit-when: a larger Hermes re-read needs dedup text.
 export const HERMES_HASH_MAX_BYTES = 1024 * 1024
+// limit: 16 MiB cap on the pre-read preimage (notebook strip, markdown). revisit-when: a notebook over it needs stripping.
+export const PREIMAGE_READ_MAX_BYTES = 16 * 1024 * 1024
 
 /** The Hermes marker for a path whose re-read was passed on, whatever its bytes. postReadHandler (hooks_read_post.ts) checks it before it hashes the file. */
 export function hermesRereadPathKey(normalized: string): string {
@@ -870,6 +881,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   let preimageText: string | undefined
   const readPreimageBytes = (): Buffer => {
     if (preimageBytes === undefined) {
+      // The stat comes first: an over-size notebook or markdown file is never loaded and hashed, and its callers fall through.
+      if (fs.statSync(onDisk).size > PREIMAGE_READ_MAX_BYTES) throw new Error(`file over ${PREIMAGE_READ_MAX_BYTES} bytes: preimage not read`)
       const bytes = fs.readFileSync(onDisk)
       if (bytes.length <= SLICE_ESTIMATE_SCAN_CAP_BYTES) {
         preimageBytes = bytes
@@ -881,6 +894,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
   }
   const readPreimageText = (): string => {
     if (preimageText === undefined) {
+      if (preimageBytes === undefined && fs.statSync(onDisk).size > PREIMAGE_READ_MAX_BYTES) throw new Error(`file over ${PREIMAGE_READ_MAX_BYTES} bytes: preimage not read`)
       preimageText = preimageBytes?.toString('utf8') ?? fs.readFileSync(onDisk, 'utf8')
     }
     return preimageText
@@ -1948,23 +1962,36 @@ export function preReadHandler(event: HookEvent): HookOutput {
     }
   }
   // A host-denied path gets no diff, hint or snapshot: the call passes through to the host.
-  const before = event.toolName === 'Read' && target !== undefined ? getSessionFileEntry(target) : undefined
+  const before = isReadEvent(event) && target !== undefined ? getSessionFileEntry(target) : undefined
   // Read before the inner decision records this call's own read, so a re-read is one the file was read for earlier.
   const priorRead = isHermesWholeFileRead(event) && event.toolName === 'Read' && target !== undefined && wasFileReadThisSession(target)
   // Let the content-aware policy decide re-reads. A second count-only gate here bypasses changed-file checks, exact-output redirects, configuration, and the range/whole-file circuit breakers that prevent repeated denial loops.
   const deferred: PreReadDeferred = {}
-  let output = preReadHandlerInner(event, deferred)
+  const journal: Parameters<typeof writeStat>[] = []
+  const outerJournal = statJournal
+  const evasionBefore = exportReadRangeEvasion()
+  statJournal = journal
+  let output: HookOutput
+  try {
+    output = preReadHandlerInner(event, deferred)
+  } finally {
+    statJournal = outerJournal
+  }
+  // A refusal a host rule turns into a pass never reached the model: its stat rows and range lock are not booked.
+  const droppedByRule = output.hookType !== 'pass' && target !== undefined && readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target])
+  if (droppedByRule) importReadRangeEvasion(evasionBefore)
+  else for (const args of journal) recordStat(...args)
   // Ruling 23: Hermes has no blocking answer short of exit 2, so a re-read it asked for gets the read-dedup text on the result, never a deny.
   if (output.hookType === 'deny' && priorRead && target !== undefined && readDedupDenies.has(output)) output = hermesRereadPassFor(event, normalizePath(target))
   // Only a pass leaves room for it: every gate that fired has already answered, and a hint or deny of its own outranks an advisory about cached evidence.
   const advisory = output.hookType === 'pass' ? (deferred.evidenceAdvisory?.() ?? null) : null
   if (advisory !== null && advisory.hookType !== 'pass') output = advisory
   // Every hint here names a token-goat command that reads the file itself, so on a path a deny or ask rule covers it would lead around the rule: Claude Code answers the call on its own.
-  if (output.hookType !== 'pass' && target !== undefined && readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target])) return passOutput()
+  if (droppedByRule || (output.hookType !== 'pass' && target !== undefined && readHintCrossesRule(detectHarness(), getCwd(event) ?? process.cwd(), [target]))) return passOutput()
   // The re-read denies record the Read before refusing it; one that hands over neither the file nor a diff of it left the model holding what it held, so the read is taken back and a repeated refusal neither inflates the counts it quotes nor the manifest's re-read tally.
-  if (output.hookType === 'deny' && event.toolName === 'Read' && target !== undefined && !DELIVERS_CONTENT_RE.test(output.message) && !output.message.includes(SNAPSHOT_DIFF_LEAD)) {
+  if (output.hookType === 'deny' && isReadEvent(event) && target !== undefined && !DELIVERS_CONTENT_RE.test(output.message) && !output.message.includes(SNAPSHOT_DIFF_LEAD)) {
     unrecordRefusedRead(target, before)
-  } else if (output.hookType === 'deny' && event.toolName === 'Read' && target !== undefined) {
+  } else if (output.hookType === 'deny' && isReadEvent(event) && target !== undefined) {
     // No post event follows a denied call, and this deny put the content in front of the model, so the booking is the delivery.
     confirmFileReadDelivered(target)
   }

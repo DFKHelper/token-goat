@@ -214,6 +214,7 @@ async function maybeCollapseIdenticalRead(
   cwd: string | null,
   cacheMinBytes: number,
   persisted = false,
+  env = '',
 ): Promise<HookOutput | null> {
   if (optedOut) return null
   // A failed read's output is an error message, not file content. Never store one as the baseline a later run would be collapsed against, and never collapse one away.
@@ -240,7 +241,7 @@ async function maybeCollapseIdenticalRead(
     break
   }
 
-  const sessionKey = bashRecallKey(cmd, runDir)
+  const sessionKey = bashRecallKey(cmd, runDir, env)
   if (containerId === null) {
     // Nothing served this session contains these lines whole. That is not the same as nothing having been served: a read overlapping an earlier one without nesting inside it lands here too, and used to ship every already-seen line again. Withhold just those stretches, then cache what was actually delivered so a later read is matched against what the model saw rather than what the command printed.
     const elided = redactSecrets(output).count > 0 ? null : elideServedShellLines(cmd, output, priorIds)
@@ -726,7 +727,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const heldStartCwd = typeof toolUseId === 'string' && toolUseId !== '' ? takeBashStartCwd(toolUseId) : null
     const startCwd = heldStartCwd ?? cwd
     // The command the pre hook saw, recovered from a `token-goat compress` wrapper it rewrote the call into, and the directory the command ran in: every cached output below is keyed, stored and fingerprinted against them, so the pre hook, which derives the same directory from the same command and its own cwd, recalls a run only where it happened.
-    const { rawCmd, cmd, runDir } = resolveBashCall(rawCmdRaw, startCwd)
+    const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd)
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
       const background = event.toolInput['run_in_background'] === true
@@ -897,7 +898,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
 
     // Cache a successful, read-only `gh api` GET so a later identical call recalls it instead of re-fetching. Done as a side effect before the advisory-hint return below, so a wide-JSON response is both nudged toward --jq and cached. Gated on exit 0 (and the shared size floor) so an error/permission body is never stored as content.
     if (isReadOnlyGhApi(cmd) && (exitCode === null || exitCode === 0) && Buffer.byteLength(output, 'utf-8') >= cacheMinBytes) {
-      const ghCacheHash = bashRecallKey(cmd, runDir)
+      const ghCacheHash = bashRecallKey(cmd, runDir, env)
       const ghCacheId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
       if (ghCacheId !== null) recordBashOutput(ghCacheHash, ghCacheId, Buffer.byteLength(output, 'utf-8'))
     }
@@ -914,7 +915,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       markHintShown(GH_VIEW_BATCH_HINT_KEY)
       if (Buffer.byteLength(output, 'utf-8') >= cacheMinBytes) {
         const ghViewId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
-        if (ghViewId !== null) recordBashOutput(bashRecallKey(cmd, runDir), ghViewId, Buffer.byteLength(output, 'utf-8'))
+        if (ghViewId !== null) recordBashOutput(bashRecallKey(cmd, runDir, env), ghViewId, Buffer.byteLength(output, 'utf-8'))
       }
       recordStat('session_hint', 0, 0)
       return contextOutput(buildGhViewBatchAdvisory(ghView.sub, ghView.ref))
@@ -926,7 +927,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const unwrappedCompressed = await maybeCompressCompoundOutput(cmd, optedOut, output, exitCode, runDir, cacheMinBytes, isUnwrapped)
       if (unwrappedCompressed !== null) {
         // The compressor already stored this output under bashOutputIdSync's id; record the same session mapping the monitoring cache below writes, or a repeat run of the same test command loses its recall hint.
-        recordBashOutput(bashRecallKey(cmd, runDir), bashOutputIdSync(cmd, output, runDir), Buffer.byteLength(output, 'utf-8'))
+        recordBashOutput(bashRecallKey(cmd, runDir, env), bashOutputIdSync(cmd, output, runDir), Buffer.byteLength(output, 'utf-8'))
         return unwrappedCompressed
       }
     }
@@ -939,7 +940,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       exitCode !== 0 &&
       Buffer.byteLength(output, 'utf-8') >= cacheMinBytes
     ) {
-      const testFailHash = bashRecallKey(cmd, runDir)
+      const testFailHash = bashRecallKey(cmd, runDir, env)
       const testFailId = await storeBashOutput(cmd, output, exitCode, runDir)
       if (testFailId !== null) {
         recordBashOutput(testFailHash, testFailId, Buffer.byteLength(output, 'utf-8'))
@@ -950,7 +951,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
 
     // Cache a successful scoped `git status`/`git diff --stat -- <path>` so a later identical call recalls it instead of re-running (see isScopedGitStatusOrDiffStatCommand above). Gated on exit 0 and the shared size floor, same as the gh-api cache above; staleness is enforced entirely by the `gitMutable` fingerprint recorded via computeBashFingerprints (HEAD sha, `git status --porcelain`, and the stat of each path it lists), not a separate mechanism.
     if (isScopedGitStatusOrDiffStatCommand(cmd) && (exitCode === null || exitCode === 0) && Buffer.byteLength(output, 'utf-8') >= cacheMinBytes) {
-      const gitScopedCacheHash = bashRecallKey(cmd, runDir)
+      const gitScopedCacheHash = bashRecallKey(cmd, runDir, env)
       const gitScopedCacheId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
       if (gitScopedCacheId !== null) recordBashOutput(gitScopedCacheHash, gitScopedCacheId, Buffer.byteLength(output, 'utf-8'))
     }
@@ -961,7 +962,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const isFileRead = pureFileReadPath(cmd) !== null
     if (isFileRead || (!isMonitoring && !isBuildCommand(cmd) && !isCurlGetCommand(cmd))) {
       // A plain file read reaches here and, before this branch existed, left with nothing: no cache entry, no dedup, no compression, and only a pre-hook advisory the backoff ledger suppresses. Re-reading the same unchanged file therefore cost its full body every time. Collapse the byte-identical repeat first, since it is strictly cheaper than compressing a body the model has already been given verbatim.
-      const identical = await maybeCollapseIdenticalRead(cmd, runDir, optedOut, output, exitCode, cwd, cacheMinBytes, persisted)
+      const identical = await maybeCollapseIdenticalRead(cmd, runDir, optedOut, output, exitCode, cwd, cacheMinBytes, persisted, env)
       if (identical !== null) return identical
       // Before giving up, a compound/piped/redirect command (which the pre-hook could not wrap for compression) or an unwrapped single command gets its already-captured output compressed here. File reads are excluded: they are served or collapsed via file-reading semantics, not generic compression. Single commands are compressed via pre-hook wrapping (or unwrapped git diff earlier); compound/piped/redirect commands are compressed here.
       if (!isFileRead && (!isUnwrapped || !isCompressibleSingleCommand(cmd))) {
@@ -989,7 +990,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (Buffer.byteLength(output, 'utf-8') < cacheMinBytes) return passOutput()
 
     // For curl GET commands, key the cache on the URL so that the same endpoint fetched with different downstream pipes (| jq vs | python3) shares a single cache entry.
-    const simpleHash = isCurlGetCommand(cmd) ? shortFingerprint(extractCurlUrl(cmd) ?? cmd) : bashRecallKey(cmd, runDir)
+    const simpleHash = isCurlGetCommand(cmd) ? shortFingerprint(extractCurlUrl(cmd) ?? cmd) : bashRecallKey(cmd, runDir, env)
     // Item F: cross-run delta folding. Capture whatever was cached under this exact command's id BEFORE storeBashOutput overwrites it — the id is stable per normalized command (commandHash), so a hit here means this exact command already ran and cached output earlier. storeBashOutput always still runs unconditionally below: the full new output stays cached and recallable via `bash-output <id>` regardless of whether a delta hint fires: the delta is an additive summary, never a replacement for the underlying data.
     const priorId = await commandHash(cmd, runDir)
     const priorEntry = getBashOutput(priorId)

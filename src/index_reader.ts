@@ -148,6 +148,17 @@ export function querySymbols(
   return rows.map(toSymbolEntry)
 }
 
+/** The name and line span of each matching symbol, ordered like {@link querySymbols} but without loading `body` or `docstring`: the hook hints name symbols and size them, and never read the text. */
+export function querySymbolSpans(
+  opts: SymbolQueryOpts & { limit?: number; offset?: number } = {},
+  dbPath: string = globalDbPath(),
+): Array<{ name: string; lineStart: number; lineEnd: number }> {
+  const { clause, params } = buildSymbolWhere(opts)
+  const sql = `SELECT name, line_start, line_end FROM symbols ${clause} ORDER BY ${SYMBOL_ROW_ORDER} LIMIT ? OFFSET ?`
+  const rows = getReadDb(dbPath).prepare(sql).all(...params, opts.limit ?? DEFAULT_QUERY_LIMIT, opts.offset ?? 0) as Array<{ name: string; line_start: number; line_end: number }>
+  return rows.map((r) => ({ name: r.name, lineStart: r.line_start, lineEnd: r.line_end }))
+}
+
 /** Query one file's symbols with stable row ids for the outline cache; cached ids are always reloaded under the same file-path scope. */
 export function queryFileSymbolsWithIds(
   opts: { filePath: string; limit?: number; offset?: number; ids?: number[] },
@@ -417,8 +428,15 @@ export function searchSymbolsFts(
     const orMatch = sanitizeFtsQuery(query, 'OR')
     if (orMatch === andMatch) return andResults
     return runFtsQuery(db, orMatch, limit, scope)
-  } catch {
-    // FTS5 missing or a syntactically invalid MATCH query — degrade to empty.
-    return []
+  } catch (err) {
+    // Only a missing FTS table or a bad MATCH expression is an empty answer; any other database error reaches the caller, which says so instead of claiming absence.
+    if (isBenignFtsError(err)) return []
+    throw err
   }
+}
+
+/** A missing FTS5 table or module, or a MATCH expression SQLite rejects. */
+function isBenignFtsError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /no such table|no such module|no such column|fts5: syntax error|malformed MATCH|unterminated string|syntax error/i.test(message)
 }

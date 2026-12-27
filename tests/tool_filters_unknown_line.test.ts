@@ -9,9 +9,7 @@ import type { ToolFilter } from '../src/tool_filters/index.js'
 const UNKNOWN = 'zqx-unknown-7731 the frobnicator rejected widget 42'
 
 /** Filters that still fold the unknown line without counting it. The list may only shrink: a listed filter that passes fails the test, so the entry must be removed. */
-const NOT_YET_COVERED: Record<string, string> = {
-  maven: 'a failed mvn run drops a plain log line that no rule names, with no counting note (not yet fixed)',
-}
+const NOT_YET_COVERED: Record<string, string> = {}
 
 function argvFor(f: ToolFilter): string[] {
   const bin = [...f.binaries][0] ?? f.name

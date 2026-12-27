@@ -102,7 +102,8 @@ function selectManifestFiles(siblings: readonly SerializedSession[]): { files: F
   const ownFiles = [...getSessionFiles().values()]
   const siblingFiles = siblings.flatMap((s) => s.files)
   const files = siblingFiles.length > 0 ? mergeManifestFiles(ownFiles, siblingFiles) : ownFiles
-  const editedFiles = files.filter((f) => f.wasEdited && !isEphemeralScratchPath(f.path))
+  // Newest edit first, so the row cap and the byte budget drop the oldest edits; an entry with no stamp predates the field and sorts last, in stored order (the sort is stable).
+  const editedFiles = files.filter((f) => f.wasEdited && !isEphemeralScratchPath(f.path)).sort((a, b) => (b.lastEditedAt ?? 0) - (a.lastEditedAt ?? 0))
   // Noise is dropped before the cap, never after. A session whose most-read paths are all lockfiles and `node_modules` entries would otherwise spend the whole row cap on rows it then discards and render `### Read files` as a heading with nothing under it -- a heading that asserts the list below is what was read. Edited files are exempt: a lockfile someone actually edited is a fact about the session, not incidental traffic.
   const readFiles = files.filter((f) => f.readCount > 0 && !f.wasEdited && !isNoisePath(f.path))
   // A file reached only through `token-goat read "file::symbol"` gets a readCount: 0, wasEdited: false entry carrying symbols_read (see recordSymbolRead in session.ts), so it falls through BOTH filters above and used to vanish from the manifest entirely -- while computeAdaptiveBudget was still granting it a symbolsBonus for content that was never emitted, and postCompactHandler's survival canary was sampling a path the manifest never printed. Give it its own bucket.

@@ -21,8 +21,14 @@ export function readRegularFileBounded(p: string, maxBytes: number): string | un
     const st = fs.fstatSync(fd)
     if (!st.isFile() || st.size > maxBytes) return undefined
     const buf = Buffer.alloc(st.size)
-    const read = fs.readSync(fd, buf, 0, st.size, 0)
-    return buf.subarray(0, read).toString('utf8')
+    // readSync may return fewer bytes than asked: loop until the stat size is reached; a file that ends early is not the file that was stat-ed.
+    let total = 0
+    while (total < st.size) {
+      const n = fs.readSync(fd, buf, total, st.size - total, total)
+      if (n === 0) return undefined
+      total += n
+    }
+    return buf.toString('utf8')
   } finally {
     fs.closeSync(fd)
   }

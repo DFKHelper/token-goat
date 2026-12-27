@@ -27,6 +27,8 @@ export const READ_NAMES = [
 /** The index accessors that return rows carrying stored text (body, docstring, signature, snippet). */
 export const ACCESSORS = [
   'querySymbols',
+  // Names and line spans only, no body: still stored index text, and its hook callers sit behind the deny check.
+  'querySymbolSpans',
   'queryFileSymbolsWithIds',
   'queryRefs',
   'queryRefsByContext',

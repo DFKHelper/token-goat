@@ -307,15 +307,24 @@ function isExistingDirectory(p: string): boolean {
 }
 
 /** The session key a cached Bash result is recorded and looked up under: the command without its output pipeline, scoped to the directory it ran in, so one command run in two directories is two entries. Both hooks build it here, which keeps the post hook's write on exactly the key the pre hook reads. */
-export function bashRecallKey(cmd: string, runDir: string | null): string {
-  const base = stripOutputPipeline(cmd)
+export function bashRecallKey(cmd: string, runDir: string | null, env = ''): string {
+  const piped = stripOutputPipeline(cmd)
+  // The leading assignments are part of the key but never printed: only the digest leaves, so a value that is a secret stays out of every hint.
+  const base = env === '' ? piped : `${env}\x01${piped}`
   return shortFingerprint(runDir === null ? base : `${normalizePath(runDir)}\x00${base}`)
 }
 
+/** The leading `NAME=value` words `stripCommandPrefix` drops from `rawCmd`, or an empty string when it drops none: they change what the command does, so the recall key carries them. */
+export function leadingEnvAssignments(rawCmd: string): string {
+  const before = stripExportPrefix(stripCdPrefix(stripGroupAndExports(rawCmd)))
+  const after = stripLeadingAssignments(before)
+  return after !== before && before.endsWith(after) ? before.slice(0, before.length - after.length).trim() : ''
+}
+
 /** A Bash call as its output is cached: `rawCmd` is the command reported with any `token-goat compress` wrapper unwrapped, `cmd` that command past its subshell group, cd prefix and leading assignments, and `runDir` the directory it ran in, reached from the directory the call started in. The post hook stores a call's output under `cmd` and `runDir`, and the waste report looks a transcript's call up through this same function, so the two agree on every wrapped, cd-prefixed or assignment-prefixed spelling. */
-export function resolveBashCall(reported: string, startCwd: string | null): { rawCmd: string; cmd: string; runDir: string | null } {
+export function resolveBashCall(reported: string, startCwd: string | null): { rawCmd: string; cmd: string; runDir: string | null; env: string } {
   const rawCmd = unwrapCompressCommand(reported) ?? reported
-  return { rawCmd, cmd: stripCommandPrefix(rawCmd), runDir: commandRunDir(rawCmd, startCwd) }
+  return { rawCmd, cmd: stripCommandPrefix(rawCmd), runDir: commandRunDir(rawCmd, startCwd), env: leadingEnvAssignments(rawCmd) }
 }
 
 /** Strips a command's downstream pipeline and trailing redirections, returning the base command. Used to key the bash-output cache so that the same build/test command run with different downstream filters (`| tail -40` vs `| grep ERROR`) or redirects (`2>&1`) shares a single cache entry — mirroring how curl GET commands are keyed on their URL. Splits on the first top-level pipe operator (`|`), ignoring `|` inside single or double quotes and the `||` logical-OR operator, then removes trailing stream redirections (`2>&1`, `>/dev/null`, `2> file`, `&> file`, etc.). */

@@ -407,6 +407,13 @@ describe('RgFilter dispatch', () => {
   it('does not match rg/grep without a context flag (GrepFilter handles those)', () => {
     expect(f.matches(['rg', 'foo', '.'])).toBe(false)
     expect(f.matches(['grep', '-rn', 'TODO', '.'])).toBe(false)
+    expect(f.matches(['grep', '-rnc', 'TODO', '.'])).toBe(false)
+  })
+  // PROVENANCE HAND-DERIVED: GNU grep and ripgrep both accept short flags joined into one word, with -A/-B/-C last in the cluster taking the digits that follow (or the next word), as in `grep -rnA3 pat .`.
+  it('matches a context flag joined into a short-flag cluster', () => {
+    expect(f.matches(['grep', '-rnA3', 'foo', '.'])).toBe(true)
+    expect(f.matches(['rg', '-nC2', 'foo'])).toBe(true)
+    expect(f.matches(['grep', '-rnB', '3', 'foo'])).toBe(true)
   })
 
   // FORMAT-DERIVED from `rg --help` (`--field-context-separator`, `--field-match-separator`), which let a search choose either separator freely. The filter tells a match from a context line by the character after the line number, so under `--field-match-separator=-` a real match arrives as `12-text` and is indistinguishable from the context it drops. Releasing the command is the only honest answer; compressing it would delete matches and then report them as suppressed context.
@@ -993,6 +1000,21 @@ describe('CurlFilter compression', () => {
     const result = compress(f, out, argv)
     expect(result).toContain('{"result": "ok"}')
     expect(result.split('\n').length).toBeLessThan(out.split('\n').length)
+  })
+
+  // PROVENANCE CAPTURE: `curl -s file:///<path>/notes.md` on curl 8.18.0 (Windows) printed the file bytes unchanged, so a plain `curl -s` of a Markdown file carries `* item` and `> quote` lines in its body. The file text is HAND-DERIVED.
+  it('keeps Markdown bullet and quote lines of a body fetched without -v', () => {
+    const body = ['# Notes', '* first item', '* second item', '> a quoted line', '< not a header', 'plain'].join('\n')
+    const result = compress(f, body, ['curl', '-s', 'https://example.com/notes.md'])
+    for (const line of ['* first item', '* second item', '> a quoted line', '< not a header']) expect(result).toContain(line)
+    expect(result).not.toMatch(/dropped \d+ (?:connection-metadata|request-header|response-header)/)
+  })
+
+  it('still strips verbose metadata when the cluster of short flags carries v (-sv)', () => {
+    const out = ['* Connected to example.com', '> GET / HTTP/1.1', '< HTTP/1.1 200 OK', '{"ok":1}'].join('\n')
+    const result = compress(f, out, ['curl', '-sv', 'https://example.com/'])
+    expect(result).not.toContain('Connected to')
+    expect(result).toContain('{"ok":1}')
   })
 
   it('returns empty output for empty stdout', () => {

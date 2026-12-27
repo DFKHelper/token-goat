@@ -191,6 +191,41 @@ describe('CypressFilter compression', () => {
     // The failing test itself must survive
     expect(out).toContain('rejects invalid credentials')
   })
+
+  // PROVENANCE FORMAT-DERIVED: the per-spec order (Results box, then (Video) section, then the next `Running:` header, `(Run Finished)` only once at the end) follows the Cypress run reporter described at https://docs.cypress.io/app/guides/cypress-app ; no cypress binary is installed here, so this is not a capture. Test names are made up.
+  it('with video on, leaves the video section at the next Running line so a later spec keeps its failures', () => {
+    const stdout = [
+      '  Running:  one.cy.js                                                (1 of 2)',
+      '  1 passing',
+      '  (Results)',
+      '',
+      '  ┌─────────────┐',
+      '  │ Tests: 1    │',
+      '  └─────────────┘',
+      '  (Video)',
+      '  -  Started processing:  Compressing to 32 CRF',
+      '  -  Finished processing: /tmp/videos/one.cy.js.mp4 (3 seconds)',
+      '  Running:  two.cy.js                                                (2 of 2)',
+      '  0 passing',
+      '  1 failing',
+      '  1) checkout rejects an empty cart:',
+      '     AssertionError: expected 0 to equal 1',
+      '      at Context.eval (cypress/e2e/two.cy.js:12:5)',
+      '  (Results)',
+      '',
+      '  ┌─────────────┐',
+      '  │ Tests: 1    │',
+      '  └─────────────┘',
+      '  (Video)',
+      '  -  Started processing:  Compressing to 32 CRF',
+      '  (Run Finished)',
+      '  Spec  Tests  Passing  Failing',
+      '  x  two.cy.js  1  0  1',
+    ].join('\n')
+    const out = apply(cypressFilter, stdout, ['cypress', 'run'], { exitCode: 1 })
+    for (const needle of ['Running:  two.cy.js', '1 failing', '1) checkout rejects an empty cart', 'AssertionError: expected 0 to equal 1', 'two.cy.js:12:5']) expect(out, needle).toContain(needle)
+    expect(out).toContain('Running:  one.cy.js')
+  })
 })
 
 // --------------------------------------------------------------------------- PsqlFilter ---------------------------------------------------------------------------
@@ -383,24 +418,22 @@ describe('MySQLFilter dump compression', () => {
     const out = apply(mySQLFilter, dump, ['mysqldump', 'mydb'])
     expect(out).toContain("Table structure for table `tbl0`")
     expect(out).toContain("Table structure for table `tbl2`")
-    expect(out).not.toContain("Table structure for table `tbl4`")
+    // Every table stays named, so the fourth and fifth still show their structure line
+    expect(out).toContain("Table structure for table `tbl4`")
   })
 
-  it('actually compresses the CREATE TABLE DDL body for collapsed tables (regression: blank line precedes DROP/CREATE in real mysqldump output, not just follows it)', () => {
+  // Changed with w198 case 9: a table past the third used to lose its CREATE TABLE line with no note; every table is now named and only its column rows are folded and counted.
+  it('names every table and folds only the column rows of tables past the third, with a count', () => {
     const dump = Array.from({ length: 5 }, (_, i) => table(i)).join('')
     const out = apply(mySQLFilter, dump, ['mysqldump', 'mydb'])
 
-    // First 3 tables' full DDL survives
-    expect(out).toContain('CREATE TABLE `tbl0`')
-    expect(out).toContain('CREATE TABLE `tbl1`')
-    expect(out).toContain('CREATE TABLE `tbl2`')
-
-    // Tables beyond DUMP_KEEP_TABLES (3) must have their DDL collapsed, not survive unfiltered
-    expect(out).not.toContain('CREATE TABLE `tbl3`')
-    expect(out).not.toContain('CREATE TABLE `tbl4`')
+    for (let i = 0; i < 5; i++) expect(out, `tbl${i}`).toContain(`CREATE TABLE \`tbl${i}\``)
+    // The first 3 tables' full DDL survives; only tables beyond DUMP_KEEP_TABLES (3) fold their column rows
+    expect(out.split('\n').filter((l) => l.includes('`id` int NOT NULL'))).toHaveLength(3)
     expect(out).not.toContain('DROP TABLE IF EXISTS `tbl3`')
     expect(out).not.toContain('DROP TABLE IF EXISTS `tbl4`')
     expect(out).toContain('Dumping 5 tables')
+    expect(out.match(/folded \d+ lines? of table DDL/g)).toHaveLength(2)
   })
 })
 

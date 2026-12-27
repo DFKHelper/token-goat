@@ -101,6 +101,20 @@ describe('buildResumePacket', () => {
     }
   })
 
+  it('lists the 10 newest edited files, newest first, when more were edited', async () => {
+    const sessionId = 'sid-edited-newest'
+    // Stored oldest-first, the order recordFileEdit appends in; HAND-DERIVED stamps.
+    const files = Array.from({ length: 12 }, (_, i) => ({ path: `newest-${String(i).padStart(2, '0')}.ts`, wasEdited: true, lastEditedAt: 1000 + i }))
+    expect(storeBlob(SESSIONS_SUBDIR, sessionId, { files, bashOutputs: [] })).toBe(true)
+
+    const packet = (await buildResumePacket(sessionId)) ?? ''
+    const editedLines = packet.split('\n').filter((l) => l.startsWith('- newest-'))
+    expect(editedLines[0]).toBe('- newest-11.ts')
+    expect(editedLines).toHaveLength(10)
+    expect(editedLines).not.toContain('- newest-00.ts')
+    expect(editedLines).not.toContain('- newest-01.ts')
+  })
+
   it('lists the top-read files by readCount descending, excluding edited files from that section, capped at 8', async () => {
     const sessionId = 'sid-top-read'
     const files = [

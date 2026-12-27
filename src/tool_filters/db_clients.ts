@@ -148,6 +148,7 @@ const MYSQL_WARNING_RE = /^(WARNING|WARN)\b/i
 const MYSQL_ERROR_RE = /^(ERROR|FATAL)\b/i
 const MYSQLDUMP_TABLE_STRUCT_RE = /^-- Table structure for table\b/i
 const MYSQLDUMP_BANNER_RE = /^-- (MySQL dump|Host:|Server version:|Dump completed)/i
+const MYSQLDUMP_CREATE_OR_CLOSE_RE = /^(?:CREATE\s+TABLE\b|\))/i
 const MYSQLDUMP_DATA_RE = /^-- Dumping (data|events|routines|triggers) for\b/i
 const MYSQL_TABLE_BORDER_RE = /^\+-+/
 
@@ -214,15 +215,22 @@ export class MySQLFilter extends ToolFilter {
     let tablesKept = 0, tablesCollapsed = 0
     // Real mysqldump per-table structure is: leading `--` comment lines (including the "-- Table structure for table" line itself), a blank line, THEN the DROP TABLE/CREATE TABLE body, ending with another blank line. `inCreate` spans the whole section; `sawHeaderBlank` tracks whether we've passed the header's blank line and are inside the actual DDL body yet — only a blank line encountered there ends the section.
     let inCreate = false, sawHeaderBlank = false, skipBlock = false
+    // A table past DUMP_KEEP_TABLES stays named (structure line, CREATE TABLE line, closing line); only its other DDL lines fold, and the count is noted when its section ends
+    let foldedInTable = 0
+    const endTable = (): void => {
+      if (skipBlock && foldedInTable > 0) kept.push(`[token-goat: folded ${foldedInTable} ${foldedInTable === 1 ? 'line' : 'lines'} of table DDL]`)
+      foldedInTable = 0
+    }
 
     for (const line of lines) {
       if (MYSQL_ERROR_RE.test(line)) { kept.push(line); continue }
       if (MYSQLDUMP_BANNER_RE.test(line) || MYSQLDUMP_DATA_RE.test(line)) { kept.push(line); continue }
       if (MYSQLDUMP_TABLE_STRUCT_RE.test(line)) {
+        endTable()
         if (tablesKept < MySQLFilter.DUMP_KEEP_TABLES) {
           tablesKept++; inCreate = true; sawHeaderBlank = false; skipBlock = false; kept.push(line)
         } else {
-          tablesCollapsed++; inCreate = true; sawHeaderBlank = false; skipBlock = true
+          tablesCollapsed++; inCreate = true; sawHeaderBlank = false; skipBlock = true; kept.push(line)
         }
         continue
       }
@@ -230,21 +238,25 @@ export class MySQLFilter extends ToolFilter {
         if (!sawHeaderBlank) {
           // Still inside the leading `--` comment block for this table.
           if (!skipBlock) kept.push(line)
+          else if (line.trim()) foldedInTable++
           if (!line.trim()) sawHeaderBlank = true
           continue
         }
         if (!line.trim()) {
           // Blank line after the DDL body: this table's structure block is done.
           inCreate = false
+          endTable()
           if (!skipBlock) kept.push(line)
           skipBlock = false
           continue
         }
-        if (!skipBlock) kept.push(line)
+        if (!skipBlock || MYSQLDUMP_CREATE_OR_CLOSE_RE.test(line)) kept.push(line)
+        else foldedInTable++
         continue
       }
       kept.push(line)
     }
+    endTable()
     const notes: string[] = []
     maybeNote(notes, tablesCollapsed, `Dumping ${tablesKept + tablesCollapsed} tables...`)
     this.emitNotes(kept, notes)

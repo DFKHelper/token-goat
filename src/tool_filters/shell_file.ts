@@ -203,7 +203,8 @@ export class RgFilter extends ToolFilter {
     const longFlags = ['--after-context', '--before-context', '--context']
     for (const a of argv) {
       if (a === '-A' || a === '-B' || a === '-C') return true
-      if (/^-[ABC]\d+$/.test(a)) return true
+      // A context flag may close a cluster of short flags (`-rnA3`, `-nC2`, `-rnB 3`)
+      if (/^-[A-Za-z]*[ABC]\d*$/.test(a)) return true
       if (longFlags.some((f) => a === f || a.startsWith(f + '='))) return true
     }
     return false
@@ -840,6 +841,8 @@ export class CurlFilter extends ToolFilter {
     } else {
       // Set by the meter header and never cleared: curl prints the header once and then overwrites one frame in place, so every frame after it belongs to that meter.
       let sawMeterHeader = false
+      // The `*`, `>` and `<` rules read curl's -v trace; without -v those prefixes are body text (a Markdown bullet or quote), so they are left alone
+      const verbose = argv.some((a) => a === '--verbose' || /^-[A-Za-z0-9]*v/.test(a))
       for (const line of lines) {
         if (_CURL_METER_HEADER_RE.test(line)) {
           sawMeterHeader = true
@@ -850,19 +853,19 @@ export class CurlFilter extends ToolFilter {
           droppedProgress++
           continue
         }
-        if (_CURL_STATUS_RE.test(line)) {
+        if (verbose && _CURL_STATUS_RE.test(line)) {
           kept.push(line.startsWith('< ') ? line.slice(2).trim() : line)
           continue
         }
-        if (_CURL_USEFUL_HEADER_RE.test(line)) {
+        if (verbose && _CURL_USEFUL_HEADER_RE.test(line)) {
           kept.push(line.startsWith('< ') ? line.slice(2).trim() : line)
           continue
         }
-        if (line.startsWith('< ')) {
+        if (verbose && line.startsWith('< ')) {
           droppedRespHeaders++
           continue
         }
-        if (_CURL_VERBOSE_META_RE.test(line)) {
+        if (verbose && _CURL_VERBOSE_META_RE.test(line)) {
           if (line.startsWith('>')) droppedReqHeaders++
           else droppedMeta++
           continue

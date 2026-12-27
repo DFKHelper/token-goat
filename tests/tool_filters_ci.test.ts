@@ -78,6 +78,32 @@ describe('GhRunLogFilter dispatch', () => {
 
 // --------------------------------------------------------------------------- GhRunLogFilter — timestamp stripping ---------------------------------------------------------------------------
 
+// PROVENANCE FORMAT-DERIVED: `gh run view --log` prints `<job name>\t<step name>\t<timestamp> <text>` per line (gh's `run view` source, pkg/cmd/run/view, `log` output); gh is not run against a matrix here, so the job names and lines are made up. Not a capture.
+describe('GhRunLogFilter matrix jobs', () => {
+  const f = new GhRunLogFilter()
+  const argv = ['gh', 'run', 'view', '1', '--log']
+
+  it('keeps one line per job so a matrix log says which job a line came from', () => {
+    const row = (job: string, step: string, text: string): string => `${job}\t${step}\t2024-01-15T12:34:56.1234567Z ${text}`
+    const out = f.compress(
+      [
+        row('test (ubuntu-latest, 20)', 'Run tests', 'FAIL src/a.test.ts'),
+        row('test (ubuntu-latest, 20)', 'Run tests', 'Tests: 1 failed'),
+        row('test (windows-latest, 22)', 'Run tests', 'all good here'),
+        row('lint', 'Run lint', 'no problems'),
+      ].join('\n') + '\n',
+      '',
+      1,
+      argv,
+    )
+    for (const job of ['test (ubuntu-latest, 20)', 'test (windows-latest, 22)', 'lint']) {
+      expect(out.split('\n').filter((l) => l.includes(job)), job).toHaveLength(1)
+    }
+    expect(out).toContain('FAIL src/a.test.ts')
+    expect(out.indexOf('test (ubuntu-latest, 20)')).toBeLessThan(out.indexOf('FAIL src/a.test.ts'))
+  })
+})
+
 describe('GhRunLogFilter timestamp stripping', () => {
   const f = new GhRunLogFilter()
   const argv = ['gh', 'run', 'view', '1', '--log']
@@ -276,7 +302,7 @@ describe('GhRunLogFilter step-name TAB prefix stripping', () => {
   const f = new GhRunLogFilter()
   const argv = ['gh', 'run', 'view', '1', '--log']
 
-  it('strips job-name TAB step-name TAB prefix and timestamp (realistic two-tab-field format)', () => {
+  it('strips the job-name TAB step-name TAB prefix and timestamp from each line, keeping the job name once per job (realistic two-tab-field format)', () => {
     const out = f.compress(
       'build (ubuntu-latest)\tRun tests\t2024-01-15T12:34:56.1234567Z Hello from step\n' +
         'test (ubuntu-latest)\tRun tests\t2024-01-15T12:34:57.0000000Z Test line\n',
@@ -284,8 +310,9 @@ describe('GhRunLogFilter step-name TAB prefix stripping', () => {
       0,
       argv,
     )
-    expect(out).not.toContain('ubuntu-latest')
+    expect(out.split('\n').filter((l) => l.includes('ubuntu-latest'))).toEqual(['[job: build (ubuntu-latest)]', '[job: test (ubuntu-latest)]'])
     expect(out).not.toContain('2024-01-15T')
+    expect(out).not.toContain('Run tests')
     expect(out).toContain('Hello from step')
     expect(out).toContain('Test line')
   })

@@ -30,9 +30,9 @@ import { getDb } from '../src/db.js'
 import { recordIndexedRoot } from '../src/indexed_roots.js'
 import { normalizePath } from '../src/paths.js'
 import { recordEvidence } from '../src/evidence_cache.js'
-import { exportSessionState, recordFileEdit } from '../src/session.js'
+import { exportSessionState, importSessionState, recordFileEdit } from '../src/session.js'
 import { storeBlob } from '../src/disk_cache.js'
-import { SESSIONS_SUBDIR } from '../src/session_store.js'
+import { SESSIONS_SUBDIR, saveSessionState } from '../src/session_store.js'
 import { findProject } from '../src/project.js'
 import { setEntry } from '../src/project_memory.js'
 import { DEV_CHECKOUT_ADVICE, saveCachedUpdateStatus } from '../src/cli_upgrade.js'
@@ -326,6 +326,26 @@ describe('sessionStartHandler', () => {
       expect(contextOf(result)).toContain('/proj/src/widget.ts')
       // The routing reminder is still there: recovery is appended to it, not swapped for it.
       expect(contextOf(result)).toContain('token-goat:')
+    })
+
+    it('gives a compacted subagent its own edited files, not the whole session\'s', async () => {
+      seedSession()
+      const agentKey = 'test-session:agent:agent-own-1'
+      importSessionState({ files: [], hintsShown: [], webFetches: [], bashOutputs: [], curlDownloads: [] })
+      recordFileEdit('/proj/src/agent-own.ts')
+      saveSessionState(agentKey)
+      const event = { ...makeEvent(undefined, 'compact'), agentId: 'agent-own-1' }
+      const context = contextOf(await sessionStartHandler(event))
+      expect(context).toContain('# Resume packet')
+      expect(context).toContain('/proj/src/agent-own.ts')
+      expect(context).not.toContain('/proj/src/widget.ts')
+    })
+
+    it('says the edited list is session-wide when the compact payload names no agent', async () => {
+      seedSession()
+      const context = contextOf(await sessionStartHandler(makeEvent(undefined, 'compact')))
+      expect(context).toContain('/proj/src/widget.ts')
+      expect(context).toMatch(/Edited files[^\n]*whole session[^\n]*other agents/)
     })
 
     it('does not spend the packet on an ordinary session start', async () => {

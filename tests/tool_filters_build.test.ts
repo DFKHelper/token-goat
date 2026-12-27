@@ -245,6 +245,27 @@ describe('MavenFilter', () => {
     const result = apply(f, out, '', 1, ['mvn', 'package'])
     expect(result).toContain('[ERROR] Failed to execute')
   })
+
+  // PROVENANCE FORMAT-DERIVED: the layout (plain exception, frame and Caused by lines between [ERROR] lines) follows Maven Surefire's console report, https://maven.apache.org/surefire/maven-surefire-plugin/examples/junit.html ; the class names are made up.
+  it('on failure: keeps exception, frame and Caused by lines in order', () => {
+    const lines = [
+      '[INFO] Running com.acme.OrderTest',
+      '[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.1 s <<< FAILURE! - in com.acme.OrderTest',
+      'java.lang.AssertionError: expected:<3> but was:<4>',
+      '\tat org.junit.Assert.fail(Assert.java:89)',
+      '\tat com.acme.OrderTest.total(OrderTest.java:41)',
+      'Caused by: java.io.IOException: disk full',
+      '\t... 12 more',
+      '[INFO] BUILD FAILURE',
+    ]
+    for (let i = 0; i < 40; i++) lines.splice(lines.length - 1, 0, `[INFO] chatter ${i}`)
+    const result = apply(f, lines.join('\n') + '\n', '', 1, ['mvn', 'test'])
+    const at = (s: string) => result.indexOf(s)
+    for (const s of ['java.lang.AssertionError', 'OrderTest.java:41', 'Caused by: java.io.IOException: disk full', '... 12 more']) expect(at(s), s).toBeGreaterThan(-1)
+    expect(at('AssertionError')).toBeLessThan(at('OrderTest.java:41'))
+    expect(at('OrderTest.java:41')).toBeLessThan(at('Caused by'))
+    expect(result).toContain('BUILD FAILURE')
+  })
 })
 
 // --------------------------------------------------------------------------- AntFilter ---------------------------------------------------------------------------
@@ -802,6 +823,25 @@ describe('TurboFilter', () => {
     for (const mustKeep of [' Tasks:    1 successful, 1 total', 'Cached:    1 cached, 1 total', '  Time:    41ms >>> FULL TURBO']) {
       expect(lines).toContain(mustKeep)
     }
+  })
+
+  // PROVENANCE: FORMAT-DERIVED. Same prefix layout as the log-prefix.t run above (`<package>:<task>: ` before every line); turbo streams tasks concurrently, so lines of two tasks interleave. The interleaving and the task names are made up.
+  it('decides per task: a cache hit hides only its own replayed lines, not another task\'s fresh output', () => {
+    const out = [
+      '• Running build in 2 packages',
+      'app-a:build: cache hit, replaying logs 612027951a2848ce',
+      'app-b:build: cache miss, executing 0a1b2c3d4e5f6071',
+      'app-b:build: compiling src/index.ts',
+      'app-a:build: replayed-a-line',
+      'app-b:build: wrote dist/index.js (14 kB)',
+      'app-a:build: another-replayed-a-line',
+      ' Tasks:    2 successful, 2 total',
+    ].join('\n')
+    const lines = apply(f, out, '', 0, ['turbo', 'run', 'build']).split('\n')
+    expect(lines).toContain('app-b:build: compiling src/index.ts')
+    expect(lines).toContain('app-b:build: wrote dist/index.js (14 kB)')
+    expect(lines).not.toContain('app-a:build: replayed-a-line')
+    expect(lines).not.toContain('app-a:build: another-replayed-a-line')
   })
 })
 

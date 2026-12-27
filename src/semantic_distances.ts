@@ -84,6 +84,9 @@ export function recordSemanticQuery(row: { projectRoot: string; closestDistance:
   }
 }
 
+/** The one-project read; the (project_hash, closest_distance) index in stats.ts answers it without a table scan. */
+export const SEMANTIC_DISTANCES_PROJECT_SQL = 'SELECT closest_distance FROM semantic_queries WHERE project_hash = ?'
+
 /** `semantic --distances`: the report for the current project, or every project with `all`. */
 export function runSemanticDistances(opts: { all?: boolean }): { text: string; code: number } {
   const { weak_distance: weakDistance, max_distance: maxDistance } = loadConfig().semantic
@@ -91,7 +94,7 @@ export function runSemanticDistances(opts: { all?: boolean }): { text: string; c
   const rows = (
     opts.all === true
       ? db.prepare('SELECT closest_distance FROM semantic_queries').all()
-      : db.prepare('SELECT closest_distance FROM semantic_queries WHERE project_hash = ?').all(projectHash(resolveProjectRoot({ project: process.cwd() })))
+      : db.prepare(SEMANTIC_DISTANCES_PROJECT_SQL).all(projectHash(resolveProjectRoot({ project: process.cwd() })))
   ) as SemanticQueryRow[]
   const scope = opts.all === true ? 'all projects' : 'this project'
   return { text: formatDistanceReport(summarizeDistances(rows, weakDistance), { weakDistance, maxDistance }, scope), code: 0 }

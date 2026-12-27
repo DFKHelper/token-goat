@@ -212,7 +212,8 @@ describe('PreCompact adaptive manifest budget (real relay dispatch + real git st
     saveConfig(wide)
     invalidateConfigCache()
     const full = buildManifest(sid)
-    const firstRowEnd = full.indexOf('\n', full.indexOf('- /tg-budget/e0.ts'))
+    // The edited rows come newest first, and edits made within one millisecond tie, so the first row is whichever file prints first, not a named one.
+    const firstRowEnd = full.indexOf('\n', full.indexOf('- /tg-budget/e'))
     expect(firstRowEnd, 'the seeded rows must render, or this asserts nothing').toBeGreaterThan(0)
 
     const narrow = defaultConfig()

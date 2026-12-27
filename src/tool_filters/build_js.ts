@@ -135,6 +135,8 @@ const TURBO_SCOPE_RE = /^• Packages in scope:/
 const TURBO_RUNNING_RE = /^• Running /
 // The token splits at its first colon after the first character, so the halves cannot trade colons back and forth: the same tokens and the same group as `\S+:\S+`, in linear time.
 const TURBO_TASK_LINE_RE = /^(\S[^\s:]*:\S+)\s+(?:cache (?:miss|hit)|building)/
+// A body line's task token is the same `<package>:<task>:` that TURBO_TASK_LINE_RE captures, followed by a space or the end of the line
+const TURBO_LINE_PREFIX_RE = /^(\S[^\s:]*:\S+:)(?:\s|$)/
 const TURBO_CACHE_HIT_RE = /cache hit/i
 // turbo right-aligns the run summary's labels on the longest one it prints (ExecutionSummary::print in turborepo's execution.rs), so " Tasks:" and "  Time:" arrive indented beside "Cached:".
 const TURBO_SUMMARY_RE = /^ *(?:Tasks:\s+\d+ successful|Cached:\s+\d+ cached|Time:\s+\d|Summary:\s)|\bFailed\b/i
@@ -194,7 +196,14 @@ export class TurboFilter extends ToolFilter {
         continue
       }
 
-      // Body lines from cache-hit tasks: drop
+      // A prefixed body line belongs to the task named by its prefix, so a cache hit hides only that task's replayed lines and never another task's fresh output
+      const prefix = TURBO_LINE_PREFIX_RE.exec(line)
+      if (prefix) {
+        if (cacheHitTasks.has(prefix[1] ?? '')) continue
+        kept.push(line)
+        continue
+      }
+      // Unprefixed body lines (grouped output) follow the task that printed the last header
       if (inCacheHitTask) continue
 
       kept.push(line)
