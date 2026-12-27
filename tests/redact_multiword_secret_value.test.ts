@@ -11,6 +11,24 @@ import { redactKeyedValue, redactReadText } from '../src/fence_cap.js'
 const PLACEHOLDER = '[REDACTED:generic_secret_assignment]'
 const LEAK = ['bravo', 'charlie-pw']
 
+describe('redactKeyedValue under a key that is no secret name', () => {
+  // Provenance: HAND-DERIVED; the token is built at run time from parts, the expected text is the sentence with only the token swapped.
+  const token = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('')
+
+  it('masks the token and keeps the rest of the text readable', () => {
+    const out = redactKeyedValue('note', `${token} is expired, use the vault`)
+    expect(out).not.toContain(token)
+    expect(out).toContain('is expired, use the vault')
+    expect(out).toContain('[REDACTED:')
+  })
+
+  it('still masks the whole value when the key is a secret name', () => {
+    const out = redactKeyedValue('password', `${token} is expired, use the vault`)
+    expect(out).not.toContain(token)
+    expect(out).not.toContain('expired')
+  })
+})
+
 describe('redactKeyedValue masks a multi-word secret whole', () => {
   it('replaces the whole leaf when the key-anchored match covers its start', () => {
     expect(redactKeyedValue('password', 'alpha bravo charlie-pw')).toBe(PLACEHOLDER)

@@ -58,8 +58,11 @@ const TYPED_ASSIGNMENT_HEAD =
   String.raw`${SECRET_KEY_NAME}[ \t]{0,8}:[ \t]{0,8}&?(?:'[a-z]{1,8}[ \t]{1,4})?(?:mut[ \t]{1,4})?` +
   String.raw`[A-Za-z_][\w.]{0,40}(?:<[\w, ]{0,32}>)?(?:\[\])?[ \t]{0,8}=[ \t]{0,8}`
 
+/** A typed value that is only a no-value word (None, null, nil, undefined, true, false), not a prefix of a longer value. */
+const NO_VALUE_WORD = String.raw`(?:None|null|nil|undefined|true|false)(?![^\s\\&;#,:'"\[\]{}])`
+
 /** An unquoted value after a typed declaration, judged like an untyped assignment: a call or index chain is left to the code-line check. */
-const TYPED_UNQUOTED_VALUE = String.raw`(?<=${TYPED_ASSIGNMENT_HEAD})(?![=>"'])(?!${SOURCE_EXPRESSION})${UNQUOTED_VALUE}`
+const TYPED_UNQUOTED_VALUE = String.raw`(?<=${TYPED_ASSIGNMENT_HEAD})(?![=>"'])(?!${NO_VALUE_WORD})(?!${SOURCE_EXPRESSION})${UNQUOTED_VALUE}`
 
 /** A quoted literal after a typed declaration, hidden to the closing quote. */
 const typedQuotedValue = (quote: string): string =>

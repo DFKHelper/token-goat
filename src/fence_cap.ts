@@ -76,6 +76,8 @@ export function redactKeyedValue(key: string, leaf: string): string {
   const value = redacted.slice(prefix.length)
   // The key-anchored match hides one word; the leaf is exactly the value, so a placeholder that opens it covers the rest of it too.
   const opening = LEADING_PLACEHOLDER.exec(value)?.[0]
+  // Under a key no rule names, a placeholder that opens the leaf came from the token itself, so only the token is hidden.
+  if (opening !== undefined && !leaf.startsWith('[REDACTED:') && redactReadText(`${prefix}plainword`) === `${prefix}plainword`) return redactReadText(leaf)
   return opening !== undefined && value.length > opening.length && !leaf.startsWith('[REDACTED:') ? opening : value
 }
 
