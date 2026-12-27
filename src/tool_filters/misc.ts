@@ -67,7 +67,8 @@ const CY_SEPARATOR_RE = /^\s*[─=]{30,}\s*$/
 const CY_RUN_START_RE = /^\s*\(Run Starting\)\s*$/
 const CY_RESULTS_RE = /^\s*\(Results\)\s*$/
 const CY_VIDEO_RE = /^\s*\(Video\)\s*$/
-const CY_RUN_FINISH_RE = /^\s*\(Run Finished\)\s*$/
+const CY_SPEC_START_RE = /^\s*Running:\s/
+const CY_RUN_FINISH_RE =/^\s*\(Run Finished\)\s*$/
 const CY_BOX_TOP_RE = /^\s*┌[─]+┐\s*$/
 const CY_BOX_BOTTOM_RE = /^\s*└[─]+┘\s*$/
 const CY_PASS_TEST_RE = /^\s+[✓✔]\s+\S/
@@ -106,10 +107,14 @@ export class CypressFilter extends ToolFilter {
       if (state === 'IN_SUMMARY') { kept.push(line); continue }
 
       if (state === 'IN_VIDEO') {
-        if (CY_RUN_FINISH_RE.test(s)) { state = 'IN_SUMMARY'; kept.push(line) }
-        else if (s.toLowerCase().includes('error')) { kept.push(line) }
-        else { nVideo++ }
-        continue
+        if (CY_RUN_FINISH_RE.test(s)) { state = 'IN_SUMMARY'; kept.push(line); continue }
+        // A later spec starts at its `Running:` header: leave the video state and let the NORMAL rules below keep that spec's failures
+        if (CY_SPEC_START_RE.test(s)) state = 'NORMAL'
+        else {
+          if (s.toLowerCase().includes('error')) kept.push(line)
+          else nVideo++
+          continue
+        }
       }
 
       if (state === 'IN_BOX') {

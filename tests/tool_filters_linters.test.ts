@@ -323,10 +323,12 @@ describe('ESLintFilter', () => {
     expect(result.text).toContain('0 problems')
   })
 
-  it('fast path: returns fallback label when exit code is 0 and no summary line', () => {
-    // ESLint sometimes emits nothing on clean exit; the filter returns "ESLint: no errors"
-    const result = eslintFilter.apply('some diagnostic output', '', 0, ['eslint', 'src/'])
-    expect(result.text).toMatch(/ESLint/i)
+  // PROVENANCE CAPTURE: the first lines of `npx eslint --print-config src/a.ts` (eslint v10.15.0, exit 0) run in this repository on 2026-12-26.
+  it('keeps what eslint printed on exit 0 with no summary, such as --print-config', () => {
+    const config = '{\n  "linterOptions": {\n    "reportUnusedDisableDirectives": 1\n  },\n  "rules": {\n    "constructor-super": [\n      0\n    ],\n    "for-direction": [\n      2\n    ]\n  }\n}\n'
+    const result = eslintFilter.apply(config, '', 0, ['npx', 'eslint', '--print-config', 'src/a.ts'])
+    expect(result.text).not.toMatch(/no errors/i)
+    for (const needle of ['"linterOptions"', '"reportUnusedDisableDirectives": 1', '"constructor-super"', '"for-direction"']) expect(result.text).toContain(needle)
   })
 
   // Regression: ESLint exits 0 whenever there are no *errors*, even when warnings were emitted (unless --max-warnings is set). The clean-exit fast path used to blindly search for a "✖ N problems" summary line and fall back to a blanket "ESLint: no errors" otherwise -- silently discarding real warning lines whenever the output has no stylish-style summary footer (e.g. --format unix, or a summary line the caller stripped).

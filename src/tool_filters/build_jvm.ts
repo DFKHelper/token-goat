@@ -182,12 +182,18 @@ export class MavenFilter extends ToolFilter {
     const merged = this.combineOutput(stdout, stderr)
     const lines = merged.split('\n')
 
-    // On failure: extract ERROR lines and return last 20 + errors
+    // On failure keep every line that is not [INFO] in order (exceptions, frames, Caused by), plus the [INFO] test summary and build result, and drop only [INFO] noise
     if (exitCode !== 0) {
-      const errorLines = lines.filter(l => l.startsWith('[ERROR]'))
-      const tail = lines.slice(-20)
-      const combined = [...tail, ...errorLines.filter(l => !tail.includes(l))]
-      return this.finalize(combined)
+      const kept: string[] = []
+      let droppedInfo = 0
+      for (const line of lines) {
+        if (!line.startsWith('[INFO]') || MAVEN_TEST_SUMMARY_RE.test(line) || MAVEN_BUILD_RESULT_RE.test(line)) kept.push(line)
+        else droppedInfo++
+      }
+      const notes: string[] = []
+      maybeNote(notes, droppedInfo, `dropped ${droppedInfo} [INFO] lines`)
+      this.emitNotes(kept, notes)
+      return this.finalize(kept)
     }
 
     const posArgs = positionalArgs(argv.slice(1))

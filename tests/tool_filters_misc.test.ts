@@ -191,6 +191,41 @@ describe('CypressFilter compression', () => {
     // The failing test itself must survive
     expect(out).toContain('rejects invalid credentials')
   })
+
+  // PROVENANCE FORMAT-DERIVED: the per-spec order (Results box, then (Video) section, then the next `Running:` header, `(Run Finished)` only once at the end) follows the Cypress run reporter described at https://docs.cypress.io/app/guides/cypress-app ; no cypress binary is installed here, so this is not a capture. Test names are made up.
+  it('with video on, leaves the video section at the next Running line so a later spec keeps its failures', () => {
+    const stdout = [
+      '  Running:  one.cy.js                                                (1 of 2)',
+      '  1 passing',
+      '  (Results)',
+      '',
+      '  ┌─────────────┐',
+      '  │ Tests: 1    │',
+      '  └─────────────┘',
+      '  (Video)',
+      '  -  Started processing:  Compressing to 32 CRF',
+      '  -  Finished processing: /tmp/videos/one.cy.js.mp4 (3 seconds)',
+      '  Running:  two.cy.js                                                (2 of 2)',
+      '  0 passing',
+      '  1 failing',
+      '  1) checkout rejects an empty cart:',
+      '     AssertionError: expected 0 to equal 1',
+      '      at Context.eval (cypress/e2e/two.cy.js:12:5)',
+      '  (Results)',
+      '',
+      '  ┌─────────────┐',
+      '  │ Tests: 1    │',
+      '  └─────────────┘',
+      '  (Video)',
+      '  -  Started processing:  Compressing to 32 CRF',
+      '  (Run Finished)',
+      '  Spec  Tests  Passing  Failing',
+      '  x  two.cy.js  1  0  1',
+    ].join('\n')
+    const out = apply(cypressFilter, stdout, ['cypress', 'run'], { exitCode: 1 })
+    for (const needle of ['Running:  two.cy.js', '1 failing', '1) checkout rejects an empty cart', 'AssertionError: expected 0 to equal 1', 'two.cy.js:12:5']) expect(out, needle).toContain(needle)
+    expect(out).toContain('Running:  one.cy.js')
+  })
 })
 
 // --------------------------------------------------------------------------- PsqlFilter ---------------------------------------------------------------------------

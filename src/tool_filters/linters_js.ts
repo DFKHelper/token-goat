@@ -302,7 +302,9 @@ class ESLintFilter extends ToolFilter {
     // Fast path: truly clean exit -- zero problems, not just zero errors. ESLint exits 0 whenever there are no *errors*, even when warnings were emitted (unless --max-warnings is set), so exitCode alone can't tell "nothing to report" from "warnings only". Only take the elide-everything shortcut when no line looks like an actual issue (stylish, compact, or unix format); otherwise fall through to the same grouping logic used for a non-zero exit so warning text is never silently dropped.
     if (exitCode === 0 && !lines.some((ln) => _eslintIssueSeverity(ln) !== null)) {
       const summary = lines.find((ln) => _ESLINT_SUMMARY_RE.test(ln.trim()))
-      return summary ?? 'ESLint: no errors'
+      if (summary !== undefined) return summary
+      // Text with no issue line and no summary (`--print-config`, `--version`) is the answer itself, so it is kept; the label is for nothing printed at all
+      return merged.trim() === '' ? 'ESLint: no errors' : merged.replace(/\n+$/, '')
     }
 
     // Every top-level line is either a passthrough (prelude, blank separator between stanzas, or the trailing summary) or a completed file stanza. Recording that structure instead of flattening straight to text lets the renderer below reflow a stanza three different ways -- verbatim, error-capped, or collapsed to one line -- without re-parsing, and lets a file's header survive even when its body doesn't.
