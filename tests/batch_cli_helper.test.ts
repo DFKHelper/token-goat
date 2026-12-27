@@ -280,7 +280,7 @@ describe('batch client cleanup', () => {
   it('stops cleanly when no server was ever started, and again after it was stopped', async () => {
     const client = standIn()
     await client.stop()
-    await client.run(['echo', 'x'])
+    expect(await client.run(['echo', 'x']), 'a run after a stop starts a fresh server and answers').toEqual({ status: 0, stdout: 'x', stderr: '' })
     await client.stop()
     await client.stop()
   })

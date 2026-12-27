@@ -8,6 +8,8 @@ describe('python syntax check reads UTF-8 source (Case 5)', () => {
   })
 
   it('still reports a genuinely broken file, so the interpreter ran', () => {
-    expect(findSyntaxError('/scratch/case5_broken.py', 'caf\u00e9 = = 1\n')).not.toBeNull()
+    const issue = findSyntaxError('/scratch/case5_broken.py', 'caf\u00e9 = = 1\n')
+    expect(issue).not.toBeNull()
+    expect(issue?.line, 'the error is on the only line of the file').toBe(1)
   })
 })

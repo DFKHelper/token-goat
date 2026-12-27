@@ -79,7 +79,7 @@ describe('embedding stores only the bytes the recorded sha describes', () => {
 
     await indexFileEmbeddings(file, dbPath, sha ?? undefined)
 
-    expect(getFileEntry(file, dbPath)?.embedSha).toBeTruthy()
+    expect(getFileEntry(file, dbPath)?.embedSha).toBe(sha)
   })
 })
 

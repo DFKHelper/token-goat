@@ -49,7 +49,11 @@ function configFile(text: string): string {
 
 describe.each(SURFACES)('the $name read-back', (surface) => {
   it('finds the entry token-goat wrote', () => {
-    expect(surface.read(configFile(JSON.stringify({ [surface.rootKey]: { 'token-goat': surface.ours() } })))).not.toBeNull()
+    const found = surface.read(configFile(JSON.stringify({ [surface.rootKey]: { 'token-goat': surface.ours() } })))
+    const wrote = surface.ours() as { command: string }
+    expect(found).not.toBeNull()
+    // VS Code's read-back is reduced to true; the others hand back the entry this host wrote.
+    expect(found === true ? wrote.command : (found as { command: string }).command).toBe(wrote.command)
   })
 
   it('does not count a token-goat entry token-goat did not write', () => {

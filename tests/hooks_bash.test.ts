@@ -281,6 +281,7 @@ describe('postBashHandler', () => {
     const simpleHash = fingerprintContent('cargo build').slice(0, 16)
     const id = getBashOutputId(simpleHash)
     expect(id).not.toBeNull()
+    expect(getBashOutput(id!)?.command, 'the mapped id resolves to the stored entry for this command').toBe('cargo build')
   })
 
   it('records the real exit code, not a hardcoded 0, when caching a failed build command (BASH-EXITCODE-0-HARDCODED regression)', async () => {
@@ -316,7 +317,9 @@ describe('postBashHandler', () => {
 
     const { fingerprintContent } = await import('../src/fingerprint.js')
     const simpleHash = fingerprintContent('codex review prompt.md').slice(0, 16)
-    expect(getBashOutputId(simpleHash)).not.toBeNull()
+    const id = getBashOutputId(simpleHash)
+    expect(id).not.toBeNull()
+    expect(getBashOutput(id!)?.command, 'the mapped id resolves to the stored entry for this command').toBe('codex review prompt.md')
   })
 
   it('stores glm.sh AI inference output', async () => {
@@ -326,7 +329,9 @@ describe('postBashHandler', () => {
 
     const { fingerprintContent } = await import('../src/fingerprint.js')
     const simpleHash = fingerprintContent('~/.claude/bin/glm.sh /tmp/prompt.txt').slice(0, 16)
-    expect(getBashOutputId(simpleHash)).not.toBeNull()
+    const id = getBashOutputId(simpleHash)
+    expect(id).not.toBeNull()
+    expect(getBashOutput(id!)?.command, 'the mapped id resolves to the stored entry for this command').toBe('~/.claude/bin/glm.sh /tmp/prompt.txt')
   })
 
   it('handles tool_response as object with output field', async () => {
@@ -347,7 +352,9 @@ describe('postBashHandler', () => {
 
     const { fingerprintContent } = await import('../src/fingerprint.js')
     const simpleHash = fingerprintContent('pytest tests/').slice(0, 16)
-    expect(getBashOutputId(simpleHash)).not.toBeNull()
+    const id = getBashOutputId(simpleHash)
+    expect(id).not.toBeNull()
+    expect(getBashOutput(id!)?.output, 'the stored entry carries the output read from tool_response.output').toBe(largeOutput)
   })
 
   it('caches output for cd-prefixed tsc command and fires recall on repeat', async () => {
@@ -4178,7 +4185,9 @@ describe('postBashHandler — escaped quote next to a real pipe does not desync 
 
     const { fingerprintContent } = await import('../src/fingerprint.js')
     const correctHash = fingerprintContent('pytest -k "value | other"').slice(0, 16)
-    expect(getBashOutputId(correctHash)).not.toBeNull()
+    const id = getBashOutputId(correctHash)
+    expect(id).not.toBeNull()
+    expect(getBashOutput(id!)?.command, 'the mapped id resolves to the stored entry for the command').toBe(cmd)
   })
 })
 

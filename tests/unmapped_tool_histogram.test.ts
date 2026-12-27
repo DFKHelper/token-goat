@@ -116,6 +116,7 @@ describe('unrecognized tool-name histogram', () => {
     await dispatch('tgtest_follows_matcher')
 
     expect(rowFor('tgtest_follows_matcher')).toBeDefined()
+    expect(rowFor('tgtest_follows_matcher')?.hits, 'one dispatch recorded once').toBe(1)
   })
 })
 

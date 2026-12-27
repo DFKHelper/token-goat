@@ -384,7 +384,7 @@ describe('index_reader round-trips inserted rows', () => {
       const db = getDb(dbPath)
       db.prepare('INSERT INTO files (path, sha, mtime, language, indexed_at) VALUES (?, ?, ?, ?, ?)')
         .run('c:/proj/src/worker.ts', 'abc', 123, 'typescript', 456)
-      expect(getFileEntry('c:/proj/src/Worker.ts', dbPath)).not.toBeNull()
+      expect(getFileEntry('c:/proj/src/Worker.ts', dbPath)).toMatchObject({ filePath: 'c:/proj/src/worker.ts', sha: 'abc' })
     })
 
     it('control: case-sensitive FS still distinguishes casing', () => {

@@ -499,6 +499,7 @@ describe('prepush pushed ref parsing', () => {
     ['a non-hex sha', `refs/heads/a ${'g'.repeat(40)} refs/heads/a ${REMOTE}\n`],
   ])('rejects %s', (_name, text) => {
     expect(parsePushRefs(text).bad).not.toBeNull()
+    expect(parsePushRefs(text).bad, 'bad names the offending input line').toBe(text.trim())
   })
 
   it('accepts CRLF line ends and a 64-digit object name', () => {

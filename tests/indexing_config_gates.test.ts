@@ -161,7 +161,7 @@ describe('indexing.skip_files', () => {
 
     await cmdIndex(TMP, {walk: true, dbPath})
 
-    expect(getFileEntry(resolveIndexPath(path.join(TMP, 'coverage.json')), dbPath)).not.toBeNull()
+    expect(getFileEntry(resolveIndexPath(path.join(TMP, 'coverage.json')), dbPath)?.filePath).toBe(resolveIndexPath(path.join(TMP, 'coverage.json')))
   })
 
   it('excludes a custom generated-file basename the default list never covered (opt-in for a project-specific artifact)', async () => {

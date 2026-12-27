@@ -1135,7 +1135,11 @@ describe('a config file written with a byte-order mark', () => {
 
     loadConfig()
 
-    expect(getLastConfigParseError()).not.toBeNull()
+    const err = getLastConfigParseError()
+    expect(err).not.toBeNull()
+    // The error names the real defect (the unclosed table header), not the byte-order mark.
+    expect(err).toMatch(/hints|line 1|\[/i)
+    expect(err).not.toContain('\uFEFF')
   })
 })
 

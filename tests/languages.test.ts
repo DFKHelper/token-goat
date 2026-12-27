@@ -3103,7 +3103,7 @@ end
 end
 `
     const { symbols } = extractLua(content, 'module.lua')
-    expect(symbols.find((s) => s.name === 'func')).toBeDefined()
+    expect(symbols.find((s) => s.name === 'func')).toMatchObject({ name: 'func', kind: 'function', lineStart: 1 })
   })
 
   it('indexes a colon-defined method under its own name, not the whole receiver path', () => {

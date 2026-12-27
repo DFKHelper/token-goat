@@ -163,13 +163,16 @@ describe('deciding the disclosure guard failed', () => {
 
   it('still says something when the run failed without producing a line the filter matches', () => {
     // The real defect: the summary was the filtered lines and nothing else, so a run that died before reporting returned '', and the caller reads a falsy return as the guard having accepted the lock file. Asserting non-empty rather than on exact wording, since the wording is not the contract.
-    for (const error of [
-      { status: 7, stdout: '', stderr: 'Error: cannot find module vitest.config.ts\n' },
-      { status: 137, stdout: '', stderr: '' },
-      { status: undefined, stdout: undefined, stderr: undefined },
-      {},
-    ]) {
-      expect(summarizeGuardFailure(error), JSON.stringify(error)).toBeTruthy()
+    const cases: Array<[object, string]> = [
+      [{ status: 7, stdout: '', stderr: 'Error: cannot find module vitest.config.ts\n' }, 'cannot find module vitest.config.ts'],
+      [{ status: 137, stdout: '', stderr: '' }, '137'],
+      [{ status: undefined, stdout: undefined, stderr: undefined }, ''],
+      [{}, ''],
+    ]
+    for (const [error, needle] of cases) {
+      const summary = summarizeGuardFailure(error)
+      expect(summary, JSON.stringify(error)).toBeTruthy()
+      expect(summary, JSON.stringify(error)).toContain(needle)
     }
   })
 

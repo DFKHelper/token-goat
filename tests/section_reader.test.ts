@@ -487,6 +487,8 @@ describe('extractSection — normalized heading matching', () => {
   it('matches heading with em-dash when queried with a hyphen', () => {
     const result = extractSection(MD_DASHES, 'Section Index - load on demand')
     expect(result).not.toBeNull()
+    expect(result?.content).toContain('content here')
+    expect(result?.content).not.toContain('matrix content')
   })
 
   it('matches heading with trailing parenthetical when queried without it', () => {

@@ -37,9 +37,11 @@ describe('bridge verification provenance', () => {
   it('carries the level through --json instead of dropping it at the serializer', () => {
     // The serializer builds a fresh object with a fixed key list. Two shipped defects in this repo came from exactly that shape: the field exists, the builder does not list it, the feature is dead downstream and nothing fails.
     const json = bridgesStatusToJson()
-    for (const row of json) {
-      expect(row.verification, row.harness).toBeTruthy()
-      expect(row.verificationNote, row.harness).toBeTruthy()
+    expect(json.length).toBe(BRIDGE_CAPABILITY_MATRIX.length)
+    for (const row of BRIDGE_CAPABILITY_MATRIX) {
+      const out = json.find((j) => j.harness === row.harness)
+      expect(out?.verification, row.harness).toBe(row.verification)
+      expect(out?.verificationNote, row.harness).toBe(row.verificationNote)
     }
   })
 
