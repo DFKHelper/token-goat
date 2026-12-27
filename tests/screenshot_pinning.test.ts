@@ -319,12 +319,95 @@ describe('takeScreenshot connected-address check', () => {
     vi.stubGlobal('DOMException', class extends Error {})
     try {
       state.initScripts[0]![0]!()
-      expect('serviceWorker' in new FakeNavigator()).toBe(false)
-      const Socket = fakeWindow['WebSocket'] as new (url: string) => unknown
-      expect(() => new Socket('ws://169.254.169.254/')).toThrow()
+      await expect((new FakeNavigator() as unknown as { serviceWorker: { register: () => Promise<unknown> } }).serviceWorker.register()).rejects.toBeInstanceOf(Error)
+      expect(fakeWindow['WebSocket']).toBeTypeOf('function')
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  // HAND-DERIVED from the WHATWG WebSocket interface (constants, readyState, error then close 1006 for a failed connection); a page script that opens a socket at start must not stop.
+  describe('withdrawn sockets and workers stay inert instead of throwing', () => {
+    type Stub = new (url: string) => {
+      readyState: number
+      url: string
+      onerror: unknown
+      send: (d: string) => void
+      close: () => void
+      addEventListener: (t: string, f: (e: { type: string; code?: number }) => void) => void
+    }
+    async function initWindow(): Promise<{ win: Record<string, unknown>; nav: Record<string, unknown> }> {
+      const dir = makeTmpDir()
+      state.dns.set('first.example', ['93.184.216.34'])
+      state.responses[0] = [{ url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' }]
+      await takeScreenshot('https://first.example/p', path.join(dir, 'a.png'), { executablePath: fakeChrome(dir) })
+      class FakeNavigator {}
+      Object.defineProperty(FakeNavigator.prototype, 'serviceWorker', { value: {}, configurable: true })
+      const win: Record<string, unknown> = {}
+      vi.stubGlobal('window', win)
+      vi.stubGlobal('Navigator', FakeNavigator)
+      vi.stubGlobal('DOMException', class extends Error {})
+      state.initScripts[0]![0]!()
+      return { win, nav: new FakeNavigator() as unknown as Record<string, unknown> }
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('hands a page a socket that opens nothing and reports error then close 1006 in a later task', async () => {
+      const { win } = await initWindow()
+      const Socket = win['WebSocket'] as Stub & Record<string, number>
+      expect([Socket['CONNECTING'], Socket['OPEN'], Socket['CLOSING'], Socket['CLOSED']]).toEqual([0, 1, 2, 3])
+      let socket!: InstanceType<Stub>
+      expect(() => {
+        socket = new Socket('ws://169.254.169.254/')
+      }).not.toThrow()
+      const seen: string[] = []
+      let code: number | undefined
+      const closed = new Promise<void>((resolve) => {
+        socket.addEventListener('error', (e) => seen.push(e.type))
+        socket.addEventListener('close', (e) => {
+          seen.push(e.type)
+          code = e.code
+          resolve()
+        })
+      })
+      expect(seen).toEqual([])
+      expect(() => socket.send('x')).not.toThrow()
+      expect(() => socket.close()).not.toThrow()
+      expect(socket.url).toBe('ws://169.254.169.254/')
+      await closed
+      expect(seen).toEqual(['error', 'close'])
+      expect(code).toBe(1006)
+      expect(socket.readyState).toBe(3)
+    })
+
+    it.each(['Worker', 'SharedWorker'])('replaces %s with a stub that opens nothing and fires error later', async (name) => {
+      const { win } = await initWindow()
+      const Ctor = win[name] as new (url: string) => {
+        addEventListener: (t: string, f: (e: { type: string }) => void) => void
+        postMessage: (m: unknown) => void
+        terminate?: () => void
+      }
+      let worker!: InstanceType<typeof Ctor>
+      expect(() => {
+        worker = new Ctor('blob:https://first.example/abc')
+      }).not.toThrow()
+      const fired = new Promise<string>((resolve) => worker.addEventListener('error', (e) => resolve(e.type)))
+      expect(() => worker.postMessage(1)).not.toThrow()
+      await expect(fired).resolves.toBe('error')
+    })
+
+    it('makes navigator.serviceWorker.register reject rather than throw', async () => {
+      const { nav } = await initWindow()
+      const sw = nav['serviceWorker'] as { register: (u: string) => Promise<unknown> }
+      let pending!: Promise<unknown>
+      expect(() => {
+        pending = sw.register('/sw.js')
+      }).not.toThrow()
+      await expect(pending).rejects.toBeInstanceOf(Error)
+    })
   })
 
   it('leaves the popup blocker and sockets alone when the private-target block is opted out', async () => {
