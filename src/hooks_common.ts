@@ -21,6 +21,21 @@ export function getToolInput(event: HookEvent): Record<string, unknown> {
   return event.toolInput
 }
 
+/** The folder a search names: `path`, else Copilot CLI's plural `paths` (a string, or a list of strings joined by a newline so two lists of folders never share a key); undefined when none is named. */
+export function searchFolderArgument(toolInput: Record<string, unknown>): string | undefined {
+  const named = searchFolderList(toolInput)
+  return named.length > 0 ? named.join('\n') : undefined
+}
+
+/** Every folder a search names, in order: `path`, else `paths` as a string or a list of strings. */
+export function searchFolderList(toolInput: Record<string, unknown>): string[] {
+  const single = toolInput['path']
+  if (typeof single === 'string') return [single]
+  const plural = toolInput['paths']
+  if (typeof plural === 'string') return [plural]
+  return Array.isArray(plural) ? plural.filter((p): p is string => typeof p === 'string') : []
+}
+
 /** Extract the edited/read file path from the tool input. Checks `file_path` first (Read/Edit/Write and most other tools), then falls back to `notebook_path` (NotebookEdit's actual tool-input key) when `file_path` is absent. Returns the string value when present and non-empty, otherwise `undefined`. A non-string value (malformed payload) is treated as absent rather than coerced. A relative path is resolved against the payload's `cwd` ({@link resolveEventPath}). */
 export function getFilePath(event: HookEvent): string | undefined {
   const value = event.toolInput['file_path']

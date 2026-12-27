@@ -3,7 +3,7 @@ import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
 import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
-import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers } from './hooks_common.js'
+import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, getCwd, getToolInput, getToolName, makeDedupHintHandlers, searchFolderArgument, searchFolderList } from './hooks_common.js'
 import { detectHarness } from './bridges/registry.js'
 import { storeBashOutputResultSync } from './bash_output_cache.js'
 import { GLOB_FOLD_MIN_BYTES, foldGlobPaths, globPathsOf } from './glob_fold.js'
@@ -37,8 +37,7 @@ export function isBroadCatchAllGlob(pattern: string, pathArg?: string, cwd?: str
 function globSignature(toolInput: Record<string, unknown>): string | null {
   const pattern = toolInput['pattern']
   if (typeof pattern !== 'string' || pattern === '') return null
-  const path = typeof toolInput['path'] === 'string' ? toolInput['path'] : ''
-  return JSON.stringify([pattern, path])
+  return JSON.stringify([pattern, searchFolderArgument(toolInput) ?? ''])
 }
 
 const { post: recordGlobResult, pre: preGlobDedupHandler } = makeDedupHintHandlers({
@@ -99,16 +98,11 @@ function preGlobHandler(event: HookEvent): HookOutput {
     if (getToolName(event) !== 'Glob') return passOutput()
     const toolInput = getToolInput(event)
     const pattern = typeof toolInput['pattern'] === 'string' ? toolInput['pattern'] : ''
-    const pathArg =
-      typeof toolInput['path'] === 'string'
-        ? toolInput['path']
-        : typeof toolInput['paths'] === 'string'
-          ? toolInput['paths']
-          : Array.isArray(toolInput['paths']) && toolInput['paths'].length === 1 && typeof toolInput['paths'][0] === 'string'
-            ? toolInput['paths'][0]
-            : undefined
+    const folders = searchFolderList(toolInput)
+    // A list of folders is broad only when every folder in it is.
+    const broad = (folders.length > 0 ? folders : [undefined]).every((pathArg) => isBroadCatchAllGlob(pattern, pathArg, getCwd(event)))
 
-    if (pattern && isBroadCatchAllGlob(pattern, pathArg, getCwd(event))) {
+    if (pattern && broad) {
       recordStat('session_hint', 0, 0)
       return contextOutput(
         'Broad recursive glob pattern ' +

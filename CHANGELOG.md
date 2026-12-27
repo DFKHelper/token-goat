@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- On Copilot CLI, the subagent receipt now looks up a subagent's recorded checks and edits under its own id, and no longer says it recorded no edit when nothing is stored under that id; a report that claims a change with a stored record that shows no edit on a clean tree is still flagged.
+- On Copilot CLI, a grep or glob that names its folder as `paths` (a string or a list) is now told apart from the same search in another folder, and a broad glob over a list of named folders gets no whole-tree warning; a list holding only `.` or the project root, or no folder at all, is still warned.
 - A compaction now resets only the agent that compacted: a subagent's compaction no longer makes the main thread and its sibling subagents treat their earlier reads as lost, while a main-thread compaction still resets every agent, and a host that sends no agent id behaves as before.
 - A subagent's compaction manifest now lists only that subagent's own edits and reads, not the whole session's; the main thread's manifest still merges every agent's.
 - When a Bash rewrite is cut at the 20,000-byte cap, its note now names the stored id of the full current output instead of a pointer that did not exist, and only the lines that were sent count as served; a rewrite is no longer sent cut when the original would have fit whole. Output over the cap is still clipped.

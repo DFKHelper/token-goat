@@ -14,7 +14,7 @@ import { claimsOwnChange } from './change_claim.js'
 import { findingsOfGitResult, type GitFindings } from './git_hint.js'
 import { claimsCommittedChange } from './hooks_session.js'
 import { redactSecrets } from './secret_redact.js'
-import { sessionSidecarPath } from './session_store.js'
+import { readSessionStateFile, sessionSidecarPath } from './session_store.js'
 import { recordStat } from './stats.js'
 import type { GitResult, HookOutput } from './types.js'
 import { atomicWriteText, ensureDirSync, gitTimeoutMs, isWithinQuietHours, runGitAsyncLazy, withFileLock } from './util.js'
@@ -118,8 +118,12 @@ export async function checkChangeClaim(report: string, cwd: string | null, stop?
 export async function receiptForStoppedAgent(event: HookEvent, redactedReport: string): Promise<string | null> {
   const config = loadConfig().hints
   if (!config.agent_receipt || isWithinQuietHours(config.quiet_hours)) return null
-  const state = evaluateVerification(sessionStateKey(event))
-  const claim = state.editedAnyFile ? 'clear' : await checkChangeClaim(redactedReport, getCwd(event) || null, event)
+  // Copilot CLI runs a child under its own session id, which its stop event carries as agentId; no event writes the parent:agent:child key there.
+  const copilot = getHarnessName() === 'copilot_cli' && event.agentId !== undefined
+  const key = copilot ? (event.agentId as string) : sessionStateKey(event)
+  const state = evaluateVerification(key)
+  // A key with no stored state says nothing about edits, so "recorded no edit" would be a guess.
+  const claim = state.editedAnyFile || (copilot && readSessionStateFile(key) === null) ? 'clear' : await checkChangeClaim(redactedReport, getCwd(event) || null, event)
   const lines = receiptLines(state, claim === 'lacks', claim === 'unchecked')
   return lines.length === 0 ? null : lines.join('\n')
 }
