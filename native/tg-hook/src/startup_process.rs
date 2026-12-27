@@ -13,7 +13,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
@@ -200,6 +200,36 @@ impl Child {
     }
 }
 
+/// The environment a woken worker runs in: the 640 MB old-space limit set through NODE_OPTIONS (the command line stays the one worker stop and doctor recognise), unless one is already named.
+/// Mirrors src/resident_process.ts::withResidentHeapCap: TG_SYNTHETIC_HEAP_CAP marks the limit as ours and TG_ORIG_NODE_OPTIONS keeps the caller's value for the worker to restore.
+fn worker_environment(mut vars: Vec<(OsString, OsString)>) -> Vec<u16> {
+    let is = |key: &OsString, name: &str| key.to_string_lossy().eq_ignore_ascii_case(name);
+    let previous = vars.iter().find(|(key, _)| is(key, "NODE_OPTIONS")).map(|(_, value)| value.clone());
+    if !previous.as_ref().is_some_and(|value| value.to_string_lossy().to_ascii_lowercase().contains("--max-old-space-size")) {
+        vars.retain(|(key, _)| !is(key, "NODE_OPTIONS") && !is(key, "TG_SYNTHETIC_HEAP_CAP") && !is(key, "TG_ORIG_NODE_OPTIONS"));
+        let mut options = previous.clone().unwrap_or_default();
+        if !options.is_empty() {
+            options.push(" ");
+        }
+        options.push("--max-old-space-size=640");
+        vars.push((OsString::from("NODE_OPTIONS"), options));
+        vars.push((OsString::from("TG_SYNTHETIC_HEAP_CAP"), OsString::from("1")));
+        if let Some(original) = previous {
+            vars.push((OsString::from("TG_ORIG_NODE_OPTIONS"), original));
+        }
+    }
+    vars.sort_by_key(|(key, _)| key.to_string_lossy().to_uppercase());
+    let mut block: Vec<u16> = Vec::new();
+    for (key, value) in vars {
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 /// Launch only the existing managed index daemon, from the outermost owner.
 /// No inherited handles: even an unused inherited pipe writer pins client EOF.
 pub fn wake_worker(node: &OsStr, entry: &OsStr) -> io::Result<()> {
@@ -216,11 +246,15 @@ pub fn wake_worker(node: &OsStr, entry: &OsStr) -> io::Result<()> {
     // Pure trusted environment path resolution, never a filesystem probe. Even
     // a duplicate daemon retiring before JS initialization must not pin cwd.
     let cwd: Vec<u16> = std::env::temp_dir().as_os_str().encode_wide().chain(Some(0)).collect();
+    let environment = worker_environment(std::env::vars_os().collect());
     let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
     let mut process = PROCESS_INFORMATION::default();
     // SAFETY: buffers remain live through CreateProcessW; handle inheritance is
     // disabled and argv contains no data taken from the canonical response.
-    if unsafe { CreateProcessW(application.as_ptr(), line.as_mut_ptr(), null(), null(), 0, DETACHED_PROCESS, null(), cwd.as_ptr(), &startup, &mut process) } == 0 {
+    if unsafe {
+        CreateProcessW(application.as_ptr(), line.as_mut_ptr(), null(), null(), 0, DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT, environment.as_ptr().cast(), cwd.as_ptr(), &startup, &mut process)
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     drop(Handle(process.hThread));
@@ -231,6 +265,36 @@ pub fn wake_worker(node: &OsStr, entry: &OsStr) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn environment_text(block: &[u16]) -> Vec<String> {
+        block.split(|unit| *unit == 0).filter(|entry| !entry.is_empty()).map(|entry| String::from_utf16(entry).unwrap()).collect()
+    }
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs.iter().map(|(key, value)| (OsString::from(key), OsString::from(value))).collect()
+    }
+    #[test]
+    fn woken_worker_gets_the_heap_limit_when_node_options_is_unset() {
+        let text = environment_text(&worker_environment(vars(&[("PATH", "p")])));
+        assert!(text.contains(&"NODE_OPTIONS=--max-old-space-size=640".to_string()));
+        assert!(text.contains(&"TG_SYNTHETIC_HEAP_CAP=1".to_string()));
+        assert!(!text.iter().any(|entry| entry.starts_with("TG_ORIG_NODE_OPTIONS=")));
+    }
+    #[test]
+    fn woken_worker_keeps_the_callers_node_options_and_appends_the_limit() {
+        let text = environment_text(&worker_environment(vars(&[("Node_Options", "--no-warnings"), ("TG_ORIG_NODE_OPTIONS", "stale")])));
+        assert!(text.contains(&"NODE_OPTIONS=--no-warnings --max-old-space-size=640".to_string()));
+        assert!(text.contains(&"TG_ORIG_NODE_OPTIONS=--no-warnings".to_string()));
+        assert_eq!(text.iter().filter(|entry| entry.to_uppercase().starts_with("NODE_OPTIONS=")).count(), 1);
+    }
+    #[test]
+    fn woken_worker_leaves_a_named_old_space_limit_alone() {
+        let text = environment_text(&worker_environment(vars(&[("NODE_OPTIONS", "--max-old-space-size=2048")])));
+        assert_eq!(text, vec!["NODE_OPTIONS=--max-old-space-size=2048".to_string()]);
+    }
+    #[test]
+    fn worker_environment_block_ends_with_a_double_nul() {
+        let block = worker_environment(vars(&[("A", "1")]));
+        assert_eq!(&block[block.len() - 2..], &[0, 0]);
+    }
     #[test]
     fn quoting_preserves_unicode_quotes_and_trailing_slashes() {
         assert_eq!(String::from_utf16(&quoted(OsStr::new("a b日本\\\"c\\"))).unwrap(), "\"a b日本\\\\\\\"c\\\\\"");
