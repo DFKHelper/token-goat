@@ -23,6 +23,7 @@ import type { SymbolEntry } from './parser_types.js'
 import { displaySafeJson, toDisplayPath } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { sourceLines } from './source_lines.js'
+import { indexedSourceText } from './indexed_source.js'
 import { resolveProjectRoot } from './project.js'
 import { recordSemanticQuery } from './semantic_distances.js'
 import { assessDenseRelevance, floorEmptiedPhrase, weakMatchPhrase } from './semantic_relevance.js'
@@ -338,7 +339,8 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
           throw err
         }
       })()
-      fileLines.set(p, text === null ? null : sourceLines(text))
+      // A notebook's chunks are cut from the flattened cell source, so compare with that and not the JSON on disk.
+      fileLines.set(p, text === null ? null : sourceLines(indexedSourceText(p, text)))
     }
     return fileLines.get(p) ?? null
   }

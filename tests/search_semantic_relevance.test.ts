@@ -103,6 +103,17 @@ describe('semantic and search read the same relevance decision', () => {
   })
 })
 
+describe("search's semantic channel keeps a notebook hit", () => {
+  // FORMAT-DERIVED: the flattened cell layout is what ipynbToVirtualSource (src/languages/ipynb_idx.ts) returns for this notebook, captured from a run of it.
+  it('keeps a chunk cut from the flattened cell source of an unchanged notebook', async () => {
+    const notebook = { cells: [{ cell_type: 'code', source: ['alpha = 1\n', 'beta = 2\n'] }, { cell_type: 'code', source: 'gamma = 3' }], metadata: { kernelspec: { language: 'python' } }, nbformat: 4 }
+    fs.writeFileSync(path.join(root, 'nb.ipynb'), JSON.stringify(notebook))
+    scan.hits = [{ filePath: path.join(root, 'nb.ipynb'), startLine: 2, endLine: 3, kind: 'chunk', distance: 0.3, text: 'alpha = 1\nbeta = 2' }]
+    const summary = await searchSemanticOnly('alpha beta')
+    expect(summary.results.map((r) => path.basename(r.filePath))).toEqual(['nb.ipynb'])
+  })
+})
+
 describe("search's semantic channel labels a weak page", () => {
   it('notes and flags a channel whose best hit is above semantic.weak_distance', async () => {
     scan.hits = [hit('a.ts', 1, 1.001), hit('b.ts', 1, 1.04)]

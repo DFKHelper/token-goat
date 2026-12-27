@@ -109,6 +109,9 @@ function scanTemplateEnd(content: string, start: number): number {
   const n = content.length
   // Each frame is the open brace count of a hole, or -1 for template text.
   const frames: number[] = [-1]
+  // The last non-blank character of the current hole, which decides whether a `/` opens a regex; -1 at a hole's start.
+  let lastSig = -1
+  let regexGiveUpUntil = -1
   let j = start + 1
   while (j < n) {
     const top = frames.length - 1
@@ -119,12 +122,35 @@ function scanTemplateEnd(content: string, start: number): number {
         frames.pop()
         j++
         if (frames.length === 0) return j
+        lastSig = j - 1
         continue
       } else if (c === '$' && content[j + 1] === '{') {
         frames.push(1)
+        lastSig = -1
         j += 2
       } else j++
       continue
+    }
+    if (c === '/' && content[j + 1] === '/') {
+      const eol = content.indexOf('\n', j)
+      j = eol < 0 ? n : eol
+      continue
+    }
+    if (c === '/' && content[j + 1] === '*') {
+      const close = content.indexOf('*/', j + 2)
+      j = close < 0 ? n : close + 2
+      continue
+    }
+    // The same rule baseline.ts applies to a `/`: a regex literal after an operator or keyword, a division after an operand. A start with no close on its line gives up for the rest of that line, so a run of unclosed starts is scanned once and the scan stays linear.
+    if (c === '/' && j >= regexGiveUpUntil && startsRegexLiteral(content, lastSig)) {
+      const end = regexLiteralEnd(content, j)
+      if (end > 0) {
+        lastSig = end - 1
+        j = end
+        continue
+      }
+      const eol = content.indexOf('\n', j)
+      regexGiveUpUntil = eol < 0 ? n : eol
     }
     if (c === '{') frames[top] = (frames[top] ?? 0) + 1
     else if (c === '}') {
@@ -134,8 +160,10 @@ function scanTemplateEnd(content: string, start: number): number {
       frames.push(-1)
     } else if (c === '"' || c === "'") {
       j = scanQuotedStringEnd(content, j)
+      lastSig = j - 1
       continue
     }
+    if (!/\s/.test(c ?? '')) lastSig = j
     j++
   }
   return n
@@ -143,6 +171,47 @@ function scanTemplateEnd(content: string, start: number): number {
 
 /** Blanks `//` and `/* *\/` JS/TS comments in a single linear scan that copies every quoted-string and backtick template-literal span through untouched, leaving their content intact for callers that still need to read it afterward (e.g. matching an import path inside its quotes). A `"`/`'` string is treated as implicitly closed by a raw newline (a `"`/`'` string can never legally contain one), while a backtick template literal is allowed to span real newlines since it can legitimately do so in JS. */
 /** Scan a `"`/`'`/`` ` ``-quoted string literal starting at `content[start]` (the opening quote) and return the index just past its closing quote. Handles `\`-escapes; a `"`/`'` string (not a backtick template literal) is also implicitly closed by an unescaped newline, since neither can legitimately span one. Returns `content.length` if the string is unterminated. Shared by stripJsComments below (which preserves the matched span verbatim) and sfc_idx.ts's blankJsStringLiterals (which blanks it) -- only the scan itself, not what each caller does with the matched span, was ever identical between the two. */
+/** Keywords after which a `/` opens a regex literal rather than dividing. */
+const REGEX_LEAD_KEYWORDS = new Set(['await', 'case', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw', 'typeof', 'void', 'yield'])
+/** Punctuation after which a `/` opens a regex literal rather than dividing. */
+const REGEX_LEAD_PUNCT = '(,=:[!&|?{};+-*%<>~^'
+
+/** True when a `/` after the significant character at `lastSig` (-1 at file start) opens a regex literal. */
+export function startsRegexLiteral(text: string, lastSig: number): boolean {
+  if (lastSig < 0) return true
+  const c = text.charAt(lastSig)
+  if (REGEX_LEAD_PUNCT.includes(c)) return true
+  if (!/[A-Za-z0-9_$]/.test(c)) return false
+  let start = lastSig
+  while (start > 0 && /[A-Za-z0-9_$]/.test(text.charAt(start - 1))) start--
+  return REGEX_LEAD_KEYWORDS.has(text.slice(start, lastSig + 1))
+}
+
+/** Index just past a regex literal that starts at `start` (its `/`), or -1 when no closing `/` precedes the line end. A slash inside a `[...]` class does not close it. */
+export function regexLiteralEnd(text: string, start: number): number {
+  let inClass = false
+  for (let j = start + 1; j < text.length; j++) {
+    const c = text.charAt(j)
+    if (c === '\n') return -1
+    if (c === '\\') {
+      if (text[j + 1] === '\n') return -1
+      j++
+      continue
+    }
+    if (inClass) {
+      if (c === ']') inClass = false
+      continue
+    }
+    if (c === '[') inClass = true
+    else if (c === '/') {
+      let k = j + 1
+      while (k < text.length && /[A-Za-z]/.test(text.charAt(k))) k++
+      return k
+    }
+  }
+  return -1
+}
+
 export function scanQuotedStringEnd(content: string, start: number): number {
   const quote = content[start]
   const n = content.length

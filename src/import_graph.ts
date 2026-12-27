@@ -97,7 +97,7 @@ export function buildImportGraph(cwd: string): ImportGraph {
     return null
   }
 
-  /** Python: a leading-dot specifier starts in the importing folder (one dot) or a parent of it; an absolute dotted name is tried from the importing file's folder, each parent up to the project root (a script's own folder and the project's source roots are on Python's path), and `src/` under the root. */
+  /** Python: a leading-dot specifier starts in the importing folder (one dot) or a parent of it; an absolute dotted name is tried from the importing file's folder, the project root, and `src/` under the root (see the rule below). */
   const resolvePython = (fromFile: string, spec: string): string | null => {
     const dots = /^\.*/.exec(spec)?.[0].length ?? 0
     const parts = spec.slice(dots).split('.').filter((p) => p !== '')
@@ -108,13 +108,8 @@ export function buildImportGraph(cwd: string): ImportGraph {
       return parts.length === 0 ? probeModule(path.join(base, '__init__')) ?? null : probeModule(path.join(base, ...parts))
     }
     if (parts.length === 0) return null
-    const roots: string[] = []
-    for (let dir = fromDir; ; dir = path.dirname(dir)) {
-      roots.push(dir)
-      if (foldPath(dir) === foldPath(rootDir) || path.dirname(dir) === dir) break
-    }
-    roots.push(path.join(rootDir, 'src'))
-    for (const r of roots) {
+    // Rule: an absolute import resolves from the importer's own folder (a script's folder is on sys.path), the project root and `src/` under it, and from no folder in between, since a package's absolute imports never look inside the package.
+    for (const r of [fromDir, rootDir, path.join(rootDir, 'src')]) {
       const match = probeModule(path.join(r, ...parts))
       if (match !== null) return match
     }

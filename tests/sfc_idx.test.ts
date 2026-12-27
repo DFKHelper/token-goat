@@ -521,3 +521,36 @@ describe('script symbols span their whole declaration', () => {
     expect(symbols.map((s) => s.name)).toContain('afterTemplate')
   })
 })
+
+// HAND-DERIVED from the ECMAScript lexical grammar: inside a template's `${ }` hole the text is code, so a regex literal, a line comment and a block comment hide a quote or backtick from the template scan, and a `/` after an operand divides.
+describe('a template literal hole holding a regex literal or a comment', () => {
+  const holes: Array<[string, string]> = [
+    ['a regex with a quote', "`'${v.replace(/'/g, \"''\")}'`"],
+    ['a regex with an escaped slash and a quote', "`${v.replace(/a\\/'/g, 'x')}'`"],
+    ['a regex with a quote in a class', "`${v.replace(/['\"]/g, '')}`"],
+    ['a division then a quote', "`${a / b}'`"],
+    ['a line comment with a quote', "`${a // it's\n}'`"],
+    ['a line comment with a backtick', '`${a // `\n}\'`'],
+    ['a block comment with a backtick','`${a /* ` */ }\'`'],
+    ['a block comment with a quote', "`${a /* ' */ }'`"],
+  ]
+  for (const [label, template] of holes) {
+    it(`keeps the declarations after a template whose hole holds ${label}`, () => {
+      for (const [file, extract, open, close] of [
+        ['T.vue', extractVue, '<script>\n', '\n</script>\n'],
+        ['T.svelte', extractSvelte, '<script>\n', '\n</script>\n'],
+        ['T.astro', extractAstro, '---\n', '\n---\n<div/>\n'],
+      ] as const) {
+        const content = `${open}const s = ${template}\nfunction afterTemplate() {\n  return 1\n}${close}`
+        expect(extract(content, file).symbols.map((s) => s.name), file).toContain('afterTemplate')
+      }
+    })
+  }
+
+  it('scans a long run of regex starts that never close in time linear in its length', () => {
+    // A quadratic scan of this 300 KB hole is tens of billions of steps, far past the runner's own per-test limit; a linear one is milliseconds.
+    const hole = '(/['.repeat(100000)
+    const content = `<script>\nconst s = \`\${${hole}}\`\nfunction afterTemplate() {\n  return 1\n}\n</script>\n`
+    expect(extractVue(content, 'Long.vue').symbols.length).toBeGreaterThan(0)
+  })
+})

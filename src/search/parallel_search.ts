@@ -18,6 +18,7 @@ import { pathPriorityWeight } from './path_weight.js';
 import { loadConfig } from '../config.js';
 import { redactReadText } from '../fence_cap.js';
 import { sourceLines } from '../source_lines.js';
+import { indexedSourceText } from '../indexed_source.js';
 import { snippetAround } from '../snippet_window.js';
 import { assessDenseRelevance, floorEmptiedPhrase, weakMatchPhrase } from '../semantic_relevance.js';
 import { ALL_CHANNELS, type ChannelHit, type FusedSearchResult, type SearchChannel, type SearchExecutionSummary, type SearchLowConfidence, type SearchOptions } from './types.js';
@@ -233,7 +234,7 @@ async function searchSemanticChannel(query: string, limit: number, rootDir?: str
       if (!diskLines.has(p)) {
         try {
           const text = readFileText(p);
-          diskLines.set(p, text === null ? null : sourceLines(text));
+          diskLines.set(p, text === null ? null : sourceLines(indexedSourceText(p, text)));
         } catch (err) {
           if (!(err instanceof ReadDeniedError)) throw err;
           diskLines.set(p, null);

@@ -6,6 +6,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `semantic` and `search` keep the hits of a Jupyter notebook: a stored chunk is now compared with the notebook's flattened cell source, the text that was embedded, and no longer with the JSON on disk, so a notebook hit is no longer called outdated or dropped in silence; a chunk whose text is gone from the notebook is still dropped.
+- A script in a `.vue`, `.svelte` or `.astro` file that holds a regex literal (`/'/g`) or a comment with a quote or backtick inside a template literal's `${}` keeps every declaration after it; a `/` after a value still divides.
+- A one-line stylesheet with thousands of selectors in one rule stores no body text per selector, as a multi-line rule already did, and `read` takes the rule from the file.
+- A Dockerfile comment line with an apostrophe inside a continued instruction no longer hides a heredoc that opens on a later line.
+- A Python `import logging` no longer links to a `pkg/logging.py` that is neither beside the importing file nor at the project root or its `src/`; relative imports are unchanged.
 - A project too large for the dirty queue is now indexed through a reconcile request in full: the paths that still fit under the cap stay queued, and only the indexed git repositories the sweep accepts are replaced by a request, while the paths of a project without git, an unindexed one or none stay queued in full, past the cap if need be.
 - A reconcile request waiting out its retry spacing no longer keeps the worker's loop spinning, though it still keeps the worker from exiting idle.
 - A file the worker set aside after daemons died inside it is forgotten once the file is gone or skipped, and is tried once more after a parser change; an entry written by an older version counts as one from another parser. A file still unchanged under the same parser stays set aside.

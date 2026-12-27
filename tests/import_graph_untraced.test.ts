@@ -48,6 +48,12 @@ beforeEach(() => {
   put('pkg/sub/leaf.py', 'from .. import core\nfrom ..core import X\n')
   put('app.py', 'import pkg.core\nfrom pkg.sub import leaf\nimport os\n')
   put('lonely.py', 'Y = 2\n')
+  put('deep/logging.py', 'L = 1\n')
+  put('deep/inner/user.py', 'import logging\n')
+  put('deep/inner/sib.py', 'S = 1\n')
+  put('deep/inner/user2.py', 'import sib\n')
+  put('rootmod.py', 'R = 1\n')
+  put('deep/inner/user3.py', 'import rootmod\n')
   put('go/util/util.go', 'package util\n\nfunc U() int { return 1 }\n')
   put('go/main.go', 'package main\n\nimport "example.com/m/go/util"\n\nfunc main() { util.U() }\n')
   put('src/lib/b.ts', 'export const b = 1\n')
@@ -78,6 +84,15 @@ describe('python imports are resolved inside the project', () => {
   it('a parent-relative import resolves, and a package resolves through __init__.py', () => {
     expect(importers('pkg/core.py').out).toContain('pkg/sub/leaf.py')
     expect(importers('pkg/sub/__init__.py').out).toContain('app.py')
+  })
+
+  it('an absolute import never resolves to a module of an enclosing package between the importer and the root', () => {
+    expect(importers('deep/logging.py').out).toBe('(no project file imports it)\n')
+  })
+
+  it('an absolute import still resolves from the importing file\'s own folder and from the project root', () => {
+    expect(importers('deep/inner/sib.py').out).toContain('deep/inner/user2.py')
+    expect(importers('rootmod.py').out).toContain('deep/inner/user3.py')
   })
 
   it('a module nothing imports still says so', () => {

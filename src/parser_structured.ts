@@ -625,7 +625,7 @@ export function extractCssSymbols(content: string, filePath: string): SymbolEntr
     kind: 'selector',
     lineStart: startIdx + 1,
     lineEnd: endIdx + 1,
-    body: endIdx > startIdx ? (elideBody ? '' : rawLines.slice(startIdx, endIdx + 1).join('\n')) : (lines[startIdx] ?? '').trim(),
+    body: elideBody ? '' : endIdx > startIdx ? rawLines.slice(startIdx, endIdx + 1).join('\n') : (lines[startIdx] ?? '').trim(),
     docstring: '',
     parent: '',
   })
@@ -728,6 +728,12 @@ function dockerfileHeredocEnd(lines: readonly string[], i: number, end: number):
     for (; scanned < m.index; scanned++) {
       const ch = text[scanned]
       if (quote === '') {
+        // A line whose first non-blank character is `#` is a comment inside a continued instruction, so its quotes open nothing.
+        if (ch === '#' && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', scanned - 1) + 1, scanned))) {
+          const eol = text.indexOf('\n', scanned)
+          scanned = eol < 0 ? text.length : eol
+          continue
+        }
         if (ch === '"' || ch === "'") quote = ch
       } else if (ch === quote) quote = ''
       else if (ch === '\\' && quote === '"') scanned++
