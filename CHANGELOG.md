@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `doctor --repair` now repairs only the hosts that are installed: a hooks file that only `install --vscode` put in place is refreshed for VS Code and no longer becomes a Copilot CLI install (an install owned by both, or an old one with no owner record, is still repaired in full), and a leftover shim of Copilot CLI, Codex, Grok or Kimi with no wired hook entry is refreshed alone without wiring the host; a host with a wired entry and a missing shim is still restored.
+- `purge` now reads a config with comments or a trailing comma as valid JSON when it looks for hooks that still name a shim, so such a file no longer keeps the shim; a file that is not valid JSON or JSONC is still treated as unreadable.
 - The JSON answers of `read`, `symbol` with a file, `outline`, `skeleton` and `brief` now carry `stale: true` when the index could not be refreshed for the file, as the text form already said; a current answer adds nothing.
 - The project map now says no symbols were found, and no longer tells you to build the index, when files are indexed but hold no symbols; an empty index still gets the build command.
 - A `section` query whose parenthetical or number differs from the heading it matched now prints `(redirected from: ...)`; a plain query that matches a heading with a parenthetical stays silent; upgrading reindexes, because the extraction fingerprint changed.

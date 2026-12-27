@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { cmdInstall } from '../src/cli_install.js'
 import { repairHarnessHooks } from '../src/cli_doctor_hooks.js'
-import { codexHookScriptPath } from '../src/bridges/codex_install.js'
+import { codexHookScriptPath, installCodex } from '../src/bridges/codex_install.js'
 import { copilotCliScriptPath } from '../src/bridges/copilot_cli_install.js'
 import { installHooks, settingsPath } from '../src/install.js'
 import { installedLauncher } from '../src/cli_upgrade.js'
@@ -40,6 +40,15 @@ function makeGlobalEntry(): string {
   fs.mkdirSync(path.dirname(entry), { recursive: true })
   fs.writeFileSync(entry, '// global build\n')
   return entry
+}
+
+/** A Codex install with a wired entry whose shim has gone stale: a shim alone is not an install, so a repair would only refresh it. */
+function wiredCodexWithStaleShim(): string {
+  process.argv[1] = makeGlobalEntry()
+  installCodex()
+  const shim = codexHookScriptPath()
+  fs.writeFileSync(shim, '// stale shim\n')
+  return shim
 }
 
 beforeEach(() => {
@@ -244,9 +253,7 @@ describe('isDevCheckoutEntry through a symlinked bin', () => {
 
 describe('repairHarnessHooks and the checkout guard', () => {
   it('refuses to rewrite a stale Codex hook shim from a checkout entry and records why', () => {
-    const shim = codexHookScriptPath()
-    fs.mkdirSync(path.dirname(shim), { recursive: true })
-    fs.writeFileSync(shim, '// stale shim\n')
+    const shim = wiredCodexWithStaleShim()
     process.argv[1] = makeCheckout('repair-refused', false)
     const result = repairHarnessHooks(TMP)
     expect(result.repairs).toEqual([])
@@ -255,9 +262,7 @@ describe('repairHarnessHooks and the checkout guard', () => {
   })
 
   it('still repairs the same stale Codex shim from the global entry', () => {
-    const shim = codexHookScriptPath()
-    fs.mkdirSync(path.dirname(shim), { recursive: true })
-    fs.writeFileSync(shim, '// stale shim\n')
+    wiredCodexWithStaleShim()
     process.argv[1] = makeGlobalEntry()
     const result = repairHarnessHooks(TMP)
     expect(result.errors).toEqual([])
@@ -265,9 +270,7 @@ describe('repairHarnessHooks and the checkout guard', () => {
   })
 
   it('still refuses a stale Codex shim from a checkout when dev is explicitly false, and writes nothing', () => {
-    const shim = codexHookScriptPath()
-    fs.mkdirSync(path.dirname(shim), { recursive: true })
-    fs.writeFileSync(shim, '// stale shim\n')
+    const shim = wiredCodexWithStaleShim()
     process.argv[1] = makeCheckout('repair-no-dev', false)
     const result = repairHarnessHooks(TMP, { dev: false })
     expect(result.repairs).toEqual([])
@@ -277,9 +280,7 @@ describe('repairHarnessHooks and the checkout guard', () => {
   })
 
   it('repairs a stale Codex shim from a checkout when dev is set', () => {
-    const shim = codexHookScriptPath()
-    fs.mkdirSync(path.dirname(shim), { recursive: true })
-    fs.writeFileSync(shim, '// stale shim\n')
+    const shim = wiredCodexWithStaleShim()
     process.argv[1] = makeCheckout('repair-dev', false)
     const result = repairHarnessHooks(TMP, { dev: true })
     expect(result.errors).toEqual([])

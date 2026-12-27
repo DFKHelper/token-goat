@@ -403,6 +403,11 @@ export function refreshClaudeShim(): boolean {
   })
 }
 
+/** Rewrites one host's shim when its bytes differ, touching no config; true when a byte changed. */
+export function refreshShimOnly(shimPath: string, expected: string): boolean {
+  return withInstallScope(undefined, () => writeIfDifferent(shimPath, expected))
+}
+
 function installHooksScoped(scope: HookScope): InstallResult {
   const p = settingsPath(scope)
   // Compared again just before the write: a save landing during the probe would otherwise be overwritten by the bytes read here.

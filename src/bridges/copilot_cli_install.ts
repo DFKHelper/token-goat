@@ -426,6 +426,9 @@ function syncCopilotHooksAndInstructions(opts: CopilotCliScopeOptions): { hooks:
 /** What `doctor --repair` runs on a stale Copilot CLI install: re-sync the hooks file, shim and instructions block at one scope, and nothing more. A full install also merges the MCP server entry (which throws on a `token-goat` entry the user wrote, and re-adds one the user removed) and, in user scope, adds the block to a project instructions file in the working directory; a repair must not add pieces the user never installed. Returns true when anything was rewritten. */
 export function repairCopilotCliHooks(opts: CopilotCliScopeOptions = {}): boolean {
   return withInstallScope(projectScopeRoot(opts), () => {
+    // A hooks file only `install --vscode` relies on is refreshed for that owner alone: no owner is added and no instructions block is written.
+    const owners = readCopilotHooksOwners(copilotCliHooksDir(opts))
+    if (owners.has('vscode') && !owners.has('copilot')) return installCopilotHooksFile(copilotCliHooksDir(opts), 'vscode').changed
     const { hooks, instructionsChanged } = syncCopilotHooksAndInstructions(opts)
     return hooks.changed || instructionsChanged
   })

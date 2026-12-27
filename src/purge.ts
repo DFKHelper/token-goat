@@ -12,6 +12,7 @@ import { claudeConfigDir } from './claude_config_dir.js'
 import { copilotCliUserRoot } from './copilot_home.js'
 import { emitErr } from './emit.js'
 import { stringLiterals } from './hook_guard.js'
+import { parseJsonOrJsonc } from './jsonc_text.js'
 import { parseNativeInvocation, splitHookCommand } from './native_hook.js'
 import { foldPath } from './path_containment.js'
 import { isKnownDataName, PROOF_FILE_NAMES } from './paths.js'
@@ -378,7 +379,7 @@ function readConfig(file: string, out: { configs: ConfigRead[]; ambiguous: strin
   }
   if (file.toLowerCase().endsWith('.json')) {
     try {
-      JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw)
+      parseJsonOrJsonc(raw)
     } catch {
       out.ambiguous.push(`${file} is not valid JSON`)
     }

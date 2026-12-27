@@ -6,7 +6,7 @@ import * as os from 'node:os'
 import { dataDir } from './constants.js'
 import { extractErrorMessage, foldPath } from './util.js'
 import { displaySafeText } from './paths.js'
-import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, refreshClaudeShim, settingsPath, type HookEventGaps } from './install.js'
+import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, refreshClaudeShim, refreshShimOnly, settingsPath, type HookEventGaps } from './install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { parseNativeInvocation, type WiredHookEntry } from './native_hook.js'
 import { CLAUDECODE_HOOK_SCRIPT } from './bridges/claudecode.js'
@@ -19,7 +19,6 @@ import {
 } from './bridges/copilot_cli_install.js'
 import { COPILOT_CLI_HOOK_SCRIPT } from './bridges/copilot_cli.js'
 import {
-  codexConfigPath,
   codexHookScriptPath,
   installCodex,
   isCodexInstalled,
@@ -27,7 +26,6 @@ import {
 } from './bridges/codex_install.js'
 import { CODEX_HOOK_SCRIPT } from './bridges/codex.js'
 import {
-  grokConfigPath,
   grokHookScriptPath,
   installGrok,
   isGrokInstalled,
@@ -38,7 +36,6 @@ import { KIMI_HOOK_SCRIPT } from './bridges/kimi.js'
 import {
   installKimi,
   isKimiInstalled,
-  kimiConfigPath,
   kimiHookScriptPath,
   wiredKimiHookWords,
 } from './bridges/kimi_install.js'
@@ -68,6 +65,12 @@ export function shimIsStale(scriptPath: string, expected: string, ctx?: ReadDeny
     if (err instanceof ReadDeniedError) throw err
     return true
   }
+}
+
+/** True when a leftover shim with no wired entry or install behind it was rewritten: such a host is never wired again, only its shim is kept current. */
+function refreshLeftoverShim(shimPath: string, expected: string): boolean {
+  if (!fs.existsSync(shimPath) || !shimIsStale(shimPath, expected)) return false
+  return refreshShimOnly(shimPath, expected)
 }
 
 /** A hook shim file name, current `.cjs` or pre-rename `.js`, under either path separator. */
@@ -185,11 +188,11 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 3. Copilot CLI (user scope)
   try {
     const userShim = copilotCliScriptPath()
-    const userConfig = copilotCliConfigPath()
-    const userInstalled = isCopilotCliInstalled() || fs.existsSync(userConfig) || fs.existsSync(userShim)
+    const wired = wiredCopilotHookWords()
+    const userInstalled = isCopilotCliInstalled() || wired.length > 0
+    if (!userInstalled && refreshLeftoverShim(userShim, COPILOT_CLI_HOOK_SCRIPT)) repairs.push('Refreshed Copilot CLI hook shim')
     if (userInstalled) {
       const isStaleShim = fs.existsSync(userShim) && shimIsStale(userShim, COPILOT_CLI_HOOK_SCRIPT)
-      const wired = wiredCopilotHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
         assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
@@ -228,11 +231,11 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 5. Codex
   try {
     const codexShim = codexHookScriptPath()
-    const codexCfg = codexConfigPath()
-    const codexInstalled = isCodexInstalled() || fs.existsSync(codexCfg) || fs.existsSync(codexShim)
+    const wired = wiredCodexHookWords()
+    const codexInstalled = isCodexInstalled() || wired.length > 0
+    if (!codexInstalled && refreshLeftoverShim(codexShim, CODEX_HOOK_SCRIPT)) repairs.push('Refreshed Codex CLI hook shim')
     if (codexInstalled) {
       const isStaleShim = fs.existsSync(codexShim) && shimIsStale(codexShim, CODEX_HOOK_SCRIPT)
-      const wired = wiredCodexHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
         assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
@@ -247,11 +250,11 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 6. Grok CLI
   try {
     const grokShim = grokHookScriptPath()
-    const grokCfg = grokConfigPath()
-    const grokInstalled = isGrokInstalled() || fs.existsSync(grokCfg) || fs.existsSync(grokShim)
+    const wired = wiredGrokHookWords()
+    const grokInstalled = isGrokInstalled() || wired.length > 0
+    if (!grokInstalled && refreshLeftoverShim(grokShim, GROK_HOOK_SCRIPT)) repairs.push('Refreshed Grok CLI hook shim')
     if (grokInstalled) {
       const isStaleShim = fs.existsSync(grokShim) && shimIsStale(grokShim, GROK_HOOK_SCRIPT)
-      const wired = wiredGrokHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
         assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
@@ -266,11 +269,11 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
   // 7. Kimi Code
   try {
     const kimiShim = kimiHookScriptPath()
-    const kimiCfg = kimiConfigPath()
-    const kimiInstalled = isKimiInstalled() || fs.existsSync(kimiCfg) || fs.existsSync(kimiShim)
+    const wired = wiredKimiHookWords()
+    const kimiInstalled = isKimiInstalled() || wired.length > 0
+    if (!kimiInstalled && refreshLeftoverShim(kimiShim, KIMI_HOOK_SCRIPT)) repairs.push('Refreshed Kimi Code hook shim')
     if (kimiInstalled) {
       const isStaleShim = fs.existsSync(kimiShim) && shimIsStale(kimiShim, KIMI_HOOK_SCRIPT)
-      const wired = wiredKimiHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
       if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
         assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
