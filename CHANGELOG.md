@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- In a sandbox that refuses piped output (Codex on Windows reports `spawn EPERM`), a rewritten command now runs once as typed with its output uncompressed instead of never running; a command that started and then failed is never run a second time, a missing program (ENOENT) keeps its message, and when inherited output is refused too one line names the command to run without the wrapper.
 - Turning off `hints.session_start_reminder` now drops only the reminder text: the project-map request, the index drift sweep and the update notices still run at session start.
 - The HTML query commands now treat an omitted `</td>`, `</th>`, `</tr>`, `</li>`, `</dt>`, `</dd>`, `</option>` or `</p>` as closed by the next sibling of that kind, so a table or list without end tags is read as rows and items; an inner list item does not close the outer one, and a `<p>` left open before `</div>` is still reported as unclosed.
 - The README and `docs/cli.md` now say that the advice after a failed Edit or Write appears on Copilot CLI only, because Claude Code sends no failure hook for them.

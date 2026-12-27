@@ -285,6 +285,25 @@ function settleOwned(owned: OwnedChild, endTreeAfterExit: boolean | undefined): 
   owned.release()
 }
 
+/** True for a sandbox refusing to start a child (EPERM or EACCES at spawn); a child that started and then failed is never one, and ENOENT is not. */
+function isRefusedStart(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  return code === 'EPERM' || code === 'EACCES'
+}
+
+/** Run once with inherited output after the sandbox refused piped output; the compression is lost and the command still runs as typed. */
+function runWithoutCapture(command: string, timeout: number, opts: RunOptions): Promise<number> {
+  return passthrough(command, timeout, opts.cwd, opts.env, opts.nativeShell, opts.shellType, opts.rawStdin, opts.endTreeAfterExit)
+}
+
+/** Print the one line for a command that could not be started and return its exit code: a start the sandbox refused (even with inherited output) names the command to run without the wrapper; any other failure keeps its message; both exit 127. */
+function reportSpawnFailure(command: string, failure: { error: Error }, started: boolean): number {
+  const refused = !started && isRefusedStart(failure.error)
+  const result = refused ? { error: new Error(`the sandbox refused to start the command; run it without the wrapper: ${command}`) } : failure
+  process.stderr.write(`[token-goat: ${displaySafeText(result.error.message)}]\n`)
+  return 127
+}
+
 /** Run *command* with no compression, inheriting the parent's stdout and stderr. The command runs as an owned process tree (see {@link spawnOwned}): the timeout kills the shell and everything it started, not just the shell. */
 async function passthrough(
   command: string,
@@ -297,7 +316,13 @@ async function passthrough(
   endTreeAfterExit?: boolean,
 ): Promise<number> {
   const { file, args, shell, cmdEnv, origin } = spawnTarget(command, nativeShell, shellType)
-  const owned = spawnOwned(file, args, { cwd, shell, env: mergeSpawnEnv(env, cmdEnv), stdio: [childStdin(rawStdin, 'inherit'), 'inherit', 'inherit'] })
+  let owned: OwnedChild
+  try {
+    owned = spawnOwned(file, args, { cwd, shell, env: mergeSpawnEnv(env, cmdEnv), stdio: [childStdin(rawStdin, 'inherit'), 'inherit', 'inherit'] })
+  } catch (err) {
+    if (!isRefusedStart(err)) throw err
+    return reportSpawnFailure(command, { error: err as Error }, false)
+  }
   let timedOut = false
   const timeoutHandle = setTimeout(() => {
     timedOut = true
@@ -313,8 +338,7 @@ async function passthrough(
   if (timedOut) return 124
   // A spawn failure (ENOENT) leaves no status; exit 127 like a shell's "command not found" instead of reporting success.
   if (result.error) {
-    process.stderr.write(`[token-goat: ${displaySafeText(result.error.message)}]\n`)
-    return 127
+    return reportSpawnFailure(command, { error: result.error }, owned.child.pid !== undefined)
   }
   const end = normalizeChildEnd(result.code, result.signal, process.platform, origin)
   if (end.signal) {
@@ -354,7 +378,13 @@ async function wrapAndCompress(
   let overflowed = false
 
   // Async spawn (not spawnSync) is required for the heartbeat below: a blocking spawnSync call never lets the event loop tick, so no timer could ever fire while the child is still running -- this is the actual root cause of `token-goat compress` looking hung on a long, quiet command, not just a missing print statement.
-  const owned = spawnOwned(file, args, { cwd: opts.cwd, shell, env: mergeSpawnEnv(opts.env, cmdEnv), stdio: [childStdin(opts.rawStdin, 'pipe'), 'pipe', 'pipe'] })
+  let owned: OwnedChild
+  try {
+    owned = spawnOwned(file, args, { cwd: opts.cwd, shell, env: mergeSpawnEnv(opts.env, cmdEnv), stdio: [childStdin(opts.rawStdin, 'pipe'), 'pipe', 'pipe'] })
+  } catch (err) {
+    if (!isRefusedStart(err)) throw err
+    return runWithoutCapture(command, timeout, opts)
+  }
   const child = owned.child
   if (child.stdin) {
     child.stdin.on('error', () => {})
@@ -428,6 +458,7 @@ async function wrapAndCompress(
     stdoutText += `\n[token-goat: capture capped at ${MAX_CAPTURE_BYTES / (1024 * 1024)} MiB]`
   }
 
+  if (spawnError !== null && child.pid === undefined && isRefusedStart(spawnError)) return runWithoutCapture(command, timeout, opts)
   if (spawnError !== null) stderrText = (stderrText ? stderrText + '\n' : '') + `[token-goat: ${displaySafeText((spawnError as Error).message)}]`
   const end = normalizeChildEnd(code, signal, process.platform, origin)
   if (heldPipesEnded) {
