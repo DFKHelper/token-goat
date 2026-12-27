@@ -26,6 +26,24 @@ describe('stripComments tracks JS and TS regex literals', () => {
   }
 })
 
+// PROVENANCE: HAND-DERIVED. A `/` directly after `<` is the start of a JSX closing tag (`</div>`), never a regex; with a space (`a < /re/`) it still opens one. Each expected text is the input with only the comment removed.
+const jsxCases: Array<[string, string, string]> = [
+  ['a one-line comment after a closing tag', 'const a = <div>x</div> {/* note */}\nnext()\n', 'const a = <div>x</div> {}\nnext()\n'],
+  ['a comment that starts after a closing tag and ends on a later line', 'const a = <div>x</div> {/* note\n  more */}\nnext()\n', 'const a = <div>x</div> {\n}\nnext()\n'],
+  ['a // comment after a closing tag', 'const a = <p>x</p> // note\nnext()\n', 'const a = <p>x</p>\nnext()\n'],
+  ['a spaced less-than still opens a regex that holds //', 'const t = a < /x\\/\\//.exec(s) // c\nnext()\n', 'const t = a < /x\\/\\//.exec(s)\nnext()\n'],
+]
+
+describe('stripComments reads a closing JSX tag as a tag, not a regex', () => {
+  for (const ext of ['.tsx', '.jsx']) {
+    for (const [label, input, expected] of jsxCases) {
+      it(`${ext}: ${label}`, () => {
+        expect(stripComments(input, `a${ext}`)).toBe(expected)
+      })
+    }
+  }
+})
+
 // PROVENANCE: HAND-DERIVED. A file of strings and regexes holding no comment must come back byte for byte, in each language that shares the C-style path.
 const codeFile = [
   'const a = "http://x.io/a"',

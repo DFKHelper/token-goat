@@ -538,6 +538,8 @@ function slashOpensRegex(content: string, at: number, prevCodeEnd: number): bool
   if (prevCodeEnd < 0) return true
   const prev = content[prevCodeEnd]!
   if (prev === '}' || prev === ')' || prev === ']') return false
+  // `</div>`: a slash directly after `<` closes a JSX tag; `a < /re/` with a space still opens a regex
+  if (prev === '<' && prevCodeEnd === at - 1) return false
   if ((prev === '+' || prev === '-') && content[prevCodeEnd - 1] === prev) return false
   if (REGEX_PRECEDERS.has(prev)) return true
   let from = prevCodeEnd

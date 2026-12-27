@@ -58,6 +58,26 @@ describe('failed test stack traces', () => {
     expect(result.text).toContain('1 failed in 0.1s')
   })
 
+  // PROVENANCE HAND-DERIVED: .NET frames read `   at <Namespace.Type.Method(args)> in <path>:line N`; the user namespace and paths below are made up and only share a substring with the framework names.
+  it('keeps a user frame whose namespace or path merely contains System. or node_modules', () => {
+    const text = [
+      'Failed ServiceTests.StartsService [2 ms]',
+      '  Assert.True() Failure',
+      '     at InventorySystem.Services.Stock.Count() in C:\\repo\\src\\Stock.cs:line 7',
+      '     at App.Run() in C:\\repo\\my_node_modules\\Run.cs:line 3',
+      '     at App.Web() in C:\\repo\\src\\ActionSystem.Web\\Web.cs:line 9',
+      '     at System.Threading.Tasks.TaskAwaiter.ThrowForNonSuccess(Task task)',
+      'Total tests: 1',
+      '     Failed: 1',
+    ].join('\n')
+    const result = dotnetFilter.apply(text, '', 1, ['dotnet', 'test'])
+    expect(result.text).toContain('InventorySystem.Services.Stock.Count()')
+    expect(result.text).toContain('my_node_modules')
+    expect(result.text).toContain('ActionSystem.Web')
+    expect(result.text).not.toContain('System.Threading.Tasks')
+    expect(result.text).toContain('collapsed 1 external stack frame')
+  })
+
   it('keeps dotnet application frames and summarizes framework frames', () => {
     const text = [
       'Failed ServiceTests.StartsService [2 ms]',

@@ -347,6 +347,9 @@ export class GhRunLogFilter extends ToolFilter {
     const stepStripped = rawLines.map((ln) => ln.replace(_GH_LOG_STEP_PREFIX_RE, ''))
     // Strip timestamp prefixes
     const lines = stripTimestamps(stepStripped)
+    // The job column goes with the prefix, so a matrix log would no longer say which job a line came from; one `[job: ...]` line is kept where each run of a job's lines starts
+    const jobOf = rawLines.map((ln) => (ln.indexOf('\t') > 0 && _GH_LOG_STEP_PREFIX_RE.test(ln) ? ln.slice(0, ln.indexOf('\t')) : ''))
+    let lastJob = ''
 
     const kept: string[] = []
     const setupActions: string[] = []
@@ -374,7 +377,12 @@ export class GhRunLogFilter extends ToolFilter {
       }
     }
 
-    for (const line of lines) {
+    for (const [lineIdx, line] of lines.entries()) {
+      const job = jobOf[lineIdx] ?? ''
+      if (job !== '' && job !== lastJob) {
+        kept.push(`[job: ${job}]`)
+        lastJob = job
+      }
       // Boilerplate
       if (_GH_LOG_BOILERPLATE_RE.test(line)) {
         droppedBoilerplate++

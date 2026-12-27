@@ -418,24 +418,22 @@ describe('MySQLFilter dump compression', () => {
     const out = apply(mySQLFilter, dump, ['mysqldump', 'mydb'])
     expect(out).toContain("Table structure for table `tbl0`")
     expect(out).toContain("Table structure for table `tbl2`")
-    expect(out).not.toContain("Table structure for table `tbl4`")
+    // Every table stays named, so the fourth and fifth still show their structure line
+    expect(out).toContain("Table structure for table `tbl4`")
   })
 
-  it('actually compresses the CREATE TABLE DDL body for collapsed tables (regression: blank line precedes DROP/CREATE in real mysqldump output, not just follows it)', () => {
+  // Changed with w198 case 9: a table past the third used to lose its CREATE TABLE line with no note; every table is now named and only its column rows are folded and counted.
+  it('names every table and folds only the column rows of tables past the third, with a count', () => {
     const dump = Array.from({ length: 5 }, (_, i) => table(i)).join('')
     const out = apply(mySQLFilter, dump, ['mysqldump', 'mydb'])
 
-    // First 3 tables' full DDL survives
-    expect(out).toContain('CREATE TABLE `tbl0`')
-    expect(out).toContain('CREATE TABLE `tbl1`')
-    expect(out).toContain('CREATE TABLE `tbl2`')
-
-    // Tables beyond DUMP_KEEP_TABLES (3) must have their DDL collapsed, not survive unfiltered
-    expect(out).not.toContain('CREATE TABLE `tbl3`')
-    expect(out).not.toContain('CREATE TABLE `tbl4`')
+    for (let i = 0; i < 5; i++) expect(out, `tbl${i}`).toContain(`CREATE TABLE \`tbl${i}\``)
+    // The first 3 tables' full DDL survives; only tables beyond DUMP_KEEP_TABLES (3) fold their column rows
+    expect(out.split('\n').filter((l) => l.includes('`id` int NOT NULL'))).toHaveLength(3)
     expect(out).not.toContain('DROP TABLE IF EXISTS `tbl3`')
     expect(out).not.toContain('DROP TABLE IF EXISTS `tbl4`')
     expect(out).toContain('Dumping 5 tables')
+    expect(out.match(/folded \d+ lines? of table DDL/g)).toHaveLength(2)
   })
 })
 
