@@ -506,10 +506,11 @@ async function maybeFoldCurlHtml(cmd: string, output: string, id: string): Promi
 }
 
 /** Read the full text a Bash tool_response points at via `persistedOutputPath`, when Claude Code already wrote the complete output to disk because it exceeded the harness's 20,000-char inline head -- `tool_response.stdout` in that case is only the head, so compressing or caching from it alone silently drops the rest of a larger real result. Confined to this session's own `<claude home>/projects/<slug>/<session id>/tool-results/` directory (resolved through symlinks via isInsideRoot, so a link escaping that directory cannot be followed), bounded to MAX_CAPTURE_BYTES, and sanity-checked against `persistedOutputSize`. Any failure returns null so the caller falls back to the head. */
-export function readPersistedBashOutput(resp: Record<string, unknown>, cwd: string | null, sessionId: string): string | null {
+export function readPersistedBashOutput(resp: Record<string, unknown>, cwd: string | null, sessionId: string, transcriptPath?: unknown): string | null {
   const persistedPath = resp['persistedOutputPath']
   if (typeof persistedPath !== 'string' || persistedPath === '' || sessionId === '') return null
-  const root = path.join(projectTranscriptsDir(cwd ?? process.cwd()), sessionId, 'tool-results')
+  // The host's own transcript path names the project folder the session was started in, which a `cd` in the command does not change; the working folder is only the fallback for a host that sends none.
+  const root = path.join(typeof transcriptPath === 'string' && transcriptPath !== '' ? path.dirname(transcriptPath) : projectTranscriptsDir(cwd ?? process.cwd()), sessionId, 'tool-results')
   if (!isInsideRoot(persistedPath, root)) return null
   try {
     const stat = statSync(persistedPath)
@@ -528,7 +529,7 @@ function extractBashOutput(event: HookEvent): string {
   const raw = event.raw
   const resp = raw['tool_response']
   if (resp !== null && typeof resp === 'object') {
-    const persisted = readPersistedBashOutput(resp as Record<string, unknown>, getCwd(event) ?? null, event.sessionId)
+    const persisted = readPersistedBashOutput(resp as Record<string, unknown>, getCwd(event) ?? null, event.sessionId, raw['transcript_path'])
     if (persisted !== null) return persisted
   }
   const text = extractToolResponseField(raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)

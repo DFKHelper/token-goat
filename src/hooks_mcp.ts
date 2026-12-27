@@ -3,7 +3,7 @@
 import { registerHook, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { getToolName, getToolInput, passOutput, denyOutput, extractToolResultText, isMcpErrorResponse, emitRewrite, emitRewriteIfChanged, mcpContentBlocks, isTextualContentBlock, withPreservedBlocks } from './hooks_common.js'
-import { isMcpReadOnly, getMcpOutput, mcpOutputBytes, storeMcpOutput } from './mcp_cache.js'
+import { isMcpReadOnly, getMcpOutput, markMcpServerWrite, mcpOutputBytes, storeMcpOutput } from './mcp_cache.js'
 import { PER_FILE_COUNTERFACTUAL_CEILING } from './util.js'
 import { loadConfig, loadConfigOrDefaults } from './config.js'
 import { compressMcpResult, MCP_COMPRESS_MIN_BYTES } from './mcp_compress.js'
@@ -113,6 +113,8 @@ function postMcpHandler(event: HookEvent): HookOutput {
   const toolName = getToolName(event)
   if (!toolName || !(toolName.startsWith('mcp__') || isTokenGoatServerMcpName(toolName) || isTokenGoatMcpTool(toolName))) return passOutput()
   const toolInput = getToolInput(event)
+  // A call that is not read-only, even one that failed or answered nothing, may have changed what the server's stored results described.
+  if (event.sessionId && toolName.startsWith('mcp__') && !isTokenGoatMcpTool(toolName) && !isMcpReadOnly(toolName, toolInput)) markMcpServerWrite(event.sessionId, toolName)
   const resultText = extractToolResultText(event.raw)
   if (!resultText) return passOutput()
   // An MCP result is a remote server's output: the least trusted text in the pipeline, and the one surface a page-only injection scan never covered. Scanned before every early return below, because each of those returns was a way for the same hostile text to reach the model unmarked: an in-band error response carries text just as a success does, a harness that omits the session id still shows the model the result, and the read-only dedup return fires on the SECOND of two identical calls -- whose result a hostile or time-varying server is free to make different from the first. Caching is what those guards exist to gate; the fence is not.
