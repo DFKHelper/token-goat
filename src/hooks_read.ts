@@ -369,7 +369,9 @@ export function surgicalHint(filePath: string, basename: string, lineCount: numb
     return surgicalHintUncached(filePath, basename, lineCount)
   }
   const threshold = loadConfig().hints.min_file_lines_for_hint
-  const extra = JSON.stringify([basename, lineCount, threshold])
+  // The sections already read shape a Markdown hint's lead name, so they are part of the key.
+  const consumed = /\.(md|mdx|markdown|rst)$/i.test(basename) ? [...getConsumedSectionTargets(filePath)].sort() : []
+  const extra = JSON.stringify([basename, lineCount, threshold, consumed])
   // A hint that read the index and found no row for the file is recomputed next time, so it picks up the row once indexed.
   return memoByFileIdentity(surgicalHintMemo, filePath, extra, compute, () => !hintIndexProbe.attempted || hintIndexProbe.rowFound)
 }

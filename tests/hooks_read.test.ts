@@ -39,7 +39,7 @@ const _testConfigPath = tempConfigPath('tg-hooks-read-config-test.toml')
 import type { HookEvent } from '../src/hook_registry.js'
 import { logHintEmission, resolvePendingHintsForEvent } from '../src/hint_stats.js'
 import type { HookOutput } from '../src/types.js'
-import { witnessedFact } from '../src/hooks_read.js'
+import { surgicalHint, witnessedFact } from '../src/hooks_read.js'
 import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { buildLineDiff, loadSnapshotDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
@@ -4593,6 +4593,25 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       vi.mocked(querySymbols).mockClear()
       preReadHandler(readEvent(p))
       expect(vi.mocked(querySymbols).mock.calls.length).toBe(0)
+    })
+
+    it('answers a memoized Markdown hint from the sections read so far, not from the first call', () => {
+      const p = path.join(os.tmpdir(), `tg-memo-consumed-${process.pid}-${Math.random().toString(36).slice(2)}.md`)
+      fs.writeFileSync(p, '# Guide\n\n## Introduction\n\nIntro body.\n\n## Usage\n\nUsage body.\n\n## Reference\n\nReference body.\n')
+      const old = new Date(Date.now() - 60_000)
+      fs.utimesSync(p, old, old)
+      tmpFiles.push(p)
+      const normalized = normalizePath(p)
+      indexFileSync(normalized, globalDbPath())
+      indexedFiles.push(p)
+      expect(surgicalHint(normalized, path.basename(p), 500)).toContain('::Introduction"')
+      recordFileRead(normalized)
+      recordFileLineRange(normalized, 3, 5)
+      recordCliRead(`section::${normalized}::Introduction`)
+      recordServedSectionTarget(normalized, 'Introduction')
+      const after = surgicalHint(normalized, path.basename(p), 500)
+      expect(after).toContain('::Usage"')
+      expect(after).not.toContain('::Introduction"')
     })
 
     it('uses an indexed document heading in a large-file denial without in-memory file content', () => {

@@ -632,6 +632,38 @@ describe('preBashHandler — Codex on Windows wraps via PowerShell runner or ski
   })
 })
 
+// HAND-DERIVED: in PowerShell a backslash is not an escape, so `"C:\dir\"` is a closed string; the bridge renames the tool to Bash on both hosts, so the POSIX quote scanner must skip them as it skips the PowerShell tool.
+describe('preBashHandler — a PowerShell backslash before a closing quote is not an unclosed quote', () => {
+  const realPlatform = process.platform
+  const psCommand = 'Get-ChildItem "C:\\dir\\"'
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true })
+  })
+
+  for (const harness of ['codex', 'copilot_cli']) {
+    it(`does not warn about an unclosed double quote for ${harness} on Windows`, () => {
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+      const result = preBashHandler(makeHookEvent({
+        toolName: 'Bash',
+        toolInput: { command: psCommand },
+        sessionId: `test-session-${harness}-pwsh-quote`,
+        agentId: undefined,
+        raw: { tool_name: 'Bash', tool_input: { command: psCommand }, _tg_harness: harness },
+      }))
+      const text = result.hookType === 'context' ? result.context : ''
+      expect(text).not.toContain('unclosed double quote')
+    })
+  }
+
+  it('still warns about a real unclosed quote in Bash on a non-PowerShell host', () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    const result = preBashHandler(makeBashEvent('echo "unterminated'))
+    expect(result.hookType).toBe('context')
+    if (result.hookType === 'context') expect(result.context).toContain('unclosed double quote')
+  })
+})
+
 // FORMAT-DERIVED: Copilot CLI's own shellConfig?.shellToolName ?? "bash" resolution (bridges/copilot_cli.ts's shellToolName comment) defaults to "powershell" on Windows -- the same PowerShell executor Codex uses -- so a rewrite quoted for POSIX bash hits the identical quoting hazard captured above for Codex.
 describe('preBashHandler — Copilot CLI on Windows wraps via PowerShell runner or skips if unavailable', () => {
   const realPlatform = process.platform
@@ -5855,6 +5887,20 @@ describe('an export ahead of a cd keeps the cd', () => {
     const b = resolveBashCall('export CI=1; cd b && git log', start)
     expect(a.cmd).toBe(b.cmd)
     expect(bashRecallKey(a.cmd, a.runDir)).not.toBe(bashRecallKey(b.cmd, b.runDir))
+  })
+
+  it('keys the same command under two values of a leading variable as two entries', () => {
+    const key = (command: string): string => {
+      const call = resolveBashCall(command, start)
+      return bashRecallKey(call.cmd, call.runDir, call.env)
+    }
+    expect(resolveBashCall('NODE_ENV=production npm test', start).cmd).toBe('npm test')
+    expect(key('NODE_ENV=production npm test')).not.toBe(key('NODE_ENV=development npm test'))
+    expect(key('NODE_ENV=production npm test')).not.toBe(key('npm test'))
+    expect(key('NODE_ENV=production npm test')).toBe(key('NODE_ENV=production npm test'))
+    expect(key('cd sub && NODE_ENV=production npm test')).toBe(key('cd sub && NODE_ENV=production npm test'))
+    expect(key('NODE_ENV=production npm test')).toMatch(/^[0-9a-f]+$/)
+    expect(key('npm test')).toBe(bashRecallKey('npm test', resolveBashCall('npm test', start).runDir))
   })
 
   it('leaves the directory alone behind an export that is not peeled', () => {

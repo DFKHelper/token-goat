@@ -27,6 +27,7 @@ import { homedir } from 'node:os'
 import {
   stripCdPrefix,
   stripCommandPrefix,
+  leadingEnvAssignments,
   stripGroupAndExports,
   stripTrailingStderrRedirect,
   hasTestRunScopeOrBudget,
@@ -243,6 +244,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     ))
   }
   const cmd = stripCommandPrefix(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
+  // The leading assignments the command match drops, kept in the recall key so `NODE_ENV=production` and `NODE_ENV=development` runs are two entries.
+  const env = leadingEnvAssignments(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // Only a stripped `cd` moves the directory a relative path resolves against; a stripped assignment or subshell group does not, though a `cd` inside the group does.
   const grouped = stripGroupAndExports(rawCmd)
   const cdStripped = stripCdPrefix(grouped) !== grouped
@@ -304,8 +307,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       ))
     }
   }
-  // Check for unbalanced shell quoting or unterminated heredocs; the scanner reads POSIX quoting, which PowerShell's here-strings and backtick escapes break, so a PowerShell-tool call skips it.
-  if (!isPs(event) && cfg.hints.warn_unbalanced_shell_quoting) {
+  // Check for unbalanced shell quoting or unterminated heredocs; the scanner reads POSIX quoting, which PowerShell's here-strings, backtick escapes and a backslash before a closing quote break, so a call that runs in PowerShell skips it: the PowerShell tool, and Codex and Copilot CLI on Windows, whose bridge names the tool Bash.
+  if (!isPwshHarness(event) && cfg.hints.warn_unbalanced_shell_quoting) {
     const quoteError = detectUnbalancedShellSyntax(cmd)
     if (quoteError !== null) {
       recordStat('session_hint', 0, 0)
@@ -676,7 +679,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // Monitoring commands: always suggest recall if cached, even on a single prior run.
   const monitoringHint = getMonitoringRecallHint(cmd)
   if (monitoringHint !== null) {
-    const monCmdHash = bashRecallKey(cmd, runDir)
+    const monCmdHash = bashRecallKey(cmd, runDir, env)
     const monOutputId = getBashOutputId(monCmdHash)
     // Only emit the recall hint if the content entry is actually present (the session index may name an id whose blob was pruned) and not stale — a matching id whose stored git/dir/lockfile fingerprint no longer matches the current state means the source changed since it was cached, so it must not be recalled as fresh.
     const monEntryRaw = monOutputId !== null ? getBashOutput(monOutputId) : null
@@ -744,7 +747,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
 
   // gh api recall — emit a hint when the same read-only `gh api` GET was already run this session. Key on the command minus output pipes/redirects (endpoint + flags), matching the post-side cache key.
   if (isReadOnlyGhApi(cmd)) {
-    const ghHash = bashRecallKey(cmd, runDir)
+    const ghHash = bashRecallKey(cmd, runDir, env)
     const ghOutputId = getBashOutputId(ghHash)
     const ghEntryRaw = ghOutputId !== null ? getBashOutput(ghOutputId) : null
     const ghEntry = ghEntryRaw !== null && !isBashEntryStale(ghEntryRaw, cmd, runDir) ? ghEntryRaw : null
@@ -762,7 +765,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
 
   // Scoped git status / git diff --stat recall — `git status --porcelain -- <path>` or `git diff --stat -- <path>` is byte-identical on every rerun until HEAD moves or the working tree changes. The `gitMutable` fingerprint already attached in computeBashFingerprints (HEAD sha, `git status --porcelain`, and the stat of each path it lists) invalidates the instant either happens — including an edit to the scoped path recorded through the normal postEditHandler/dirty-queue flow, since that edit changes the listing or the listed path's mtime and size regardless of whether the reindex queue has drained yet — so this reuses the same staleness check as monitoring/curl/gh-api recall above rather than a bespoke one.
   if (isScopedGitStatusOrDiffStatCommand(cmd)) {
-    const gitScopedHash = bashRecallKey(cmd, runDir)
+    const gitScopedHash = bashRecallKey(cmd, runDir, env)
     const gitScopedOutputId = getBashOutputId(gitScopedHash)
     const gitScopedEntryRaw = gitScopedOutputId !== null ? getBashOutput(gitScopedOutputId) : null
     const gitScopedEntry = gitScopedEntryRaw !== null && !isBashEntryStale(gitScopedEntryRaw, cmd, runDir) ? gitScopedEntryRaw : null
@@ -816,7 +819,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (!isBuildCommand(cmd) && detectFromCommand(stripTrailingStderrRedirect(cmd), runDir ?? undefined) === null) return passOutput()
 
   // Derive the same command hash used by the session store.
-  const cmdHash = bashRecallKey(cmd, runDir)
+  const cmdHash = bashRecallKey(cmd, runDir, env)
   const outputId = getBashOutputId(cmdHash)
   // A cached prior run wins: recall it instead of re-running (and re-compressing). Guard on the content blob and its freshness — a pruned id would make `bash-output <id>` error, and a stale fingerprint means the source changed since the output was cached.
   const entryRaw = outputId !== null ? getBashOutput(outputId) : null
