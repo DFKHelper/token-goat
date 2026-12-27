@@ -67,8 +67,14 @@ export function redactKeyedValue(key: string, leaf: string): string {
   if (key === '') return redactReadText(leaf)
   const prefix = `${key}: `
   const redacted = redactReadText(prefix + leaf)
-  return redacted.startsWith(prefix) ? redacted.slice(prefix.length) : redactReadText(leaf)
+  if (!redacted.startsWith(prefix)) return redactReadText(leaf)
+  const value = redacted.slice(prefix.length)
+  // The key-anchored match hides one word; the leaf is exactly the value, so a placeholder that opens it covers the rest of it too.
+  const opening = LEADING_PLACEHOLDER.exec(value)?.[0]
+  return opening !== undefined && value.length > opening.length && !leaf.startsWith('[REDACTED:') ? opening : value
 }
+
+const LEADING_PLACEHOLDER = /^\[REDACTED:[A-Za-z0-9_]+\]/
 
 /** A `--json` value with every string leaf redacted on its own, the way {@link redactReadText} redacts text, so a secret is matched as the characters the file holds rather than as the JSON escaping of them, a placeholder never lands unquoted in the document and the elements of a list never merge. Numbers, booleans, null and keys are left as they are. */
 function redactJsonLeaves(value: unknown, key: string): unknown {

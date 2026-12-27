@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `json-query`, `yaml-query` and `xml-query` now mask a secret of several words whole when its first word is masked (a value under `password` that read `[REDACTED:generic_secret_assignment] bravo charlie-pw` now reads as the placeholder alone); a value masked later in its text (`Bearer <masked>`, a password inside a URL) keeps its readable part, a value under a key no rule matches is unchanged, and `read` of a raw `<password>` XML element is not masked by this change.
 - `xml-outline --json` now masks a secret held in an attribute by its name (`password`, `token`), as the plain form and `xml-query` already did; `html-query` still refuses `+` and `~` sibling selectors by name, and `[attr~=word]` and `+` or `~` inside an attribute value still read as before.
 - `token-goat config env` lists every config key an environment variable can override, with the variable names (`--json` for a map), so those names no longer have to be found in the source.
 - docs/architecture-qa.html no longer names an environment flag that nothing reads; it says token-goat is turned off with `token-goat uninstall`, and that no environment flag or config key switches the hooks off while they stay installed.
