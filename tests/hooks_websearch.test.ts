@@ -68,6 +68,15 @@ describe('WebSearch caching/dedup hooks (real runHook dispatch)', () => {
     expectFencedPost(post, 'search result text')
   })
 
+  // HAND-DERIVED: a subagent keeps its own records (sessionStateKey), so a search it ran is no answer to the main thread's identical search.
+  it('keeps a subagent search apart from the main thread: the same agent is denied, the main thread passes', async () => {
+    await runHook(buildEvent('post_tool_use', { ...postPayload('search result text'), agent_id: 'sub1' }))
+    const sameAgent = await runHook(buildEvent('pre_tool_use', { ...prePayload(), agent_id: 'sub1' }))
+    expect(sameAgent.hookType).toBe('deny')
+    const mainThread = await runHook(buildEvent('pre_tool_use', prePayload()))
+    expect(mainThread.hookType).toBe('pass')
+  })
+
   it('passes the first pre (cold cache) for a query', async () => {
     const pre = await runHook(buildEvent('pre_tool_use', prePayload()))
     expect(pre.hookType).toBe('pass')

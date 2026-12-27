@@ -11,7 +11,7 @@ import { ensureDirSync, atomicWriteText, extractErrorMessage, foldPath, sanitize
 import { normalizePath } from './paths.js'
 import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
-import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
+import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, seenImageMark, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
 import { MAX_EARLIER_BOOKINGS, MAX_SYMBOLS_PER_FILE, mergedWholeReadFlag, sameStatIdentity } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
@@ -777,7 +777,7 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
     globQueries: mergePairs(disk.globQueries ?? [], mem.globQueries ?? [], _pairsAtLoad.globQueries),
     outstandingAgentSpawns: mergeOutstandingAgentSpawns(disk.outstandingAgentSpawns ?? [], mem.outstandingAgentSpawns ?? []),
     // An accumulating collection, so union rather than pick a winner: two hook processes can each see a screenshot the other never did. Disk first, then mem, so the order stays oldest-to-newest and the cap evicts the oldest -- the same policy recordSeenImage applies in memory, applied again here because a union of two capped lists can exceed the cap.
-    seenImageHashes: mergeSeenImageHashes(diskSeenImages, memSeenImages),
+    seenImageHashes: mergeSeenImageHashes(diskSeenImages, memSeenImages, seenImageMark.recordedHere),
     ...(mergedTasks !== undefined ? { tasks: mergedTasks } : {}),
     ...(verificationRuns.length > 0 ? { verificationRuns } : {}),
     // Last-seen scalar, not an accumulating collection: prefer mem's value (this process's freshest observation) over disk's, since a newer write always supersedes an older one.
@@ -795,9 +795,10 @@ function mergeSessionState(disk: SerializedSession, mem: SerializedSession): Ser
   }
 }
 
-/** Union two screenshot-fingerprint lists oldest-first, keeping at most MAX_SEEN_IMAGE_HASHES. */
-function mergeSeenImageHashes(disk: string[], mem: string[]): string[] {
-  const merged = Array.from(new Set([...disk, ...mem]))
+/** Union two screenshot-fingerprint lists oldest-first, keeping at most MAX_SEEN_IMAGE_HASHES. A process that recorded a picture keeps its own order, so one shown again stays the newest; otherwise disk's order stands. */
+function mergeSeenImageHashes(disk: string[], mem: string[], recordedHere: boolean): string[] {
+  const memSet = new Set(mem)
+  const merged = recordedHere ? [...disk.filter((h) => !memSet.has(h)), ...mem] : Array.from(new Set([...disk, ...mem]))
   return merged.length > MAX_SEEN_IMAGE_HASHES ? merged.slice(merged.length - MAX_SEEN_IMAGE_HASHES) : merged
 }
 

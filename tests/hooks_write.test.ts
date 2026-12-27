@@ -33,7 +33,8 @@ const { siblingCandidates } = await import('../src/sibling_copy.js')
 const { findNewElisionLine } = await import('../src/write_guards.js')
 const { runBundle, tgIsolatedEnv } = await import('./helpers/bundle.js')
 const { recordReadShape } = await import('../src/read_shape.js')
-const { recordFileRead, recordFileLineRange } = await import('../src/session.js')
+const { recordFileRead, recordFileLineRange, markCompacted } = await import('../src/session.js')
+const { postEditHandler } = await import('../src/hooks_edit.js')
 const { postBashHandler } = await import('../src/hooks_bash_post.js')
 
 const FILES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-write-files-'))
@@ -430,6 +431,49 @@ describe('write_blind_drop guard', () => {
       const { target, lines } = seedPartialRead('bd-fullread.txt', 'partial', [[1, 40]])
       recordFileRead(target, true)
       expect((await preWriteRewriteHandler(writeEvent(target, lines.slice(0, 40).join('\n') + '\nnew tail\n'))).hookType).toBe('pass')
+    })
+
+    // HAND-DERIVED. The lines of a file this session wrote whole came from the model, so a ranged Read after that write must not make the next whole Write count them as unseen.
+    describe('after a whole Write by this session', () => {
+      const wroteWhole = async (name: string, agentId?: string): Promise<{ target: string; lines: string[] }> => {
+        const target = path.join(FILES_DIR, name)
+        const lines = makeLines(100).trimEnd().split('\n')
+        fs.writeFileSync(target, lines.join('\n') + '\n')
+        await postEditHandler(makeHookEvent({ eventName: 'post_tool_use', toolName: 'Write', toolInput: { file_path: target, content: 'x' }, sessionId: 'test', agentId }))
+        return { target, lines }
+      }
+      const rangedRead = (target: string, key = 'test'): void => {
+        recordFileRead(target, false)
+        recordFileLineRange(target, 1, 40)
+        recordReadShape(key, normalizePath(target), 'partial')
+      }
+
+      it('passes a second Write over the lines the session wrote, after a ranged Read', async () => {
+        const { target, lines } = await wroteWhole('bd-own.txt')
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(writeEvent(target, lines.slice(0, 40).join('\n') + '\nnew tail\n'))).hookType).toBe('pass')
+      })
+
+      it('still denies once something else changed the file', async () => {
+        const { target, lines } = await wroteWhole('bd-own-outside.txt')
+        fs.writeFileSync(target, lines.join('\n') + '\nan outside line\n')
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(writeEvent(target, lines.slice(0, 40).join('\n') + '\nnew tail\n'))).hookType).toBe('deny')
+      })
+
+      it('still denies after a compaction', async () => {
+        const { target, lines } = await wroteWhole('bd-own-compact.txt')
+        markCompacted()
+        rangedRead(target)
+        expect((await preWriteRewriteHandler(writeEvent(target, lines.slice(0, 40).join('\n') + '\nnew tail\n'))).hookType).toBe('deny')
+      })
+
+      it('still denies another agent that never saw the file', async () => {
+        const { target, lines } = await wroteWhole('bd-own-agent.txt')
+        rangedRead(target, 'test:agent:sub')
+        const event = makeHookEvent({ eventName: 'pre_tool_use', toolName: 'Write', toolInput: { file_path: target, content: lines.slice(0, 40).join('\n') + '\nnew tail\n' }, sessionId: 'test', agentId: 'sub' })
+        expect((await preWriteRewriteHandler(event)).hookType).toBe('deny')
+      })
     })
 
     it('passes when fewer than five unseen lines are dropped', async () => {

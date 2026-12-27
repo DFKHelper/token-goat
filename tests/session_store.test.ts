@@ -13,7 +13,9 @@ import {
   getCurlDownloadPath,
   getOutstandingAgentSpawns,
   importSessionState,
+  isLatestSeenImage,
   MAX_RANGES_PER_FILE,
+  recordSeenImage,
   recordCurlDownload,
   recordFileEdit,
   recordFileLineRange,
@@ -176,6 +178,29 @@ describe('save/load round-trip', () => {
     expect(got).toHaveLength(MAX_SEEN_IMAGE_HASHES)
     expect(got.slice(-2)).toEqual(['newest-a', 'newest-b'])
     expect(got).not.toContain('d0')
+  })
+
+  // HAND-DERIVED. A, B, A, B shown in turn: each save merges with the list the earlier save left on disk, and a picture shown again must move to the newest place, or the fourth is withheld although A was shown last.
+  it('puts a picture shown again back in the newest place across saves, so the picture shown last is the latest', () => {
+    importSessionState(empty())
+    for (const hash of ['pic-a', 'pic-b', 'pic-a']) {
+      recordSeenImage(hash)
+      saveSessionState('sid-seenimages-order')
+    }
+    importSessionState(empty())
+    loadSessionState('sid-seenimages-order')
+    expect(exportSessionState().seenImageHashes).toEqual(['pic-b', 'pic-a'])
+    expect(isLatestSeenImage('pic-a')).toBe(true)
+    expect(isLatestSeenImage('pic-b')).toBe(false)
+  })
+
+  it('keeps the order on disk when this process recorded no picture', () => {
+    importSessionState({ ...empty(), seenImageHashes: ['pic-a', 'pic-b'] })
+    saveSessionState('sid-seenimages-disk-order')
+    importSessionState({ ...empty(), seenImageHashes: ['pic-b', 'pic-a'] })
+    saveSessionState('sid-seenimages-disk-order')
+    loadSessionState('sid-seenimages-disk-order')
+    expect(exportSessionState().seenImageHashes).toEqual(['pic-a', 'pic-b'])
   })
 })
 

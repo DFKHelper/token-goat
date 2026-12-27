@@ -306,6 +306,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A whole-file Write over lines this session wrote itself is no longer refused as dropping unseen lines after a ranged Read of that file; a Write is still refused when something else changed the file since, after a compaction, and for an agent that never saw the file.
+- A screenshot shown again moves to the newest place in the list of seen pictures even when another process saved the list in between, and the list keeps the order on disk when this process showed no picture.
+- A subagent's cached WebSearch and MCP results are kept apart from the main thread's, so one is no longer refused a repeat it never made; a write to an MCP server still ends every agent's stored results for it.
 - A PowerShell `Set-Location` or `sl` at the head of a `python -c` or `node -e` file read is kept in front of the capped-read wrapper again, so the folder change survives the call; a `cd` head still gets the hint, as before.
 - In a posix shell `type FILE` and `gc FILE` are no longer counted as shell file reads, in the saved read, the repeat-read collapse and the whole-file fold; the same words in PowerShell, and in a call whose shell is unknown, still are.
 - A browser screenshot that token-goat shrinks now comes with one line giving its old and new pixel size and saying that coordinates, such as a click position, refer to the old size, where the model used to be told nothing and clicked in the wrong place; a small screenshot sent unchanged gets no such line, and the saving booked leaves out the line's own cost.

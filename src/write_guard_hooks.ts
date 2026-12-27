@@ -12,7 +12,7 @@ import { canonicalize } from './path_containment.js'
 import { displaySafePath, normalizePath } from './paths.js'
 import { resolveProjectRoot } from './project.js'
 import { readShapeOf } from './read_shape.js'
-import { dropFileLineRangesIfChanged, getFileLineRanges, wasFileFullyReadThisSession, markHintShown, wasHintShown } from './session.js'
+import { dropFileLineRangesIfChanged, getCompactedAt, getFileLineRanges, wasFileFullyReadThisSession, markHintShown, wasHintShown } from './session.js'
 import { siblingCandidates, siblingCopyExcluded, siblingCopyMessage } from './sibling_copy.js'
 import { isWithinQuietHours } from './util.js'
 import { MAX_LINES_FOR_DIFF, inspectFile, readKnownText } from './write_target.js'
@@ -69,7 +69,7 @@ export function placeholderGuard(event: HookEvent, filePath: string, newText: st
 export function blindDropGuard(event: HookEvent, filePath: string, newContent: string, oldLines: string[], newLines: string[]): HookOutput {
   if (loadConfig().hints.write_blind_drop === 'off') return passOutput()
   const normalized = normalizePath(filePath)
-  const shape = readShapeOf(sessionStateKey(event), normalized)
+  const shape = readShapeOf(sessionStateKey(event), normalized, getCompactedAt())
   if (shape === null || shape === 'fold' || shape === 'truncated') return passOutput()
   if (wasFileFullyReadThisSession(normalized)) return passOutput()
   dropFileLineRangesIfChanged(normalized)
