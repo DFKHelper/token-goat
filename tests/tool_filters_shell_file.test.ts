@@ -469,6 +469,51 @@ describe('RgFilter compression', () => {
   })
 })
 
+describe('RgFilter context lines only where the output carries line numbers', () => {
+  const f = new RgFilter()
+  // HAND-DERIVED: a changelog search, 9 groups of one dated heading (the match) and three body lines. Without a line-number flag the output has no number column, so `2025-01-0N Release N` is a match whose text starts with digits and a dash, the shape a numbered context line has. A piped `rg -C1` printed `path-text` / `path:text` with no numbers (CAPTURE: ripgrep 15.2.0 on this repo, 2026-12-27).
+  const plain = (): string => {
+    const out: string[] = []
+    for (let i = 1; i <= 9; i++) out.push(`2025-01-0${i} Release ${i}`, `- change ${i} a`, `- change ${i} b`, `- change ${i} c`, '--')
+    return out.join('\n')
+  }
+  // HAND-DERIVED: the same groups as `grep -n -C4` prints them, match as `N:text` and context as `N-text`
+  const numbered = (): string => {
+    const out: string[] = []
+    for (let i = 1; i <= 9; i++) out.push(`${10 * i}:2025-01-0${i} Release ${i}`, `${10 * i + 1}-- change ${i} a`, `${10 * i + 2}-- change ${i} b`, `${10 * i + 3}-- change ${i} c`, '--')
+    return out.join('\n')
+  }
+
+  it('keeps every dated heading of plain `grep -C4` output with no -n', () => {
+    const out = compress(f, plain(), ['grep', '-m', '9', '-C4', '^2025', 'CHANGELOG.md'])
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`2025-01-0${i} Release ${i}`)
+    expect(out).not.toContain('context lines suppressed')
+  })
+
+  it('keeps every dated heading of `rg -C2` output with no -n', () => {
+    const out = compress(f, plain(), ['rg', '-C2', '^2025', 'CHANGELOG.md'])
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`2025-01-0${i} Release ${i}`)
+    expect(out).not.toContain('context lines suppressed')
+  })
+
+  it.each([
+    ['grep', ['grep', '-n', '-C4', '^2025', 'CHANGELOG.md']],
+    ['a short bundle', ['grep', '-rnC4', '^2025', '.']],
+    ['a long form', ['grep', '--line-number', '--context=4', '^2025', 'CHANGELOG.md']],
+    ['rg', ['rg', '-n', '-C2', '^2025', 'CHANGELOG.md']],
+  ])('still drops the context lines of numbered %s output and keeps each match', (_name, argv) => {
+    const out = compress(f, numbered(), argv)
+    expect(out).not.toContain('change 3 a')
+    expect(out).toContain('context lines suppressed')
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`${10 * i}:2025-01-0${i} Release ${i}`)
+  })
+
+  it('treats -N after -n as no line numbers', () => {
+    const out = compress(f, plain(), ['rg', '-n', '-N', '-C2', '^2025', 'CHANGELOG.md'])
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`2025-01-0${i} Release ${i}`)
+  })
+})
+
 // --------------------------------------------------------------------------- LsFilter ---------------------------------------------------------------------------
 
 describe('LsFilter dispatch', () => {

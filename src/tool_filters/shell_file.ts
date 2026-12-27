@@ -222,6 +222,26 @@ export class RgFilter extends ToolFilter {
     return RgFilter._hasContextFlags(argv)
   }
 
+  // A context line is only told apart from a match by its line-number column, which a piped grep or rg prints only for -n / --line-number (rg also for --column and --vimgrep, and -N undoes it). Without the column a match such as `2025-01-01 Release` has the `<digits>-` shape of a context line and was dropped as one. When argv says nothing either way, the output decides: every line must carry the column.
+  private static _numbersLines(argv: string[], lines: string[]): boolean {
+    let flag: boolean | null = null
+    for (const a of argv) {
+      if (a === '--line-number' || a === '--column' || a === '--vimgrep') flag = true
+      else if (a === '--no-line-number') flag = false
+      else if (/^-[A-Za-z]/.test(a)) {
+        // Letters after a flag that takes a value (-A3, -e pat) are that value, not more flags.
+        for (const ch of a.slice(1)) {
+          if (ch === 'n') flag = true
+          else if (ch === 'N') flag = false
+          else if ('ABCefgmtTjdM'.includes(ch)) break
+        }
+      }
+    }
+    if (flag !== null) return flag
+    const body = lines.filter((l) => l.trim() !== '' && l !== RgFilter._SEP)
+    return body.length > 0 && body.every((l) => /^(?:.+[-:])?\d+[-:]/.test(l))
+  }
+
   private _compressGroups(groups: string[]): string {
     const scored = groups
       .map((g, i) => ({
@@ -254,6 +274,7 @@ export class RgFilter extends ToolFilter {
     const lines = text.split('\n')
     if (lines.length <= _RG_CONTEXT_THRESHOLD) return text
     if (!lines.some(l => l === RgFilter._SEP)) return text
+    if (!RgFilter._numbersLines(argv, lines)) return text
 
     const groups = text.split('\n' + RgFilter._SEP + '\n').filter(g => g.trim())
     if (groups.length > _RG_GROUP_THRESHOLD) return this._compressGroups(groups)

@@ -183,6 +183,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- When `token-goat compress` cannot save the full output for recall (over the size limit, a full disk or a folder it cannot write) it prints the full output as before, now with secret-shaped values hidden like every other output it prints; the saved copy already hid them.
+- `grep` and `rg` runs with a context flag but no line-number flag (`grep -C4 "^## " CHANGELOG.md`) no longer lose matches whose text starts with digits and a dash, such as a dated heading, as if they were context lines; context lines are dropped only when the output carries line numbers (`-n`, `--line-number`, `--column`, `--vimgrep`, or output where every line has a number), and without them the output is passed on whole.
 - Emacs Lisp structs named inside a bracket (`(cl-defstruct (foo (:constructor ...)) a b)`), Dart functions that return a record, and Clojure files with a bracket character or a comment inside a `#_` form are now indexed whole, and Erlang line numbers stay right after a string that ends a line with a backslash.
 - A wrapped argument line in free-format COBOL (such as `WS-B.` under a `CALL ... USING WS-A`) is no longer listed as a paragraph.
 - Elixir definitions now stay whole when a map key is named `end`, when an `fn` head wraps over two lines, or when the character literal `?#` appears in a pattern; Haskell and F# definitions no longer end at a column-0 `#if`, `#else` or `#endif` line, nor (F#) at a column-0 closing bracket, though any other unindented line still ends them.
