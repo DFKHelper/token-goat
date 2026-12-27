@@ -666,9 +666,12 @@ export function optimizeDbPlanner(db: SqliteDatabase, _dbPath?: string): void {
   }
 }
 
+/** The refusal type for an index written by a newer build, so a caller recognises it by type and not by its message. */
+export class NewerSchemaError extends Error {}
+
 /** The refusal for a database stamped by a newer build than this one, shared by the read-write and read-only opens. */
 function newerSchemaError(storedVersion: number): Error {
-  return new Error(
+  return new NewerSchemaError(
     `db: index schema version ${storedVersion} is newer than this token-goat build supports (expected ${SCHEMA_VERSION}). ` +
       `Update token-goat, or delete the stale index database and let it rebuild.`,
   )

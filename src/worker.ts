@@ -15,7 +15,7 @@ import { parserStampCurrent } from './stamp_authority.js'
 export const DAEMON_EMBED_THREADS = 1
 
 import { configProjectRootFor, loadConfig, withConfigProjectRoot } from './config.js'
-import { getDb, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
+import { getDb, NewerSchemaError, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.js'
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots } from './disk_cache.js'
@@ -100,6 +100,8 @@ function assertNever(value: never): never {
 /** The retirement check of the daemon loop running in this process, installed by {@link runWorkerLoop} for as long as the loop runs. Null outside a daemon loop, where nothing retires. Process state rather than a parameter: one daemon runs one loop, and a drain reaches the check through the call chain it already has. */
 let retireCheckForDrain: (() => boolean) | null = null
 let memoryRetirementLatched = false
+// Set when an index failure was the newer-schema refusal: the loop then leaves the index to the newer install.
+let newerSchemaSeen = false
 let memoryRetireCheckForDrain: ((force?: boolean) => boolean) | null = null
 let handBackPersistenceFailed = false
 let activeLockStorm: {
@@ -675,6 +677,7 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
     } catch (err) {
       // One bad file must not abort the rest of the batch -- but a swallowed failure must not be silently indistinguishable from a successful index either. See the doc comment above.
       if (isSqliteLockError(err)) return { kind: INDEX_LOCK_FAILURE, error: err }
+      if (err instanceof NewerSchemaError) newerSchemaSeen = true
       logIndexFailure(dir, absPath, err)
       return INDEX_FAILED
     }
@@ -1391,6 +1394,7 @@ export async function runWorkerLoop(
   let embedBacklogCursor: string | null = ''
   let memoryRetirement: { hasRemainingWork: boolean } | undefined
   memoryRetirementLatched = false
+  newerSchemaSeen = false
   handBackPersistenceFailed = false
   const lockStormBreaker = new LockStormBreaker(retire?.lockStormBreakerOptions)
   activeLockStorm = { breaker: lockStormBreaker }
@@ -1594,7 +1598,8 @@ export async function runWorkerLoop(
         cpuSampledDuringDrain = sample
       })
     } catch (err) {
-      // A bad batch must not kill the daemon; log it, then skip and retry next cycle.
+      // A bad batch must not kill the daemon; log it, then skip and retry next cycle. The newer-schema refusal is the one that never clears here: the loop ends below.
+      if (err instanceof NewerSchemaError) newerSchemaSeen = true
       appendWorkerErrorLog(dir, `${new Date().toISOString()} drain cycle failed: ${extractErrorMessage(err)}\n`)
       // limit: a throw leaves its .draining file to the next start revisit-when: one survives an idle exit
     }
@@ -1754,6 +1759,15 @@ export async function runWorkerLoop(
       }
     }
     if (shouldStop()) { endingReason = 'stop requested'; break }
+    if (newerSchemaSeen) {
+      try {
+        removeOwnWorkerPidFile(dir)
+      } catch (err) {
+        appendWorkerErrorLog(dir, `${new Date().toISOString()} newer-schema exit could not remove the pid file: ${extractErrorMessage(err)}\n`)
+      }
+      endingReason = 'the index was written by a newer token-goat build, which owns it now'
+      break
+    }
     memoryRetireCheckForDrain?.(true)
     if (memoryRetirementLatched) {
       memoryRetirement = { hasRemainingWork: hasRemainingWorkerWork() }
