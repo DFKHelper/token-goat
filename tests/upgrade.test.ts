@@ -14,6 +14,8 @@ import {
   saveCachedUpdateStatus,
   upgradeDecision,
   updateAdvice,
+  upgradeClosingLine,
+  isNewerRelease,
   npmInvocation,
   isDevCheckout,
   runningPackageRoot,
@@ -102,6 +104,21 @@ describe('compareSemver', () => {
   it('compares the numeric part of a prerelease version', () => {
     expect(compareSemver('2.10.0-beta.1', '2.9.12')).toBe(1)
     expect(compareSemver('2.9.12-rc.1', '2.9.12')).toBe(0)
+  })
+})
+
+describe('isNewerRelease', () => {
+  // FORMAT-DERIVED: semver.org item 11, a prerelease version has lower precedence than the same numbers released; compareSemver keeps ignoring the tag because src/install.ts reads it for the host version gate.
+  it('counts a stable release as newer than a prerelease with the same numbers', () => {
+    expect(isNewerRelease('2.9.12', '2.9.12-rc.1')).toBe(true)
+  })
+
+  it('keeps every other pair as compareSemver orders it', () => {
+    expect(isNewerRelease('2.9.12', '2.9.12')).toBe(false)
+    expect(isNewerRelease('2.9.12-rc.2', '2.9.12-rc.1')).toBe(false)
+    expect(isNewerRelease('2.9.12-rc.1', '2.9.12')).toBe(false)
+    expect(isNewerRelease('2.9.13', '2.9.12')).toBe(true)
+    expect(isNewerRelease('2.9.11', '2.9.12-rc.1')).toBe(false)
   })
 })
 
@@ -426,13 +443,34 @@ describe('performUpgrade', () => {
       stderrLines.push(args.map(String).join(' '))
     })
     try {
-      expect(await performUpgrade(undefined, npm())).toEqual({ ok: true })
+      const outcome = await performUpgrade(undefined, npm())
+      expect(outcome).toEqual({ ok: true, repairUnfinished: true })
       expect(calls()).toEqual([['install', '-g', 'token-goat@latest'], ['root', '-g'], ['launcher', 'install', '--sync-installed'], ['launcher', 'doctor', '--repair']])
       expect(stderrLines.join('\n')).toContain('doctor --repair')
       expect(stderrLines.join('\n')).toContain('exited 2')
+      if (!outcome.ok) throw new Error('expected ok')
+      const closing = upgradeClosingLine(outcome)
+      expect(closing).toContain('not finished')
+      expect(closing).toContain('`token-goat doctor --repair`')
+      expect(closing).not.toContain('successfully updated')
     } finally {
       errSpy.mockRestore()
     }
+  })
+
+  it('keeps the plain success line when the sync and the repair both worked', async () => {
+    const outcome = await performUpgrade(undefined, npm())
+    expect(outcome).toEqual({ ok: true })
+    if (!outcome.ok) throw new Error('expected ok')
+    expect(upgradeClosingLine(outcome)).toBe('[✓] token-goat successfully updated.')
+  })
+
+  // HAND-DERIVED: with no launcher and no callback nothing synced the hooks, so the answer is a failure that names the command to run.
+  it('answers not ok, naming the install command, when no launcher was found and no sync callback was given', async () => {
+    vi.stubEnv('FAKE_NPM_ROOT', '')
+    const outcome = await performUpgrade(undefined, npm())
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain('`token-goat install`')
   })
 
   it('reports a failed install and syncs nothing', async () => {

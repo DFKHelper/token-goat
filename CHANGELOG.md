@@ -323,6 +323,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A repair that cannot move a damaged database's write-ahead or shared-memory file now puts the files it already moved back, and when that fails too the message names where they lie; the database is no longer left half moved.
+- `token-goat upgrade` and `doctor --repair` now answer that the upgrade failed, with `token-goat install` as the command to run, when the new copy could not be found to sync the hooks from; they used to say it worked.
+- A stable release is now offered as an update to a prerelease build with the same numbers; the version comparison the host gate reads is unchanged.
+- When the new version installed and synced its hooks but `doctor --repair` failed, `token-goat upgrade` now ends with a line saying the repair is not finished and naming `token-goat doctor --repair`, in place of the plain success line.
 - A whole-file Write over lines this session wrote itself is no longer refused as dropping unseen lines after a ranged Read of that file; a Write is still refused when something else changed the file since, after a compaction, and for an agent that never saw the file.
 - A screenshot shown again moves to the newest place in the list of seen pictures even when another process saved the list in between, and the list keeps the order on disk when this process showed no picture.
 - A subagent's cached WebSearch and MCP results are kept apart from the main thread's, so one is no longer refused a repeat it never made; a write to an MCP server still ends every agent's stored results for it.

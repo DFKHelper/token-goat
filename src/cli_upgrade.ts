@@ -54,7 +54,7 @@ export function getCachedUpdateStatus(): CachedUpdateInfo | null {
     const parsed = JSON.parse(raw) as CachedUpdateInfo
     if (parsed && typeof parsed.checkedAt === 'number') {
       const latest = typeof parsed.latest === 'string' && SEMVER.test(parsed.latest) ? parsed.latest : null
-      return { checkedAt: parsed.checkedAt, current: VERSION, latest, updateAvailable: latest !== null && compareSemver(latest, VERSION) > 0, error: latest === null && typeof parsed.error === 'string' ? parsed.error : undefined }
+      return { checkedAt: parsed.checkedAt, current: VERSION, latest, updateAvailable: latest !== null && isNewerRelease(latest, VERSION), error: latest === null && typeof parsed.error === 'string' ? parsed.error : undefined }
     }
   } catch {
     // Non-fatal if unreadable or corrupted
@@ -268,6 +268,12 @@ export function compareSemver(a: string, b: string): number {
   return 0
 }
 
+/** True when `latest` is a newer release than `current`: a stable release also beats a prerelease with the same numbers, which compareSemver (read by the host version gate) leaves equal. */
+export function isNewerRelease(latest: string, current: string): boolean {
+  const order = compareSemver(latest, current)
+  return order > 0 || (order === 0 && current.includes('-') && !latest.includes('-'))
+}
+
 export async function checkUpdateStatus(
   timeoutMs = 3500,
   forceFresh = false,
@@ -300,7 +306,7 @@ export async function checkUpdateStatus(
     })
     return result
   }
-  const updateAvailable = compareSemver(latest, VERSION) > 0
+  const updateAvailable = isNewerRelease(latest, VERSION)
   const result: VersionCheckResult = {
     current: VERSION,
     latest,
@@ -391,10 +397,16 @@ export async function cmdUpgrade(
     process.exitCode = 1
     return
   }
-  console.log(`[✓] token-goat successfully updated.`)
+  console.log(upgradeClosingLine(outcome))
 }
 
-export type UpgradeOutcome = { ok: true } | { ok: false; message: string; noNpm?: true }
+/** The last line of a finished upgrade: plain success, or the unfinished repair and the command that completes it. */
+export function upgradeClosingLine(outcome: { ok: true; repairUnfinished?: true }): string {
+  if (outcome.repairUnfinished === true) return '[!] token-goat was updated and the hooks synced, but the repair is not finished. Run `token-goat doctor --repair` to finish.'
+  return '[✓] token-goat successfully updated.'
+}
+
+export type UpgradeOutcome = { ok: true; repairUnfinished?: true } |{ ok: false; message: string; noNpm?: true }
 
 const MANUAL_INSTALL = 'npm install -g token-goat@latest'
 
@@ -459,10 +471,11 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
       console.error(`token-goat: ${lead}, and \`token-goat doctor --repair\` exited ${repairCode}. Run \`token-goat doctor --repair\` to finish.`)
     }
     if (syncFailure !== null) return { ok: false, message: repair.status === 0 ? syncFailure : `${syncFailure} \`token-goat doctor --repair\` also exited ${repairCode}; run it too.` }
-    return { ok: true }
+    return repair.status === 0 ? { ok: true } : { ok: true, repairUnfinished: true }
   }
+  if (!onSyncHooks) return { ok: false, message: 'the new version installed, but its hooks were not synced: no installed copy was found to sync them from. Run `token-goat install` to finish.' }
   try {
-    if (onSyncHooks) await onSyncHooks()
+    await onSyncHooks()
   } catch (e) {
     return { ok: false, message: `the new version installed, but syncing hooks failed (${e instanceof Error ? e.message : String(e)}). Run \`token-goat install\` to finish.` }
   }

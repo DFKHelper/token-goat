@@ -125,9 +125,24 @@ export function quarantineMalformedDb(dbPath: string, dataDir: string, now: Date
         return { status: 'failed', error: `the process in the worker pid file (pid ${unsettled}) could not be confirmed as this install's worker, so the database was not moved. Run \`token-goat worker stop\` and repair again.` }
       }
     }
-    fs.renameSync(dbPath, quarantinePath)
-    for (const suffix of ['-wal', '-shm']) {
-      if (fs.existsSync(dbPath + suffix)) fs.renameSync(dbPath + suffix, `${quarantinePath}${suffix}`)
+    const moved: string[] = []
+    try {
+      for (const suffix of ['', '-wal', '-shm']) {
+        if (suffix !== '' && !fs.existsSync(dbPath + suffix)) continue
+        fs.renameSync(dbPath + suffix, `${quarantinePath}${suffix}`)
+        moved.push(suffix)
+      }
+    } catch (e) {
+      const stranded: string[] = []
+      for (const suffix of moved.reverse()) {
+        try {
+          fs.renameSync(`${quarantinePath}${suffix}`, dbPath + suffix)
+        } catch {
+          stranded.push(`${quarantinePath}${suffix}`)
+        }
+      }
+      const where = stranded.length > 0 ? ` Putting the files back failed too; the data now lies in: ${stranded.join(', ')}.` : ' The files already moved were put back.'
+      return { status: 'failed', error: `${extractErrorMessage(e)}.${where}` }
     }
     return { status: 'quarantined', quarantinePath }
   } catch (e) {
