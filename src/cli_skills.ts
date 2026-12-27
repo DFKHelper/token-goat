@@ -5,6 +5,7 @@ import { CliError, out } from './cli.js'
 import { buildLineDiff } from './hooks_read_slice.js'
 import { displaySafeJson, displaySafeText } from './paths.js'
 import { assertReadAllowed, noteOmitted, readDenial } from './read_deny.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
 import { findSpecSeparator } from './read_commands.js'
 import { didYouMeanLines, filterSimilarHeadings } from './read_suggest.js'
 import { listSections } from './section_reader.js'
@@ -36,11 +37,11 @@ export async function cmdSkillBody(name: string, opts: { compact?: boolean }): P
   const body = decodeSource(fs.readFileSync(filePath))
   if (opts.compact === true) {
     const emitted = extractCompactFromMarker(body) ?? body
-    out(emitted)
+    out(redactOrWithhold(emitted, true))
     const bytesSaved = Buffer.byteLength(body, 'utf8') - Buffer.byteLength(emitted, 'utf8')
     if (bytesSaved > 0) recordStat('skill_body:compact', bytesSaved, savedTokensFromBytes(bytesSaved), undefined, name)
   } else {
-    out(body)
+    out(redactOrWithhold(body, true))
   }
   await incrementSkillHit(name)
 }
@@ -164,7 +165,7 @@ export async function cmdSkillList(opts: { json?: boolean; sessionId?: string })
       const marker = s.hasMarker ? 'yes' : 'no'
       const staleStatus = s.compactLen === 0 ? '[no-compact]' : (s.compactStale === true ? '[stale]' : s.compactStale === false ? '[fresh]' : '[unknown]')
       const age = formatAge(s.ageMs)
-      return `${s.name.padEnd(25)} ${bodyKb.padStart(6)}K  ${compactKb.padStart(6)}K  ${marker}  ${s.hitCount.toString().padStart(3)}  ${age.padStart(3)}  ${staleStatus}`
+      return `${displaySafeText(s.name).padEnd(25)} ${bodyKb.padStart(6)}K  ${compactKb.padStart(6)}K  ${marker}  ${s.hitCount.toString().padStart(3)}  ${age.padStart(3)}  ${staleStatus}`
     })
     const header = `${'Name'.padEnd(25)} ${'Body'.padStart(6)}  ${'Compact'.padStart(6)}  Marker  Hits  Age  Status`
     if (skills.length === 0) {
@@ -239,7 +240,7 @@ export async function cmdSkillHistory(opts: { json?: boolean }): Promise<void> {
     const lines = metas.map((m) => {
       const timeStr = formatLocalTimestamp(new Date(m.ts))
       const truncMarker = m.truncated ? ' [truncated]' : ''
-      return `${m.outputId.padEnd(40)} ${m.skillName.padEnd(25)} ${m.bytes.toString().padStart(8)} bytes  ${timeStr}${truncMarker}`
+      return `${displaySafeText(m.outputId).padEnd(40)} ${displaySafeText(m.skillName).padEnd(25)} ${m.bytes.toString().padStart(8)} bytes  ${timeStr}${truncMarker}`
     })
     const header = `${'Output ID'.padEnd(40)} ${'Skill'.padEnd(25)} ${'Bytes'.padStart(8)}  Timestamp`
     if (metas.length === 0) {
@@ -337,5 +338,5 @@ export async function cmdSkillSection(nameHeading: string, headingArg?: string):
     else messages.push(`Try: token-goat outline ${quotedArg(filePath)}`)
     throw new CliError(messages)
   }
-  out(extracted)
+  out(redactOrWithhold(extracted, true))
 }

@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `skill-body` and `skill-section` now hide secrets in the skill text the way `read` does; a skill with no secret prints as before.
+- `csv-query` and `xlsx-query` now hide a cell whose column name marks it as a secret (a `password` or `token` column, for example), in JSON and in text; cells in other columns are unchanged.
+- The skill list and history, `tokens`, the statusline, the top-files block, the waste report and the doctor repair lines now print names and paths with line breaks and control bytes escaped, so a file named like a token-goat line cannot pose as one; `--json` keeps the exact name.
 - The lock-change audit (`scripts/lock-audit.mjs`) now reports a new or moved lock entry that has no `http` or `https` registry address, naming it; links and `file:` entries are still skipped.
 - The architecture check (`scripts/sync-arch-docs.mjs`) now finds the `.ts` or `.tsx` module behind a `.js` or `.jsx` import, so its dependency graph is no longer empty; the nine cycles that exist today are listed by name under `knownCycles` in `config/arch-docs.json`, a new cycle or layer break fails, and a listed one that has gone fails until it is removed from the list.
 - The harness schema extractor (`scripts/extract_harness_schema.mjs`) no longer drops an interface field whose type spans several lines.

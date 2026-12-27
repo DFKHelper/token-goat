@@ -24,7 +24,7 @@ import {
   parseOpenApiSpec,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactReadJson, redactReadTree } from './fence_cap.js'
+import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactReadJson, redactReadTree, redactResultByColumn } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
@@ -83,13 +83,13 @@ export function runCsvQuery(opts: CsvQueryCliOptions): number {
 
   try {
     const wheres = parseWhereSpecs(opts.where)
-    const result = queryCsv(text, {
+    const result = redactResultByColumn(queryCsv(text, {
       ...(columns !== undefined ? { columns } : {}),
       ...(wheres !== undefined ? { wheres } : {}),
       ...(head !== undefined ? { head } : {}),
       ...(opts.delimiter !== undefined ? { delimiter: opts.delimiter } : {}),
       ...(opts.noHeader === true ? { noHeader: true } : {}),
-    })
+    }))
     if (result.header.length === 0) {
       emit(`No data rows found in ${displaySafeText(opts.file)}`)
       return 0

@@ -16,7 +16,7 @@ import {
   runPdfMeta,
   runPdfOutline,
 } from './read_commands.js'
-import { guardAndFenceFileText, redactReadText } from './fence_cap.js'
+import { guardAndFenceFileText, redactReadText, redactResultByColumn } from './fence_cap.js'
 import { redactSecrets } from './secret_redact.js'
 import { parseShareUrl, resolveLocalPath } from './sharepoint_resolve.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -272,12 +272,12 @@ export async function cmdXlsxQuery(file: string, opts: { sheet?: string; columns
         .filter(Boolean)
     : undefined
   const wheres = parseWhereSpecs(opts.where)
-  const result = await xlsxQuerySheet(file, opts.sheet, {
+  const result = redactResultByColumn(await xlsxQuerySheet(file, opts.sheet, {
     ...(columns !== undefined ? { columns } : {}),
     ...(wheres !== undefined ? { wheres } : {}),
     ...(opts.head !== undefined ? { head: requireNonNegativeInt('--head', opts.head) } : {}),
     ...(opts.header === false ? { noHeader: true } : {}),
-  })
+  }))
   if (opts.json === true) {
     // The header row is the sheet author's text as much as any cell, and it becomes every row's keys, so it goes through the same per-field fence once: a fence cannot wrap a key in place, so a flagged header's fenced form is the key.
     const keys = result.header.map((h) => fenceFileFieldIfMatched(h))

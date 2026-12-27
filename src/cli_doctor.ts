@@ -1252,7 +1252,7 @@ export async function runDoctorAndExit(opts?: string | {
     if (repairs.length > 0) {
       console.log('Repairs applied:')
       for (const r of repairs) {
-        console.log(`  ✓ ${r}`)
+        console.log(`  ✓ ${displaySafeText(r)}`)
       }
       console.log()
     } else {
@@ -1262,7 +1262,7 @@ export async function runDoctorAndExit(opts?: string | {
     if (notices.length > 0) {
       console.log('Left unchanged:')
       for (const n of notices) {
-        console.log(`  - ${n}`)
+        console.log(`  - ${displaySafeText(n)}`)
       }
       console.log()
     }
@@ -1310,7 +1310,7 @@ export async function runDoctorAndExit(opts?: string | {
         }
         const skills = [...skillsSeen]
         if (skills.length > 0) {
-          console.log(`Missing from pregen.json: ${skills.join(', ')}`)
+          console.log(`Missing from pregen.json: ${displaySafeText(skills.join(', '))}`)
           console.log(`Remediation: token-goat skill-compact --all\n`)
         }
       }
@@ -1336,7 +1336,7 @@ export async function runDoctorAndExit(opts?: string | {
 
   const checksFailed = results.some((r) => r.status === 'fail')
   if (repairErrors.length > 0) {
-    throw new CliError([`${countNoun(repairErrors.length, 'repair')} failed:`, ...repairErrors.map((e) => `  ✕ ${e}`), ...(checksFailed ? ['doctor checks failed as well; see the report above.'] : [])])
+    throw new CliError([`${countNoun(repairErrors.length, 'repair')} failed:`, ...repairErrors.map((e) => `  ✕ ${displaySafeText(e)}`), ...(checksFailed ? ['doctor checks failed as well; see the report above.'] : [])])
   }
   return checksFailed ? 1 : 0
 }

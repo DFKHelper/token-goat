@@ -12,7 +12,7 @@ import { getSessionFiles } from './session.js'
 import { listSiblingSessionStates, readSessionStateFile } from './session_store.js'
 import { ensureNewline } from './util.js'
 import { colorStdout, stripAnsiEscapes } from './render/ansi.js'
-import { displaySafeJson } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -36,7 +36,7 @@ function formatTopFiles(ranked: Array<{ path: string; count: number }>, heading:
   const lines = [heading]
   for (const { path: filePath, count } of ranked) {
     const basename = path.basename(filePath)
-    lines.push(`  ${count.toString().padStart(3)}x  ${basename}  (${filePath})`)
+    lines.push(`  ${count.toString().padStart(3)}x  ${displaySafeText(basename)}  (${displaySafeText(filePath)})`)
   }
   return lines.join('\n')
 }
