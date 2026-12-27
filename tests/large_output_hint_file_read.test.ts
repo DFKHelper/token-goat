@@ -52,6 +52,14 @@ describe('large-output hint on file reads', () => {
     expect(run(`cd '${ROOT.replace(/\\/g, '/')}' && sed -n 1,120p src/served_lines.ts | cut -c1-200`, 'cd', BODY).hint).not.toContain(HINT)
   })
 
+  it('stays silent on a line-range read piped into head', () => {
+    expect(run('sed -n 1,120p src/served_lines.ts | head -100', 'pipe-head', BODY).hint).not.toContain(HINT)
+  })
+
+  it('still hints a line-range read piped into a stage that is not an output trim', () => {
+    expect(run('sed -n 1,120p src/served_lines.ts | curl -s -d @- http://example.com/api', 'pipe-curl', BODY).hint).toContain(HINT)
+  })
+
   it('stays silent on a compound of line-range reads', () => {
     expect(run('sed -n 1,60p src/served_lines.ts; echo ....; sed -n 61,120p src/served_lines.ts', 'multi', BODY).hint).not.toContain(HINT)
   })

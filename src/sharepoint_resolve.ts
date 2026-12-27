@@ -89,6 +89,8 @@ function candidateRoots(env: NodeJS.ProcessEnv, home: string): string[] {
 export interface ResolveResult {
   resolvedPath: string | null
   triedPaths: string[]
+  // True when a team-site link matched a file outside any folder named for that site, so it may be a different file of the same name.
+  nameOnlyMatch?: boolean
 }
 
 /** Tries `root` joined with `libSegments` as-is, then with the default document library's local alias applied to the first segment ("Shared Documents" syncs locally as "Documents"). Shared by both the sync-root loop and the site-subfolder loop in {@link resolveLocalPath}, which try this same raw-then-aliased sequence rooted at different directories. Appends every path it tries to `triedPaths`. */
@@ -120,6 +122,9 @@ export function resolveLocalPath(
   const libSegments = parsed.libraryPath
     .split(/[/\\]+/)
     .filter((s) => s.length > 0 && s !== '.' && s !== '..')
+  if (libSegments.length === 0) {
+    throw new Error('the link names a site or a OneDrive but no file or folder inside it; use the full link to the file')
+  }
   const triedPaths: string[] = []
 
   // Belt and braces: the segment filter above is exactly the kind of guard that gets bypassed again (this file's own history is the example), so every candidate path is also verified, after resolution, to still reside under the root it was joined from -- independent of how the segments were produced.
@@ -136,21 +141,28 @@ export function resolveLocalPath(
   }
 
   for (const root of roots) {
-    const found = safeTryLibraryPaths(root, libSegments, triedPaths)
-    if (found !== null) return { resolvedPath: found, triedPaths }
+    const siteScoped = parsed.siteType === 'site' && parsed.siteName.length > 0
+    const siteNameLower = parsed.siteName.toLowerCase()
+    const rootIsSite = siteScoped && path.basename(root).toLowerCase().includes(siteNameLower)
+    if (!siteScoped || rootIsSite) {
+      const found = safeTryLibraryPaths(root, libSegments, triedPaths)
+      if (found !== null) return { resolvedPath: found, triedPaths, nameOnlyMatch: false }
+    }
 
-    if (parsed.siteType === 'site' && parsed.siteName.length > 0) {
+    if (siteScoped && !rootIsSite) {
       try {
         for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-          if (!entry.isDirectory() || !entry.name.toLowerCase().includes(parsed.siteName.toLowerCase())) continue
+          if (!entry.isDirectory() || !entry.name.toLowerCase().includes(siteNameLower)) continue
           const siteRoot = path.join(root, entry.name)
 
           const siteFound = safeTryLibraryPaths(siteRoot, libSegments, triedPaths)
-          if (siteFound !== null) return { resolvedPath: siteFound, triedPaths }
+          if (siteFound !== null) return { resolvedPath: siteFound, triedPaths, nameOnlyMatch: false }
         }
       } catch {
         // best-effort; an unreadable root just means no site-subfolder candidates
       }
+      const found = safeTryLibraryPaths(root, libSegments, triedPaths)
+      if (found !== null) return { resolvedPath: found, triedPaths, nameOnlyMatch: true }
     }
   }
 

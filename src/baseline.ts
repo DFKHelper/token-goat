@@ -9,7 +9,7 @@ import { getDb } from './db.js'
 import { detectLanguageOfFile } from './parser_types.js'
 import type { Language, SymbolEntry } from './parser_types.js'
 import { extractExportNames } from './import_export_extract.js'
-import { scanQuotedStringEnd } from './languages/common.js'
+import { regexLiteralEnd, scanQuotedStringEnd, startsRegexLiteral } from './languages/common.js'
 import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import { suggestedIndexCommand } from './index_health.js'
@@ -253,47 +253,6 @@ function fetchTopSymbols(limit: number, dbPath: string, rootDir: string): { symb
     const message = e instanceof Error ? e.message : ''
     return { symbols: [], failed: !/no such table:/i.test(message) }
   }
-}
-
-/** Keywords after which a `/` opens a regex literal rather than dividing. */
-const REGEX_LEAD_KEYWORDS = new Set(['await', 'case', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw', 'typeof', 'void', 'yield'])
-/** Punctuation after which a `/` opens a regex literal rather than dividing. */
-const REGEX_LEAD_PUNCT = '(,=:[!&|?{};+-*%<>~^'
-
-/** True when a `/` after the significant character at `lastSig` (-1 at file start) opens a regex literal. */
-function startsRegexLiteral(text: string, lastSig: number): boolean {
-  if (lastSig < 0) return true
-  const c = text.charAt(lastSig)
-  if (REGEX_LEAD_PUNCT.includes(c)) return true
-  if (!/[A-Za-z0-9_$]/.test(c)) return false
-  let start = lastSig
-  while (start > 0 && /[A-Za-z0-9_$]/.test(text.charAt(start - 1))) start--
-  return REGEX_LEAD_KEYWORDS.has(text.slice(start, lastSig + 1))
-}
-
-/** Index just past a regex literal that starts at `start` (its `/`), or -1 when no closing `/` precedes the line end. A slash inside a `[...]` class does not close it. */
-function regexLiteralEnd(text: string, start: number): number {
-  let inClass = false
-  for (let j = start + 1; j < text.length; j++) {
-    const c = text.charAt(j)
-    if (c === '\n') return -1
-    if (c === '\\') {
-      if (text[j + 1] === '\n') return -1
-      j++
-      continue
-    }
-    if (inClass) {
-      if (c === ']') inClass = false
-      continue
-    }
-    if (c === '[') inClass = true
-    else if (c === '/') {
-      let k = j + 1
-      while (k < text.length && /[A-Za-z]/.test(text.charAt(k))) k++
-      return k
-    }
-  }
-  return -1
 }
 
 /** Blank JS/TS comments for the export doubt check only. A regex literal is copied through whole, so a comment opener inside one (`/[/*]/`, `/[//]/`) starts no comment; quoted strings keep scanQuotedStringEnd's span. `unterminated` is set when a block comment runs to end of file. */

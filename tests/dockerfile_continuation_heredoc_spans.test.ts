@@ -111,6 +111,14 @@ describe('Dockerfile heredoc markers inside quotes', () => {
     ])
   })
 
+  // HAND-DERIVED from the Dockerfile reference: a line whose first non-blank character is `#` inside a continued instruction is a comment and is removed before the instruction is read, so an apostrophe in it opens no quote.
+  it('does not let an apostrophe in a comment line hide a heredoc that opens on a later line', () => {
+    expect(spans(['RUN apt-get update && \\', "    # don't cache this", '    cat <<EOT', 'FROM fake', 'EOT', 'USER app'])).toEqual([
+      ['RUN apt-get update && \\', 1, 5],
+      ['USER app', 6, 6],
+    ])
+  })
+
   it('keeps a quoted-word heredoc real, and a body line that starts with RUN stays body text', () => {
     expect(spans(['RUN cat <<"EOT"', 'RUN not a directive', 'EOT', 'USER app'])).toEqual([
       ['RUN cat <<"EOT"', 1, 3],

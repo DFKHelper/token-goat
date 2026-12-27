@@ -1883,6 +1883,15 @@ describe('cmdFetchImage security hardening (regression: fetchBuffer now routes t
     expect(capturedErr()).toBe('')
   })
 
+  // HAND-DERIVED: a signed URL carries its access material after the `?`, and this error text reaches the model.
+  it('names the URL without its query in the HTTP status error', async () => {
+    performHttpFetchMock.mockImplementationOnce(async () => ({ status: 403, statusText: 'Forbidden', headers: {}, body: Buffer.alloc(0) }))
+    const out = path.join(tmpHome, 'signed.png')
+    const err = await cmdFetchImage({ url: 'http://example.test/signed.png?sig=SECRETQUERYVALUE', out }).then(() => null, (e: unknown) => e as Error)
+    expect(err?.message).toMatch(/HTTP 403 for http:\/\/example\.test\/signed\.png/)
+    expect(err?.message).not.toContain('SECRETQUERYVALUE')
+  })
+
   it('propagates a too-many-redirects rejection from performHttpFetch instead of swallowing it', async () => {
     performHttpFetchMock.mockImplementationOnce(async () => {
       throw new Error('Too many redirects fetching http://redirect-loop.example.test/start')

@@ -19,7 +19,7 @@ import { readDenial } from './read_deny.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, isWithinQuietHours } from './util.js'
 import { sessionSidecarPath } from './session_store.js'
-import { takeBashStartCwd, unrecordFailedRead } from './session.js'
+import { takeBashStartCwd, toolUseIdOf, unrecordFailedRead } from './session.js'
 import { diagnoseSqlFailure } from './session_store_schema.js'
 import { recordStat } from './stats.js'
 import { classifyToolError } from './tool_error_class.js'
@@ -394,7 +394,7 @@ function unbookFailedRead(event: HookEvent): void {
   if (!isReadEvent(event)) return
   const filePath = getReadTarget(event)
   if (filePath === undefined) return
-  unrecordFailedRead(filePath)
+  unrecordFailedRead(filePath, toolUseIdOf(event))
 }
 
 /** A failed shell command showed the model no lines, so any line range the pre-hook recorded for it comes back out, as for a persisted output. */

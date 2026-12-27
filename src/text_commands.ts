@@ -313,9 +313,23 @@ function parsePnpmLock(content: string): DepEntry[] {
   return deps
 }
 
+const KNOWN_LOCK_BASENAMES = new Set(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'uv.lock', 'Cargo.lock', 'Pipfile.lock'])
+
+// Userinfo in a package address (`git+https://user:token@host/...`) is a credential; a bare `git@` ssh user is not.
+const ADDRESS_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!git@)[^\s/@]+@/gi
+
+function hideAddressCredentials(text: string): string {
+  return text.replace(ADDRESS_USERINFO_RE, (_m, scheme: string) => `${scheme}[redacted]@`)
+}
+
+const SUPPORTED_LOCK_NAMES = 'package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, uv.lock, Cargo.lock, Pipfile.lock, or a pip requirements file ending in .txt'
+
 export function parseLockFile(filePath: string): { deps: DepEntry[]; format: string } {
   const base = path.basename(filePath)
   assertReadAllowed(filePath)
+  if (!KNOWN_LOCK_BASENAMES.has(base) && !/\.txt$/i.test(base)) {
+    throw new Error(`Unknown lock file ${echoedValue(base)}; supported: ${SUPPORTED_LOCK_NAMES}`)
+  }
   const content = fs.readFileSync(filePath, 'utf8')
   if (base === 'package-lock.json') return { format: 'npm', deps: parsePackageLockJson(content) }
   if (base === 'yarn.lock') return { format: 'yarn', deps: parseYarnLock(content) }
@@ -451,7 +465,9 @@ export function cmdLockdeps(filePath: string | undefined, opts: { json?: boolean
     throw new Error('No lockfile found. Expected one of: ' + LOCK_PRIORITY.join(', ') + ', requirements*.txt')
   }
 
-  const { deps, format } = parseLockFile(found.file)
+  const parsed = parseLockFile(found.file)
+  const format = parsed.format
+  const deps = parsed.deps.map((d) => ({ ...d, name: hideAddressCredentials(d.name), version: hideAddressCredentials(d.version) }))
   const others = found.others
 
   if (opts.package !== undefined) {

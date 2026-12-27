@@ -67,10 +67,17 @@ export function redactKeyedValue(key: string, leaf: string): string {
   if (key === '') return redactReadText(leaf)
   const prefix = `${key}: `
   const redacted = redactReadText(prefix + leaf)
+  // The unquoted key pattern needs four characters before a space, so a phrase opening with a short word is matched again with its spaces joined.
+  if (redacted === prefix + leaf && /\s/.test(leaf)) {
+    const joined = redactReadText(prefix + leaf.replace(/\s+/g, '_'))
+    if (joined.startsWith(`${prefix}[REDACTED:`)) return joined.slice(prefix.length).match(LEADING_PLACEHOLDER)?.[0] ?? joined.slice(prefix.length)
+  }
   if (!redacted.startsWith(prefix)) return redactReadText(leaf)
   const value = redacted.slice(prefix.length)
   // The key-anchored match hides one word; the leaf is exactly the value, so a placeholder that opens it covers the rest of it too.
   const opening = LEADING_PLACEHOLDER.exec(value)?.[0]
+  // Under a key no rule names, a placeholder that opens the leaf came from the token itself, so only the token is hidden.
+  if (opening !== undefined && !leaf.startsWith('[REDACTED:') && redactReadText(`${prefix}plainword`) === `${prefix}plainword`) return redactReadText(leaf)
   return opening !== undefined && value.length > opening.length && !leaf.startsWith('[REDACTED:') ? opening : value
 }
 

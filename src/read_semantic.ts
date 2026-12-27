@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { loadConfig } from './config.js'
+import { formatIndexSearchFailure } from './command_error.js'
 import { globalDbPath } from './constants.js'
 import { getReadDb } from './db.js'
 import { deliveredOutputBytes } from './delivery_cap.js'
@@ -22,6 +23,7 @@ import type { SymbolEntry } from './parser_types.js'
 import { displaySafeJson, toDisplayPath } from './paths.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { sourceLines } from './source_lines.js'
+import { indexedSourceText } from './indexed_source.js'
 import { resolveProjectRoot } from './project.js'
 import { recordSemanticQuery } from './semantic_distances.js'
 import { assessDenseRelevance, floorEmptiedPhrase, weakMatchPhrase } from './semantic_relevance.js'
@@ -337,7 +339,8 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
           throw err
         }
       })()
-      fileLines.set(p, text === null ? null : sourceLines(text))
+      // A notebook's chunks are cut from the flattened cell source, so compare with that and not the JSON on disk.
+      fileLines.set(p, text === null ? null : sourceLines(indexedSourceText(p, text)))
     }
     return fileLines.get(p) ?? null
   }
@@ -358,7 +361,12 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   const mergedHits = keepAllowedRows(mergeNearbyHits(currentHits), (h) => h.filePath)
   // BM25 full-text search over symbol names/bodies/docstrings, over-fetched for the same reason as the dense side above: searchSymbolsFts caps at the DB level via its own SQL LIMIT, so a post-hoc filter (--grep/--exclude-tests) or a post-hoc fusion rank on an already-`n`-capped result would silently under-represent this list relative to the dense one -- always called now (previously gated behind the dense branch returning zero hits), reusing the same OVER_FETCH_FACTOR/MAX_OVER_FETCH ratio the dense branch already uses.
   const overFetchFts = Math.min(MAX_OVER_FETCH, n * OVER_FETCH_FACTOR)
-  const ftsFound = searchSymbolsFts(query, overFetchFts, undefined, rootDir)
+  let ftsFound: ReturnType<typeof searchSymbolsFts>
+  try {
+    ftsFound = searchSymbolsFts(query, overFetchFts, undefined, rootDir)
+  } catch (err) {
+    return { text: formatIndexSearchFailure(err), code: 1 }
+  }
   const ftsRows = keepAllowedRows(ftsFound, (s) => s.filePath)
 
   // Fuse both candidate lists with Reciprocal Rank Fusion -- a row is keyed by its enclosing symbol (filePath + name + the symbol's own lineStart) when one is known, since that is the only identity both a dense chunk and a BM25 symbol row can genuinely share; the lineStart component matters because name alone is not unique within a file (e.g. a same-named method on two different classes), and dropping it would silently collapse two distinct symbols into one fused row. A dense hit with no resolvable enclosing symbol falls back to filePath + start line, which an FTS row (always symbol-backed) can never collide with, so it simply stays its own row.

@@ -141,6 +141,9 @@ function readCmdletArgs(args: readonly PsWord[]): CmdletArgs {
   return result
 }
 
+/** A switch that makes a copy take a folder with what it holds: `-r`, `-R`, `-a`, `-rf`, `--recursive`, `--archive`, `-Recurse` and its abbreviations (not `-Force`, `-Path`). */
+const RECURSIVE_COPY_FLAG_RE = /^(?:-[fviInpuPLTdt]*[raR][fviInpuPLTdtraR]*|-rec(?:u(?:r(?:s(?:e)?)?)?)?|--recursive|--archive)$/i
+
 /** The text of a cmdlet argument that names one file: a concrete path, and not a comma list PowerShell reads as several names. A null here leaves the call unnamed, so the caller asks for a reconcile. */
 function oneFile(word: PsWord | null): string | null {
   return word !== null && !word.unquotedComma && isConcretePath(word.text) ? word.text : null
@@ -149,6 +152,12 @@ function oneFile(word: PsWord | null): string | null {
 /** The files one PowerShell cmdlet call writes, from its words (the cmdlet name first); nothing when a path is not statically known. */
 function cmdletTargets(kind: WriteKind, args: readonly PsWord[], into: ShellWriteTargets): void {
   const a = readCmdletArgs(args)
+  // Names left over (`mv a b dir/`, `rm a b`) or a folder copied whole name files this extractor cannot list, so it names nothing and the caller asks for the project check.
+  if (kind === 'copy' || kind === 'move' || kind === 'remove') {
+    const used = (a.path === null ? 1 : 0) + (kind !== 'remove' && a.destination === null ? 1 : 0)
+    if (a.positional.length > used) return
+    if (kind === 'copy' && args.some((w) => RECURSIVE_COPY_FLAG_RE.test(w.text))) return
+  }
   const first = oneFile(a.path ?? a.positional[0] ?? null)
   const second = a.positional[a.path === null ? 1 : 0] ?? null
   if (kind === 'set') {

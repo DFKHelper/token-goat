@@ -196,6 +196,23 @@ describe('Session Store Schema & Discovery', () => {
       expect(diagnostic).toContain('Available session store tables: sessions, turns')
     })
 
+    // HAND-DERIVED: Claude Code names an MCP tool mcp__<server>__<tool>, Copilot CLI's own session tools are session_store_sql and sql; a user's database tool of any other name has its own tables.
+    it.each(['mcp__appdb__query_sql', 'mcp__appdb__sql_run', 'sqlite_query', 'sqlite-query', 'run_sql_statement', 'Bash'])(
+      'gives no session store advice for the tool %s failing on a user table named sessions',
+      (toolName) => {
+        const event: HookEvent = {
+          eventName: 'post_tool_use_failure',
+          sessionId: 'test-session-123',
+          agentId: undefined,
+          toolName,
+          toolInput: { query: 'SELECT role FROM sessions' },
+          raw: {},
+        }
+        expect(diagnoseSqlFailure(event, 'no such column: role')).toBeNull()
+        expect(diagnoseSqlFailure(event, 'Table "orders" does not exist')).toBeNull()
+      },
+    )
+
     it('returns null for non-SQL errors', () => {
       const event: HookEvent = {
         eventName: 'post_tool_use_failure',

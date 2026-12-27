@@ -9,7 +9,7 @@ import { foldPath } from './util.js'
 import { fingerprintContent, fingerprintFile, shortFingerprint, TIMESTAMP_TICK_SEC } from './fingerprint.js'
 import { redactSecrets } from './secret_redact.js'
 import { taskState, type TaskItem } from './task_list.js'
-import { clearAllReadRangeEvasion, clearReadRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, type RangeEvasionEntries } from './read_range_evasion.js'
+import { clearAllReadRangeEvasion, clearReadRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, recordRecentReadRange, type RangeEvasionEntries } from './read_range_evasion.js'
 
 /** What a file looked like when a line range of it was recorded: its size and mtimeMs, and, for a file small enough to hash, the SHA-256 of its bytes. Stat alone cannot tell a same-size rewrite that kept or restored the mtime (a coarse-stamp file system inside one tick, `touch -r`, `cp -p`) from no change, so only `fp` proves the bytes the model was served are still on disk. */
 export interface FileRangeIdentity {
@@ -58,6 +58,19 @@ export interface OpenBooking {
   readonly priorLastFullReadAt?: number
   /** The line window of a ranged read, held here until the host confirms it: a window never shown must not stand as read. */
   readonly range?: readonly [number, number]
+  /** The host's tool-use id of the booked Read, when it sends one: a post or failure event carrying another id belongs to a different Read of the file and settles nothing here. */
+  readonly toolUseId?: string
+}
+
+/** The host's id for this tool call, or undefined when the host sends none. */
+export function toolUseIdOf(event: { readonly raw: Readonly<Record<string, unknown>> }): string | undefined {
+  const id = event.raw['tool_use_id']
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/** A settling event with an id that differs from the booking's own belongs to another Read; an absent id on either side settles it, as hosts without ids always did. */
+function settlesBooking(booking: OpenBooking, toolUseId: string | undefined): boolean {
+  return toolUseId === undefined || booking.toolUseId === undefined || booking.toolUseId === toolUseId
 }
 
 /** Tracks reads/edits of a single file within the session. Mirrors the load-bearing fields of `session.py::FileEntry` used by the re-read dedup hint: read count, last-read timestamp, whether the file was edited (which invalidates any cached read window), and its size at last read. */
@@ -308,7 +321,7 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
 }
 
 /** Record a Read the Read pre-hook let through. Unlike {@link recordFileRead} alone, it leaves the booking open, so a PostToolUseFailure can take back exactly this read and nothing else. Only the Read pre-hook calls it: a booking from another path (an image probe, a Bash dump) must never be taken back by a failed Read it did not make. */
-export function bookFileRead(filePath: string, isFullRead: boolean): void {
+export function bookFileRead(filePath: string, isFullRead: boolean, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   // A booking still open now never got a post event (the user declined it, or another hook blocked it), so the model holds nothing from it: take it back before this read books its own.
   unrecordFailedRead(filePath)
@@ -323,18 +336,23 @@ export function bookFileRead(filePath: string, isFullRead: boolean): void {
       status: 'open',
       full: isFullRead,
       ...(priorLastFullReadAt !== undefined ? { priorLastFullReadAt } : {}),
+      ...(toolUseId !== undefined ? { toolUseId } : {}),
     },
   })
 }
 
 /** Mark the open booking of a Read the host delivered. A later failure then has nothing to take back. */
-export function confirmFileReadDelivered(filePath: string): void {
+export function confirmFileReadDelivered(filePath: string, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
-  if (current?.openBooking?.status !== 'open') return
+  if (current?.openBooking?.status !== 'open' || !settlesBooking(current.openBooking, toolUseId)) return
   const { range, ...booking } = current.openBooking
   _files.set(key, { ...current, openBooking: { ...booking, status: 'delivered' } })
-  if (range !== undefined) recordFileLineRange(filePath, range[0], range[1])
+  if (range !== undefined) {
+    recordFileLineRange(filePath, range[0], range[1])
+    // The refusal of a repeated window arms on the confirmed read, not on the served-output store, which a config can turn off.
+    recordRecentReadRange(foldPath(normalizePath(filePath)), [range[0], range[1]])
+  }
 }
 
 /** Hold the line window of the ranged Read just booked until the host confirms it. With no open booking (a path that booked nothing) the window is recorded at once, as before. */
@@ -364,11 +382,11 @@ function confirmedView(entry: FileEntry): FileEntry {
 }
 
 /** Take back the read {@link bookFileRead} left open for a Read the host failed: a failed Read hands the model nothing, so it must not count as "already read". With no open booking (the pre-hook booked nothing, or the read was already delivered or taken back) it changes nothing. Runs in the PostToolUseFailure process, so the decrement is recorded as a delta that session_store.ts's merge applies on top of the freshest disk count. `lastReadAt` keeps the attempt, as in {@link unrecordRefusedRead}; a whole-file booking also restores `lastFullReadAt`, so {@link hasDeliveredFullRead} does not see a whole-file read the model never got. */
-export function unrecordFailedRead(filePath: string): void {
+export function unrecordFailedRead(filePath: string, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
   const booking = current?.openBooking
-  if (current === undefined || booking?.status !== 'open' || current.readCount === 0) return
+  if (current === undefined || booking?.status !== 'open' || current.readCount === 0 || !settlesBooking(booking, toolUseId)) return
   const restoredLastFullReadAt = booking.full ? booking.priorLastFullReadAt : current.lastFullReadAt
   const { lastFullReadAt: _lastFullReadAt, ...rest } = current
   const takenFull = booking.full ? 1 : 0

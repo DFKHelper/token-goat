@@ -17,7 +17,7 @@ import { getHarnessName } from './bridges/registry.js'
 import { atomicWriteText, countNoun, ensureDirSync, extractErrorMessage } from './util.js'
 import { displaySafeText } from './paths.js'
 import { RESIDENT_TAIL_MAX_BYTES } from './resident_context.js'
-import { redactSecrets } from './secret_redact.js'
+import { hideErrorText, redactSecrets } from './secret_redact.js'
 
 interface StatsBucket {
   events: number
@@ -806,7 +806,7 @@ export function noStatsMessage(windowDays: number, homeDir?: string): string {
     }
   } catch (err) {
     // A rollup table that exists and cannot be read hides how many events were recorded, so neither "none" nor a raw-only count is true.
-    return withFailures(`Stats are unknown: stats_daily_rollup could not be read (${extractErrorMessage(err)}), so days already rolled up are not counted.`)
+    return withFailures(`Stats are unknown: stats_daily_rollup could not be read (${hideErrorText(extractErrorMessage(err))}), so days already rolled up are not counted.`)
   }
   if (total === 0) return withFailures('No stats recorded yet.')
   return withFailures(`No stats in the last ${countNoun(windowDays, 'day')} (${total} recorded outside this window; use --window-days 0 for all time).`)
@@ -1472,7 +1472,7 @@ export function summarize(windowDays: number = 30, testDb?: SqliteDatabase, home
   // Fold in stats_daily_rollup for any day this window reaches that rollupAndPruneStats already aggregated-and-deleted out of the raw `stats` table above. The two sources are disjoint by construction (rollup only ever holds rows that were literally deleted from `stats` at the moment they were summed), so adding both into the same buckets can never double-count -- including the one day that can straddle the retention cutoff, where some of that day's rows are still raw (already counted above) and the rest were already rolled up (counted here).
   if (rollupError !== null) {
     // Rolled-up days are missing from the total, so it is reported as unknown, not as a measurement.
-    totalsUnknownReason = `stats_daily_rollup could not be read (${extractErrorMessage(rollupError)}), so days already rolled up are not counted`
+    totalsUnknownReason = `stats_daily_rollup could not be read (${hideErrorText(extractErrorMessage(rollupError))}), so days already rolled up are not counted`
   }
   for (const r of rollupRows ?? []) {
     if (tallyHead(r.kind, r.events)) continue

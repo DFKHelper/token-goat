@@ -3,6 +3,7 @@
 import { renderStats as richRenderStats } from './render/stats_renderer.js'
 import { fmtBytes } from './render/ansi.js'
 import { displaySafeText } from './paths.js'
+import { hideErrorText } from './secret_redact.js'
 import type { StatsData } from './render/types.js'
 import { lockHoldersLine, type LockHolderSummary } from './db_write_marks.js'
 import { PRICING_VERSION_UNRECORDED, SOURCE_HINT, hasMixedPricingEras, noStatsMessage, statsWriteFailuresLine, summarize, type StatsSummary } from './stats.js'
@@ -49,7 +50,7 @@ function _totalsLines(summary: StatsSummary): string[] {
   const unknown = _totalsUnknown(summary)
   return [
     '# token-goat stats',
-    `Total events:   ${unknown ? `unknown (${summary.totals_unknown_reason})` : summary.total_events}`,
+    `Total events:   ${unknown ? `unknown (${hideErrorText(summary.totals_unknown_reason ?? '')})` : summary.total_events}`,
     `Bytes saved:    ${unknown ? 'unknown (see Total events)' : fmtBytes(summary.total_bytes_saved)}`,
     `Tokens saved:   ${unknown ? 'unknown (see Total events)' : summary.total_tokens_saved}`,
     `Hook calls:     ${unknown ? 'unknown (see Total events)' : summary.hook_calls}`,

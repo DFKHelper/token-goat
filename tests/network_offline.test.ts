@@ -139,6 +139,32 @@ describe('ocrBlockedOffline', () => {
   })
 })
 
+describe('error text that names a URL leaves its query out', () => {
+  // HAND-DERIVED: a signed URL carries its access material after the `?`, and an error message reaches the model.
+  it('performHttpFetch names the URL without the signature in the offline refusal', async () => {
+    process.env['TOKEN_GOAT_OFFLINE'] = '1'
+    invalidateConfigCache()
+    const err = await performHttpFetch('https://example.com/thing?sig=SECRETQUERYVALUE', {
+      deadlineAt: Date.now() + 5000,
+      timeoutSec: 5,
+      maxSizeBytes: 1024,
+      requestHeaders: {},
+      redirectsLeft: 0,
+    }).then(() => null, (e: unknown) => e as Error)
+    expect(err?.message).toMatch(/refusing to fetch https:\/\/example\.com\/thing/)
+    expect(err?.message).not.toContain('SECRETQUERYVALUE')
+  })
+
+  it('takeScreenshot names the URL without the signature in the offline refusal', async () => {
+    process.env['TOKEN_GOAT_OFFLINE'] = '1'
+    invalidateConfigCache()
+    const { takeScreenshot } = await import('../src/screenshot.js')
+    const err = await takeScreenshot('https://example.com/page?sig=SECRETQUERYVALUE', path.join(root, 'shot.png')).then(() => null, (e: unknown) => e as Error)
+    expect(err?.message).toMatch(/refusing to navigate to https:\/\/example\.com\/page/)
+    expect(err?.message).not.toContain('SECRETQUERYVALUE')
+  })
+})
+
 describe('takeScreenshot under offline mode', () => {
   it('refuses before it looks for a browser, so the message is about the policy not the install', async () => {
     process.env['TOKEN_GOAT_OFFLINE'] = '1'

@@ -8,6 +8,7 @@ import { projectTranscriptsDir } from './claude_config_dir.js'
 import { estimateTokens } from './overflow_guard.js'
 import { commandHash, getBashOutput, normalizeCommandForCacheKey } from './bash_output_cache.js'
 import { resolveBashCall } from './hooks_bash_commands.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
 import {
   accumulateResidentLine,
   createResidentContextStats,
@@ -102,7 +103,11 @@ function extractCommand(name: string, input: unknown): string | null {
 
 function summarizeInput(name: string, input: unknown, filePath: string | null, command: string | null): string {
   if (filePath !== null) return filePath
-  if (command !== null) return command.length > 100 ? `${command.slice(0, 100)}…` : command
+  if (command !== null) {
+    // Masked before the cut, so a secret the cut would split is still seen whole by the redactor.
+    const masked = redactOrWithhold(command, true)
+    return masked.length > 100 ? `${masked.slice(0, 100)}…` : masked
+  }
   if (input === null || typeof input !== 'object') return ''
   const o = input as Record<string, unknown>
   for (const key of ['pattern', 'query', 'path', 'description', 'prompt']) {
@@ -291,10 +296,12 @@ export function neverTouchedAgain(costs: ToolCallCost[]): NeverTouchedFile[] {
   const out: NeverTouchedFile[] = []
   for (const [filePath, reads] of readsByFile) {
     const firstSeq = Math.min(...reads.map((r) => r.seq))
+    // The input is searched as JSON text, where a backslash of a Windows path is doubled and a quote escaped, so the path is searched in that form.
+    const jsonForm = JSON.stringify(filePath).slice(1, -1)
     const touchedLater = costs.some((c) => {
       if (c.seq <= firstSeq) return false
       if (c.filePath === filePath) return true
-      return safeStringify(c.input).includes(filePath)
+      return safeStringify(c.input).includes(jsonForm)
     })
     if (!touchedLater) {
       out.push({ filePath, tokens: reads.reduce((n, r) => n + r.tokens, 0) })

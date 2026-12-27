@@ -17,7 +17,7 @@ import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnown
 import { listBlobs } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
-import { ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun } from './util.js'
+import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun } from './util.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
 import { configPath } from './constants.js'
 import { RETIRED_CONFIG_KEYS } from './config_defaults.js'
@@ -794,7 +794,7 @@ async function fetchBuffer(url: string): Promise<FetchedImage> {
     redirectsLeft: MAX_FETCH_REDIRECTS,
   })
   if (result.status < 200 || result.status >= 300) {
-    throw new Error(`HTTP ${result.status} for ${url}`)
+    throw new Error(`HTTP ${result.status} for ${redactUrlQuery(url)}`)
   }
   const contentType = result.headers['content-type']?.split(';')[0]?.trim().toLowerCase()
   return { body: result.body, contentType }

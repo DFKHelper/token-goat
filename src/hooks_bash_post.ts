@@ -70,6 +70,7 @@ import {
   extractHeadFile,
   extractLineRangeRead,
   extractLineRangeReadsCompound,
+  splitShellSegments,
   extractTailFile,
   extractGetContentTail,
   extractGetContentSelectFirst,
@@ -658,6 +659,15 @@ function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null):
   // An inline interpreter read (`python -c`, `node -e`, PowerShell `[IO.File]::ReadAllText`) is deliberately absent: what reaches the conversation is whatever the script printed, and of 217 such commands measured in real transcripts about 203 printed a key, a count or a slice. Recorded as a full read, one printed key armed the Read hook's unchanged-file denies against a file the model had never seen.
 }
 
+const OUTPUT_SHAPING_STAGE_RE = /^(?:cut|head|tail|fold|nl|expand|cat)(?:\s|$)/
+
+/** True for a line-range read whose later pipeline stages only trim or reshape its lines (`sed -n 1,120p f | cut -c1-200`, `| head -50`); any other stage, such as `grep` or `wc`, is not. The range extractors stay strict about such stages because they drop or rewrite lines, which a served-lines record must not assume. */
+function isRangeReadThroughOutputStages(cmd: string): boolean {
+  const segments = splitShellSegments(stripCdPrefix(cmd).replace(/\s2>(?:&1|\/dev\/null)/g, ''))
+  if (segments.length < 2 || extractLineRangeRead(segments[0] ?? '') === null) return false
+  return segments.slice(1).every((seg) => OUTPUT_SHAPING_STAGE_RE.test(seg))
+}
+
 async function maybeEmitLargeUncompressedHint(
   cmd: string,
   rawCmd: string,
@@ -680,6 +690,7 @@ async function maybeEmitLargeUncompressedHint(
     (isUnwrapped && isHeadBoundedWithinCap(cmd, output)) ||
     // a line-range read, piped or repeated, is already the narrow slice; compressing it saves nothing.
     extractLineRangeReadsCompound(cmd) !== null ||
+    isRangeReadThroughOutputStages(cmd) ||
     // nor does compressing a whole-file read such as `cat f | head -200`: the file-read branch already folded whatever it could, and when it found nothing to fold this hint used to fire in its place.
     pureFileReadPath(cmd) !== null ||
     (event.raw['_tg_harness'] !== 'vscode' && (isCompressibleSingleCommand(cmd) || !isUnwrapped))

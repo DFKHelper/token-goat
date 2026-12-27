@@ -2,6 +2,7 @@
 
 import { loadConfig, loadConfigOrDefaults, type Config } from './config.js'
 import { growsExponentially, hasNestedQuantifier } from './regex_guard.js'
+import { displaySafeText } from './paths.js'
 
 /** Names that make a following value a credential; most allow an identifier tail, bare `token` does not. */
 const SECRET_KEY_NAME_LONG =
@@ -58,8 +59,11 @@ const TYPED_ASSIGNMENT_HEAD =
   String.raw`${SECRET_KEY_NAME}[ \t]{0,8}:[ \t]{0,8}&?(?:'[a-z]{1,8}[ \t]{1,4})?(?:mut[ \t]{1,4})?` +
   String.raw`[A-Za-z_][\w.]{0,40}(?:<[\w, ]{0,32}>)?(?:\[\])?[ \t]{0,8}=[ \t]{0,8}`
 
+/** A typed value that is only a no-value word (None, null, nil, undefined, true, false), not a prefix of a longer value. */
+const NO_VALUE_WORD = String.raw`(?:None|null|nil|undefined|true|false)(?![^\s\\&;#,:'"\[\]{}])`
+
 /** An unquoted value after a typed declaration, judged like an untyped assignment: a call or index chain is left to the code-line check. */
-const TYPED_UNQUOTED_VALUE = String.raw`(?<=${TYPED_ASSIGNMENT_HEAD})(?![=>"'])(?!${SOURCE_EXPRESSION})${UNQUOTED_VALUE}`
+const TYPED_UNQUOTED_VALUE = String.raw`(?<=${TYPED_ASSIGNMENT_HEAD})(?![=>"'])(?!${NO_VALUE_WORD})(?!${SOURCE_EXPRESSION})${UNQUOTED_VALUE}`
 
 /** A quoted literal after a typed declaration, hidden to the closing quote. */
 const typedQuotedValue = (quote: string): string =>
@@ -67,6 +71,11 @@ const typedQuotedValue = (quote: string): string =>
 
 /** The items of a bracketed list after a secret-named key, as in YAML `password: [hunter2]` or a JSON document cut short; a `[REDACTED:` placeholder is refused. */
 const SECRET_LIST_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}\[)(?!REDACTED:)[^\]\n]+`
+
+/** The text of a leaf element whose local name (any prefix, any attributes) is a secret key, as in a Maven settings.xml `<password>`; whitespace-only text, a `${...}` or `{{...}}` placeholder and a `[REDACTED:` marker are refused, and every run is bounded. */
+const XML_ELEMENT_VALUE =
+  String.raw`(?<=<[\w.:-]{0,32}${SECRET_KEY_NAME}(?:[ \t\r\n][^<>]{0,120})?>)` +
+  String.raw`(?!\s{0,200}<)(?!\[REDACTED:)(?![ \t]{0,8}(?:[$#]\{|\{\{)[^<>]{0,200}</)[^<>]+(?=</)`
 
 const SECRET_PATTERNS: Array<[string, RegExp, (boolean | 'typed')?]> = [
   // Anthropic keys share OpenAI's "sk-" prefix but are more specific ("sk-ant-"), so they're matched first — the generic OpenAI pattern's negative lookahead below is defense in depth, not the sole guard.
@@ -120,6 +129,7 @@ const SECRET_PATTERNS: Array<[string, RegExp, (boolean | 'typed')?]> = [
   ['generic_secret_assignment', new RegExp(typedQuotedValue("'"), 'gi')],
   ['generic_secret_assignment', new RegExp(TYPED_UNQUOTED_VALUE, 'gi'), 'typed'],
   ['generic_secret_assignment', new RegExp(SECRET_LIST_VALUE, 'gi')],
+  ['generic_secret_assignment', new RegExp(XML_ELEMENT_VALUE, 'gi')],
 ]
 
 export interface RedactResult {
@@ -671,4 +681,9 @@ export function redactSerializedJson(
   text += passGap(json.slice(last))
   if (count === 0) return { text: json, count: 0 }
   return { text, count }
+}
+
+/** Error text from a library, a tool server or a transcript, ready to print: secret-shaped values replaced, then control characters made visible. */
+export function hideErrorText(text: string): string {
+  return displaySafeText(redactSecrets(text).text)
 }

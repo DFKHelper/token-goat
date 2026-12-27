@@ -12,6 +12,8 @@ import { confirmFileReadDelivered, exportSessionState, getFileLineRanges, markCo
 import { getRecentReadRanges } from '../src/read_range_evasion.js'
 import { foldPath } from '../src/path_containment.js'
 import { loadSessionState, saveSessionState, sessionSidecarPath } from '../src/session_store.js'
+import { defaultConfig, invalidateConfigCache, saveConfig } from '../src/config.js'
+import { configPath } from '../src/constants.js'
 import { clearModuleCaches } from '../src/reset.js'
 
 // HAND-DERIVED: a markdown file of about 100 KB with a heading per section, the size and shape of the large .md read the host refused in the bug report. The failure text follows the host wording the reached-model test cites ('exceeds maximum allowed tokens ... use offset and limit').
@@ -321,5 +323,64 @@ describe('a failed ranged read takes its window back out of the range ledger', (
     loadSessionState(sid)
     expect(getFileLineRanges(file)).not.toContainEqual([400, 449])
     expect(getRecentReadRanges(foldPath(normalizePath(file)))).not.toContainEqual([400, 449])
+  })
+})
+
+function readRangedSuccess(sid: string, filePath: string, offset: number, limit: number, text: string): HookEvent {
+  const toolInput: Record<string, unknown> = { file_path: filePath, offset, limit }
+  const raw: Record<string, unknown> = { tool_name: 'Read', tool_input: toolInput, tool_response: { type: 'text', file: { content: text } } }
+  return { eventName: 'post_tool_use', toolName: 'Read', toolInput, sessionId: sid, agentId: undefined, raw }
+}
+
+function withId(event: HookEvent, id: string): HookEvent {
+  return { ...event, raw: { ...event.raw, tool_use_id: id } }
+}
+
+describe('two Reads of one file in flight settle each on its own tool-use id', () => {
+  it('whole Read fails while a ranged Read of the same file is delivered: the whole Read does not stay booked', async () => {
+    const file = makeDoc()
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(withId(readEvent(sid, file, 1, 50), 'toolu_ranged')))
+    await asHook(sid, () => preReadHandler(withId(readEvent(sid, file), 'toolu_whole')))
+    await asHook(sid, () => postReadHandler(withId(readRangedSuccess(sid, file, 1, 50, 'ranged text'), 'toolu_ranged')))
+    await asHook(sid, () => postToolUseFailureWithExtras(withId(readFailure(sid, file, TOO_LARGE_TEXT), 'toolu_whole')))
+    const retry = await asHook(sid, () => preReadHandler(readEvent(sid, file)))
+    expect(retry.hookType).not.toBe('deny')
+  })
+
+  it('ranged Read fails while a whole Read of the same file is delivered: the window does not stay booked', async () => {
+    const file = path.join(path.dirname(makeDoc()), 'notes.txt')
+    const text = Array.from({ length: 120 }, (_, i) => `note line ${i + 1}`).join('\n') + '\n'
+    fs.writeFileSync(file, text)
+    const sid = newSession()
+    await asHook(sid, () => preReadHandler(withId(readEvent(sid, file), 'toolu_whole')))
+    await asHook(sid, () => preReadHandler(withId(readEvent(sid, file, 1, 50), 'toolu_ranged')))
+    await asHook(sid, () => postReadHandler(withId(readSuccess(sid, file, text), 'toolu_whole')))
+    await asHook(sid, () => postToolUseFailureWithExtras(withId(readFailure(sid, file, TOO_LARGE_TEXT, 1, 50), 'toolu_ranged')))
+    expect(getRecentReadRanges(foldPath(normalizePath(file)))).not.toContainEqual([1, 50])
+  })
+})
+
+describe('a delivered ranged read arms the range refusal with the served-output store off', () => {
+  afterEach(() => {
+    fs.rmSync(configPath(), { force: true })
+    invalidateConfigCache()
+  })
+
+  it('bash_compress off: the post event of a ranged Read records its window, and a pre event alone does not', async () => {
+    const cfg = defaultConfig()
+    cfg.bash_compress.enabled = false
+    saveConfig(cfg)
+    invalidateConfigCache()
+    // A plain text file: a large markdown one is answered by the heading nudge, which books no window.
+    const file = path.join(path.dirname(makeDoc()), 'notes.txt')
+    const text = Array.from({ length: 120 }, (_, i) => `note line ${i + 1}`).join('\n') + '\n'
+    fs.writeFileSync(file, text)
+    const sid = newSession()
+    const key = foldPath(normalizePath(file))
+    await asHook(sid, () => preReadHandler(readEvent(sid, file, 1, 50)))
+    expect(getRecentReadRanges(key)).not.toContainEqual([1, 50])
+    await asHook(sid, () => postReadHandler(readRangedSuccess(sid, file, 1, 50, text.split('\n').slice(0, 50).join('\n'))))
+    expect(getRecentReadRanges(key)).toEqual([[1, 50]])
   })
 })

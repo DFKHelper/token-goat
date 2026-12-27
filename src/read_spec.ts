@@ -548,7 +548,9 @@ export function findSymbolCandidates(
 /** One line naming the same-named file a symbol came from when the spec's own file does not hold it, or null when the named file answered. */
 export function fallbackFileNotice(file: string, entry: SymbolEntry, projectRoot: string | undefined): string | null {
   const root = projectRoot ?? findProject(process.cwd())?.root ?? process.cwd()
-  if (foldPath(entry.filePath) === foldPath(resolveSpecPath(file, root))) return null
+  // The file a spec names is read against the cwd, so a spec typed inside a sub-folder names that folder's file, not the project root's.
+  const named = [resolveSpecPath(file, root), resolveSpecPath(file, process.cwd())].map(foldPath)
+  if (named.includes(foldPath(entry.filePath))) return null
   return `# ${echoedValue(file)} does not exist in this project; the symbol is read from ${displaySafeText(toDisplayPath(root, entry.filePath))}`
 }
 

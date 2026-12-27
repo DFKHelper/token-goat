@@ -88,6 +88,9 @@ describe('Kimi wire format: deny', () => {
 
     const first = runKimiShim(cwd, 'pre_tool_use', payload, env, ROOT)
     expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
+    // A refusal rests on a read the host confirmed with its post event; a second pre event with no post between is a batch, not a repeat.
+    const delivered = runKimiShim(cwd, 'post_tool_use', payload, env, ROOT)
+    expect(delivered.status, `post event, stderr: ${delivered.stderr}`).toBe(0)
     const second = runKimiShim(cwd, 'pre_tool_use', payload, env, ROOT)
     expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
 
@@ -97,8 +100,8 @@ describe('Kimi wire format: deny', () => {
       hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string }
     }
     expect(parsed.hookSpecificOutput?.permissionDecision).toBe('deny')
-    expect(parsed.hookSpecificOutput?.permissionDecisionReason ?? '').toContain('was already read this session')
-    expect(parsed.message ?? '').toContain('was already read this session')
+    expect(parsed.hookSpecificOutput?.permissionDecisionReason ?? '').toContain('was already served in this session')
+    expect(parsed.message ?? '').toContain('was already served in this session')
     // Claude Code's own deny shape must not survive: Kimi ignores it outright.
     expect(parsed.decision).toBeUndefined()
   })
@@ -108,16 +111,14 @@ describe('Kimi wire format: hint', () => {
   it('maps a bundle context hint onto the top-level `message` field Kimi reads, dropping additionalContext', () => {
     const cwd = mkIsolated('tg-kimi-wire-hint-')
     const sessionId = 'kimi-wire-hint'
-    const filePath = path.join(cwd, 'small.txt')
-    fs.writeFileSync(filePath, 'hello from the kimi wire-format test\n')
+    const filePath = path.join(cwd, 'large.bin')
+    // A first read of a 100KB-500KB file draws the large-file hint, which needs no earlier read; a re-read hint would need a post event whose snapshot turns the re-read into a deny.
+    writeBackdated(filePath, 'x'.repeat(150 * 1024))
     const payload = { tool_name: 'Read', tool_input: { path: filePath }, session_id: sessionId }
     const env = kimiEnv(cwd)
 
-    const first = runKimiShim(cwd, 'pre_tool_use', payload, env)
-    expect(first.status, `first read, stderr: ${first.stderr}`).toBe(0)
-
-    const second = runKimiShim(cwd, 'pre_tool_use', payload, env)
-    expect(second.status, `second read, stderr: ${second.stderr}`).toBe(0)
+    const second = runKimiShim(cwd, 'pre_tool_use', payload, env, ROOT)
+    expect(second.status, `read, stderr: ${second.stderr}`).toBe(0)
 
     const parsed = JSON.parse(second.stdout) as {
       message?: string
@@ -125,7 +126,7 @@ describe('Kimi wire format: hint', () => {
       hookSpecificOutput?: { additionalContext?: string; permissionDecision?: string }
     }
     expect(typeof parsed.message).toBe('string')
-    expect(parsed.message ?? '').toContain('already read this session')
+    expect(parsed.message ?? '').toContain('is large')
     expect(parsed.hookSpecificOutput?.additionalContext).toBeUndefined()
     expect(parsed.systemMessage).toBeUndefined()
     // A hint must never read as a block.

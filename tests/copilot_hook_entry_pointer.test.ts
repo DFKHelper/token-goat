@@ -182,13 +182,17 @@ describe('Copilot CLI hooks folder holds no hook config but token-goat.json', ()
     const env = { ...pointerOnlyEnv(), TOKEN_GOAT_PROTECT_RECENT_READS: '0' }
     const first = await runNodeAsync({ args: [copilotCliScriptPath(), 'preToolUse'], cwd, stdin, env })
     expect(first.status, first.stderr).toBe(0)
+    // A refusal rests on a read the host confirmed with its post event.
+    const postStdin = JSON.stringify({ sessionId: 's-copilot-pointer-bundle', cwd, toolName: 'view', toolArgs: { path: file } })
+    const delivered = await runNodeAsync({ args: [copilotCliScriptPath(), 'postToolUse'], cwd, stdin: postStdin, env })
+    expect(delivered.status, delivered.stderr).toBe(0)
     // The first read is recorded; the second answer is the bundle's deny, never fail-open's {}.
     const res = await runNodeAsync({ args: [copilotCliScriptPath(), 'preToolUse'], cwd, stdin, env })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stderr).toBe('')
     const answer = JSON.parse(res.stdout.trim()) as { permissionDecision?: string; permissionDecisionReason?: string }
     expect(answer.permissionDecision, `second read answered: ${res.stdout}`).toBe('deny')
-    expect(answer.permissionDecisionReason ?? '', `second read answered: ${res.stdout}`).toContain('was already read this session')
+    expect(answer.permissionDecisionReason ?? '', `second read answered: ${res.stdout}`).toContain('was already served in this session')
   })
 
   it('removeLegacyShimPointer keeps the data-dir pointer when the dir is that dir by another name', () => {

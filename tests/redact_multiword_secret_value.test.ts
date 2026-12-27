@@ -11,9 +11,36 @@ import { redactKeyedValue, redactReadText } from '../src/fence_cap.js'
 const PLACEHOLDER = '[REDACTED:generic_secret_assignment]'
 const LEAK = ['bravo', 'charlie-pw']
 
+describe('redactKeyedValue under a key that is no secret name', () => {
+  // Provenance: HAND-DERIVED; the token is built at run time from parts, the expected text is the sentence with only the token swapped.
+  const token = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('')
+
+  it('masks the token and keeps the rest of the text readable', () => {
+    const out = redactKeyedValue('note', `${token} is expired, use the vault`)
+    expect(out).not.toContain(token)
+    expect(out).toContain('is expired, use the vault')
+    expect(out).toContain('[REDACTED:')
+  })
+
+  it('still masks the whole value when the key is a secret name', () => {
+    const out = redactKeyedValue('password', `${token} is expired, use the vault`)
+    expect(out).not.toContain(token)
+    expect(out).not.toContain('expired')
+  })
+})
+
 describe('redactKeyedValue masks a multi-word secret whole', () => {
   it('replaces the whole leaf when the key-anchored match covers its start', () => {
     expect(redactKeyedValue('password', 'alpha bravo charlie-pw')).toBe(PLACEHOLDER)
+  })
+
+  it.each(['a', 'my', 'the'])('masks a several-word value whose first word has %s letters', (first) => {
+    expect(redactKeyedValue('password', `${first} long phrase here`)).toBe(PLACEHOLDER)
+    expect(redactKeyedValue('password', `${first}   long\tphrase here`)).toBe(PLACEHOLDER)
+  })
+
+  it('keeps a several-word value readable under a key no rule matches, however short its first word', () => {
+    expect(redactKeyedValue('note', 'my long phrase here')).toBe('my long phrase here')
   })
 
   it('keeps the readable part of a leaf redacted somewhere else than its start', () => {
@@ -75,6 +102,16 @@ describe('data read commands print a multi-word secret as one placeholder', () =
     expectMasked(await tg(['json-query', f, 'a.password', '--json']))
     expectMasked(await tg(['json-query', f, 'a']))
     expectMasked(await tg(['json-query', f, 'a', '--json']))
+  })
+
+  it('json-query masks a short-worded phrase', async () => {
+    const f = join(root, 'short.json')
+    writeFileSync(f, JSON.stringify({ a: { password: 'my long phrase here' } }))
+    for (const args of [['a.password'], ['a.password', '--json'], ['a'], ['a', '--json']]) {
+      const text = await tg(['json-query', f, ...args])
+      expect(text).toContain(PLACEHOLDER)
+      for (const word of ['long', 'phrase', 'here']) expect(text).not.toContain(word)
+    }
   })
 
   it('yaml-query, leaf and whole object, plain and --json', async () => {

@@ -52,7 +52,7 @@ function parsePythonBlock(lines: string[], start: number): TraceParseResult | nu
   let block: TraceBlock | null = null
   while (i < lines.length) {
     const fl = lines[i] ?? ''
-    const fm = /^\s{2}File "([^"]+)", line (\d+), in (\S+)/.exec(fl)
+    const fm = /^\s{2}File "([^"]+)", line (\d+)(?:, in (\S+))?/.exec(fl)
     if (fm !== null) {
       i++
       const peek = lines[i]?.trim()
@@ -100,16 +100,23 @@ function parseNodeFrameLine(line: string): TraceFrame | null {
 // A frame line with no location (`at Array.map (<anonymous>)`) is skipped; it does not end the block.
 const FRAME_SHAPE_RE = /^\s+at\s/
 
+// An error name like `AssertionError [ERR_ASSERTION]:` may stand above a multi-line message before its stack.
+const NODE_ERROR_NAME_RE = /^[A-Za-z_$][\w$.]*(?: \[[\w-]+\])?:/
+const NODE_MESSAGE_LOOKAHEAD = 20
+
 function parseNodeBlock(lines: string[], start: number): TraceParseResult | null {
   const header = (lines[start] ?? '').trim()
-  if (header === '') return null
+  if (header === '' || FRAME_SHAPE_RE.test(lines[start] ?? '')) return null
   const frames: TraceFrame[] = []
   let i = start + 1
+  const messageLimit = NODE_ERROR_NAME_RE.test(header) ? start + 1 + NODE_MESSAGE_LOOKAHEAD : start + 1
   while (i < lines.length) {
     const line = lines[i] ?? ''
     const f = parseNodeFrameLine(line)
     if (f !== null) frames.push(f)
-    else if (!FRAME_SHAPE_RE.test(line)) break
+    else if (!FRAME_SHAPE_RE.test(line)) {
+      if (frames.length > 0 || i >= messageLimit) break
+    }
     i++
   }
   if (frames.length === 0) return null
@@ -217,16 +224,15 @@ function parseDotnetFrameLine(line: string): TraceFrame | null {
 function parseDotnetBlock(lines: string[], start: number): TraceParseResult | null {
   const header = lines[start] ?? ''
   if (DOTNET_HEADER_RE.exec(header) === null) return null
-  const firstFrame = DOTNET_FRAME_WITH_LOC_RE.exec(lines[start + 1] ?? '') !== null ? parseDotnetFrameLine(lines[start + 1] ?? '') : null
-  if (firstFrame === null) return null
-  const frames: TraceFrame[] = [firstFrame]
-  let i = start + 2
+  const frames: TraceFrame[] = []
+  let i = start + 1
   while (i < lines.length) {
     const f = parseDotnetFrameLine(lines[i] ?? '')
     if (f === null) break
     frames.push(f)
     i++
   }
+  if (!frames.some((f) => f.file !== '')) return null
   return { block: { frames, exception: header.trim(), innermostFirst: true }, nextIndex: i }
 }
 

@@ -222,11 +222,10 @@ export function evalPredicate(node: XmlNode, pred: XmlPredicate, indexInMatch: n
       if (val !== undefined) {
         return pred.notEqual ? val !== pred.value : val === pred.value
       }
-      const child = node.children.find((c) => matchTag(c.tag, pred.name))
-      if (child !== undefined) {
-        return pred.notEqual ? child.text.trim() !== pred.value.trim() : child.text.trim() === pred.value.trim()
-      }
-      return pred.notEqual === true
+      const named = node.children.filter((c) => matchTag(c.tag, pred.name))
+      if (named.length === 0) return pred.notEqual === true
+      const want = pred.value.trim()
+      return named.some((c) => (pred.notEqual ? c.text.trim() !== want : c.text.trim() === want))
     }
     case 'attrContains': {
       const val = getAttrValue(node, pred.name)
@@ -247,9 +246,11 @@ export function evalPredicate(node: XmlNode, pred: XmlPredicate, indexInMatch: n
     case 'childExists':
       return node.children.some((c) => matchTag(c.tag, pred.tag))
     case 'childEquals': {
-      const child = node.children.find((c) => matchTag(c.tag, pred.tag))
-      if (!child) return pred.notEqual === true
-      return pred.notEqual ? child.text.trim() !== pred.value.trim() : child.text.trim() === pred.value.trim()
+      // Any child of that name counts, as in XPath's comparison of a node-set with a string.
+      const named = node.children.filter((c) => matchTag(c.tag, pred.tag))
+      if (named.length === 0) return pred.notEqual === true
+      const want = pred.value.trim()
+      return named.some((c) => (pred.notEqual ? c.text.trim() !== want : c.text.trim() === want))
     }
   }
 }

@@ -21,7 +21,7 @@ import { displaySafePath, hostPathOfIndexKey, normalizePath, TOOL_RESULTS_ID_CHA
 import { countNoun, foldPath, isWithinQuietHours, statSize, toKB, PER_FILE_COUNTERFACTUAL_CEILING, IDENTICAL_READ_MIN_BODY_BYTES, containsLineRun, isSequentialPagingChain } from './util.js'
 import { loadConfig } from './config.js'
 import { DELIVERS_CONTENT_RE } from './delivering_deny.js'
-import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
+import { statIdentity, bookFileRead, bookReadWindow, confirmFileReadDelivered, toolUseIdOf,unrecordRefusedRead, wasFileReadThisSession, wasFileFullyReadThisSession, truncatedRepeatsServed, getCompactedAt, epochReadCounts, getSessionFileEntry, getFileLineRangeIdentity, rangeContentVerdict, getConsumedSectionTargets, getSessionFiles, wasFileTruncatedThisSession, getSessionId, getTranscriptPath, recordLargeFileHintPending, takePendingLargeFileHint, markHintShown, wasHintShown, getFileServedOutputs, getFileLineRanges, resetFileLineRanges, dropFileLineRangesIfChanged, onceCurrentFileHash, wasMarkdownHeadingHintShown, recordMarkdownHeadingHint, type CurrentFileHash } from './session.js'
 import { clearReadRangeIfChanged, evaluateRangeEvasion, exportReadRangeEvasion, importReadRangeEvasion, getReadRangeDenials, getRecentReadRanges, hasReadRangeDenials, hasReadRangeHistory, lockReadRange, rangeLockMessage, recordReadRangeLockRefusal, recordRecentReadRange } from './read_range_evasion.js'
 import { getBashOutput } from './bash_output_cache.js'
 import { readAllSessionManifests, loadSessionCache, getContextPressure } from './compact.js'
@@ -625,9 +625,9 @@ function recordActualRead(event: HookEvent, filePath: string): void {
   // One Read is one read: a path that records it and then falls through to a later gate that records it again would count a single whole read twice.
   if (recordedReadEvents.has(event)) return
   recordedReadEvents.add(event)
-  bookFileRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice)
+  bookFileRead(filePath, !readRequestedSliceWindow(event).isExplicitSlice, toolUseIdOf(event))
   // A host that sends no post event for its Read would leave the booking open for good, and every repeat read would pass; there the pre event is the only confirmation there is.
-  if (HOSTS_WITHOUT_READ_POST_EVENT.has(detectHarness())) confirmFileReadDelivered(filePath)
+  if (HOSTS_WITHOUT_READ_POST_EVENT.has(detectHarness())) confirmFileReadDelivered(filePath, toolUseIdOf(event))
 }
 
 // Hermes answers post events only through its transform_tool_result plugin, which skips a non-string result and one over 1 MiB (bridges/hermes_plugin.ts); every other host with hooks wires a post event for its read tool (install.ts toolMatcherFor, the per-host install writers), and the hostless installs (Cursor, JetBrains, Zed, Neovim, Visual Studio) have no hooks at all.
@@ -1993,7 +1993,7 @@ export function preReadHandler(event: HookEvent): HookOutput {
     unrecordRefusedRead(target, before)
   } else if (output.hookType === 'deny' && isReadEvent(event) && target !== undefined) {
     // No post event follows a denied call, and this deny put the content in front of the model, so the booking is the delivery.
-    confirmFileReadDelivered(target)
+    confirmFileReadDelivered(target, toolUseIdOf(event))
   }
   if (advisory !== null && output === advisory) recordStat('evidence_cache_hit', 0)
   const tracked = applyHintTracking(event, output, classifyReadHint)

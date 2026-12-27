@@ -158,7 +158,7 @@ function exitKind(stmt: ts.Statement): 'before' | 'after' | null {
   return null
 }
 
-const ROUTED = /\b(?:formatCommandError|formatFailedResultText|formatGitFailure)\(/
+const ROUTED = /\b(?:formatCommandError|formatFailedResultText|formatGitFailure|formatIndexSearchFailure)\(/
 
 type Site = { file: string; line: number; write: string }
 
@@ -240,8 +240,8 @@ describe('command errors carry the token-goat prefix', () => {
       what: 'first stderr writes beside a non-zero exit in src/',
       items: errorWrites.map(label),
       floor: 150,
-      // 186: src/read_git.ts runConflicts gained the could-not-read error beside its `return 1` for an unreadable named file (it opens with formatCommandError).
-      ceiling: 186,
+      // 186: src/read_git.ts runConflicts gained the could-not-read error beside its `return 1` for an unreadable named file (it opens with formatCommandError). 187: the index-search failure error beside `return 1` in src/graph_analysis.ts runSimilar and runContextFor and src/graph_commands.ts runAsk (each opens with formatIndexSearchFailure, which calls formatCommandError); the population rose by one.
+      ceiling: 187,
       mustInclude: ['src/cli_dispatch.ts', 'src/read_structured_data.ts', 'src/read_inspect.ts', 'src/session_store_schema.ts', 'src/cli_upgrade.ts', 'src/bash_runner.ts'],
     })
     const offenders = errorWrites.filter((s) => !ROUTED.test(s.write) && allowedFor(s) === undefined).map(label)

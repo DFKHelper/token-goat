@@ -94,6 +94,24 @@ describe('semantic: a stored chunk that no longer matches the file', () => {
     expect(warnings).toBe('')
   })
 
+  // FORMAT-DERIVED: the virtual document layout is what ipynbToVirtualSource in src/languages/ipynb_idx.ts returns for this notebook (captured from a run of it); the dotenv form is what redactIfDotenv in src/dotenv_redact.ts returns (captured).
+  it('keeps a chunk of an unchanged notebook, whose chunks are cut from the flattened cell source', async () => {
+    const file = path.join(dir, 'nb.ipynb')
+    const notebook = { cells: [{ cell_type: 'code', source: ['alpha = 1\n', 'beta = 2\n'] }, { cell_type: 'code', source: 'gamma = 3' }], metadata: { kernelspec: { language: 'python' } }, nbformat: 4 }
+    fs.writeFileSync(file, JSON.stringify(notebook))
+    const { stdout, warnings } = await runSemanticCli(file, { startLine: 2, endLine: 3, text: 'alpha = 1\nbeta = 2' })
+    expect(stdout).toContain('nb.ipynb:2-3')
+    expect(warnings).toBe('')
+  })
+
+  it('keeps a chunk of an unchanged dotenv file, whose chunks are stored with the values redacted', async () => {
+    const file = path.join(dir, '.env')
+    fs.writeFileSync(file, 'A=1\nTOKEN=abcdefghijklmnop12345\nB=2\n')
+    const { stdout, warnings } = await runSemanticCli(file, { startLine: 1, endLine: 3, text: 'A=[REDACTED:dotenv_value]\nTOKEN=[REDACTED:dotenv_value]\nB=[REDACTED:dotenv_value]' })
+    expect(stdout).toContain('.env:1-3')
+    expect(warnings).toBe('')
+  })
+
   it('does not judge a document chunk, whose text was extracted and has no lines on disk', async () => {
     const file = path.join(dir, 'report.pdf')
     fs.writeFileSync(file, '%PDF-1.4 binary bytes, not the extracted words')

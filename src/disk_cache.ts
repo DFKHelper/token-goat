@@ -163,6 +163,25 @@ export function loadBlob(subdir: string, id: string): unknown {
   }
 }
 
+/** Why {@link loadBlob} would return null for a blob whose file exists: `unreadable` (the read failed) or `unparseable` (the bytes are not JSON). Null when the file is absent or loads. For the one caller that must tell a missing blob from a broken one; hook reads keep the quiet loader. */
+export function blobFileProblem(subdir: string, id: string): 'unreadable' | 'unparseable' | null {
+  const p = blobPath(subdir, id)
+  if (!p) return null
+  let text: string
+  try {
+    if (!fs.existsSync(p)) return null
+    text = fs.readFileSync(p, 'utf8')
+  } catch {
+    return 'unreadable'
+  }
+  try {
+    JSON.parse(text)
+    return null
+  } catch {
+    return 'unparseable'
+  }
+}
+
 /** List every blob in `subdir`, mirroring the pruneBlobs dir scan. Returns `{ id, mtime, value }` sorted by none (caller decides). Missing dir or any top-level error returns []. Entries whose file cannot be stat-ed get mtime 0; entries whose blob cannot be loaded are skipped. */
 export function listBlobs(subdir: string): Array<{ id: string; mtime: number; value: unknown }> {
   const dir = blobDir(subdir)

@@ -347,9 +347,32 @@ function refMatchesDefinition(
       if (d === dd) return true
     }
   }
+  const destructured = declarations.find((d): d is TsModule.BindingElement => ts.isBindingElement(d))
+  if (destructured !== undefined) return destructuredMatchesDefinition(ts, checker, destructured, defSymbol)
   // A `super.` call runs the ancestor's own body, so it never reaches the override that replaces that body.
   if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.SuperKeyword) return false
   return isAncestorMember(ts, checker, declarations, defDeclarations)
+}
+
+/** A call to a name bound by `const { f } = await import('./m.js')` reaches the property `f` of that module, not the local variable; resolve the property to its declaration and compare. Returns null (keep the row) when the checker cannot name the property. */
+function destructuredMatchesDefinition(ts: typeof TsModule, checker: TsModule.TypeChecker, element: TsModule.BindingElement, defSymbol: TsModule.Symbol): boolean | null {
+  const pattern = element.parent
+  if (!ts.isObjectBindingPattern(pattern)) return null
+  const key = element.propertyName ?? element.name
+  if (!ts.isIdentifier(key)) return null
+  let property: TsModule.Symbol | undefined
+  try {
+    property = checker.getTypeAtLocation(pattern).getProperty(key.text)
+    if (property !== undefined && property.flags & ts.SymbolFlags.Alias) property = checker.getAliasedSymbol(property)
+  } catch {
+    return null
+  }
+  if (property === undefined) return null
+  if (property === defSymbol) return true
+  const declarations = property.getDeclarations() ?? []
+  if (declarations.length === 0) return null
+  const defDeclarations = defSymbol.getDeclarations() ?? []
+  return declarations.some((d) => defDeclarations.includes(d))
 }
 
 /** Whether a class or interface in `defDeclarations` inherits from one that declares one of `declarations`. */

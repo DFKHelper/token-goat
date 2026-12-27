@@ -4,11 +4,15 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { normalizePath } from './paths.js'
+import { isIndexedRoot } from './indexed_roots.js'
 import { findProject } from './project.js'
 import { ensureDirSync, foldPath } from './util.js'
 
 /** limit: an append that leaves the live queue past 1 MiB (about 15000 typical paths) compacts it; revisit-when: a drain regularly falls behind that many paths. */
 export const DIRTY_QUEUE_MAX_BYTES = 1024 * 1024
+
+/** The cap this process compacts at; only tests change `bytes`, to run the cap, the drain and the sweep over a few files instead of tens of thousands. */
+export const dirtyQueueCap = { bytes: DIRTY_QUEUE_MAX_BYTES }
 
 /** Absolute path to the dirty queue file for `dir`. */
 export function dirtyQueuePathFor(dir: string): string {
@@ -241,7 +245,7 @@ function appendToClaimableFile(queuePath: string, body: string, compact?: (size:
     const tail = inspectQueueTail(queuePath)
     if (!appendToLiveQueue(queuePath, `${tail.lead}${body}`)) continue
     const size = tail.size + tail.lead.length + Buffer.byteLength(body)
-    if (compact !== undefined && size > DIRTY_QUEUE_MAX_BYTES) {
+    if (compact !== undefined && size > dirtyQueueCap.bytes) {
       try {
         compact(size)
       } catch {
@@ -253,12 +257,12 @@ function appendToClaimableFile(queuePath: string, body: string, compact?: (size:
   return false
 }
 
-/** Shrink the live queue under `dir` once it is past {@link DIRTY_QUEUE_MAX_BYTES}. Claims it by renaming it to a `.draining.alt-compact-*` name, the drain's own claim, so a writer racing the rename follows appendToLiveQueue's inode check into the fresh file, and a crash or a failed step leaves the claimed file for the drain's crash recovery: no path is lost. Repeated paths are dropped; when the distinct paths are still past the cap, the paths of the biggest projects are replaced by one reconcile request each (the worker sweeps the project against the index) until the rest is at most half the cap. Paths of no project stay queued. Reads the file once, only on the rare append that crosses the cap, and not again until the queue has grown by half the cap past the size a compaction that could not shrink it left (a marker file records that size). Throws on a failed write; the claimed file remains after a throw and after an append that did not reach the live queue. */
+/** Shrink the live queue under `dir` once it is past {@link DIRTY_QUEUE_MAX_BYTES}. Claims it by renaming it to a `.draining.alt-compact-*` name, the drain's own claim, so a writer racing the rename follows appendToLiveQueue's inode check into the fresh file, and a crash or a failed step leaves the claimed file for the drain's crash recovery: no path is lost. Repeated paths are dropped; when the distinct paths are still past the cap, the paths of the biggest projects are replaced by one reconcile request each (the worker sweeps the project against the index) until the rest is at most half the cap. Paths of no project, of a project without git, or of one the sweep would not accept stay queued. Reads the file once, only on the rare append that crosses the cap, and not again until the queue has grown by half the cap past the size a compaction that could not shrink it left (a marker file records that size). Throws on a failed write; the claimed file remains after a throw and after an append that did not reach the live queue. */
 function compactDirtyQueue(dir: string, size: number): void {
   const queuePath = dirtyQueuePathFor(dir)
   const marker = compactedSizePathFor(dir)
   const left = readCompactedSize(marker)
-  if (left !== null && size >= left && size < left + DIRTY_QUEUE_MAX_BYTES / 2) return
+  if (left !== null && size >= left && size < left + dirtyQueueCap.bytes / 2) return
   const claimed = `${queuePath}.draining.alt-compact-${process.pid}-${Date.now()}`
   try {
     fs.renameSync(queuePath, claimed)
@@ -304,16 +308,21 @@ function readCompactedSize(marker: string): number | null {
 function recordCompactedSize(marker: string, queuePath: string): void {
   try {
     const size = fs.statSync(queuePath, { throwIfNoEntry: false })?.size ?? 0
-    if (size > DIRTY_QUEUE_MAX_BYTES) fs.writeFileSync(marker, String(size))
+    if (size > dirtyQueueCap.bytes) fs.writeFileSync(marker, String(size))
     else fs.rmSync(marker, { force: true })
   } catch {
     // Best effort, see above.
   }
 }
 
-/** The paths of `distinct` that stay in the queue: all of them while they fit in half the cap, otherwise those of no known project plus the projects too small to matter, with each replaced project recorded as a reconcile request first. */
+/** Whether the sweep will accept a reconcile request for the project at `root` under data directory `dir`: a git root marked indexed on purpose, the only kind reconcile_requests.ts does not drop. Checked here, not registered by the worker, because a hook process compacts the queue too and never loads the worker's modules: a request the sweep would drop must not stand in for paths. */
+function acceptsReconcileRoot(dir: string, root: string): boolean {
+  return findProject(root)?.marker === '.git' && isIndexedRoot(root, path.join(dir, 'global.db'))
+}
+
+/** The paths of `distinct` that stay in the queue: all of them while they fit in half the cap. Otherwise the projects the sweep accepts, biggest first, are each recorded as a reconcile request until the rest fits, and a replaced project keeps as many of its paths as the remaining budget holds, so every compaction leaves the drain work and the sweep queues the rest. Paths of no project, and of a root the sweep would drop, all stay, even past the budget. */
 function replaceOversizedProjects(dir: string, distinct: string[]): string[] {
-  const budget = DIRTY_QUEUE_MAX_BYTES / 2
+  const budget = dirtyQueueCap.bytes / 2
   const sizeOf = (p: string): number => Buffer.byteLength(encodeDirtyQueueLine(p)) + 1
   let total = distinct.reduce((n, p) => n + sizeOf(p), 0)
   if (total <= budget) return distinct
@@ -337,11 +346,18 @@ function replaceOversizedProjects(dir: string, distinct: string[]): string[] {
   const replaced = new Set<string>()
   for (const [root, bytes] of [...bytesByRoot].sort((a, b) => b[1] - a[1])) {
     if (total <= budget) break
-    if (!appendReconcileRequest(dir, root)) continue
+    if (!acceptsReconcileRoot(dir, root) || !appendReconcileRequest(dir, root)) continue
     replaced.add(root)
     total -= bytes
   }
-  return distinct.filter((p) => !replaced.has(pathRoot.get(p) ?? ''))
+  let slack = Math.max(0, budget - total)
+  return distinct.filter((p) => {
+    if (!replaced.has(pathRoot.get(p) ?? '')) return true
+    const size = sizeOf(p)
+    if (size > slack) return false
+    slack -= size
+    return true
+  })
 }
 
 /** Absolute path to the reconcile-request file for `dir`: a sibling of the dirty queue, not lines in it, because every other reader of dirty.txt (the pre-compact snapshot, doctor's pending count, the drain's per-path batch) takes each line to be a file path. */

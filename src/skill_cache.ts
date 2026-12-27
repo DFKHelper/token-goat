@@ -6,7 +6,7 @@ import { copilotSkillPath } from './copilot_skill_path.js'
 import { claudeConfigDir } from './claude_config_dir.js'
 import { dataDir } from './constants.js'
 import { shortFingerprint } from './fingerprint.js'
-import { atomicWriteText, ensureDirSync, isCodeFenceDelimiter, safeSlice, stripLower } from './util.js'
+import { atomicWriteText, ensureDirSync, foldPath, isCodeFenceDelimiter, safeSlice, stripLower } from './util.js'
 import { registerReset } from './reset.js'
 import { readdirSync, readFileSync, existsSync, statSync, unlinkSync } from 'node:fs'
 import { DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
@@ -60,6 +60,8 @@ export interface CachedSkillInfo {
   readonly compactStale: boolean | null
   readonly hitCount: number
   readonly ageMs: number
+  /** Source file of the stored body this entry names; null when none was recorded. */
+  readonly sourcePath?: string | null
 }
 
 export function skillOutputsDir(): string {
@@ -121,6 +123,12 @@ export function outputIdFor(sessionId: string, skillName: string, contentSha: st
   return `${sessionSkillPrefix(sessionId, skillName)}${contentSha}`
 }
 
+/** Whether a stored output or load record id is the one `outputIdFor` makes for this session: the whole id is compared, so session `dev` never takes the entries of session `dev-one`. A record with no content hash falls back to the session-and-skill prefix. */
+function idBelongsToSession(id: string, safeSession: string, skillName: string, contentSha: string | undefined): boolean {
+  const prefix = `${safeSession}-${sanitizeSkillId(skillName)}-`
+  return contentSha ? id === `${prefix}${contentSha}` : id.startsWith(prefix)
+}
+
 /** File extension of a session load record: see {@link SkillLoadRecord}. */
 const LOAD_RECORD_EXT = '.load'
 
@@ -158,10 +166,10 @@ function readLoadRecordsSync(dir: string): SkillLoadRecord[] {
 /** Every load of *name* by the session whose safe fragment is *safeSession*, as `{ bodyBytes, ts }`: the session's own stored outputs, plus its load records whose shared body is still stored. A record whose body was evicted is not a load this session can recall, so it is skipped rather than reported. */
 async function sessionLoads(safeSession: string, name: string): Promise<Array<{ bodyBytes: number; ts: number }>> {
   const metas = await listOutputs()
-  const own = metas.filter(m => m.skillName === name && m.outputId.startsWith(`${safeSession}-`))
+  const own = metas.filter(m => m.skillName === name && idBelongsToSession(m.outputId, safeSession, name, m.contentSha))
   const storedIds = new Set(metas.map(m => m.outputId))
   const recorded = readLoadRecordsSync(skillOutputsDir()).filter(
-    r => r.skillName === name && r.loadId.startsWith(`${safeSession}-`) && storedIds.has(r.bodyOutputId),
+    r => r.skillName === name && idBelongsToSession(r.loadId, safeSession, name, r.contentSha) && storedIds.has(r.bodyOutputId),
   )
   return [...own, ...recorded].map(e => ({ bodyBytes: e.bodyBytes, ts: e.ts }))
 }
@@ -762,7 +770,7 @@ export async function listSkills(sessionId?: string): Promise<CachedSkillInfo[]>
 
     for (const meta of metas) {
       // Boundary-checked prefix match (the trailing '-' matters): without it, a session id whose safe fragment is a strict string-prefix of another session's fragment (e.g. 'sess-a' vs 'sess-ab') would conflate the two -- 'sess-ab-skill-sha'.startsWith('sess-a') is true even though they're different sessions. Mirrors hasSessionOutput's identical guard.
-      if (sessionId && !meta.outputId.startsWith(`${safeSessionFragment(sessionId)}-`)) {
+      if (sessionId && !idBelongsToSession(meta.outputId, safeSessionFragment(sessionId), meta.skillName, meta.contentSha)) {
         continue
       }
 
@@ -804,6 +812,7 @@ export async function listSkills(sessionId?: string): Promise<CachedSkillInfo[]>
         compactStale,
         hitCount,
         ageMs,
+        sourcePath: meta.sourcePath || stored.find((s) => s.outputId === meta.bodyOutputId)?.sourcePath || null,
       })
     }
 
@@ -817,25 +826,84 @@ export async function getAllCachedSkills(sessionId?: string): Promise<CachedSkil
   return listSkills(sessionId)
 }
 
-export async function getSkillFilePath(skillName: string): Promise<string | null> {
+/** Where a skill file is looked for: the project directory of the caller (the process directory when absent) and the session whose stored entry is preferred. */
+export interface SkillPathContext {
+  readonly cwd?: string | null
+  readonly sessionId?: string
+}
+
+async function fileExists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The stored body file of a stored entry: the text `storeOutput` kept, for a skill whose own file is unknown or gone. */
+function storedBodyPath(meta: SkillMeta): string {
+  return resolve(skillOutputsDir(), `${meta.outputId}.txt`)
+}
+
+/** The stored entries of `name` that `sessionId` loaded (its own, plus the shared bodies its load records point at), newest first. */
+async function sessionEntries(metas: readonly SkillMeta[], sessionId: string | undefined, name: string): Promise<SkillMeta[]> {
+  if (!sessionId) return []
+  const safeSession = safeSessionFragment(sessionId)
+  const own = metas.filter((m) => m.skillName === name && idBelongsToSession(m.outputId, safeSession, name, m.contentSha))
+  const byId = new Map(metas.map((m) => [m.outputId, m]))
+  const shared: SkillMeta[] = []
+  for (const r of readLoadRecordsSync(skillOutputsDir())) {
+    if (r.skillName !== name || !idBelongsToSession(r.loadId, safeSession, name, r.contentSha)) continue
+    const body = byId.get(r.bodyOutputId)
+    if (body !== undefined) shared.push(body)
+  }
+  return [...own, ...shared].sort((a, b) => b.ts - a.ts)
+}
+
+/** Resolve the file `skill-body`, `skill-compact` and `skill-section` read for `skillName`: this project's and the installed skill folders first, then the entry this session stored, then the newest stored entry whose file still exists, then a stored body. Another project's file of the same name is never taken ahead of this project's. */
+export async function getSkillFilePath(skillName: string, ctx: SkillPathContext = {}): Promise<string | null> {
   try {
     const name = safeSkillName(skillName)
     if (!name) return null
 
-    const metas = await listOutputs()
-    for (const meta of metas) {
-      if (meta.skillName === name && meta.sourcePath) {
-        return meta.sourcePath
-      }
-    }
-
-    // Cache miss: fall back to the on-disk skill install at ~/.claude/skills/<name>/SKILL.md, or Copilot CLI's project/personal skill roots (e.g. ~/.copilot/skills/<name>/SKILL.md), so skill-compact/skill-body/skill-section resolve for any installed skill even when it was never loaded via the Skill hook this session.
+    // The on-disk skill install at ~/.claude/skills/<name>/SKILL.md, or Copilot CLI's project/personal skill roots (e.g. ~/.copilot/skills/<name>/SKILL.md), so skill-compact/skill-body/skill-section resolve for any installed skill even when it was never loaded via the Skill hook this session.
     const claudePath = await installedSkillPath(name)
     if (claudePath) return claudePath
+    const copilotPath = await copilotSkillPath(name, ctx.cwd ?? process.cwd())
+    if (copilotPath) return copilotPath
 
-    return await copilotSkillPath(name, process.cwd())
+    const metas = await listOutputs()
+    const mine = await sessionEntries(metas, ctx.sessionId, name)
+    const newest = metas.filter((m) => m.skillName === name).sort((a, b) => b.ts - a.ts)
+    for (const meta of [...mine, ...newest]) {
+      if (meta.sourcePath && (await fileExists(meta.sourcePath))) return meta.sourcePath
+    }
+    for (const meta of [...mine, ...newest]) {
+      const body = storedBodyPath(meta)
+      if (await fileExists(body)) return body
+    }
+    return null
   } catch {
     return null
+  }
+}
+
+/** True when `skill-body <name>` run from `cwd` by `sessionId` would print the skill that session loaded: the path it resolves is that entry's own file or its stored body. A refusal that points at a recall command asks this first, because a command that prints another skill of the same name is worse than none. */
+export async function skillRecallPrintsLoaded(sessionId: string, skillName: string, cwd: string | null): Promise<boolean> {
+  try {
+    const name = safeSkillName(skillName)
+    if (!name) return false
+    const loaded = (await sessionEntries(await listOutputs(), sessionId, name))[0]
+    if (loaded === undefined) return false
+    const resolved = await getSkillFilePath(name, { cwd, sessionId })
+    if (resolved === null) return false
+    const same = (a: string, b: string): boolean => foldPath(resolve(a)) === foldPath(resolve(b))
+    if ((loaded.sourcePath !== undefined && loaded.sourcePath !== '' && same(resolved, loaded.sourcePath)) || same(resolved, storedBodyPath(loaded))) return true
+    // An entry whose own file is gone cannot be told from the file now in reach (the same text is stored once for every project), so the file in reach is the one the skill was loaded from.
+    return loaded.sourcePath !== undefined && loaded.sourcePath !== '' && !(await fileExists(loaded.sourcePath))
+  } catch {
+    return false
   }
 }
 

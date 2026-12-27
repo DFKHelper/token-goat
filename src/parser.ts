@@ -133,9 +133,10 @@ function loadParserCtor(): TsParserCtor | null {
   return _parserCtor
 }
 
-/** True when the core `tree-sitter` native binding is installed and requires cleanly. Independent of any single grammar (see `isTreeSitterAvailable`), since a missing core binding disables every language at once. */
-export function treeSitterCoreAvailable(): boolean {
-  return loadParserCtor() !== null
+/** True when the core `tree-sitter` native binding is installed and requires cleanly. Without a `language` it is independent of any single grammar (see `isTreeSitterAvailable`), since a missing core binding disables every language at once. With a tree-sitter `language` it also needs that language's grammar, which is what the regex-fallback freshness gate asks: a row parsed while only the grammar was missing becomes stale the moment the grammar installs. */
+export function treeSitterCoreAvailable(language?: string): boolean {
+  if (language === undefined) return loadParserCtor() !== null
+  return isTreeSitterAvailable(language as Language)
 }
 
 /** Last error from loading the core `tree-sitter` binding, for diagnostics (`token-goat doctor` style callers). `null` when never attempted, attempted successfully, or overridden for testing. */
@@ -655,9 +656,9 @@ function writeParseResult(
 
     deleteFileRows(db, filePath)
 
-    // parser_sha records WHICH extraction logic produced the symbol and ref rows written just below, so a later parser change can tell that these rows are stale even though the content sha still matches. Without it, files.sha was the only freshness key and answered only "has the content changed", which left an unedited file pinned to the symbol set an older parser gave it for as long as nobody touched it. Stamped here rather than in the gates so it is written by exactly the transaction that writes the rows it describes -- and derived from the same result.language that goes into the row beside it, so the gates, which look the expected stamp up by that stored column, can never be asking about a different language than the one that actually parsed the file. With the core binding missing, a tree-sitter language was necessarily parsed by the regex scan (parseWithTreeSitter cannot run), so it gets the stamp that only counts as fresh while the binding stays missing.
+    // parser_sha records WHICH extraction logic produced the symbol and ref rows written just below, so a later parser change can tell that these rows are stale even though the content sha still matches. Without it, files.sha was the only freshness key and answered only "has the content changed", which left an unedited file pinned to the symbol set an older parser gave it for as long as nobody touched it. Stamped here rather than in the gates so it is written by exactly the transaction that writes the rows it describes -- and derived from the same result.language that goes into the row beside it, so the gates, which look the expected stamp up by that stored column, can never be asking about a different language than the one that actually parsed the file. With the core binding or that language's grammar missing, a tree-sitter language was necessarily parsed by the regex scan (parseWithTreeSitter cannot run), so it gets the stamp that only counts as fresh while the binding or grammar stays missing. A parse that threw with both present keeps the full stamp, or the gate would retry it on every check.
     const parserSha =
-      TREE_SITTER_LANGUAGES.includes(result.language) && !treeSitterCoreAvailable()
+      TREE_SITTER_LANGUAGES.includes(result.language) && !isTreeSitterAvailable(result.language)
         ? regexFallbackParserStamp(result.language)
         : parserFingerprintForLanguage(result.language)
     db.prepare(

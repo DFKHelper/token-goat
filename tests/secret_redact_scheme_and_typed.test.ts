@@ -57,6 +57,16 @@ describe('a typed declaration with a value judges that value', () => {
 describe('the code-line check runs its cheap tests first', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it.each(['None', 'null', 'nil', 'undefined', 'true', 'false'])('leaves a typed %s visible', (word) => {
+    const line = `password: str = ${word}`
+    expect(redactSecrets(line).text).toBe(line)
+  })
+
+  it('still masks a value that only starts with a no-value word', () => {
+    const { text } = redactSecrets('password: str = Nonesuch' + '123abc')
+    expect(text).not.toContain('Nonesuch')
+  })
+
   it('runs no expression test for a line with no declaration word', () => {
     const lines = Array.from({ length: 50 }, (_, i) => `token: xyzw${1000 + i}`).join('\n')
     const real = RegExp.prototype.exec

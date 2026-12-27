@@ -189,10 +189,14 @@ describe('cli_doctor_harness_perf', () => {
     const priorServer = process.env.TOKEN_GOAT_HOOK_SERVER
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-av-overlap-'))
     defenderQueries.events.length = 0
+    defenderChildren.length = 0
     Object.defineProperty(process, 'platform', { value: 'win32' })
     process.env.TOKEN_GOAT_HOOK_SERVER = '1'
     try {
       await runDoctorChecks(tmp, path.join(tmp, 'config.toml'), tmp, [])
+      // The doctor also returns when the query's own deadline ends it, before the child's close event; wait for that event itself.
+      const child = defenderChildren[0]
+      if (child !== undefined && !defenderQueries.events.includes('defender:settled')) await once(child, 'close')
       const events = defenderQueries.events
       const queryAt = events.indexOf('spawn:defender')
       const statusAt = events.indexOf('status:start')

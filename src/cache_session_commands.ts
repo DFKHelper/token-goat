@@ -1,9 +1,9 @@
 /** Cache and history commands: bash-history, web-history, clean-cache, prune-cache, cache-audit. D2 appends session / cost commands to this file. */
 
-import { listBlobs, pruneBlobs, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
+import { blobFileProblem, listBlobs, pruneBlobs, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
 import { BASH_OUTPUT_SUBDIR } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
-import { SESSIONS_SUBDIR, AGENT_SALT_MARKER } from './session_store.js'
+import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR } from './session_store.js'
 import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
 import { isInstalled } from './install.js'
 import { cleanupStaleDownloads } from './webfetch.js'
@@ -319,6 +319,10 @@ export function cmdCacheAudit(opts: { json?: boolean }): void {
 export async function cmdResume(opts: { sessionId: string; json?: boolean }): Promise<void> {
   const packet = await buildResumePacket(opts.sessionId)
   if (packet === null) {
+    const problem = opts.sessionId.includes(AGENT_SALT_SEPARATOR) ? null : blobFileProblem(SESSIONS_SUBDIR, opts.sessionId)
+    if (problem !== null) {
+      throw new Error(`the session file for ${echoedValue(opts.sessionId)} exists but ${problem === 'unreadable' ? 'cannot be read' : 'cannot be parsed'}, so no resume packet can be built — check the file's permissions and content in the sessions folder of the data directory`)
+    }
     throw new Error(`no session blob found for ${echoedValue(opts.sessionId)} — list sessions with: token-goat session-summary --json`)
   }
   if (opts.json === true) {

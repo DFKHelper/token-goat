@@ -253,7 +253,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       const hiddenByGrep = opts.grep !== undefined ? preGrepCount - (filteredTotal ?? results.length) : 0
       const withHidden = <T extends object>(payload: T): T => ({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}) })
       if (opts.top !== undefined && missReasons.length === 0) {
-        jsonOut[key] = withHidden(topFilesJsonPayload(results, opts.top))
+        jsonOut[key] = withHidden(topFilesJsonPayload(results, opts.top, topWindowLimit(opts, results.length)))
       } else if (missReasons.length > 0) {
         jsonOut[key] = { items: [], truncated: false, totalCount: 0, reason: missReasons.join('; ') }
       } else {
@@ -277,7 +277,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
     }
     lines.push(`${key}:`)
     if (opts.top !== undefined) {
-      lines.push(...renderTopFilesSummary(results, opts.top, suppressed))
+      lines.push(...renderTopFilesSummary(results, opts.top, suppressed, topWindowLimit(opts, results.length)))
     } else if (opts.callers === true) {
       if (opts.excludeTests === true && suppressed > 0) lines.push(`  ${countNoun(results.length, 'reference')} (${excludeTestsHiddenNote(suppressed)})`)
       for (const line of renderCallerGroups(results, opts.context ?? 0)) lines.push(line)
@@ -460,7 +460,7 @@ function runRefsSingle(opts: RefsOptions): number {
   if (opts.json === true) {
     let payload: RefsJsonEntry
     if (opts.top !== undefined) {
-      payload = topFilesJsonPayload(results, opts.top)
+      payload = topFilesJsonPayload(results, opts.top, topWindowLimit(opts, results.length))
     } else {
       // Same "SQL LIMIT applied before totalCount is taken" fix as runRefs's per-symbol branch above. Same --exclude-tests/--grep honest-total reasoning as runRefs's per-symbol branch above.
       const capped = guardJsonRows(results)
@@ -477,7 +477,7 @@ function runRefsSingle(opts: RefsOptions): number {
 
   const lines =
     opts.top !== undefined
-      ? renderTopFilesSummary(results, opts.top, suppressed)
+      ? renderTopFilesSummary(results, opts.top, suppressed, topWindowLimit(opts, results.length))
       : opts.callers === true
         ? [...(opts.excludeTests === true && suppressed > 0 ? [`${countNoun(results.length, 'reference')} (${excludeTestsHiddenNote(suppressed)})`] : []), ...renderCallerGroups(results, opts.context ?? 0)]
         : [...(opts.excludeTests === true && suppressed > 0 ? [`${countNoun(results.length, 'reference')} (${excludeTestsHiddenNote(suppressed)})`] : []), ...results.flatMap((ref) => renderRefLines(ref, opts.context ?? 0, ''))]
@@ -514,7 +514,12 @@ function groupRefsByFile(refs: RefEntry[]): FileRefCount[] {
 }
 
 /** Renders the `--top N` grouped-by-file summary: a header line with total refs/files, then one `count  file` line per shown file, then an elision note naming exactly how many files and refs were dropped (never a silent truncation -- see this repo's no-silent-caps convention). `suppressed`, when > 0, appends an additive note naming how many test-file references `--exclude-tests` hid -- omitted entirely (byte-identical to today) whenever it's 0/undefined. */
-function renderTopFilesSummary(refs: RefEntry[], topN: number, suppressed?: number): string[] {
+/** The `--limit` that capped a `--top` scan, when the scan filled it: the file counts then cover only that window, not every reference. */
+function topWindowLimit(opts: RefsOptions, rows: number): number | undefined {
+  return opts.top !== undefined && opts.limit !== undefined && rows >= opts.limit ? opts.limit : undefined
+}
+
+function renderTopFilesSummary(refs: RefEntry[], topN: number, suppressed?: number, windowLimit?: number): string[] {
   const grouped = groupRefsByFile(refs)
   const shown = grouped.slice(0, topN)
   const suppressedNote = suppressed !== undefined && suppressed > 0 ? ` (${excludeTestsHiddenNote(suppressed)})` : ''
@@ -525,6 +530,7 @@ function renderTopFilesSummary(refs: RefEntry[], topN: number, suppressed?: numb
     const shownRefs = shown.reduce((sum, g) => sum + g.count, 0)
     lines.push(forClient(`  ...(${countNoun(omittedFiles, 'more file')}, ${countNoun(refs.length - shownRefs, 'more reference')} elided; use a higher --top to see more)`))
   }
+  if (windowLimit !== undefined) lines.push(`token-goat: counts cover only the first ${countNoun(windowLimit, 'reference')} (--limit ${windowLimit}); rerun with a higher --limit to count more`)
   return lines
 }
 
@@ -534,13 +540,14 @@ interface RefsTopJsonEntry {
   readonly totalFiles: number
   readonly totalRefs: number
   readonly shown: number
+  readonly truncated?: boolean
 }
 
-function topFilesJsonPayload(refs: RefEntry[], topN: number): RefsTopJsonEntry {
+function topFilesJsonPayload(refs: RefEntry[], topN: number, windowLimit?: number): RefsTopJsonEntry {
   const grouped = groupRefsByFile(refs)
   const shown = grouped.slice(0, topN)
   // Same display spelling as the text `--top` summary this envelope mirrors -- see refsDisplayPath.
-  return { fileCounts: shown.map((g) => ({ ...g, file: refsDisplayPath(g.file), ...(fileIsGone(g.file) ? { deleted: true } : {}) })), totalFiles: grouped.length, totalRefs: refs.length, shown: shown.length }
+  return { fileCounts: shown.map((g) => ({ ...g, file: refsDisplayPath(g.file), ...(fileIsGone(g.file) ? { deleted: true } : {}) })), totalFiles: grouped.length, totalRefs: refs.length, shown: shown.length, ...(windowLimit !== undefined ? { truncated: true } : {}) }
 }
 
 type RefsJsonEntry = { items: RefEntry[]; truncated: boolean; totalCount: number; reason?: string } | RefsTopJsonEntry

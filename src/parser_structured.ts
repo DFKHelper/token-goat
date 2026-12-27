@@ -625,7 +625,7 @@ export function extractCssSymbols(content: string, filePath: string): SymbolEntr
     kind: 'selector',
     lineStart: startIdx + 1,
     lineEnd: endIdx + 1,
-    body: endIdx > startIdx ? (elideBody ? '' : rawLines.slice(startIdx, endIdx + 1).join('\n')) : (lines[startIdx] ?? '').trim(),
+    body: elideBody ? '' : endIdx > startIdx ? rawLines.slice(startIdx, endIdx + 1).join('\n') : (lines[startIdx] ?? '').trim(),
     docstring: '',
     parent: '',
   })
@@ -701,18 +701,28 @@ export function extractCssSymbols(content: string, filePath: string): SymbolEntr
 // A heredoc operand (`<<EOT`, `<<-EOT`, `<<"EOT"`, `<<'EOT'`) on a RUN, COPY or ADD instruction; `<<<` is a shell here-string, and a bare `<<` or a numeric operand is a shift.
 const DOCKERFILE_HEREDOC_RE = /(?<!<)<<(-?)(["']?)([A-Za-z_][\w.-]*)\2/g
 
-function endsWithContinuation(line: string): boolean {
-  return line.trimEnd().endsWith('\\')
+function endsWithContinuation(line: string, escape: string): boolean {
+  return line.trimEnd().endsWith(escape)
 }
 
-/** Index of the last physical line of the instruction starting at line `i`: trailing-backslash continuations are followed, and a whole-line `#` comment inside a continued instruction is skipped without ending it, as Docker does. */
-function dockerfileInstructionEnd(lines: readonly string[], i: number): number {
+/** The continuation character a Dockerfile declares: the `# escape=` parser directive, read from the leading `# name=value` lines only (a comment, blank line or instruction ends them), as the Dockerfile reference says. A backslash or a backtick is accepted; with no directive, or any other value, the backslash stays. */
+function dockerfileEscapeChar(lines: readonly string[]): string {
+  for (const line of lines) {
+    const m = /^#\s*([A-Za-z][A-Za-z0-9]*)\s*=\s*(\S*)$/.exec(line.trimEnd())
+    if (m === null) break
+    if (m[1]?.toLowerCase() === 'escape' && (m[2] === '`' || m[2] === '\\')) return m[2]
+  }
+  return '\\'
+}
+
+/** Index of the last physical line of the instruction starting at line `i`: trailing-escape continuations are followed, and a whole-line `#` comment inside a continued instruction is skipped without ending it, as Docker does. */
+function dockerfileInstructionEnd(lines: readonly string[], i: number, escape: string): number {
   let end = i
-  let continued = endsWithContinuation(lines[i] ?? '')
+  let continued = endsWithContinuation(lines[i] ?? '', escape)
   while (continued && end + 1 < lines.length) {
     end++
     const next = lines[end] ?? ''
-    if (!next.trim().startsWith('#')) continued = endsWithContinuation(next)
+    if (!next.trim().startsWith('#')) continued = endsWithContinuation(next, escape)
   }
   return end
 }
@@ -728,6 +738,12 @@ function dockerfileHeredocEnd(lines: readonly string[], i: number, end: number):
     for (; scanned < m.index; scanned++) {
       const ch = text[scanned]
       if (quote === '') {
+        // A line whose first non-blank character is `#` is a comment inside a continued instruction, so its quotes open nothing.
+        if (ch === '#' && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', scanned - 1) + 1, scanned))) {
+          const eol = text.indexOf('\n', scanned)
+          scanned = eol < 0 ? text.length : eol
+          continue
+        }
         if (ch === '"' || ch === "'") quote = ch
       } else if (ch === quote) quote = ''
       else if (ch === '\\' && quote === '"') scanned++
@@ -748,12 +764,15 @@ function dockerfileHeredocEnd(lines: readonly string[], i: number, end: number):
   return cursor
 }
 
-function dockerfileFromArgument(lines: readonly string[], start: number, end: number, firstLineArgument: string): string {
+function dockerfileFromArgument(lines: readonly string[], start: number, end: number, firstLineArgument: string, escape: string): string {
   if (start === end) return firstLineArgument
   return lines
     .slice(start, end + 1)
     .filter((line, index) => index === 0 || !line.trim().startsWith('#'))
-    .map((line) => line.trim().replace(/\\\s*$/, '').trim())
+    .map((line) => {
+      const trimmed = line.trim()
+      return (trimmed.endsWith(escape) ? trimmed.slice(0, -1) : trimmed).trim()
+    })
     .join(' ')
     .replace(/^\s*FROM\s+/i, '')
     .trim()
@@ -762,6 +781,7 @@ function dockerfileFromArgument(lines: readonly string[], start: number, end: nu
 export function extractDockerfileSymbols(content: string, filePath: string): SymbolEntry[] {
   const out: SymbolEntry[] = []
   const lines = content.split(/\r?\n/)
+  const escape = dockerfileEscapeChar(lines)
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
@@ -771,7 +791,7 @@ export function extractDockerfileSymbols(content: string, filePath: string): Sym
     if (line.trim().startsWith('#')) continue
 
     // Every non-first physical line of a continued instruction is shell text, not a new directive: a continuation line that starts with a word colliding with a Dockerfile keyword under the case-insensitive match below (most commonly the `env VAR=val cmd` shell idiom, but also run/copy/add/user/label/arg/from) must not be misread as a standalone directive. The same holds for a heredoc body, which is script text up to its terminator line.
-    let end = dockerfileInstructionEnd(lines, i)
+    let end = dockerfileInstructionEnd(lines, i, escape)
     const match =
       /^\s*(FROM|RUN|COPY|ADD|EXPOSE|ENV|WORKDIR|CMD|ENTRYPOINT|ARG|LABEL|VOLUME|USER|HEALTHCHECK|ONBUILD|SHELL|STOPSIGNAL|MAINTAINER)\s+(.+)/i.exec(
         line,
@@ -781,7 +801,7 @@ export function extractDockerfileSymbols(content: string, filePath: string): Sym
       if (/^(?:RUN|COPY|ADD)$/i.test(cmd)) end = dockerfileHeredocEnd(lines, i, end)
       const firstLineArgument = match[2] ?? ''
       const arg = /^FROM$/i.test(cmd)
-        ? dockerfileFromArgument(lines, i, end, firstLineArgument)
+        ? dockerfileFromArgument(lines, i, end, firstLineArgument, escape)
         : firstLineArgument.substring(0, 40)
       const name = `${cmd} ${arg}`.trim()
       out.push({

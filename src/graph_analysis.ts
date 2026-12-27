@@ -36,9 +36,12 @@ import {
 import { emit, emitErr } from './emit.js'
 import { detectLanguage } from './parser_types.js'
 import { isRefIndexedFile, languageLabel } from './ref_blindness.js'
-import { formatCommandError, formatGitFailure } from './command_error.js'
+import { formatCommandError, formatGitFailure, formatIndexSearchFailure } from './command_error.js'
 
 // ---- similar ----------------------------------------------------------------
+
+const SIMILAR_FETCH_FACTOR = 5
+const SIMILAR_FETCH_FLOOR = 500
 
 export interface SimilarOptions {
   spec: string
@@ -65,7 +68,15 @@ export function runSimilar(opts: SimilarOptions): number {
   const query = words.slice(0, 8).join(' ')
 
   const rootDir = resolveProjectRoot({ project: process.cwd() })
-  const hits = searchSymbolsFts(query, UNBOUNDED_REF_LIMIT, undefined, rootDir)
+  // Each fetched row carries its body, so the fetch is a few times the top with a floor, never the whole index.
+  const fetchLimit = Math.max(top * SIMILAR_FETCH_FACTOR, SIMILAR_FETCH_FLOOR)
+  let hits: ReturnType<typeof searchSymbolsFts>
+  try {
+    hits = searchSymbolsFts(query, fetchLimit, undefined, rootDir)
+  } catch (err) {
+    emitErr(formatIndexSearchFailure(err))
+    return 1
+  }
   const isAllowed = deniedFileFilter()
   const matches = hits.filter(
     (h) => isAllowed(h.filePath) && !(h.filePath === anchor.filePath && h.name === anchor.name),
@@ -73,7 +84,8 @@ export function runSimilar(opts: SimilarOptions): number {
   const results = matches.slice(0, top)
 
   if (matches.length > results.length) {
-    emitErr(`Showing top ${results.length} of ${matches.length} similar symbols (raise --top to see the rest).`)
+    const count = hits.length >= fetchLimit ? `at least ${matches.length}` : `${matches.length}`
+    emitErr(`Showing top ${results.length} of ${count} similar symbols (raise --top to see the rest).`)
   }
 
   if (opts.json === true) {
@@ -102,7 +114,13 @@ export function runContextFor(opts: ContextForOptions): number {
   const budget = opts.budget
 
   const rootDir = resolveProjectRoot({ project: process.cwd() })
-  const fetched = searchSymbolsFts(opts.task, top + 1, undefined, rootDir)
+  let fetched: ReturnType<typeof searchSymbolsFts>
+  try {
+    fetched = searchSymbolsFts(opts.task, top + 1, undefined, rootDir)
+  } catch (err) {
+    emitErr(formatIndexSearchFailure(err))
+    return 1
+  }
   const moreBeyondTop = fetched.length > top
   const hits = fetched.slice(0, top)
 

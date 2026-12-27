@@ -523,3 +523,56 @@ describe('ts_refs — an import specifier the program cannot resolve is undecida
     expect(result).toHaveLength(0)
   })
 })
+
+describe('ts_refs — a call through a destructured import is a use of the exported symbol', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-ts-refs-destructure-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  // HAND-DERIVED: the shape `const { cmdUpgrade } = await import('./cli_upgrade.js')` from the bug report; the checker answers the local variable for the call, so the row was dropped as another symbol.
+  function run(callerLines: string[], callName: string): number {
+    const defSrc = ['export function widget() {', '  return 1', '}', ''].join('\n')
+    const otherSrc = ['export function widget() {', '  return 2', '}', ''].join('\n')
+    const callerSrc = callerLines.join('\n') + '\n'
+    fs.writeFileSync(path.join(dir, 'def.ts'), defSrc)
+    fs.writeFileSync(path.join(dir, 'other.ts'), otherSrc)
+    const callerFile = path.join(dir, 'app.ts')
+    fs.writeFileSync(callerFile, callerSrc)
+    const line = callerLines.findIndex((l) => l.includes(`${callName}(`) && !l.includes('const')) + 1
+    const result = resolveTypedRefs({
+      defFile: path.join(dir, 'def.ts'),
+      defLineStart: 1,
+      defLineEnd: 3,
+      symbolName: 'widget',
+      candidates: [ref(callerFile, line, colOf(callerSrc, line, callName), 'widget', 'go')],
+    })
+    expect(result, 'the resolver declined entirely, so this is not measuring the destructured import').not.toBeNull()
+    return (result ?? []).length
+  }
+
+  it('keeps a call after an awaited destructured dynamic import of the definition', () => {
+    const n = run(['export async function go() {', "  const { widget } = await import('./def.js')", '  return widget()', '}'], 'widget')
+    expect(n, 'a call through a destructured awaited import was dropped').toBe(1)
+  })
+
+  it('keeps a call after a renamed destructured import of the definition', () => {
+    const n = run(['export async function go() {', "  const { widget: w } = await import('./def.js')", '  return w()', '}'], 'w')
+    expect(n, 'a call through a renamed destructured import was dropped').toBe(1)
+  })
+
+  it('keeps a call whose destructured source the checker cannot type', () => {
+    const n = run(['declare const mod: any', 'export function go() {', '  const { widget } = mod', '  return widget()', '}'], 'widget')
+    expect(n, 'an untypable destructure must keep the row').toBe(1)
+  })
+
+  it('still drops a call destructured from another module that exports the same name', () => {
+    const n = run(['export async function go() {', "  const { widget } = await import('./other.js')", '  return widget()', '}'], 'widget')
+    expect(n, 'a destructure of a same-named export of another module was kept').toBe(0)
+  })
+})

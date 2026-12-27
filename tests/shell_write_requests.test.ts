@@ -902,3 +902,36 @@ describe('a git command with no program option queues no file of its own', () =>
     expect(reconcileRequests()).toContain(foldPath(normalizePath(a)))
   })
 })
+
+/** Claude Code's PowerShell tool: the same hook, tool_name PowerShell (shape from tests/shell_write_powershell_tool.test.ts, FORMAT-DERIVED from https://code.claude.com/docs/en/hooks.md). */
+function powerShellToolCall(command: string, cwd: string): HookEvent {
+  const toolInput = { command, description: 'run' }
+  return makeHookEvent({ eventName: 'post_tool_use', toolName: 'PowerShell', toolInput, sessionId: 'shell-write-session', raw: { tool_name: 'PowerShell', tool_input: toolInput, tool_response: { stdout: 'done', stderr: '', exit_code: 0 }, cwd } })
+}
+
+describe('a copy, move or remove that took only some of its files or a folder asks for a reconcile', () => {
+  const several = ['mv a.ts b.ts dir/', 'cp a.ts b.ts dir/', 'rm a.ts b.ts', 'Move-Item a.ts b.ts dir', 'Copy-Item a.ts b.ts dir', 'Remove-Item a.ts b.ts']
+  const folders = ['cp -a lib src/lib', 'cp -r lib src/lib', 'Copy-Item lib src\\lib -Recurse', 'Copy-Item -Path lib -Destination src\\lib -Recurse']
+  const calls: Array<[string, (command: string, cwd: string) => HookEvent]> = [
+    ['Claude Code Bash', (c, d) => shellCall(c, d, 'claude')],
+    ['Copilot CLI shell', (c, d) => shellCall(c, d, 'copilot')],
+    ['Claude Code PowerShell', powerShellToolCall],
+  ]
+  for (const [label, make] of calls) {
+    it.each([...several, ...folders])(`${label}: %s asks the worker to reconcile and names no file`, async (command) => {
+      const dir = repo()
+      await postBashHandler(make(command, dir))
+      expect(reconcileRequests(), `reconcile requests after ${command}`).toContain(foldPath(normalizePath(dir)))
+      expect(getDirtyPaths(), `files queued by ${command}`).toEqual([])
+    })
+
+    it.each([['cp a.ts b.ts', 'b.ts'], ['mv a.ts b.ts', 'b.ts'], ['Copy-Item a.ts b.ts', 'b.ts']])(`${label}: %s still queues just the one named file`, async (command, target) => {
+      const dir = repo()
+      writeFileSync(join(dir, 'a.ts'), 'x')
+      writeFileSync(join(dir, 'b.ts'), 'x')
+      await postBashHandler(make(command, dir))
+      expect(getDirtyPaths().map(foldPath)).toContain(foldPath(resolveIndexPath(target, dir)))
+      expect(reconcileRequests(), `reconcile requests after ${command}`).toEqual([])
+    })
+  }
+})

@@ -9,6 +9,8 @@ import { echoedValue } from './hint_suggestion_guard.js'
 
 /** Hard cap on rows pulled from a query's result iterator, independent of any caller-supplied `--head`. Bounds worst-case memory/time for "return everything" queries against a huge table or join; a caller wanting a smaller slice still uses `--head` on top of this. */
 export const SQLITE_QUERY_ROW_CAP = 5000
+/** The most row bytes a query holds in memory before it stops reading: 5000 rows of 100 KB cells would otherwise be 500 MB. */
+export const SQLITE_QUERY_BYTE_CAP = 8 * 1024 * 1024
 
 // First 16 bytes of every valid SQLite database file (the fixed "SQLite format 3\0" header magic) -- checked before ever handing the path to SQLite, so a non-database file (or a corrupt one whose header is intact but body isn't) gets a clean "not a SQLite database" message instead of an opaque native-addon exception.
 const SQLITE_MAGIC = Buffer.from([0x53,0x51,0x4c,0x69,0x74,0x65,0x20,0x66,0x6f,0x72,0x6d,0x61,0x74,0x20,0x33,0x00])
@@ -401,6 +403,10 @@ export interface SqliteQueryResult {
   rows: SqliteQueryRow[]
   /** True when the result was truncated by SQLITE_QUERY_ROW_CAP (more rows existed than were fetched from the iterator). Independent of any caller-side `--head` limiting. */
   rowCapped: boolean
+  /** True when the read stopped one row past the caller's `limit`: more rows existed than it asked for. */
+  limitCut?: boolean
+  /** True when the read stopped because the rows held reached the byte cap. */
+  byteCapped?: boolean
 }
 
 /** Runs a validated, read-only `SELECT` against `filePath` and returns up to `rowCap` rows. Iterates (`stmt.iterate()`) rather than buffering the whole result (`stmt.all()`) so a runaway "return everything" query stops pulling rows from SQLite the moment the cap is hit, instead of materializing an unbounded array first. See the module doc for why this does not bound a single-row pathological aggregate. */
@@ -437,9 +443,20 @@ export function sqliteColumnKeys(columns: readonly string[]): string[] {
   })
 }
 
-export function runReadOnlySqliteQuery(filePath: string, sql: string, opts: { rowCap?: number } = {}): SqliteQueryResult {
+/** The size of one row's values in bytes, counting a string by its UTF-8 length and a blob by its length. */
+function sqliteRowBytes(row: SqliteQueryRow): number {
+  let total = 0
+  for (const v of Object.values(row)) {
+    total += typeof v === 'string' ? Buffer.byteLength(v, 'utf8') : v instanceof Uint8Array ? v.length : 8
+  }
+  return total
+}
+
+/** `limit` stops the read one row past the rows the caller will show, so a `--head 5` over a big table does not load thousands of rows; `byteCap` stops it once the rows held reach that many bytes (the first row is always kept). */
+export function runReadOnlySqliteQuery(filePath: string, sql: string, opts: { rowCap?: number; limit?: number; byteCap?: number } = {}): SqliteQueryResult {
   validateReadOnlySelect(sql)
   const rowCap = opts.rowCap ?? SQLITE_QUERY_ROW_CAP
+  const byteCap = opts.byteCap ?? SQLITE_QUERY_BYTE_CAP
 
   const db = openReadonlySqlite(filePath)
   try {
@@ -474,15 +491,29 @@ export function runReadOnlySqliteQuery(filePath: string, sql: string, opts: { ro
 
     const rows: SqliteQueryRow[] = []
     let rowCapped = false
+    let limitCut = false
+    let byteCapped = false
+    let heldBytes = 0
     for (const row of stmt.iterate()) {
       if (rows.length >= rowCap) {
         rowCapped = true
         break
       }
-      rows.push(hasRepeatedName ? normalizeSqliteArrayRow(keys, row as unknown[]) : normalizeSqliteRow(row as Record<string, unknown>))
+      if (rows.length > 0 && heldBytes >= byteCap) {
+        byteCapped = true
+        break
+      }
+      const normalized = hasRepeatedName ? normalizeSqliteArrayRow(keys, row as unknown[]) : normalizeSqliteRow(row as Record<string, unknown>)
+      heldBytes += sqliteRowBytes(normalized)
+      rows.push(normalized)
+      // One row past the caller's limit is enough to know the limit cut the result; the rest is never read.
+      if (opts.limit !== undefined && rows.length > opts.limit) {
+        limitCut = true
+        break
+      }
     }
 
-    return { columns, rows, rowCapped }
+    return { columns, rows, rowCapped, limitCut, byteCapped }
   } finally {
     db.close()
   }
@@ -506,6 +537,9 @@ export function formatSqliteQueryTable(result: SqliteQueryResult, opts: { headTr
   }
   if (result.rowCapped) {
     lines.push(`...(result truncated at the ${SQLITE_QUERY_ROW_CAP}-row safety cap; narrow the query with WHERE/LIMIT for a complete result)`)
+  }
+  if (result.byteCapped === true) {
+    lines.push(`...(result truncated at the ${SQLITE_QUERY_BYTE_CAP}-byte memory cap; select fewer columns or narrow the query with WHERE/LIMIT for a complete result)`)
   }
   return lines.join('\n')
 }

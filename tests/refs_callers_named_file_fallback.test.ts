@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCallers } from '../src/graph_commands.js'
 import { indexFileSync } from '../src/parser.js'
 import { runRefs } from '../src/read_refs.js'
+import { fallbackFileNotice } from '../src/read_spec.js'
+import type { SymbolEntry } from '../src/parser_types.js'
 
 let dir = ''
 let cwdSpy: ReturnType<typeof vi.spyOn>
@@ -63,6 +65,20 @@ describe('refs and callers name the file that answered', () => {
     const r = capture(() => runCallers({ symbol: 'src/utils.ts::formatDateQ9' }))
     const all = r.out + r.err
     expect(all.split('does not exist in this project')).toHaveLength(2)
+  })
+
+  it('callers looks the symbol up in the file that answered and lists its caller', () => {
+    const r = capture(() => runCallers({ symbol: 'src/utils.ts::formatDateQ9' }))
+    expect(r.err).not.toContain('not found in')
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('user.ts')
+  })
+
+  it('a spec typed inside the sub-folder names that folder file, so no false does-not-exist notice', () => {
+    const sub = path.join(dir, 'pkg')
+    cwdSpy.mockReturnValue(sub)
+    const entry = { filePath: path.join(sub, 'src', 'utils.ts').split(path.sep).join('/') } as SymbolEntry
+    expect(fallbackFileNotice('src/utils.ts', entry, dir)).toBeNull()
   })
 
   it('refs --top --json gives a missing name the same reason as without --top', () => {

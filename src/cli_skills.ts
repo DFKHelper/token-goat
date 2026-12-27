@@ -27,7 +27,7 @@ import { decodeSource, extractErrorMessage, stripLower } from './util.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 
 export async function cmdSkillBody(name: string, opts: { compact?: boolean }): Promise<void> {
-  const filePath = await getSkillFilePath(name)
+  const filePath = await getSkillFilePath(name, { sessionId: getSessionId() })
   if (filePath === null) {
     throw new CliError(`skill ${echoedValue(name)} not found`)
   }
@@ -55,7 +55,7 @@ export async function cmdSkillCompact(name: string | undefined, opts: { path?: s
     let noMarker = 0
     let unresolvable = 0
     for (const skill of skills) {
-      const filePath = await getSkillFilePath(skill.name)
+      const filePath = await getSkillFilePath(skill.name, { sessionId: getSessionId() })
       if (!filePath) {
         unresolvable++
         continue
@@ -117,7 +117,7 @@ export async function cmdSkillCompact(name: string | undefined, opts: { path?: s
     if (name === undefined || !name.trim()) {
       throw new CliError('skill-compact requires a <name> or --path <file>')
     }
-    const filePath = await getSkillFilePath(name)
+    const filePath = await getSkillFilePath(name, { sessionId: getSessionId() })
     if (filePath === null) {
       throw new CliError(`skill ${echoedValue(name)} not found`)
     }

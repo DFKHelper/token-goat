@@ -6943,7 +6943,7 @@ describe('read_commands', () => {
       mockQuerySymbols.mockReturnValue([sym as any])
       mockRunGit.mockReturnValue({ unfinished: false, exitCode: 0, stdout: twoHunkDiff('a.ts'), stderr: '' })
       runDiff({ spec: 'a.ts::touchedFn' })
-      const args = ['diff', '-M', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/', '--', ':(literal)a.ts']
+      const args = ['diff', '-M', '--no-color', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/', '--', ':(literal)a.ts']
       expect(mockRunGit).toHaveBeenCalledWith(args, expect.anything())
     })
 
@@ -6954,7 +6954,7 @@ describe('read_commands', () => {
       mockQuerySymbols.mockReturnValue([sym as any])
       mockRunGit.mockReturnValue({ unfinished: false, exitCode: 0, stdout: twoHunkDiff('a.ts'), stderr: '' })
       runDiff({ spec: 'a.ts::touchedFn', ref: 'HEAD~3..HEAD' })
-      const flags = ['-M', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/']
+      const flags = ['-M', '--no-color', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/']
       const args = ['diff', 'HEAD~3..HEAD', ...flags, '--', ':(literal)a.ts']
       expect(mockRunGit).toHaveBeenCalledWith(args, expect.anything())
     })
@@ -7195,7 +7195,7 @@ describe('read_commands', () => {
       mockQuerySymbols.mockReturnValue([sym as any])
       mockRunGit.mockReturnValue({ unfinished: false, exitCode: 0, stdout: oneCommitLogDashL('a.ts'), stderr: '' })
       runLog({ spec: 'a.ts::touchedFn' })
-      expect(mockRunGit).toHaveBeenCalledWith(['log', '-L10,12:a.ts', '--max-count=20'], expect.anything())
+      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=20'], expect.anything())
     })
 
     it('appends an explicit ref as the starting point and respects a custom --max-count', () => {
@@ -7206,7 +7206,7 @@ describe('read_commands', () => {
       routeRevisionGit(oneCommitLogDashL('a.ts'), 0)
       runLog({ spec: 'a.ts::touchedFn', ref: 'HEAD~3', maxCount: 5 })
       expect(mockRunGit).toHaveBeenCalledWith(['show', 'HEAD~3:./a.ts'], expect.anything())
-      expect(mockRunGit).toHaveBeenCalledWith(['log', '-L10,12:a.ts', '--max-count=5', 'HEAD~3'], expect.anything())
+      expect(mockRunGit).toHaveBeenCalledWith(['log', '--pretty=medium', '--no-abbrev-commit', '--no-color', '-L10,12:a.ts', '--max-count=5', 'HEAD~3'], expect.anything())
     })
 
     it('reports a clean "no history" message (non-error) when git log has no output', () => {
@@ -8458,6 +8458,25 @@ describe('runRefs --top (high-fanout grouped-by-file summary, #333)', () => {
     capture(() => runRefs({ spec: 'login', top: 2, limit: 5 }))
     const call = mockQueryRefs.mock.calls[0]?.[0] as { limit?: number }
     expect(call.limit).toBe(5)
+  })
+
+  // HAND-DERIVED: --limit 3 caps the query at 3 rows, so a mock returning 3 rows is a full window; the text and JSON must say the counts cover only those 3.
+  const windowRows = () => [ref('src/a.ts', 1, 'x'), ref('src/a.ts', 2, 'x'), ref('src/b.ts', 1, 'x')]
+
+  it('says in text that the counts cover only the first --limit references when --limit fills the window', () => {
+    mockQueryRefs.mockReturnValue(windowRows())
+    const { stdout } = capture(() => runRefs({ spec: 'login', top: 2, limit: 3 }))
+    expect(stdout).toContain('counts cover only the first 3 references (--limit 3)')
+  })
+
+  it('marks the --top JSON envelope truncated when --limit fills the window, and not when it does not', () => {
+    mockQueryRefs.mockReturnValue(windowRows())
+    const full = JSON.parse(capture(() => runRefs({ spec: 'login', top: 2, limit: 3, json: true })).stdout) as { truncated?: boolean; totalRefs: number }
+    expect(full.truncated).toBe(true)
+    const roomy = JSON.parse(capture(() => runRefs({ spec: 'login', top: 2, limit: 50, json: true })).stdout) as { truncated?: boolean }
+    expect(roomy.truncated).not.toBe(true)
+    const roomyText = capture(() => runRefs({ spec: 'login', top: 2, limit: 50 })).stdout
+    expect(roomyText).not.toContain('counts cover only')
   })
 })
 

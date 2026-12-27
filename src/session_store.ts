@@ -294,7 +294,8 @@ function parseOpenBooking(raw: unknown): OpenBooking | undefined {
   const prior = o['priorLastFullReadAt']
   const range = o['range']
   const window = Array.isArray(range) && range.length === 2 && typeof range[0] === 'number' && typeof range[1] === 'number' ? ([range[0], range[1]] as const) : undefined
-  return { at: o['at'], status: o['status'], full: o['full'], ...(typeof prior === 'number' ? { priorLastFullReadAt: prior } : {}), ...(window !== undefined ? { range: window } : {}) }
+  const toolUseId = o['toolUseId']
+  return { at: o['at'], status: o['status'], full: o['full'], ...(typeof prior === 'number' ? { priorLastFullReadAt: prior } : {}), ...(window !== undefined ? { range: window } : {}), ...(typeof toolUseId === 'string' && toolUseId !== '' ? { toolUseId } : {}) }
 }
 
 /** Parse one entry from a Python-format `files` dict value into a {@link FileEntry}. Returns null for any malformed entry so the caller can skip it safely. Python fields: rel_or_abs (string), read_count (int), last_read_ts (float seconds), read_size (bytes), last_edit_ts (float seconds, may be absent). The dict key itself is used as the path fallback when rel_or_abs is missing. */
@@ -499,7 +500,8 @@ function mergedTruncatedRepeats(a: FileEntry, b: FileEntry): TruncatedRepeats | 
   if (rb === undefined) return ra
   if (ra.epoch !== rb.epoch) return ra.epoch > rb.epoch ? ra : rb
   if (sameStatIdentity(ra.identity, rb.identity)) return ra.count >= rb.count ? ra : rb
-  return (a.lastFullReadAt ?? 0) >= (b.lastFullReadAt ?? 0) ? ra : rb
+  // a is the disk read, b this process's own view: a tie goes to b.
+  return (a.lastFullReadAt ?? 0) > (b.lastFullReadAt ?? 0) ? ra : rb
 }
 
 /** Combine two views of one file: keep every read/edit/truncation signal and the size from the more recent read. Never loses a positive flag. */
