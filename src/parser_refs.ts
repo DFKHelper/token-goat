@@ -438,6 +438,52 @@ function unwrapValueIdentifier(node: TsNode | null | undefined): TsNode | null {
   return null
 }
 
+/** True when the call names a method on a receiver (`a.b()`, `a.b::<T>()`, `x.m()`, `new ns.C()`), as opposed to a bare or path-qualified name. */
+function isMemberCall(call: TsNode, language: Language): boolean {
+  switch (language) {
+    case 'typescript':
+    case 'javascript': {
+      const target = call.type === 'new_expression' ? call.childForFieldName('constructor') : call.type.startsWith('jsx_') ? call.childForFieldName('name') : call.childForFieldName('function')
+      return target?.type === 'member_expression'
+    }
+    case 'python':
+      return call.childForFieldName('function')?.type === 'attribute'
+    case 'go':
+      return call.childForFieldName('function')?.type === 'selector_expression'
+    case 'rust': {
+      let fn = call.childForFieldName('function')
+      if (fn?.type === 'generic_function') fn = fn.childForFieldName('function')
+      return fn?.type === 'field_expression'
+    }
+    case 'java':
+      return call.type === 'method_invocation' && call.childForFieldName('object') !== null
+    case 'ruby':
+      return call.childForFieldName('receiver') !== null
+    default:
+      return false
+  }
+}
+
+/** Rust keywords a token tree can spell as plain identifiers; one followed by a parenthesis opens a condition or pattern, never a call. */
+const RUST_TOKEN_KEYWORDS = new Set(['if', 'while', 'match', 'for', 'in', 'return', 'let', 'as', 'else', 'loop', 'mut', 'ref', 'move', 'fn', 'impl', 'dyn', 'where', 'unsafe', 'async', 'await', 'break', 'continue', 'use', 'pub', 'struct', 'enum', 'trait', 'type', 'const', 'static', 'mod', 'crate', 'self', 'super', 'Self'])
+
+/** Identifiers in a Rust macro's token tree that are called: a name directly followed by a parenthesized token tree. The grammar leaves macro arguments as raw tokens, so no call_expression exists inside `assert_eq!(judge(1), 2)`. A nested macro name has a `!` between it and its tree, so it is never adjacent and never counted. */
+function rustMacroCalls(node: TsNode): TsNode[] {
+  if (node.type !== 'token_tree') return []
+  const result: TsNode[] = []
+  const kids = node.namedChildren
+  for (let i = 0; i + 1 < kids.length; i++) {
+    const name = kids[i]
+    const args = kids[i + 1]
+    if (name === undefined || args === undefined) continue
+    if (name.type !== 'identifier' || args.type !== 'token_tree' || !args.text.startsWith('(')) continue
+    if (RUST_TOKEN_KEYWORDS.has(name.text)) continue
+    if (name.endPosition.row !== args.startPosition.row || name.endPosition.column !== args.startPosition.column) continue
+    result.push(name)
+  }
+  return result
+}
+
 /** Records `node` as a reference when it resolves to a bare identifier, wrappers included. */
 function pushValueIdentifier(result: TsNode[], node: TsNode | null | undefined): void {
   const identifier = unwrapValueIdentifier(node)
@@ -548,6 +594,9 @@ function valueRefIdentifiers(node: TsNode, language: Language): TsNode[] {
       if (child.type === 'shorthand_property_identifier') result.push(child)
     }
   }
+
+  // Handler or child named in braces: <button onClick={handleClick}>{label}</button>. A member name such as {props.onSave} is a member_expression and stays unrecorded, as everywhere else in this function.
+  if (isJs && node.type === 'jsx_expression') pushValueIdentifier(result, node.namedChildren[0])
 
   // Decorator applied by bare name: @myDecorator above a class, method or def. A decorator called with arguments (@myDecorator(x)) is a call_expression and is already recorded as a call.
   if (node.type === 'decorator') pushValueIdentifier(result, node.namedChildren[0])
@@ -708,14 +757,15 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
   // Local name -> imported name, so a use of the local alias also records the symbol it imports.
   const aliases = importAliases(root, language)
 
-  const record = (name: string, node: TsNode): void => {
-    recordName(name, node)
+  const record = (name: string, node: TsNode, member = false): void => {
+    recordName(name, node, member)
     const imported = aliases.get(name)
-    if (imported !== undefined) recordName(imported, node)
+    if (imported !== undefined) recordName(imported, node, member)
   }
 
-  const recordName = (name: string, node: TsNode): void => {
-    if (name.length <= 1 || noise.has(name)) return
+  // The noise list names bare builtins; a member call (`cache.set(k)`, `b.delete(k)`) is a call to someone's method, so only its one-character names are dropped.
+  const recordName = (name: string, node: TsNode, member = false): void => {
+    if (name.length <= 1 || (!member && noise.has(name))) return
     const line = node.startPosition.row + 1
     const context = stack.length > 0 ? (stack[stack.length - 1] ?? '') : ''
     const key = `${name}\0${line}\0${context}`
@@ -743,11 +793,15 @@ export function extractRefs(root: TsNode, filePath: string, language: Language):
 
     if (callTypes.has(node.type)) {
       const callee = calleeName(node, language)
-      if (callee !== null) record(callee, node)
+      if (callee !== null) record(callee, node, isMemberCall(node, language))
     }
 
     for (const idNode of valueRefIdentifiers(node, language)) {
       record(idNode.text, idNode)
+    }
+
+    if (language === 'rust') {
+      for (const idNode of rustMacroCalls(node)) record(idNode.text, idNode)
     }
 
     for (const child of node.namedChildren) visit(child)
