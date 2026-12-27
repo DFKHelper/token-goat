@@ -107,6 +107,19 @@ describe('serializeOutput rewriteOutput: shape matches the tool result', () => {
     expect(out['type']).toBe('text')
   })
 
+  it('nested TaskOutput shape rewrites task.output and keeps the task metadata', () => {
+    // FORMAT-DERIVED -- {retrieval_status, task:{task_id,task_type,description,status,output}} as the real-harness payload row in tests/hooks_real_harness_payload_shape.test.ts (realTaskOutputPayload) and the extractTaskOutputText note in src/hooks_taskoutput.ts give it; no corpus count is on file.
+    const resp = { retrieval_status: 'success', task: { task_id: 't1', task_type: 'general-purpose', description: 'a background task', status: 'running', output: 'POLL1\nPOLL2' } }
+    const out = emitted('TaskOutput', resp, 'SHORTENED')
+    expect(typeof out).toBe('object')
+    const o = out as Record<string, unknown>
+    const task = o['task'] as Record<string, unknown>
+    expect(task['output']).toBe('SHORTENED')
+    expect(task['task_id']).toBe('t1')
+    expect(task['status']).toBe('running')
+    expect(o['retrieval_status']).toBe('success')
+  })
+
   it('does not mutate the original tool_response object', () => {
     const resp = bashResponse()
     emitted('Bash', resp, 'COMPRESSED')

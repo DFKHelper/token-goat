@@ -103,7 +103,7 @@ export function extractToolResponseField(raw: Record<string, unknown>, keys: rea
 }
 
 /** Nested paths probed after the flat key walk fails, in order. Claude Code's `Read` result is `{type: 'text', file: {filePath, content, numLines, startLine, totalLines}}` -- CAPTURE, 13,324 of 13,324 object-shaped Read results in the recorded session corpus. Neither `type` nor `file` appears in any key list, and the body lives one level down at `file.content`, so a flat walk resolved nothing and every Read-shaped consumer read the empty string. That is why `read:served_elide` never fired on the wire. */
-const NESTED_TOOL_RESPONSE_PATHS: readonly (readonly string[])[] = [['file', 'content']]
+const NESTED_TOOL_RESPONSE_PATHS: readonly (readonly string[])[] = [['file', 'content'], ['task', 'output']]
 
 /** Read the string at `path` in `resp`; '' when the path does not land on a string. */
 function readAtPath(resp: Record<string, unknown>, path: readonly string[]): string {

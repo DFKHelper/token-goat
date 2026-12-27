@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A skill run in its own agent, which answers with a launch line such as "Running in the background as @name", is no longer stored as a loaded skill, so its next run is not refused as a repeat load; a Claude Code load that returns only a success flag now stores the installed SKILL.md, and a repeat load in the same session and compaction is still refused.
+- A TaskOutput poll that returns its text under `task.output` is now rewritten in that shape, so Claude Code no longer rejects the replaced result; a result of any other shape is still left as it was.
 - A search of a file read earlier is no longer refused as a repeat read, and `hints.reread_deny=false` is now honoured for `.improve-state-*.json` files; a second whole Read of the same file is still refused.
 - The failed-tool-call ledger now keeps one list per agent, and a failure on a missing file counts as a repeat only for the same path, so two different missing files, or two agents, are no longer told they repeated a call; one agent making the same failing call twice is still told so.
 - On Copilot CLI, a `view` of a range now names its own lines (it started counting at line 1 whatever range was asked, and read a file whose lines look numbered as a numbered listing), and a whole `view` answered with less than a quarter of the file's size, such as a short preview and a path for a huge file, is no longer recorded as the whole file, so a later range of the rest is read instead of refused; a whole `view` delivered in full is still recorded and its repeat still refused.
