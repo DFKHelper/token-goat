@@ -160,6 +160,13 @@ const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
     },
   ],
   [
+    'clipPlainLine',
+    {
+      bucket: 'operates-on-already-redacted-input',
+      reason: 'The one caller, runGrep, redacts a context line with redactReadText before this cuts it, so a cut never leaves a fragment of a secret.',
+    },
+  ],
+  [
     'clipLongMatchLine',
     {
       bucket: 'operates-on-already-redacted-input',

@@ -110,6 +110,14 @@ function escapeGlobBase(p: string): string {
   return p.replace(/[*?[\]\\]/g, (c) => `[${c}]`)
 }
 
+function classBuilds(source: string): boolean {
+  try {
+    return new RegExp(source) instanceof RegExp
+  } catch {
+    return false
+  }
+}
+
 /** An absolute lowercase posix glob as a whole-path regex; a backslash escapes when `escapes` is set. */
 function globToRegex(glob: string, escapes: boolean): RegExp {
   let g = glob
@@ -146,8 +154,10 @@ function globToRegex(glob: string, escapes: boolean): RegExp {
         const neg = body.startsWith('!') || body.startsWith('^')
         if (neg) body = body.slice(1)
         // a backwards range is dropped as the ignore package does, since the RegExp constructor would throw on it
-        body = body.replace(/([0-z])-([0-z])/g, (m, from: string, to: string) => (from.charCodeAt(0) <= to.charCodeAt(0) ? m : ''))
-        re += `(?:(?!/)[${neg ? '^' : ''}${body.replace(/[\\^\]]/g, '\\$&')}])`
+        body = body.replace(/(.)-(.)/gsu, (m, from: string, to: string) => ((from.codePointAt(0) ?? 0) <= (to.codePointAt(0) ?? 0) ? m : ''))
+        const cls = `(?:(?!/)[${neg ? '^' : ''}${body.replace(/[\\^\]]/g, '\\$&')}])`
+        // A class nothing is left in, or one the engine still cannot build, stands for its own text: the file the rule names stays refused and no other file is.
+        re += (!neg && body === '') || !classBuilds(cls) ? escapeRegex(g.slice(i, close + 1)) : cls
         i = close
       }
     } else if (c === '\\' && escapes && i + 1 < g.length) {

@@ -1077,6 +1077,13 @@ function _safeCut(line: string, idx: number): number {
   return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? idx - 1 : idx
 }
 
+/** Cut a line that holds no match (a context neighbour) to `maxChars`, marking the elided count and never splitting a surrogate pair. A line within the limit is returned whole. */
+export function clipPlainLine(line: string, maxChars = GREP_MAX_LINE_CHARS): string {
+  if (line.length <= maxChars) return line
+  const cut = _safeCut(line, maxChars)
+  return `${line.slice(0, cut)}  … [${line.length - cut} chars elided]`
+}
+
 /** Clip one over-long grep result line to a window centred on `pattern`, keeping the `path:lineno:` prefix and marking every elided run with its char count. Returns the line untouched when the match cannot be located, when the window would be too small to be useful, or when the markers would cost more than they remove. */
 export function clipLongMatchLine(line: string, pattern: string, maxChars = GREP_MAX_LINE_CHARS): string {
   if (line.length <= maxChars) return line

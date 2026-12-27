@@ -169,6 +169,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `grep -C` now cuts a long line next to a match to the same length as the matched line, marking how many characters it left out, where it used to print every neighbour line whole.
+- `image-meta` now refuses an image over the 64 MB input limit and names its size, where it used to read the whole file into memory first.
+- `uninstall --purge` on a data folder that is a link or junction now removes only the link, keeps the folder it points to and says so, and no longer counts that folder's bytes as freed.
+- A deny rule with a bracket range that runs backwards and uses characters outside `0` to `z` (such as `[~-!]`) no longer refuses unrelated reads, and a rule that names a file literally still refuses it; a backwards range inside `0` to `z` is still dropped as before, and a bracket the engine cannot build is still read as its own text.
 - `exports --json`, `imports --json`, `diff --json`, `log --json` and `read --json` on a bare path now print JSON when there is nothing to list (an empty list or envelope; `read` wraps the file text as `filePath` and `body`), where they used to print a sentence or the raw text; exit codes are unchanged.
 - `refs "file::A.x,B.y"` now says no references were found for a method that is indexed but unused, where it used to call it not found.
 - `config-get` on an INI value now cuts at a `#` or `;` only after white space, so `conn=Server=db;Database=app` and `color=#ff0000` come back whole; a marker straight after the equals sign still starts a comment when white space follows it, and git config files (`.gitconfig`, `.gitmodules`, `.git/config`) keep cutting at any marker.
