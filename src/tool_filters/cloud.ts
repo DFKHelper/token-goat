@@ -366,6 +366,8 @@ const _ANSIBLE_HEADER_RE = /^(PLAY|TASK|HANDLER|RUNNING HANDLER|META)(?:\s*\[|\s
 const _ANSIBLE_RECAP_RE = /^PLAY RECAP/
 const _ANSIBLE_FAIL_RE = /^(fatal|failed|unreachable|FAILED|ERROR|\[WARNING\]):/
 const _ANSIBLE_LINT_RULE_RE = /^[a-z0-9][a-z0-9-]*(?:\[[a-z0-9_-]+\])?:\s+/
+// The second line of a violation in the default format: `path:line[:col]` then optional details (ansible-lint formatters/__init__.py Formatter.apply)
+const _ANSIBLE_LINT_LOCATION_RE = /^\S+:\d+(?::\d+)?(?:\s.*)?$/
 const _ANSIBLE_LINT_LEGACY_RE =
   /^\.?[^:\s]+\.ya?ml:\d+:\d+:\s+[a-z0-9][a-z0-9-]*(?:\[[a-z0-9_-]+\])?:/
 
@@ -506,17 +508,25 @@ export class AnsibleFilter extends ToolFilter {
     }
 
     const nonViolations: string[] = []
-    const byRule = new Map<string, string[]>()
+    // One entry per violation: the rule line, plus the `path:line[:col] [details]` line the default formatter prints under it
+    const byRule = new Map<string, string[][]>()
     const ruleOrder: string[] = []
 
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
       const code = getRuleCode(line)
       if (code !== null) {
         if (!byRule.has(code)) {
           byRule.set(code, [])
           ruleOrder.push(code)
         }
-        byRule.get(code)!.push(line)
+        const record = [line]
+        const next = lines[i + 1]
+        if (next !== undefined && getRuleCode(next) === null && _ANSIBLE_LINT_LOCATION_RE.test(next)) {
+          record.push(next)
+          i++
+        }
+        byRule.get(code)!.push(record)
       } else {
         nonViolations.push(line)
       }
@@ -527,7 +537,7 @@ export class AnsibleFilter extends ToolFilter {
     const kept: string[] = []
     for (const code of ruleOrder) {
       const ruleLines = byRule.get(code)!
-      kept.push(...ruleLines.slice(0, 3))
+      for (const record of ruleLines.slice(0, 3)) kept.push(...record)
       const extra = ruleLines.length - 3
       if (extra > 0) {
         kept.push(

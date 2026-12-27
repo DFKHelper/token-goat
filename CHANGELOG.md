@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **`trivy` keeps its timestamped ERROR and FATAL log lines, so a failed scan shows why it failed.** Only INFO, WARN and DEBUG log lines are still dropped, and the note says so.
+- **The catch-all CI log filter no longer claims `cat deployment-workflow.md`, `cat changelogs.md` or any other `cat`, `head`, `tail`, `less`, `bat`, `type`, `Get-Content`, `sed` or `awk` of a file, so a file's own text is not thinned or stripped of timestamps.** It still claims such a command when the file ends in `.log` and the command names `logs`, `pipeline`, `workflow` or `--log`; it now matches those words whole, so `workflows-ng` no longer counts.
 - **An index that lost its `chunk_vectors` table gets it back the next time it opens, and every file is queued to be embedded again.** This happens only when sqlite-vec loads; when it does not load, nothing is created and the index is left as it is.
 - **`semantic` and the semantic channel of `search` no longer print chunk text that the file no longer holds at those lines.** A chunk whose text moved is printed at its new lines; one whose text is gone is left out, with a one-line note that it is outdated until the worker reindexes. Documents (pdf, docx, pptx, xlsx) are not judged, and a file that cannot be read keeps its hits.
 - **A document rewritten while its text was being extracted is no longer stamped as embedded, the embeddings prune keeps each file whole, and a failed full-text rebuild retries unless FTS5 itself is missing.** `index --rebuild` with sqlite-vec unloadable now leaves the vector table and its chunks alone and says so, and `--embeddings` refuses with a message.

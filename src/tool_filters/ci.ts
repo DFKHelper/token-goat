@@ -7,6 +7,7 @@
 import { ToolFilter } from './base.js'
 import {
   ERROR_SIGNAL_RE,
+  GH_GLOBAL_VALUE_FLAGS,
   maybeNote,
   pathName,
   pathStem,
@@ -28,8 +29,6 @@ const _GH_RUN_FAIL_STEP_RE = /^\s*[X✗❌]\s|^\s*FAIL(:|ED|URE)\b|^\s*Error:\s/
 const _GH_API_URL_SUFFIX = '_url'
 const _GH_API_URL_KEEP = new Set(['html_url', 'avatar_url', 'clone_url', 'ssh_url'])
 
-// gh global flags that consume a separate next-token value (e.g. `gh -R owner/repo pr list`) -- without this, positionalArgs() lets the value token survive and shifts subcommand routing.
-const GH_GLOBAL_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname'])
 const _GH_API_NOISE_KEYS = new Set(['gravatar_id', 'site_admin'])
 
 // Base64 content redaction
@@ -84,6 +83,10 @@ const _CI_HEARTBEAT_RE = /\b(?:heartbeat|ping|health.?check|keepalive|keep.alive
 const _CI_DEBUG_RE = /^\s*(?:DEBUG|TRACE|VERBOSE)\b[\s:]/i
 // Keywords triggering GenericCIFilter
 const _CI_COMMAND_KEYWORDS = new Set(['--log', 'logs', 'pipeline', 'workflow'])
+// Commands whose output is the text of a file they were handed
+const _FILE_PRINTERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'batcat', 'type', 'get-content', 'gc', 'sed', 'awk', 'gawk', 'nl', 'tac', 'od', 'xxd'])
+// An argument naming a log file: `build.log`, `dir/ci.log`, `app.log.1`
+const _LOG_FILE_RE = /\.log(?:\.\d+)?$/
 
 // --------------------------------------------------------------------------- PreCommitFilter regexes ---------------------------------------------------------------------------
 
@@ -107,8 +110,8 @@ const _BANDIT_SEPARATOR_RE = /^-{10,}\s*$/
 
 // --------------------------------------------------------------------------- TrivyFilter regexes ---------------------------------------------------------------------------
 
-// Timestamped INFO/WARN/DEBUG log lines
-const _TRIVY_LOG_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\s]*\s+(?:INFO|WARN|DEBUG|ERROR)\s/
+// Timestamped INFO/WARN/DEBUG log lines; ERROR and FATAL lines are the reason a scan failed and are never matched here
+const _TRIVY_LOG_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\s]*\s+(?:INFO|WARN|DEBUG)\s/
 // Table separator: all dashes/plus
 const _TRIVY_TABLE_SEP_RE = /^[+|-]+$/
 // Table data row starts with |
@@ -140,6 +143,8 @@ const _SNYK_LICENSE_RE = /license/i
 const _SEMGREP_SCANNING_RE = /^(?:Scanning\s+\d+|Running\s+\d+)/i
 const _SEMGREP_RULE_HEADER_RE = /^\s*(ERROR|WARNING|INFO|HIGH|MEDIUM|LOW|CRITICAL)\s+\S|^[^\s/][^/\s]*\.[a-zA-Z0-9_-]+\s*$/i
 const _SEMGREP_DETAILS_RE = /^\s*Details:\s*https?:\/\//i
+// A numbered source-code row (`  12 |   run_code(x)`) or the `path:line:col:` location row inside a finding; their text may say "error" without being one
+const _SEMGREP_SNIPPET_ROW_RE = /^\s*(?:\d+\s*[|┆]|\S+:\d+(?::\d+)?:?\s*$)/
 const _SEMGREP_SUMMARY_RE = /^(?:Ran\s+\d+|Findings?:|✔|✘|\d+\s+finding)/i
 const _SEMGREP_ANNOTATION_RE = /^\s*(?:run|fix|autofix|rule):\s*https?:\/\//i
 
@@ -325,7 +330,7 @@ export class GhRunLogFilter extends ToolFilter {
     const stem = pathStem(first).toLowerCase()
     const name = pathName(first).toLowerCase()
     if (stem !== 'gh' && name !== 'gh') return false
-    const positionals = positionalArgs(argv.slice(1))
+    const positionals = positionalArgs(argv.slice(1), GH_GLOBAL_VALUE_FLAGS)
     return (
       positionals.length >= 2 &&
       positionals[0] === 'run' &&
@@ -518,8 +523,14 @@ export class GenericCIFilter extends ToolFilter {
 
   override matches(argv: string[]): boolean {
     if (!argv.length) return false
-    const cmdStr = argv.join(' ').toLowerCase()
-    return [..._CI_COMMAND_KEYWORDS].some((kw) => cmdStr.includes(kw))
+    const words = argv.map((a) => a.toLowerCase())
+    const keyword = words.some((w) =>
+      [..._CI_COMMAND_KEYWORDS].some((kw) => w === kw || (kw.startsWith('--') && (w.startsWith(`${kw}-`) || w.startsWith(`${kw}=`)))),
+    )
+    if (!keyword) return false
+    // A command that prints a file is a log command only when the file is a log; otherwise the filter would drop lines and strip timestamps from the file's own text.
+    if (_FILE_PRINTERS.has(pathStem(argv[0]!).toLowerCase())) return words.slice(1).some((w) => _LOG_FILE_RE.test(w))
+    return true
   }
 
   override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
@@ -1017,6 +1028,10 @@ export class SemgrepFilter extends ToolFilter {
         ruleCounts.set(currentRule, count + 1)
       } else {
         ruleSuppressed.set(currentRule, (ruleSuppressed.get(currentRule) ?? 0) + 1)
+        // An error line riding in a suppressed block is not a match and must not vanish with it; the rule header and snippet rows are the match itself.
+        for (const bl of currentBlock.slice(1)) {
+          if (ERROR_SIGNAL_RE.test(bl) && !_SEMGREP_SNIPPET_ROW_RE.test(bl) && !_SEMGREP_DETAILS_RE.test(bl) && !_SEMGREP_ANNOTATION_RE.test(bl)) kept.push(bl)
+        }
       }
     }
 
