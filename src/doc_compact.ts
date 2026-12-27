@@ -15,8 +15,6 @@ const defaultSentencesPerSection = 2
 const headerPrefix = '<!-- token-goat doc-compact v2 source-hash:'
 // \r? tolerates a CRLF-terminated sidecar (external editors, git core.autocrlf, diff tools) even though writeCompact always writes LF -- without it, readCompactHeader and markCompactStale's own header re-match both silently stop recognizing an otherwise valid, current header once the line ending is CRLF instead of LF.
 const headerRegex = /^<!-- token-goat doc-compact v2 source-hash:(\S+) source:(.+?) -->\r?$/
-// The header of an extract stored before secrets were hidden ahead of the cut. It was stored as the cut text came out, so it may hold a secret in plain form.
-const legacyHeaderRegex = /^<!-- token-goat doc-compact source-hash:\S+ source:.+? -->\r?$/
 const compactSubdir = 'doc_compacts'
 
 /** Get the SHA-256 hash of a file's content. */
@@ -46,9 +44,9 @@ export function compactPathFor(sourcePath: string): string {
   return path.join(dataDir(), compactSubdir, `${_compactSlug(abs)}.md`)
 }
 
-/** Delete an extract an older version stored, and say whether the file was one. Such a file is never served and never kept: it may hold secrets in plain text, and `compact-doc` writes a new one on its next run. */
+/** Delete a stored extract whose first line is not the present version's header, and say whether the file was one. An extract stored before secrets were masked ahead of the cut may hold one in plain text, so such a file is never served and never kept; `compact-doc` writes a new one on its next run. */
 function discardLegacyCompact(compactPath: string, firstLine: string): boolean {
-  if (!legacyHeaderRegex.test(firstLine)) return false
+  if (headerRegex.test(firstLine)) return false
   try {
     fs.rmSync(compactPath, { force: true })
   } catch {

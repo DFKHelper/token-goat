@@ -394,6 +394,25 @@ describe('performUpgrade', () => {
     expect(onSync).not.toHaveBeenCalled()
   })
 
+  it('says both steps failed, and never that hooks synced, when the sync and the repair both fail', async () => {
+    vi.stubEnv('FAKE_LAUNCHER_EXIT', '3')
+    const stderrLines: string[] = []
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { stderrLines.push(args.map(String).join(' ')) })
+    try {
+      const outcome = await performUpgrade(undefined, npm())
+      expect(outcome.ok).toBe(false)
+      if (!outcome.ok) {
+        expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
+        expect(outcome.message).toContain('`token-goat doctor --repair` also exited 3')
+      }
+      const text = stderrLines.join('\n')
+      expect(text, 'the repair warning claimed hooks were synced although the sync failed').not.toContain('synced hooks')
+      expect(text).toContain('exited 3')
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
   it('keeps upgrade ok and warns when doctor --repair exits non-zero', async () => {
     const repairOnlyLauncher = [
       "import fs from 'node:fs'",
