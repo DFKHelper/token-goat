@@ -1,7 +1,8 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import * as embeddings from '../src/embeddings.js'
 import * as semanticQuery from '../src/semantic_query.js'
 import type { SearchHit } from '../src/embeddings.js'
+import type * as EmbedRuntime from '../src/embed_runtime.js'
 import { mergeNearbyHits } from '../src/semantic_merge.js'
 import { defaultConfig, saveConfig, invalidateConfigCache } from '../src/config.js'
 import { modelFilesPresent } from '../src/embed_model.js'
@@ -875,6 +876,37 @@ describe('embeddings module', () => {
         // If transformer is available, this test is skipped
         expect(embeddings.isAvailable()).toBe(true)
       }
+    })
+  })
+
+  describe('embedTexts() with the backend injected', () => {
+    // Provenance: HAND-DERIVED. The runtime verdict is injected through a fresh module graph and the extractor through the module's own setPipelineFnForTesting seam, so neither branch needs the model or a download.
+    async function freshEmbeddings(available: boolean): Promise<typeof embeddings> {
+      vi.resetModules()
+      vi.doMock('../src/embed_runtime.js', async (importOriginal) => ({
+        ...(await importOriginal<typeof EmbedRuntime>()),
+        isRuntimeAvailable: () => available,
+        runtimeLoadError: () => (available ? null : new Error('injected: runtime missing')),
+      }))
+      return import('../src/embeddings.js')
+    }
+
+    afterEach(() => {
+      vi.doUnmock('../src/embed_runtime.js')
+      vi.resetModules()
+    })
+
+    it('rejects with the backend error when the runtime is unavailable', async () => {
+      const mod = await freshEmbeddings(false)
+      await expect(mod.embedTexts(['test'])).rejects.toThrow(/Embedding backend not available: injected: runtime missing/)
+    })
+
+    it('returns one 384-length vector per input when the runtime is available', async () => {
+      const mod = await freshEmbeddings(true)
+      mod.setPipelineFnForTesting(async () => async () => ({ data: new Float32Array(384).fill(0.5) }))
+      const out = await mod.embedTexts(['one', 'two', 'three'])
+      expect(out).toHaveLength(3)
+      for (const v of out) expect(v).toHaveLength(384)
     })
   })
 

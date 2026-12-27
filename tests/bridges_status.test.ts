@@ -17,6 +17,7 @@ vi.mock('node:os', async (importOriginal) => {
 
 import * as os from 'node:os'
 
+import { transformSync } from 'esbuild'
 import { parse } from 'smol-toml'
 
 import { installCodex, codexConfigPath } from '../src/bridges/codex_install.js'
@@ -184,31 +185,42 @@ describe('formatBridgesStatus', () => {
   })
 })
 
+// A registration names an event in code, so a leftover comment (a docstring, a stale note) must not satisfy the check: esbuild drops every comment and keeps strings and template literals byte for byte. Quotes come back normalised to double quotes.
+function codeOnly(file: string): string {
+  return transformSync(fs.readFileSync(path.join(REPO_ROOT, 'src', 'bridges', file), 'utf8'), { loader: 'ts', legalComments: 'none' }).code
+}
+
 describe('drift guard: matrix reasons stay grounded in the real bridge source', () => {
+  it('codeOnly drops a comment but keeps the same words in code', () => {
+    const out = transformSync('// before_tool_call\nconst a = "before_tool_call"\n', { loader: 'ts' }).code
+    expect(out.match(/before_tool_call/g)).toHaveLength(1)
+  })
+
   it("gemini's documented gap phrase still appears in gemini_install.ts", () => {
-    const text = fs.readFileSync(path.join(REPO_ROOT, 'src', 'bridges', 'gemini_install.ts'), 'utf8')
-    expect(text).toContain("['BeforeTool', 'AfterTool', 'PreCompress']")
+    const text = codeOnly('gemini_install.ts')
+    expect(text).toContain('["BeforeTool", "AfterTool", "PreCompress"]')
   })
 
   it("opencode's documented gap phrase still appears in opencode.ts", () => {
-    const text = fs.readFileSync(path.join(REPO_ROOT, 'src', 'bridges', 'opencode.ts'), 'utf8')
-    expect(text).toContain('tool.execute.before')
-    expect(text).toContain('tool.execute.after')
-    expect(text).toContain('experimental.session.compacting')
+    const text = codeOnly('opencode.ts')
+    // The plugin body is a template literal, so a comment inside it survives codeOnly: the registration itself (a quoted key followed by a colon) is what is asserted.
+    expect(text).toMatch(/"tool\.execute\.before"\s*:/)
+    expect(text).toMatch(/"tool\.execute\.after"\s*:/)
+    expect(text).toMatch(/"experimental\.session\.compacting"\s*:/)
   })
 
   it("openclaw's documented gap phrase still appears in openclaw.ts", () => {
-    const text = fs.readFileSync(path.join(REPO_ROOT, 'src', 'bridges', 'openclaw.ts'), 'utf8')
-    expect(text).toContain('before_tool_call')
-    expect(text).toContain('after_tool_call')
-    expect(text).toContain('before_compaction')
+    const text = codeOnly('openclaw.ts')
+    expect(text).toMatch(/api\.on\("before_tool_call"/)
+    expect(text).toMatch(/api\.on\("after_tool_call"/)
+    expect(text).toMatch(/api\.on\("before_compaction"/)
   })
 
   it("pi's documented gap phrase still appears in pi.ts", () => {
-    const text = fs.readFileSync(path.join(REPO_ROOT, 'src', 'bridges', 'pi.ts'), 'utf8')
-    expect(text).toContain('session_start')
-    expect(text).toContain('tool_call')
-    expect(text).toContain('session_before_compact')
+    const text = codeOnly('pi.ts')
+    expect(text).toMatch(/pi\.on\("session_start"/)
+    expect(text).toMatch(/pi\.on\("tool_call"/)
+    expect(text).toMatch(/pi\.on\("session_before_compact"/)
   })
 
   it("copilot_cli's documented unimplemented-notification note still appears in copilot_cli.ts", () => {

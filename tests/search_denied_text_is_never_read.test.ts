@@ -9,6 +9,7 @@ import { globalDbPath } from '../src/constants.js'
 import { closeAllDbs } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
 import { searchTextChannel } from '../src/search/parallel_search.js'
+import type * as ReadCommandsModule from '../src/read_commands.js'
 import type * as ReadDenyModule from '../src/read_deny.js'
 
 // A file named denied-* is refused by a Read rule here; every other file keeps the real verdict.
@@ -18,6 +19,19 @@ vi.mock('../src/read_deny.js', async (importOriginal) => {
     ...actual,
     readDenial: (target: string, ctx?: Parameters<typeof actual.readDenial>[1]) =>
       path.basename(target).startsWith('denied-') ? `read refused: ${target}` : actual.readDenial(target, ctx),
+  }
+})
+
+// The read primitive the search really uses (parallel_search.ts imports readFileText from read_commands.js): wrapped so every path it is asked to read is recorded and the real read still happens.
+const readPaths = vi.hoisted(() => [] as string[])
+vi.mock('../src/read_commands.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReadCommandsModule>()
+  return {
+    ...actual,
+    readFileText: (...args: Parameters<typeof actual.readFileText>) => {
+      readPaths.push(String(args[0]))
+      return actual.readFileText(...args)
+    },
   }
 })
 
@@ -61,6 +75,15 @@ describe('a text search never reads a denied file, and its stderr does not depen
     const nowhere = await stderrFor('zzznotinanyfile', dir)
     expect(inside).toBe(nowhere)
     expect(inside).toBe('[tg] omitted: 1 denied file not searched\n')
+  })
+
+  it('never asks the read primitive for a denied file, and does ask it for an allowed one', async () => {
+    const dir = project({ 'a.md': 'quetzal here\n', 'denied-secret.md': 'quetzal swordfish\n' })
+    readPaths.length = 0
+    await searchTextChannel('quetzal', 5, dir)
+    const names = readPaths.map((p) => path.basename(p))
+    expect(names, 'positive control: the spy must see the allowed file').toContain('a.md')
+    expect(names).not.toContain('denied-secret.md')
   })
 
   it('prints no omitted line for a project with no denied file', async () => {

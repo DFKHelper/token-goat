@@ -270,6 +270,20 @@ describe.skipIf(BASH === null || !CAN_JUNCTION)('prepush focus wrapper', () => {
     expect(r.status).toBe(2)
     expect(r.stderr).toContain('Bash 5.1 or later is required')
   })
+
+  // A stub bash that fails the version probe (as a bash 5.0 does) is the only bash on PATH: the wrapper must refuse with status 2 on every host where the script runs. Provenance: HAND-DERIVED from the wrapper's own version probe.
+  it.skipIf(existsSync('/opt/homebrew/bin/bash') || existsSync('/usr/local/bin/bash'))('refuses when the only bash on PATH reports 5.0', () => {
+    const stubDir = mkdtempSync(path.join(tmpdir(), 'tg-old-bash-'))
+    try {
+      const stub = path.join(stubDir, 'bash')
+      writeFileSync(stub, '#!/bin/sh\n# stands in for bash 5.0: the wrapper probe `bash -c "(( BASH_VERSINFO ... ))"` is false there\nexit 1\n', { mode: 0o755 })
+      const r = spawnSync(SH, [HOOK_WRAPPER, '/dev/null'], { encoding: 'utf8', env: { ...process.env, TG_PREPUSH_BASH: '', PATH: `${stubDir}${path.delimiter}${path.dirname(SH)}` } })
+      expect(r.status).toBe(2)
+      expect(r.stderr).toContain('Bash 5.1 or later is required')
+    } finally {
+      rmSync(stubDir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe.skipIf(BASH === null || !CAN_JUNCTION || !HOOK_BASH_FOUND)('prepush focus decision', () => {

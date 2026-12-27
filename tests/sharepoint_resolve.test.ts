@@ -56,6 +56,7 @@ describe('parseShareUrl', () => {
       expect.fail('expected parseShareUrl to throw')
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
+      expect(message).toMatch(/could not find a \/sites\/ or \/personal\//)
       expect(message).not.toContain(secretToken)
       expect(message).not.toContain('?')
     }
