@@ -392,11 +392,13 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     // Whatever the pid file and the hook servers' sockets no longer name is a stray that holds the same native modules open, and nothing else stops it.
     const { retireStrayResidents, describeRetirement, UPGRADE_RESIDENT_KINDS } = await import('./stray_residents.js')
     const { sweepInstallId } = await import('./resident_process.js')
-    const { readPidFile } = await import('./worker_lifecycle.js')
+    const { clearInFlightOf, readPidFile } = await import('./worker_lifecycle.js')
     const id = sweepInstallId(dataDir())
     if (id.notice !== null) console.log(id.notice)
     // The pid file's worker stays even with this install id: a denied or unidentified stop left it running.
-    const note = describeRetirement(await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, skip: stoppedPid, installId: id.installId, pidFileWorker: () => readPidFile(dataDir()) }))
+    const report = await retireStrayResidents({ kinds: UPGRADE_RESIDENT_KINDS, skip: stoppedPid, installId: id.installId, pidFileWorker: () => readPidFile(dataDir()) })
+    clearInFlightOf(dataDir(), report.retired)
+    const note = describeRetirement(report)
     if (note !== null) console.log(note)
   } catch (error) {
     console.error(`token-goat: the pre-upgrade resident sweep failed: ${error instanceof Error ? error.message : String(error)}`)

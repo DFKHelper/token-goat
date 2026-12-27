@@ -425,6 +425,17 @@ export function clearInFlight(dir: string): void {
   }
 }
 
+/** A stop that confirmed the end of a daemon removes the in-flight record that names that pid, so the next daemon counts no strike for a death it was asked to die; a record naming any other pid is left alone. */
+export function clearInFlightOf(dir: string, pids: readonly number[]): void {
+  if (pids.length === 0) return
+  try {
+    const parsed = JSON.parse(readBoundedWorkerStateText(inFlightPath(dir))) as Record<string, unknown>
+    if (typeof parsed['pid'] === 'number' && pids.includes(parsed['pid'])) clearInFlight(dir)
+  } catch {
+    // No record, or an unreadable one that recoverInFlight clears itself.
+  }
+}
+
 /** At daemon start: a record left by a daemon that is no longer alive means it died inside that file. Count a strike for that path and content; the second strike sets the file aside and names it in the worker log. A record whose pid is alive belongs to a running daemon and is left alone. */
 export function recoverInFlight(dir: string): void {
   let record: { pid: number; path: string; sha: string }
@@ -600,6 +611,7 @@ export async function stopWorkerAndStraysDetailed(dir: string = dataDir(), expec
     ...(residents.notTried ?? []),
     ...(residents.unconfirmed ?? []),
   ]
+  clearInFlightOf(dir, residents.retired)
   const confirmedGone = primary.stopped || residents.retired.length > 0
   const clean = residents.unreadable === undefined && unresolved.length === 0
   return {
@@ -739,6 +751,7 @@ export function stopWorkerDetailed(dir: string = dataDir(), expectedPid?: number
       // best-effort cleanup
     }
   }
+  if (outcome === 'ended') clearInFlightOf(dir, [pid])
   return { stopped: outcome === 'ended', leftRunning: null }
 }
 
@@ -931,7 +944,7 @@ export function retireDisplacedWorker(dir: string, opts: DisplacedRetireOptions 
     if (cmd === null || !isThisInstallWorker(cmd)) continue
     // The query above can take seconds on a cold machine, and the OS may have reused the pid since: signal only what a second read, taken right before, still shows as this install's daemon.
     const latest = lineOf(holder)
-    if (latest !== null && isThisInstallWorker(latest)) terminateProcessTree(holder, false)
+    if (latest !== null && isThisInstallWorker(latest) && terminateProcessTree(holder, false)) clearInFlightOf(dir, [holder])
   }
 }
 

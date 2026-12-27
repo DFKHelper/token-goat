@@ -65,20 +65,42 @@ function failedTriesPath(dir: string): string {
   return `${reconcileRequestPathFor(dir)}.tries`
 }
 
+// limit: the wait after a failed sweep is 30 s, doubling per failure (30, 60, 120, 240 s: five tries span 7.5 minutes); revisit-when: a lock outlasts that
+const FAILED_SWEEP_FIRST_WAIT_MS = 30_000
+
+// A stored not-before further out than the longest wait is a clock that moved, and holds nothing.
+const FAILED_SWEEP_MAX_WAIT_MS = FAILED_SWEEP_FIRST_WAIT_MS * 2 ** FAILED_SWEEP_DROP_AFTER
+
+interface FailedTry {
+  readonly n: number
+  readonly notBeforeMs: number
+}
+
 // The failed-try counts, per requested directory, kept on disk so a restarted daemon continues the count; an unreadable file counts as empty.
-function readFailedTries(dir: string): Record<string, number> {
+function readFailedTries(dir: string): Record<string, FailedTry> {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(failedTriesPath(dir), 'utf8'))
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
-    const out: Record<string, number> = {}
-    for (const [k, v] of Object.entries(parsed)) if (typeof v === 'number' && Number.isInteger(v) && v > 0) out[k] = v
+    const out: Record<string, FailedTry> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      // A bare number is the count an older build wrote: no wait is stored with it.
+      if (typeof v === 'number' && Number.isInteger(v) && v > 0) out[k] = { n: v, notBeforeMs: 0 }
+      else if (typeof v === 'object' && v !== null) {
+        const { n, notBeforeMs } = v as Record<string, unknown>
+        if (typeof n === 'number' && Number.isInteger(n) && n > 0) out[k] = { n, notBeforeMs: typeof notBeforeMs === 'number' && Number.isFinite(notBeforeMs) ? notBeforeMs : 0 }
+      }
+    }
     return out
   } catch {
     return {}
   }
 }
 
-function writeFailedTries(dir: string, tries: Record<string, number>): void {
+function heldUntilMs(entry: FailedTry | undefined, nowMs: number): boolean {
+  return entry !== undefined && entry.notBeforeMs > nowMs && entry.notBeforeMs - nowMs <= FAILED_SWEEP_MAX_WAIT_MS
+}
+
+function writeFailedTries(dir: string, tries: Record<string, FailedTry>): void {
   try {
     if (Object.keys(tries).length === 0) fs.rmSync(failedTriesPath(dir), { force: true })
     else fs.writeFileSync(failedTriesPath(dir), JSON.stringify(tries))
@@ -133,7 +155,7 @@ function setTimeoutCount<V>(entries: Map<string, V>, key: string, value: V): voi
 }
 
 /** Sweep every project named in the reconcile-request file under `dir` against the index in `dir`'s global.db, enqueueing the files that drifted for the next drain cycle. Only a project indexed on purpose is swept (see indexed_roots.ts), the rule session start applies; a request whose directory git cannot place in a repository any more, or whose project was not indexed on purpose, is dropped with a line in the worker error log. A sweep that ran out of its budget puts its project back so the next cycle resumes at the saved cursor. Git runs without blocking the event loop, so a repository whose git hangs delays this sweep without freezing the event loop: signal handlers and timers keep running. Returns how many projects were swept. Never throws. */
-export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number; queued: number }): Promise<number> {
+export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy: number; queued: number }, nowMs: number = Date.now()): Promise<number> {
   drainCycle += 1
   let claimed: string | null
   try {
@@ -166,6 +188,12 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
   // Forced after each step that made progress, so the heartbeat's age is bounded by one git call's own timeout and not by the sweep's length: stopWorker and reclaimStalePidFile judge a daemon by that age, and a sweep over many slow repositories outran the 60 s window and left a live daemon looking dead. Forced because the throttled write is gated on the wall clock, which a step does not reliably outlast.
   const progressed = (): void => writeDrainHeartbeat(dir, true)
   for (const projectDir of requested) {
+    // A request whose last sweep failed waits out its own spacing; the others in this drain go on.
+    if (heldUntilMs(failedTries[projectDir], nowMs)) {
+      failedThisDrain.add(projectDir)
+      requeue.push(projectDir)
+      continue
+    }
     try {
       // A repository this worker already resolved and swept inside the window needs no git call to know it is held back.
       const known = rootOfRequest.get(requestKey(dir, projectDir))
@@ -255,14 +283,14 @@ export async function drainReconcileRequestsAsync(dir: string, outcome?: { busy:
     } catch (e) {
       logOutcome(dir, projectDir, `failed: ${e instanceof Error ? e.message : String(e)}`)
       // A sweep that threw (lock held, disk full) is not spent: the request goes back, up to a count that survives a restart.
-      const tries = (failedTries[projectDir] ?? 0) + 1
+      const tries = (failedTries[projectDir]?.n ?? 0) + 1
       failedThisDrain.add(projectDir)
       triesChanged = true
       if (tries >= FAILED_SWEEP_DROP_AFTER) {
         delete failedTries[projectDir]
         logOutcome(dir, projectDir, `gave up after ${FAILED_SWEEP_DROP_AFTER} failed tries, the request is dropped`)
       } else {
-        failedTries[projectDir] = tries
+        failedTries[projectDir] = { n: tries, notBeforeMs: nowMs + FAILED_SWEEP_FIRST_WAIT_MS * 2 ** (tries - 1) }
         requeue.push(projectDir)
       }
     }

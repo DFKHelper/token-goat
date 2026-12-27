@@ -14,6 +14,9 @@ vi.mock('../src/util.js', async (importOriginal) => ({ ...(await importOriginal<
 
 // The fifth failed try drops the request (src/reconcile_requests.ts, FAILED_SWEEP_DROP_AFTER).
 const TRIES = 5
+// Each drain is an hour after the last, so the spacing between failed tries has always passed.
+const HOUR_MS = 3_600_000
+let clockMs = 1_800_000_000_000
 
 describe('drainReconcileRequestsAsync failed sweeps', () => {
   beforeEach(() => {
@@ -36,12 +39,12 @@ describe('drainReconcileRequestsAsync failed sweeps', () => {
         // A fresh module per drain is a restarted daemon: the count must come from disk.
         vi.resetModules()
         const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
-        await drainReconcileRequestsAsync(dataDir)
+        await drainReconcileRequestsAsync(dataDir, undefined, (clockMs += HOUR_MS))
         expect(fs.existsSync(reconcileRequestPathFor(dataDir)), `try ${attempt}: a failed sweep keeps its request queued`).toBe(true)
       }
       vi.resetModules()
       const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
-      await drainReconcileRequestsAsync(dataDir)
+      await drainReconcileRequestsAsync(dataDir, undefined, (clockMs += HOUR_MS))
       expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'the fifth failed try drops the request').toBe(false)
       expect(reconcileProjectWith).toHaveBeenCalledTimes(TRIES)
       expect(fs.readFileSync(workerErrorLogPath(dataDir), 'utf8')).toMatch(/gave up after 5 failed tries/)
@@ -63,12 +66,12 @@ describe('drainReconcileRequestsAsync failed sweeps', () => {
       for (let i = 0; i < TRIES - 1; i++) {
         vi.resetModules()
         const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
-        await drainReconcileRequestsAsync(dataDir)
+        await drainReconcileRequestsAsync(dataDir, undefined, (clockMs += HOUR_MS))
       }
       reconcileProjectWith.mockReturnValue({ scanned: 1, enqueued: 0, gitTimedOut: false, budgetExhausted: false })
       vi.resetModules()
       const { drainReconcileRequestsAsync } = await import('../src/reconcile_requests.js')
-      await drainReconcileRequestsAsync(dataDir)
+      await drainReconcileRequestsAsync(dataDir, undefined, (clockMs += HOUR_MS))
       expect(fs.existsSync(reconcileRequestPathFor(dataDir))).toBe(false)
       reconcileProjectWith.mockImplementation(() => {
         throw new Error('EBUSY')
@@ -76,7 +79,7 @@ describe('drainReconcileRequestsAsync failed sweeps', () => {
       appendReconcileRequest(dataDir, project)
       vi.resetModules()
       const again = await import('../src/reconcile_requests.js')
-      await again.drainReconcileRequestsAsync(dataDir)
+      await again.drainReconcileRequestsAsync(dataDir, undefined, (clockMs += HOUR_MS))
       expect(fs.existsSync(reconcileRequestPathFor(dataDir)), 'a new request starts with a clean count').toBe(true)
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true })
