@@ -16,6 +16,7 @@ import {
   positionalArgs,
   compressTestOutput,
   clipGrepLines,
+  clipPlainLine,
   capLongLines,
 } from './helpers.js'
 import { stripAnsiEscapes } from '../render/ansi.js'
@@ -24,6 +25,8 @@ import { stripAnsiEscapes } from '../render/ansi.js'
 
 const _GREP_COMPRESS_THRESHOLD = 30
 const _GREP_MAX_FILE_LINES = 20
+const _GREP_KEEP_HIT_LINES = 20
+const _GREP_HIT_LINE_CHARS = 240
 // limit: diagnostic lines shown per search. revisit-when: a needed error line is elided
 const _GREP_MAX_DIAGNOSTIC_LINES = 10
 // Failure diagnostics (denied, cannot open, fatal) that are listed ahead of routine notices under the cap.
@@ -207,11 +210,14 @@ export class GrepFilter extends ToolFilter {
     if (unattributed) {
       outLines.push(`  (unattributed lines: ${unattributed})`)
     }
-    outLines.push(
-      `[token-goat: grep output compressed from ${nonEmpty.length} lines` +
-        ` to ${outLines.length} — disable via TOKEN_GOAT_BASH_COMPRESS]`,
-    )
-    const result = outLines.join('\n')
+    const footer = (n: number): string => `[token-goat: grep output compressed from ${nonEmpty.length} lines to ${n} — disable via TOKEN_GOAT_BASH_COMPRESS]`
+    // The first match lines ride beside the counts so the model need not ask again; each is cut to a window around the match.
+    const hitLines = matchLines.slice(0, _GREP_KEEP_HIT_LINES).map((l) => clipPlainLine(clipGrepLines(l, argv, _GREP_HIT_LINE_CHARS), _GREP_HIT_LINE_CHARS))
+    const withHits = [...outLines, `[token-goat: first ${hitLines.length} of ${matchLines.length} match lines; the full copy is stored and named on the last line]`, ...hitLines]
+    const plain = [...outLines, footer(outLines.length + 1)].join('\n')
+    const rich = [...withHits, footer(withHits.length + 1)].join('\n')
+    // Never longer than what it replaces: the hits ride along only while they fit, and a summary that would outgrow the input yields the input.
+    const result = rich.length <= text.length ? rich : plain.length <= text.length ? plain : text.trimEnd()
     return this.finalize([result])
   }
 }

@@ -59,6 +59,38 @@ describe('GrepFilter dispatch', () => {
   it('does not match empty argv', () => expect(f.matches([])).toBe(false))
 })
 
+describe('GrepFilter keeps the first hits of a long search', () => {
+  const f = new GrepFilter()
+  const argv = ['grep', '-rn', 'TODO', 'src']
+  // HAND-DERIVED: 45 hits over three files, each line `path:line:text` as grep -rn prints it; the numbers are the line each hit would sit on.
+  const hits = Array.from({ length: 45 }, (_, i) => `src/mod${i % 3}.ts:${i + 1}:  // TODO item ${i + 1}: tighten the check`)
+
+  it('keeps the counts and the first 20 match lines, and names the stored copy', () => {
+    const out = compress(f, hits.join('\n'), argv)
+    expect(out).toContain('grep: 45 matches across 3 file')
+    // must not drop: the first and the twentieth hit, whole
+    expect(out, 'first hit dropped').toContain('src/mod0.ts:1:  // TODO item 1: tighten the check')
+    expect(out, 'twentieth hit dropped').toContain('src/mod1.ts:20:  // TODO item 20: tighten the check')
+    expect(out, 'a hit past the first 20 leaked').not.toContain('TODO item 21:')
+    expect(out).toMatch(/first 20 of 45 match lines/)
+    expect(out).toMatch(/full (output|copy)/)
+  })
+
+  it('cuts a very long hit to a sane width, around the match', () => {
+    const wide = hits.map((l, i) => (i === 0 ? `src/mod0.ts:1:${'x'.repeat(3000)} TODO ${'y'.repeat(3000)}` : l))
+    const out = compress(f, wide.join('\n'), argv)
+    expect(out).toContain('TODO item 2:')
+    expect(out.split('\n').every((l) => l.length < 1000), 'a hit kept its full width').toBe(true)
+  })
+
+  it('is never longer than the original', () => {
+    const tiny = Array.from({ length: 31 }, (_, i) => `a.ts:${i + 1}:x`)
+    const original = tiny.join('\n')
+    expect(compress(f, original, ['grep', 'x', 'a.ts']).length).toBeLessThanOrEqual(original.length)
+    expect(compress(f, hits.join('\n'), argv).length).toBeLessThanOrEqual(hits.join('\n').length)
+  })
+})
+
 describe('GrepFilter compression', () => {
   const f = new GrepFilter()
   const argv = ['grep', '-r', 'TODO', '.']
@@ -95,7 +127,8 @@ describe('GrepFilter compression', () => {
     const out = compress(f, sentences(40).join('\n'), ['grep', 'Release', 'notes.txt'])
     expect(out).toContain('grep: 40 matches across 1 file')
     expect(out).toContain('  notes.txt: 40 matches')
-    expect(out).not.toContain('v1.')
+    // The first hits are now kept as text, so the check is that no file ROW is made of a sentence, not that the text is absent.
+    expect(out.split('\n').filter((l) => /^ {2}\S.*: \d+ match/.test(l))).toEqual(['  notes.txt: 40 matches'])
     expect(out).not.toContain('unattributed')
   })
 
