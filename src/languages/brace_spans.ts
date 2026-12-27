@@ -33,6 +33,8 @@ export interface BraceSpanOpts {
   rawStringQuotes?: boolean
   /** See {@link BraceScanOpts.rRawStrings}. */
   rRawStrings?: boolean
+  /** See {@link BraceScanOpts.rPrefixRawStrings}. */
+  rPrefixRawStrings?: boolean
   /** See {@link BraceScanOpts.lineStringPrefix}. */
   lineStringPrefix?: string
   /** See {@link BraceScanOpts.symbolLiterals}. */
@@ -73,6 +75,8 @@ export interface BraceScanOpts {
   rawStringQuotes?: boolean
   /** Whether `r"(` (R's raw character constant, with optional dash padding as in `r"---(`) opens a literal that runs verbatim to its mirrored closer. R spells it this way per the base help page `?Quotes`, "Raw character constants"; no other language here does. Its content takes no escapes and may hold an unpaired quote, so without this the scan reads it as an ordinary quoted string, re-pairs the quotes inside it, and then counts a `}` sitting in the constant's text as a real closing brace -- ending the enclosing function at that line instead of at its body. */
   rRawStrings?: boolean
+  /** Dart: a quote directly after a lone `r` opens a raw string, where a backslash is ordinary text, so `r'\'` closes at its second quote. */
+  rPrefixRawStrings?: boolean
   /** Whether ''' opens a triple-quoted string on the same terms as {@link tripleQuote}. Dart has both spellings; Kotlin, Scala and Swift have only the double-quoted one, and there ''' is something else. Without this a Dart literal holding an odd number of single quotes, such as '''a ' } b''', re-pairs them so the brace between them is read as code and the enclosing method ends on it. */
   tripleSingleQuote?: boolean
   /** The language's string-interpolation syntax, so a `}` or quote inside a hole (`"${raw.replace("}", "")}"`) is read as code of the hole and never closes the outer string or counts as a brace. */
@@ -173,6 +177,7 @@ export function findMatchingBraceEndLine(
   let interpolated = false
   let depth = 0
   const armDepths: number[] = []
+  let rawPrefixed = false
   let quote: string | null = null
   // Set when `quote` was opened by a C# verbatim string: inside one, `\` is an ordinary character and a doubled `""` is the escaped quote.
   let verbatim = false
@@ -197,7 +202,7 @@ export function findMatchingBraceEndLine(
         if (!step.open) quote = null
         continue
       }
-      if (ch === '\\') { i++; continue }
+      if (ch === '\\' && !rawPrefixed) { i++; continue }
       if (ch === quote) quote = null
       continue
     }
@@ -249,6 +254,7 @@ export function findMatchingBraceEndLine(
     }
     if (ch === '"' || ch === "'" || (backtick && ch === '`')) {
       quote = ch
+      rawPrefixed = opts?.rPrefixRawStrings === true && content[i - 1] === 'r' && !/[A-Za-z0-9_$]/.test(content[i - 2] ?? '')
       verbatim = escapes === 'csharp' && ch === '"' && opensCsharpVerbatimString(content, i)
       interpolated = interpolation !== undefined && opensInterpolatedString(content, i, interpolation)
       continue
@@ -317,6 +323,7 @@ export function assignBraceBlockSpans(
     ...(blockComment === undefined ? {} : { blockComment, nestedBlockComments }),
     ...(lineStringPrefix === undefined ? {} : { lineStringPrefix }),
     ...(opts.symbolLiterals === true ? { symbolLiterals: true } : {}),
+    ...(opts.rPrefixRawStrings === true ? { rPrefixRawStrings: true } : {}),
     ...(opts.lineCommentExceptions === undefined ? {} : { lineCommentExceptions: opts.lineCommentExceptions }),
   }
   return symbols.map((sym) => {

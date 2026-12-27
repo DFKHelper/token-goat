@@ -561,7 +561,7 @@ export function scalaCharLiteralLength(line: string, index: number): number {
 }
 export function stripStringLiterals(line: string, opts: StripStringOpts = {}): string {
   // A string frame blanks its content until the matching quote (unless a hole is open on top of it). A hole frame passes its content through unblanked - it's real code - tracking nested `{`/`}` depth so a nested code brace doesn't close the hole early, and pushing a new string frame for any quote it encounters (e.g. the nested string in `Replace("}", "")`).
-  type Frame = { kind: 'string'; quote: string; bareBraceHole: boolean; plain: boolean } | { kind: 'hole'; depth: number; paren?: boolean }
+  type Frame = { kind: 'string'; quote: string; bareBraceHole: boolean; plain: boolean; raw: boolean } | { kind: 'hole'; depth: number; paren?: boolean }
 
   // The frame for the string whose opening quote is at `idx`. A `$` before the quote (or `$@`/`@$`) marks a C# interpolated string, where a bare `{` (not `${`) opens an interpolation hole. A `plain` string has no holes: a Scala string with no interpolator prefix, or a Dart raw string.
   const stringFrame = (idx: number, delim: string): Frame => {
@@ -575,7 +575,8 @@ export function stripStringLiterals(line: string, opts: StripStringOpts = {}): s
     const plain =
       (opts.interpolatorPrefix === true && !/[A-Za-z0-9_]/.test(prev)) ||
       (opts.singleQuoteHoles === true && prev === 'r' && !/[A-Za-z0-9_$]/.test(line[idx - 2] ?? ''))
-    return { kind: 'string', quote: delim, bareBraceHole, plain }
+    const raw = opts.singleQuoteHoles === true && prev === 'r' && !/[A-Za-z0-9_$]/.test(line[idx - 2] ?? '')
+    return { kind: 'string', quote: delim, bareBraceHole, plain, raw }
   }
 
   // With `tripleQuotes`, a run of three identical quotes opens a frame whose delimiter is all three, so a lone interior quote stays blanked string content instead of closing the string and letting the rest of the line (braces included) through as code.
@@ -684,7 +685,7 @@ export function stripStringLiterals(line: string, opts: StripStringOpts = {}): s
       continue
     }
     // `line[i + 1] !== '\n'` because a backslash is never an escape for the line break that follows it in any language this runs over, and consuming the pair here would skip past the `\n` handler above -- the one that closes a frame a stray apostrophe in a comment opened. An Apex comment ending in a path like `C:\` did exactly that: the newline was replaced by a space, the stack never reset, and the open frame blanked every following method until the next stray quote. Leaving the backslash to fall through costs nothing, since it is blanked as ordinary string content on the next pass and the newline then terminates the frame.
-    if (ch === '\\' && i + 1 < line.length && line[i + 1] !== '\n') {
+    if (ch === '\\' && !top.raw && i + 1 < line.length && line[i + 1] !== '\n') {
       out += '  '
       i += 2
       continue

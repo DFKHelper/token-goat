@@ -123,6 +123,15 @@ const METHOD_RE = new RegExp(
   `${TYPE_SLOT}\\s+${MEMBER_NAME}\\s*(?:<[^<>]*>\\s*)?\\(`,
 )
 
+// METHOD_RE read as a declaration, except where the text before the name is only an expression word: a wrapped `new Regex("x");`, `select Convert(x);` or `from x in Source(1)` line is a call, never a method, and a phantom method there cut the real member above it.
+const EXPRESSION_PREFIX_RE = /^(?:new|select|where|from\s+\S+\s+in)$/
+function matchMethod(text: string): RegExpExecArray | null {
+  const m = METHOD_RE.exec(text)
+  if (m === null) return null
+  const head = m[0].slice(0, m[0].lastIndexOf(m[1] ?? ''))
+  return EXPRESSION_PREFIX_RE.test(head.trim()) ? null : m
+}
+
 // The next `count` lines that carry code, skipping blanks, `//` comments and preprocessor directives. The Allman auto-property peek uses this rather than raw `lines[i + 1]`/`[i + 2]`: a documentation or `#region` line between the header and its `{` used to shift the accessor block out of the two-line window, dropping the property.
 function nextCodeLines(lines: readonly string[], from: number, count: number): string[] {
   const out: string[] = []
@@ -167,7 +176,7 @@ function memberDecls(decl: string, parent: string): Array<[string, string]> {
   if (opM && isDeclarationPrefix(decl.slice(0, opM.index))) return [[operatorName(opM), 'method']]
   const ixM = INDEXER_RE.exec(decl)
   if (ixM && isDeclarationPrefix(decl.slice(0, ixM.index))) return [['this[]', 'var']]
-  const methM = METHOD_RE.exec(decl)
+  const methM = matchMethod(decl)
   const mname = methM ? stripVerbatim(methM[1] ?? '') : ''
   return mname && mname !== parent ? [[mname, 'method']] : []
 }
@@ -486,7 +495,7 @@ export function extractCsharp(
           memberBodyEntered = line.includes('{')
         }
         // method - skipped when the property detection above already matched this line, so a property/auto-property declaration is never double-processed as a phantom method too.
-        methM = isPropertyLine ? null : METHOD_RE.exec(lineNoAttr)
+        methM = isPropertyLine ? null : matchMethod(lineNoAttr)
         if (methM) {
           const mname = stripVerbatim(methM[1] ?? '')
           if (mname && mname !== frame.name) {
