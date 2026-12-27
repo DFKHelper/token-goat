@@ -12,6 +12,7 @@ import {
   ZIP_LISTING_CUT_NOTE,
 } from './archive_query.js'
 import {
+  coverageReportHoldsFile,
   filterCoverageGapsByFile,
   formatCoverageGaps,
   parseCoverageReport,
@@ -314,6 +315,10 @@ export function runCoverageReportGaps(opts: CoverageReportGapsCliOptions): numbe
     return 1
   }
 
+  if (opts.fileFilter !== undefined && !coverageReportHoldsFile(report, opts.fileFilter)) {
+    emitErr(formatCommandError(new CliError([`${opts.fileFilter} is not in the report: ${opts.file}`, 'Check the path against the SF: lines (LCOV) or the keys (Istanbul JSON) of the report.'])))
+    return 1
+  }
   const scoped = opts.fileFilter !== undefined ? filterCoverageGapsByFile(report, opts.fileFilter) : report
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {

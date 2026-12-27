@@ -85,6 +85,14 @@ function rankAndFilter(files: readonly FileCoverageGaps[]): FileCoverageGaps[] {
   return withGaps
 }
 
+// Every path a report names, covered or not: rankAndFilter drops the fully covered files, so `--file` could not tell a covered file from one the report never held. Kept off the report object so --json output is unchanged.
+const REPORTED_PATHS = new WeakMap<CoverageGapsReport, readonly string[]>()
+
+function reportingPaths(report: CoverageGapsReport, all: readonly FileCoverageGaps[]): CoverageGapsReport {
+  REPORTED_PATHS.set(report, all.map((f) => f.filePath))
+  return report
+}
+
 // ---- format detection -----------------------------------------------------------
 
 /** Detects which of the three supported shapes `text` is. JSON is tried first (a clear parse success beats guessing from content); the parsed root is then inspected structurally -- per-file entries carrying `statementMap`/`s` are coverage-final, entries carrying `lines`/`statements`/`functions`/`branches` aggregate objects are coverage-summary -- rather than trusting the filename extension, since a report can be piped through renamed. Only when JSON parsing fails does this fall back to LCOV's own content signature (`TN:`/`SF:` as the first non-blank line), mirroring parseOpenApiSpec's "valid JSON is also valid YAML, try the stricter parser first" ordering. Throws a plain Error (no stack trace surfaced to the CLI) when neither shape matches. */
@@ -154,7 +162,8 @@ interface LcovFileAccumulator {
   fnRecords: Map<string, { name: string; line: number }>
   /** Total `FNDA:` hits per function name. LCOV v1 keys hits by name only, so when a name is shared it cannot say which of them ran; summing treats the name as covered if any run of it was, which is the reading that does not invent a gap the report does not support. */
   fnHits: Map<string, number>
-  brda: Array<{ line: number; hits: number | null }>
+  /** Keyed `line,block,branch`, so a branch repeated by another shard's report is one entry whose hits are added up. */
+  brda: Map<string, { line: number; hits: number | null }>
 }
 
 function buildLcovFileGaps(acc: LcovFileAccumulator): FileCoverageGaps {
@@ -173,8 +182,9 @@ function buildLcovFileGaps(acc: LcovFileAccumulator): FileCoverageGaps {
   uncoveredFunctions.sort((a, b) => a.line - b.line)
   const functionsHit = functionsTotal - uncoveredFunctions.length
 
-  const branchesTotal = acc.brda.length
-  const uncoveredBranches: BranchGap[] = acc.brda.filter((b) => b.hits === null || b.hits === 0).map((b) => ({ line: b.line }))
+  const branchRecords = [...acc.brda.values()]
+  const branchesTotal = branchRecords.length
+  const uncoveredBranches: BranchGap[] = branchRecords.filter((b) => b.hits === null || b.hits === 0).map((b) => ({ line: b.line }))
   const branchesHit = branchesTotal - uncoveredBranches.length
 
   return {
@@ -195,12 +205,11 @@ function buildLcovFileGaps(acc: LcovFileAccumulator): FileCoverageGaps {
 
 /** Hand-rolled line-oriented LCOV `.info` parser. Record types handled: `SF:` (start a file section), `DA:<line>,<hits>` (line hit data), `FN:<line>,<name>` / `FNDA:<hits>,<name>` (function declaration + hit count, joined by name), `BRDA:<line>,<block>,<branch>,<hits|->` (branch hit data; `-` means never executed, treated the same as a `0` hit count), and `end_of_record` (close the current file section). `TN:` and the `LH:`/`LF:`/`FNH:`/`FNF:`/ `BRH:`/`BRF:` summary lines are ignored -- every stat here is computed from the underlying DA/FN/FNDA/BRDA records instead, so a report that omits the optional summary lines (or has them go stale relative to the detail records) still produces correct output. Unrecognized or malformed individual lines are skipped rather than aborting the whole parse -- LCOV producers vary, and a report that's mostly well-formed should still yield whatever gaps it can. A file section left open at end-of-input (a missing trailing `end_of_record`) is still closed and counted, since real-world LCOV output sometimes omits it on the last record. */
 export function parseLcov(text: string): CoverageGapsReport {
-  const files: FileCoverageGaps[] = []
+  // One accumulator per path: concatenated shard reports repeat a file, and each section adds to the same entry.
+  const accumulators = new Map<string, LcovFileAccumulator>()
   let cur: LcovFileAccumulator | null = null
 
   const closeCurrent = (): void => {
-    if (cur === null) return
-    files.push(buildLcovFileGaps(cur))
     cur = null
   }
 
@@ -210,7 +219,9 @@ export function parseLcov(text: string): CoverageGapsReport {
 
     if (line.startsWith('SF:')) {
       closeCurrent()
-      cur = { filePath: line.slice(3).trim(), daLines: new Map(), fnRecords: new Map(), fnHits: new Map(), brda: [] }
+      const filePath = line.slice(3).trim()
+      cur = accumulators.get(filePath) ?? { filePath, daLines: new Map(), fnRecords: new Map(), fnHits: new Map(), brda: new Map() }
+      accumulators.set(filePath, cur)
       continue
     }
     if (cur === null) continue
@@ -223,7 +234,7 @@ export function parseLcov(text: string): CoverageGapsReport {
       const [rawLineNo, rawHits] = line.slice(3).split(',')
       const lineNo = Number.parseInt(rawLineNo ?? '', 10)
       const hits = Number.parseInt(rawHits ?? '', 10)
-      if (Number.isFinite(lineNo) && Number.isFinite(hits)) cur.daLines.set(lineNo, hits)
+      if (Number.isFinite(lineNo) && Number.isFinite(hits)) cur.daLines.set(lineNo, (cur.daLines.get(lineNo) ?? 0) + hits)
       continue
     }
 
@@ -262,7 +273,11 @@ ${lineNo}`, { name, line: lineNo })
       const rawHits = parts[3]
       if (Number.isFinite(lineNo)) {
         const hits = rawHits === '-' ? null : Number.parseInt(rawHits ?? '', 10)
-        cur.brda.push({ line: lineNo, hits: hits !== null && Number.isFinite(hits) ? hits : null })
+        const counted = hits !== null && Number.isFinite(hits) ? hits : null
+        const key = `${lineNo},${parts[1] ?? ''},${parts[2] ?? ''}`
+        const seen = cur.brda.get(key)
+        const merged = seen === undefined || seen.hits === null ? counted : counted === null ? seen.hits : seen.hits + counted
+        cur.brda.set(key, { line: lineNo, hits: merged })
       }
       continue
     }
@@ -270,7 +285,8 @@ ${lineNo}`, { name, line: lineNo })
   }
   closeCurrent()
 
-  return { format: 'lcov', files: rankAndFilter(files) }
+  const files = [...accumulators.values()].map(buildLcovFileGaps)
+  return reportingPaths({ format: 'lcov', files: rankAndFilter(files) }, files)
 }
 
 // ---- Istanbul coverage-final.json --------------------------------------------------
@@ -358,7 +374,7 @@ export function parseIstanbulFinal(data: Record<string, unknown>): CoverageGapsR
     })
   }
 
-  return { format: 'istanbul-final', files: rankAndFilter(files) }
+  return reportingPaths({ format: 'istanbul-final', files: rankAndFilter(files) }, files)
 }
 
 // ---- Istanbul coverage-summary.json ------------------------------------------------
@@ -405,7 +421,7 @@ export function parseIstanbulSummary(data: Record<string, unknown>): CoverageGap
     })
   }
 
-  return { format: 'istanbul-summary', files: rankAndFilter(files) }
+  return reportingPaths({ format: 'istanbul-summary', files: rankAndFilter(files) }, files)
 }
 
 // ---- combined parse entry point ------------------------------------------------
@@ -430,13 +446,21 @@ function endsWithPathBoundaryLocal(full: string, suffix: string): boolean {
 
 /** Filters a report down to the one file matching `filePathQuery`. Both sides are run through `normalizePath` (backslash/forward-slash + drive-letter-case normalization) before comparing, then matched exactly or as a path-boundary suffix in either direction -- a relative query (`src/foo.ts`) matches an absolute report path (`/home/x/project/src/foo.ts`), and vice versa for a report that happens to store relative paths against an absolute `--file` argument. */
 export function filterCoverageGapsByFile(report: CoverageGapsReport, filePathQuery: string): CoverageGapsReport {
+  const files = report.files.filter((f) => pathMatchesQuery(f.filePath, filePathQuery))
+  return { format: report.format, files }
+}
+
+/** True when the report names a path matching `filePathQuery` (same rule as {@link filterCoverageGapsByFile}), even one with no gaps. A report built by hand, not parsed, is judged by its listed files. */
+export function coverageReportHoldsFile(report: CoverageGapsReport, filePathQuery: string): boolean {
+  const paths = REPORTED_PATHS.get(report) ?? report.files.map((f) => f.filePath)
+  return paths.some((p) => pathMatchesQuery(p, filePathQuery))
+}
+
+function pathMatchesQuery(reportPath: string, filePathQuery: string): boolean {
   // normalizePath only lowercases the drive letter, not the rest of the path, so a case-insensitive filesystem (Windows/macOS) match like `C:/Repo/src/Foo.ts` vs `c:/repo/src/foo.ts` needs an explicit fold on top -- reuse util.ts's foldPath, the codebase's established platform-gated case-fold helper (see read_commands.ts's identical foldPath(file)/foldPath(s.filePath) pattern), rather than mutating normalizePath itself, which would change behavior for every other caller.
   const query = foldPath(normalizePath(filePathQuery))
-  const files = report.files.filter((f) => {
-    const candidate = foldPath(normalizePath(f.filePath))
-    return candidate === query || endsWithPathBoundaryLocal(candidate, query) || endsWithPathBoundaryLocal(query, candidate)
-  })
-  return { format: report.format, files }
+  const candidate = foldPath(normalizePath(reportPath))
+  return candidate === query || endsWithPathBoundaryLocal(candidate, query) || endsWithPathBoundaryLocal(query, candidate)
 }
 
 // ---- formatting -----------------------------------------------------------------

@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `coverage-report-gaps --file` for a file the report does not hold now says so and exits 1, where it printed `No coverage gaps found -- 100% coverage.` and exited 0; a file the report holds and has fully covered keeps that answer, and joined LCOV reports now list each file once with the hits added up.
+- `dep-docs` now looks for the package from the current folder (or the `--project` folder) upward and documents the first installed copy, stopping at the project root, where it only looked at the repository root.
+- A `.docx` whose heading styles carry other ids than `Heading1` (a localized template, a custom style) now reports its headings: each style id is resolved through the document's own styles by its built-in name, its outline level or the style it is based on, and an id the styles part does not define is still read as before.
 - `log` without a ref now maps the function's lines to `HEAD` before asking git, as it already did for an explicit ref, so lines you inserted and have not committed no longer show another function's history; a function that is not in `HEAD` yet is reported as such.
 - `section "doc.md::A,B"` now counts a section as shown only when its text was printed: a heading that matched twice prints only its list of matches, so a section inside it prints its own text instead of "already included".
 - `yaml-query`, `config-get` and the other YAML readers now read a file that holds a type tag such as `port: !!int "8080"`; a file that is not valid YAML still fails.

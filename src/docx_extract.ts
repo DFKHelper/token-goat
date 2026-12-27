@@ -30,11 +30,47 @@ function gridSpanOf(tc: unknown): number {
   return Number.isFinite(n) && n > 1 ? Math.min(n, 64) : 1
 }
 
-function headingLevel(styleVal: string | undefined): number | null {
+/** The English style ids Word writes in a template that is not localized; used for a style id the document's own styles part does not define. */
+function headingLevelOfId(styleVal: string | undefined): number | null {
   if (styleVal === undefined) return null
   if (/^title$/i.test(styleVal)) return 1
   const m = /^heading\s*(\d)$/i.exec(styleVal)
   return m?.[1] !== undefined ? parseInt(m[1], 10) : null
+}
+
+interface StyleRow {
+  name: string | undefined
+  outline: number | null
+  basedOn: string | undefined
+}
+
+function attrVal(node: unknown, tag: string): string | undefined {
+  const v = (node as Record<string, { '@_w:val'?: unknown } | undefined>)[tag]?.['@_w:val']
+  return typeof v === 'string' || typeof v === 'number' ? String(v) : undefined
+}
+
+/** Heading level of each paragraph style id in `word/styles.xml` (ECMA-376 part 1, 17.7): a built-in name ("heading N", "Title" are stored under those names whatever the UI language), else the style's `w:outlineLvl` (0-8 is level 1-9, 9 is body text), else the style it is `w:basedOn`. The map holds a null for a defined style that is no heading, so the id fallback applies only to an id the part does not define. */
+function headingLevelsByStyleId(stylesPart: unknown): Map<string, number | null> {
+  const rows = new Map<string, StyleRow>()
+  for (const s of collectElements(stylesPart, 'w:style')) {
+    const id = (s as { '@_w:styleId'?: unknown })['@_w:styleId']
+    if (typeof id !== 'string' || (s as { '@_w:type'?: unknown })['@_w:type'] !== 'paragraph') continue
+    const pPr = (s as { 'w:pPr'?: unknown })['w:pPr']
+    const outline = pPr !== undefined && pPr !== null && typeof pPr === 'object' ? Number.parseInt(attrVal(pPr, 'w:outlineLvl') ?? '', 10) : Number.NaN
+    rows.set(id, { name: attrVal(s, 'w:name'), outline: Number.isInteger(outline) ? outline : null, basedOn: attrVal(s, 'w:basedOn') })
+  }
+  const resolve = (id: string, depth: number): number | null => {
+    const row = rows.get(id)
+    if (row === undefined || depth > 16) return null
+    const m = row.name !== undefined ? /^heading\s*([1-9])$/i.exec(row.name) : null
+    if (m?.[1] !== undefined) return parseInt(m[1], 10)
+    if (row.name !== undefined && /^title$/i.test(row.name)) return 1
+    if (row.outline !== null) return row.outline >= 0 && row.outline <= 8 ? row.outline + 1 : null
+    return row.basedOn !== undefined ? resolve(row.basedOn, depth + 1) : null
+  }
+  const out = new Map<string, number | null>()
+  for (const id of rows.keys()) out.set(id, resolve(id, 0))
+  return out
 }
 
 /** A tab in Word is not text: it is an empty `<w:tab/>` element sitting between `<w:t>` runs (`Section 1.<w:tab/>Definitions.`), and a line break inside a paragraph is `<w:br/>` (`<w:cr/>` the legacy form) the same way. The parse folds same-name siblings into one array per name, so once the part is a tree the element's position among the runs is gone -- `<w:t>A</w:t><w:tab/><w:t>B</w:t>` arrives as `{'w:t': ['A', 'B'], 'w:tab': ''}` -- and every reader glued the words on either side together. Rewriting each into a `<w:t>` run holding the character BEFORE the parse makes it a same-name sibling of the text it sits between, and those the parse does keep in order. Only the bare `<w:tab/>` is a tab character; `<w:tab w:val=".." w:pos=".."/>` under `w:tabs` is a tab-stop definition and always carries attributes. */
@@ -42,17 +78,30 @@ function inlineRunSeparators(xml: string): string {
   return xml.replace(/<w:tab\s*\/>/g, '<w:t>\t</w:t>').replace(/<w:(?:br|cr)(?:\s[^/>]*)?\/>/g, '<w:t>\n</w:t>')
 }
 
-async function loadDocumentBody(filePath: string): Promise<unknown> {
+interface DocxBody {
+  parsed: unknown
+  /** Heading level of a paragraph style id (null: not a heading), through the document's own styles when it has them. */
+  headingLevel: (styleVal: string | undefined) => number | null
+}
+
+async function loadDocumentBody(filePath: string): Promise<DocxBody> {
   const entries = await readOoxmlZip(filePath, '.docx')
-  const xml = decodeZipEntry(entries, 'word/document.xml', ooxmlPartBudget())
+  const budget = ooxmlPartBudget()
+  const xml = decodeZipEntry(entries, 'word/document.xml', budget)
   if (xml === null) throw new NotAnOfficeDocumentError(`no word/document.xml found in ${filePath} (not a valid .docx?)`)
   const parsed = await parseOoxmlPart(inlineMathRuns(inlineRunSeparators(xml), '<w:r><w:t xml:space="preserve">', '</w:t></w:r>'))
   dropAlternateContentFallbacks(parsed)
-  return parsed
+  const stylesXml = decodeZipEntry(entries, 'word/styles.xml', budget)
+  const levels = stylesXml !== null ? headingLevelsByStyleId(await parseOoxmlPart(stylesXml)) : new Map<string, number | null>()
+  const headingLevel = (styleVal: string | undefined): number | null => {
+    if (styleVal === undefined) return null
+    return levels.has(styleVal) ? (levels.get(styleVal) ?? null) : headingLevelOfId(styleVal)
+  }
+  return { parsed, headingLevel }
 }
 
 export async function docxOutline(filePath: string): Promise<DocxHeading[]> {
-  const parsed = await loadDocumentBody(filePath)
+  const { parsed, headingLevel } = await loadDocumentBody(filePath)
   const paragraphs = collectElements(parsed, 'w:p')
   const out: DocxHeading[] = []
   for (const p of paragraphs) {
@@ -66,7 +115,7 @@ export async function docxOutline(filePath: string): Promise<DocxHeading[]> {
 
 /** `markdownHeadings` prefixes each Heading N / Title paragraph with N `#`s (the same levels docxOutline reports) so a `--section` filter can find it; the embedding extractor leaves it off and keeps the plain lines. */
 export async function docxText(filePath: string, opts: { markdownHeadings?: boolean } = {}): Promise<string> {
-  const parsed = await loadDocumentBody(filePath)
+  const { parsed, headingLevel } = await loadDocumentBody(filePath)
   const paragraphs = collectElements(parsed, 'w:p')
   const lines = paragraphs
     .map((p) => {
@@ -79,7 +128,7 @@ export async function docxText(filePath: string, opts: { markdownHeadings?: bool
 }
 
 export async function docxTables(filePath: string): Promise<DocxTable[]> {
-  const parsed = await loadDocumentBody(filePath)
+  const { parsed } = await loadDocumentBody(filePath)
   // A table nested in a cell is a table in its own right: without includeNested it is never reported, and its rows are only visible as the text they leak into the parent cell.
   const tbls = collectElements(parsed, 'w:tbl', { includeNested: true })
   const out: DocxTable[] = []
