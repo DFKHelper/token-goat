@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The background worker now parses a file before it takes the database write lock, so a large file no longer holds other writers off while it is parsed.
+- A PDF, Word, PowerPoint or Excel file that is rewritten after it was queued for embedding is no longer stamped under the old hash; it waits for its own pass, and an unchanged file is stamped as before.
 - A worker or hook server started from inside a hook no longer keeps that hook's deadline, which had passed within seconds and made the worker give up on every file (the index went stale until a restart); the deadline each hook request carries still applies to that request. When the worker's read-rule check cannot run, its error log now names the reason once per project, and a worker woken at session start gets the same 640 MB memory limit as one started by `worker start` (the native wake in `tg-hook` still starts it without that limit).
 
 - Hook calls no longer load the embedding model runtime, tokenizer and loader code when they start (about 43 KB less JavaScript to parse per call); the indexer and `semantic` load them on first use, and what a hook answers is unchanged.
