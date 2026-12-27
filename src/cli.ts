@@ -816,6 +816,43 @@ function cmdPrSlice(pr: string, slice: string, opts: { repo?: string; json?: boo
   process.exitCode = runPrSlice({ pr, slice, ...opts })
 }
 
+const WRAPPER_VERBS: ReadonlySet<string> = new Set(['compress', 'bash', 'run'])
+const WRAPPER_VALUE_FLAGS: ReadonlySet<string> = new Set(['-c', '--cmd', '--cmd-b64', '--shell', '-f', '--filter', '--timeout', '--profile', '--max-tokens', '--cap-hint-b64'])
+
+/** Puts `--` before the first word of a `compress`, `bash` or `run` line, so every flag after it belongs to the wrapped command and the program parser never reads it (`compress pytest -v` printed the version and ran nothing). The wrapper's own flags before that word still apply. `argv[from]` is the verb; any other line comes back unchanged. */
+export function fenceWrappedCommand(argv: readonly string[], from = 2): string[] {
+  const verb = argv[from]
+  if (verb === undefined || !WRAPPER_VERBS.has(verb)) return [...argv]
+  for (let i = from + 1; i < argv.length; i++) {
+    const tok = argv[i]!
+    if (tok === '--') break
+    if (tok.length > 1 && tok.startsWith('-')) {
+      if (WRAPPER_VALUE_FLAGS.has(tok)) i++
+      continue
+    }
+    return [...argv.slice(0, i), '--', ...argv.slice(i)]
+  }
+  return [...argv]
+}
+
+const PLAIN_WORD = /^[A-Za-z0-9_./:=+-]+$/
+// Shell quoting of an argument whose own quote marks are already escaped; not echoed text, so not for the echoedValue helpers.
+const enclose = (mark: string, escaped: string): string => mark + escaped + mark
+
+/** The command line for the words of `compress a b c`: one word stays a whole command line as typed, two or more are each quoted for the shell that will run them unless they hold only plain characters (`run rm "old report.txt"` ran `rm old report.txt`). */
+function wrappedCommandLine(words: readonly string[], shell: string | undefined, native: boolean | undefined): string {
+  if (words.length < 2) return words.join(' ')
+  const powerShell = shell === 'pwsh' || shell === 'powershell'
+  const cmdExe = !powerShell && (native === true || shell === 'native') && process.platform === 'win32'
+  const quote = (w: string): string => {
+    if (PLAIN_WORD.test(w)) return w
+    if (powerShell) return enclose("'", w.replace(/'/g, "''"))
+    if (cmdExe) return enclose('"', w.replace(/"/g, '""'))
+    return enclose("'", w.replace(/'/g, "'\\''"))
+  }
+  return (powerShell ? '& ' : '') + words.map(quote).join(' ')
+}
+
 // Sets process.exitCode to the wrapped command's exit code (NOT via `guard`, which forces 0 on success — compress must propagate the real code so shell chaining still sees the original failure/success signal).
 async function cmdCompress(
   commandArgs: string[] | undefined,
@@ -846,7 +883,8 @@ async function cmdCompress(
       } else {
         command = opts.cmd
         if (Array.isArray(commandArgs) && commandArgs.length > 0) {
-          command = command ? [command, ...commandArgs].join(' ') : commandArgs.join(' ')
+          const words = wrappedCommandLine(commandArgs, opts.shell, opts.native)
+          command = command ? `${command} ${words}` : words
         }
       }
       if (!usedBase64 || !command || !/^\s*(?:token-goat|tg)\s+(?:compress|bash|run)(?:\s|$)/.test(command)) break
@@ -862,7 +900,7 @@ async function cmdCompress(
         parsedOpts = innerOpts
       })
       delete opts.cmd
-      await nested.parseAsync(shlexSplit(command).slice(1), { from: 'user' })
+      await nested.parseAsync(fenceWrappedCommand(shlexSplit(command).slice(1), 0), { from: 'user' })
       commandArgs = parsedArgs
       opts = { ...opts, ...parsedOpts } as typeof opts
     }
@@ -1219,7 +1257,7 @@ export async function run(argv: string[] = process.argv, options: { armHookWatch
   }
   setCliInvocation(argv)
   try {
-    await program.parseAsync(intent === null ? argv : intent.argv)
+    await program.parseAsync(fenceWrappedCommand(intent === null ? argv : intent.argv))
   } catch (e) {
     // Help / version requests throw with these codes and are not errors.
     const code = (e as { code?: string }).code

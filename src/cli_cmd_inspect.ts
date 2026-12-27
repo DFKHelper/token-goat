@@ -1,4 +1,6 @@
 import { Option, type Command } from 'commander'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
 import { resolveProjectRoot } from './project.js'
 import {
   emitExtraFileArgsNote,
@@ -23,7 +25,17 @@ import {
 } from './served_extent.js'
 import { runSymbol } from './read_symbol.js'
 
-type GuardFn = (fn: (...a: never[]) => void | Promise<void>) => (...args: unknown[]) => Promise<void>
+/** True when a directory entry has exactly this name, letter case included: on Windows and macOS `fileExists('license')` answers for `LICENSE`, which made a heading or symbol look like a second file. */
+function fileExistsExactName(name: string): boolean {
+  if (!fileExists(name)) return false
+  try {
+    return fs.readdirSync(path.dirname(path.resolve(name))).includes(path.basename(name))
+  } catch {
+    return false
+  }
+}
+
+type GuardFn =(fn: (...a: never[]) => void | Promise<void>) => (...args: unknown[]) => Promise<void>
 
 interface InspectCommandHandlers {
   cmdSemantic: (
@@ -113,6 +125,8 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
       runExitText(() => {
         const selector = more.length === 1 ? more[0]! : undefined
         let positionalSpec: string | undefined
+        // Set when the second word is also the exact name of a file: the first file's symbol of that name wins when it has one, and otherwise the word stays a file.
+        let symbolIfFound: string | undefined
         if (
           selector !== undefined &&
           selector.length > 0 &&
@@ -123,10 +137,13 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
           const range = parseLineRange(rangeSpec)
           if (range !== null && range.file === spec) {
             positionalSpec = rangeSpec
-          } else if (!selector.includes('::') && !fileExists(selector)) {
+          } else if (!selector.includes('::')) {
             const symbolSpec = `${spec}::${selector}`
             const parsed = parseReadSpec(symbolSpec)
-            if (parsed.file === spec && parsed.symbol === selector) positionalSpec = symbolSpec
+            if (parsed.file === spec && parsed.symbol === selector) {
+              if (fileExistsExactName(selector)) symbolIfFound = symbolSpec
+              else positionalSpec = symbolSpec
+            }
           }
         }
 
@@ -139,6 +156,10 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
             ...(opts.signature === true ? { sig: true } : {}),
           })
         if (positionalSpec !== undefined) return execute(positionalSpec)
+        if (symbolIfFound !== undefined) {
+          const hit = execute(symbolIfFound)
+          if (hit.code === 0) return hit
+        }
         return noteExtraFileArgs(
           'read',
           spec,
@@ -236,9 +257,8 @@ export function registerInspectCommands(program: Command, guard: GuardFn, handle
               selector.length > 0 &&
               !selector.includes('::') &&
               fileExists(spec) &&
-              !fileExists(`${spec} ${selector}`) &&
-              !fileExists(selector)
-                ? `${spec}::${selector}`
+              !fileExists(`${spec} ${selector}`)
+                ?`${spec}::${selector}`
                 : undefined
             const execute = (sectionSpec: string) =>
               runSection({
