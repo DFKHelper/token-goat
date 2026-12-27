@@ -14,7 +14,7 @@ import { clearModuleCaches } from '../src/reset.js'
 import { defaultConfig, invalidateConfigCache, loadConfig, saveConfig } from '../src/config.js'
 import { lastTabContextMatches, markCompacted } from '../src/session.js'
 import { loadSessionState, saveSessionState } from '../src/session_store.js'
-import { summarize } from '../src/stats.js'
+import { savedTokensFromBytes, summarize } from '../src/stats.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 import { bareArrayImagePayload } from './fixtures/mcp_bare_array_payloads.js'
 import type { HookEvent } from '../src/hook_registry.js'
@@ -189,8 +189,10 @@ describe('postBrowserImageHandler', () => {
     expect(out.hookType).toBe('rewriteOutput')
     const delta = (summarize(30).by_kind['image_shrink']?.tokens_saved ?? 0) - before
 
-    // 3000x3000 is capped at 69x69 = 4761 on the high-resolution tier; the 1568x1568 resize fits that tier untouched at 56x56 = 3136.
-    expect(delta).toBe(4761 - 3136)
+    // 3000x3000 is capped at 69x69 = 4761 on the high-resolution tier; the 1568x1568 resize fits that tier untouched at 56x56 = 3136. The sentence that names the old size is added text, so its own cost comes off the saving.
+    const note = out.hookType === 'rewriteOutput' ? /The screenshot was [^\n]*refer to the original \d+x\d+ size\./.exec(out.updatedOutput)?.[0] : undefined
+    expect(note).toBeDefined()
+    expect(delta).toBe(4761 - 3136 - savedTokensFromBytes(Buffer.byteLength(note ?? '', 'utf-8')))
   })
 
   it('still sends a genuinely different screenshot after one it has already shown', async () => {

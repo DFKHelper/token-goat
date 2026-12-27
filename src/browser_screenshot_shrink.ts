@@ -5,7 +5,7 @@ import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { getToolName } from './hooks_common.js'
 import { loadConfig } from './config.js'
-import { formatShrinkSummary, imageQualifiesForShrink, probeImageMeta, shrinkImage, visionTokens, visionTokensSaved } from './image_shrink.js'
+import { formatShrinkSummary, imageQualifiesForShrink, probeImageMeta, shrinkCoordinateNote, shrinkImage, visionTokens, visionTokensSaved } from './image_shrink.js'
 import { BROWSER_TOOL_RE } from './mcp_compress_packs.js'
 import { isLatestSeenImage, recordSeenImage } from './session.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
@@ -33,6 +33,8 @@ export interface ShrunkImage {
   readonly savedTokens: number
   /** What stands in for the image where a result keeps its blocks: a smaller image block, or a text block holding the repeat notice. Absent when nothing changed. */
   readonly block?: Record<string, unknown>
+  /** A text block to place right after {@link ShrunkImage.block} when it is a smaller image, giving the old and the new pixel size. Absent for a repeat notice and when nothing changed. */
+  readonly noteBlock?: Record<string, unknown>
 }
 
 export async function shrinkImageBlock(block: ContentBlock): Promise<ShrunkImage> {
@@ -80,12 +82,14 @@ export async function shrinkImageBlock(block: ContentBlock): Promise<ShrunkImage
   const result = (await imageQualifiesForShrink(buffer)) ? await shrinkImage(buffer, { sizeThresholdBytes: 0 }) : null
   if (result === null) return { text: originalDataUrl, changed: false, savedBytes: 0, savedTokens: 0 }
 
-  const saved = result.originalBytes - result.shrunkBytes
-  const { summary, dataUrl } = formatShrinkSummary(result, 'an inline browser screenshot')
+  const note = shrinkCoordinateNote(result)
+  const noteBytes = Buffer.byteLength(note, 'utf-8')
+  const saved = result.originalBytes - result.shrunkBytes - noteBytes
+  const { summary, dataUrl } = formatShrinkSummary(result, 'an inline browser screenshot', { coordinateNote: true })
   // A browser tool_result image is the one case the API does NOT downscale: it rejects an oversized one with a validation error instead. So where the original is past the tier limits, the true counterfactual is a failed request rather than a bigger bill, and that is not a token quantity at all. Pricing it at the capped cost is the conservative reading: it under-credits a resize that actually rescued the call, and never over-credits one that did not.
-  const savedTokens = visionTokensSaved(result.originalWidth, result.originalHeight, result.width, result.height, tier)
+  const savedTokens = Math.max(0, visionTokensSaved(result.originalWidth, result.originalHeight, result.width, result.height, tier) - savedTokensFromBytes(noteBytes))
   const shrunkBlock = { type: 'image', source: { type: 'base64', media_type: `image/${result.format}`, data: result.data.toString('base64') } }
-  return { text: `${summary}\n${dataUrl}`, changed: true, savedBytes: saved, savedTokens, block: shrunkBlock }
+  return { text: `${summary}\n${dataUrl}`, changed: true, savedBytes: saved, savedTokens, block: shrunkBlock, noteBlock: { type: 'text', text: note } }
 }
 
 /** Shrinks the screenshots inside an answer that already keeps its blocks (hooks_mcp.ts's fenced text plus the image blocks it preserved), so a result that comes with text no longer ships its picture at full size. Runs on the finished answer: the text stays exactly as the MCP hook fenced it, and a host that dropped the rewrite (a pass here) has nothing to shrink and books nothing. A repeat of the latest screenshot becomes a text block holding the notice. */
@@ -103,13 +107,14 @@ export async function shrinkPreservedScreenshots(event: HookEvent, output: HookO
         blocks.push(block)
         continue
       }
-      const { changed, savedBytes, savedTokens, block: replacement } = await shrinkImageBlock(block as ContentBlock)
+      const { changed, savedBytes, savedTokens, block: replacement, noteBlock } = await shrinkImageBlock(block as ContentBlock)
       if (!changed || replacement === undefined) {
         blocks.push(block)
         continue
       }
       anyChanged = true
       blocks.push(replacement)
+      if (noteBlock !== undefined) blocks.push(noteBlock)
       bookings.push(() => recordStat('image_shrink', savedBytes, savedTokens, undefined, toolName))
     }
     if (!anyChanged) return output

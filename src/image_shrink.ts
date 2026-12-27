@@ -171,14 +171,20 @@ export interface ShrinkResult {
   readonly format: string
 }
 
+/** The sentence that tells a model clicking by picture coordinates that the smaller image it now holds is not the size those coordinates refer to. */
+export function shrinkCoordinateNote(result: ShrinkResult): string {
+  return `The screenshot was ${result.originalWidth}x${result.originalHeight} pixels and is now ${result.width}x${result.height}; page coordinates, such as a click position, refer to the original ${result.originalWidth}x${result.originalHeight} size.`
+}
+
 /** Build the human-readable savings summary and the shrunk image's data URL, shared by every caller of {@link shrinkImage} (hooks_browser_image.ts's inline-screenshot rewrite, this file's own file-read rewrite). */
-export function formatShrinkSummary(result: ShrinkResult, subject: string): { summary: string; dataUrl: string } {
+export function formatShrinkSummary(result: ShrinkResult, subject: string, options: { readonly coordinateNote?: boolean } = {}): { summary: string; dataUrl: string } {
   const saved = result.originalBytes - result.shrunkBytes
   const pct = Math.round((saved / result.originalBytes) * 100)
   const summary =
     `token-goat shrank ${subject}: ` +
     `${toKB(result.originalBytes)}kb -> ${toKB(result.shrunkBytes)}kb ` +
-    `(${pct}% smaller, ${result.width}x${result.height} ${result.format}).`
+    `(${pct}% smaller, ${result.width}x${result.height} ${result.format}).` +
+    (options.coordinateNote === true ? ` ${shrinkCoordinateNote(result)}` : '')
   const dataUrl = `data:image/${result.format};base64,${result.data.toString('base64')}`
   return { summary, dataUrl }
 }

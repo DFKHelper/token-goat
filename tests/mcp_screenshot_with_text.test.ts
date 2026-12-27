@@ -126,6 +126,35 @@ describe('a screenshot that comes with text', () => {
     expect(imageData(image).length).toBeLessThan(imageA.length)
   })
 
+  // HAND-DERIVED: the source is a 2000x2000 jpeg built above, so the old size is known without reading the shrinker.
+  it('names the old pixel size in a text block beside the smaller picture', async () => {
+    const blocks = blocksOf(await post(newSid(), [{ type: 'text', text: PAGE_TEXT }, imageBlock(imageA)]))
+    const note = blocks.find((b) => b['type'] === 'text' && String(b['text']).includes('coordinates'))
+    expect(note).toBeDefined()
+    expect(String(note?.['text'])).toContain('2000x2000')
+    expect(blocks.some((b) => b['type'] === 'image')).toBe(true)
+  })
+
+  it('gives the image-only answer the same words about coordinates', async () => {
+    const out = await post(newSid(), [imageBlock(imageA)])
+    expect(String(out.updatedToolOutput)).toContain('coordinates')
+    expect(String(out.updatedToolOutput)).toContain('2000x2000')
+  })
+
+  it('adds no such line to a small picture that is sent unchanged', async () => {
+    const small = (await sharp({ create: { width: 64, height: 64, channels: 3, background: '#336699' } }).jpeg().toBuffer()).toString('base64')
+    const blocks = blocksOf(await post(newSid(), [{ type: 'text', text: PAGE_TEXT }, imageBlock(small)]).then((o) => ({ updatedToolOutput: o.updatedToolOutput ?? [{ type: 'text', text: PAGE_TEXT }, imageBlock(small)] })))
+    expect(blocks.some((b) => String(b['text']).includes('coordinates'))).toBe(false)
+  })
+
+  it('books the saving without the line it added', async () => {
+    const blocks = blocksOf(await post(newSid(), [{ type: 'text', text: PAGE_TEXT }, imageBlock(imageA)]))
+    const note = String(blocks.find((b) => String(b['text']).includes('coordinates'))?.['text'])
+    const shrunk = imageData(blocks.find((b) => b['type'] === 'image'))
+    const booked = vi.mocked(recordStat).mock.calls.find((c) => c[0] === 'image_shrink')
+    expect(booked?.[1]).toBe(Buffer.from(imageA, 'base64').length - Buffer.from(shrunk, 'base64').length - Buffer.byteLength(note, 'utf-8'))
+  })
+
   it('books nothing saved where the host drops result rewrites', async () => {
     process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'vscode'
     const out = await post(newSid(), [{ type: 'text', text: PAGE_TEXT }, imageBlock(imageA)])

@@ -224,6 +224,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A browser screenshot that token-goat shrinks now comes with one line giving its old and new pixel size and saying that coordinates, such as a click position, refer to the old size, where the model used to be told nothing and clicked in the wrong place; a small screenshot sent unchanged gets no such line, and the saving booked leaves out the line's own cost.
 - A Read that was declined or failed after a compaction no longer leaves the file counted as read, so a later Read of it is no longer refused as already read; a Read the host delivered still counts.
 - On a system that ignores letter case, a path spelled all in lower case now shares the session entry of the same file spelled another way; on Linux two spellings are still two files.
 - A retired failure and fix pair is now kept when another fix is learned, and a retired pair that once helped no longer blocks its replacement; the retired fix is still never offered again.
