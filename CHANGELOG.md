@@ -332,6 +332,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `reclaim-index`, `doctor --repair` and the worker's idle pass no longer build the whole rewritten database in memory: the VACUUM copy goes to a temporary file and the connection's memory setting returns afterwards, and the VACUUM is skipped, with the bytes needed and free printed, when the disk holds less than the copy and the -wal need; an unreadable free-space figure does not block it, and a lock still defers it as before.
 - A session that re-reads a file it already read no longer gets the "Verified cross-session evidence exists" note when the host's post event for that read named a different `tool_use_id` than its pre event (the read stayed unconfirmed and the session's own evidence was passed off as another session's); a different session reading the same unchanged file still gets the note.
 - The hook server now keeps the permission answers (the claude process check and the two settings scans) for up to 32 sessions at once, so sessions that take turns no longer start a new process query on every call; an answer from a query that gave nothing is still never kept, and every freshness check is unchanged.
 - A Read that gets a hint no longer asks git whether `settings.local.json` is tracked; git is asked only when a shell rewrite reads an allow rule, and a tracked local file is still never trusted to approve a command.

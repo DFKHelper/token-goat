@@ -8,6 +8,7 @@ import { countNoun, extractErrorMessage, resolveOnPath } from './util.js'
 import { CliError } from './command_error.js'
 import { spawnResolvedSync, unwrapDirectHookGate } from './process_util.js'
 import { displaySafeText } from './paths.js'
+import { availableDiskBytes } from './index_reclaim.js'
 import { ISSUES_URL, PACKAGE_NAME } from './version.js'
 import { compareSemver } from './cli_upgrade.js'
 import { serverStatuses } from './hook_client.js'
@@ -289,16 +290,11 @@ const LOW_DISK_WARN_BYTES = 1024 * 1024 * 1024
 
 /** Check available disk space in data directory. Prefers Node's built-in `fs.statfsSync` (Node 18.15+): no subprocess, and it works on stock Windows where there is no `df` binary. Falls back to shelling out to `df` on platforms/Node versions where `statfsSync` isn't available. If neither path works -- notably plain Windows without Git Bash/WSL on PATH and an old Node -- reports that explicitly instead of silently claiming "could not determine" every single time. */
 export function checkDiskSpace(dataDir: string): DoctorResult {
-  if (typeof fs.statfsSync === 'function') {
-    try {
-      const stats = fs.statfsSync(dataDir)
-      const availableBytes = stats.bavail * stats.bsize
-      const status = availableBytes < LOW_DISK_WARN_BYTES ? 'warn' : 'ok'
-      const suffix = status === 'warn' ? ' — running low, indexing/embeddings writes may start failing' : ''
-      return { name: 'Disk Space', status, message: `${formatDiskSpace(availableBytes)} available${suffix}` }
-    } catch {
-      // Fall through to the df-based check below.
-    }
+  const availableBytes = availableDiskBytes(dataDir)
+  if (availableBytes !== null) {
+    const status = availableBytes < LOW_DISK_WARN_BYTES ? 'warn' : 'ok'
+    const suffix = status === 'warn' ? ' — running low, indexing/embeddings writes may start failing' : ''
+    return { name: 'Disk Space', status, message: `${formatDiskSpace(availableBytes)} available${suffix}` }
   }
 
   if (process.platform !== 'win32') {
