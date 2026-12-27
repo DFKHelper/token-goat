@@ -1,4 +1,4 @@
-import { redactKeyedValue } from './fence_cap.js'
+import { redactKeyedValue, redactReadTree, secretKeyOrEmpty } from './fence_cap.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { displaySafeText } from './paths.js'
 import { countNoun, pushAll } from './util.js'
@@ -295,7 +295,7 @@ function leafName(field: string): string {
   return parts[parts.length - 1] ?? ''
 }
 
-/** A projected scalar as the key it is read from marks it: a secret under `password` is hidden whatever name the projection gives it or whatever position it sits at. A container is left for the print path, which redacts each leaf under its own document key. */
+/** A projected scalar as the key it is read from marks it: a secret under `password` is hidden whatever name the projection gives it or whatever position it sits at. A container under a secret key is hidden leaf by leaf; any other is left for the print path, which redacts each leaf under its own document key. */
 function projectedValue(field: string, val: unknown): unknown {
   if (val === undefined) return null
   if (typeof val === 'string') return redactKeyedValue(leafName(field), val)
@@ -303,7 +303,9 @@ function projectedValue(field: string, val: unknown): unknown {
     const hidden = redactKeyedValue(leafName(field), val.digits)
     return hidden === val.digits ? val : hidden
   }
-  return val
+  // A list or object under a secret key is hidden leaf by leaf under that key, so the name the projection gives it cannot show it.
+  const secretKey = isContainer(val) ? secretKeyOrEmpty(leafName(field)) : ''
+  return secretKey === '' ? val : redactReadTree(val, secretKey)
 }
 
 function noticeText(s: string): string | null {
