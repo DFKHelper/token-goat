@@ -30,37 +30,38 @@ function rows(lo: number, hi: number): string {
 
 type Phase = 'pre_tool_use' | 'post_tool_use'
 
-function payload(phase: Phase, session: string, agent: string | undefined, toolName: string, toolInput: Record<string, unknown>, response?: Record<string, unknown>): Record<string, unknown> {
+function payload(phase: Phase, session: string, agent: string | undefined, toolName: string, toolInput: Record<string, unknown>, response?: Record<string, unknown>, toolUseId: string = uniq('toolu')): Record<string, unknown> {
   return {
     session_id: session,
     cwd: work,
     hook_event_name: phase === 'pre_tool_use' ? 'PreToolUse' : 'PostToolUse',
     tool_name: toolName,
-    tool_use_id: uniq('toolu'),
+    tool_use_id: toolUseId,
     tool_input: toolInput,
     ...(response === undefined ? {} : { tool_response: response }),
     ...(agent === undefined ? {} : { agent_id: agent, agent_type: 'general-purpose' }),
   }
 }
 
-async function readPre(session: string, agent: string | undefined, file: string, offset?: number, limit?: number): Promise<string> {
+async function readPre(session: string, agent: string | undefined, file: string, offset?: number, limit?: number, toolUseId?: string): Promise<string> {
   const input: Record<string, unknown> = { file_path: path.join(work, file) }
   if (offset !== undefined) input['offset'] = offset
   if (limit !== undefined) input['limit'] = limit
-  return relayInProcess('pre_tool_use', payload('pre_tool_use', session, agent, 'Read', input))
+  return relayInProcess('pre_tool_use', payload('pre_tool_use', session, agent, 'Read', input, undefined, toolUseId))
 }
 
-async function readPost(session: string, agent: string | undefined, file: string, offset?: number, limit?: number): Promise<string> {
+async function readPost(session: string, agent: string | undefined, file: string, offset?: number, limit?: number, toolUseId?: string): Promise<string> {
   const input: Record<string, unknown> = { file_path: path.join(work, file) }
   if (offset !== undefined) input['offset'] = offset
   if (limit !== undefined) input['limit'] = limit
-  return relayInProcess('post_tool_use', payload('post_tool_use', session, agent, 'Read', input, { content: 'ok' }))
+  return relayInProcess('post_tool_use', payload('post_tool_use', session, agent, 'Read', input, { content: 'ok' }, toolUseId))
 }
 
-/** One complete Read as the harness runs it: the pre hook, then the post hook that stores what was handed over. Returns the pre hook's answer. */
+/** One complete Read as the harness runs it: the pre hook, then the post hook that stores what was handed over, both under the one `tool_use_id` the host gives a call. Returns the pre hook's answer. */
 async function deliver(session: string, agent: string | undefined, file: string, offset?: number, limit?: number): Promise<string> {
-  const pre = await readPre(session, agent, file, offset, limit)
-  await readPost(session, agent, file, offset, limit)
+  const id = uniq('toolu')
+  const pre = await readPre(session, agent, file, offset, limit, id)
+  await readPost(session, agent, file, offset, limit, id)
   return pre
 }
 

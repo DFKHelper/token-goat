@@ -11,6 +11,7 @@ const BUNDLE = path.join(ROOT, 'dist', 'token-goat.mjs')
 
 let home: string
 let work: string
+let bare: string
 let counter = 0
 
 function env(): NodeJS.ProcessEnv {
@@ -27,10 +28,10 @@ function env(): NodeJS.ProcessEnv {
   }
 }
 
-function hook(event: 'pre_tool_use' | 'post_tool_use', session: string, command: string, stdout?: string): string {
-  const payload: Record<string, unknown> = { tool_name: 'Bash', tool_input: { command }, session_id: session, cwd: work }
+function hook(event: 'pre_tool_use' | 'post_tool_use', session: string, command: string, stdout?: string, dir: string = work): string {
+  const payload: Record<string, unknown> = { tool_name: 'Bash', tool_input: { command }, session_id: session, cwd: dir }
   if (stdout !== undefined) payload.tool_response = { stdout, stderr: '', interrupted: false, isImage: false }
-  const res = spawnSync(process.execPath, [BUNDLE, 'hook', event, '--harness', 'claudecode'], { cwd: work, env: env(), encoding: 'utf8', timeout: 30000, input: JSON.stringify(payload) })
+  const res = spawnSync(process.execPath, [BUNDLE, 'hook', event, '--harness', 'claudecode'], { cwd: dir, env: env(), encoding: 'utf8', timeout: 30000, input: JSON.stringify(payload) })
   expect(res.status, res.stderr).toBe(0)
   return res.stdout ?? ''
 }
@@ -44,11 +45,11 @@ function recallBytes(): number {
 
 const OUTPUT = Array.from({ length: 20 }, (_, i) => 'report row ' + (i + 1) + ' ' + 'x'.repeat(180)).join('\n') + '\n'
 
-function seed(cached: string): string {
+function seed(cached: string, dir: string = work): string {
   counter += 1
   const session = 'monrecall-' + counter + '-' + Date.now().toString(36)
-  hook('pre_tool_use', session, cached)
-  hook('post_tool_use', session, cached, OUTPUT)
+  hook('pre_tool_use', session, cached, undefined, dir)
+  hook('post_tool_use', session, cached, OUTPUT, dir)
   return session
 }
 
@@ -56,11 +57,29 @@ describe('monitoring recall hint against a sliced cached run', () => {
   beforeAll(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-monrecall-home-'))
     work = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-monrecall-work-'))
+    bare = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-monrecall-bare-'))
+    // A host runs a monitoring script inside a project, which is a git repository: only there is the run's source state fingerprinted, so only there can a cached run be shown as fresh.
+    fs.mkdirSync(path.join(work, 'scripts'))
+    fs.writeFileSync(path.join(work, 'scripts', 'report.mjs'), 'console.log(1)\n')
+    const git = (...args: string[]): void => {
+      const res = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: work, env: env(), encoding: 'utf8', timeout: 30000 })
+      expect(res.status, res.stderr).toBe(0)
+    }
+    git('init', '-q')
+    git('add', '.')
+    git('commit', '-q', '-m', 'init')
   })
 
   afterAll(() => {
     fs.rmSync(home, { recursive: true, force: true })
     fs.rmSync(work, { recursive: true, force: true })
+    fs.rmSync(bare, { recursive: true, force: true })
+  })
+
+  it('gives no hint for a cached run outside any git repository, where nothing proves it fresh', () => {
+    const session = seed('node scripts/report.mjs', bare)
+    const out = hook('pre_tool_use', session, 'node scripts/report.mjs', undefined, bare)
+    expect(out).not.toContain('is cached')
   })
 
   it('sanity: the unsliced re-run of a cached run gets the recall hint', () => {
