@@ -428,8 +428,15 @@ export function searchSymbolsFts(
     const orMatch = sanitizeFtsQuery(query, 'OR')
     if (orMatch === andMatch) return andResults
     return runFtsQuery(db, orMatch, limit, scope)
-  } catch {
-    // FTS5 missing or a syntactically invalid MATCH query — degrade to empty.
-    return []
+  } catch (err) {
+    // Only a missing FTS table or a bad MATCH expression is an empty answer; any other database error reaches the caller, which says so instead of claiming absence.
+    if (isBenignFtsError(err)) return []
+    throw err
   }
+}
+
+/** A missing FTS5 table or module, or a MATCH expression SQLite rejects. */
+function isBenignFtsError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /no such table|no such module|no such column|fts5: syntax error|malformed MATCH|unterminated string|syntax error/i.test(message)
 }

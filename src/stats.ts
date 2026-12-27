@@ -482,6 +482,7 @@ CREATE TABLE IF NOT EXISTS semantic_queries (
   weak INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_semantic_queries_ts ON semantic_queries(ts);
+CREATE INDEX IF NOT EXISTS idx_semantic_queries_project ON semantic_queries(project_hash, closest_distance);
 `
 
 const _globalSchemaApplied = new Set<string>()
@@ -669,7 +670,8 @@ export function rollupAndPruneStats(db: SqliteDatabase, retentionDays: number = 
   try {
     registerStatsLocalDay(db)
     const cutoffTs = Math.floor(Date.now() / 1000) - retentionDays * 86400
-    const run = db.transaction((cutoff: number) => {
+    // One day per transaction: a failure part way leaves each finished day both rolled up and deleted, and the unfinished rest untouched, so a rerun never counts a day twice.
+    const rollOneDay = db.transaction((cutoff: number, day: string) => {
       db.prepare(
         `INSERT INTO stats_daily_rollup (day, kind, harness, tg_version, events, bytes_saved, tokens_saved)
          SELECT ${STATS_LOCAL_DAY_EXPRESSION} AS day,
@@ -678,14 +680,18 @@ export function rollupAndPruneStats(db: SqliteDatabase, retentionDays: number = 
                 COALESCE(tg_version, '') AS tg_version,
                 COUNT(*), SUM(bytes_saved), SUM(tokens_saved)
          FROM stats
-         WHERE ts < ?
+         WHERE ts < ? AND ${STATS_LOCAL_DAY_EXPRESSION} = ?
          GROUP BY day, kind, harness, tg_version
          ON CONFLICT(day, kind, harness, tg_version) DO UPDATE SET
            events = events + excluded.events,
            bytes_saved = bytes_saved + excluded.bytes_saved,
            tokens_saved = tokens_saved + excluded.tokens_saved`,
-      ).run(cutoff)
-      db.prepare(`DELETE FROM stats WHERE ts < ?`).run(cutoff)
+      ).run(cutoff, day)
+      db.prepare(`DELETE FROM stats WHERE ts < ? AND ${STATS_LOCAL_DAY_EXPRESSION} = ?`).run(cutoff, day)
+    })
+    const days = db.prepare(`SELECT DISTINCT ${STATS_LOCAL_DAY_EXPRESSION} AS day FROM stats WHERE ts < ? ORDER BY day`).all(cutoffTs) as Array<{ day: string }>
+    for (const { day } of days) rollOneDay(cutoffTs, day)
+    const run = db.transaction(() => {
       try {
         const unmappedCutoff = Math.floor(Date.now() / 1000) - UNMAPPED_TOOL_RETENTION_DAYS * 86400
         db.prepare(`DELETE FROM unmapped_tools WHERE last_seen < ?`).run(unmappedCutoff)
@@ -699,7 +705,7 @@ export function rollupAndPruneStats(db: SqliteDatabase, retentionDays: number = 
         // Its own try so an unmapped_tools failure cannot skip it; the table is created lazily on first drift and may not exist yet.
       }
     })
-    run(cutoffTs)
+    run()
   } catch {
     // Fail-soft: never block the stat write that triggers this (see recordStat's call site).
   }

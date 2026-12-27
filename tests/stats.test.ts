@@ -1324,3 +1324,37 @@ describe('telemetry writes reuse one connection, and lock-holder samples are thr
     }
   })
 })
+
+describe('rollupAndPruneStats rolls up one day per transaction', () => {
+  const dirs: string[] = []
+  afterEach(() => {
+    while (dirs.length > 0) fs.rmSync(dirs.pop()!, { recursive: true, force: true })
+  })
+  // HAND-DERIVED: five raw rows three days apart, so each sits on its own local day, all far past the retention cutoff.
+  function seeded(name: string): { db: Database; tsList: number[] } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-rollup-day-'))
+    dirs.push(dir)
+    const db = openStatsDb(path.join(dir, name))
+    const base = Math.floor(Date.now() / 1000) - 400 * 86400
+    const tsList = [0, 1, 2, 3, 4].map((i) => base + i * 3 * 86400)
+    for (const ts of tsList) db.prepare(`INSERT INTO stats (ts, kind, bytes_saved, tokens_saved) VALUES (?, 'read_replacement', 100, 10)`).run(ts)
+    return { db, tsList }
+  }
+  const rolled = (db: Database): unknown => db.prepare('SELECT day, kind, events, bytes_saved FROM stats_daily_rollup ORDER BY day').all()
+
+  it('a failure on the third day leaves two days rolled up and the rest untouched, and a second run matches a single run', () => {
+    const { db, tsList } = seeded('failing.db')
+    db.exec(`CREATE TRIGGER fail_third BEFORE DELETE ON stats WHEN OLD.ts = ${tsList[2]} BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+    rollupAndPruneStats(db, 30)
+    expect((db.prepare('SELECT COUNT(*) AS c FROM stats_daily_rollup').get() as { c: number }).c, 'days rolled up before the failure').toBe(2)
+    expect((db.prepare('SELECT COUNT(*) AS c FROM stats').get() as { c: number }).c, 'raw rows of the unfinished days').toBe(3)
+    db.exec('DROP TRIGGER fail_third')
+    rollupAndPruneStats(db, 30)
+    const single = seeded('single.db')
+    rollupAndPruneStats(single.db, 30)
+    expect(rolled(db)).toEqual(rolled(single.db))
+    expect((db.prepare('SELECT COUNT(*) AS c FROM stats').get() as { c: number }).c).toBe(0)
+    db.close()
+    single.db.close()
+  })
+})

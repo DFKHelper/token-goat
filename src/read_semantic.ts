@@ -41,6 +41,11 @@ import { forClient } from './mcp_client_text.js'
 // Containment rule (documented per the semantic-fields task): a symbol is a candidate only if `symbol.lineStart <= chunk.startLine <= symbol.lineEnd` -- the chunk's START line must fall strictly inside the symbol's own indexed range. This deliberately does NOT use "nearest symbol by start line": a top-of-file chunk (imports/module header, before any symbol starts) would otherwise get wrongly labelled with whatever symbol happens to sit below it, even though it isn't inside that symbol at all. Chunk boundaries don't always align with symbol boundaries (embeddings.ts's chunkFile folds short boundary ranges into neighbors and can merge across gaps), so a chunk may overlap zero, one, or several symbols -- the START line picks the candidates, the same "does this line belong to a definition" question `read`/`skeleton` already answer elsewhere in this file, and the end line only rules out the several-symbols case below.
 //
 // Among all containing candidates, innermost wins: the smallest range (fewest lines) is preferred, e.g. a method chunk resolves to the method itself, not its enclosing class. A candidate is also dropped when the chunk reaches a symbol that is neither inside it nor around it: a window chunk on a small file (the leading gap folded forward, short ranges merged together) or two hits merged by mergeNearbyHits can cover several sibling symbols from the first one's opening line, and naming only the first would say the whole range sits inside it. Any start within the chunk counts, not only one past the candidate's last line, because a sibling can open on the line that closes it (`} function next() {`). Nested symbols and ancestors never disqualify, so a run of sibling methods falls back to the class that holds them all. The same holds for code that is no symbol at all: a top-level call or a class field after the candidate drops it, while the trailing blank and comment lines chunkFile folds onto a symbol's own chunk keep their label. An extension with no known comment syntax counts only blank lines as not code, and a file that cannot be read skips the check rather than guess.
+/** One line of a database error, for a notice the user reads in place of a claim of absence. */
+function oneLineError(err: unknown): string {
+  return extractErrorMessage(err, 'unknown error').split(/\r?\n/)[0]!.slice(0, 200)
+}
+
 function resolveEnclosingSymbol(filePath: string, chunkStartLine: number, chunkEndLine: number, linesOf: (filePath: string) => readonly string[] | null): { name: string; kind: string; lineStart: number } | null {
   // No rootDir scope here: filePath alone already narrows to the exact file the hit came from (an absolute path from the embeddings index), so an additional project-prefix filter is redundant and, worse, can spuriously exclude the very row being looked up whenever the stored/queried root strings don't normalize identically (e.g. a symlinked or 8.3-short temp path) -- the same file_path equality check every exact-file lookup in read_commands.ts already relies on without a rootDir filter (see its `resolved` lookups). Unbounded (-1), not a finite cap: querySymbols orders by (file_path, line_start), so a per-file cap on a bare filePath query has no predicate left to combine against and silently drops every symbol past the cutoff -- a generated/data-shaped file with more flat top-level declarations than the old 100,000 cap lost its tail (confirmed with a 100,051-symbol fixture), so a hit landing in the last symbol resolved to no enclosing symbol instead of the real one. Same fix and reasoning as ALL_SYMBOLS_IN_FILE_LIMIT in graph_commands.ts.
   const symbols = querySymbols({ filePath, limit: -1 }, globalDbPath())
@@ -540,6 +545,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   if (opts.json === true) {
     // A dedicated field, never prose folded into an existing string field -- same "add a field, don't rewrite an existing one" convention doctor's own {status, message} shape follows, and consistent with this payload's own {source, items, truncated, totalCount} envelope.
     let symFound = false
+    let symbolLookupError: string | undefined
     const trimmedQuery = query.trim()
     const isIdentifier = /^[A-Za-z0-9_.:-]+$/.test(trimmedQuery)
     if (!indexEmpty && isIdentifier) {
@@ -548,8 +554,8 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
         if (symMatches.length > 0) {
           symFound = true
         }
-      } catch {
-        // Ignore DB errors during symbol lookup fallback
+      } catch (err) {
+        symbolLookupError = oneLineError(err)
       }
     }
     const payload = indexEmpty
@@ -572,6 +578,7 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
             ? {
                 symbolSuggestion: `token-goat symbol ${quotedArg(trimmedQuery)}`,
                 ...(symFound ? { indexedSymbolFound: true } : {}),
+                ...(symbolLookupError !== undefined ? { symbolLookupError } : {}),
               }
             : {}),
         }
@@ -585,15 +592,18 @@ export async function runSemantic(query: string, opts: SemanticOptions): Promise
   const isIdentifier = /^[A-Za-z0-9_.:-]+$/.test(trimmedQuery)
   if (!indexEmpty && isIdentifier) {
     let symFound = false
+    let textLookupError: string | undefined
     try {
       const symMatches = querySymbols({ name: trimmedQuery, rootDir, limit: 1 })
       if (symMatches.length > 0) {
         symFound = true
       }
-    } catch {
-      // Ignore DB errors during symbol lookup fallback
+    } catch (err) {
+      textLookupError = oneLineError(err)
     }
-    if (symFound) {
+    if (textLookupError !== undefined) {
+      text += forClient(`\n(note: the symbol lookup for ${echoedValue(trimmedQuery)} failed: ${textLookupError}; this is not a finding that the symbol is absent)`)
+    } else if (symFound) {
       text += forClient(`\n(note: ${echoedValue(trimmedQuery)} is an indexed symbol name; use: ${fencedCommand('token-goat symbol ' + quotedArg(trimmedQuery))})`)
     } else {
       text += forClient(`\nTry: token-goat symbol ${quotedArg(trimmedQuery)}`)

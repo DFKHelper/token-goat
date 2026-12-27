@@ -12,7 +12,7 @@ import { globalDbPath } from '../src/constants.js'
 import { projectHash, resolveProjectRoot } from '../src/project.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { getGlobalDb, pruneSemanticQueries, STATS_RETENTION_DAYS } from '../src/stats.js'
-import { formatDistanceReport, summarizeDistances } from '../src/semantic_distances.js'
+import { formatDistanceReport, SEMANTIC_DISTANCES_PROJECT_SQL, summarizeDistances } from '../src/semantic_distances.js'
 
 const searchSemanticMock = vi.fn()
 
@@ -232,5 +232,11 @@ describe('semantic_queries retention', () => {
     insert.run(now - (STATS_RETENTION_DAYS - 1) * 86400, 'new', 0.6)
     pruneSemanticQueries(db)
     expect(db.prepare('SELECT project_hash FROM semantic_queries').all()).toEqual([{ project_hash: 'new' }])
+  })
+
+  it('answers the one-project read from an index, not a table scan', () => {
+    const db = getGlobalDb()
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${SEMANTIC_DISTANCES_PROJECT_SQL}`).all('p') as Array<{ detail: string }>
+    expect(plan.map((r) => r.detail).join(' | ')).toMatch(/USING (COVERING )?INDEX idx_semantic_queries_project/)
   })
 })
