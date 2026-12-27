@@ -37,6 +37,9 @@ const _TF_PLAN_ATTR_DIFF_RE = /^\s+[~+-]\s+\S/
 const _TF_PLAN_ACTION_HDR_RE =
   /^\s*#\s+\S+\s+(?:will be|must be|has been|has moved|will no longer be)\b/
 
+// Any `# <address> ...` header, whatever words follow the address ("is tainted, so must be replaced", "(deposed object x) will be destroyed"): a fixed verb list loses the wordings it does not list.
+const _TF_PLAN_ADDRESS_HDR_RE = /^\s*#\s+[A-Za-z_]\S*\.\S/
+
 const _TF_KNOWN_AFTER_APPLY_RE = /\(known after apply\)/
 
 const _TF_INIT_PROVIDER_RE =
@@ -208,7 +211,7 @@ export class TerraformFilter extends ToolFilter {
       const tailStart = Math.max(0, tailLines.length - 20)
       const head = tailLines.slice(0, tailStart)
       // Everything above the tail used to be discarded outright and without a marker, so a plan long enough to matter reported its own summary over three unrelated attribute lines and lost every resource action above them -- including a "must be replaced" on a production database. Keep the one-line action header for each of those resources and account for the detail lines that really were dropped.
-      const headActions = head.filter((ln) => _TF_PLAN_ACTION_HDR_RE.test(ln))
+      const headActions = head.filter((ln) => _TF_PLAN_ACTION_HDR_RE.test(ln) || _TF_PLAN_ADDRESS_HDR_RE.test(ln))
       finalKept = [summaryLine, ...headActions]
       const omitted = head.length - headActions.length
       if (omitted > 0) finalKept.push(`[token-goat: ${omitted} plan detail lines omitted]`)

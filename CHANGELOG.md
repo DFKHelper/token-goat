@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- **`kubectl describe` keeps every line except a named list of noise (mounts, environment, volumes, tolerations, node selectors, session affinity, internal traffic policy, IP families and IPs), and ends with a note counting the lines it dropped.** Before, it kept only a fixed list of labels, so `Endpoints: <none>`, `Port:`, `TargetPort:`, `Taints:` and `Liveness:` vanished with no note; the Labels and Annotations cut to three entries and the Events cut to ten rows are unchanged.
+- **A terraform plan over 20 lines keeps every `# <address> ...` header, so `is tainted, so must be replaced` and a deposed object's destroy are no longer folded into the "plan detail lines omitted" count.**
+- **`dart test` and `flutter test` keep a progress line that ends in `[E]` and one that says `Some tests failed.` or `All tests passed`, so the failing test is named.** Other progress lines are still folded and counted.
 - **A refused `git commit` now prints every line the commit hook wrote, so the failed lefthook job and its error are shown whichever mark lefthook used for it.** A passing commit still folds to one line.
 - **`git log` keeps every line unless each one is a commit line or a graph connector, so `--format='%h|%an|%s'` and `--oneline --left-right` print their commits instead of nothing.** A plain `--oneline` log is still capped at 50 commits with a count.
 - **When `git diff` or `git show` drops hunks to stay under `max_hunks_per_file`, it drops hunks that only change whitespace first, and says "likely whitespace" only when every dropped hunk is one.** A one-line logic change is no longer dropped for being sparse; hunks still dropped are counted in the note.

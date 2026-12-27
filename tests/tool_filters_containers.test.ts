@@ -397,7 +397,8 @@ describe('KubectlFilter', () => {
     expect(result).toContain('Name:         my-pod')
     expect(result).toContain('Namespace:    default')
     expect(result).toContain('Status:       Running')
-    expect(result).not.toContain('Some other field')
+    // w197: an unnamed field is no longer dropped; only the named noise labels are.
+    expect(result).toContain('Some other field')
   })
 
   // FORMAT-DERIVED: the `State:`/`Last State:`/`Container ID:` labels come from kubectl's own describe printer, `kubernetes/kubectl` `pkg/describe/describe.go` (https://github.com/kubernetes/kubectl/blob/master/pkg/describe/describe.go) -- `describeContainerBasicInfo` writes `Container ID:`/`Image ID:`, and the container-state helper (`describeStatus`, called once for the current state and once more for `LastTerminationState` with the label "Last State") writes `State:` and `Last State:` respectively. No live cluster is available on this machine, so this cannot be a CAPTURE.
@@ -491,6 +492,8 @@ describe('KubectlFilter', () => {
       'Selector:          app=api-gateway',
       'Type:              ClusterIP',
       'IP:                10.96.0.10',
+      'Port:              http  80/TCP',
+      'TargetPort:        8080/TCP',
       '',
       'Events:            <none>',
       'Name:              payments',
@@ -500,6 +503,8 @@ describe('KubectlFilter', () => {
       'Selector:          app=payments',
       'Type:              ClusterIP',
       'IP:                10.96.0.11',
+      'Port:              http  80/TCP',
+      'TargetPort:        8080/TCP',
       '',
       'Events:',
       '  Type     Reason                  Age   From                 Message',
@@ -512,11 +517,13 @@ describe('KubectlFilter', () => {
       'Selector:          app=redis-cache',
       'Type:              ClusterIP',
       'IP:                10.96.0.12',
+      'Port:              http  80/TCP',
+      'TargetPort:        8080/TCP',
       '',
       'Events:            <none>',
+      '[token-goat: 9 lines elided (IPs, Session Affinity, Internal Traffic Policy)]',
     ])
-    // Control: the filter still drops the fields it is meant to drop, so this is not a pass-through.
-    expect(result).not.toContain('TargetPort:')
+    // Control: the filter still drops its named noise labels, so this is not a pass-through.
     expect(result).not.toContain('Internal Traffic Policy:')
     expect(result.length).toBeLessThan(text.length)
   })

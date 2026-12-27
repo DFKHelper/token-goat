@@ -299,18 +299,17 @@ function _compressKubectlEvents(text: string): string {
   return kept.join('\n')
 }
 
-// `Last State:` must be listed alongside `State:`: kubectl's describe printer (kubectl/pkg/describe/describe.go, describeContainerStatus) emits both headers for a container that crashed before recovering, and dropping `Last State:` with no else branch left `Reason:`/`Exit Code:`/`Started:`/`Finished:` from the crash record sitting directly under the surviving `State: Running` line with nothing to say they belong to the past, reattributing a resolved crash to the container's current state. `Container ID:` is added for the same reason: without it, `Restart Count: N` has no crash record left to explain it. `Image ID:` is left out on purpose -- it is a long, low-signal digest that duplicates `Image:` (already kept) without adding diagnostic value, unlike `Container ID:`, which is what ties a crash record to a specific container instance.
-const _KEY_PREFIXES = [
-  'Name:', 'Namespace:', 'Status:', 'State:', 'Last State:', 'Node:', 'IP:', 'PodIP:',
-  'NodeIP:', 'QoS Class:', 'Priority:', 'Image:', 'Container ID:', 'Ready:', 'Restart Count:',
-  'Started:', 'Finished:', 'Exit Code:', 'Reason:', 'Message:',
-  'Replicas:', 'StrategyType:', 'Selector:', 'Type:', 'ClusterIP:',
-  'Limits:', 'Requests:', 'cpu:', 'memory:',
-]
+// The only describe labels dropped, each with the indented lines under it: volume mounts, environment, tolerations and the service address-family settings are long and rarely the answer. Every other line is kept, so a label kubectl adds later or a field not named here (Endpoints, Port, TargetPort, Taints, Liveness) is never lost.
+const _DESCRIBE_NOISE_LABELS = new Set([
+  'Mounts', 'Environment', 'Volumes', 'Tolerations', 'Node-Selectors', 'Session Affinity',
+  'Internal Traffic Policy', 'IP Families', 'IP Family Policy', 'IPs',
+])
 
 function _compressKubectlDescribe(text: string): string {
   const lines = text.split('\n')
   const kept: string[] = []
+  const droppedLabels = new Set<string>()
+  let droppedCount = 0
   let i = 0
   while (i < lines.length) {
     const line = lines[i]!
@@ -380,12 +379,24 @@ function _compressKubectlDescribe(text: string): string {
       continue
     }
 
-    // Key single-line fields always kept
-    if (_KEY_PREFIXES.some((pfx) => stripped.startsWith(pfx))) {
-      kept.push(line)
+    // Noise labels: drop the line and the deeper-indented lines under it, and count them for the note.
+    if (_DESCRIBE_NOISE_LABELS.has(labelKey)) {
+      const noiseIndent = line.length - line.trimStart().length
+      droppedLabels.add(labelKey)
+      droppedCount++
+      i++
+      while (i < lines.length && lines[i]!.trim() && lines[i]!.length - lines[i]!.trimStart().length > noiseIndent) {
+        droppedCount++
+        i++
+      }
+      continue
     }
+
+    kept.push(line)
     i++
   }
+
+  if (droppedCount > 0) kept.push(`[token-goat: ${countNoun(droppedCount, 'line')} elided (${[...droppedLabels].join(', ')})]`)
 
   if (kept.length === 0) {
     return lines.slice(0, 20).join('\n') + '\n[token-goat: describe output truncated]'
