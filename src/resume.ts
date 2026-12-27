@@ -89,7 +89,7 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
   }
 
   const isAgentKey = sessionId.includes(AGENT_SALT_SEPARATOR)
-  const editedStamp =(f: Record<string, unknown>): number => (typeof f['lastEditedAt'] === 'number' ? f['lastEditedAt'] : 0)
+  const editedStamp = (f: Record<string, unknown>): number => (typeof f['lastEditedAt'] === 'number' ? f['lastEditedAt'] : 0)
   // Newest edit first: the cap below keeps the ten most recent, not the ten stored first.
   const editedPaths = filesArr
     .filter((f) => f['wasEdited'] === true)

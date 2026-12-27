@@ -521,7 +521,7 @@
   },
   "index_reader.ts": {
     "reads": 0,
-    "accessors": 5,
+    "accessors": 6,
     "reason": "names only: index rows; callers filter them with read_deny.ts:dropDeniedRows"
   },
   "inline_grep_scan.ts": {

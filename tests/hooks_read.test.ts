@@ -22,6 +22,7 @@ vi.mock('../src/index_reader.js', async (importOriginal) => {
   return {
     ...original,
     querySymbols: vi.fn(original['querySymbols'] as (...args: unknown[]) => unknown),
+    querySymbolSpans: vi.fn(original['querySymbolSpans'] as (...args: unknown[]) => unknown),
   }
 })
 
@@ -44,6 +45,8 @@ import { preReadHandler } from './helpers/delivered_pre_read.js'
 import { postReadHandler } from '../src/hooks_read_post.js'
 import { buildLineDiff, loadSnapshotDiff, readRequestedSliceWindow } from '../src/hooks_read_slice.js'
 import { normalizePath } from '../src/paths.js'
+import { foldPath } from '../src/path_containment.js'
+import { hasReadRangeDenials } from '../src/read_range_evasion.js'
 import { clearModuleCaches } from '../src/reset.js'
 import { RANGE_FINGERPRINT_MAX_BYTES, recordFileRead, recordFileEdit, recordCliRead, recordFileLineRange, recordServedSectionTarget, wasFileReadThisSession, getSessionFileEntry, getSessionId, importSessionState, markCompacted } from '../src/session.js'
 import { hasImageProbe, normalizeImageProbePath, recordImageProbe, loadSessionState, saveSessionState, sessionSidecarPath, SESSIONS_SUBDIR } from '../src/session_store.js'
@@ -60,7 +63,7 @@ import { normalizePayload } from '../src/hooks_cli.js'
 import { buildEvent } from '../src/relay.js'
 import { getDb } from '../src/db.js'
 import { indexFileSync } from '../src/parser.js'
-import { querySymbols } from '../src/index_reader.js'
+import { querySymbols, querySymbolSpans } from '../src/index_reader.js'
 import { makeHookEvent } from './helpers/hook-event.js'
 
 const tmpFiles: string[] = []
@@ -2730,6 +2733,42 @@ Some content that makes the file large enough`
     }
   })
 
+  it('books no refusal stat and locks no range when a host deny rule turns the count refusal into a pass', () => {
+    pinProtectRecentReadsToZero()
+    const savedTermProgram = process.env['TERM_PROGRAM']
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-read-rule-stat-'))
+    tmpDirs.push(proj)
+    fs.mkdirSync(path.join(proj, '.claude'))
+    const p = path.join(proj, 'RuleCovered.cs')
+    fs.writeFileSync(p, 'class Foo {}')
+    // HAND-DERIVED: Claude Code's settings.json shape, with a bare-filename Read rule for the project root.
+    fs.writeFileSync(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ permissions: { ask: ['Read(RuleCovered.cs)'] } }))
+    const ruleEvent = (): HookEvent => makeHookEvent({ toolName: 'Read', toolInput: { file_path: p }, sessionId: 'test', raw: { cwd: proj } })
+    const rangeEvent = (offset: number, limit: number, file: string): HookEvent => makeHookEvent({ toolName: 'Read', toolInput: { file_path: file, offset, limit }, sessionId: 'test', raw: { cwd: proj } })
+    const free = path.join(proj, 'Free.cs')
+    fs.writeFileSync(free, 'class Bar {}')
+    stampAnHourBack(p)
+    stampAnHourBack(free)
+    const freeEvent = (): HookEvent => makeHookEvent({ toolName: 'Read', toolInput: { file_path: free }, sessionId: 'test', raw: { cwd: proj } })
+    process.env['TERM_PROGRAM'] = 'claude-code'
+    try {
+      let readsUntilDeny = 0
+      while (readsUntilDeny < 8 && preReadHandler(freeEvent()).hookType !== 'deny') readsUntilDeny++
+      expect(readsUntilDeny, 'control: with no rule the repeat read is refused').toBeLessThan(8)
+      for (let i = 0; i < readsUntilDeny; i++) preReadHandler(ruleEvent())
+      const beforeHintBytes = summarize(30).by_source[SOURCE_HINT]?.bytes_saved ?? 0
+      expect(preReadHandler(ruleEvent()).hookType).toBe('pass')
+      expect(summarize(30).by_source[SOURCE_HINT]?.bytes_saved ?? 0).toBe(beforeHintBytes)
+      const ruleKey = foldPath(normalizePath(p))
+      expect(preReadHandler(rangeEvent(1, 50, p)).hookType).toBe('pass')
+      expect(preReadHandler(rangeEvent(1, 60, p)).hookType).toBe('pass')
+      expect(hasReadRangeDenials(ruleKey), 'a rule-covered path gets no range lock').toBe(false)
+    } finally {
+      if (savedTermProgram === undefined) delete process.env['TERM_PROGRAM']
+      else process.env['TERM_PROGRAM'] = savedTermProgram
+    }
+  })
+
   it('does not double-count the count-based deny in the SOURCE_HINT rollup (read_count_deny and session_hint both map to SOURCE_HINT; one blocked read must credit the rollup once, not twice)', () => {
     pinProtectRecentReadsToZero()
     const p = path.join(
@@ -4584,15 +4623,19 @@ describe('multi-harness ranged reads (view_range, lines, range, start_line/end_l
       indexFileSync(normalizePath(p), globalDbPath())
       indexedFiles.push(p)
       vi.mocked(querySymbols).mockClear()
+      vi.mocked(querySymbolSpans).mockClear()
 
       const afterIndex = preReadHandler(readEvent(p))
       expect(afterIndex.hookType).toBe('deny')
       if (afterIndex.hookType === 'deny') expect(afterIndex.message).toContain('memoRaceTarget')
+      // The hint names symbols and sizes them: it never loads a symbol body.
+      expect(vi.mocked(querySymbolSpans).mock.calls.length).toBeGreaterThan(0)
+      expect(vi.mocked(querySymbols).mock.calls.length).toBe(0)
 
       // The row-exists compute is remembered: a repeat read of the unchanged file makes no index query.
-      vi.mocked(querySymbols).mockClear()
+      vi.mocked(querySymbolSpans).mockClear()
       preReadHandler(readEvent(p))
-      expect(vi.mocked(querySymbols).mock.calls.length).toBe(0)
+      expect(vi.mocked(querySymbolSpans).mock.calls.length).toBe(0)
     })
 
     it('answers a memoized Markdown hint from the sections read so far, not from the first call', () => {

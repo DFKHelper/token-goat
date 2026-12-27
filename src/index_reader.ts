@@ -148,6 +148,17 @@ export function querySymbols(
   return rows.map(toSymbolEntry)
 }
 
+/** The name and line span of each matching symbol, ordered like {@link querySymbols} but without loading `body` or `docstring`: the hook hints name symbols and size them, and never read the text. */
+export function querySymbolSpans(
+  opts: SymbolQueryOpts & { limit?: number; offset?: number } = {},
+  dbPath: string = globalDbPath(),
+): Array<{ name: string; lineStart: number; lineEnd: number }> {
+  const { clause, params } = buildSymbolWhere(opts)
+  const sql = `SELECT name, line_start, line_end FROM symbols ${clause} ORDER BY ${SYMBOL_ROW_ORDER} LIMIT ? OFFSET ?`
+  const rows = getReadDb(dbPath).prepare(sql).all(...params, opts.limit ?? DEFAULT_QUERY_LIMIT, opts.offset ?? 0) as Array<{ name: string; line_start: number; line_end: number }>
+  return rows.map((r) => ({ name: r.name, lineStart: r.line_start, lineEnd: r.line_end }))
+}
+
 /** Query one file's symbols with stable row ids for the outline cache; cached ids are always reloaded under the same file-path scope. */
 export function queryFileSymbolsWithIds(
   opts: { filePath: string; limit?: number; offset?: number; ids?: number[] },

@@ -439,7 +439,7 @@ const FLUTTER_FONT_ASSET_RE = /^Font asset\s/
 const FLUTTER_GRADLE_RE = /^Running Gradle task\s/
 // A progress line that names a failing test (`[E]`) or states the verdict (`Some tests failed.`) carries the answer, so it is never folded with the counters.
 const TEST_FAILURE_LINE_RE = /\[E\]\s*$|Some tests failed|All tests passed/
-const FLUTTER_TEST_PROGRESS_RE =/^\d{2}:\d{2}\s+[+\d]/
+const FLUTTER_TEST_PROGRESS_RE = /^\d{2}:\d{2}\s+[+\d]/
 const FLUTTER_TEST_SUMMARY_RE = /(?:All tests passed!|\d+\s+test[s]?\s+(?:passed|failed))/
 const FLUTTER_PUB_KEEP_RE =
   /^(?:Resolving dependencies|Changed \d+|No dependencies changed|Got dependencies|Downloading packages|Building package executable|Package\s+\w+\s+is)/
