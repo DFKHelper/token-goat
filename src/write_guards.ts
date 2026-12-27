@@ -383,7 +383,7 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
   pattern: RegExp
   confirm?: (match: RegExpExecArray) => boolean
-  token:string
+  token: string
   message: string
 }> = [
   {
@@ -394,7 +394,7 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   },
   {
     rule: 'root-recursive-delete',
-    pattern: /\b(?:sudo\s+)?rm\s+(?<options>(?:-\S*\s+)+)(?:["']?(?:\/+\*?|\$\{?HOME\}?\/?)["']?|~\/?)(?=[\s"'`;&|)]|$)/gi,
+    pattern: /\b(?:sudo\s+)?rm\s+(?<options>(?:-\S*\s+)+)(?:["']?(?:\/+\*?|\$\{?HOME\}?(?:\/+\*?)?)(?:["']\/*\*?)?|~(?:\/+\*?)?)(?=["']*(?:[\s`;&|)]|$))/gi,
     confirm: (match) => recursiveForceOptions(match.groups?.['options'] ?? ''),
     token: 'rm -rf /',
     message: 'Recursive deletion of a filesystem root is blocked.',
