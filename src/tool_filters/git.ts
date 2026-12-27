@@ -154,6 +154,9 @@ const _GIT_DIFF_HUNK_RE = /^@{2,}\s/
 const _GIT_LOG_ONELINE_RE = /^[0-9a-f]{7,}\s/
 // Same as _GIT_LOG_ONELINE_RE but tolerant of a leading `--graph` ASCII-art prefix (e.g. `| * `, `|/  `, `*   `), so connector-only lines (no commit hash) aren't mistaken for commit lines when counting/capping oneline commits.
 const _GIT_LOG_ONELINE_GRAPH_RE = /^[|\\/* ]*[0-9a-f]{7,}\s/
+const _GIT_LOG_GRAPH_ONLY_RE = /^[|\\/* ]+$/
+// The line the input clamp leaves where it cut the middle of an over-long output.
+const _GIT_LOG_CLAMP_MARKER_RE = /^\.\.\. \[\d+ more lines? elided by token-goat\]$/
 const _GIT_LOG_MERGE_RE = /^Merge:/
 const _GIT_LOG_AUTHOR_RE = /^Author:\s+(.+)/
 const _GIT_LOG_DATE_RE = /^Date:\s+(.+)/
@@ -343,6 +346,11 @@ function _compressGitLogEnhanced(
         .filter((b) => b.trim())
         .map((b) => (isPatch ? _capPatchLinesInBlock(b, MAX_PATCH_LINES) : _capStatLinesInBlock(b, MAX_STAT_FILES)))
     } else {
+      // One-line mode only when every line is a commit line or a graph connector; a custom `--format` or a `--left-right` marker matches neither, and filtering would print no commits at all.
+      const allOneline = stdout
+        .split('\n')
+        .every((ln) => !ln.trim() || _GIT_LOG_ONELINE_GRAPH_RE.test(ln) || _GIT_LOG_GRAPH_ONLY_RE.test(ln) || _GIT_LOG_CLAMP_MARKER_RE.test(ln))
+      if (!allOneline) return stderr.trim() ? stdout.replace(/\s+$/, '') + '\n---\n' + stderr.replace(/\s+$/, '') : stdout
       // `--graph` prefixes each commit's oneline entry with ASCII-art connector characters (e.g. `| * `, `*   `) and also emits connector-only lines (`|\  `, `|/  `) with no commit hash at all. Counting every non-empty line as a commit overcounts the elided-commit tally by however many connector-only lines exist, so only count/cap lines that actually carry a commit hash (with or without a graph prefix).
       blocks = stdout.split('\n').filter((ln) => ln.trim() && _GIT_LOG_ONELINE_GRAPH_RE.test(ln))
     }
@@ -580,21 +588,34 @@ function _capHunksByDensity(hunks: string[], maxHunksPerFile: number): { hunks: 
   const real = hunks.slice(1)
   if (maxHunksPerFile <= 0 || real.length <= maxHunksPerFile) return { hunks, note: null }
 
-  const scored = real.map((h, i) => ({ i, h, d: _hunkDensity(h) }))
+  // A hunk that changes only whitespace is dropped before any hunk that changes text, whatever its density.
+  const scored = real.map((h, i) => ({ i, h, d: _hunkDensity(h), ws: _hunkIsWhitespaceOnly(h) }))
   const keepSet = new Set(
     scored
       .slice()
-      .sort((a, b) => b.d - a.d)
+      .sort((a, b) => Number(a.ws) - Number(b.ws) || b.d - a.d)
       .slice(0, maxHunksPerFile)
       .map((x) => x.i),
   )
   const dropped = scored.filter((x) => !keepSet.has(x.i))
   const avg = dropped.length ? dropped.reduce((a, x) => a + x.d, 0) / dropped.length : 0
   const kept = scored.filter((x) => keepSet.has(x.i)).map((x) => x.h)
+  const label = dropped.every((x) => x.ws) ? 'likely whitespace/formatting' : 'not all whitespace-only, see git diff for them'
   return {
     hunks: [hunks[0] ?? '', ...kept],
-    note: `[token-goat: ${countNoun(dropped.length, 'more hunk')}, avg density ${avg.toFixed(2)} — likely whitespace/formatting]`,
+    note: `[token-goat: ${countNoun(dropped.length, 'more hunk')}, avg density ${avg.toFixed(2)} — ${label}]`,
   }
+}
+
+// True when the removed and the added lines of one hunk are equal once whitespace is removed (a re-indent or a re-wrap, no change of text).
+function _hunkIsWhitespaceOnly(hunkText: string): boolean {
+  let removed = ''
+  let added = ''
+  for (const ln of hunkText.split('\n').slice(1)) {
+    if (ln.startsWith('-')) removed += ln.slice(1).replace(/\s+/g, '')
+    else if (ln.startsWith('+')) added += ln.slice(1).replace(/\s+/g, '')
+  }
+  return removed === added
 }
 
 // Collapses per-file diff blocks in order to fit maxLines when the per-hunk compression above still leaves the whole body over the cap. The budgeting rule and its rationale live with the shared implementation; git's dialect is `diff --git`/`diff --cc` file blocks, matched against the whole block, and `@@` hunk headers.
@@ -987,8 +1008,10 @@ const _GIT_COMMIT_SUMMARY_RE = /^\[(\S+)\s+([0-9a-f]+)\]\s+(.+)$/
 const _GIT_COMMIT_STAT_RE = /^\s*(\d+\s+files?\s+changed.*)/
 const _DOT_LINE_RE = /^[.\s]+(?:\[\s*\d+%\])?$/
 
-function _compressGitCommit(stdout: string, stderr: string): string {
+function _compressGitCommit(stdout: string, stderr: string, exitCode: number): string {
   const merged = stderr.trim() ? stdout.replace(/\s+$/, '') + '\n' + stderr.replace(/\s+$/, '') : stdout
+  // A refused commit keeps every line: the failed job's marker differs by lefthook version (a cross, a glove), so no marker list can tell which job failed.
+  if (exitCode !== 0) return merged
 
   // Use splitlines behaviour (handles both CRLF and LF)
   const lines = merged.split(/\r?\n/)
@@ -1048,8 +1071,8 @@ export class GitCommitFilter extends GitBaseFilter {
   readonly name = 'git-commit'
   override readonly subcommands = new Set(['commit'])
 
-  override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
-    return _compressGitCommit(stdout, stderr)
+  override compress(stdout: string, stderr: string, exitCode: number, _argv: string[]): string {
+    return _compressGitCommit(stdout, stderr, exitCode)
   }
 }
 
