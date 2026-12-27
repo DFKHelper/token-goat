@@ -284,9 +284,8 @@ describe('uninstallOpenclaw unlink failures', () => {
     syncBuiltinESMExports()
   })
 
-  it('throws on EACCES from the plugin unlink and leaves openclaw.json unchanged (only ENOENT means already gone)', () => {
+  it('throws on EACCES from the plugin unlink, after openclaw.json stopped naming the plugin (only ENOENT means already gone)', () => {
     const { pluginPath } = installOpenclaw()
-    const before = fs.readFileSync(openclawConfigPath(), 'utf8')
     const realUnlink = nodeFs.unlinkSync
     vi.spyOn(nodeFs, 'unlinkSync').mockImplementation((p) => {
       if (String(p) === pluginPath) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
@@ -295,7 +294,7 @@ describe('uninstallOpenclaw unlink failures', () => {
     syncBuiltinESMExports()
 
     expect(() => uninstallOpenclaw()).toThrow('EACCES')
-    expect(fs.readFileSync(openclawConfigPath(), 'utf8')).toBe(before)
+    expect(fs.existsSync(openclawConfigPath()) ? fs.readFileSync(openclawConfigPath(), 'utf8') : '').not.toContain('token-goat')
   })
 })
 

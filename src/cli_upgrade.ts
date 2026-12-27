@@ -206,6 +206,11 @@ export async function fetchViaHttp(registryUrl: string, timeoutMs = 3500): Promi
               resolve(null)
             }
           })
+          // A reply cut inside the body emits 'aborted'/'close' and never 'end', and the destroyed socket never times out.
+          res.on('error', () => resolve(null))
+          res.on('close', () => {
+            if (!res.complete) resolve(null)
+          })
           res.on('end', () => {
             try {
               const parsed = JSON.parse(data) as { version?: string; 'dist-tags'?: { latest?: string } }

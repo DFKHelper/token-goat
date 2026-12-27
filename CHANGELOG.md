@@ -74,6 +74,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **The upgrade check no longer waits forever when the registry drops the connection in the middle of its reply.** It gives up at once and reports no newer version.
+- **Uninstalling OpenClaw rewrites its config before it removes the plugin file.** A failed write no longer leaves a config naming a plugin that is gone.
 - **`install --vscode` in a project no longer leaves VS Code with no hooks when the project hooks file cannot be written.** The project hooks file is now written and checked before the user-scope install is removed, so a malformed `.github/hooks/token-goat.json` or a failed self-test stops the run with the user-scope install as it was.
 - **An upgrade after a project-only Claude Code install no longer writes hooks into your user settings.** `doctor --repair` and the repair after `install` now refresh only the shared hook shim when no user-scope hooks were there before; a user-scope install is still repaired as before.
 - **A failed project `install --vscode` no longer leaves its new hooks file beside your user-scope install.** The file it just wrote is taken back, so hooks do not run twice in that workspace.

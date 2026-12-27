@@ -174,20 +174,6 @@ export function uninstallOpenclaw(): boolean {
 
   let removed = false
 
-  try {
-    fs.unlinkSync(pluginPath)
-    removed = true
-  } catch (err) {
-    // ENOENT is already gone; any other failure (EACCES) leaves the plugin in place, so it is raised, not hidden.
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-  }
-
-  try {
-    fs.unlinkSync(openclawEntrySidecarPath())
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-  }
-
   const plugins = settings.plugins
   if (plugins !== undefined) {
     const loadPaths = plugins.load?.paths
@@ -222,6 +208,21 @@ export function uninstallOpenclaw(): boolean {
       }
       writeSettingsKeepingComments(configPath, settings)
     }
+  }
+
+  // Last, so a failed config write leaves the plugin the config still names in place.
+  try {
+    fs.unlinkSync(pluginPath)
+    removed = true
+  } catch (err) {
+    // ENOENT is already gone; any other failure (EACCES) leaves the plugin in place, so it is raised, not hidden.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+
+  try {
+    fs.unlinkSync(openclawEntrySidecarPath())
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
   }
 
   // The timestamped backups of this config are token-goat's own litter, so they leave with it.
