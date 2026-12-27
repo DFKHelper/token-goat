@@ -357,7 +357,8 @@ export function stripOutputPipeline(cmd: string): string {
     const masked = base
       .replace(/"((?:[^"\\]|\\.)*)"/g, (_m, inner: string) => '"' + ' '.repeat(inner.length) + '"')
       .replace(/'([^']*)'/g, (_m, inner: string) => "'" + ' '.repeat(inner.length) + "'")
-    const newMasked = masked.replace(/\s*(?:[0-9]*>&[0-9]+|[0-9&]*>>?\s*(?:"[^"]*"|'[^']*'|[^\s|]+))\s*$/, '')
+    // Only a stderr redirection or a stream merge leaves the printed output alone; a stdout redirect to a file (`> f`, `>> f`, `&> f`) makes a different command.
+    const newMasked = masked.replace(/\s*(?:[0-9]*>&[0-9]+|[2-9]>>?\s*(?:"[^"]*"|'[^']*'|[^\s|]+))\s*$/, '')
     if (newMasked.length < masked.length) {
       base = base.slice(0, newMasked.length)
     }
@@ -371,9 +372,12 @@ function firstTopLevelPipe(cmd: string): number {
   let inDouble = false
   let cut = cmd.length
   let backslashes = 0
+  let substitutionDepth = 0
+  let inBacktick = false
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
-    if (ch === '\\') {
+    // Inside single quotes a backslash is a plain character, not an escape.
+    if (ch === '\\' && !inSingle) {
       backslashes++
       continue
     }
@@ -384,7 +388,16 @@ function firstTopLevelPipe(cmd: string): number {
       if (!escaped) inSingle = !inSingle
     } else if (ch === '"' && !inSingle) {
       if (!escaped) inDouble = !inDouble
-    } else if (ch === '|' && !inSingle && !inDouble) {
+    } else if (inSingle) {
+      continue
+    } else if (ch === '`' && !escaped) {
+      inBacktick = !inBacktick
+    } else if (ch === '$' && cmd[i + 1] === '(' && !escaped) {
+      substitutionDepth++
+      i++
+    } else if (ch === ')' && substitutionDepth > 0) {
+      substitutionDepth--
+    } else if (ch === '|' && !inDouble && substitutionDepth === 0 && !inBacktick) {
       if (cmd[i + 1] === '|') {
         i++ // skip the `||` logical-OR operator; keep scanning
         continue

@@ -158,6 +158,8 @@ function accountLookupCounts(files: readonly string[]): Map<string, number> {
 
 // Ratchet: each listed file may hold exactly this many home-read lines; any other count fails. Each one is an os.homedir() default or a home-variable read, which setup redirects into the run root.
 const SANCTIONED_HOME_READS: Readonly<Record<string, number>> = {
+  // Resolves the `~` and `$HOME` of a `cat` operand so the recalled file is fingerprinted; it only reads that one file's content hash and writes nothing.
+  'src/bash_output_cache.ts': 1,
   'src/bridges/aider_install.ts': 1,
   'src/bridges/antigravity_install.ts': 1,
   'src/bridges/copilot_session_start.ts': 1,

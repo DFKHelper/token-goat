@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A recalled `cat` of `~/x.ts`, `$HOME/x.py` or a Git Bash `/c/dir/x.ts` is now checked against that file, and a `cat` or `ls` with several operands against every one of them; an operand the text cannot resolve (another variable, a substitution, a glob, `~user`) counts as unknown, so that recall is refused as stale, while a plain relative path is judged as before. An `ls` with flags, `dir`, `eza` or `Get-ChildItem` is judged by the size and time of each entry as well as the names, up to 2000 entries, and a plain `ls` still by names only.
+- The cache key folds a backslash to a slash only for a command PowerShell or cmd ran, so two POSIX commands that differ in a backslash no longer share a recall; where the shell is not known nothing is folded.
+- A command whose stdout goes to a file (`> f`, `>> f`, `&> f`) no longer shares a recall key with the plain command, while `2>&1`, a stderr redirect and an output pipeline still do. The pipeline cut now reads a backslash inside single quotes as plain text and keeps a `|` inside `$(...)` or backticks, so `echo $(ls | head)` is no longer cut at the inner pipe.
 - Python code that only names `open(...)` inside a string literal is no longer taken for a read of the file it mentions; a real `open` call is still caught, also when the same code holds such a string, and code that evaluates a string (`exec`, `eval`, `compile`) is still scanned as plain text, so a call inside it is still caught.
 - A `token-goat read` whose output the harness persisted or the guard capped no longer counts as a read or a symbol read of that file; output delivered whole still does.
 - `Get-Content -Tail N` now finds the file when `-Encoding`, `-Delimiter` or `-Wait` stands between the count and the path, as `-TotalCount` already did, and a leading dash is never taken for a path.

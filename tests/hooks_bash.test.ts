@@ -4126,7 +4126,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
   it('hits cache when command is rerun with a double-quoted redirect target added', async () => {
     // Bug: the masked quoted filename " " has spaces inside, so [^\s|]+ failed to match it as a redirect target, leaving "> \"tsc.log\"" in the cache key. Commands with and without a quoted redirect must share a single cache entry.
     const baseCmd = 'npx tsc --noEmit'
-    const withRedirect = baseCmd + ' > "tsc.log"'
+    const withRedirect = baseCmd + ' 2> "tsc.log"'
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
     // Post: run with quoted redirect — must be stored under the base command key.
@@ -4142,7 +4142,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
 
   it('hits cache when command is rerun with a single-quoted redirect target added', async () => {
     const baseCmd = 'npx tsc --noEmit'
-    const withRedirect = baseCmd + " > 'tsc.log'"
+    const withRedirect = baseCmd + " 2> 'tsc.log'"
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
     await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
@@ -4152,6 +4152,14 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
     }
+  })
+
+  // The output of a stdout redirect went to the file, so the plain command must not recall it.
+  it.each([' > "tsc.log"', " > 'tsc.log'", ' >> tsc.log', ' &> tsc.log'])('does not recall a run whose stdout went to a file (%s)', async (redirect) => {
+    const baseCmd = 'npx tsc --noEmit'
+    await postBashHandler(makePostBashEvent(baseCmd + redirect, 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50), process.cwd()))
+    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
+    expect(result.hookType === 'context' && result.context.includes('token-goat bash-output')).toBe(false)
   })
 })
 

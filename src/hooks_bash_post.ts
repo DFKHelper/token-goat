@@ -15,7 +15,7 @@ import { decodeSource } from './encoding.js'
 import { fingerprintFileWithBytes, shortFingerprint } from './fingerprint.js'
 import type { SectionReadReceipt } from './served_extent.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
-import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState } from './bash_output_cache.js'
+import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
 import { deliveredOutputBytes, clipToDeliveryCap } from './delivery_cap.js'
@@ -1038,7 +1038,14 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
-  })
+  }, postCallShell(event))
+}
+
+/** The shell this post call's command ran in where the event says so: the PowerShell tool, or Codex or Copilot CLI on Windows, run PowerShell; the Bash tool runs a POSIX shell. */
+function postCallShell(event: HookEvent): CommandShell | undefined {
+  const harness = event.raw['_tg_harness']
+  if (/^powershell$/i.test(String(event.raw['tool_name'])) || (process.platform === 'win32' && (harness === 'codex' || harness === 'copilot_cli'))) return 'ps'
+  return /^bash$/i.test(String(event.raw['tool_name'])) ? 'posix' : undefined
 }
 
 // Claude Code's PowerShell tool reports the same `command` input as Bash (https://code.claude.com/docs/en/hooks.md, PowerShell section), so a Set-Content or redirect there reaches the same reindex queue.

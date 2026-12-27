@@ -255,7 +255,7 @@ describe('normalizeCommandForCacheKey', () => {
   })
 
   it('normalizes path separators', () => {
-    expect(normalizeCommandForCacheKey('cat C:\\foo\\bar')).toBe('cat C:/foo/bar')
+    expect(normalizeCommandForCacheKey('cat C:\\foo\\bar', 'ps')).toBe('cat C:/foo/bar')
   })
 
   it('strips ./ prefix', () => {
@@ -459,7 +459,7 @@ describe('normalizeCommandForCacheKey — quote-aware normalization (M41 regress
   })
 
   it('still collapses whitespace and converts backslashes outside quotes', () => {
-    expect(normalizeCommandForCacheKey('cat   C:\\foo\\bar')).toBe('cat C:/foo/bar')
+    expect(normalizeCommandForCacheKey('cat   C:\\foo\\bar', 'cmd')).toBe('cat C:/foo/bar')
   })
 
   it('still strips a leading ./ and trailing / from unquoted path tokens', () => {
