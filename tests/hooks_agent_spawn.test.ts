@@ -370,6 +370,21 @@ describe('Agent spawn briefing hook (real runHook dispatch)', () => {
     }
   })
 
+  // CAPTURE: current Codex models name the spawn tool `collaborationspawn_agent` in hook payloads (810 of 810 logged calls, findings report P30 bug 7); its `message` is encrypted, so only context may be added, never a rewrite of it.
+  it('Codex collaborationspawn_agent: a repeat spawn gets an advisory as context, and the message is never rewritten', async () => {
+    const message = 'Investigate the flaky shard thoroughly and report back.'
+    const first = await runHook(buildEvent('pre_tool_use', { tool_name: 'collaborationspawn_agent', tool_input: { message }, session_id: sessionId }))
+    expect(first.hookType).not.toBe('rewriteInput')
+    expect(getOutstandingAgentSpawns().some((e) => e.prompt.startsWith(message)), 'the spawn was not registered').toBe(true)
+    const second = await runHook(buildEvent('pre_tool_use', { tool_name: 'collaborationspawn_agent', tool_input: { message }, session_id: sessionId }))
+    expect(second.hookType).toBe('context')
+    expect(JSON.stringify(second)).toContain('similar subagent spawn')
+    const post = await runHook(buildEvent('post_tool_use', { tool_name: 'collaborationspawn_agent', tool_input: { message }, tool_response: JSON.stringify({ agent_id: 'a1b2' }).repeat(400), session_id: sessionId }))
+    expect(post.hookType).toBe('pass')
+    await runHook(buildEvent('post_tool_use', { tool_name: 'collaborationspawn_agent', tool_input: { message }, tool_response: 'handle', session_id: sessionId }))
+    expect(getOutstandingAgentSpawns().some((e) => e.prompt.startsWith(message))).toBe(false)
+  })
+
   it('clears a Codex spawn_agent from the outstanding list when the call finishes, and leaves its handle result uncompacted', async () => {
     const message = 'Investigate the flaky shard thoroughly and report back.'
     await runHook(buildEvent('pre_tool_use', { tool_name: 'spawn_agent', tool_input: { message }, session_id: sessionId }))

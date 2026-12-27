@@ -226,7 +226,7 @@ describe('installCodex', () => {
       expect(matchers).toContain('apply_patch')
       expect(matchers).toContain('web_search')
       // FORMAT-DERIVED: Codex's v1 wait_agent tool carries the subagent report back and its hook tool name is the flattened namespace plus name (codex-rs/core/src/tools/registry.rs:943-952, tools/mod.rs:47-59), so the same group names it beside the spawn_agent hook name of registry.rs:943-946.
-      expect(matchers).toContain('spawn_agent|multi_agent_v1wait_agent')
+      expect(matchers).toContain('spawn_agent|collaborationspawn_agent|multi_agent_v1wait_agent|collaborationwait_agent')
       for (const command of commandsFor(config, event)) {
         expect(command).toContain('token-goat-shim')
       }
@@ -568,6 +568,22 @@ describe('isCodexInstalled / uninstallCodex', () => {
     const oldHash = computeCodexHookHash('pre_tool_use', preCmd, 'view_image|Bash')
     expect(Object.values(state).some((v) => v.trusted_hash === oldHash)).toBe(false)
 
+    expect(isCodexInstalled()).toBe(true)
+  })
+
+  it('a config holding the older spawn/wait matcher is reported not installed, and the normal install replaces that group', () => {
+    installCodex()
+    const configP = codexConfigPath()
+    const oldMatcher = 'spawn_agent|multi_agent_v1wait_agent'
+    const current = 'spawn_agent|collaborationspawn_agent|multi_agent_v1wait_agent|collaborationwait_agent'
+    const text = fs.readFileSync(configP, 'utf8')
+    expect(text, 'the install did not write the current matcher').toContain(current)
+    fs.writeFileSync(configP, text.replaceAll(current, oldMatcher))
+    expect(isCodexInstalled(), 'an older matcher was not reported as outdated').toBe(false)
+    installCodex()
+    const matchers = (readConfig().hooks?.['PreToolUse'] ?? []).map((g) => g.matcher)
+    expect(matchers).toContain(current)
+    expect(matchers).not.toContain(oldMatcher)
     expect(isCodexInstalled()).toBe(true)
   })
 

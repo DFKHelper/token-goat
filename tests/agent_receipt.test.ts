@@ -295,6 +295,17 @@ describe('the receipt through the real hook registry', () => {
     expect(JSON.stringify(later)).toContain('exit 1')
   })
 
+  // CAPTURE: current Codex models name the wait tool `collaborationwait_agent` in hook payloads (findings report P30 bug 7); its result carries the same status map.
+  it('codex: collaborationwait_agent delivers the receipt like multi_agent_v1wait_agent', async () => {
+    const sid = newSession()
+    inSession(`${sid}:agent:thread-c`, () => recordVerificationRun('npm test', 3, T0 + 1000))
+    await runHook(buildEvent('subagent_stop', stopPayload(sid, 'Done.', { agent_id: 'thread-c' })))
+    const status = { 'thread-c': { completed: 'Done.' } }
+    const out = await runHook(buildEvent('post_tool_use', { tool_name: 'collaborationwait_agent', tool_input: { targets: ['thread-c'] }, session_id: sid, tool_response: JSON.stringify({ status, timed_out: false }) }))
+    expect(out.hookType).toBe('context')
+    expect(JSON.stringify(out)).toContain('exit 3')
+  })
+
   it('codex: a wait_agent result with nothing finished, or a clean agent, adds nothing', async () => {
     const sid = newSession()
     expect((await waitResult(sid, { 'thread-a': 'running' })).hookType).toBe('pass')
