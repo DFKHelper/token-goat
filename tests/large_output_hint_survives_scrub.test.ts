@@ -19,7 +19,7 @@ function realReadOutput(): string {
   return SAMPLE_TARGETS.map((t) => spawnSync(process.execPath, [BUNDLE, 'read', t], { cwd: home, encoding: 'utf-8', env }).stdout).join('')
 }
 
-function hintFor(command: string, sessionId: string, stdout = 'y'.repeat(5000), cwd = home): string {
+function hintFor(command: string, sessionId: string, stdout = 'y'.repeat(9000), cwd = home): string {
   const payload = { session_id: sessionId, hook_event_name: 'PostToolUse', cwd, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false } }
   const res = spawnSync(process.execPath, [BUNDLE, 'hook', 'post_tool_use'], { input: JSON.stringify(payload), encoding: 'utf-8', env })
   expect(res.status).toBe(0)

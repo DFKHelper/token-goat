@@ -858,6 +858,7 @@ interface PreReadDeferred {
   evidenceAdvisory?: () => HookOutput | null
   /** Marks the heading tree shown; the wrapper calls it only when the tree reaches the model, not when hint tracking swaps it for a pass. */
   markdownHeadingHint?: () => void
+  crossSessionHint?: () => HookOutput
 }
 
 function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookOutput {
@@ -1433,17 +1434,20 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
       if (relPathWithinRoot(project.root, normalized) !== null) {
         const ttlSecs = config.hints.cross_session_read_dedup_ttl_secs
         if (scanCrossSessionManifests(project.root, project.hash, normalized, ttlSecs)) {
-          recordActualRead(event, normalized)
           const slice = hintTarget(normalized, sliceForPath(normalized))
           const narrowCommand = slice.real
             ? sliceCommand(shown, slice)
             : 'token-goat outline ' + quotedArg(shown)
-          return quietContextOutput(
-            leadWithCommand(narrowCommand, 'to fetch just the part you need') + ' ' +
-            'This file may have already been read by another agent/session working in this project recently. ' +
-            'If its content is already in your context, continue without another read.',
-            [shown],
-          )
+          // Held back rather than returned: the size refusal, the large-file warning and the file-type checks below answer first, and this hint only fills a read they let through.
+          deferred.crossSessionHint = () => {
+            recordActualRead(event, normalized)
+            return quietContextOutput(
+              leadWithCommand(narrowCommand, 'to fetch just the part you need') + ' ' +
+              'This file may have already been read by another agent/session working in this project recently. ' +
+              'If its content is already in your context, continue without another read.',
+              [shown],
+            )
+          }
         }
       }
     } catch {
@@ -1990,6 +1994,7 @@ export function preReadHandler(event: HookEvent): HookOutput {
   // Ruling 23: Hermes has no blocking answer short of exit 2, so a re-read it asked for gets the read-dedup text on the result, never a deny.
   if (output.hookType === 'deny' && priorRead && target !== undefined && readDedupDenies.has(output)) output = hermesRereadPassFor(event, normalizePath(target))
   // Only a pass leaves room for it: every gate that fired has already answered, and a hint or deny of its own outranks an advisory about cached evidence.
+  if (output.hookType === 'pass' && deferred.crossSessionHint !== undefined) output = deferred.crossSessionHint()
   const advisory = output.hookType === 'pass' ? (deferred.evidenceAdvisory?.() ?? null) : null
   if (advisory !== null && advisory.hookType !== 'pass') output = advisory
   // Every hint here names a token-goat command that reads the file itself, so on a path a deny or ask rule covers it would lead around the rule: Claude Code answers the call on its own.

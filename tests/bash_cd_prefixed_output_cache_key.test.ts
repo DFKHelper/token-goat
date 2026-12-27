@@ -183,9 +183,9 @@ describe('a cached Bash result is keyed on the directory the command ran in', ()
     clearModuleCaches()
     const { root } = layout()
     const sid = newSession()
-    // HAND-DERIVED: the two shapes above at 100 lines, past the 4 KB floor of the post hook's large-output hint; the pipe is what stops the pre hook wrapping the build for compression, so that hint fires.
-    const bigFailing = Array.from({ length: 100 }, (_, i) => `error[E0425]: cannot find value \`limit${i}\` in this scope`).join('\n')
-    const bigClean = Array.from({ length: 100 }, (_, i) => `   Compiling writer-part${i} v0.1.0`).join('\n') + '\n    Finished dev [unoptimized + debuginfo] target(s) in 4.20s'
+    // HAND-DERIVED: the two shapes above at 200 lines, past the 8 KB floor of the post hook's large-output hint; the pipe is what stops the pre hook wrapping the build for compression, so that hint fires.
+    const bigFailing = Array.from({ length: 200 }, (_, i) => `error[E0425]: cannot find value \`limit${i}\` in this scope`).join('\n')
+    const bigClean = Array.from({ length: 200 }, (_, i) => `   Compiling writer-part${i} v0.1.0`).join('\n') + '\n    Finished dev [unoptimized + debuginfo] target(s) in 4.20s'
     const piped = 'cargo build 2>&1 | tail -n 400'
 
     expect(text(await post(sid, root, `cd pkgA && ${piped}`, bigFailing))).toContain('KB uncompressed')
@@ -197,8 +197,8 @@ describe('a cached Bash result is keyed on the directory the command ran in', ()
 })
 
 describe("the large-output hint's compress suggestion runs the command in the directory it ran in", () => {
-  // HAND-DERIVED: the failing build above at 100 lines, past the hint's 4 KB floor, piped so the pre hook leaves it unwrapped and the hint fires. The suggestion dropped the `cd pkgA &&` prefix, so run where the call started, as in a subagent or any harness whose shell does not keep a cd, it built the root instead of pkgA; kept as written instead, it names pkgA/pkgA once Claude Code's main thread has left the shell in pkgA.
-  const big = Array.from({ length: 100 }, (_, i) => `error[E0425]: cannot find value \`limit${i}\` in this scope`).join('\n')
+  // HAND-DERIVED: the failing build above at 200 lines, past the hint's 8 KB floor, piped so the pre hook leaves it unwrapped and the hint fires. The suggestion dropped the `cd pkgA &&` prefix, so run where the call started, as in a subagent or any harness whose shell does not keep a cd, it built the root instead of pkgA; kept as written instead, it names pkgA/pkgA once Claude Code's main thread has left the shell in pkgA.
+  const big = Array.from({ length: 200 }, (_, i) => `error[E0425]: cannot find value \`limit${i}\` in this scope`).join('\n')
   const piped = 'cargo build 2>&1 | tail -n 400'
 
   function suggestion(hint: string): string | null {

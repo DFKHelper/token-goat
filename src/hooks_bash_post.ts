@@ -18,7 +18,7 @@ import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './
 import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
-import { deliveredOutputBytes, clipToDeliveryCap } from './delivery_cap.js'
+import { deliveredOutputBytes, clipToDeliveryCap, bashOutputCapBytes } from './delivery_cap.js'
 import { foldDelivery, foldingEnabled, type FoldRow } from './fold_delivery.js'
 import { isStructuralRewriteAccepted, planMarkdownOutline, planSourceSkeleton } from './fold_structure.js'
 import { fileSubject, quotedArg } from './hint_suggestion_guard.js'
@@ -190,14 +190,17 @@ function foldShellReadStructure(cmd: string, filePath: string, output: string, f
 const REWRITE_CLIP_NOTE = '\n[token-goat: rewrite clipped to the harness delivery cap; the pointer above recalls the untouched output]'
 
 /** Fence a body this file composed, clipped so that the fence still closes. The single place the tool-output fence is applied to a Bash rewrite, so no call site restates either half of the rule. Both halves are load-bearing: - The fence goes on because these bodies are SUBSTITUTIONS: token-goat splices its own notices in beside bytes it did not write, so the model needs to see where one voice ends. A pure pass-through owes no fence and does not come through here (see {@link maybeStripAnsiOnly}). - The clip goes on because the harness truncates a result from the END and PERSISTS the substitute. An over-long fenced rewrite would therefore ship with its closing tag and its recall pointer cut off, leaving the model an unterminated fence and no route back to the original. Overhead is measured off a real fence call rather than assumed, because `fenceUntrustedSpans` returns the body unchanged when injection fencing is switched off. The caller prices what this RETURNS, never the unfenced body: pricing the body and then fencing it is how a fence silently pushes a rewrite under its own net-benefit gate, at which point the rewrite is declined and the bytes ship unfenced anyway. */
-function fenceRewriteWithinCap(spans: readonly FenceSpan[]): string {
+function fenceRewriteWithinCap(spans: readonly FenceSpan[], originalBytes?: number): string | null {
   const joined = spans.map((s) => s.text).join('')
   const fenced = fenceUntrustedSpans(spans, UNTRUSTED_TOOL_TAG)
   // Fencing switched off: nothing was wrapped around the body, so there is no closing tag to lose and the cap behaves exactly as it did before this fence existed.
   if (fenced === joined) return joined
-  const overhead = Buffer.byteLength(fenced, 'utf-8') - Buffer.byteLength(joined, 'utf-8') + Buffer.byteLength(REWRITE_CLIP_NOTE, 'utf-8')
+  const overhead = Buffer.byteLength(fenced, 'utf-8') - Buffer.byteLength(joined, 'utf-8') + Buffer.byteLength(CLIP_RECALL_NOTE, 'utf-8') + 2 * 48
   const cut = clipToDeliveryCap(joined, overhead)
   if (!cut.clipped) return fenced
+  // The host would have shown the original whole, so a cut rewrite is worse than no rewrite: decline it and let the original through.
+  const cap = bashOutputCapBytes()
+  if (originalBytes !== undefined && cap !== null && originalBytes <= cap) return null
   // Re-cut the spans to the clipped length so authorship survives the clip: the clipped text is a prefix of `joined`, so taking that many characters back off the span list reproduces it exactly.
   const kept: FenceSpan[] = []
   let left = cut.text.length
@@ -206,7 +209,18 @@ function fenceRewriteWithinCap(spans: readonly FenceSpan[]): string {
     kept.push(s.text.length <= left ? s : { ...s, text: s.text.slice(0, left) })
     left -= s.text.length
   }
-  return fenceUntrustedSpans(kept, UNTRUSTED_TOOL_TAG) + REWRITE_CLIP_NOTE
+  return fenceUntrustedSpans(kept, UNTRUSTED_TOOL_TAG) + (originalBytes === undefined ? REWRITE_CLIP_NOTE : CLIP_RECALL_NOTE)
+}
+
+/** Stands in for the stored id in a clipped rewrite's note until {@link fillClipRecall} has stored the full current output. */
+const CLIP_ID_TOKEN = '@@TG_RECALL_ID@@'
+const CLIP_RECALL_NOTE = '\n[token-goat: rewrite clipped to the harness delivery cap; the full current output is stored as ' + CLIP_ID_TOKEN + ' -- recall it with `token-goat bash-output ' + CLIP_ID_TOKEN + ' --full`]'
+
+/** Store the full current output and name its id in a clipped rewrite's note. Not booked as served: only the lines the rewrite carries were sent. */
+async function fillClipRecall(text: string, cmd: string, output: string, exitCode: number | null, runDir: string | null): Promise<string> {
+  if (!text.includes(CLIP_ID_TOKEN)) return text
+  const id = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
+  return text.split(CLIP_ID_TOKEN).join(id ?? 'the-rerun-of-this-command')
 }
 
 async function maybeCollapseIdenticalRead(
@@ -257,8 +271,8 @@ async function maybeCollapseIdenticalRead(
     let rewrite: { text: string; reason: string; kind: string; detail?: string } | null = null
     if (elided !== null) {
       // Priced AFTER fencing, deliberately: see fenceRewriteWithinCap.
-      const fenced = fenceRewriteWithinCap(elided)
-      if (priced(fenced)) rewrite = { text: fenced, reason: 'already-served file lines withheld', kind: 'bash_compress:served-elide' }
+      const fenced = fenceRewriteWithinCap(elided, originalBytes)
+      if (fenced !== null && priced(fenced)) rewrite = { text: fenced, reason: 'already-served file lines withheld', kind: 'bash_compress:served-elide' }
     } else {
       // Structural replacement ahead of the body fold, matching the order postReadHandler applies to the identical bytes arriving through the Read tool. It is also the coarser of the two and the only one that works without an index: the body fold needs symbol spans written by the current parser build, and measured on a real index that stamp sits stale on 95% of this project's rows, so on most first reads it plans nothing at all.
       const structural = foldShellReadStructure(cmd, filePath, output, fileKey, cwd, shell)
@@ -269,8 +283,8 @@ async function maybeCollapseIdenticalRead(
         // One untrusted span: unlike the elision above, every notice this fold splices in (`... N more lines of X folded`, the comment and prose variants beside it) is bracket-free, and the marker neutralizer only matches the bracketed forms -- so nothing token-goat authored is at risk from fencing the block whole. Same argument planSourceSkeleton already makes for the structural fold, which is why that path arrives fenced by its own producer.
         const folded = foldShellReadBodies(cmd, output, fileKey, cwd, shell)
         if (folded !== null) {
-          const fenced = fenceRewriteWithinCap([{ text: folded.text }])
-          if (priced(fenced)) rewrite = { text: fenced, reason: 'code bodies folded', kind: 'bash_compress:body-fold', detail: foldDetail(fileKey, folded.folds) }
+          const fenced = fenceRewriteWithinCap([{ text: folded.text }], originalBytes)
+          if (fenced !== null && priced(fenced)) rewrite = { text: fenced, reason: 'code bodies folded', kind: 'bash_compress:body-fold', detail: foldDetail(fileKey, folded.folds) }
         }
       }
       // Either fold withholds lines the model has never been shown, from a delivery whose whole window is already on record as served when it is a `sed`/`awk` range, which preBashHandler records before the command runs, or a `head`, which recordBashFileReadsForSessionCache records as lines 1..n before this rewrite is chosen. The Read a comment-fold notice names would then be refused as lines already read, so take the record back, file-wide for the reason forgetPersistedLineRangeReads gives. A `cat` is on record as a whole-file read instead, and a `tail` as no range at all.
@@ -278,6 +292,7 @@ async function maybeCollapseIdenticalRead(
     }
 
     // Exactly what the model was shown, never what the command printed. A later read of this file is matched against this copy, so storing a rewrite the net-benefit gate went on to decline would record lines as withheld that the reader actually received.
+    if (rewrite !== null) rewrite.text = await fillClipRecall(rewrite.text, cmd, output, exitCode, runDir)
     const storedId = await storeBashOutput(cmd, rewrite?.text ?? output, exitCode ?? 0, runDir)
     if (storedId !== null) recordBashOutput(sessionKey, storedId, originalBytes)
     // A persisted result reached the model as a 2 KB preview, so none of it counts as served: a later overlapping read withheld against it would point at lines the model never saw, and a recall of a body this size is persisted and previewed all over again.
@@ -328,13 +343,15 @@ async function maybeElideServedGenericOutput(
   if (priorIds.length > 0) {
     const elided = elideServedShellLines(cmd, output, priorIds, true)
     // Fenced before it is priced, for the reason spelled out on fenceRewriteWithinCap: this body is the command's own rows with token-goat's `[token-goat] N lines ... withheld` notices spliced between them, which is a substitution and owes a fence.
-    const fenced = elided === null ? null : fenceRewriteWithinCap(elided)
+    const fenced = elided === null ? null : fenceRewriteWithinCap(elided, originalBytes)
     if (fenced !== null && isRewriteWorthwhile({ originalBytes, rewrittenBytes: Buffer.byteLength(fenced, 'utf-8'), noticeBytes: 0, minNetSavingsBytes: resolveMinNetSavingsBytes() })) {
       rewrittenText = fenced
     }
   }
   // Nothing to record when the harness persisted the result, for the reason maybeCollapseIdenticalRead gives. Stored under the directory the command ran in, as every other store in this file is, which is where the waste report and a later run's delta look for it. The command's own output is stored, rewrite or not: a recall pointer must return it whole, not the body with its notices spliced in.
-  const storedId = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
+  if (rewrittenText !== null) rewrittenText = await fillClipRecall(rewrittenText, cmd, output, exitCode, runDir)
+  const clippedRewrite = rewrittenText !== null && rewrittenText.includes('rewrite clipped to the harness delivery cap')
+  const storedId = await storeBashOutput(cmd, clippedRewrite && rewrittenText !== null ? rewrittenText : output, exitCode ?? 0, runDir)
   if (!persisted && storedId !== null) recordFileServedOutput(GENERIC_SERVED_OUTPUT_KEY, storedId)
   if (rewrittenText === null) return null
   return emitRewrite(rewrittenText, 'already-served shell output collapsed', { kind: 'bash_compress:generic-served-elision', originalBytes: deliveredOutputBytes(originalBytes) })
@@ -376,7 +393,7 @@ async function maybeCompressCompoundOutput(
     const redacted = redactSecrets(output)
     if (redacted.count === 0) return null
     // Fenced like the other Bash rewrites: the redacted bytes are the command's own output, and the cap clip keeps the closing tag.
-    const fenced = fenceRewriteWithinCap([{ text: redacted.text }])
+    const fenced = fenceRewriteWithinCap([{ text: redacted.text }]) ?? redacted.text
     return emitRewrite(fenced, 'bash')
   }
   // Keep unrelated non-zero output verbatim. A dedicated test-runner filter preserves the failure details while distilling framework frames.
@@ -699,7 +716,7 @@ async function maybeEmitLargeUncompressedHint(
 ): Promise<HookOutput | null> {
   const outputBytes = Buffer.byteLength(output, 'utf-8')
   if (
-    outputBytes < 4096 ||
+    outputBytes < 8192 ||
     optedOut ||
     (exitCode !== null && exitCode !== 0) ||
     // token-goat's own output is already the narrow form; telling the model to compress it is noise.
