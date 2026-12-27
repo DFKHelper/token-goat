@@ -9,7 +9,7 @@ let _ghAvailable: boolean | undefined
 export function isGhAvailable(): boolean {
   if (_ghAvailable !== undefined) return _ghAvailable
   try {
-    const res = spawnSync(resolveSpawnTarget('gh'),['--version'], {
+    const res = spawnSync(resolveSpawnTarget('gh'), ['--version'], {
       stdio: 'ignore',
       timeout: EXTERNAL_TOOL_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -29,7 +29,7 @@ let _ghAuthenticated: boolean | undefined
 export function isGhAuthenticated(): boolean {
   if (_ghAuthenticated !== undefined) return _ghAuthenticated
   try {
-    const res = spawnSync(resolveSpawnTarget('gh'),['auth', 'status'], {
+    const res = spawnSync(resolveSpawnTarget('gh'), ['auth', 'status'], {
       encoding: 'utf8',
       timeout: EXTERNAL_TOOL_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -94,7 +94,7 @@ function ghErrorMessage(res: { error?: NodeJS.ErrnoException; stderr?: string; s
 
 /** Runs `gh pr view <pr> --repo <repo> --json <fields>` and returns the parsed JSON payload. Throws a clear error (gh's own stderr, or a parse-failure message) on any failure. */
 function ghPrViewJson(pr: string, repo: string, fields: string): unknown {
-  const res = spawnSync(resolveSpawnTarget('gh'),['pr', 'view', pr, '--repo', repo, '--json', fields], {
+  const res = spawnSync(resolveSpawnTarget('gh'), ['pr', 'view', pr, '--repo', repo, '--json', fields], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     timeout: EXTERNAL_TOOL_TIMEOUT_MS,
@@ -172,7 +172,7 @@ export function fetchPrDescription(pr: string, repo: string): PrDescription {
 
 /** Runs `gh pr diff <pr> --repo <repo>` and returns the full unified diff text. */
 export function fetchPrDiff(pr: string, repo: string): string {
-  const res = spawnSync(resolveSpawnTarget('gh'),['pr', 'diff', pr, '--repo', repo], {
+  const res = spawnSync(resolveSpawnTarget('gh'), ['pr', 'diff', pr, '--repo', repo], {
     encoding: 'utf8',
     maxBuffer: 128 * 1024 * 1024,
     timeout: EXTERNAL_TOOL_TIMEOUT_MS,
@@ -236,7 +236,7 @@ export function listCutNotice(noun: string, count: number): string {
 
 /** Fetches review comments via `gh api repos/<repo>/pulls/<pr>/comments`. Returns gh's default first page (not paginated) -- a surgical slice, not a full comment-history dump. */
 export function fetchPrComments(pr: string, repo: string): PrReviewComment[] {
-  const res = spawnSync(resolveSpawnTarget('gh'),['api', `repos/${repo}/pulls/${pr}/comments`], {
+  const res = spawnSync(resolveSpawnTarget('gh'), ['api', `repos/${repo}/pulls/${pr}/comments`], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     timeout: EXTERNAL_TOOL_TIMEOUT_MS,

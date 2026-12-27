@@ -454,6 +454,21 @@ describe('against a real hook server', () => {
     expect(after).toBe(before + 1)
   }, 120_000)
 
+  // FORMAT-DERIVED: the PreCompact payload shape is tests/fixtures/harness_hook_payloads.ts line 57; the answer is the plain manifest text src/hooks_compact.ts::preCompactHandler prints for Claude Code, which src/hook_selftest.ts::validAnswer accepts.
+  it('Claude Code compaction: the manifest text the wrapped command prints reaches the host, not the no-op', async () => {
+    const payload = JSON.stringify({ session_id: 'compaction-manifest', transcript_path: path.join(sb.proj, 'transcript.jsonl'), cwd: sb.proj, permission_mode: 'default', hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: null })
+    // The wrapper counts each run of the route, so a judged-bad first answer that sends the call to a second run shows as two.
+    const wrapper = path.join(sb.base, 'compaction-route.cjs')
+    const ran = path.join(sb.base, 'compaction-route.ran')
+    fs.rmSync(ran, { force: true })
+    fs.writeFileSync(wrapper, `const fs = require('node:fs')\nconst cp = require('node:child_process')\nfs.appendFileSync(${JSON.stringify(ran)}, 'x')\nconst r = cp.spawnSync(process.execPath, process.argv.slice(2), { stdio: 'inherit' })\nprocess.exit(r.status ?? 1)\n`)
+    const res = await runNative(hookArgs([process.execPath, wrapper, shim, 'pre_compact', entry], { event: 'pre_compact', entry }), payload, { TOKEN_GOAT_HOOK_SERVER: '0', CLAUDE_CODE_VERSION: '2.1.240' })
+    expect(res.exit, res.stderr).toBe(0)
+    expect(res.stdout.toString('utf8')).toContain('When summarizing this session, keep the file paths and symbol names below exactly as written')
+    expect(fs.readFileSync(ran, 'utf8'), 'the compaction route must be answered by its first run, not judged bad and run again').toBe('x')
+    expect(res.stderr).toBe('')
+  }, 120_000)
+
   it('a harness the server does not know is refused and run by the wrapped command, not the server', async () => {
     await waitIdle(endpoint)
     const before = (await slotStatus(endpoint, sb.key))?.served

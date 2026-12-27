@@ -296,11 +296,14 @@ export function runSectionMulti(
         )
         continue
       }
-      includedSections.push({
-        heading: sectionResult.heading,
-        lineStart: sectionResult.lineStart,
-        lineEnd: sectionResult.lineEnd,
-      })
+      // A heading that matched twice printed only its list of matches, so its range is not shown text.
+      if (sectionResult.occurrences === undefined) {
+        includedSections.push({
+          heading: sectionResult.heading,
+          lineStart: sectionResult.lineStart,
+          lineEnd: sectionResult.lineEnd,
+        })
+      }
     }
 
     const sub = runSection({ ...opts, spec: `${specFilePath}::${heading}`, suppressStat: true })
@@ -356,12 +359,15 @@ export function runSectionCrossFile(pairs: { file: string; symbol: string }[], o
         )
         continue
       }
-      fileIncluded.push({
-        heading: sectionResult.heading,
-        lineStart: sectionResult.lineStart,
-        lineEnd: sectionResult.lineEnd,
-      })
-      includedByFile.set(resolved, fileIncluded)
+      // A heading that matched twice printed only its list of matches, so its range is not shown text.
+      if (sectionResult.occurrences === undefined) {
+        fileIncluded.push({
+          heading: sectionResult.heading,
+          lineStart: sectionResult.lineStart,
+          lineEnd: sectionResult.lineEnd,
+        })
+        includedByFile.set(resolved, fileIncluded)
+      }
     }
 
     const sub = runSection({ ...opts, spec: `${file}::${heading}`, suppressStat: true })

@@ -152,13 +152,64 @@ export interface ContextStatsOptions {
   yes?: boolean
 }
 
+/** What `--fix` did to MEMORY.md; the counts are set only when it pruned. */
+export interface ContextFixReport {
+  status: 'no-memory' | 'clean' | 'pruned' | 'skipped'
+  removed_dead: number
+  removed_dup: number
+  kept: number
+  tokens_saved: number
+  dry_run: boolean
+}
+
+async function applyFix(memPath: string | null, opts: ContextStatsOptions): Promise<ContextFixReport> {
+  const none = { removed_dead: 0, removed_dup: 0, kept: 0, tokens_saved: 0, dry_run: false }
+  if (memPath === null) return { status: 'no-memory', ...none }
+  const pruneResult = pruneIndex(path.dirname(memPath), { dryRun: true })
+  if (!pruneResult.changed || pruneResult.after === undefined) return { status: 'clean', ...none }
+  const applyResult = await confirmAndApply(
+    [{ path: memPath, before: pruneResult.before ?? '', after: pruneResult.after, label: 'MEMORY.md' }],
+    { ...(opts.yes === true ? { yes: true } : {}), ...(opts.json === true ? { write: () => {} } : {}) },
+  )
+  if (applyResult.failed.length > 0) process.exitCode = 1
+  if (applyResult.applied.length === 0) return { status: 'skipped', ...none, dry_run: applyResult.dryRun }
+  return {
+    status: 'pruned',
+    removed_dead: pruneResult.removedDead.length,
+    removed_dup: pruneResult.removedDup.length,
+    kept: pruneResult.kept,
+    tokens_saved: pruneResult.tokensSaved,
+    dry_run: false,
+  }
+}
+
+function printFixReport(fix: ContextFixReport): void {
+  if (fix.status === 'no-memory') {
+    process.stdout.write('[--fix] No MEMORY.md found; nothing to prune.\n')
+  } else if (fix.status === 'clean') {
+    process.stdout.write('[--fix] MEMORY.md already clean; nothing to prune.\n')
+  } else if (fix.status === 'pruned') {
+    process.stdout.write('[--fix] Pruned MEMORY.md\n')
+    process.stdout.write(`  removed ${countNoun(fix.removed_dead, 'dead-link entry', 'dead-link entries')}\n`)
+    process.stdout.write(`  removed ${countNoun(fix.removed_dup, 'duplicate entry', 'duplicate entries')}\n`)
+    process.stdout.write(`  kept ${countNoun(fix.kept, 'entry', 'entries')}\n`)
+    process.stdout.write(`  ${fix.tokens_saved} tok saved\n`)
+  } else {
+    process.stdout.write(
+      `[--fix] ${fix.dry_run ? 'Dry run' : 'Skipped'} -- MEMORY.md not written. Re-run with --yes to apply without prompting.\n`,
+    )
+  }
+}
+
 /** Run the ``token-goat context-stats`` command. */
 export async function runContextStats(opts: ContextStatsOptions = {}): Promise<void> {
   const projectRoot = resolveProjectRoot(opts.project !== undefined ? { project: opts.project } : {})
-  const result = buildStats(projectRoot)
+  let result = buildStats(projectRoot)
 
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson(result) + '\n')
+    const fix = opts.fix === true ? await applyFix(result.memory_md_path, opts) : null
+    if (fix !== null) result = buildStats(projectRoot)
+    process.stdout.write(displaySafeJson(fix === null ? result : { ...result, fix }) + '\n')
     return
   }
 
@@ -188,32 +239,5 @@ export async function runContextStats(opts: ContextStatsOptions = {}): Promise<v
   process.stdout.write(`## Total estimated context overhead\n`)
   process.stdout.write(`  ${result.total_tokens.toString().padStart(6)} tok\n\n`)
 
-  if (opts.fix === true) {
-    if (result.memory_md_path === null) {
-      process.stdout.write('[--fix] No MEMORY.md found; nothing to prune.\n')
-    } else {
-      const memPath = result.memory_md_path
-      const pruneResult = pruneIndex(path.dirname(memPath), { dryRun: true })
-      if (!pruneResult.changed || pruneResult.after === undefined) {
-        process.stdout.write('[--fix] MEMORY.md already clean; nothing to prune.\n')
-      } else {
-        const applyResult = await confirmAndApply(
-          [{ path: memPath, before: pruneResult.before ?? '', after: pruneResult.after, label: 'MEMORY.md' }],
-          opts.yes === true ? { yes: true } : {},
-        )
-        if (applyResult.failed.length > 0) process.exitCode = 1
-        if (applyResult.applied.length > 0) {
-          process.stdout.write('[--fix] Pruned MEMORY.md\n')
-          process.stdout.write(`  removed ${countNoun(pruneResult.removedDead.length, 'dead-link entry', 'dead-link entries')}\n`)
-          process.stdout.write(`  removed ${countNoun(pruneResult.removedDup.length, 'duplicate entry', 'duplicate entries')}\n`)
-          process.stdout.write(`  kept ${countNoun(pruneResult.kept, 'entry', 'entries')}\n`)
-          process.stdout.write(`  ${pruneResult.tokensSaved} tok saved\n`)
-        } else {
-          process.stdout.write(
-            `[--fix] ${applyResult.dryRun ? 'Dry run' : 'Skipped'} -- MEMORY.md not written. Re-run with --yes to apply without prompting.\n`,
-          )
-        }
-      }
-    }
-  }
+  if (opts.fix === true) printFixReport(await applyFix(result.memory_md_path, opts))
 }

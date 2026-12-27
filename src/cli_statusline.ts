@@ -6,7 +6,7 @@ import { colorStdout, stripAnsiEscapes, fg, RESET, C } from './render/ansi.js'
 import { dataDir } from './constants.js'
 import { getDirtyPathsFor } from './dirty_queue.js'
 import { summarize } from './stats.js'
-import { displaySafeJson } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 
 /** Stdin read timeout for statusline specifically. Claude Code refreshes the status line at most every ~300ms, so this needs to resolve fast on the "no payload arrives" path -- relay.ts's 5s default (tuned for a one-shot hook dispatch) would make a statusline with no stdin visibly hang the UI for up to 5 seconds on every refresh. */
 const STDIN_TIMEOUT_MS = 1500
@@ -104,8 +104,8 @@ export function buildStatuslineData(payload: StatuslinePayload): StatuslineData 
 export function renderStatusline(data: StatuslineData): string {
   const wrap = (text: string, rgb: readonly [number, number, number]): string => `${fg(rgb[0], rgb[1], rgb[2])}${text}${RESET}`
 
-  const segments: string[] = [wrap(data.project, C.TEXT_BRIGHT)]
-  if (data.model !== null) segments.push(wrap(data.model, C.BLUE))
+  const segments: string[] = [wrap(displaySafeText(data.project), C.TEXT_BRIGHT)]
+  if (data.model !== null) segments.push(wrap(displaySafeText(data.model), C.BLUE))
   if (data.contextPct !== null) segments.push(wrap(`ctx ${Math.round(data.contextPct)}%`, C.TEAL))
   if (data.indexPending !== null) {
     segments.push(

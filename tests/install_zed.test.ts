@@ -246,6 +246,17 @@ describe('checkZed doctor report', () => {
     expect(result?.status).toBe('warn')
     expect(result?.message).toContain('does')
   })
+
+  it('reads paths only from the line that starts the program, not from other quoted text', () => {
+    // HAND-DERIVED: a shim whose program path exists but which also quotes text that is no path (a comment, an echo).
+    installZed()
+    const lines = fs.readFileSync(zedShimPath(), 'utf8').split(/\r?\n/)
+    const at = lines.findIndex((l) => /^\s*(?:exec\s+)?"/.test(l))
+    const quoted = '# started by "not a path at all"'
+    lines.splice(at, 0, process.platform === 'win32' ? `rem ${quoted}` : quoted)
+    fs.writeFileSync(zedShimPath(), lines.join('\n'))
+    expect(checkZed(zedSettingsPath())?.status).toBe('ok')
+  })
 })
 
 describe('Zed install refuses to clobber a foreign token-goat entry', () => {

@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { summarize, type StatsSummary } from './stats.js'
 import { renderStats, renderShortStats } from './stats_report.js'
-import { renderHookLatencyStats } from './hook_latency.js'
+import { hookLatencyBreakdown, renderHookLatencyStats } from './hook_latency.js'
 import { readLockHolderSummary, scanWriteMarks } from './db_write_marks.js'
 import { queryProcessStartTime } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
@@ -12,7 +12,7 @@ import { getSessionFiles } from './session.js'
 import { listSiblingSessionStates, readSessionStateFile } from './session_store.js'
 import { ensureNewline } from './util.js'
 import { colorStdout, stripAnsiEscapes } from './render/ansi.js'
-import { displaySafeJson } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -36,7 +36,7 @@ function formatTopFiles(ranked: Array<{ path: string; count: number }>, heading:
   const lines = [heading]
   for (const { path: filePath, count } of ranked) {
     const basename = path.basename(filePath)
-    lines.push(`  ${count.toString().padStart(3)}x  ${basename}  (${filePath})`)
+    lines.push(`  ${count.toString().padStart(3)}x  ${displaySafeText(basename)}  (${displaySafeText(filePath)})`)
   }
   return lines.join('\n')
 }
@@ -195,6 +195,11 @@ export function runStats(opts: StatsOptions = {}): void {
   // Scan before any holder is read, the --hooks view included: a reused pid's marker goes first.
   const lock_holder_marks = scanWriteMarks(opts.homeDir, queryProcessStartTime)
   if (opts.hooks === true) {
+    if (opts.json === true) {
+      const hook_latency = hookLatencyBreakdown(undefined, opts.homeDir, undefined, opts.windowDays)
+      process.stdout.write(displaySafeJson({ hook_latency, lock_holder_marks }, 0) + '\n')
+      return
+    }
     renderHookLatencyStats(undefined, opts.homeDir, opts.windowDays)
     return
   }

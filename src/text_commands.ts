@@ -318,7 +318,7 @@ const KNOWN_LOCK_BASENAMES = new Set(['package-lock.json', 'yarn.lock', 'pnpm-lo
 // Userinfo in a package address (`git+https://user:token@host/...`) is a credential; a bare `git@` ssh user is not.
 const ADDRESS_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!git@)[^\s/@]+@/gi
 
-function hideAddressCredentials(text: string): string {
+export function hideAddressCredentials(text: string): string {
   return text.replace(ADDRESS_USERINFO_RE, (_m, scheme: string) => `${scheme}[redacted]@`)
 }
 
@@ -431,8 +431,8 @@ function cmdLockdepsPackage(lockfile: string, format: string, deps: DepEntry[], 
 
   const graph = format === 'npm' ? buildNpmEdges(fs.readFileSync(lockfile, 'utf8')) : null
   const graphAvailable = graph !== null
-  const dependsOn = graph !== null ? [...(graph.edges.get(query) ?? [])].sort() : []
-  const dependedOnBy = graph !== null ? findReverseDirectDeps(query, graph.edges, graph.directNames) : []
+  const dependsOn = graph !== null ? [...(graph.edges.get(query) ?? [])].sort().map(hideAddressCredentials) : []
+  const dependedOnBy = graph !== null ? findReverseDirectDeps(query, graph.edges, graph.directNames).map(hideAddressCredentials) : []
 
   if (json) {
     process.stdout.write(

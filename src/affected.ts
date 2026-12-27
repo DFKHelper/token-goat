@@ -2,7 +2,7 @@
 import * as path from 'node:path'
 
 import { buildImportGraph, formatUntraced } from './import_graph.js'
-import { normalizePath, toDisplayPath, displaySafeJson } from './paths.js'
+import { normalizePath, toDisplayPath, displaySafeJson, displaySafeText } from './paths.js'
 import { findProject } from './project.js'
 import { compileGuardedRegex } from './regex_guard.js'
 import { countNoun, foldPath, isTestFile } from './util.js'
@@ -69,7 +69,8 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
 
   for (const raw of opts.files) {
     const abs = normalizePath(path.resolve(cwd, raw))
-    const tracked = trackedByFolded.get(foldPath(abs))
+    // A name from `git diff --name-only` is relative to the project root, which is not the current folder when run from a subfolder.
+    const tracked = trackedByFolded.get(foldPath(abs)) ?? trackedByFolded.get(foldPath(normalizePath(path.resolve(root, raw))))
     if (tracked === undefined) {
       unknownSeeds.push(raw)
       continue
@@ -146,7 +147,7 @@ export function runAffected(opts: AffectedOptions): number {
 
   // --quiet is for `... | xargs vitest run`, so stdout carries paths and nothing else. The disclosures still print, on stderr, because a silently-short list is the failure this command exists to avoid and suppressing them would hand a caller a confident wrong answer.
   if (opts.quiet === true) {
-    for (const f of result.testFiles) emit(f)
+    for (const f of result.testFiles) emit(displaySafeText(f))
   } else if (result.testFiles.length === 0) {
     // Two different empty answers, and conflating them is the failure this command exists to prevent. "No test files import 0 changed files" is what the shared phrasing produced when every seed was untracked -- a sentence that reads like a searched-and-found-nothing result when in fact nothing was searched at all.
     const traced = opts.files.length - result.unknownSeeds.length
@@ -157,11 +158,11 @@ export function runAffected(opts: AffectedOptions): number {
     }
   } else {
     emit(`${countNoun(result.testFiles.length, 'affected test file')} (${countNoun(result.reachedCount, 'file')} reached within ${countNoun(result.depth, 'hop')}):`)
-    for (const f of result.testFiles) emit(`  ${f}`)
+    for (const f of result.testFiles) emit(`  ${displaySafeText(f)}`)
   }
 
   if (result.unknownSeeds.length > 0) {
-    emitErr(`Not tracked in this project, so nothing was traced from ${result.unknownSeeds.length === 1 ? 'it' : 'them'}: ${result.unknownSeeds.join(', ')}`)
+    emitErr(`Not tracked in this project, so nothing was traced from ${result.unknownSeeds.length === 1 ? 'it' : 'them'}: ${result.unknownSeeds.map(displaySafeText).join(', ')}`)
   }
   if (result.notTraced !== undefined) emitErr(result.notTraced)
   if (result.depthLimited) {

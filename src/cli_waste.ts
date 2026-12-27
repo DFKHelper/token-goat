@@ -19,7 +19,7 @@ import { copilotCliMcpToolsDir } from './copilot_home.js'
 import { countNoun } from './util.js'
 import { formatBytes, formatTokenEstimate } from './resident_context.js'
 import { estimateTokensFromLength } from './overflow_guard.js'
-import { displaySafeJson } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 import { writeCommandFailure } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -36,8 +36,8 @@ export interface WasteCommandOptions {
 function printCopilotReport(report: CopilotWasteReport): void {
   const w = (text: string) => { process.stdout.write(text) }
   w('\n# token-goat waste (Copilot CLI)\n')
-  w(`Session: ${report.sessionId}\n`)
-  w(`  ${report.sessionPath}\n`)
+  w(`Session: ${displaySafeText(report.sessionId)}\n`)
+  w(`  ${displaySafeText(report.sessionPath)}\n`)
 
   w('\n## Per-request fixed overhead (Copilot\'s own token counts)\n')
   if (report.tokens === null) {
@@ -78,7 +78,7 @@ function printCopilotReport(report: CopilotWasteReport): void {
     w('  there yet, which is also what a Copilot that has never connected one looks like.\n')
   } else if (mcp.servers.length === 0) {
     if (mcp.disabledServers !== undefined && mcp.disabledServers.length > 0) {
-      w(`  Cache holds ${countNoun(mcp.disabledServers.length, 'server')}, but all are disabled in settings (${mcp.disabledServers.join(', ')}).\n`)
+      w(`  Cache holds ${countNoun(mcp.disabledServers.length, 'server')}, but all are disabled in settings (${displaySafeText(mcp.disabledServers.join(', '))}).\n`)
       w('  None are contributing to active tool-definition overhead.\n')
     } else {
       w('  Cache is present but holds no servers, so none of the tool-definition budget\n')
@@ -89,11 +89,11 @@ function printCopilotReport(report: CopilotWasteReport): void {
     for (const server of mcp.servers) {
       const tokens = server.estimatedTokens.toLocaleString()
       const calls = report.mcpCalls === null ? '' : `, ${countNoun(report.mcpCalls[server.serverName] ?? 0, 'call')} this session`
-      w(`  ${server.serverName}: ${countNoun(server.toolCount, 'tool')}, `)
+      w(`  ${displaySafeText(server.serverName)}: ${countNoun(server.toolCount, 'tool')}, `)
       w(`${formatBytes(server.definitionBytes)}, ~${tokens} tok${calls}\n`)
     }
     if (mcp.disabledServers !== undefined && mcp.disabledServers.length > 0) {
-      w(`  Disabled in settings: ${mcp.disabledServers.join(', ')} (omitted from active overhead).\n`)
+      w(`  Disabled in settings: ${displaySafeText(mcp.disabledServers.join(', '))} (omitted from active overhead).\n`)
     }
     const mcpTokens = mcp.servers.reduce((sum, server) => sum + server.estimatedTokens, 0)
     w(`  ~${mcpTokens.toLocaleString()} tok estimated across `)
@@ -128,7 +128,7 @@ function printCopilotReport(report: CopilotWasteReport): void {
   } else {
     for (const block of report.blocks) {
       const pct = block.bytes > 0 ? ((block.repeatBytes / block.bytes) * 100).toFixed(1) : '0.0'
-      w(`  ${block.kind}: ${countNoun(block.count, 'injection')}, ${formatBytes(block.bytes)}`)
+      w(`  ${displaySafeText(block.kind)}: ${countNoun(block.count, 'injection')}, ${formatBytes(block.bytes)}`)
       w(block.repeatBytes > 0 ? `, ${formatBytes(block.repeatBytes)} re-sent verbatim (${pct}%)\n` : '\n')
     }
   }
@@ -138,7 +138,7 @@ function printCopilotReport(report: CopilotWasteReport): void {
     w(`  ${countNoun(report.compactions.length, 'compaction')} recorded this session\n`)
   } else {
     for (const c of report.compactions) {
-      w(`  ${c.trigger}: summary ${formatBytes(c.summaryBytes)}, ${c.preTokens.toLocaleString()} -> ${c.postTokens.toLocaleString()} tok\n`)
+      w(`  ${displaySafeText(c.trigger)}: summary ${formatBytes(c.summaryBytes)}, ${c.preTokens.toLocaleString()} -> ${c.postTokens.toLocaleString()} tok\n`)
     }
   }
 
@@ -151,7 +151,7 @@ function printReport(report: WasteReport): void {
   const w = (text: string) => { process.stdout.write(text) }
 
   w('\n# token-goat waste\n')
-  w(`Transcript: ${report.transcriptPath}\n`)
+  w(`Transcript: ${displaySafeText(report.transcriptPath)}\n`)
   const skipped = `${report.unparseableLines} of ${countNoun(report.transcriptLines, 'transcript line')} could not be parsed`
   if (report.totalTokens === null) {
     w(`Total tokens: unknown (${skipped}; every figure below is empty because nothing was read)\n`)
@@ -164,7 +164,7 @@ function printReport(report: WasteReport): void {
     w('  none\n')
   } else {
     for (const { key, tokens } of report.tokensByTool) {
-      w(`  ${key}: ${tokens} tok\n`)
+      w(`  ${displaySafeText(key)}: ${tokens} tok\n`)
     }
   }
 
@@ -173,7 +173,7 @@ function printReport(report: WasteReport): void {
     w('  none\n')
   } else {
     for (const call of report.topCalls) {
-      w(`  [${call.tokens} tok] ${call.name}: ${call.summary}\n`)
+      w(`  [${call.tokens} tok] ${displaySafeText(call.name)}: ${displaySafeText(call.summary)}\n`)
     }
   }
 
@@ -182,7 +182,7 @@ function printReport(report: WasteReport): void {
     w('  none\n')
   } else {
     for (const f of report.neverTouchedAgain) {
-      w(`  ${f.filePath}: ${f.tokens} tok, never referenced again\n`)
+      w(`  ${displaySafeText(f.filePath)}: ${f.tokens} tok, never referenced again\n`)
     }
   }
 
@@ -213,7 +213,7 @@ function printResidentContext(resident: WasteReport['residentContext'], w: (text
   } else {
     w(`  Total injected: ${formatBytes(resident.totalAttachmentBytes)} across ${countNoun(resident.attachmentClasses.length, 'class', 'classes')}\n`)
     for (const c of resident.attachmentClasses.slice(0, 8)) {
-      w(`  ${c.type}: ${countNoun(c.count, 'injection')}, ${formatBytes(c.bytes)}\n`)
+      w(`  ${displaySafeText(c.type)}: ${countNoun(c.count, 'injection')}, ${formatBytes(c.bytes)}\n`)
     }
   }
 
@@ -230,7 +230,7 @@ function printResidentContext(resident: WasteReport['residentContext'], w: (text
     w('\n## Skill bodies injected more than once\n')
     w('  Slash expansion and the Skill tool both send the whole body every time; no hook sees either.\n')
     for (const s of resident.repeatedSkillBodies.slice(0, 8)) {
-      w(`  ${s.skill}: ${countNoun(s.count, 'injection')}, ${formatBytes(s.bytes)} (~${formatTokenEstimate(estimateTokensFromLength(s.bytes))} tok est)\n`)
+      w(`  ${displaySafeText(s.skill)}: ${countNoun(s.count, 'injection')}, ${formatBytes(s.bytes)} (~${formatTokenEstimate(estimateTokensFromLength(s.bytes))} tok est)\n`)
     }
   }
 

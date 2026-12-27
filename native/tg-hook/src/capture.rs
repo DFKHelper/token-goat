@@ -130,6 +130,22 @@ fn judge(code: Option<i32>, held: &[u8], held_err: &[u8], empty_ok: bool) -> Res
     Ok(code)
 }
 
+/// Judges a finished route for `harness` and `event`: [`judge`], except that Claude Code's compaction event may answer in plain text.
+fn judge_for(harness: &str, event: &str, code: Option<i32>, held: &[u8], held_err: &[u8]) -> Result<i32, Failure> {
+    let verdict = judge(code, held, held_err, out::safe_answer(harness, event).is_empty());
+    // Claude Code hands this event's raw stdout to the summarizer, so the session manifest is text, not JSON.
+    match verdict {
+        Err(Failure::Output("not JSON")) if code == Some(0) && harness == "claudecode" && is_compaction_event(event) => Ok(0),
+        other => other,
+    }
+}
+
+/// Whether `event` is the compaction event, in either spelling: `pre_compact` as the installer writes it, or Claude Code's own `PreCompact`.
+fn is_compaction_event(event: &str) -> bool {
+    let folded: String = event.chars().filter(|c| !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).collect();
+    folded == "precompact"
+}
+
 /// The most stderr a route's block message may carry through.
 const STDERR_CAP: u64 = 64 * 1024;
 
@@ -411,7 +427,6 @@ fn exec_traced(
     };
     // The route ended by itself, so what it started (the hook server) is left running; a failed release changes no answer.
     route.settle();
-    let empty_ok = out::safe_answer(harness, event).is_empty();
     // Only a served route (exit 0 or a deliberate 2) passes stderr on; the wait ends with the pipe or the deadline.
     let held_err = if matches!(status.code(), Some(0 | 2)) {
         err_rx.recv_timeout(left(end)).unwrap_or_default()
@@ -420,7 +435,7 @@ fn exec_traced(
     };
     trace.status = Some(status.code());
     trace.stderr_bytes = Some(held_err.len());
-    let code = judge(status.code(), &held, &held_err, empty_ok)?;
+    let code = judge_for(harness, event, status.code(), &held, &held_err)?;
     out::emit(&String::from_utf8_lossy(&held));
     forward_stderr(held_err, left(end));
     Ok(Outcome { code })
@@ -1221,6 +1236,24 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(gone, "kill_and_reap returned with pid {pid} still alive");
+    }
+
+    /// FORMAT-DERIVED: Claude Code reads a PreCompact hook's raw stdout as the summarizer's instructions (src/hook_selftest.ts validAnswer), and install.ts spells the event `pre_compact`.
+    #[test]
+    fn claude_codes_compaction_event_passes_plain_text_on_exit_0_and_nothing_else_does() {
+        let manifest = b"When summarizing this session, keep the file paths below exactly as written.";
+        for event in ["pre_compact", "PreCompact"] {
+            assert_eq!(judge_for("claudecode", event, Some(0), manifest, b"").unwrap(), 0, "{event}: the manifest text must pass on exit 0");
+            assert!(matches!(judge_for("claudecode", event, Some(2), manifest, b""), Err(Failure::Output("not JSON"))), "{event}: plain text must not pass on exit 2");
+            assert!(matches!(judge_for("claudecode", event, Some(1), manifest, b""), Err(Failure::Exit(1))), "{event}: plain text must not pass on exit 1");
+        }
+        for (harness, event) in
+            [("claudecode", "pre_tool_use"), ("claudecode", "session_start"), ("codex", "pre_compact"), ("copilot_cli", "preCompact"), ("kimi", "pre_compact"), ("grok", "pre_compact")]
+        {
+            assert!(matches!(judge_for(harness, event, Some(0), manifest, b""), Err(Failure::Output("not JSON"))), "{harness} {event}: plain text must keep failing the JSON rule");
+        }
+        assert_eq!(judge_for("claudecode", "pre_compact", Some(0), b"{}", b"").unwrap(), 0, "a JSON answer still passes");
+        assert!(matches!(judge_for("claudecode", "pre_compact", Some(0), b"", b""), Err(Failure::Output("empty"))), "an empty answer still fails where the safe answer is not empty");
     }
 
     #[test]

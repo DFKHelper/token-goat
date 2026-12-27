@@ -6,6 +6,7 @@ import { extraFileArgsNote } from './read_spec.js'
 import { out, outWithPayload, err, CliError } from './cli.js'
 import { commandFailureJson, formatCommandError, formatFailedResultText } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
+import { unquoteGitPath } from './read_git.js'
 
 export function readStdinPaths(): string[] {
   if (process.stdin.isTTY) {
@@ -17,7 +18,11 @@ export function readStdinPaths(): string[] {
   } catch (e) {
     throw new CliError(`could not read the file list from stdin: ${extractErrorMessage(e)}`)
   }
-  return raw.split('\n').map((line) => line.trim()).filter((line) => line !== '')
+  return raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+    .map((line) => (line.length > 1 && line.startsWith('"') && line.endsWith('"') ? unquoteGitPath(line.slice(1, -1)) : line))
 }
 
 export function runExit(fn: () => number): void {

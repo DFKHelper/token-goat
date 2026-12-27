@@ -426,10 +426,12 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
       windowsHide: true,
       env: { ...process.env, TG_SKIP_UPGRADE_IN_REPAIR: '1' },
     })
+    const repairCode = repair.status ?? 'unknown'
     if (repair.status !== 0) {
-      console.error(`token-goat: the new version installed and synced hooks, but \`token-goat doctor --repair\` exited ${repair.status ?? 'unknown'}. Run \`token-goat doctor --repair\` to finish.`)
+      const lead = syncFailure === null ? 'the new version installed and synced hooks' : 'the new version installed, but hooks were not synced'
+      console.error(`token-goat: ${lead}, and \`token-goat doctor --repair\` exited ${repairCode}. Run \`token-goat doctor --repair\` to finish.`)
     }
-    if (syncFailure !== null) return { ok: false, message: syncFailure }
+    if (syncFailure !== null) return { ok: false, message: repair.status === 0 ? syncFailure : `${syncFailure} \`token-goat doctor --repair\` also exited ${repairCode}; run it too.` }
     return { ok: true }
   }
   try {

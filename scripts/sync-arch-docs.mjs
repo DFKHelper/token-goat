@@ -93,7 +93,7 @@ function plan(config, source) {
 }
 
 /** What `--check` found, in the skill's order: undocumented, obsolete, stale, layer-order violations, static cycles, then a layout-only difference; `notes` are the curated-role warnings and `sideEffects` is informational. */
-function report(p) {
+function report(p, config) {
   const unmapped = [...p.rows.keys()].filter((key) => !p.documented.has(key)).sort(byteCompare)
   const stale = [...p.rows.keys()]
     .filter((key) => {
@@ -102,10 +102,19 @@ function report(p) {
       return had !== undefined && (had.layer !== row.layer || had.role !== row.role || had.exports !== row.exports)
     })
     .sort(byteCompare)
-  const { sideEffects, layerViolations, staticCycles } = analyzeArchitecture(p.rows, p.texts)
-  const rowDrift = unmapped.length + p.obsolete.length + stale.length + layerViolations.length + staticCycles.length > 0
+  const found = analyzeArchitecture(p.rows, p.texts)
+  const { sideEffects } = found
+  const knownCycleKeys = new Set(config.knownCycles.map((members) => members.join('\n')))
+  const knownBreakKeys = new Set(config.knownLayerBreaks.map((pair) => pair.join('\n')))
+  const staticCycles = found.staticCycles.filter((cycle) => !knownCycleKeys.has(cycle.join('\n')))
+  const layerViolations = found.layerViolations.filter((v) => !knownBreakKeys.has(`${v.source}\n${v.target}`))
+  const seenCycles = new Set(found.staticCycles.map((cycle) => cycle.join('\n')))
+  const seenBreaks = new Set(found.layerViolations.map((v) => `${v.source}\n${v.target}`))
+  const goneCycles = config.knownCycles.filter((members) => !seenCycles.has(members.join('\n')))
+  const goneBreaks = config.knownLayerBreaks.filter((pair) => !seenBreaks.has(pair.join('\n')))
+  const rowDrift = unmapped.length + p.obsolete.length + stale.length + layerViolations.length + staticCycles.length + goneCycles.length + goneBreaks.length > 0
   const layoutDrift = !rowDrift && p.generatedInner !== currentInner(p.docText, p.markers)
-  return { unmapped, obsolete: p.obsolete, stale, layerViolations, staticCycles, sideEffects, layoutDrift, notes: p.notes, drift: rowDrift || layoutDrift }
+  return { unmapped, obsolete: p.obsolete, stale, layerViolations, staticCycles, goneCycles, goneBreaks, sideEffects, layoutDrift, notes: p.notes, drift: rowDrift || layoutDrift }
 }
 
 function findingLines(r, doc) {
@@ -115,6 +124,8 @@ function findingLines(r, doc) {
     ...r.stale.map((key) => `error: ${key}: stale entry, run --write`),
     ...r.layerViolations.map((v) => `error: ${v.source}: dependency on ${v.target} violates layer order (${v.source_layer} -> ${v.target_layer})`),
     ...r.staticCycles.map((cycle) => `error: static dependency cycle: ${cycle.join(', ')}`),
+    ...r.goneCycles.map((cycle) => `error: known static dependency cycle is gone, remove it from knownCycles: ${cycle.join(', ')}`),
+    ...r.goneBreaks.map(([source, target]) => `error: known layer break is gone, remove it from knownLayerBreaks: ${source} -> ${target}`),
     ...(r.layoutDrift ? [`error: ${doc}: table layout differs from generated output, run --write`] : []),
     ...r.notes.map((note) => `warning: ${note}`),
   ]
@@ -124,6 +135,8 @@ function findingLines(r, doc) {
 function jsonReport(r) {
   return JSON.stringify({
     curated_at_risk: r.notes,
+    ...(r.goneCycles.length > 0 ? { known_cycles_gone: r.goneCycles } : {}),
+    ...(r.goneBreaks.length > 0 ? { known_layer_breaks_gone: r.goneBreaks } : {}),
     layer_violations: r.layerViolations,
     layout_drift: r.layoutDrift,
     obsolete: r.obsolete,
@@ -213,7 +226,7 @@ export function runCli(argv, { cwd = process.cwd(), stderr = (line) => process.s
     const docTarget = args.staged ? null : resolveDocTarget(root, config.doc)
     const p = plan(config, source)
     if (args.mode === 'check') {
-      const r = report(p)
+      const r = report(p, config)
       if (args.format === 'json') stdout(jsonReport(r))
       else for (const line of findingLines(r, config.doc)) stderr(line)
       return r.drift ? 1 : 0

@@ -24,7 +24,7 @@ import {
   parseOpenApiSpec,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactReadJson, redactReadTree } from './fence_cap.js'
+import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactReadJson, redactReadTree, redactResultByColumn } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
@@ -83,13 +83,13 @@ export function runCsvQuery(opts: CsvQueryCliOptions): number {
 
   try {
     const wheres = parseWhereSpecs(opts.where)
-    const result = queryCsv(text, {
+    const result = redactResultByColumn(queryCsv(text, {
       ...(columns !== undefined ? { columns } : {}),
       ...(wheres !== undefined ? { wheres } : {}),
       ...(head !== undefined ? { head } : {}),
       ...(opts.delimiter !== undefined ? { delimiter: opts.delimiter } : {}),
       ...(opts.noHeader === true ? { noHeader: true } : {}),
-    })
+    }))
     if (result.header.length === 0) {
       emit(`No data rows found in ${displaySafeText(opts.file)}`)
       return 0
@@ -426,7 +426,12 @@ export function parseYamlDocument(text: string): unknown {
 
 /** The same document with every scalar kept as the text it was written as (`2.0` stays `2.0`, `~` stays `~`), for printing one value back the way the file spells it. */
 export function parseYamlDocumentAsWritten(text: string): unknown {
-  return loadYamlDocument(text, { schema: FAILSAFE_SCHEMA })
+  try {
+    return loadYamlDocument(text, { schema: FAILSAFE_SCHEMA })
+  } catch {
+    // The as-written load rejects a type tag (`!!int "8080"`); the typed load keeps the values, and a file that is not YAML still throws from it.
+    return loadYamlDocument(text)
+  }
 }
 
 function loadYamlDocument(text: string, options?: LoadOptions): unknown {
@@ -443,7 +448,12 @@ function selectYamlDocuments(docs: unknown[]): unknown {
 /** Like `parseYamlDocument`, but an integer too large for a JS number keeps the digits the file wrote. */
 export function parseYamlDocumentKeepingIntegers(text: string): unknown {
   const plain = loadAllYaml(text).map((doc) => resolveYamlMergeKeys(doc))
-  const written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+  let written: unknown[] = []
+  try {
+    written = loadAllYaml(text, { schema: FAILSAFE_SCHEMA }).map((doc) => resolveYamlMergeKeys(doc))
+  } catch {
+    // The as-written load rejects a type tag, so the first load's values stand and no large integer keeps its digits.
+  }
   return selectYamlDocuments(plain.map((doc, i) => keepYamlLargeIntegers(doc, written[i], new WeakSet<object>())))
 }
 
@@ -1004,7 +1014,7 @@ export function runOpenApiOutline(opts: OpenApiOutlineCliOptions): number {
   if (operations === null) return 1
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = displaySafeJson(operations, 0)
+    const jsonText = redactReadJson(operations, 0)
     emit(jsonText)
     recordReadStat('openapi_outline', fullSourceBytes, jsonText, opts.file)
   } else {
@@ -1037,7 +1047,7 @@ export function runOpenApiOp(opts: OpenApiOpCliOptions): number {
 
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
-    const jsonText = displaySafeJson(match, 0)
+    const jsonText = redactReadJson(match, 0)
     emit(jsonText)
     recordReadStat('openapi_op', fullSourceBytes, jsonText, opts.operation)
   } else {

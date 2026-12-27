@@ -45,6 +45,11 @@ function resolveImport(sourceKey, spec, keys, sortedKeys) {
     if (keys.has(resolved)) return resolved
     for (const ext of RESOLVE_EXTENSIONS) if (keys.has(`${resolved}${ext}`)) return `${resolved}${ext}`
     if (keys.has(`${resolved}/index.ts`)) return `${resolved}/index.ts`
+    const written = /\.(?:m|c)?jsx?$/.exec(resolved)
+    if (written) {
+      const stem = resolved.slice(0, written.index)
+      for (const ext of written[0].endsWith('x') ? ['.tsx', '.ts'] : ['.ts', '.tsx']) if (keys.has(`${stem}${ext}`)) return `${stem}${ext}`
+    }
   }
   return sortedKeys.find((key) => key === slashSpec || key.endsWith(`/${slashSpec}`))
 }

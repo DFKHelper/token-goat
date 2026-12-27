@@ -66,6 +66,7 @@ const COMMAND_PATTERNS: Record<string, RegExp> = {
   gitPush: /^\s*git\s+push\b/i,
   lintCommand: /^\s*(?:(?:npx\s+)?eslint|(?:uv\s+run\s+)?ruff)\b/i,
   npmRunScript: /^\s*npm\s+run(?:-script)?\b/i,
+  sourceStateTool: /^\s*(?:(?:npx\s+)?prettier\b|node\s+(?:\.\/)?scripts\/)/i,
   catCommand: /^\s*cat\b/i,
 }
 
@@ -335,9 +336,9 @@ function outputIdFromCommandHash(commandKey: string, output: string): string {
   return shortFingerprint(`${commandKey}\x00${output}`)
 }
 
-/** Whether `command`'s output depends on the working-tree state the git fingerprint records: git-mutable and push commands, test runners, linters, builds, dev servers and `npm run <script>`. */
+/** Whether `command`'s output depends on the working-tree state the git fingerprint records: git-mutable and push commands, test runners, linters, builds, dev servers, `npm run <script>`, prettier and `node scripts/<file>` of the project. */
 function dependsOnSourceState(command: string): boolean {
-  return isGitMutableCommand(command) || isGitPushCommand(command) || isTestRunnerCommand(command) || isLintCommand(command) || isBuildCommand(command) || isDevServerCommand(command) || isNpmRunScriptCommand(command)
+  return isGitMutableCommand(command) || isGitPushCommand(command) || isTestRunnerCommand(command) || isLintCommand(command) || isBuildCommand(command) || isDevServerCommand(command) || isNpmRunScriptCommand(command) || isCommandOfType(command, 'sourceStateTool')
 }
 
 /** Compute current git/dir/lockfile/file state fingerprints for `command` run in `cwd`. Stored on a {@link BashOutputEntry} at write time (`storeBashOutput`) and recomputed at cache-recall time ({@link isBashEntryStale}) so a cached entry whose underlying source state has since changed is not served as if it were still fresh. - `git`: git-mutable commands (`git diff`/`git status`), `git push`, and any command whose output depends on the whole working tree -- test runners (the {@link isTestRunnerCommand} the failing-test advisory in hooks_bash_post.ts stores a run under, bare `npm test`/`yarn test`/`pnpm test` included), linters (eslint/ruff), the dev servers and bundlers the monitoring list recalls ({@link isDevServerCommand}), and `npm run <script>` -- since {@link gitStateFingerprintSync} already captures staged/unstaged/untracked changes anywhere in the tree. - `dir`: directory-listing commands, scoped to the listed directory's entry-name listing. - `lockfile`: dependency-list/install/audit/outdated commands, scoped to the resolved lockfile's content. - `file`: `cat <file>`, scoped to that one file's mtime + size. */

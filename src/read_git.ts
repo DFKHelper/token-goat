@@ -11,7 +11,7 @@ import { parseSymbolsAsIndexed } from './parser.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { emitGuarded, guardJsonRows, guardText, healStaleIndex, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
-import { dropDeniedRows, noteOmitted, readDenial } from './read_deny.js'
+import { dropDeniedRows, noteOmitted, noteUnsearchedDenied, ReadDeniedError, readDenial } from './read_deny.js'
 import { type GitResult } from './types.js'
 import { parseColonLineRange, parseCrossFileMultiSpec, parseReadSpec, resolveProjectConfinement, resolveSymbolSpecOrEmitError } from './read_spec.js'
 import { trimBlankLines } from './read_suggest.js'
@@ -68,8 +68,18 @@ export function runConflicts(opts: ConflictsCliOptions): number {
   const contextLines = opts.context !== undefined ? opts.context : 3
   const results: ReturnType<typeof parseConflicts>[] = []
   let unreadable = 0
+  let deniedSkipped = 0
+  const namedFile = opts.path !== undefined && files.length === 1 && files[0] === path.resolve(opts.path)
   for (const f of files) {
-    const text = readFileText(f)
+    let text: string | null
+    try {
+      text = readFileText(f)
+    } catch (err) {
+      // A denied file met in a folder walk is skipped and counted; a file the user named is still refused.
+      if (!(err instanceof ReadDeniedError) || namedFile) throw err
+      deniedSkipped++
+      continue
+    }
     if (text === null) {
       // A file named on the command line that cannot be read is an error, not "no conflicts"; in a tree it is counted and said so below.
       if (opts.path !== undefined && files.length === 1 && files[0] === path.resolve(opts.path)) {
@@ -83,6 +93,7 @@ export function runConflicts(opts: ConflictsCliOptions): number {
     if (parsed.regions.length > 0 || parsed.warnings.length > 0) results.push(parsed)
   }
 
+  noteUnsearchedDenied(deniedSkipped)
   if (unreadable > 0) emitErr(`${countNoun(unreadable, 'file')} could not be read and ${unreadable === 1 ? 'was' : 'were'} skipped.`)
   const fullSourceBytes = sumFileSizes(files)
   const detail = opts.path ?? '.'
@@ -115,7 +126,7 @@ function hunkHeaderRange(m: RegExpExecArray): { start: number; end: number } {
 const C_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
 
 // Decodes the C-style quoting git puts around a path with a quote, backslash, control character or (under core.quotePath) non-ASCII byte: `\"`, `\\`, `\t`, `\n` and so on, plus `\ooo` octal bytes that together form UTF-8.
-function unquoteGitPath(quoted: string): string {
+export function unquoteGitPath(quoted: string): string {
   const bytes: number[] = []
   for (let i = 0; i < quoted.length; i++) {
     const ch = quoted.charAt(i)
@@ -779,7 +790,17 @@ export function runDiff(opts: DiffOptions): number {
     return 1
   }
 
+  const emptyHunksJson = (lineStart: number, lineEnd: number): number => {
+    emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart, lineEnd, hunks: [], truncated: false, totalCount: 0 }))
+    return 0
+  }
+
   if (diffResult.stdout.trim() === '') {
+    if (opts.json === true) {
+      const emptySpan = diffSpan(match, opts.ref, cwd)
+      if ('error' in emptySpan) return reportCommandError(emptySpan.error)
+      return emptyHunksJson(emptySpan.lineStart, emptySpan.lineEnd)
+    }
     emit(`No changes to ${echoedValue(match.name)} in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
@@ -791,6 +812,7 @@ export function runDiff(opts: DiffOptions): number {
   const overlapping = diffFileScoped ? hunks : hunks.filter((h) => h.start <= span.lineEnd && h.end >= span.lineStart)
 
   if (overlapping.length === 0) {
+    if (opts.json === true) return emptyHunksJson(span.lineStart, span.lineEnd)
     emit(`No changes to ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }
@@ -926,8 +948,9 @@ export function runLog(opts: LogOptions): number {
 
   const fileScoped = isVirtualIndexedPath(match.filePath)
   let span = { lineStart: match.lineStart, lineEnd: match.lineEnd }
-  if (opts.ref !== undefined && !fileScoped) {
-    const atRef = symbolLinesAtRevision(match, rangeNewSide(opts.ref) ?? opts.ref, cwd)
+  if (!fileScoped) {
+    // With no ref git reads the lines against HEAD, so the edited file's lines are mapped to HEAD first.
+    const atRef = symbolLinesAtRevision(match, opts.ref !== undefined ? rangeNewSide(opts.ref) ?? opts.ref : 'HEAD', cwd)
     if ('error' in atRef) {
       return reportCommandError(atRef.error)
     }
@@ -956,6 +979,10 @@ export function runLog(opts: LogOptions): number {
   }
 
   if (logResult.stdout.trim() === '') {
+    if (opts.json === true) {
+      emit(redactReadJson({ symbol: match.name, file: match.filePath, lineStart: span.lineStart, lineEnd: span.lineEnd, commits: [], truncated: false, totalCount: 0 }))
+      return 0
+    }
     emit(`No history for ${echoedValue(match.name)} (lines ${span.lineStart}-${span.lineEnd}) in ${echoedValue(toDisplayPath(getDisplayRoot(opts.projectRoot), match.filePath))}.`)
     return 0
   }

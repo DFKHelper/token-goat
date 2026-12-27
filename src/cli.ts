@@ -35,6 +35,7 @@ import { claimAuthorityForIndex, parserStampCurrent } from './stamp_authority.js
 import { detectLanguageOfFile } from './parser_types.js'
 import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { displaySafeText, hostPathOfTypedPath, resolveIndexPath, displaySafeJson } from './paths.js'
+import { redactReadJson } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { isUnderSystemTemp, resolveProjectRoot } from './project.js'
 import { runParallelSearch } from './search/search_cli.js'
@@ -372,6 +373,9 @@ export async function cmdIndex(
   const leftForWorker: string[] = []
   let failed = 0
   let skipped = 0
+  let unchecked = 0
+  let checkedOk = 0
+  let uncheckedReason = ''
   const failureGroups = new Map<string, { example: string; count: number }>()
   // Manual `index` runs can take minutes on a real repo with nothing printed until the very end, which looks hung on a real terminal but must stay perfectly silent for pipes/CI/hook invocations that parse stdout -- reuse _useRichStats' exact TTY/NO_COLOR/FORCE_COLOR gate so the same rule that governs rich stats output governs this progress line. Progress is written to stderr only and throttled to ~10 repaints/sec so a large repo does not hammer the terminal with one line per file.
   const showProgress = _useRichStats()
@@ -419,7 +423,18 @@ export async function cmdIndex(
       continue
     }
     // A check that could not run says nothing about the file: skip it this round, keep its rows.
-    if (verdict === 'unknown') continue
+    if (verdict === 'unknown') {
+      unchecked += 1
+      if (uncheckedReason === '') {
+        try {
+          assertReadAllowed(key, { cwd: deniedRoot, projectDir: deniedRoot })
+        } catch (e) {
+          uncheckedReason = extractErrorMessage(e)
+        }
+      }
+      continue
+    }
+    checkedOk += 1
     // Stat and clock before the hash, so a clean proof below is recorded under the mtime the hashed bytes carried and an index time no later than the hash (see readPreHashStamp).
     const stamp = readPreHashStamp(key)
     // Mirror worker.ts's makeIndexer sha gate here: a bulk `token-goat index` run previously called indexFileSync (and re-chunked/re-embedded via indexFileEmbeddings) unconditionally for every tracked file on every invocation, even ones byte-identical to what was already indexed. fingerprintFile returning null (a transient read failure/race) is treated as "not unchanged" so the file still gets a normal reindex attempt below. Parse and embed freshness are gated independently (embed_sha vs sha), matching makeIndexer, so a file whose embedding previously failed still gets re-embedded even when its parse is current. --force bypasses both freshness checks unconditionally -- e.g. after a parser.ts extraction-logic change, every already-indexed file's SHA is untouched and stale symbols/refs would otherwise never get recomputed until each file happens to be edited.
@@ -527,9 +542,15 @@ export async function cmdIndex(
         (group.count > 1 ? ` (and ${countNoun(group.count - 1, 'other file')})` : ''),
     )
   }
+  if (unchecked > 0) {
+    err(`token-goat: index: skipped ${countNoun(unchecked, 'file')} because the read rules could not be checked${uncheckedReason === '' ? '' : `: ${displaySafeText(uncheckedReason)}`}`)
+  }
+  // No file passed the rules check, so nothing here was indexed and the project must not be recorded as indexed.
+  const nothingChecked = unchecked > 0 && checkedOk === 0
+  if (nothingChecked) process.exitCode = 1
   const pruned = pruneDeletedFiles(resolveIndexPath(root), dbPath)
   // What session start and install read as "this project is indexed": the symbols this walk wrote cannot say it, because the edit hook writes symbols for single files too.
-  recordIndexedRoot(root, dbPath)
+  if (!nothingChecked) recordIndexedRoot(root, dbPath)
   out(
     `Indexed ${countNoun(indexed, 'file')} into the symbol index.` +
       `${skipped > 0 ? ` Skipped ${countNoun(skipped, 'unchanged file')}.` : ''}` +
@@ -566,7 +587,7 @@ function cmdMap(opts: { compact?: boolean; json?: boolean; cwd?: string }): void
   const map = buildProjectMap(opts.cwd ?? process.cwd(), { compact: opts.compact === true, emitsJson: opts.json === true })
   const text = formatProjectMap(map, map.compact)
   if (opts.json === true) {
-    out(displaySafeJson(map, 0))
+    out(redactReadJson(map, 0))
   } else {
     out(text)
   }
@@ -816,6 +837,52 @@ function cmdPrSlice(pr: string, slice: string, opts: { repo?: string; json?: boo
   process.exitCode = runPrSlice({ pr, slice, ...opts })
 }
 
+const WRAPPER_VERBS: ReadonlySet<string> = new Set(['compress', 'bash', 'run'])
+const WRAPPER_VALUE_FLAGS: ReadonlySet<string> = new Set(['-c', '--cmd', '--cmd-b64', '--shell', '-f', '--filter', '--timeout', '--profile', '--max-tokens', '--cap-hint-b64'])
+
+const PROGRAM_VALUE_OPTIONS: ReadonlySet<string> = new Set(['--cwd', '--notice'])
+
+/** Puts `--` before the first word of a `compress`, `bash` or `run` line, so every flag after it belongs to the wrapped command and the program parser never reads it (`compress pytest -v` printed the version and ran nothing). The wrapper's own flags before that word still apply. The verb is `argv[from]` after any `--cwd` or `--notice` of the program itself; any other line comes back unchanged. */
+export function fenceWrappedCommand(argv: readonly string[], from = 2): string[] {
+  let verbAt = from
+  while (argv[verbAt] !== undefined) {
+    const tok = argv[verbAt]!
+    if (PROGRAM_VALUE_OPTIONS.has(tok)) verbAt += 2
+    else if (/^--(cwd|notice)=/.test(tok)) verbAt += 1
+    else break
+  }
+  const verb = argv[verbAt]
+  if (verb === undefined || !WRAPPER_VERBS.has(verb)) return [...argv]
+  for (let i = verbAt + 1; i < argv.length; i++) {
+    const tok = argv[i]!
+    if (tok === '--') break
+    if (tok.length > 1 && tok.startsWith('-')) {
+      if (WRAPPER_VALUE_FLAGS.has(tok)) i++
+      continue
+    }
+    return [...argv.slice(0, i), '--', ...argv.slice(i)]
+  }
+  return [...argv]
+}
+
+const PLAIN_WORD = /^[A-Za-z0-9_./:=+-]+$/
+// Shell quoting of an argument whose own quote marks are already escaped; not echoed text, so not for the echoedValue helpers.
+const enclose = (mark: string, escaped: string): string => mark + escaped + mark
+
+/** The command line for the words of `compress a b c`: one word stays a whole command line as typed, two or more are each quoted for the shell that will run them unless they hold only plain characters (`run rm "old report.txt"` ran `rm old report.txt`). */
+function wrappedCommandLine(words: readonly string[], shell: string | undefined, native: boolean | undefined): string {
+  if (words.length < 2) return words.join(' ')
+  const powerShell = shell === 'pwsh' || shell === 'powershell'
+  const cmdExe = !powerShell && (native === true || shell === 'native') && process.platform === 'win32'
+  const quote = (w: string): string => {
+    if (PLAIN_WORD.test(w)) return w
+    if (powerShell) return enclose("'", w.replace(/'/g, "''"))
+    if (cmdExe) return enclose('"', w.replace(/"/g, '""'))
+    return enclose("'", w.replace(/'/g, "'\\''"))
+  }
+  return (powerShell ? '& ' : '') + words.map(quote).join(' ')
+}
+
 // Sets process.exitCode to the wrapped command's exit code (NOT via `guard`, which forces 0 on success — compress must propagate the real code so shell chaining still sees the original failure/success signal).
 async function cmdCompress(
   commandArgs: string[] | undefined,
@@ -846,7 +913,8 @@ async function cmdCompress(
       } else {
         command = opts.cmd
         if (Array.isArray(commandArgs) && commandArgs.length > 0) {
-          command = command ? [command, ...commandArgs].join(' ') : commandArgs.join(' ')
+          const words = wrappedCommandLine(commandArgs, opts.shell, opts.native)
+          command = command ? `${command} ${words}` : words
         }
       }
       if (!usedBase64 || !command || !/^\s*(?:token-goat|tg)\s+(?:compress|bash|run)(?:\s|$)/.test(command)) break
@@ -862,7 +930,7 @@ async function cmdCompress(
         parsedOpts = innerOpts
       })
       delete opts.cmd
-      await nested.parseAsync(shlexSplit(command).slice(1), { from: 'user' })
+      await nested.parseAsync(fenceWrappedCommand(shlexSplit(command).slice(1), 0), { from: 'user' })
       commandArgs = parsedArgs
       opts = { ...opts, ...parsedOpts } as typeof opts
     }
@@ -1219,7 +1287,7 @@ export async function run(argv: string[] = process.argv, options: { armHookWatch
   }
   setCliInvocation(argv)
   try {
-    await program.parseAsync(intent === null ? argv : intent.argv)
+    await program.parseAsync(fenceWrappedCommand(intent === null ? argv : intent.argv))
   } catch (e) {
     // Help / version requests throw with these codes and are not errors.
     const code = (e as { code?: string }).code

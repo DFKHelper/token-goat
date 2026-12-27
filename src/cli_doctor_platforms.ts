@@ -238,7 +238,9 @@ export function checkZed(settingsPath: string): DoctorResult | null {
     }
   }
   const script = fs.readFileSync(shimPath, 'utf8')
-  const referencedPaths = [...script.matchAll(/"([^"]+)"/g)].map((m) => m[1]).filter((p): p is string => typeof p === 'string' && p.length > 0)
+  // Only the line that starts the program names paths; a comment or an echo may quote any text.
+  const programLines = script.split(/\r?\n/).filter((line) => /^\s*(?:exec\s+)?"/.test(line))
+  const referencedPaths = programLines.flatMap((line) => [...line.matchAll(/"([^"]+)"/g)]).map((m) => m[1]).filter((p): p is string => typeof p === 'string' && p.length > 0)
   const stalePath = referencedPaths.find((p) => !fs.existsSync(p))
   if (stalePath !== undefined) {
     return {

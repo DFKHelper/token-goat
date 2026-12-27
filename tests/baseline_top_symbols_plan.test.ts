@@ -89,6 +89,31 @@ describe('fetchTopSymbols query plan', () => {
     expect(after).not.toContain('SpecOnlyHelper')
   })
 
+  it.each(['spec', 'app.test.d', 'app.spec.d'])('keeps this project\'s symbols when the project sits under a folder named %s', (folder) => {
+    // HAND-DERIVED: the spec folder and the .test./.spec. name patterns are rules about the path below the project root, so an ancestor folder of the checkout must not trip them.
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-top-anc-')))
+    const root = path.join(base, folder, 'proj')
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true })
+    const file = path.join(root, 'src', 'widget.ts')
+    fs.writeFileSync(file, 'export class WidgetFactory {\n  build() {\n    return 1\n  }\n}\n')
+    const dbPath = path.join(base, 'x.db')
+    indexFileSync(file, dbPath)
+    const db = getDb(dbPath)
+    const bounds = projectScopeClause('file_path').params(root)
+    const top = (): string[] => (db.prepare(buildTopSymbolsSql(root)).all(...bounds, ...bounds, 40) as Array<{ name: string }>).map((r) => r.name)
+    expect(top()).toContain('WidgetFactory')
+    // Control: the same patterns still exclude files inside the project.
+    fs.mkdirSync(path.join(root, 'spec'), { recursive: true })
+    const specFile = path.join(root, 'spec', 'helper.ts')
+    fs.writeFileSync(specFile, 'export class SpecFolderHelper {\n  run() {\n    return 2\n  }\n}\n')
+    const dotTest = path.join(root, 'src', 'thing.test.ts')
+    fs.writeFileSync(dotTest, 'export class DotTestHelper {\n  run() {\n    return 3\n  }\n}\n')
+    indexFileSync(specFile, dbPath)
+    indexFileSync(dotTest, dbPath)
+    expect(top()).not.toContain('SpecFolderHelper')
+    expect(top()).not.toContain('DotTestHelper')
+  })
+
   it('pairs the scope clause with the index whose stored expression matches it', () => {
     // The folded index stores TG_LOWER(file_path) and can only serve the case-insensitive clause; the plain index only serves the other. A mismatch would still run, just without an index.
     const folded = isCaseInsensitiveFs()

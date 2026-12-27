@@ -37,7 +37,7 @@ import { enclosingSymbol, ALL_SYMBOLS_IN_FILE_LIMIT } from './graph_commands.js'
 import { MAX_ZIP_INPUT_BYTES, ZipInputTooLargeError } from './zip_bounds.js'
 import { expandGlobs } from './cli_diagnostics.js'
 import { extractSignature } from './read_signature.js'
-import { clipLongMatchLine, GREP_MAX_LINE_CHARS } from './tool_filters/helpers.js'
+import { clipLongMatchLine, clipPlainLine, GREP_MAX_LINE_CHARS } from './tool_filters/helpers.js'
 import {
   isGhAvailable,
   isGhAuthenticated,
@@ -694,7 +694,9 @@ export function runRead(opts: ReadOptions): { text: string; code: number } {
       }
       return { text: couldNotReadError(file).message, code: 1 }
     }
-    return { text: guardText(text, 'symbol'), code: 0 }
+    const guarded = guardText(text, 'symbol')
+    if (opts.json === true) return { text: redactReadJson({ filePath: normalizePath(resolveAgainstProjectRoot(file, opts.projectRoot)), body: guarded }), code: 0 }
+    return { text: guarded, code: 0 }
   }
 
   const resolution = resolveSymbolSpec(opts.spec, opts.forceRefresh, opts.projectRoot)
@@ -1088,7 +1090,7 @@ export async function runImageMeta(file: string): Promise<ImageMeta> {
     throw new Error(`Not an image file: ${file}`)
   }
   assertReadAllowed(file)
-  const data = fs.readFileSync(file)
+  const data = readBoundedImage(file)
   const bytes = data.length
   let probe: Awaited<ReturnType<typeof probeImageMeta>>
   try {
@@ -1448,7 +1450,7 @@ export function runGrep(opts: GrepOptions): number {
     return {
       ...hit,
       text,
-      context: hit.context.map((line) => (line.line === hit.line ? { ...line, text } : line)),
+      context: hit.context.map((line) => ({ ...line, text: line.line === hit.line ? text : clipPlainLine(line.text.length > GREP_MAX_LINE_CHARS ? redactReadText(line.text) : line.text) })),
     }
   })
 

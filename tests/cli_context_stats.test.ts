@@ -267,6 +267,36 @@ describe('cli_context_stats', () => {
       expect(rewritten).not.toContain('Stale entry')
     })
 
+    it('--fix with --json applies the fix first and reports it in the JSON', async () => {
+      // HAND-DERIVED: a dead-link entry is the one thing pruneIndex drops from this fixture.
+      const homedirMock = os.homedir as unknown as ReturnType<typeof vi.fn>
+      homedirMock.mockReturnValue(tempDir)
+      const projectRoot = path.join(tempDir, 'fix-json-project')
+      fs.mkdirSync(projectRoot)
+      const slug = path.resolve(canonicalize(projectRoot)).replace(/[^A-Za-z0-9]/g, '-')
+      const memDir = path.join(tempDir, '.claude', 'projects', slug, 'memory')
+      fs.mkdirSync(memDir, { recursive: true })
+      const memFile = path.join(memDir, 'MEMORY.md')
+      fs.writeFileSync(memFile, '- [Stale entry](missing-target.md)\n')
+
+      let output = ''
+      const orig = process.stdout.write.bind(process.stdout)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(process.stdout as any).write = (s: string) => { output += s; return true }
+      try {
+        await runContextStats({ project: projectRoot, fix: true, yes: true, json: true })
+      } finally {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ;(process.stdout as any).write = orig
+        homedirMock.mockReset()
+      }
+
+      expect(fs.readFileSync(memFile, 'utf-8')).not.toContain('Stale entry')
+      const parsed = JSON.parse(output) as { fix?: { status: string; removed_dead: number } }
+      expect(parsed.fix?.status).toBe('pruned')
+      expect(parsed.fix?.removed_dead).toBe(1)
+    })
+
     it('--fix without --yes on a non-TTY stdin is a dry run: reports and does not write', async () => {
       const homedirMock = os.homedir as unknown as ReturnType<typeof vi.fn>
       homedirMock.mockReturnValueOnce(tempDir)

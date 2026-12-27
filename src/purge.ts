@@ -128,6 +128,21 @@ function sizeOf(target: string): number {
   }
 }
 
+/** A root that is a link: only the link is removed, never anything through it, and the folder it points at is reported as kept. Returns false for a root that is not a link. */
+function unlinkLinkedRoot(root: string, kept: Array<{ path: string; reason: string }>, result: PurgeResult): boolean {
+  if (!fs.lstatSync(root).isSymbolicLink()) return false
+  let target = root
+  try {
+    target = fs.realpathSync.native(root)
+  } catch {
+    // a dangling link has no folder to keep
+  }
+  if (!tryRemove(root, { force: true }, result.failed)) return true
+  result.removed.push({ path: root, bytes: 0 })
+  if (target !== root) kept.push({ path: target, reason: `${root} was a link to it; only the link was removed and nothing in it was deleted` })
+  return true
+}
+
 /** A root a variable names: deletes only the top-level names in KNOWN_DATA_NAMES, lists the rest as kept, and removes the folder only when nothing is left in it. A root with no proof file is left alone. A symlink is unlinked, never followed. */
 function purgeKnownNames(
   root: string,
@@ -136,10 +151,7 @@ function purgeKnownNames(
   kept: Array<{ path: string; reason: string }>,
   result: PurgeResult,
 ): void {
-  if (fs.lstatSync(root).isSymbolicLink()) {
-    if (tryRemove(root, { force: true }, result.failed)) result.removed.push({ path: root, bytes: 0 })
-    return
-  }
+  if (unlinkLinkedRoot(root, kept, result)) return
   const entries = fs.readdirSync(root, { withFileTypes: true })
   if (!entries.some((entry) => PROOF_FILE_NAMES.includes(entry.name))) {
     kept.push({ path: root, reason: `no token-goat proof file (${PROOF_FILE_NAMES.join(' or ')}) in it, so nothing in it was deleted` })
@@ -192,6 +204,12 @@ export function purgeDataDirectories(scan: ReferenceScan = scanReferences()): Pu
       } catch (e) {
         result.failed.push({ path: root, reason: e instanceof Error ? e.message : String(e) })
       }
+      continue
+    }
+    try {
+      if (unlinkLinkedRoot(root, kept, result)) continue
+    } catch (e) {
+      result.failed.push({ path: root, reason: e instanceof Error ? e.message : String(e) })
       continue
     }
     const bytes = directorySize(root)

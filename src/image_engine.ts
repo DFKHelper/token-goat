@@ -85,7 +85,15 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c
 }
 
-export function probeBufferMeta(buf: Buffer): ImageMeta | null {
+/** Directory entries one file may make probeBufferMeta read, over its Exif directory and every TIFF page together: overlapping directories can name thousands of distinct offsets that each claim tens of thousands of entries, and a real file has a few dozen. */
+export const MAX_TIFF_ENTRIES_WALKED = 100_000
+
+/** Counts the directory entries probeBufferMeta read, so a test can prove the cap by count and not by time. */
+export interface ProbeWalkStats {
+  entriesWalked: number
+}
+
+export function probeBufferMeta(buf: Buffer, stats: ProbeWalkStats = { entriesWalked: 0 }): ImageMeta | null {
   if (buf.length < 8) return null
 
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
@@ -130,7 +138,8 @@ export function probeBufferMeta(buf: Buffer): ImageMeta | null {
             if (ifdPos + 2 <= buf.length) {
               const numEntries = isLE ? buf.readUInt16LE(ifdPos) : buf.readUInt16BE(ifdPos)
               ifdPos += 2
-              for (let e = 0; e < numEntries && ifdPos + 12 <= buf.length; e++, ifdPos += 12) {
+              for (let e = 0; e < numEntries && ifdPos + 12 <= buf.length && stats.entriesWalked < MAX_TIFF_ENTRIES_WALKED; e++, ifdPos += 12) {
+                stats.entriesWalked++
                 const tag = isLE ? buf.readUInt16LE(ifdPos) : buf.readUInt16BE(ifdPos)
                 if (tag === 0x0112) {
                   orientation = isLE ? buf.readUInt16LE(ifdPos + 8) : buf.readUInt16BE(ifdPos + 8)
@@ -250,7 +259,8 @@ export function probeBufferMeta(buf: Buffer): ImageMeta | null {
       pages++
       const numEntries = isLE ? buf.readUInt16LE(ifdOffset) : buf.readUInt16BE(ifdOffset)
       let ifdPos = ifdOffset + 2
-      for (let e = 0; e < numEntries && ifdPos + 12 <= buf.length; e++, ifdPos += 12) {
+      for (let e = 0; e < numEntries && ifdPos + 12 <= buf.length && stats.entriesWalked < MAX_TIFF_ENTRIES_WALKED; e++, ifdPos += 12) {
+        stats.entriesWalked++
         const tag = isLE ? buf.readUInt16LE(ifdPos) : buf.readUInt16BE(ifdPos)
         if (tag === 0x0100 && width === 0) {
           const type = isLE ? buf.readUInt16LE(ifdPos + 2) : buf.readUInt16BE(ifdPos + 2)
@@ -262,6 +272,7 @@ export function probeBufferMeta(buf: Buffer): ImageMeta | null {
                               : (isLE ? buf.readUInt32LE(ifdPos + 8) : buf.readUInt32BE(ifdPos + 8))
         }
       }
+      if (stats.entriesWalked >= MAX_TIFF_ENTRIES_WALKED) break
       const nextIfdPos = ifdOffset + 2 + numEntries * 12
       if (nextIfdPos + 4 <= buf.length) {
         ifdOffset = isLE ? buf.readUInt32LE(nextIfdPos) : buf.readUInt32BE(nextIfdPos)
@@ -534,6 +545,14 @@ export function decodeBmp(buf: Buffer): DecodedImage {
 
   if (compression !== 0 && compression !== 3) {
     throw new Error("Unsupported BMP compression: " + compression)
+  }
+
+  // The pixel loop reads 32-bit pixels as B,G,R,X, which is only what the standard masks mean; any other layout would put its colours in the wrong channels, so it is refused and the picture goes to the model unshrunk. The masks sit at file offset 54 when the pixel data starts after them.
+  if (compression === 3 && bpp === 32 && pixelOffset >= 66 && buf.length >= 66) {
+    const masks = [buf.readUInt32LE(54), buf.readUInt32LE(58), buf.readUInt32LE(62)]
+    if (masks[0] !== 0x00ff0000 || masks[1] !== 0x0000ff00 || masks[2] !== 0x000000ff) {
+      throw new Error('Unsupported BMP colour masks (only 0x00FF0000, 0x0000FF00, 0x000000FF are read): ' + masks.map((m) => '0x' + m.toString(16).padStart(8, '0')).join(', '))
+    }
   }
 
   // Only 24- and 32-bit BMPs have a branch in the pixel loop below. Every other depth fell through it and returned the zero-filled buffer: a fully transparent image, with no error, which shrinkImage would then re-encode and hand to the model as the file's contents.

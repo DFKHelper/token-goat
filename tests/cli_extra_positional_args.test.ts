@@ -160,11 +160,11 @@ describe('extra positional arguments are reported, never dropped in silence', ()
     expect(named).toHaveLength(3)
   })
 
-  it('names no comma form for the shapes brief, refs and section do not merge', async () => {
+  // `section` left this list: its second word is always a heading unless it carries `::`, so no pair of plain words reaches the note any more (tests/cli_section_read_selector_vs_file.test.ts).
+  it('names no comma form for the shapes brief and refs do not merge', async () => {
     for (const [command, first, second] of [
       ['brief', `${fileA}:1`, `${fileB}:1`],
       ['refs', `${refA}:1`, `${refB}:1`],
-      ['section', docA, docB],
     ] as const) {
       const output = await runCli([command, first, second])
       expect(output).toContain(`Run ${command} once per spec.`)

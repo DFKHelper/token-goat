@@ -98,7 +98,7 @@ function arg(name: string): string | undefined {
   return i === -1 ? undefined : process.argv[i + 1]
 }
 
-const sha = (s: string): string => createHash('sha256').update(s).digest('hex')
+export const sha = (s: string): string => createHash('sha256').update(s).digest('hex')
 
 /** The corpus: every tracked TypeScript file under src/ and the Markdown the golden labels draw on. CHANGELOG*.md is left out because it is 2.1 MB of release notes no label points into, and it would double the embedding bill for a distractor set. */
 function corpusFiles(root: string): string[] {
@@ -106,13 +106,17 @@ function corpusFiles(root: string): string[] {
   return tracked.filter((f) => (f.startsWith('src/') && f.endsWith('.ts')) || (/^(?:docs\/)?[^/]+\.md$/.test(f) && !/^CHANGELOG/i.test(f)))
 }
 
-class VectorCache {
+export class VectorCache {
   private readonly map = new Map<string, Float32Array>()
   private dirty = 0
   constructor(private readonly file: string | undefined) {
     if (file !== undefined && existsSync(file)) {
       const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
-      for (const [k, v] of Object.entries(raw)) this.map.set(k, new Float32Array(Buffer.from(v, 'base64').buffer.slice(0)))
+      for (const [k, v] of Object.entries(raw)) {
+        // A small Buffer is cut from Node's shared pool, so its bytes start at byteOffset, not at 0 of .buffer.
+        const bytes = Buffer.from(v, 'base64')
+        this.map.set(k, new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)))
+      }
     }
   }
 

@@ -276,7 +276,7 @@ impl Prepared {
     fn first_pass(&self) -> Ending {
         let find_end = Instant::now() + FIND_BUDGET;
         let deadline = self.call.deadline.map_or(find_end, |d| find_end.min(d));
-        first_pass_over(&self.slots, deadline, |endpoint| attempt(endpoint, &self.key, &self.call, &self.body, None, None))
+        first_pass_over(&self.slots, deadline, self.call.deadline, |endpoint| attempt(endpoint, &self.key, &self.call, &self.body, None, None))
     }
 
     /// One lane poll of a waiting call: a server answer ends the wait, otherwise `pause` is spent on this poll.
@@ -309,8 +309,13 @@ impl Slots {
     }
 }
 
+/// The deadline the busy note's record waits for: the call's own, since the find budget has often passed by the time a lost request is known and a record waited for until then is cut off.
+fn busy_record_deadline(call_deadline: Option<Instant>) -> Option<Instant> {
+    call_deadline
+}
+
 /// One pass over the slots in order, stopping at the first answer that ends the call; `step` makes each attempt.
-fn first_pass_over(slots: &Slots, deadline: Instant, mut step: impl FnMut(&str) -> Outcome) -> Ending {
+fn first_pass_over(slots: &Slots, deadline: Instant, call_deadline: Option<Instant>, mut step: impl FnMut(&str) -> Outcome) -> Ending {
     for slot in 0..slots.len() {
         if Instant::now() >= deadline {
             break;
@@ -323,7 +328,7 @@ fn first_pass_over(slots: &Slots, deadline: Instant, mut step: impl FnMut(&str) 
             // What relayViaServer answers for a request a server took and never answered, in this harness's form.
             Outcome::Lost { noop, busy } => {
                 if busy {
-                    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, Some(deadline), crate::out::RecordWait::Grace);
+                    crate::out::answer_then_record(crate::out::answer_busy, record_busy_notice, busy_record_deadline(call_deadline), crate::out::RecordWait::Grace);
                 } else {
                     emit(&noop);
                 }
@@ -480,11 +485,20 @@ mod tests {
         (slots, computed)
     }
 
+    /// HAND-DERIVED: a busy note is recorded against the call's own deadline even when the find budget has passed, and a call with no deadline keeps the smallest hook limit.
+    #[test]
+    fn a_busy_note_is_recorded_against_the_calls_deadline_not_the_finds() {
+        let now = Instant::now();
+        let call_end = now + Duration::from_secs(3);
+        assert_eq!(busy_record_deadline(Some(call_end)), Some(call_end), "the record must wait to the call's deadline, not the passed find deadline");
+        assert_eq!(busy_record_deadline(None), None, "a call with no deadline must leave the record on the smallest hook limit");
+    }
+
     /// HAND-DERIVED: a pass answered by slot 0 computes the endpoint of slot 0 and no other.
     #[test]
     fn a_pass_answered_by_slot_zero_computes_one_endpoint() {
         let (slots, computed) = counted_slots();
-        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, |_| Outcome::Stale);
+        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_| Outcome::Stale);
         assert!(matches!(ending, Ending::Fallback("stale")), "the pass did not end at slot 0");
         assert_eq!(computed.get(), 1, "a pass answered by slot 0 computed {} endpoints, not 1", computed.get());
     }
@@ -494,7 +508,7 @@ mod tests {
     fn a_pass_reaching_slot_two_computes_three_endpoints_and_a_later_poll_none() {
         let (slots, computed) = counted_slots();
         let mut steps = vec![Outcome::Busy, Outcome::Refused, Outcome::Absent].into_iter();
-        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, |_| steps.next().expect("one step per slot"));
+        let ending = first_pass_over(&slots, Instant::now() + ROOMY_FIND_BUDGET, None, |_| steps.next().expect("one step per slot"));
         assert!(matches!(ending, Ending::Fallback("absent")), "the pass did not end at slot 2");
         assert_eq!(computed.get(), 3, "a pass reaching slot 2 computed {} endpoints, not 3", computed.get());
         let mut retry = Retry::default();

@@ -203,6 +203,19 @@ describe('doctor auto-repair and embedding model checks', () => {
       expect(result.repairs.join('\n')).not.toMatch(/Restored|Enabled semantic/)
     })
 
+    // HAND-DERIVED: no user-level gate and no project gate, so the only way a gate appears is the repair writing one into the folder it was started in.
+    it.each([
+      ['an upgrade writes no gate into the folder it was started in', '1', false],
+      ['an explicit repair still writes the gate into the project when none is active', undefined, true],
+    ])('%s', async (_name, upgradeFlag, written) => {
+      vi.stubEnv('TG_SKIP_UPGRADE_IN_REPAIR', upgradeFlag)
+      fs.rmSync(path.join(userHome, '.claude', 'CLAUDE.md'))
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+      const result = await runDoctorRepair({ rootDir: projectRoot })
+      expect(fs.existsSync(path.join(projectRoot, 'CLAUDE.md')), result.repairs.join('\n')).toBe(written)
+      expect(result.repairs.some((r) => r.includes('routing gate'))).toBe(written)
+    })
+
     it('repairs offline mode and downloads model when missing due to offline rollout', async () => {
       const mockConfig: Config = {
         mcp: { confine_reads_to_project_root: false },
@@ -925,7 +938,7 @@ describe('doctor auto-repair and embedding model checks', () => {
     it('adds that the checks failed as well when the report has a failing row', async () => {
       const { out, err } = await failingFix(null)
 
-      expect(out).toContain('token-goat command not found')
+      expect(out).toContain('but `--version` failed with exit code 1; reinstall with: npm install -g token-goat')
       expect(formatCommandError(err)).toBe('token-goat: 1 repair failed:\n  ✕ Failed to update configuration: EPERM: operation not permitted. Not applied: Restored permissive read access (mcp.confine_reads_to_project_root = false)\ndoctor checks failed as well; see the report above.')
     })
 

@@ -12,6 +12,7 @@ import {
   ZIP_LISTING_CUT_NOTE,
 } from './archive_query.js'
 import {
+  coverageReportHoldsFile,
   filterCoverageGapsByFile,
   formatCoverageGaps,
   parseCoverageReport,
@@ -314,6 +315,10 @@ export function runCoverageReportGaps(opts: CoverageReportGapsCliOptions): numbe
     return 1
   }
 
+  if (opts.fileFilter !== undefined && !coverageReportHoldsFile(report, opts.fileFilter)) {
+    emitErr(formatCommandError(new CliError([`${opts.fileFilter} is not in the report: ${opts.file}`, 'Check the path against the SF: lines (LCOV) or the keys (Istanbul JSON) of the report.'])))
+    return 1
+  }
   const scoped = opts.fileFilter !== undefined ? filterCoverageGapsByFile(report, opts.fileFilter) : report
   const fullSourceBytes = sumFileSizes([opts.file])
   if (opts.json === true) {
@@ -328,7 +333,8 @@ export function runCoverageReportGaps(opts: CoverageReportGapsCliOptions): numbe
   return 0
 }
 
-function stripInlineComment(s: string): string {
+/** A marker starts a comment after white space; a git config file also cuts at a marker with none before it. A marker with nothing before it (`color=#ff0000`, the white space after the equals sign already taken) is a comment only when white space or the end follows it. */
+function stripInlineComment(s: string, markerNeedsSpace: boolean): string {
   let inQuote: string | null = null
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]
@@ -345,7 +351,9 @@ function stripInlineComment(s: string): string {
       continue
     }
     if (ch === '#' || ch === ';') {
-      return s.slice(0, i)
+      if (!markerNeedsSpace) return s.slice(0, i)
+      const after = s[i + 1]
+      if (i === 0 ? after === undefined || /\s/.test(after) : /\s/.test(s[i - 1] ?? '')) return s.slice(0, i)
     }
   }
   return s
@@ -560,13 +568,15 @@ function lookupToml(text: string, key: string): string | null | undefined {
   return String(found)
 }
 
-type FlatKeyFlavour = 'properties' | 'env' | 'ini'
+type FlatKeyFlavour = 'properties' | 'env' | 'ini' | 'gitconfig'
 
 /** Which flat key/value dialect `file` is written in, by name. */
 function flatKeyFlavour(file: string): FlatKeyFlavour {
   const base = (file.split(/[\\/]/).pop() ?? '').toLowerCase()
   if (base.endsWith('.properties')) return 'properties'
   if (/^\.env(?:\.|$)/.test(base) || base.endsWith('.env')) return 'env'
+  const gitConfigNames = ['.gitconfig', 'gitconfig', '.gitmodules']
+  if (gitConfigNames.includes(base) || (base === 'config' && file.split(/[\\/]/).slice(-2, -1)[0] === '.git')) return 'gitconfig'
   return 'ini'
 }
 
@@ -587,7 +597,7 @@ function lookupFlatKey(lines: readonly string[], section: string, leaf: string, 
     const m = lineRe.exec(trimmed)
     if (m === null) continue
     const raw = m[1] ?? ''
-    return stripPairedQuotes((flavour === 'properties' ? raw : stripInlineComment(raw)).trim())
+    return stripPairedQuotes((flavour === 'properties' ? raw : stripInlineComment(raw, flavour !== 'gitconfig')).trim())
   }
   return null
 }
@@ -672,6 +682,10 @@ export function runExports(opts: ImportsExportsOptions): number {
       opts.jsonSink([])
       return 0
     }
+    if (opts.json === true) {
+      emit(displaySafeJson([]))
+      return 0
+    }
     emit(`No exported symbols found in ${echoedValue(opts.file)}`)
     return 0
   }
@@ -737,6 +751,10 @@ export function runImports(opts: ImportsExportsOptions): number {
   if (imports.length === 0) {
     if (opts.jsonSink !== undefined) {
       opts.jsonSink({ items: [], truncated: false, totalCount: 0 })
+      return 0
+    }
+    if (opts.json === true) {
+      emit(displaySafeJson({ items: [], truncated: false, totalCount: 0 }))
       return 0
     }
     emit(`No imports found in ${echoedValue(opts.file)}`)

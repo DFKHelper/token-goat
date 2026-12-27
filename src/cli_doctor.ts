@@ -75,6 +75,8 @@ export function checkInstall(): DoctorResult {
     // The `.CMD` shim a global npm install puts on PATH on Windows is the usual answer here, and spawnResolvedSync is what runs one. Reported as a FAIL by the shipped build until this was run for real: the resolver was correct and the spawn was the part that broke.
     const result = spawnResolvedSync(resolved, ['--version'], { encoding: 'utf-8', timeout: 15000, windowsHide: true })
     if (result.status === 0) return { name: 'Installation', status: 'ok', message: (result.stdout ?? '').trim() }
+    const why = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'did not finish within its 15 s time limit' : `failed with exit code ${String(result.status)}`
+    return { name: 'Installation', status: 'fail', message: `token-goat was found at ${resolved} but \`--version\` ${why}; reinstall with: npm install -g ${PACKAGE_NAME}` }
   }
   // The package name is read from the manifest rather than written here: it was hardcoded as `token-goat-ts`, which is not the published name and is an unregistered, claimable npm package. This message prints exactly when a user's install is broken and they are most likely to run the command in it, and it installs globally.
   return { name: 'Installation', status: 'fail', message: `token-goat command not found; run: npm install -g ${PACKAGE_NAME}` }
@@ -1251,7 +1253,7 @@ export async function runDoctorAndExit(opts?: string | {
     if (repairs.length > 0) {
       console.log('Repairs applied:')
       for (const r of repairs) {
-        console.log(`  ✓ ${r}`)
+        console.log(`  ✓ ${displaySafeText(r)}`)
       }
       console.log()
     } else {
@@ -1261,7 +1263,7 @@ export async function runDoctorAndExit(opts?: string | {
     if (notices.length > 0) {
       console.log('Left unchanged:')
       for (const n of notices) {
-        console.log(`  - ${n}`)
+        console.log(`  - ${displaySafeText(n)}`)
       }
       console.log()
     }
@@ -1309,7 +1311,7 @@ export async function runDoctorAndExit(opts?: string | {
         }
         const skills = [...skillsSeen]
         if (skills.length > 0) {
-          console.log(`Missing from pregen.json: ${skills.join(', ')}`)
+          console.log(`Missing from pregen.json: ${displaySafeText(skills.join(', '))}`)
           console.log(`Remediation: token-goat skill-compact --all\n`)
         }
       }
@@ -1335,7 +1337,7 @@ export async function runDoctorAndExit(opts?: string | {
 
   const checksFailed = results.some((r) => r.status === 'fail')
   if (repairErrors.length > 0) {
-    throw new CliError([`${countNoun(repairErrors.length, 'repair')} failed:`, ...repairErrors.map((e) => `  ✕ ${e}`), ...(checksFailed ? ['doctor checks failed as well; see the report above.'] : [])])
+    throw new CliError([`${countNoun(repairErrors.length, 'repair')} failed:`, ...repairErrors.map((e) => `  ✕ ${displaySafeText(e)}`), ...(checksFailed ? ['doctor checks failed as well; see the report above.'] : [])])
   }
   return checksFailed ? 1 : 0
 }

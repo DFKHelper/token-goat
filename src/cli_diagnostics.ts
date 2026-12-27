@@ -12,6 +12,8 @@ import { collectFiles, collectFromStdin, formatPack, scanSecrets, estimateBudget
 import { loadConfig } from './config.js'
 import {
   extractFailures,
+  getFailureCount,
+  type FailureResult,
   formatFailuresJson,
   formatFailuresText,
   failureSignatures,
@@ -202,9 +204,9 @@ export function cmdTokens(
     for (const [dir, dirEntries] of dirs) {
       const dirTokens = dirEntries.reduce((s, e) => s + e.tokens, 0)
       const pct = result.total_tokens > 0 ? Math.round((dirTokens / result.total_tokens) * 100) : 0
-      lines.push(`${dir}/ (${dirTokens} tokens, ${pct}%)`)
+      lines.push(`${displaySafeText(dir)}/ (${dirTokens} tokens, ${pct}%)`)
       for (const e of dirEntries) {
-        lines.push(`  ${path.basename(e.rel_path).padEnd(30)}  ${String(e.tokens).padStart(8)} tokens`)
+        lines.push(`  ${displaySafeText(path.basename(e.rel_path)).padEnd(30)}  ${String(e.tokens).padStart(8)} tokens`)
       }
     }
     out(lines.join('\n'))
@@ -215,13 +217,13 @@ export function cmdTokens(
     return
   }
   // Reduce instead of Math.max(...array): spreading a large project's file list as call arguments blows the engine's call-stack limit (RangeError) well within realistic file counts -- mirrors the same fix in pack.ts's formatBudgetText.
-  const colW = entries.reduce((max, e) => Math.max(max, e.rel_path.length), 4)
+  const colW = entries.reduce((max, e) => Math.max(max, displaySafeText(e.rel_path).length), 4)
   const lines = [
     `${'File'.padEnd(colW)}  ${'~Tokens'.padStart(8)}  ${'Lines'.padStart(6)}`,
     `${'-'.repeat(colW)}  ${'-'.repeat(8)}  ${'-'.repeat(6)}`,
   ]
   for (const e of entries) {
-    lines.push(`${e.rel_path.padEnd(colW)}  ${String(e.tokens).padStart(8)}  ${String(e.lines).padStart(6)}`)
+    lines.push(`${displaySafeText(e.rel_path).padEnd(colW)}  ${String(e.tokens).padStart(8)}  ${String(e.lines).padStart(6)}`)
   }
   if (truncated) {
     lines.push(`...and ${eligibleCount - entries.length} more (raise --top to see them).`)
@@ -246,6 +248,13 @@ export function cmdBudget(
   }
 }
 
+// A passing run still counts: a pass count, a runner's own summary or a bare PASS/ok line is a result; anything else is not.
+const PASS_RESULT = /\b\d+\s+(?:passed|passing|tests? passed)\b|\btest result: ok\b|\bRan \d+ tests?\b|\b\d+ tests?, 0 failures\b|\ball tests passed\b|^(?:ok|PASS)\b/im
+
+function holdsTestResult(text: string, result: FailureResult): boolean {
+  return getFailureCount(result) > 0 || result.statsLine !== '' || PASS_RESULT.test(text)
+}
+
 export function cmdFailures(
   src: string | undefined,
   opts: { runner?: string; json?: boolean; delta?: boolean; key?: string },
@@ -257,6 +266,10 @@ export function cmdFailures(
   if (opts.delta !== true) {
     out(opts.json === true ? formatFailuresJson(result) : formatFailuresText(result))
     return
+  }
+
+  if (!holdsTestResult(text, result)) {
+    throw new CliError('no test result in the input; the saved baseline was kept')
   }
 
   // --delta needs a project identity to scope the persisted baseline to (see failures_state.ts's module doc for why project hash + an explicit --key, not a (sessionId, bash_id) pair, is the right key here).

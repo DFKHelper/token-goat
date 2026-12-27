@@ -129,7 +129,8 @@ describe('compressMcpResult -- empty-value pruning path', () => {
       expect(compressed).toContain('resource-123')
       // Nested container that becomes empty after its own children are dropped collapses too (fixed point).
       expect(compressed).not.toContain('"c"')
-      expect(compressed).not.toContain('"f"')
+      // An array keeps every element (a positional row must not shift), so `f` stays whole.
+      expect(compressed).toContain('"f":[null,"",{},[]]')
       // Visibility: a one-line summary naming what was removed.
       const lastLine = compressed.split('\n').at(-1)
       expect(lastLine).toMatch(/dropped \d+ empty value/)
@@ -200,6 +201,32 @@ describe('compressMcpResult -- empty-value pruning path', () => {
       expect(compressed).not.toContain('"note":null')
       expect(compressed).toContain('kept')
       expect(compressed).toMatch(/dropped \d+ empty value/)
+    }
+  })
+
+  // HAND-DERIVED: positional rows, so each cell's index is its column.
+  it('keeps a null cell in a positional row so later cells stay in their own column, and counts only dropped keys', () => {
+    const payload = {
+      columns: ['id', 'name', 'email', 'phone'],
+      rows: [[1, 'a', null, '555'], [2, '', 'b@x', null], [3, 'c', [], {}]],
+      note: null,
+      extra: '',
+      padding: Array.from({ length: 400 }, () => ({ k: null })),
+      nested: { grid: [[null, [null, 'x']], [{ a: null, b: 1 }]], gone: [] },
+    }
+    const compressed = compressMcpResult(JSON.stringify(payload))
+    expect(compressed).not.toBeNull()
+    if (compressed !== null) {
+      const [json, summary] = compressed.split('\n')
+      const out = JSON.parse(json ?? '') as Record<string, unknown>
+      expect(out['rows']).toEqual(payload.rows)
+      expect((out['nested'] as Record<string, unknown>)['grid']).toEqual([[null, [null, 'x']], [{ b: 1 }]])
+      expect(out).not.toHaveProperty('note')
+      expect(out).not.toHaveProperty('extra')
+      expect((out['nested'] as Record<string, unknown>)).not.toHaveProperty('gone')
+      expect(out['padding']).toEqual(Array.from({ length: 400 }, () => ({})))
+      // 400 padding keys, note, extra, nested.gone and grid[1][0].a: 404 keys really dropped.
+      expect(summary).toMatch(/^dropped 404 empty values/)
     }
   })
 

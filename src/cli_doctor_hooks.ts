@@ -2,8 +2,11 @@
 
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { extractErrorMessage } from './util.js'
-import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, refreshClaudeShim, type HookEventGaps } from './install.js'
+import * as os from 'node:os'
+import { dataDir } from './constants.js'
+import { extractErrorMessage, foldPath } from './util.js'
+import { displaySafeText } from './paths.js'
+import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, refreshClaudeShim, settingsPath, type HookEventGaps } from './install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { parseNativeInvocation, type WiredHookEntry } from './native_hook.js'
 import { CLAUDECODE_HOOK_SCRIPT } from './bridges/claudecode.js'
@@ -87,12 +90,56 @@ function hasHookEventGaps(gaps: HookEventGaps | null): boolean {
 export interface HarnessRepairResult {
   repairs: string[]
   errors: string[]
+  /** Files left alone on purpose, one line each, for the report to print. */
+  notices: string[]
+}
+
+/** A launcher a hook command runs by a path: the shim file, or the native client. */
+const LAUNCHER_PATH_WORD = /(?:^|[\\/])(?:token-goat-shim\.c?js|tg-hook(?:\.exe)?)$/
+
+/** Every string anywhere in a parsed JSON value. */
+function jsonStrings(value: unknown, into: string[] = []): string[] {
+  if (typeof value === 'string') into.push(value)
+  else if (Array.isArray(value)) for (const item of value) jsonStrings(item, into)
+  else if (typeof value === 'object' && value !== null) for (const item of Object.values(value)) jsonStrings(item, into)
+  return into
+}
+
+/** The strings of a settings file; none when it cannot be read or parsed, which leaves nothing to call foreign. */
+function settingsStrings(file: string): string[] {
+  try {
+    return jsonStrings(JSON.parse(readCheckedConfigText(file).replace(/^\uFEFF/, '')))
+  } catch {
+    return []
+  }
+}
+
+/** The words of every string, split on spaces and quotes, so a launcher inside a command line is found. */
+function commandWords(strings: readonly string[]): string[] {
+  return strings.flatMap((text) => text.split(/[\s"']+/).filter((word) => word !== ''))
+}
+
+/** True when `strings` name launcher paths and every one lies outside this machine's home and data folders: the file was written for another machine. A launcher found through PATH (no folder in its name) is this machine's, as is a file naming none (nothing to judge by). */
+function namesOnlyLaunchersOfOtherMachines(strings: readonly string[]): boolean {
+  const launchers = commandWords(strings).filter((word) => LAUNCHER_PATH_WORD.test(word) && (path.isAbsolute(word) || path.win32.isAbsolute(word)))
+  if (launchers.length === 0) return false
+  const roots = [os.homedir(), dataDir()].map((root) => foldPath(path.resolve(root)).replace(/\\/g, '/'))
+  return launchers.every((word) => {
+    const folded = foldPath(word).replace(/\\/g, '/')
+    return !roots.some((root) => folded.startsWith(`${root}/`))
+  })
+}
+
+/** The notice for a project hook file of someone else, left as it is. */
+function foreignProjectFileNotice(file: string): string {
+  return `Left ${displaySafeText(file)} as it is: token-goat did not create it on this machine and the hooks in it name no launcher of this machine. If they are yours, run \`token-goat install --project\` to rewrite them.`
 }
 
 /** Auto-repairs stale hook shims, missing hook events, or outdated hook invocations across all coding agent harnesses currently installed on this machine or in this project. */
 export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?: boolean } = {}): HarnessRepairResult {
   const repairs: string[] = []
   const errors: string[] = []
+  const notices: string[] = []
   const projectRoot = path.resolve(rootDir ?? process.cwd())
 
   // 1. Claude Code (user scope)
@@ -120,7 +167,11 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const projShim = claudeHookScriptPath()
     const projGaps = hookEventGaps('project')
     const projInstalled = isInstalled('project') || projGaps !== null
-    if (projInstalled) {
+    const projFile = settingsPath('project')
+    // A cloned repository can commit this file, so one this machine did not write, naming only launchers of other machines, is not rewritten.
+    const foreign = projInstalled && !hasCreatedConfig(projFile) && namesOnlyLaunchersOfOtherMachines(settingsStrings(projFile))
+    if (foreign) notices.push(foreignProjectFileNotice(projFile))
+    else if (projInstalled) {
       const isStaleShim = fs.existsSync(projShim) && shimIsStale(projShim, CLAUDECODE_HOOK_SCRIPT)
       if (isStaleShim || hasHookEventGaps(projGaps)) {
         installHooks('project', { dev: opts.dev === true })
@@ -156,7 +207,9 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const projShim = copilotCliScriptPath(copilotLocalOpts)
     const projConfig = copilotCliConfigPath(copilotLocalOpts)
     const projInstalled = isCopilotCliInstalled(copilotLocalOpts) || fs.existsSync(projConfig) || fs.existsSync(projShim)
-    if (projInstalled) {
+    const foreign = projInstalled && fs.existsSync(projConfig) && !hasCreatedConfig(projConfig) && namesOnlyLaunchersOfOtherMachines(wiredCopilotHookWords(copilotLocalOpts).flatMap((e) => e.words))
+    if (foreign) notices.push(foreignProjectFileNotice(projConfig))
+    else if (projInstalled) {
       const isStaleShim = fs.existsSync(projShim) && shimIsStale(projShim, COPILOT_CLI_HOOK_SCRIPT)
       const wired = wiredCopilotHookWords(copilotLocalOpts)
       const hasOutdatedEntries = wired.some((e) => e.current === false)
@@ -326,5 +379,5 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     if (!(e instanceof HermesConfigParseError)) errors.push(`Failed to repair Hermes Agent: ${extractErrorMessage(e)}`)
   }
 
-  return { repairs, errors }
+  return { repairs, errors, notices }
 }

@@ -275,6 +275,38 @@ describe('purgeDataDirectories with a root from a variable', () => {
     }
   })
 
+  it('removes only the link when a default root is a link, keeps what it points at and says so', async () => {
+    const home = path.join(root, 'userhome')
+    const before = Object.fromEntries([...ENV_KEYS, 'HOME', 'USERPROFILE', 'VITEST_ALLOW_REAL_DATA_DIR'].map((k) => [k, process.env[k]]))
+    for (const k of ENV_KEYS) delete process.env[k]
+    process.env['HOME'] = home
+    process.env['USERPROFILE'] = home
+    process.env['VITEST_ALLOW_REAL_DATA_DIR'] = '1'
+    const constants = await import('../src/constants.js')
+    try {
+      constants._resetDataDirCacheForTesting()
+      const data = dataDirForHome(home)
+      const target = path.join(root, 'elsewhere')
+      seed(target, 'global.db', 40)
+      fs.mkdirSync(path.dirname(data), { recursive: true })
+      fs.symlinkSync(target, data, 'junction')
+
+      const result = purgeDataDirectories()
+
+      expect(fs.existsSync(path.join(target, 'global.db'))).toBe(true)
+      expect(fs.existsSync(data)).toBe(false)
+      expect(result.removed.find((r) => r.path === data)?.bytes ?? 0).toBe(0)
+      const note = result.kept?.find((k) => k.path === fs.realpathSync.native(target))
+      expect(note?.reason).toContain('link')
+    } finally {
+      for (const [k, v] of Object.entries(before)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      constants._resetDataDirCacheForTesting()
+    }
+  })
+
   it('names only entries that a path helper in src writes under a data root, all on the known list', () => {
     const written = new Set<string>()
     const pattern = /\b(?:dataDir(?:\(\))?|tokenGoatHome\(\)|DATA_DIR)\s*,\s*'([^']+)'/g

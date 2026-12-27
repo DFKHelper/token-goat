@@ -1061,16 +1061,28 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
 
+/** Settings the loader works out from another setting when the file lacks them (a complement, a cut-down to a sibling's value); a save writes one only when the file already has it, the caller named it, or its value differs from what loading the file gives, since the loaded value is not something anyone wrote. */
+const DERIVED_AT_LOAD: ReadonlySet<string> = new Set([
+  'hint_stats.defiance_threshold_pct',
+  'bash_compress.cache_max_bytes_per_output',
+  'indexing.large_file_symbol_only_kb',
+])
+
 /** Drop every leaf that equals the effective default (the empty-file config, after cross-field clamps) and is not literally present in the raw TOML being replaced (or named in `explicit`), and every table left empty, so a save never freezes a default into config.toml and a later default change still reaches the user. */
-function sparsifyAgainstDefaults(data: Record<string, unknown>, defaults: Record<string, unknown>, raw: Record<string, unknown>, explicit: ReadonlySet<string>, prefix = ''): Record<string, unknown> {
+function sparsifyAgainstDefaults(data: Record<string, unknown>, defaults: Record<string, unknown>, raw: Record<string, unknown>, explicit: ReadonlySet<string>, loaded: Record<string, unknown>, prefix = ''): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(data)) {
     const dotted = prefix === '' ? k : `${prefix}.${k}`
     const d = defaults[k]
     const r = raw[k]
+    const l = loaded[k]
     if (isPlainObject(v) && isPlainObject(d)) {
-      const sub = sparsifyAgainstDefaults(v, d, isPlainObject(r) ? r : {}, explicit, dotted)
+      const sub = sparsifyAgainstDefaults(v, d, isPlainObject(r) ? r : {}, explicit, isPlainObject(l) ? l : {}, dotted)
       if (Object.keys(sub).length > 0) out[k] = sub
+      continue
+    }
+    if (DERIVED_AT_LOAD.has(dotted) && !explicit.has(dotted) && l !== undefined && rawValueEquals(v, l)) {
+      if (r !== undefined) out[k] = r
       continue
     }
     const keep = d === undefined || !rawValueEquals(v, d) || r !== undefined || explicit.has(dotted)
@@ -1290,7 +1302,7 @@ export function saveConfig(config: Config, explicitKeys: readonly string[] = [])
 
   const existing = readConfigToml(configPath()).raw
   carryUnmodeledEntries(data as unknown as Record<string, unknown>, existing)
-  const toml = stringify(sparsifyAgainstDefaults(data as unknown as Record<string, unknown>, buildPersistedConfig({}) as unknown as Record<string, unknown>, existing, new Set(explicitKeys)))
+  const toml = stringify(sparsifyAgainstDefaults(data as unknown as Record<string, unknown>, buildPersistedConfig({}) as unknown as Record<string, unknown>, existing, new Set(explicitKeys), buildPersistedConfig(existing) as unknown as Record<string, unknown>))
   atomicWriteText(configPath(), toml)
   _cached = null
 }

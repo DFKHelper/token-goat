@@ -280,9 +280,24 @@ export interface DepDocsResult {
   code: number
 }
 
+/** The folder from `base` up to the project root (never above it) whose node_modules holds `packageName`, as Node resolves it; the root when none does, so a not-found message names the root's node_modules. */
+function nearestInstalledFolder(base: string, root: string, packageName: string): string {
+  const rel = path.relative(root, base)
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return root
+  let dir = base
+  for (;;) {
+    if (fileExists(path.join(dir, 'node_modules', packageName, 'package.json'))) return dir
+    if (path.relative(root, dir) === '') return root
+    const parent = path.dirname(dir)
+    if (parent === dir) return root
+    dir = parent
+  }
+}
+
 export function runDepDocs(opts: DepDocsOptions): DepDocsResult {
-  const root = resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() })
-  const nodeModulesDir = path.join(root, 'node_modules')
+  const base = path.resolve(opts.projectRoot ?? process.cwd())
+  const root = resolveProjectRoot({ project: base })
+  const nodeModulesDir = path.join(nearestInstalledFolder(base, root, opts.packageName), 'node_modules')
   const pkgDir = path.join(nodeModulesDir, opts.packageName)
   const pkgJsonPath = path.join(pkgDir, 'package.json')
 

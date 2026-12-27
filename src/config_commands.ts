@@ -11,6 +11,7 @@ import { readConfigSource, loadConfig, loadPersistedConfig, saveConfig, invalida
 import type { ConfigKeyLayer } from './config.js'
 import { redactReadJson, redactReadText } from './fence_cap.js'
 import { compactDoc, compactPathFor, isCompactFresh, readCompactBody, buildExtractiveCompact, writeCompact } from './doc_compact.js'
+import { redactSecrets } from './secret_redact.js'
 import { isImagePath, probeAnyMeta, shrinkImage } from './image_shrink.js'
 import { findProject } from './project.js'
 import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
@@ -734,14 +735,15 @@ export function cmdCompactDoc(opts: {
 
   // opts.sentences must also force a rebuild: isCompactFresh only tracks source-content staleness (a sha in the cache header), never the sentence count the cache was built with, so a fresh cache from an earlier call with a different --sentences would otherwise be returned unchanged, silently ignoring the caller's explicit request.
   if (opts.force === true || opts.sentences !== undefined || !fresh) {
-    let sourceText: string
+    let sourceBytes: Buffer
     try {
-      sourceText = fs.readFileSync(resolved, 'utf-8')
+      sourceBytes = fs.readFileSync(resolved)
     } catch {
       throw new CliError(`compact-doc: could not read or compact ${echoedValue(resolved)}`)
     }
-    body = buildExtractiveCompact(sourceText, sentences)
-    writeCompact(compactPath, resolved, body)
+    // Secrets are masked before the cut: a cut inside a key block would otherwise keep its start and lose the end the mask pairs with.
+    body = buildExtractiveCompact(redactSecrets(sourceBytes.toString('utf-8')).text, sentences)
+    writeCompact(compactPath, resolved, body, undefined, sourceBytes)
     rebuilt = true
   } else {
     const existing = readCompactBody(compactPath)
