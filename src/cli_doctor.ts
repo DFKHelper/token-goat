@@ -52,7 +52,7 @@ import { claudeHookActivity, formatAgeSeconds, hookLatencyBreakdown, type HookLa
 import { checkNativeHooks } from './cli_doctor_native.js'
 import { shimIsCurrent } from './cli_doctor_hooks.js'
 import { checkHookEntryBuild } from './cli_doctor_build.js'
-import { checkDbExists, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
+import { checkDbExists, checkSearchTables, checkSymbolCount, checkDirtyQueueHealth, checkEmbeddingCoverage, checkParserFreshness } from './cli_doctor_index.js'
 import type { IntegrityCheckResult } from './db_integrity.js'
 import { MCP_TOOL_PATTERN } from './mcp_tool_pattern.js'
 import type { DoctorResult } from './doctor_result.js'
@@ -1017,6 +1017,7 @@ function collectDoctorRows(
   results.push(checkDbExists(actualDataDir, cfg.indexing.max_db_size_mb, rootDir, opts))
   results.push(checkSymbolBodySize(path.join(actualDataDir, 'global.db')))
   results.push(checkSymbolCount(path.join(actualDataDir, 'global.db'), rootDir))
+  results.push(checkSearchTables(path.join(actualDataDir, 'global.db')))
   results.push(checkDirtyQueueHealth(actualDataDir))
   results.push(checkCompactionChannel(path.join(actualDataDir, 'global.db')))
   results.push(checkHookLatency(path.join(actualDataDir, 'global.db')))

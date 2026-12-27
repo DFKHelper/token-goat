@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- When ending a process tree finds a process it stopped but can no longer prove is its own (its parent changed, or its start time differs), it now lets that process continue and leaves it running instead of leaving it paused for ever; it is still never killed.
+- `token-goat doctor` now names the search tables (`symbols_fts`, `cache_recall_fts`) that a database made by a build without full-text search lacks, and `token-goat doctor --repair` rebuilds them; opening a database still does no extra work.
 - A recursive forced delete of the filesystem root or home folder is now refused when the target is quoted (`rm -rf "/"`, `rm -rf "$HOME"`), is followed by a star, a second slash, `;`, `&`, `|` or `)`, or when the options are split (`rm -r -f /`) or followed by `--`; still allowed are a folder below the root or home, `rm -rf /*.log`, `rm -rf "~"` (a folder of that name), `rm -r /` without force, and the same text inside an `echo` or another quoted message.
 - An edit of one line in a file that already holds a mock credential line (on disk or in the committed version) is no longer refused for ever; still refused are a new credential, a second copy of the same line, a changed credential value and a new file.
 - `auth_test.go`, `*_spec.rb` and `conftest.py` count as test files for the write-safety check; `contest.py`, `latest.go` and `inspect.rb` stay production files.

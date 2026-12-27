@@ -28,7 +28,7 @@ import {
   recreateDb,
   type IntegrityCheckResult,
 } from './db_integrity.js'
-import { checkParserFreshness } from './cli_doctor_index.js'
+import { checkParserFreshness, repairSearchTables } from './cli_doctor_index.js'
 import { comparableSizes, indexSizeBytes, mb, reclaimIndex, reclaimNotes, type ReclaimResult } from './index_reclaim.js'
 import { repairInstructionGates } from './cli_doctor_guidance.js'
 import { getDb } from './db.js'
@@ -335,6 +335,16 @@ export async function runDoctorRepair(opts?: {
       }
     } catch {
       // Non-fatal: doctor reports the notice again if it cannot be cleared.
+    }
+  }
+
+  // 6c2. Rebuild search tables a no-FTS build never created; only on a db whose integrity probe ran and passed.
+  if (integrityOk && !malformedDb) {
+    try {
+      const note = repairSearchTables(dbPath)
+      if (note !== null) repairs.push(note)
+    } catch (e) {
+      errors.push(`Could not rebuild the search tables: ${extractErrorMessage(e)}`)
     }
   }
 

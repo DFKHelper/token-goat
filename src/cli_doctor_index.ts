@@ -14,7 +14,8 @@ import { loadConfig } from './config.js'
 import { modelFilesPresent } from './embed_model.js'
 import { isEmbedFresh, oversizeEmbedSha } from './parser.js'
 import { parserFingerprintForLanguage } from './parser_stamp.js'
-import { getDb } from './db.js'
+import { getDb, rebuildFtsAtCurrentTokenizer } from './db.js'
+import Database from './sqlite_driver.js'
 import {
   checkDbIntegrity,
   isZeroLengthDb,
@@ -361,6 +362,59 @@ export function checkSymbolCount(dbPath: string, rootDir?: string): DoctorResult
       message: `could not query symbol count: ${extractErrorMessage(err)}`,
     }
   }
+}
+
+const SEARCH_TABLES = ['symbols_fts', 'cache_recall_fts'] as const
+
+/** True when this SQLite build can create an FTS5 table, probed on a throwaway in-memory database. */
+function fts5Present(): boolean {
+  const probe = new Database(':memory:')
+  try {
+    probe.exec('CREATE VIRTUAL TABLE fts_probe USING fts5(a)')
+    return true
+  } catch {
+    return false
+  } finally {
+    probe.close()
+  }
+}
+
+/** The search tables `dbPath` lacks while this build has FTS5. A database made by a build without FTS5 is stamped as done and never gets them on a later open (opening adds no work), so doctor is where that shows. Empty when the file is absent, has no schema yet, or FTS5 is unavailable, since search is then on its LIKE fallback by design. */
+export function missingSearchTables(dbPath: string): string[] {
+  if (!fs.existsSync(dbPath) || !fts5Present()) return []
+  const conn = openReadonlySqlite(dbPath)
+  try {
+    const names = new Set(
+      (conn.prepare("SELECT name FROM sqlite_master WHERE name IN ('symbols','symbols_fts','cache_recall_fts')").all() as Array<{ name: string }>).map((r) => r.name),
+    )
+    return names.has('symbols') ? SEARCH_TABLES.filter((t) => !names.has(t)) : []
+  } finally {
+    conn.close()
+  }
+}
+
+export function checkSearchTables(dbPath: string): DoctorResult {
+  try {
+    const missing = missingSearchTables(dbPath)
+    if (missing.length === 0) return { name: 'Search tables', status: 'ok', message: 'present, or full-text search is not available in this build' }
+    return {
+      name: 'Search tables',
+      status: 'warn',
+      message: `${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} missing: this database was made by a build without full-text search and opening it never adds them, so search runs on the slower fallback. Run \`token-goat doctor --repair\` to rebuild them`,
+    }
+  } catch (err) {
+    return { name: 'Search tables', status: 'warn', message: `could not check the search tables: ${extractErrorMessage(err)}` }
+  }
+}
+
+/** Rebuild the missing search tables with {@link rebuildFtsAtCurrentTokenizer}; null when none were missing. Throws when they are still missing afterwards. */
+export function repairSearchTables(dbPath: string): string | null {
+  const missing = missingSearchTables(dbPath)
+  if (missing.length === 0) return null
+  rebuildFtsAtCurrentTokenizer(getDb(dbPath))
+  const still = missingSearchTables(dbPath)
+  if (still.length > 0) throw new Error(`${still.join(' and ')} could not be rebuilt`)
+  return `Rebuilt the search tables ${missing.join(' and ')} from the indexed rows`
 }
 
 /** Fraction of indexed files that must be reachable by vector search before embedding coverage is reported as healthy. Set low deliberately: some files never embed by design (over `indexing.large_file_symbol_only_kb`, .profile-meta.xml, oversized Salesforce metadata, documents with no extractable text), so a perfectly healthy index is not at 100% and a strict threshold would warn forever on a correct install. A quarter is far enough below any normal install to mean something is systematically excluding files rather than a few skips landing. */
