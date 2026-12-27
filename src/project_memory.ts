@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { dataDir } from './constants.js';
 import { findProject } from './project.js';
 import { fenceUntrustedFileContent } from './injection_scan.js';
+import { redactOrWithhold } from './redact_or_withhold.js';
 import { formatAge } from './skill_cache.js';
 import { atomicWriteText, countNoun, ensureDirSync, LOCK_WAIT_MS_HARDENED, sleepSync, withFileLock, withRetryOnLock } from './util.js';
 import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from './shared_memory_db.js';
@@ -258,7 +259,18 @@ function save(filePath: string, entries: Record<string, string>, setAt = new Map
 
 /** Return all memory entries for project_hash: an empty dict when it has none, an error when its file cannot be read, so `note list` never reports "(no notes set)" for notes it could not open. */
 export function loadEntries(projectHash: string): Record<string, string> {
-  return loadRaw(memoryPath(projectHash));
+  const entries = loadRaw(memoryPath(projectHash));
+  // Masked on every read too: a note stored before the store masked it is still printed clean.
+  for (const [k, v] of Object.entries(entries)) entries[k] = redactOrWithhold(v, true);
+  return entries;
+}
+
+function maskNoteDetails(details: NoteDetails): NoteDetails {
+  const out: NoteDetails = { ...details };
+  if (out.cue !== undefined) out.cue = redactOrWithhold(out.cue, true);
+  if (out.evidence !== undefined) out.evidence = redactOrWithhold(out.evidence, true);
+  if (out.verdict !== undefined) out.verdict = NOTE_VERDICTS.find((v) => v === redactOrWithhold(out.verdict as string, true)) ?? out.verdict;
+  return out;
 }
 
 /** Like {@link loadEntries}, in the same key order, with each note's set time and anchor when its file records them. */
@@ -269,12 +281,13 @@ export function loadDatedEntries(projectHash: string): Record<string, NoteEntry>
   const entries = loadRaw(memoryPath(projectHash), false, setAt, anchors, details);
   const result = noteMap<NoteEntry>();
   for (const [key, value] of Object.entries(entries)) {
-    const note: NoteEntry = { value };
+    const note: NoteEntry = { value: redactOrWithhold(value, true) };
     const time = setAt.get(key);
     if (time !== undefined) note.setAt = time;
     const anchor = anchors.get(key);
     if (anchor !== undefined) note.anchor = anchor;
-    Object.assign(note, details.get(key));
+    const stored = details.get(key);
+    if (stored !== undefined) Object.assign(note, maskNoteDetails(stored));
     result[key] = note;
   }
   return result;
@@ -308,7 +321,8 @@ export interface SetResult {
 export function setEntry(projectHash: string, key: string, value: string, anchor?: NoteAnchor, noteDetails?: NoteDetailsInput): SetResult {
   validateKey(key);
   // Before the lock and the directory, so a refused field leaves the file untouched.
-  const newDetails = normalizeNoteDetails(noteDetails ?? {});
+  const newDetails = maskNoteDetails(normalizeNoteDetails(noteDetails ?? {}));
+  const maskedValue = redactOrWithhold(value, true);
   const p = memoryPath(projectHash);
   const dir = path.dirname(p);
   ensureDirSync(dir);
@@ -338,7 +352,7 @@ export function setEntry(projectHash: string, key: string, value: string, anchor
       }
     }
 
-    entries[key] = value;
+    entries[key] = maskedValue;
     setAt.set(key, new Date().toISOString());
     // A note set again without an anchor loses the old one: the anchor describes the value it was set with, not the key.
     if (anchor === undefined) anchors.delete(key);
