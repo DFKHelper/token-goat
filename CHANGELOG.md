@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Indexing a file with one declaration that holds thousands of names (a JS `var` list, a Go `const (...)` block) now takes time in proportion to the file size, not its square: the declaration's names are counted once per parse.
+- `outline` and the index of a Dockerfile now follow the `# escape=` directive on its first lines: with ``# escape=` `` a trailing backslash (a Windows path such as `WORKDIR C:\app\`) no longer swallows the next instruction and a trailing backtick continues one; a directive after a comment, a blank line or an instruction, or with any value but a backslash or a backtick, is ignored and the backslash stays.
 - `refs`, `callers`, `impact` and `dead` now list a Rust call written inside a macro's arguments (`assert_eq!(judge(1), 2)`), a JSX handler or child named in braces (`onClick={handleClick}`, TSX and JSX), and a member call whose method is named like a builtin (Python `cache.set(k)`, Go `b.delete(k)`); a bare builtin call such as `len(x)`, a nested macro name and a Rust keyword are still not recorded, and `{props.onSave}` is still not recorded.
 - `refs`, `callers`, `impact` and `brief` now keep a call whose name comes from a destructured import (`const { f } = await import('./m.js')`): the property is followed to its declaration, a same-named export of another module is still left out, and the call is kept when the checker cannot tell.
 - A shell `cp`, `mv`, `rm` or PowerShell `Copy-Item`, `Move-Item`, `Remove-Item` that names more than one file, or copies a folder (`cp -r`, `cp -a`, `-Recurse`), now names no file and asks for the project check; a move or copy of one named file still queues just that file.

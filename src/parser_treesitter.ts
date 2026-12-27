@@ -109,16 +109,14 @@ const PREFIX_WRAPPER_TYPES: ReadonlySet<string> = new Set(['export_statement', '
 // A tree-sitter node often starts partway into its own first line. `export const x = 1` builds its symbol from the `variable_declarator`, which starts at `x`, while lineStart comes from that node's row and so names the whole line. The stored body and the stored span then disagree about where the symbol begins: `read "file::symbol"` prints a header taken from the span and text taken from the body, so it serves text the file does not contain at those lines, with `export`, `const`, `let` or `declare` missing from the front. Widening the node to the declaration that owns it puts the two back in step.
 //
 // Widening stops at a declaration holding more than one declarator. `const a = 1, b = 2` would otherwise give both symbols the whole declaration, and a minified bundle can put hundreds of them on a single line -- the quadratic blow-up tests/index_amplification_guard exists to catch. Those keep the narrow declarator body, which is the honest thing to store for a line that genuinely holds many symbols.
-function widenToDeclaration(node: TsNode): TsNode {
+export function widenToDeclaration(node: TsNode): TsNode {
   let widened = node
   const owner = SPEC_DECLARATION_OWNER.get(widened.type)
   if (owner !== undefined) {
     const decl = widened.parent
     if (decl === null || !owner.has(decl.type)) return widened
     // Only when this declaration holds exactly one spec, and holds it on its own opening row. `const a = 1, b = 2` and Go's grouped `var ( p = 1\n q = 2 )` both put several symbols in one declaration; giving each of them the whole thing is the quadratic storage blow-up tests/index_amplification_guard.test.ts exists to catch.
-    let specs = 0
-    for (const c of decl.namedChildren) if (c.type === widened.type) specs++
-    if (specs !== 1) return widened
+    if (specCount(decl, widened.type) !== 1) return widened
     if (decl.startPosition.row !== widened.startPosition.row) return widened
     widened = decl
   }
@@ -128,6 +126,19 @@ function widenToDeclaration(node: TsNode): TsNode {
     if (parent === null || !PREFIX_WRAPPER_TYPES.has(parent.type)) return widened
     widened = parent
   }
+}
+
+// Children of a declaration counted by type, remembered per declaration node so one declaration with thousands of names reads its child list once. The native binding hands back the same node object for the same node, and the entry lives only as long as the tree does.
+const SPEC_COUNTS_BY_DECLARATION = new WeakMap<TsNode, Map<string, number>>()
+
+function specCount(decl: TsNode, type: string): number {
+  let counts = SPEC_COUNTS_BY_DECLARATION.get(decl)
+  if (counts === undefined) {
+    counts = new Map()
+    for (const c of decl.namedChildren) counts.set(c.type, (counts.get(c.type) ?? 0) + 1)
+    SPEC_COUNTS_BY_DECLARATION.set(decl, counts)
+  }
+  return counts.get(type) ?? 0
 }
 
 function makeSymbol(
