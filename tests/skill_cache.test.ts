@@ -838,6 +838,22 @@ describe('hasSessionOutput', () => {
     expect(await listOutputs()).toHaveLength(1)
   })
 
+  // HAND-DERIVED: session ids chosen so one is a hyphen-delimited prefix of the other; the old check was outputId.startsWith('<session>-'), which gave session `dev` the entries of `dev-one`.
+  it('does not give session dev the stored outputs or load records of session dev-one', async () => {
+    await storeOutput('other', 'shared', 'Identical body')
+    await storeOutput('dev-one', 'shared', 'Identical body')
+    await storeOutput('dev-one', 'own', 'Only dev-one has this')
+    expect((await fs.readdir(tempDir)).filter((f) => f.endsWith('.load'))).toHaveLength(1)
+
+    expect(await hasSessionOutput('dev', 'shared')).toBe(false)
+    expect(await hasSessionOutput('dev', 'own')).toBe(false)
+    expect(await sessionOutputBodyBytes('dev', 'shared')).toBeNull()
+    expect(await sessionOutputBodyBytes('dev', 'own')).toBeNull()
+    expect(await listSkills('dev')).toEqual([])
+    expect((await listSkills('dev-one')).map((s) => s.name).sort()).toEqual(['own', 'shared'])
+    expect(await hasSessionOutput('dev-one', 'shared')).toBe(true)
+  })
+
   // HAND-DERIVED: the shared body's files are removed by hand, as clean-cache or a second process's prune would, while the load record stays. A load with no body left to recall must not count, or the deny would point at a cached body that is gone.
   it('does not count a load record whose shared body has been removed', async () => {
     const first = await storeOutput('sess-first', 'shared', 'Identical body')

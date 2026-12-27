@@ -61,7 +61,7 @@ import {
 import { compareImpactHops } from './impact_order.js'
 import { emit, emitErr } from './emit.js'
 import { fallbackNoticeForSpec } from './read_spec.js'
-import { CliError, formatCommandError } from './command_error.js'
+import { CliError, formatCommandError, formatIndexSearchFailure } from './command_error.js'
 
 // Re-export all graph traversal, inspection, and analysis APIs for 100% backward compatibility
 export * from './graph_traversal.js'
@@ -650,10 +650,14 @@ export async function runAsk(opts: AskOptions): Promise<number> {
   const top = opts.top ?? 8
   const rootDir = resolveProjectRoot({ project: process.cwd() })
   // Hit bodies go to the answer backend, so a file the host denies is dropped first.
-  const fetched = dropDeniedRows(
-    searchSymbolsFts(opts.question, top + 1, undefined, rootDir),
-    (h) => h.filePath,
-  )
+  let found: ReturnType<typeof searchSymbolsFts>
+  try {
+    found = searchSymbolsFts(opts.question, top + 1, undefined, rootDir)
+  } catch (err) {
+    emitErr(formatIndexSearchFailure(err))
+    return 1
+  }
+  const fetched = dropDeniedRows(found, (h) => h.filePath)
   const moreBeyondTop = fetched.length > top
   const hits = fetched.slice(0, top)
   if (moreBeyondTop) {

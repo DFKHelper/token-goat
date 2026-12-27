@@ -335,7 +335,7 @@ export function keepRequestedFile(diffText: string, filePath: string): string {
 
 /** The absolute old path git pairs with `filePath` as a rename in a diff against `ref`, or null. */
 function renameSourceOf(ref: string | undefined, filePath: string, cwd: string): string | null {
-  const listing = runGit(['diff', ...(ref !== undefined ? [ref] : []), '--name-status', '-M'], { cwd })
+  const listing = runGit(['diff', ...(ref !== undefined ? [ref] : []), '--name-status', '-M', '--no-color'], { cwd })
   if (listing.exitCode !== 0) return null
   const root = resolveProjectRoot({ project: cwd })
   const want = foldPath(realSpelling(filePath))
@@ -354,7 +354,7 @@ function runFileDiff(ref: string | undefined, filePath: string, cwd: string): Gi
   // Prefixes pinned as `changed` pins them, so diff.noprefix and diff.mnemonicPrefix cannot change headers.
   const prefixes = ['--src-prefix=a/', '--dst-prefix=b/']
   const run = (paths: readonly string[]): GitResult =>
-    runGit(['diff', ...refArgs, '-M', '--unified=0', ...prefixes, '--', ...paths.map(literalPathspec)], { cwd })
+    runGit(['diff', ...refArgs, '-M', '--no-color', '--unified=0', ...prefixes, '--', ...paths.map(literalPathspec)], { cwd })
   let result = run([filePath])
   if (result.exitCode !== 0) return result
   // A wholly-added file may be a rename whose old path the pathspec hid (as in unifiedDiffOf): name both.
@@ -408,7 +408,7 @@ function withRenameSources(files: readonly string[], renamedFrom: ReadonlyMap<st
 
 // The zero-context diff of `files`; a wholly-added file in it (`--- /dev/null`) may be a rename whose old path the pathspec hid, so only then is the diff taken again with the rename sources the file listing already carried.
 function unifiedDiffOf(cwd: string, ref: string, files: readonly string[], renamedFrom: ReadonlyMap<string, string>, extraArgs: readonly string[] = []): GitResult {
-  const run = (paths: readonly string[]): GitResult => runGit(['diff', ref, '-M', '--unified=0', ...extraArgs, '--', ...paths.map(literalPathspec)], { cwd })
+  const run = (paths: readonly string[]): GitResult => runGit(['diff', ref, '-M', '--no-color', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/', ...extraArgs, '--', ...paths.map(literalPathspec)], { cwd })
   const first = run(files)
   if (first.exitCode !== 0 || !first.stdout.includes('--- /dev/null')) return first
   const paths = withRenameSources(files, renamedFrom)
@@ -455,7 +455,7 @@ export function runChanged(opts: ChangedOptions = {}): number {
   let renamedFrom: Map<string, string>
   let projectRoot: string
   try {
-    const result = runGit(['diff', ref, '--name-status'], { cwd })
+    const result = runGit(['diff', ref, '--name-status', '--no-color'], { cwd })
     if (result.exitCode !== 0) {
       emitErr(formatGitFailure('diff', result.stderr))
       if (/^fatal: option '--name-status' must come before non-option arguments\r?$/m.test(result.stderr)) {
@@ -923,10 +923,13 @@ export function runLog(opts: LogOptions): number {
     }
     span = atRef
   }
+  // The commit list is parsed, so format.pretty, log.abbrevCommit and color.ui from the user's git config are overridden.
+  const parsedForm = ['--pretty=medium', '--no-abbrev-commit', '--no-color']
   const logArgs = fileScoped
-    ? ['log', `--max-count=${maxCount}`, ...(opts.ref !== undefined ? [opts.ref] : []), '--', match.filePath]
+    ? ['log', ...parsedForm, `--max-count=${maxCount}`, ...(opts.ref !== undefined ? [opts.ref] : []), '--', match.filePath]
     : [
         'log',
+        ...parsedForm,
         `-L${span.lineStart},${span.lineEnd}:${match.filePath}`,
         `--max-count=${maxCount}`,
         ...(opts.ref !== undefined ? [opts.ref] : []),
@@ -948,7 +951,9 @@ export function runLog(opts: LogOptions): number {
   }
 
   if (opts.json === true) {
-    const capped = guardJsonRows(parseLogDashLOutput(redactReadText(logResult.stdout)))
+    const parsed = parseLogDashLOutput(redactReadText(logResult.stdout))
+    if (parsed.length === 0) return reportCommandError(`git log printed history for ${echoedValue(match.filePath)} that has no commit header token-goat can read`)
+    const capped = guardJsonRows(parsed)
     emit(
       redactReadJson(
         {

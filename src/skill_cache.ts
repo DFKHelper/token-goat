@@ -121,6 +121,12 @@ export function outputIdFor(sessionId: string, skillName: string, contentSha: st
   return `${sessionSkillPrefix(sessionId, skillName)}${contentSha}`
 }
 
+/** Whether a stored output or load record id is the one `outputIdFor` makes for this session: the whole id is compared, so session `dev` never takes the entries of session `dev-one`. A record with no content hash falls back to the session-and-skill prefix. */
+function idBelongsToSession(id: string, safeSession: string, skillName: string, contentSha: string | undefined): boolean {
+  const prefix = `${safeSession}-${sanitizeSkillId(skillName)}-`
+  return contentSha ? id === `${prefix}${contentSha}` : id.startsWith(prefix)
+}
+
 /** File extension of a session load record: see {@link SkillLoadRecord}. */
 const LOAD_RECORD_EXT = '.load'
 
@@ -158,10 +164,10 @@ function readLoadRecordsSync(dir: string): SkillLoadRecord[] {
 /** Every load of *name* by the session whose safe fragment is *safeSession*, as `{ bodyBytes, ts }`: the session's own stored outputs, plus its load records whose shared body is still stored. A record whose body was evicted is not a load this session can recall, so it is skipped rather than reported. */
 async function sessionLoads(safeSession: string, name: string): Promise<Array<{ bodyBytes: number; ts: number }>> {
   const metas = await listOutputs()
-  const own = metas.filter(m => m.skillName === name && m.outputId.startsWith(`${safeSession}-`))
+  const own = metas.filter(m => m.skillName === name && idBelongsToSession(m.outputId, safeSession, name, m.contentSha))
   const storedIds = new Set(metas.map(m => m.outputId))
   const recorded = readLoadRecordsSync(skillOutputsDir()).filter(
-    r => r.skillName === name && r.loadId.startsWith(`${safeSession}-`) && storedIds.has(r.bodyOutputId),
+    r => r.skillName === name && idBelongsToSession(r.loadId, safeSession, name, r.contentSha) && storedIds.has(r.bodyOutputId),
   )
   return [...own, ...recorded].map(e => ({ bodyBytes: e.bodyBytes, ts: e.ts }))
 }
@@ -762,7 +768,7 @@ export async function listSkills(sessionId?: string): Promise<CachedSkillInfo[]>
 
     for (const meta of metas) {
       // Boundary-checked prefix match (the trailing '-' matters): without it, a session id whose safe fragment is a strict string-prefix of another session's fragment (e.g. 'sess-a' vs 'sess-ab') would conflate the two -- 'sess-ab-skill-sha'.startsWith('sess-a') is true even though they're different sessions. Mirrors hasSessionOutput's identical guard.
-      if (sessionId && !meta.outputId.startsWith(`${safeSessionFragment(sessionId)}-`)) {
+      if (sessionId && !idBelongsToSession(meta.outputId, safeSessionFragment(sessionId), meta.skillName, meta.contentSha)) {
         continue
       }
 

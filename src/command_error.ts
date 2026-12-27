@@ -48,6 +48,11 @@ export function formatCommandError(e: unknown): string {
   return prefix + displaySafeText(extractErrorMessage(e))
 }
 
+/** The one-line stderr error for a symbol-index search that failed on a database error, so a command prints a line and exits non-zero rather than a stack trace. */
+export function formatIndexSearchFailure(err: unknown): string {
+  return formatCommandError(new CliError(`The symbol index could not be searched: ${extractErrorMessage(err).split(/\r?\n/)[0]!.slice(0, 200)}`))
+}
+
 /** A failed git call's stderr as one `token-goat:` error opening `git <command> failed: `. git ends its message in a line break and follows a refused argument with its whole usage text, so the stderr is trimmed and cut at the `usage:` line; a missing repository, which git words differently per subcommand and wraps in that usage text, is said in one line. */
 export function formatGitFailure(command: string, stderr: string): string {
   if (/not a git repository/i.test(stderr)) return formatCommandError(new CliError(`git ${command} failed: not a git repository`))

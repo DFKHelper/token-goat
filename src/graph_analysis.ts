@@ -36,7 +36,7 @@ import {
 import { emit, emitErr } from './emit.js'
 import { detectLanguage } from './parser_types.js'
 import { isRefIndexedFile, languageLabel } from './ref_blindness.js'
-import { formatCommandError, formatGitFailure } from './command_error.js'
+import { formatCommandError, formatGitFailure, formatIndexSearchFailure } from './command_error.js'
 
 // ---- similar ----------------------------------------------------------------
 
@@ -65,7 +65,13 @@ export function runSimilar(opts: SimilarOptions): number {
   const query = words.slice(0, 8).join(' ')
 
   const rootDir = resolveProjectRoot({ project: process.cwd() })
-  const hits = searchSymbolsFts(query, UNBOUNDED_REF_LIMIT, undefined, rootDir)
+  let hits: ReturnType<typeof searchSymbolsFts>
+  try {
+    hits = searchSymbolsFts(query, UNBOUNDED_REF_LIMIT, undefined, rootDir)
+  } catch (err) {
+    emitErr(formatIndexSearchFailure(err))
+    return 1
+  }
   const isAllowed = deniedFileFilter()
   const matches = hits.filter(
     (h) => isAllowed(h.filePath) && !(h.filePath === anchor.filePath && h.name === anchor.name),
@@ -102,7 +108,13 @@ export function runContextFor(opts: ContextForOptions): number {
   const budget = opts.budget
 
   const rootDir = resolveProjectRoot({ project: process.cwd() })
-  const fetched = searchSymbolsFts(opts.task, top + 1, undefined, rootDir)
+  let fetched: ReturnType<typeof searchSymbolsFts>
+  try {
+    fetched = searchSymbolsFts(opts.task, top + 1, undefined, rootDir)
+  } catch (err) {
+    emitErr(formatIndexSearchFailure(err))
+    return 1
+  }
   const moreBeyondTop = fetched.length > top
   const hits = fetched.slice(0, top)
 
