@@ -270,8 +270,46 @@ function bumpRetryCount(dbPath: string, absPath: string): number {
   return tx.immediate()
 }
 
+/** limit: 1024 paths counted in memory, oldest evicted; revisit-when: a database write failure outlasts that many failing paths. */
+const MEMORY_RETRY_PATHS = 1024
+const memoryRetryCounts = new Map<string, number>()
+
+/** The retry count kept in this process for a path whose count the index DB would not take; returns the count after incrementing. Cleared by {@link clearRetryCount}. */
+function bumpMemoryRetryCount(absPath: string): number {
+  const key = foldPath(normalizePath(absPath))
+  const next = (memoryRetryCounts.get(key) ?? 0) + 1
+  memoryRetryCounts.delete(key)
+  memoryRetryCounts.set(key, next)
+  if (memoryRetryCounts.size > MEMORY_RETRY_PATHS) memoryRetryCounts.delete(memoryRetryCounts.keys().next().value as string)
+  return next
+}
+
+/** Build the saved project map the oldest request asks for, as {@link servePendingProjectMapRequests}; returns whether a build ran. A failed build leaves the saved entry as it was and the next spawn requests it again. */
+export function serveProjectMapRequestsLogged(dir: string): boolean {
+  try {
+    const built = servePendingProjectMapRequests(dir)
+    if (built) loggedMapFailures.clear()
+    return built
+  } catch (err) {
+    // The throw does not name the project (the request file is gone before the build), so the line is keyed by its text: one line per distinct failure until a build succeeds.
+    const line = extractErrorMessage(err).slice(0, MAP_FAILURE_LOG_CHARS)
+    if (!loggedMapFailures.has(line)) {
+      if (loggedMapFailures.size >= MAP_FAILURE_LOG_KEYS) loggedMapFailures.clear()
+      loggedMapFailures.add(line)
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} saved project map build failed: ${line}\n`)
+    }
+    return false
+  }
+}
+
+// limit: 16 distinct map failure texts remembered and 300 characters of each logged; revisit-when: map failures vary per run.
+const MAP_FAILURE_LOG_KEYS = 16
+const MAP_FAILURE_LOG_CHARS = 300
+const loggedMapFailures = new Set<string>()
+
 /** Drop `absPath`'s transient-failure streak in the index DB at `dbPath`. Best-effort: a DB error here (e.g. the DB does not exist yet) must not block the caller's own already-completed work. No-op if the path has no streak -- nothing to reset. Called from {@link processDirtyBatch} for every path whose `fingerprintFileWithBytes` read succeeds during a drain, so a path that built up a retry streak during a transient lock episode (an antivirus scan, an editor holding the file, a OneDrive sync) starts from a full budget again the moment it can actually be read. The count is kept in the index DB (`index_retries`) rather than an in-memory Map because the processes involved do not share a heap: the edit hook runs in a short-lived CLI process while the drain loop that reads the count runs in the long-lived detached daemon. A reset that only mutated a module-level Map would be invisible to the daemon's own copy of it and would silently do nothing in the real deployed topology -- an exhausted path would stay permanently given-up-on. The index DB is the one thing both processes already share, as they do for `files.sha` and `files.embed_sha`. `appendDirtyPath` (`hooks_index.ts`) deliberately does NOT call this on the edit-hook path; its comment there explains why, and the drain-time reset above is what covers that case. */
 export function clearRetryCount(dbPath: string, absPath: string): void {
+  memoryRetryCounts.delete(foldPath(normalizePath(absPath)))
   try {
     const db = getDb(dbPath)
     // See bumpRetryCount's doc comment: normalize defensively to match the normalized form the row was written under.
@@ -436,7 +474,11 @@ function embedFileSerialized(absPath: string, dbPath: string, sha: string, confi
       })
     })
   }
-  const chained = (prior === undefined ? runEmbed() : prior.then(runEmbed)).catch(() => undefined)
+  // A rejection that escaped indexFileEmbeddings' own onError routing (a stamp write, a model load) is logged here, never dropped; the chain still settles so the path's tracking clears.
+  const chained = (prior === undefined ? runEmbed() : prior.then(runEmbed)).catch((err: unknown) => {
+    onEmbedError(err)
+    return undefined
+  })
   inFlightEmbeddings.set(key, chained)
   void chained.finally(() => {
     // Only clear the slot if nothing newer has been chained onto it since -- otherwise this `finally` (from an OLDER call resolving after a NEWER one already replaced the map entry) would delete the newer call's still-in-flight tracking.
@@ -484,10 +526,21 @@ function logTransientReadFailure(dir: string, absPath: string): void {
 // Bumps the transient-retry count for `absPath` and decides whether it is still within its retry budget. Returns true when the caller should go on to actually requeue the path (append it to a dirty queue); false once MAX_TRANSIENT_RETRIES has been exceeded (logging the give-up message exactly once, on the cycle the cap is first exceeded). Split out of the old requeueDirtyPath so drainOnce can bump the retry counter immediately (once per real failure) while deferring the actual queue-file append -- see drainOnce's stage (a)/(b) doc comment for why the append must not land in the SAME cycle's live queue.
 function bumpAndCheckRetry(dir: string, absPath: string, stamp?: PreHashStamp): boolean {
   const dbPath = path.join(dir, 'global.db')
-  const attempts = bumpRetryCount(dbPath, absPath)
+  let attempts: number
+  try {
+    attempts = bumpRetryCount(dbPath, absPath)
+  } catch (err) {
+    // A lasting write failure must not throw out of the batch: the claimed file would stay and the same paths repeat every cycle. The count is kept in this process instead, so the path still runs out of retries.
+    attempts = bumpMemoryRetryCount(absPath)
+    appendWorkerErrorLog(dir, `${new Date().toISOString()} retry count for ${absPath} could not be written (${extractErrorMessage(err)}); counting attempt ${attempts} in memory\n`)
+  }
   if (attempts > MAX_TRANSIENT_RETRIES) {
     // Stamped on every over-budget drop, not only the first: recordGiveUp declines a stamp inside its timestamp tick, so the next drop is the one that can record it.
-    recordGiveUp(path.join(dir, 'global.db'), absPath, stamp)
+    try {
+      recordGiveUp(path.join(dir, 'global.db'), absPath, stamp)
+    } catch {
+      // The give-up record is a note for the readers; failing to write it must not keep the path in the queue.
+    }
     // Permanently stuck (e.g. a read lock that never clears): stop requeuing so this path doesn't get hammered every single drain cycle forever. Log exactly once -- on the cycle the cap is first exceeded, not on every subsequent cycle -- so the failure is visible without spamming the log. A future edit to this path re-dirties it through the normal queue-append path (not this function), which gets it one more attempt -- and a fresh budget only once that attempt's read actually succeeds, since clearRetryCount runs on success and the edit hook deliberately does not reset the counter itself (see hooks_index.ts). An edit to a file whose lock has still not cleared therefore gets exactly that one attempt, not MAX_TRANSIENT_RETRIES more.
     if (attempts === MAX_TRANSIENT_RETRIES + 1) {
       appendWorkerErrorLog(
@@ -647,7 +700,12 @@ function pruneDirtyPath(
   } catch (err) {
     if (isSqliteLockError(err)) return { kind: INDEX_LOCK_FAILURE, error: err }
     appendWorkerErrorLog(dir, `${new Date().toISOString()} removeFileFromIndex failed for ${p}: ${extractErrorMessage(err)}\n`)
-    requeue(dir, p)
+    try {
+      requeue(dir, p)
+    } catch (requeueErr) {
+      // One path's failed retry bookkeeping must not stop the paths behind it in the batch.
+      appendWorkerErrorLog(dir, `${new Date().toISOString()} requeue of ${p} failed: ${extractErrorMessage(requeueErr)}\n`)
+    }
     return false
   }
 }
@@ -1571,15 +1629,11 @@ export async function runWorkerLoop(
     const foregroundBusy = hasRecentForegroundActivity()
     // One saved map per cycle, only while no foreground turn runs and the CPU is not saturated.
     if (!foregroundBusy && cpuSaturationGuard.sample().action === 'ok') {
-      try {
-        if (servePendingProjectMapRequests(dir)) {
-          // A built map is work like an indexed batch, so the cycle takes the same rest.
-          processed += 1
-          drainThrottle.sample()
-          activeDrainSleepMs = drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS)
-        }
-      } catch {
-        // A failed build leaves the saved entry as it was; the next spawn requests it again.
+      if (serveProjectMapRequestsLogged(dir)) {
+        // A built map is work like an indexed batch, so the cycle takes the same rest.
+        processed += 1
+        drainThrottle.sample()
+        activeDrainSleepMs = drainThrottle.restMs(MAX_ACTIVE_DRAIN_SLEEP_MS)
       }
     }
     if (retiringNow()) { endingReason = 'pid file taken over or gone past its grace'; break }

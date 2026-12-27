@@ -101,6 +101,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- The worker's dirty queue (`queue/dirty.txt`) is now kept under 1 MiB: when an append takes it past that size, repeated paths are dropped, and a project whose paths still do not fit is replaced by one full reconcile request for it; no path is lost, and a path outside any project stays queued.
+- One path that fails to requeue or to record its retry count no longer stops the rest of the batch; the count falls back to memory and still ends in a give-up after 5 attempts.
+- A failed saved project map build and a failed embedding now write a line to the worker error log (the map failure once per distinct message until a build succeeds), where both were silent before.
+
 - **A download of an extra OCR language model now ends at the OCR deadline and is saved through a temporary file.** A server that stalled used to hold the image read open with no end, and a crash mid-write could leave a half-written model; the file is now written beside the model and renamed into place, and a half-written model left by an older version is still refused by its checksum, removed, and downloaded again on the next call.
 - **Installing for Cursor, VS Code, Visual Studio, JetBrains or Zed again keeps what you added to the `token-goat` server entry.** Extra keys and variables under `env` stay, and only the keys token-goat writes are updated; an entry token-goat did not write is still refused.
 - **Uninstalling the Neovim integration now reports a Lua file it cannot read or back up and exits 1,** instead of saying there was nothing to remove.
