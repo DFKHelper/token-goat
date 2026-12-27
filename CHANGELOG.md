@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `context-stats --fix --json` now applies the fix first and reports it in the JSON under `fix` (what it removed, or that nothing needed pruning); before, `--json` skipped the fix. In that case the diff preview is not printed, so stdout stays one JSON document.
+- `stats --hooks --json` now prints the hook latency rows as JSON (`hook_latency` and `lock_holder_marks`); before, `--json` was ignored and the text table printed.
 - `skill-body` and `skill-section` now hide secrets in the skill text the way `read` does; a skill with no secret prints as before.
 - `csv-query` and `xlsx-query` now hide a cell whose column name marks it as a secret (a `password` or `token` column, for example), in JSON and in text; cells in other columns are unchanged.
 - The skill list and history, `tokens`, the statusline, the top-files block, the waste report and the doctor repair lines now print names and paths with line breaks and control bytes escaped, so a file named like a token-goat line cannot pose as one; `--json` keeps the exact name.
