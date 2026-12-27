@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `config set` now stops with exit 1 when `config.toml` cannot be read and cannot be copied aside, names the file and the reason, and leaves it as it was; a missing file is still a normal first write, and a file that fails to parse but can be copied aside is still backed up and rewritten.
 - `replace` no longer prints a secret from the file when an old line does not match: the closest region is masked as `read` masks it and fenced as file text; the old text you passed is shown as given.
 - `doctor --fix` refuses an instruction file (`CLAUDE.md`, `AGENTS.md`, `.github/copilot-instructions.md`) that links outside the project and says so, writes one block when two names are one file, and `upgrade` no longer adds a gate to the working directory.
 - `importers`, `affected`, `arch` and `modules` now name the languages whose imports they do not trace (Go, Rust, Java, C and C++, C#, PHP, Ruby, Swift, Kotlin and others, and TypeScript path aliases such as `@/`), in plain and `--json` output, instead of answering that nothing imports a file; Python imports (absolute from a source root or the importing file's folder, and relative) are now resolved inside the project.
