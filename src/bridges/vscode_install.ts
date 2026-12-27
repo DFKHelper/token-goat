@@ -240,7 +240,26 @@ export function installVscode(opts: VscodeScopeOptions = {}): VscodeInstallResul
   return withInstallScope(projectScopeRoot(opts), () => installVscodeScoped(opts))
 }
 
+/** A project install that fails after it first wrote the project hooks file, while a user-scope install is still in place, takes that file back: both scopes' hooks would otherwise run in this workspace. */
 function installVscodeScoped(opts: VscodeScopeOptions): VscodeInstallResult {
+  const hooksDir = vscodeHooksDir(opts)
+  const hadProjectHooks = copilotHooksFilePaths(hooksDir).some((file) => fs.existsSync(file))
+  const otherScopeStays = opts.project === true && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())
+  try {
+    return installVscodeScopedWrite(opts)
+  } catch (e) {
+    if (otherScopeStays && !hadProjectHooks) {
+      try {
+        releaseCopilotHooksFile(hooksDir, 'vscode')
+      } catch {
+        // The install's own failure is the one to report; the leftover file is named by the next install's refusal.
+      }
+    }
+    throw e
+  }
+}
+
+function installVscodeScopedWrite(opts: VscodeScopeOptions): VscodeInstallResult {
   assertProjectTargetsAreInTheProject(opts)
   const scope: 'project' | 'user' = opts.project === true ? 'project' : 'user'
   const mcpPath = vscodeMcpPath(opts)

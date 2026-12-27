@@ -452,6 +452,14 @@ describe('performUpgrade', () => {
     if (!outcome.ok) expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
   })
 
+  it('still runs doctor --repair after a failed install sync, then reports the failure', async () => {
+    vi.stubEnv('FAKE_LAUNCHER_EXIT', '3')
+    const outcome = await performUpgrade(undefined, npm())
+    expect(calls(), 'doctor --repair was skipped after the sync failed').toContainEqual(['launcher', 'doctor', '--repair'])
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain('`token-goat install` failed (exit code 3)')
+  })
+
   it('tells the user what to run when no npm can be found', async () => {
     const outcome = await performUpgrade(undefined, null)
     expect(outcome.ok).toBe(false)

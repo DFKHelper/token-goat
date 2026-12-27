@@ -31,7 +31,7 @@ import { isWorkerRunning } from './worker_lifecycle.js'
 import { queryServers } from './hook_client.js'
 import { installVerificationNotice } from './bridges_status.js'
 import type { HarnessName } from './bridges/types.js'
-import { atomicWriteText, ensureDirSync, takeFailedRemovals } from './util.js'
+import { atomicWriteText, ensureDirSync, extractErrorMessage, takeFailedRemovals } from './util.js'
 import { contentHash, extractCompactFromMarker, storeCompact, skillOutputsDir } from './skill_cache.js'
 import { formatBytes, purgeDataDirectories } from './purge.js'
 import { recordStat } from './stats.js'
@@ -140,6 +140,16 @@ function refuseHermesBeforeWrites(): boolean {
     err(formatCommandError(`Hermes Agent was not installed: ${e.message}`))
     process.exitCode = 1
     return true
+  }
+}
+
+/** One host's install step: under --all a failure is recorded and the next host still runs; a named host rethrows as before. */
+function hostStep(name: string, continueOnFailure: boolean, failures: string[], run: () => void): void {
+  try {
+    run()
+  } catch (e) {
+    if (!continueOnFailure) throw e
+    failures.push(`${name}: ${extractErrorMessage(e)}`)
   }
 }
 
@@ -302,241 +312,276 @@ export async function cmdInstall(opts: {
     )
   }
 
+  const failures: string[] = []
   if (opts.codex === true) {
-    try {
-      const codexResult = installCodex()
-      if (codexResult.alreadyInstalled) {
-        out(`Codex CLI integration already installed → ${displaySafePath(codexResult.configPath)}`)
-      } else {
-        out(`Installed token-goat Codex CLI integration → ${displaySafePath(codexResult.configPath)}, ${displaySafePath(codexResult.agentsPath)}`)
+    hostStep('codex', opts.all === true, failures, () => {
+      try {
+        const codexResult = installCodex()
+        if (codexResult.alreadyInstalled) {
+          out(`Codex CLI integration already installed → ${displaySafePath(codexResult.configPath)}`)
+        } else {
+          out(`Installed token-goat Codex CLI integration → ${displaySafePath(codexResult.configPath)}, ${displaySafePath(codexResult.agentsPath)}`)
+        }
+        printBridgeVerificationNotice('codex')
+      } catch (e) {
+        if (!(e instanceof UnquotablePathError)) throw e
+        err(formatCommandError(`Codex CLI integration was not installed: ${e.message}`))
+        process.exitCode = 1
       }
-      printBridgeVerificationNotice('codex')
-    } catch (e) {
-      if (!(e instanceof UnquotablePathError)) throw e
-      err(formatCommandError(`Codex CLI integration was not installed: ${e.message}`))
-      process.exitCode = 1
-    }
+    })
   }
 
   // --gemini is additive, exactly like --codex above.
   if (opts.gemini === true) {
-    try {
-      const geminiResult = installGemini()
-      if (geminiResult.alreadyInstalled) {
-        out(`Gemini CLI integration already installed → ${displaySafePath(geminiResult.settingsPath)}`)
-      } else {
-        out(`Installed token-goat Gemini CLI integration → ${displaySafePath(geminiResult.settingsPath)}`)
+    hostStep('gemini', opts.all === true, failures, () => {
+      try {
+        const geminiResult = installGemini()
+        if (geminiResult.alreadyInstalled) {
+          out(`Gemini CLI integration already installed → ${displaySafePath(geminiResult.settingsPath)}`)
+        } else {
+          out(`Installed token-goat Gemini CLI integration → ${displaySafePath(geminiResult.settingsPath)}`)
+        }
+        printBridgeVerificationNotice('gemini')
+      } catch (e) {
+        if (!(e instanceof UnquotablePathError)) throw e
+        err(formatCommandError(`Gemini CLI integration was not installed: ${e.message}`))
+        process.exitCode = 1
       }
-      printBridgeVerificationNotice('gemini')
-    } catch (e) {
-      if (!(e instanceof UnquotablePathError)) throw e
-      err(formatCommandError(`Gemini CLI integration was not installed: ${e.message}`))
-      process.exitCode = 1
-    }
+    })
   }
 
   // --qwen is additive, exactly like --gemini above.
   if (opts.qwen === true) {
-    try {
-      const qwenResult = installQwen()
-      if (qwenResult.alreadyInstalled) {
-        out(`Qwen Code integration already installed → ${displaySafePath(qwenResult.settingsPath)}`)
-      } else {
-        out(`Installed token-goat Qwen Code integration → ${displaySafePath(qwenResult.settingsPath)}`)
+    hostStep('qwen', opts.all === true, failures, () => {
+      try {
+        const qwenResult = installQwen()
+        if (qwenResult.alreadyInstalled) {
+          out(`Qwen Code integration already installed → ${displaySafePath(qwenResult.settingsPath)}`)
+        } else {
+          out(`Installed token-goat Qwen Code integration → ${displaySafePath(qwenResult.settingsPath)}`)
+        }
+        printBridgeVerificationNotice('qwen')
+      } catch (e) {
+        if (!(e instanceof UnquotablePathError)) throw e
+        err(formatCommandError(`Qwen Code integration was not installed: ${e.message}`))
+        process.exitCode = 1
       }
-      printBridgeVerificationNotice('qwen')
-    } catch (e) {
-      if (!(e instanceof UnquotablePathError)) throw e
-      err(formatCommandError(`Qwen Code integration was not installed: ${e.message}`))
-      process.exitCode = 1
-    }
+    })
   }
 
   // --kimi is additive, exactly like --qwen above.
   if (opts.kimi === true) {
-    let kimiResult: ReturnType<typeof installKimi> | undefined
-    try {
-      kimiResult = installKimi()
-    } catch (e) {
-      if (!(e instanceof HookCommandRewriteError || e instanceof HookSelftestError || e instanceof UnquotablePathError)) throw e
-      // A refusal (a cmd.exe-rewritten path, an unquotable path, hooks failing their probe) stops this host alone: exit 1.
-      err(formatCommandError(`Kimi Code was not installed: ${e.message}`))
-      process.exitCode = 1
-    }
-    if (kimiResult?.alreadyInstalled === true) {
-      out(`Kimi Code integration already installed → ${displaySafePath(kimiResult.configPath)}`)
-    } else if (kimiResult !== undefined) {
-      out(`Installed token-goat Kimi Code integration → ${displaySafePath(kimiResult.configPath)}, ${displaySafePath(kimiResult.hookScriptPath)}, ${displaySafePath(kimiResult.agentsPath)}, ${displaySafePath(kimiResult.skillPath)}`)
-    }
-    if (kimiResult !== undefined) printBridgeVerificationNotice('kimi')
+    hostStep('kimi', opts.all === true, failures, () => {
+      let kimiResult: ReturnType<typeof installKimi> | undefined
+      try {
+        kimiResult = installKimi()
+      } catch (e) {
+        if (!(e instanceof HookCommandRewriteError || e instanceof HookSelftestError || e instanceof UnquotablePathError)) throw e
+        // A refusal (a cmd.exe-rewritten path, an unquotable path, hooks failing their probe) stops this host alone: exit 1.
+        err(formatCommandError(`Kimi Code was not installed: ${e.message}`))
+        process.exitCode = 1
+      }
+      if (kimiResult?.alreadyInstalled === true) {
+        out(`Kimi Code integration already installed → ${displaySafePath(kimiResult.configPath)}`)
+      } else if (kimiResult !== undefined) {
+        out(`Installed token-goat Kimi Code integration → ${displaySafePath(kimiResult.configPath)}, ${displaySafePath(kimiResult.hookScriptPath)}, ${displaySafePath(kimiResult.agentsPath)}, ${displaySafePath(kimiResult.skillPath)}`)
+      }
+      if (kimiResult !== undefined) printBridgeVerificationNotice('kimi')
+    })
   }
 
   // --pi is additive on both install and uninstall, exactly like --codex. --local and -p/--project both select the project-local scope for --pi and --copilot; passed without either of those flags they are ignored.
   if (opts.pi === true) {
-    const piResult = installPi({ local: opts.local === true || opts.project === true })
-    if (piResult.alreadyInstalled) {
-      out(`pi extension already installed → ${displaySafePath(piResult.extensionPath)}`)
-    } else {
-      out(`Installed token-goat pi extension → ${displaySafePath(piResult.extensionPath)}`)
-    }
-    printBridgeVerificationNotice('pi')
+    hostStep('pi', opts.all === true, failures, () => {
+      const piResult = installPi({ local: opts.local === true || opts.project === true })
+      if (piResult.alreadyInstalled) {
+        out(`pi extension already installed → ${displaySafePath(piResult.extensionPath)}`)
+      } else {
+        out(`Installed token-goat pi extension → ${displaySafePath(piResult.extensionPath)}`)
+      }
+      printBridgeVerificationNotice('pi')
+    })
   }
 
   // --openclaw is additive, exactly like --codex above.
   if (opts.openclaw === true) {
-    const openclawResult = installOpenclaw()
-    if (openclawResult.alreadyInstalled) {
-      out(`OpenClaw integration already installed → ${displaySafePath(openclawResult.configPath)}`)
-    } else {
-      out(`Installed token-goat OpenClaw integration → ${displaySafePath(openclawResult.configPath)}, ${displaySafePath(openclawResult.pluginPath)}`)
-    }
-    printBridgeVerificationNotice('openclaw')
+    hostStep('openclaw', opts.all === true, failures, () => {
+      const openclawResult = installOpenclaw()
+      if (openclawResult.alreadyInstalled) {
+        out(`OpenClaw integration already installed → ${displaySafePath(openclawResult.configPath)}`)
+      } else {
+        out(`Installed token-goat OpenClaw integration → ${displaySafePath(openclawResult.configPath)}, ${displaySafePath(openclawResult.pluginPath)}`)
+      }
+      printBridgeVerificationNotice('openclaw')
+    })
   }
 
   // --copilot is additive, exactly like --codex above.
   if (opts.copilot === true) {
-    try {
-      const copilotResult = installCopilotCli({ local: opts.local === true || opts.project === true })
-      if (copilotResult.alreadyInstalled) {
-        out(`Copilot CLI integration already installed → ${displaySafePath(copilotResult.configPath)}`)
-      } else {
-        out(`Installed token-goat Copilot CLI integration → ${[copilotResult.configPath, copilotResult.scriptPath, copilotResult.instructionsPath, ...(copilotResult.mcpConfigPath !== undefined ? [copilotResult.mcpConfigPath] : [])].join(', ')}`)
+    hostStep('copilot', opts.all === true, failures, () => {
+      try {
+        const copilotResult = installCopilotCli({ local: opts.local === true || opts.project === true })
+        if (copilotResult.alreadyInstalled) {
+          out(`Copilot CLI integration already installed → ${displaySafePath(copilotResult.configPath)}`)
+        } else {
+          out(`Installed token-goat Copilot CLI integration → ${[copilotResult.configPath, copilotResult.scriptPath, copilotResult.instructionsPath, ...(copilotResult.mcpConfigPath !== undefined ? [copilotResult.mcpConfigPath] : [])].join(', ')}`)
+        }
+        if (localScope) out(projectHooksCommitNote([copilotResult.configPath], copilotResult.configPath))
+        printBridgeVerificationNotice('copilot_cli')
+      } catch (e) {
+        if (!(e instanceof UnquotablePathError)) throw e
+        err(formatCommandError(`Copilot CLI integration was not installed: ${e.message}`))
+        process.exitCode = 1
       }
-      if (localScope) out(projectHooksCommitNote([copilotResult.configPath], copilotResult.configPath))
-      printBridgeVerificationNotice('copilot_cli')
-    } catch (e) {
-      if (!(e instanceof UnquotablePathError)) throw e
-      err(formatCommandError(`Copilot CLI integration was not installed: ${e.message}`))
-      process.exitCode = 1
-    }
+    })
   }
 
   // --opencode is additive, exactly like --pi above.
   if (opts.opencode === true) {
-    const opencodeResult = installOpencode()
-    if (opencodeResult.alreadyInstalled) {
-      out(`opencode plugin already installed → ${displaySafePath(opencodeResult.pluginPath)}`)
-    } else {
-      out(`Installed token-goat opencode plugin → ${displaySafePath(opencodeResult.pluginPath)}`)
-    }
-    printBridgeVerificationNotice('opencode')
+    hostStep('opencode', opts.all === true, failures, () => {
+      const opencodeResult = installOpencode()
+      if (opencodeResult.alreadyInstalled) {
+        out(`opencode plugin already installed → ${displaySafePath(opencodeResult.pluginPath)}`)
+      } else {
+        out(`Installed token-goat opencode plugin → ${displaySafePath(opencodeResult.pluginPath)}`)
+      }
+      printBridgeVerificationNotice('opencode')
+    })
   }
 
   // --grok is additive, exactly like --codex above.
   if (opts.grok === true) {
-    try {
-      const grokResult = installGrok()
-      if (grokResult.alreadyInstalled) {
-        out(`Grok CLI integration already installed → ${displaySafePath(grokResult.configPath)}`)
-      } else {
-        out(`Installed token-goat Grok CLI integration → ${displaySafePath(grokResult.configPath)}, ${displaySafePath(grokResult.hookScriptPath)}`)
+    hostStep('grok', opts.all === true, failures, () => {
+      try {
+        const grokResult = installGrok()
+        if (grokResult.alreadyInstalled) {
+          out(`Grok CLI integration already installed → ${displaySafePath(grokResult.configPath)}`)
+        } else {
+          out(`Installed token-goat Grok CLI integration → ${displaySafePath(grokResult.configPath)}, ${displaySafePath(grokResult.hookScriptPath)}`)
+        }
+        printBridgeVerificationNotice('grok')
+      } catch (e) {
+        if (!(e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
+        err(formatCommandError(`Grok CLI integration was not installed: ${e.message}`))
+        process.exitCode = 1
       }
-      printBridgeVerificationNotice('grok')
-    } catch (e) {
-      if (!(e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
-      err(formatCommandError(`Grok CLI integration was not installed: ${e.message}`))
-      process.exitCode = 1
-    }
+    })
   }
 
   // --antigravity is additive, exactly like --grok above.
   if (opts.antigravity === true) {
-    try {
-      const antigravityResult = installAntigravity()
-      if (antigravityResult.alreadyInstalled) {
-        out(`Antigravity CLI integration already installed → ${antigravityResult.pluginDir}`)
-      } else {
-        out(`Installed token-goat Antigravity CLI integration → ${antigravityResult.pluginDir}`)
+    hostStep('antigravity', opts.all === true, failures, () => {
+      try {
+        const antigravityResult = installAntigravity()
+        if (antigravityResult.alreadyInstalled) {
+          out(`Antigravity CLI integration already installed → ${antigravityResult.pluginDir}`)
+        } else {
+          out(`Installed token-goat Antigravity CLI integration → ${antigravityResult.pluginDir}`)
+        }
+        printBridgeVerificationNotice('antigravity')
+      } catch (e) {
+        if (!(e instanceof UnquotablePathError)) throw e
+        err(formatCommandError(`Antigravity CLI integration was not installed: ${e.message}`))
+        process.exitCode = 1
       }
-      printBridgeVerificationNotice('antigravity')
-    } catch (e) {
-      if (!(e instanceof UnquotablePathError)) throw e
-      err(formatCommandError(`Antigravity CLI integration was not installed: ${e.message}`))
-      process.exitCode = 1
-    }
+    })
   }
 
   if (opts.vscode === true) {
-    const vscodeResult = installVscode(vscodeScopeFromFlags(opts))
-    if (vscodeResult.migratedFromUserScope) out(VSCODE_USER_SCOPE_MIGRATED_NOTE)
-    out(
-      vscodeResult.alreadyInstalled
-        ? `VS Code MCP integration (${vscodeResult.scope} scope) already installed → ${displaySafePath(vscodeResult.mcpPath)}`
-        : `Installed token-goat VS Code MCP integration and agent hooks (${vscodeResult.scope} scope) → ${displaySafePath(vscodeResult.mcpPath)}, ${displaySafePath(vscodeResult.hooksConfigPath)}, ${displaySafePath(vscodeResult.instructionsPath)}`,
-    )
-    if (vscodeResult.scope === 'project') {
-      out(projectHooksCommitNote([vscodeResult.mcpPath, vscodeResult.hooksConfigPath], vscodeResult.hooksConfigPath))
-      out(VSCODE_PROJECT_SCOPE_COVERAGE_NOTE)
-    } else {
-      out(VSCODE_USER_SCOPE_MULTIROOT_NOTE)
-    }
-    if (vscodeResult.disabledClaudeHooks) {
-      out(VSCODE_CLAUDE_HOOKS_TURNED_OFF_NOTE)
-    } else if (vscodeRunsTokenGoatClaudeHooks()) {
-      out(VSCODE_DOUBLE_FIRE_NOTE)
-    }
+    hostStep('vscode', opts.all === true, failures, () => {
+      const vscodeResult = installVscode(vscodeScopeFromFlags(opts))
+      if (vscodeResult.migratedFromUserScope) out(VSCODE_USER_SCOPE_MIGRATED_NOTE)
+      out(
+        vscodeResult.alreadyInstalled
+          ? `VS Code MCP integration (${vscodeResult.scope} scope) already installed → ${displaySafePath(vscodeResult.mcpPath)}`
+          : `Installed token-goat VS Code MCP integration and agent hooks (${vscodeResult.scope} scope) → ${displaySafePath(vscodeResult.mcpPath)}, ${displaySafePath(vscodeResult.hooksConfigPath)}, ${displaySafePath(vscodeResult.instructionsPath)}`,
+      )
+      if (vscodeResult.scope === 'project') {
+        out(projectHooksCommitNote([vscodeResult.mcpPath, vscodeResult.hooksConfigPath], vscodeResult.hooksConfigPath))
+        out(VSCODE_PROJECT_SCOPE_COVERAGE_NOTE)
+      } else {
+        out(VSCODE_USER_SCOPE_MULTIROOT_NOTE)
+      }
+      if (vscodeResult.disabledClaudeHooks) {
+        out(VSCODE_CLAUDE_HOOKS_TURNED_OFF_NOTE)
+      } else if (vscodeRunsTokenGoatClaudeHooks()) {
+        out(VSCODE_DOUBLE_FIRE_NOTE)
+      }
+    })
   }
 
   if (opts.visualstudio === true) {
-    const vsResult = installVisualStudio({ project: opts.project === true })
-    out(
-      vsResult.alreadyInstalled
-        ? `Visual Studio MCP integration (${vsResult.scope} scope) already installed → ${displaySafePath(vsResult.mcpPath)}`
-        : `Installed token-goat Visual Studio MCP integration (${vsResult.scope} scope) → ${displaySafePath(vsResult.mcpPath)}, ${displaySafePath(vsResult.instructionsPath)}`,
-    )
-    if (vsResult.scope === 'project') out(projectHooksCommitNote([vsResult.mcpPath]))
-    for (const line of visualStudioManualSteps(vsResult.scope)) out(line)
+    hostStep('visualstudio', opts.all === true, failures, () => {
+      const vsResult = installVisualStudio({ project: opts.project === true })
+      out(
+        vsResult.alreadyInstalled
+          ? `Visual Studio MCP integration (${vsResult.scope} scope) already installed → ${displaySafePath(vsResult.mcpPath)}`
+          : `Installed token-goat Visual Studio MCP integration (${vsResult.scope} scope) → ${displaySafePath(vsResult.mcpPath)}, ${displaySafePath(vsResult.instructionsPath)}`,
+      )
+      if (vsResult.scope === 'project') out(projectHooksCommitNote([vsResult.mcpPath]))
+      for (const line of visualStudioManualSteps(vsResult.scope)) out(line)
+    })
   }
 
   // --zed is additive and user-scope only: Zed's context_servers has no documented project-local equivalent to VS Code's .vscode/mcp.json, so -p/--project has no effect here.
   if (opts.zed === true) {
-    const zedResult = installZed()
-    out(
-      zedResult.alreadyInstalled
-        ? `Zed MCP context-server integration already installed → ${displaySafePath(zedResult.settingsPath)}`
-        : `Installed token-goat Zed MCP context-server integration → ${displaySafePath(zedResult.settingsPath)}, ${displaySafePath(zedResult.shimPath)}`,
-    )
+    hostStep('zed', opts.all === true, failures, () => {
+      const zedResult = installZed()
+      out(
+        zedResult.alreadyInstalled
+          ? `Zed MCP context-server integration already installed → ${displaySafePath(zedResult.settingsPath)}`
+          : `Installed token-goat Zed MCP context-server integration → ${displaySafePath(zedResult.settingsPath)}, ${displaySafePath(zedResult.shimPath)}`,
+      )
+    })
   }
 
   // Cursor imports Claude Code's hooks from ~/.claude/settings.json by default (confirmed against the installed 3.19.7 bundle), so token-goat never writes ~/.cursor/hooks.json -- see src/bridges/cursor_install.ts's header. This registers the MCP server only.
   if (opts.cursor === true) {
-    const cursorResult = installCursor({ project: opts.project === true })
-    out(
-      cursorResult.alreadyInstalled
-        ? `Cursor MCP integration (${cursorResult.scope} scope) already installed → ${displaySafePath(cursorResult.mcpPath)}`
-        : `Installed token-goat Cursor MCP integration (${cursorResult.scope} scope) → ${displaySafePath(cursorResult.mcpPath)}. Cursor runs no token-goat hooks written by this installer: if you have also run ${fencedCommand('token-goat install')} for Claude Code, Cursor already imports those hooks automatically from ~/.claude/settings.json.`,
-    )
-    if (cursorResult.scope === 'project') out(projectHooksCommitNote([cursorResult.mcpPath]))
+    hostStep('cursor', opts.all === true, failures, () => {
+      const cursorResult = installCursor({ project: opts.project === true })
+      out(
+        cursorResult.alreadyInstalled
+          ? `Cursor MCP integration (${cursorResult.scope} scope) already installed → ${displaySafePath(cursorResult.mcpPath)}`
+          : `Installed token-goat Cursor MCP integration (${cursorResult.scope} scope) → ${displaySafePath(cursorResult.mcpPath)}. Cursor runs no token-goat hooks written by this installer: if you have also run ${fencedCommand('token-goat install')} for Claude Code, Cursor already imports those hooks automatically from ~/.claude/settings.json.`,
+      )
+      if (cursorResult.scope === 'project') out(projectHooksCommitNote([cursorResult.mcpPath]))
+    })
   }
 
   if (opts.jetbrains === true) {
-    const jbResult = installJetbrains({ project: opts.project === true })
-    out(
-      jbResult.alreadyInstalled
-        ? `JetBrains MCP integration (${jbResult.scope} scope) already installed → ${displaySafePath(jbResult.mcpPath)}`
-        : `Installed token-goat JetBrains MCP integration (${jbResult.scope} scope) → ${displaySafePath(jbResult.mcpPath)}, ${displaySafePath(jbResult.instructionsPath)}`,
-    )
-    if (jbResult.scope === 'project') out(projectHooksCommitNote([jbResult.mcpPath]))
+    hostStep('jetbrains', opts.all === true, failures, () => {
+      const jbResult = installJetbrains({ project: opts.project === true })
+      out(
+        jbResult.alreadyInstalled
+          ? `JetBrains MCP integration (${jbResult.scope} scope) already installed → ${displaySafePath(jbResult.mcpPath)}`
+          : `Installed token-goat JetBrains MCP integration (${jbResult.scope} scope) → ${displaySafePath(jbResult.mcpPath)}, ${displaySafePath(jbResult.instructionsPath)}`,
+      )
+      if (jbResult.scope === 'project') out(projectHooksCommitNote([jbResult.mcpPath]))
+    })
   }
 
   if (opts.neovim === true) {
-    const nvimResult = installNeovim({ project: opts.project === true })
-    out(
-      nvimResult.alreadyInstalled
-        ? `Neovim Lua integration (${nvimResult.scope} scope) already installed → ${displaySafePath(nvimResult.configPath)}`
-        : `Installed token-goat Neovim Lua integration (${nvimResult.scope} scope) → ${displaySafePath(nvimResult.configPath)}`,
-    )
-    if (nvimResult.scope === 'project') out(projectHooksCommitNote([nvimResult.configPath]))
+    hostStep('neovim', opts.all === true, failures, () => {
+      const nvimResult = installNeovim({ project: opts.project === true })
+      out(
+        nvimResult.alreadyInstalled
+          ? `Neovim Lua integration (${nvimResult.scope} scope) already installed → ${displaySafePath(nvimResult.configPath)}`
+          : `Installed token-goat Neovim Lua integration (${nvimResult.scope} scope) → ${displaySafePath(nvimResult.configPath)}`,
+      )
+      if (nvimResult.scope === 'project') out(projectHooksCommitNote([nvimResult.configPath]))
+    })
   }
 
   if (opts.aider === true) {
-    const aiderResult = installAider({ project: opts.project === true })
-    out(
-      aiderResult.alreadyInstalled
-        ? `Aider coding conventions (${aiderResult.scope} scope) already installed → ${displaySafePath(aiderResult.conventionsPath)}`
-        : `Installed token-goat Aider coding conventions (${aiderResult.scope} scope) → ${displaySafePath(aiderResult.conventionsPath)}`,
-    )
-    if (aiderResult.scope === 'project') out(projectHooksCommitNote([aiderResult.conventionsPath]))
+    hostStep('aider', opts.all === true, failures, () => {
+      const aiderResult = installAider({ project: opts.project === true })
+      out(
+        aiderResult.alreadyInstalled
+          ? `Aider coding conventions (${aiderResult.scope} scope) already installed → ${displaySafePath(aiderResult.conventionsPath)}`
+          : `Installed token-goat Aider coding conventions (${aiderResult.scope} scope) → ${displaySafePath(aiderResult.conventionsPath)}`,
+      )
+      if (aiderResult.scope === 'project') out(projectHooksCommitNote([aiderResult.conventionsPath]))
+    })
   }
 
   // Visual Studio reads the solution's .mcp.json and .vscode/mcp.json both, so project-scope installs for the two hosts overlap there. --vscode is project scope unless --user says otherwise, so it reaches this overlap without -p now; --visualstudio still needs -p.
@@ -547,21 +592,23 @@ export async function cmdInstall(opts: {
 
   // --hermes is additive on top of the Claude Code base install above: Hermes reads its own config.yaml, so its hook entries, shim and plugin are written here. A refused or unparseable config.yaml stops Hermes alone, with the snippet to paste, and writes nothing.
   if (opts.hermes === true) {
-    let hermesResult: ReturnType<typeof installHermes> | undefined
-    try {
-      hermesResult = installHermes()
-    } catch (e) {
-      if (!(e instanceof HermesConfigRefusedError || e instanceof HermesConfigParseError || e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
-      err(formatCommandError(`Hermes Agent was not installed: ${e.message}`))
-      if (e instanceof HermesConfigRefusedError) err(`Add these entries to the config by hand, then run install --hermes again:\n${e.snippet}`)
-      process.exitCode = 1
-    }
-    if (hermesResult?.alreadyInstalled === true) {
-      out(`Hermes Agent integration already installed → ${displaySafePath(hermesResult.configPath)}`)
-    } else if (hermesResult !== undefined) {
-      out(`Installed token-goat Hermes Agent integration → ${displaySafePath(hermesResult.configPath)}, ${displaySafePath(hermesResult.shimPath)}, ${displaySafePath(hermesResult.pluginDir)}`)
-    }
-    if (hermesResult !== undefined) printBridgeVerificationNotice('hermes')
+    hostStep('hermes', opts.all === true, failures, () => {
+      let hermesResult: ReturnType<typeof installHermes> | undefined
+      try {
+        hermesResult = installHermes()
+      } catch (e) {
+        if (!(e instanceof HermesConfigRefusedError || e instanceof HermesConfigParseError || e instanceof UnquotablePathError || e instanceof HookCommandRewriteError)) throw e
+        err(formatCommandError(`Hermes Agent was not installed: ${e.message}`))
+        if (e instanceof HermesConfigRefusedError) err(`Add these entries to the config by hand, then run install --hermes again:\n${e.snippet}`)
+        process.exitCode = 1
+      }
+      if (hermesResult?.alreadyInstalled === true) {
+        out(`Hermes Agent integration already installed → ${displaySafePath(hermesResult.configPath)}`)
+      } else if (hermesResult !== undefined) {
+        out(`Installed token-goat Hermes Agent integration → ${displaySafePath(hermesResult.configPath)}, ${displaySafePath(hermesResult.shimPath)}, ${displaySafePath(hermesResult.pluginDir)}`)
+      }
+      if (hermesResult !== undefined) printBridgeVerificationNotice('hermes')
+    })
   }
 
   // Pre-generate compacts for all installed skills.
@@ -617,6 +664,10 @@ export async function cmdInstall(opts: {
   // Last, so every harness above is wired before the worker starts spending CPU on a parse. queueInstallIndex never throws.
   const indexLine = formatInstallIndexResult(queueInstallIndex(process.cwd(), { enabled: opts.index }))
   if (indexLine !== null) out(indexLine)
+  if (failures.length > 0) {
+    err(formatCommandError(`${failures.length} host${failures.length === 1 ? '' : 's'} failed to install: ${failures.join('; ')}`))
+    process.exitCode = 1
+  }
 }
 
 // Backs the VS Code extension's ensureDecoderSetup check -- shelled out to rather than reimplemented in the extension, so the extension and installVscode share one path resolver (vscodeDecoderConfigured) and can never drift on where mcp.json lives or what key name it looks for. --project checks the workspace `.vscode/mcp.json` too (via process.cwd(), set by --cwd above), matching install/uninstall's --project convention. --visualstudio answers the same question for the Visual Studio `.mcp.json` files.

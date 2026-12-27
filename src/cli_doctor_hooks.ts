@@ -31,6 +31,7 @@ import {
   wiredGrokHookWords,
 } from './bridges/grok_install.js'
 import { GROK_HOOK_SCRIPT } from './bridges/grok.js'
+import { KIMI_HOOK_SCRIPT } from './bridges/kimi.js'
 import {
   installKimi,
   isKimiInstalled,
@@ -215,9 +216,10 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const kimiCfg = kimiConfigPath()
     const kimiInstalled = isKimiInstalled() || fs.existsSync(kimiCfg) || fs.existsSync(kimiShim)
     if (kimiInstalled) {
+      const isStaleShim = fs.existsSync(kimiShim) && shimIsStale(kimiShim, KIMI_HOOK_SCRIPT)
       const wired = wiredKimiHookWords()
       const hasOutdatedEntries = wired.some((e) => e.current === false)
-      if (hasOutdatedEntries || wiringPointsAtMissingFile(wired) || (fs.existsSync(kimiShim) && fs.statSync(kimiShim).size === 0)) {
+      if (isStaleShim || hasOutdatedEntries || wiringPointsAtMissingFile(wired)) {
         assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
         installKimi()
         repairs.push('Repaired Kimi Code hooks and shim')

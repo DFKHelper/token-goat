@@ -58,4 +58,17 @@ describe('a failed project hooks write leaves the user-scope VS Code install wor
     expect(fs.existsSync(userGuidance)).toBe(true)
     expect(vscodeHooksInstalled()).toBe(true)
   })
+
+  it('removes the project hooks file it just wrote when a later project write fails, so hooks do not run twice', () => {
+    installVscode({})
+    const projectOpts = { project: true, projectRoot: project }
+    const projectHooks = path.join(vscodeHooksDir(projectOpts), 'token-goat.json')
+    // A directory where the guidance file belongs: the write fails after the hooks file is in place.
+    fs.mkdirSync(vscodeInstructionsPath(projectOpts), { recursive: true })
+
+    expect(() => installVscode(projectOpts)).toThrow()
+
+    expect(fs.existsSync(projectHooks), 'the project hooks file stayed beside the user-scope hooks').toBe(false)
+    expect(vscodeHooksInstalled()).toBe(true)
+  })
 })
