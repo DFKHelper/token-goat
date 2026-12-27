@@ -36,3 +36,12 @@ describe('parseHtml tag names with a colon', () => {
     expect(root.children[0]?.tag).toBe('svelte:head')
   })
 })
+
+// HAND-DERIVED: tag names are lower-cased, and a tag name starts with a letter, so only constructor of the names that are properties of every plain object can reach the tables.
+describe('parseHtml tag names that are properties of every object', () => {
+  it.each(['constructor'])('counts a <%s> inside a <p> as one open and one close of that tag, without a TypeError', (name) => {
+    const { root, tagCounts } = parseHtml(`<p><${name}></${name}>text</p>`)
+    expect(root.children[0]?.tag).toBe('p')
+    expect(Object.entries(tagCounts).find(([tag]) => tag === name)?.[1]).toEqual({ open: 1, close: 1, diff: 0 })
+  })
+})

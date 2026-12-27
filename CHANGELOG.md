@@ -353,6 +353,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A Copilot CLI view the host cut short is no longer counted one line too long, so the repeat is redirected to the lines the host never showed (3-6 after a view of lines 1-2) and not to the line after them; a view that reached the model whole is still refused on the second repeat.
+- An HTML page with a custom element named `constructor` no longer stops `html-query`, `outline` and lint with a TypeError.
 - A session that re-reads a file it already read no longer gets the "Verified cross-session evidence exists" note when the host's post event for that read named a different `tool_use_id` than its pre event (the read stayed unconfirmed and the session's own evidence was passed off as another session's); a different session reading the same unchanged file still gets the note.
 - The hook server now keeps the permission answers (the claude process check and the two settings scans) for up to 32 sessions at once, so sessions that take turns no longer start a new process query on every call; an answer from a query that gave nothing is still never kept, and every freshness check is unchanged.
 - A Read that gets a hint no longer asks git whether `settings.local.json` is tracked; git is asked only when a shell rewrite reads an allow rule, and a tracked local file is still never trusted to approve a command.

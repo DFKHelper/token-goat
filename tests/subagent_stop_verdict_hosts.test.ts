@@ -111,6 +111,12 @@ const vscodeStop = (sid: string) => ({
   stop_hook_active: false,
 })
 
+/** A real Copilot child runs its own hook events under its own session id, so by its stop a record with no edit is stored under that id. */
+function storeChildRecord(id: string): void {
+  loadSessionState(id)
+  saveSessionState(id)
+}
+
 const copilotStop = (sid: string, message: string) => ({
   session_id: sid,
   cwd: cwdOf(),
@@ -166,11 +172,21 @@ describe('a change claim on a clean tree: where the verdict goes, per host', () 
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
     await freshRegistry()
     const sid = newSession()
+    storeChildRecord('sub1')
     const out = await runHook(buildEvent('subagent_stop', copilotStop(sid, CLAIM)))
     if (out.hookType !== 'rewriteOutput') throw new Error(`expected the report rewrite, got ${out.hookType}`)
     expect(out.updatedOutput.startsWith(`${CLAIM}\n\n`)).toBe(true)
     expect(out.updatedOutput).toContain(VERDICT)
     expect(warnings).toEqual([HALLUCINATION(sid)])
+  })
+
+  it('copilot_cli: a child with no stored record says nothing about edits, so the parent text carries no verdict', async () => {
+    vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
+    await freshRegistry()
+    const sid = newSession()
+    const out = await runHook(buildEvent('subagent_stop', { ...copilotStop(sid, CLAIM), agent_id: `unstored-${sid}` }))
+    expect(JSON.stringify(out)).not.toContain('recorded no edit')
+    expect(out.hookType).not.toBe('rewriteOutput')
   })
 
   it('copilot_cli: with the receipt switched off the report is left alone, and the stop is still not blocked', async () => {

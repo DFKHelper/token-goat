@@ -14,6 +14,7 @@ import type { buildEvent as BuildEventFn } from '../src/relay.js'
 
 import { KILLED_GIT, NOT_A_REPOSITORY } from './helpers/canned_git.js'
 import { GIT_STATUS_TIMEOUT_MS, receiptLines } from '../src/agent_receipt.js'
+import { loadSessionState, saveSessionState } from '../src/session_store.js'
 import type { VerificationState } from '../src/verification_state.js'
 
 const bound = vi.hoisted(() => ({ statusCalls: 0, timeouts: [] as unknown[], passThrough: false, answer: undefined as GitResult | Promise<GitResult> | undefined, onStatus: undefined as (() => void) | undefined, unanswered: [] as string[] }))
@@ -115,6 +116,12 @@ const stopPayload = (sid: string, cwd: string, message: string) => ({
 const newSession = (): string => `s-unfinished-${process.pid}-${sessionCounter++}-${Math.random().toString(36).slice(2)}`
 // The event names the directory the roster is read from, so a developer's own .claude/agents under the process cwd never reaches these expectations.
 const agentResult = (sid: string, text: string) => runHook(buildEvent('post_tool_use', { tool_name: 'Agent', tool_input: { prompt: 'Look into it.' }, session_id: sid, tool_response: text, cwd: repo.replaceAll(path.sep, '/') }))
+
+/** A real Copilot child runs its own hook events under its own session id, so by its stop a record with no edit is stored under that id. */
+function storeChildRecord(id: string): void {
+  loadSessionState(id)
+  saveSessionState(id)
+}
 
 const state = (overrides: Partial<VerificationState> = {}): VerificationState => ({ runs: [], failingUnresolved: false, editedFiles: [], editedAnyFile: false, editedSinceLastPass: [], ...overrides })
 
@@ -259,6 +266,7 @@ describe('one git status per stop, shared by the receipt and the stop warning', 
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
     const sid = newSession()
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-receipt-copilot-once-'))
+    storeChildRecord('sub1')
     bound.answer = CLEAN_TREE
     const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, repo, CLAIM)))
     expect(bound.statusCalls).toBe(1)
@@ -280,6 +288,7 @@ describe('one git status per stop, shared by the receipt and the stop warning', 
     vi.stubEnv('TOKEN_GOAT_HARNESS_OVERRIDE', 'copilot_cli')
     const sid = newSession()
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-receipt-copilot-held-'))
+    storeChildRecord('sub1')
     bound.answer = KILLED_GIT
     const out = await runHook(buildEvent('subagent_stop', stopPayload(sid, repo, CLAIM)))
     expect(bound.statusCalls).toBe(2)
@@ -334,6 +343,7 @@ describe('a git that was cut off without a timeout', () => {
     bound.answer = OVERFLOW
     const sid = newSession()
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-receipt-overflow-copilot-'))
+    storeChildRecord('sub1')
     const out = JSON.stringify(await runHook(buildEvent('subagent_stop', stopPayload(sid, repo, CLAIM))))
     expect(warnings).toEqual([UNCHECKED_WARNING(sid)])
     expect(out).toContain(NOTE)

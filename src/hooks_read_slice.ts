@@ -570,7 +570,11 @@ export function parseReadDelivery(event: HookEvent, respText: string): ParsedRea
     return parsed === null ? null : { ...parsed, header: split.header }
   }
   // Copilot CLI's view text carries no line numbers, so any number-looking prefix belongs to the file.
-  if (harness === 'copilot_cli') return plainReadResult(respText, firstLine)
+  if (harness === 'copilot_cli') {
+    // A partial-view notice ahead of the text is the host's line, not the file's first.
+    const notice = respText.split('\n', 1)[0] ?? ''
+    return HARNESS_TRUNCATION_NOTICE_RE.test(notice) ? plainReadResult(respText.slice(notice.length + 1), firstLine) : plainReadResult(respText, firstLine)
+  }
   if (harness === 'grok') return wholeNumberedReadResult(respText, firstLine) ?? plainReadResult(respText, firstLine)
   return harnessNumbersReadContent(event) ? plainReadResult(respText, firstLine) : parseNumberedReadResult(respText, firstLine)
 }
