@@ -9,7 +9,8 @@ import { quotedArg } from './hint_suggestion_guard.js'
 import { resolveProjectRoot } from './project.js'
 import { runGitAsyncLazy, safeSlice } from './util.js'
 import { getBashOutput } from './bash_output_cache.js'
-import { listSkills, getSkillFilePath, extractChecklistSection } from './skill_cache.js'
+import { listSkills, extractChecklistSection } from './skill_cache.js'
+import { redactSecrets } from './secret_redact.js'
 import { closeCutFence, renderWebFetchRows } from './manifest.js'
 import { fenceFileText, injectionFencingEnabled } from './untrusted_fence.js'
 import { readCompactDroppedPaths } from './compact_dropped.js'
@@ -42,10 +43,12 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
   for (const skill of skills.slice(0, SKILL_MAX_COUNT)) {
     let checklist: string | null = null
     try {
-      const filePath = await getSkillFilePath(skill.name)
+      // The path is the one recorded for the entry listSkills picked for this session: a lookup by name alone found another session's skill of the same name.
+      const filePath = skill.sourcePath ?? null
       // The checklist is skill-file text, so a host-denied skill file gets the pointer-only line.
       if (filePath !== null && readDenial(filePath) === null) {
-        const body = await readFile(filePath, 'utf-8')
+        // Redacted whole, before the checklist is cut out, so a secret split by the cut is still matched; both branches below print this text.
+        const body = redactSecrets(await readFile(filePath, 'utf-8')).text
         checklist = extractChecklistSection(body)
       }
     } catch {

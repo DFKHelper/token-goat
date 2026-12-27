@@ -60,6 +60,8 @@ export interface CachedSkillInfo {
   readonly compactStale: boolean | null
   readonly hitCount: number
   readonly ageMs: number
+  /** Source file of the stored body this entry names; null when none was recorded. */
+  readonly sourcePath?: string | null
 }
 
 export function skillOutputsDir(): string {
@@ -810,6 +812,7 @@ export async function listSkills(sessionId?: string): Promise<CachedSkillInfo[]>
         compactStale,
         hitCount,
         ageMs,
+        sourcePath: meta.sourcePath || stored.find((s) => s.outputId === meta.bodyOutputId)?.sourcePath || null,
       })
     }
 

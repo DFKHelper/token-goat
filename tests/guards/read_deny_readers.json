@@ -325,9 +325,9 @@
     "reason": "own state: the dirty queue file and its .draining files in the data directory, including the two reads of the claimed file in compactDirtyQueue and the read of the few-byte compacted-size marker in readCompactedSize"
   },
   "disk_cache.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: cache and spool files in the token-goat data directory"
+    "reason": "own state: cache and spool files in the token-goat data directory, including the blob read in blobFileProblem"
   },
   "doc_compact.ts": {
     "reads": 5,

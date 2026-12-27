@@ -466,7 +466,7 @@ async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: 
 export async function takeScreenshot(url: string, destPath: string, opts?: ScreenshotOptions): Promise<ScreenshotResult> {
   validateScreenshotUrl(url)
   if (loadConfig().network.offline) {
-    throw new Error(`Offline mode is on (network.offline): refusing to navigate to ${url}`)
+    throw new Error(`Offline mode is on (network.offline): refusing to navigate to ${redactUrlQuery(url)}`)
   }
   const puppeteer = await loadPuppeteer()
   if (!puppeteer) {
@@ -520,7 +520,7 @@ export async function takeScreenshot(url: string, destPath: string, opts?: Scree
   const shrunk = await shrinkImage(buffer)
   const finalBuffer = shrunk?.data ?? buffer
   // shrinkImage may re-encode the PNG capture to JPEG/WebP when it exceeds the shrink threshold; writing those bytes under the originally-requested (e.g. `.png`) extension would silently mislabel the file's actual format. Rename the destination extension to match the real output format and report the actual saved path.
-  const finalPath = shrunk ? withExtension(destPath, shrunk.format) : destPath
+  const finalPath = withExtension(destPath, shrunk ? shrunk.format : 'png')
   // Refuse a corrected name that is an existing file the caller did not name; the same name stays allowed.
   if (finalPath !== destPath && fs.existsSync(finalPath)) {
     throw new Error(`screenshot: ${echoedValue(finalPath)} already exists; the captured image would overwrite it. Pass a destination with the ${path.extname(finalPath)} extension to choose another name.`)

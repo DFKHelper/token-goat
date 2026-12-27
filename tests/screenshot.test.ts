@@ -164,6 +164,24 @@ describe('takeScreenshot', () => {
     expect(fs.existsSync(destPath)).toBe(true)
   })
 
+  // Provenance: FORMAT-DERIVED: src/screenshot.ts captures with type 'png', so an unshrunk result is PNG whatever name the caller asked for.
+  it('names an unshrunk capture by its real PNG format when the requested name says jpg', async () => {
+    const dir = makeTmpDir()
+    const fakeChrome = path.join(dir, 'chrome.exe')
+    fs.writeFileSync(fakeChrome, 'not a real binary, just needs to exist')
+    vi.mocked(shrinkImage).mockResolvedValueOnce(null)
+
+    const result = await takeScreenshot('https://example.com', path.join(dir, 'out.jpg'), {
+      executablePath: fakeChrome,
+      extraLaunchArgs: ['--host-resolver-rules=MAP example.com 93.184.216.34'],
+    })
+
+    const expectedPath = path.join(dir, 'out.png')
+    expect(result.path).toBe(expectedPath)
+    expect(fs.existsSync(expectedPath)).toBe(true)
+    expect(fs.existsSync(path.join(dir, 'out.jpg'))).toBe(false)
+  })
+
   // Regression: the format-corrected name was written without checking for a file already there, so a screenshot to out.png whose capture came back as JPEG silently replaced an unrelated out.jpg. The fetch-image path refuses that case (config_commands.ts); this one must too.
   it('refuses a corrected extension that names an existing file, and leaves that file unchanged', async () => {
     const dir = makeTmpDir()

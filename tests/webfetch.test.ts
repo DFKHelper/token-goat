@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import type * as HttpModule from 'http';
 import type * as HttpsModule from 'https';
 import type * as DnsModule from 'dns';
+import type { AddressInfo } from 'net';
 import { resolve } from 'path';
 import { existsSync, mkdirSync, writeFileSync, readdirSync, unlinkSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
@@ -15,16 +16,19 @@ const dnsLookupMock = vi.hoisted(() => vi.fn());
 
 // Fake http.ClientRequest/IncomingMessage stand-ins for httpRequestMock's mocked return value: a plain EventEmitter has none of Node's http-specific members, so these widen it just enough for the request/response fakes built throughout this file to typecheck without pulling in the full real classes.
 type FakeClientRequest = EventEmitter & { destroy?: ReturnType<typeof vi.fn>; end?: ReturnType<typeof vi.fn> };
-type FakeIncomingMessage = EventEmitter & { statusCode?: number; statusMessage?: string; headers?: Record<string, string>; resume?: ReturnType<typeof vi.fn> };
+type FakeIncomingMessage = EventEmitter & { statusCode?: number; statusMessage?: string; headers?: Record<string, string>; resume?: ReturnType<typeof vi.fn>; destroy?: ReturnType<typeof vi.fn> };
 function makeFakeReq(): FakeClientRequest {
   return new EventEmitter() as FakeClientRequest;
 }
 function makeFakeRes(): FakeIncomingMessage {
-  return new EventEmitter() as FakeIncomingMessage;
+  const res = new EventEmitter() as FakeIncomingMessage;
+  res.destroy = vi.fn();
+  return res;
 }
 
 // webfetch loads `http` through createRequire (an ESM import of it crashes Node 22 without WebAssembly), which vi.mock never sees, so the stub goes on the CommonJS module object itself: the same singleton createRequire hands webfetch. It is process-wide, hence the restore in afterAll.
 const httpCjs = createRequire(import.meta.url)('http') as typeof HttpModule;
+const httpRealRequest = httpCjs.request;
 const httpRequestSpy = vi.spyOn(httpCjs, 'request').mockImplementation(((...args: unknown[]) => httpRequestMock(...args)) as typeof HttpModule.request);
 afterAll(() => httpRequestSpy.mockRestore());
 
@@ -454,6 +458,36 @@ describe('webfetch', () => {
         });
       });
       expect(address).toBe('93.184.216.34');
+    });
+  });
+
+  describe('performHttpFetch redirect response (an endless body is closed, not drained)', () => {
+    allowNetworkInDescribe()
+    // Provenance: HAND-DERIVED: a real loopback server answers 302 with a Location and a body it never ends; the mocked request is routed to it, so the client side is real Node http.
+    it('closes the first connection while the redirect body has not ended', async () => {
+      const nodeHttp = await import('node:http');
+      let closed!: () => void;
+      const firstClosed = new Promise<void>((r) => { closed = r; });
+      let bodyEnded = false;
+      const server = nodeHttp.createServer((req, res) => {
+        req.socket.on('close', closed);
+        res.writeHead(302, { location: 'http://other.example.test/next' });
+        res.write('endless');
+        res.on('finish', () => { bodyEnded = true; });
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+      const port = (server.address() as AddressInfo).port;
+      httpRequestMock.mockImplementationOnce(() => httpRealRequest({ hostname: '127.0.0.1', port, path: '/', method: 'GET' }));
+      try {
+        await expect(performHttpFetch('http://redirect-body.example.test/x', {
+          deadlineAt: Date.now() + 60_000, timeoutSec: 60, maxSizeBytes: 1024, requestHeaders: {}, redirectsLeft: 0,
+        })).rejects.toThrow(/Too many redirects/);
+        await firstClosed;
+        expect(bodyEnded).toBe(false);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((r) => server.close(() => r()));
+      }
     });
   });
 

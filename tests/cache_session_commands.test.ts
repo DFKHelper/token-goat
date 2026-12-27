@@ -18,7 +18,7 @@ vi.mock('../src/constants.js', async (importOriginal) => {
 const _testConfigPath = tempConfigPath('tg-cache-session-commands-config-test.toml')
 let _testDataDir: string
 
-import { listBlobs, storeBlob } from '../src/disk_cache.js'
+import { blobPath, listBlobs, storeBlob } from '../src/disk_cache.js'
 import { BASH_OUTPUT_SUBDIR } from '../src/bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from '../src/web_cache.js'
 import { SESSIONS_SUBDIR } from '../src/session_store.js'
@@ -650,6 +650,18 @@ describe('buildResumePacket', () => {
 describe('cmdResume', () => {
   it('throws when session not found', async () => {
     await expect(cmdResume({ sessionId: 'no_such_id' })).rejects.toThrow(/no session blob found/i)
+  })
+
+  // HAND-DERIVED: a session file that exists but holds bytes JSON cannot parse is not a missing session, and the message must not say it is.
+  it('says the session file cannot be parsed, not that it is missing, when it exists but is corrupt', async () => {
+    expect(storeBlob(SESSIONS_SUBDIR, 'test-resume-corrupt', { files: [] })).toBe(true)
+    const file = blobPath(SESSIONS_SUBDIR, 'test-resume-corrupt')!
+    fs.writeFileSync(file, '{"files": [', 'utf8')
+    const err = await cmdResume({ sessionId: 'test-resume-corrupt' }).then(() => null, (e: unknown) => e as Error)
+    expect(err).not.toBeNull()
+    expect(err!.message).not.toMatch(/no session blob found/i)
+    expect(err!.message).toMatch(/exists but cannot be parsed/)
+    await expect(buildResumePacket('test-resume-corrupt')).resolves.toBeNull()
   })
 
   it('prints packet text when session exists', async () => {

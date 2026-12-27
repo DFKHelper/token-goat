@@ -6,6 +6,12 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The skills section of a resume packet now takes its checklist from the source file recorded for the skill this session loaded, never from another session's copy, and prints only the pointer line when no file is recorded.
+- The skills section of a resume packet redacts secrets in the whole skill text before the checklist is cut out, also when `injection.enabled` is false.
+- `resume` now says a session file that exists but cannot be read or parsed is unreadable, and no longer reports it as missing.
+- Error text for a refused or failed fetch and screenshot (`fetch-image`, webfetch, offline refusal, URL policy) names the URL without its query string.
+- A redirect reply in a web fetch is closed once its Location is read, so a body that never ends no longer keeps the connection open.
+- `screenshot` names an unshrunk capture by its real PNG format (`out.jpg` becomes `out.png`, and the printed path is the written one); an existing file under the corrected name is still refused.
 - A typed declaration whose whole value is None, null, nil, undefined, true or false (`password: str = None`) now prints as written; any longer value that merely starts with one of those words, and every other typed value, is still masked.
 - A text value under a key that is no secret name, such as a note, now hides only the token inside it and keeps the rest of the sentence; a value under a secret-named key is still masked whole.
 
