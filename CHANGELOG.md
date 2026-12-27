@@ -183,6 +183,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Emacs Lisp structs named inside a bracket (`(cl-defstruct (foo (:constructor ...)) a b)`), Dart functions that return a record, and Clojure files with a bracket character or a comment inside a `#_` form are now indexed whole, and Erlang line numbers stay right after a string that ends a line with a backslash.
+- A wrapped argument line in free-format COBOL (such as `WS-B.` under a `CALL ... USING WS-A`) is no longer listed as a paragraph.
 - Elixir definitions now stay whole when a map key is named `end`, when an `fn` head wraps over two lines, or when the character literal `?#` appears in a pattern; Haskell and F# definitions no longer end at a column-0 `#if`, `#else` or `#endif` line, nor (F#) at a column-0 closing bracket, though any other unindented line still ends them.
 - A C# property whose `=>` is on the next line, or whose accessor has an attribute line above it or an access modifier (`private set;`), is now listed.
 - An HTML comment that mentions a `<script>` tag no longer hides the page up to the next `</script>` from `outline` and `section`.

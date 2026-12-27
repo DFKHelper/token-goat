@@ -60,7 +60,10 @@ function formsOf(content: string): Form[] {
       i++
       while (i < content.length && content[i] !== close) {
         if (content[i] === '\n') line++
-        if (content[i] === '\\') i++
+        if (content[i] === '\\') {
+          i++
+          if (content[i] === '\n') line++
+        }
         i++
       }
       continue

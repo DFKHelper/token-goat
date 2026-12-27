@@ -127,7 +127,12 @@ export function extractEmacsLisp(content: string, filePath: string): StatementAd
       if (tok !== undefined) {
         const kind = DEFINERS.get(tok.word.toLowerCase())
         if (kind !== undefined) {
-          const nameTok = readToken(masked, tok.end)
+          let nameTok = readToken(masked, tok.end)
+          if (nameTok === undefined && kind === 'struct') {
+            let q = tok.end
+            while (q < n && /\s/.test(masked[q]!)) q++
+            if (masked[q] === '(') nameTok = readToken(masked, q + 1)
+          }
           const name = nameTok?.word ?? ''
           const idx = spans.open(name, kind, lineOf(i), owner())
           stack.push({ index: idx, depth })

@@ -38,6 +38,14 @@ function datumEnd(content: string, i: number): number {
         p++
         continue
       }
+      if (content[p] === '\\') {
+        p += 2
+        continue
+      }
+      if (content[p] === ';') {
+        while (p < n && content[p] !== '\n') p++
+        continue
+      }
       if (content[p] === '(' || content[p] === '[' || content[p] === '{') depth++
       else if (content[p] === ')' || content[p] === ']' || content[p] === '}') depth--
       p++
