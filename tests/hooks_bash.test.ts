@@ -783,6 +783,16 @@ describe('preBashHandler — unbalanced shell quoting false positives (detectUnb
     expect(result.hookType).toBe('pass')
   })
 
+  // HAND-DERIVED: a `#` that starts a word right after an operator opens a comment in bash, so the apostrophe after it is text.
+  it.each(['echo done;# it\'s late', 'echo done&&# it\'s late', 'true|# it\'s late', '(# it\'s late\n)'])('gives no syntax hint for a comment right after an operator: %s', (command) => {
+    expect(preBashHandler(makeBashEvent(command)).hookType).toBe('pass')
+  })
+
+  it.each(['echo done;echo \'open', 'echo ${#a} it\'s open', 'echo a#b it\'s open'])('still hints at a real open quote: %s', (command) => {
+    const result = preBashHandler(makeBashEvent(command))
+    expect(result.hookType === 'context' ? result.context : '').toContain('unclosed single quote')
+  })
+
   // HAND-DERIVED: valid bash. The case pattern's `)` closes the double-quoted substitution, which then must not leave the apostrophe in "it's" open.
   it('does not false-positive on a case clause with a quote inside a double-quoted substitution', () => {
     const result = preBashHandler(makeBashEvent('echo "$(case x in a) echo "it\'s";; esac)"'))
@@ -4908,6 +4918,9 @@ describe('isHeadMovingGitCommand — classification table', () => {
     ['git checkout -- a.txt', false],
     ['git checkout -- a.txt b.txt', false],
     ['git checkout main -- a.txt', false],
+    // HAND-DERIVED: git reads a branch name before `--` and no path after it as a branch switch.
+    ['git checkout main --', true],
+    ['git checkout main -- ', true],
     ['git status', false],
     ['git diff --stat', false],
     ['git log', false],

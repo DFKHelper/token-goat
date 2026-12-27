@@ -105,6 +105,8 @@ export interface FileEntry {
   readonly lastEditedAt?: number
   /** The pre-hook booking of the last Read, kept until the host confirms or fails it. Persisted, so a PostToolUseFailure in another process can find it. */
   readonly openBooking?: OpenBooking
+  /** Parallel Reads still in flight when a later one booked, each settled by its own tool-use id; a settled one stays so a merge cannot reopen it. */
+  readonly earlierBookings?: readonly OpenBooking[]
   /** Reads this process took back for failed Reads since it loaded the file. In-process only: the merge applies the takeback as a delta and saveSessionState strips it before writing. */
   readonly failedTakebacks?: { readonly reads: number; readonly fullReads: number }
   /** File size in bytes captured at the last read (0 if unreadable). */
@@ -325,13 +327,16 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
 export function bookFileRead(filePath: string, isFullRead: boolean, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   // A booking still open now never got a post event (the user declined it, or another hook blocked it), so the model holds nothing from it: take it back before this read books its own.
-  unrecordFailedRead(filePath)
+  const prior = _files.get(key)?.openBooking
+  const inFlight = prior?.status === 'open' && prior.toolUseId !== undefined && toolUseId !== undefined && prior.toolUseId !== toolUseId ? prior : undefined
+  if (inFlight === undefined) unrecordFailedRead(filePath)
   const priorLastFullReadAt = _files.get(key)?.lastFullReadAt
   recordFileRead(filePath, isFullRead)
   const booked = _files.get(key)
   if (booked === undefined) return
   _files.set(key, {
     ...booked,
+    ...(inFlight !== undefined ? { earlierBookings: [...(booked.earlierBookings ?? []), inFlight].slice(-MAX_EARLIER_BOOKINGS) } : {}),
     openBooking: {
       at: booked.lastReadAt,
       status: 'open',
@@ -342,11 +347,42 @@ export function bookFileRead(filePath: string, isFullRead: boolean, toolUseId?: 
   })
 }
 
+export const MAX_EARLIER_BOOKINGS = 8
+
+/** Settle the open earlier booking `toolUseId` names (taken back, or delivered) and return it; a taken whole-file one leaves lastFullReadAt alone. */
+function settleEarlierBooking(key: string, current: FileEntry | undefined, toolUseId: string | undefined, status: 'delivered' | 'taken'): OpenBooking | undefined {
+  const list = current?.earlierBookings
+  const i = toolUseId === undefined || list === undefined ? -1 : list.findIndex((b) => b.status === 'open' && b.toolUseId === toolUseId)
+  const found = list?.[i]
+  if (current === undefined || list === undefined || found === undefined) return undefined
+  const earlierBookings = list.map((b, j) => (j === i ? { ...b, status } : b))
+  if (status === 'delivered' || current.readCount === 0) {
+    _files.set(key, { ...current, earlierBookings })
+    return found
+  }
+  const takenFull = found.full ? 1 : 0
+  _files.set(key, {
+    ...current,
+    earlierBookings,
+    readCount: current.readCount - 1,
+    ...(takenFull === 1 && current.fullReadCount !== undefined ? { fullReadCount: Math.max(0, current.fullReadCount - 1) } : {}),
+    failedTakebacks: { reads: (current.failedTakebacks?.reads ?? 0) + 1, fullReads: (current.failedTakebacks?.fullReads ?? 0) + takenFull },
+  })
+  return found
+}
+
 /** Mark the open booking of a Read the host delivered. A later failure then has nothing to take back. */
 export function confirmFileReadDelivered(filePath: string, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
-  if (current?.openBooking?.status !== 'open' || !settlesBooking(current.openBooking, toolUseId)) return
+  if (current?.openBooking?.status !== 'open' || !settlesBooking(current.openBooking, toolUseId)) {
+    const earlier = settleEarlierBooking(key, current, toolUseId, 'delivered')
+    if (earlier?.range !== undefined) {
+      recordFileLineRange(filePath, earlier.range[0], earlier.range[1])
+      recordRecentReadRange(foldPath(normalizePath(filePath)), [earlier.range[0], earlier.range[1]])
+    }
+    return
+  }
   const { range, ...booking } = current.openBooking
   _files.set(key, { ...current, openBooking: { ...booking, status: 'delivered' } })
   if (range !== undefined) {
@@ -387,6 +423,7 @@ export function unrecordFailedRead(filePath: string, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
   const booking = current?.openBooking
+  if (current !== undefined && (booking?.status !== 'open' || !settlesBooking(booking, toolUseId))) settleEarlierBooking(key, current, toolUseId, 'taken')
   if (current === undefined || booking?.status !== 'open' || current.readCount === 0 || !settlesBooking(booking, toolUseId)) return
   const restoredLastFullReadAt = booking.full ? booking.priorLastFullReadAt : current.lastFullReadAt
   const { lastFullReadAt: _lastFullReadAt, ...rest } = current
