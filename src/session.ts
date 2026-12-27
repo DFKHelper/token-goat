@@ -587,6 +587,12 @@ export function wasFileReadThisSession(filePath: string): boolean {
   return stored !== undefined && epochReadCounts(stored).reads > 0
 }
 
+/** True if this session booked a read of `filePath` since its last compaction, confirmed by the host or not. A host whose post event names another tool_use_id than the pre event leaves the booking open, so {@link wasFileReadThisSession} says no while the session's own evidence is already stored; the cross-session note must not call that evidence another session's. */
+export function wasFileReadOrBookedThisSession(filePath: string): boolean {
+  const stored = _files.get(resolveFilesKey(normalizePath(filePath)))
+  return stored !== undefined && stored.readCount > 0 && stored.lastReadAt >= _compactedAt
+}
+
 /** True if `filePath` had at least one whole-file (unranged) read this session that is still in context (same compaction-epoch rule as {@link wasFileReadThisSession}). A file read only via offset/limit/view-range slices returns false here even though `wasFileReadThisSession` returns true for it -- the model has only ever seen the requested windows, never the whole file, so any deny that claims "unchanged since last read" of the *whole file* must gate on this, not on `wasFileReadThisSession`. */
 export function wasFileFullyReadThisSession(filePath: string): boolean {
   const stored = _files.get(resolveFilesKey(normalizePath(filePath)))

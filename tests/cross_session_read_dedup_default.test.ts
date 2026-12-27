@@ -38,7 +38,7 @@ function makeProject(): { repo: string; file: string } {
   return { repo, file }
 }
 
-function base(sessionId: string, cwd: string, hookEventName: string, toolUseId: string, file: string): Record<string, unknown> {
+function base(sessionId: string, cwd: string, hookEventName: string, toolUseId: string | undefined, file: string): Record<string, unknown> {
   return {
     session_id: sessionId,
     cwd,
@@ -46,18 +46,23 @@ function base(sessionId: string, cwd: string, hookEventName: string, toolUseId: 
     permission_mode: 'bypassPermissions',
     hook_event_name: hookEventName,
     tool_name: 'Read',
-    tool_use_id: toolUseId,
+    ...(toolUseId !== undefined ? { tool_use_id: toolUseId } : {}),
     tool_input: { file_path: file },
   }
 }
 
-async function pre(sessionId: string, cwd: string, file: string): Promise<string> {
-  return relayInProcess('pre_tool_use', base(sessionId, cwd, 'PreToolUse', `toolu_${randomUUID()}`, file))
+// An omitted id draws a fresh one per event; null sends no tool_use_id at all, as some hosts do.
+function idOf(id: string | null | undefined): string | undefined {
+  return id === null ? undefined : (id ?? `toolu_${randomUUID()}`)
 }
 
-async function post(sessionId: string, cwd: string, file: string): Promise<string> {
+async function pre(sessionId: string, cwd: string, file: string, id?: string | null): Promise<string> {
+  return relayInProcess('pre_tool_use', base(sessionId, cwd, 'PreToolUse', idOf(id), file))
+}
+
+async function post(sessionId: string, cwd: string, file: string, id?: string | null): Promise<string> {
   return relayInProcess('post_tool_use', {
-    ...base(sessionId, cwd, 'PostToolUse', `toolu_${randomUUID()}`, file),
+    ...base(sessionId, cwd, 'PostToolUse', idOf(id), file),
     tool_response: { type: 'text', file: { filePath: file, content: fs.readFileSync(file, 'utf8') } },
   })
 }
@@ -91,6 +96,27 @@ describe('cross-session read dedup, default-on path (production relay, no inject
 
     const reread = contextOf(await pre(sessionA, repo, file))
     expect(reread).not.toMatch(/Verified cross-session evidence exists/)
+  })
+
+  it('a re-read gets no cross-session wording when pre and post of the first read carry the same tool_use_id, as hosts send it', async () => {
+    const { repo, file } = makeProject()
+    const sessionA = `flip-a-${randomUUID()}`
+    const id = `toolu_${randomUUID()}`
+
+    await pre(sessionA, repo, file, id)
+    await post(sessionA, repo, file, id)
+
+    expect(contextOf(await pre(sessionA, repo, file))).not.toMatch(CROSS_SESSION)
+  })
+
+  it('a re-read gets no cross-session wording when the host sends no tool_use_id at all', async () => {
+    const { repo, file } = makeProject()
+    const sessionA = `flip-a-${randomUUID()}`
+
+    await pre(sessionA, repo, file, null)
+    await post(sessionA, repo, file, null)
+
+    expect(contextOf(await pre(sessionA, repo, file, null))).not.toMatch(CROSS_SESSION)
   })
 
   it('TOKEN_GOAT_CROSS_SESSION_READ_DEDUP=0 turns the cross-session hint off (same flow with no override still gets it)', async () => {
