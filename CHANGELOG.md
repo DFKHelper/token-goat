@@ -125,6 +125,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A hook no longer waits on, or reads in full, whatever sits at the hook server key path, in the Node client and the native one alike: only a regular file of exactly 32 bytes, owner-only on Linux and macOS, is read, through a non-blocking open and a read of at most 32 bytes. A named pipe, a directory or an oversized file there now means "no key", so the hook takes the slow path as it does for a missing key; a key of any other size is still refused.
 - A session save whose secret redaction fails now writes one line to the worker error log and keeps the state in memory for the next save in that process; before, it returned as if it had saved and the state was dropped without a trace.
 - The dirty queue past its 1 MiB cap is now thinned to half the cap, as documented, and is compacted again only after it grows by half the cap past the size a compaction that could not shrink it left; a compaction whose kept paths did not all reach the queue no longer deletes the claimed file the drain recovers them from.
 - A cached config load now restores the global `config.toml` parse error of the load that filled the cache, so the error reported in a long-lived process no longer describes another read of the file.

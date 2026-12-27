@@ -136,16 +136,32 @@ function keyIsPrivate(st: fs.Stats): boolean {
 }
 
 /** The shared secret, or `undefined` when it is absent, malformed or readable by anyone else. Never creates it: that is the server's job. */
-export function readServerKey(dir: string = dataDir()): Buffer | undefined {
+export function readServerKey(dir: string = dataDir(), io: KeyIo = fs): Buffer | undefined {
   try {
     const p = serverKeyPath(dir)
-    if (!keyIsPrivate(fs.statSync(p))) return undefined
-    const key = fs.readFileSync(p)
-    return key.length === KEY_BYTES ? key : undefined
+    // O_NONBLOCK: a FIFO at the key path must not hold the hook for a writer that never comes. Windows has neither the flag nor the hazard.
+    const fd = io.openSync(p, process.platform === 'win32' ? fs.constants.O_RDONLY : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+    try {
+      const st = io.fstatSync(fd)
+      if (!st.isFile() || st.size !== KEY_BYTES || !keyIsPrivate(st)) return undefined
+      const key = Buffer.alloc(KEY_BYTES)
+      let total = 0
+      while (total < KEY_BYTES) {
+        const n = io.readSync(fd, key, total, KEY_BYTES - total, total)
+        if (n === 0) return undefined
+        total += n
+      }
+      return key
+    } finally {
+      io.closeSync(fd)
+    }
   } catch {
     return undefined
   }
 }
+
+/** The file calls `readServerKey` makes, so a test can count what it asks of the disk. */
+export type KeyIo = Pick<typeof fs, 'openSync' | 'fstatSync' | 'readSync' | 'closeSync'>
 
 /** Server side: the existing key, or a fresh one. The create is exclusive, so two servers starting together agree on one key; the loser re-reads until the winner's write lands. An insecure or malformed key is replaced. */
 export function ensureServerKey(dir: string = dataDir()): Buffer {

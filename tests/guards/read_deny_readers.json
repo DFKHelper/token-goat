@@ -425,9 +425,9 @@
     "reason": "names only: line spans, names and locations; the text came from a guarded read"
   },
   "hook_ipc.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: ledger files in the token-goat data directory"
+    "reason": "own state: ledger files and the hook server key (the readSync in readServerKey) in the token-goat data directory"
   },
   "hook_pointer.ts": {
     "reads": 3,
