@@ -27,6 +27,7 @@ function buildXlsx(opts: {
   sharedStrings?: string
   styles?: string
   date1904?: boolean
+  workbookXml?: string
 }): string {
   const rels = opts.sheets
     .map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${s.target}"/>`)
@@ -38,7 +39,8 @@ function buildXlsx(opts: {
   const files: Record<string, Uint8Array> = {
     '[Content_Types].xml': new TextEncoder().encode(CONTENT_TYPES),
     'xl/workbook.xml': new TextEncoder().encode(
-      `<?xml version="1.0" encoding="UTF-8"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${workbookPr}<sheets>${sheetTags}</sheets></workbook>`,
+      opts.workbookXml ??
+        `<?xml version="1.0" encoding="UTF-8"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${workbookPr}<sheets>${sheetTags}</sheets></workbook>`,
     ),
     'xl/_rels/workbook.xml.rels': new TextEncoder().encode(
       `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`,
@@ -299,5 +301,72 @@ describe('sparse sheets and malformed input', () => {
     const file = path.join(dir, 'no-workbook.xlsx')
     fs.writeFileSync(file, Buffer.from(zipSync({ 'hello.txt': new TextEncoder().encode('hi') })))
     await expect(readXlsxWorkbook(file)).rejects.toThrow(`not a valid .xlsx file: ${file}`)
+  })
+})
+
+const MAIN_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+
+// FORMAT-DERIVED: ECMA-376 Part 1, 18.4.8 (si) and 18.8.45 (xf) declare every child of a shared string or cell format optional, so `<si/>`, `<xf/>` and a `<c/>` with no `r` are legal; the XML parser returns "" for such an element.
+describe('empty elements keep their position', () => {
+  it('keeps the shared strings after an empty <si/> in place', async () => {
+    const file = buildXlsx({
+      sharedStrings: `<sst xmlns="${MAIN_NS}"><si><t>a</t></si><si/><si><t>c</t></si></sst>`,
+      sheets: [{ name: 'S', target: 'worksheets/sheet1.xml', xml: sheetXml('<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>') }],
+    })
+    const ws = (await readXlsxWorkbook(file)).getWorksheet('S')
+    expect(ws?.getCell('A1').text).toBe('a')
+    expect(ws?.getCell('B1').text).toBe('')
+    expect(ws?.getCell('C1').text).toBe('c')
+  })
+
+  it('keeps the cell formats after an empty <xf/> in place', async () => {
+    const styles = `<styleSheet xmlns="${MAIN_NS}"><cellXfs count="3"><xf numFmtId="0"/><xf/><xf numFmtId="14"/></cellXfs></styleSheet>`
+    const file = buildXlsx({
+      styles,
+      sheets: [{ name: 'S', target: 'worksheets/sheet1.xml', xml: sheetXml('<row r="1"><c r="A1" s="2"><v>45658</v></c></row>') }],
+    })
+    const ws = (await readXlsxWorkbook(file)).getWorksheet('S')
+    expect(ws?.getCell('A1').value).toBeInstanceOf(Date)
+  })
+
+  it('keeps the cells after an empty <c/> without a reference in place', async () => {
+    const file = buildXlsx({
+      sheets: [{ name: 'S', target: 'worksheets/sheet1.xml', xml: sheetXml('<row r="1"><c><v>1</v></c><c/><c><v>3</v></c></row>') }],
+    })
+    const ws = (await readXlsxWorkbook(file)).getWorksheet('S')
+    expect(ws?.getCell('A1').value).toBe(1)
+    expect(ws?.getCell('C1').value).toBe(3)
+  })
+})
+
+describe('a date-formatted number a date cannot hold', () => {
+  it('shows the plain number and still reads the rest of the sheet', async () => {
+    const file = buildXlsx({
+      styles: STYLES,
+      sheets: [{ name: 'S', target: 'worksheets/sheet1.xml', xml: sheetXml('<row r="1"><c r="A1" s="1"><v>5551234567890123</v></c><c r="B1" s="1"><v>45658</v></c></row>') }],
+    })
+    const ws = (await readXlsxWorkbook(file)).getWorksheet('S')
+    expect(ws?.getCell('A1').value).toBe(5551234567890123)
+    expect(ws?.getCell('A1').text).toBe('5551234567890123')
+    expect(ws?.getCell('B1').text).toBe('2025-01-01T00:00:00.000Z')
+  })
+})
+
+// FORMAT-DERIVED: ECMA-376 Part 1, 8.2 (XML namespaces) and the Open XML SDK serializers allow any prefix for the SpreadsheetML namespace, so `<x:workbook xmlns:x="...main">` is as valid as the unprefixed form.
+describe('elements carrying a namespace prefix', () => {
+  it('reads a workbook, shared strings, styles and sheet written with a prefix', async () => {
+    const workbookXml = `<?xml version="1.0"?><x:workbook xmlns:x="${MAIN_NS}" xmlns:q="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:workbookPr date1904="1"/><x:sheets><x:sheet name="S" sheetId="1" q:id="rId1"/></x:sheets></x:workbook>`
+    const sst = `<x:sst xmlns:x="${MAIN_NS}"><x:si><x:t>hello</x:t></x:si></x:sst>`
+    const styles = `<x:styleSheet xmlns:x="${MAIN_NS}"><x:cellXfs count="1"><x:xf numFmtId="14"/></x:cellXfs></x:styleSheet>`
+    const sheet = `<x:worksheet xmlns:x="${MAIN_NS}"><x:sheetData><x:row r="1"><x:c r="A1" t="s"><x:v>0</x:v></x:c><x:c r="B1" s="0"><x:v>1</x:v></x:c></x:row></x:sheetData></x:worksheet>`
+    const file = buildXlsx({
+      workbookXml,
+      sharedStrings: sst,
+      styles,
+      sheets: [{ name: 'S', target: 'worksheets/sheet1.xml', xml: sheet }],
+    })
+    const ws = (await readXlsxWorkbook(file)).getWorksheet('S')
+    expect(ws?.getCell('A1').text).toBe('hello')
+    expect(ws?.getCell('B1').text).toBe('1904-01-02T00:00:00.000Z')
   })
 })

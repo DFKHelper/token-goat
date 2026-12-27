@@ -148,6 +148,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- An empty shared string, an empty cell format or a cell with no reference in an `.xlsx` file no longer shifts the entries after it, so later cells show their own text.
+- A number under a date format that a date cannot hold (a phone number, say) is now shown as that number, and the rest of the `.xlsx` file still reads, instead of every `.xlsx` command failing.
+- A `.xlsx` workbook written with a namespace prefix on its elements (`<x:workbook>`) is now read; a file with no workbook part is still refused as not a valid `.xlsx`.
 - Repeated reads of a cut-short file are counted again when a saved record of an older file version carries the same whole-read time as this process's own record: the tie now goes to this process, so the repeat count is no longer reset to 0 and a repeat whole read is still refused.
 - A ranged Read that the host confirmed now arms the refusal of the same line window again even with `bash_compress.enabled = false`; a ranged Read whose post event never came still arms nothing.
 - When a host sends a tool-use id, a post or failure event settles only the Read booking with that id, so a failed whole Read no longer stays counted as read, and a failed ranged Read no longer leaves its window refused, while another Read of the same file is delivered; with two Reads of one file in flight the file still has one booking slot, so the Read that was booked first is not counted as delivered. A host that sends no id settles the open booking as before.

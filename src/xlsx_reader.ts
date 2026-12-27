@@ -32,11 +32,32 @@ type XmlNode = Record<string, unknown>
 const EMPTY_CELL: ExcelCell = Object.freeze({ value: null, text: '' })
 
 /** The XML parser folds repeated sibling elements into an array and a lone one into an object. */
-function asArray(val: unknown): XmlNode[] {
+function asArray(val: unknown, keepEmpty = false): XmlNode[] {
   if (val === undefined || val === null) return []
-  if (Array.isArray(val)) return val.filter((v) => v !== null && typeof v === 'object') as XmlNode[]
+  // An empty element parses to "" and a position-indexed list (shared strings, cell formats, cells) needs it as an empty node, or every later entry shifts down one.
+  if (Array.isArray(val)) return val.flatMap((v) => (v !== null && typeof v === 'object' ? [v as XmlNode] : keepEmpty && v === '' ? [{}] : []))
   if (typeof val === 'object') return [val as XmlNode]
-  return []
+  return keepEmpty && val === '' ? [{}] : []
+}
+
+/** The tree with every element name cut to its local part, so `<x:workbook>` reads as `workbook`. ECMA-376 Part 1, 8.2 lets a producer pick any prefix for the SpreadsheetML namespace. Attribute keys (`@_`) and text keep their names. */
+function stripElementPrefixes(val: unknown, depth = 0): unknown {
+  if (val === null || typeof val !== 'object' || depth > 512) return val
+  if (Array.isArray(val)) return val.map((v) => stripElementPrefixes(v, depth + 1))
+  const out: XmlNode = {}
+  for (const [key, child] of Object.entries(val as XmlNode)) {
+    const colon = key.startsWith('@_') || key === '#text' ? -1 : key.indexOf(':')
+    const name = colon < 0 ? key : key.slice(colon + 1)
+    const next = stripElementPrefixes(child, depth + 1)
+    const prior = Object.hasOwn(out, name) ? out[name] : undefined
+    if (prior === undefined) Object.defineProperty(out, name, { value: next, enumerable: true, writable: true, configurable: true })
+    else out[name] = [...(Array.isArray(prior) ? prior : [prior]), ...(Array.isArray(next) ? next : [next])]
+  }
+  return out
+}
+
+async function parsePart(xml: string): Promise<unknown> {
+  return stripElementPrefixes(await parseOoxmlPart(xml))
 }
 
 /** Text content of an element. With `ignoreAttributes: false`, an element carrying an attribute (`<t xml:space="preserve"> a </t>`) parses to an object with a `#text` key rather than a bare string, so both shapes have to be handled or every whitespace-preserving run reads as empty. */
@@ -53,6 +74,12 @@ function attr(node: XmlNode | undefined, name: string): string | undefined {
   if (node === undefined) return undefined
   const v = node[`@_${name}`]
   return v === undefined || v === null ? undefined : String(v)
+}
+
+/** An attribute by its local name under any prefix, for the relationship id a producer may bind to a prefix other than `r`. */
+function attrByLocalName(node: XmlNode, local: string): string | undefined {
+  for (const key of Object.keys(node)) if (key.startsWith('@_') && key.endsWith(`:${local}`)) return attr(node, key.slice(2))
+  return undefined
 }
 
 function isTruthyAttr(v: string | undefined): boolean {
@@ -117,7 +144,7 @@ function parseStyles(xml: string | null, parsed: unknown): StyleInfo {
   }
 
   const dateStyles: boolean[] = []
-  for (const xf of asArray((root['cellXfs'] as XmlNode | undefined)?.['xf'])) {
+  for (const xf of asArray((root['cellXfs'] as XmlNode | undefined)?.['xf'], true)) {
     const id = Number(attr(xf, 'numFmtId') ?? '0')
     dateStyles.push(Number.isFinite(id) && (BUILTIN_DATE_FORMAT_IDS.has(id) || customDateFormats.has(id)))
   }
@@ -128,7 +155,7 @@ function parseSharedStrings(parsed: unknown): string[] {
   if (parsed === null || typeof parsed !== 'object') return []
   const sst = (parsed as XmlNode)['sst']
   if (sst === undefined || sst === null || typeof sst !== 'object') return []
-  return asArray((sst as XmlNode)['si']).map((si) => {
+  return asArray((sst as XmlNode)['si'], true).map((si) => {
     // A plain string is `<si><t>..</t></si>`; a rich-text one splits into `<si><r><t>..</t></r>..`. `<rPh>` phonetic runs also carry a `<t>` but are a pronunciation guide, not the cell's text, so the runs are read off `r` explicitly rather than by collecting every `t` in the subtree.
     if (si['t'] !== undefined) return textOf(si['t'])
     const runs = asArray(si['r'])
@@ -220,8 +247,14 @@ function buildCell(
       text = ''
     } else if (isDateStyle) {
       const d = serialToDate(n, date1904)
-      raw = d
-      text = d.toISOString()
+      // A number past what a Date holds (a phone number under a date format) has no date to show, so it stays the plain number.
+      if (Number.isNaN(d.getTime())) {
+        raw = n
+        text = numberToText(n)
+      } else {
+        raw = d
+        text = d.toISOString()
+      }
     } else {
       raw = n
       text = numberToText(n)
@@ -252,7 +285,7 @@ function parseSheet(parsed: unknown, shared: string[], styles: StyleInfo, date19
     fallbackRow = rowIdx
     let fallbackCol = 0
     const rowCells = new Map<number, ExcelCell>()
-    for (const c of asArray(row['c'])) {
+    for (const c of asArray(row['c'], true)) {
       const ref = attr(c, 'r')
       const declaredCol = ref === undefined ? 0 : refToColumn(ref)
       const colIdx = declaredCol > 0 ? declaredCol : fallbackCol + 1
@@ -315,7 +348,7 @@ export async function readXlsxWorkbook(filePath: string, deadline: number = ooxm
   // A zip that opens fine but holds no workbook part is not a spreadsheet. Answered with the same message a non-zip file gets, rather than letting a missing-part TypeError reach the CLI user.
   if (workbookXml === null) throw new NotAnOfficeDocumentError(`not a valid .xlsx file: ${filePath}`)
 
-  const workbookRoot = await parseOoxmlPart(workbookXml)
+  const workbookRoot = await parsePart(workbookXml)
   const wbNode = (workbookRoot as XmlNode | null)?.['workbook']
   if (wbNode === undefined || wbNode === null || typeof wbNode !== 'object') {
     throw new NotAnOfficeDocumentError(`not a valid .xlsx file: ${filePath}`)
@@ -324,20 +357,20 @@ export async function readXlsxWorkbook(filePath: string, deadline: number = ooxm
   const date1904 = isTruthyAttr(attr(wb['workbookPr'] as XmlNode | undefined, 'date1904'))
 
   const relsXml = decodeZipEntry(entries, 'xl/_rels/workbook.xml.rels', budget)
-  const rels = parseWorkbookRels(relsXml === null ? null : await parseOoxmlPart(relsXml))
+  const rels = parseWorkbookRels(relsXml === null ? null : await parsePart(relsXml))
 
   const sharedXml = decodeZipEntry(entries, 'xl/sharedStrings.xml', budget)
-  const shared = sharedXml === null ? [] : parseSharedStrings(await parseOoxmlPart(sharedXml))
+  const shared = sharedXml === null ? [] : parseSharedStrings(await parsePart(sharedXml))
 
   const stylesXml = decodeZipEntry(entries, 'xl/styles.xml', budget)
-  const styles = parseStyles(stylesXml, stylesXml === null ? null : await parseOoxmlPart(stylesXml))
+  const styles = parseStyles(stylesXml, stylesXml === null ? null : await parsePart(stylesXml))
 
   const worksheets: ExcelWorksheet[] = []
   // Keyed on the resolved part rather than the `r:id`, because parseWorkbookRels is a plain rId -> target map and nothing in it requires distinct ids to name distinct parts: N `<sheet>` elements may all resolve to one `worksheets/sheet1.xml`, and each used to be decoded, parsed and retained again as its own cell Map. The duplicate sheet is not dropped the way pptx_extract.ts's slide dedup drops a repeated `<p:sldId>` -- the `<sheet>` entries carry distinct names and getWorksheet(name) must still find every one of them -- so the second name gets its own worksheet view over the SAME parsed SheetData.
   const parsedByPart = new Map<string, SheetData>()
   for (const sheet of asArray((wb['sheets'] as XmlNode | undefined)?.['sheet'])) {
     const name = attr(sheet, 'name') ?? ''
-    const rid = attr(sheet, 'r:id') ?? attr(sheet, 'relationshipId')
+    const rid = attr(sheet, 'r:id') ?? attr(sheet, 'relationshipId') ?? attrByLocalName(sheet, 'id')
     // Resolved through the rels part, never by assuming `xl/worksheets/sheetN.xml` matches the workbook's sheet order: producers other than Excel itself do not guarantee that naming.
     const partPath = rid === undefined ? undefined : rels.get(rid)
     const cached = partPath === undefined ? undefined : parsedByPart.get(partPath)
@@ -351,7 +384,7 @@ export async function readXlsxWorkbook(filePath: string, deadline: number = ooxm
     const data: SheetData =
       sheetXml === null
         ? { cells: new Map(), rowCount: 0, columnCount: 0, populatedRows: 0 }
-        : parseSheet(await parseOoxmlPart(sheetXml), shared, styles, date1904)
+        : parseSheet(await parsePart(sheetXml), shared, styles, date1904)
     if (partPath !== undefined) parsedByPart.set(partPath, data)
     worksheets.push(makeWorksheet(name, data))
   }
