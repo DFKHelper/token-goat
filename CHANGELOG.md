@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A notebook inside token-goat's own stripped-notebook folder is now recognised when your data folder is reached through a link or a short Windows name (`/var` on macOS, `RUNNER~1` on Windows), so such a file is no longer stripped a second time; any other notebook is still stripped as before.
 - On Windows a path under a short-named folder such as `RUNNER~1` now has that folder looked up once and remembered, not once per path, so draining a queue of 200,000 paths there takes about 3 seconds instead of about 50; the long spelling stored is the same.
 - Hook calls no longer load the embedding model runtime, tokenizer and loader code when they start (about 43 KB less JavaScript to parse per call); the indexer and `semantic` load them on first use, and what a hook answers is unchanged.
 - `json-query`, `yaml-query` and `xml-query` now hide every string below a key that marks a secret, so a list or object under `password` stays hidden when a projection renames it or a query prints it directly, as does an XML element tree under a `<password>` element; a list or object under a key that is not secret still prints unchanged, and a path that names a child of the secret value (`password.child`) is still read under the child's own key.

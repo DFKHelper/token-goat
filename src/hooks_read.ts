@@ -1066,11 +1066,8 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
 
   // Notebook output stripping: .ipynb reads get code-cell `outputs` and `execution_count` fields stripped before the content reaches the model (cell source and metadata are preserved). Restores the original Python-era behavior, which was never config-gated, unlike the doc-compact block above, which always applies for eligible files. Falls through unchanged for malformed/non-notebook JSON, binary files, or when stripping wouldn't save enough to be worth denying the original Read over.
   const isNotebook = /\.ipynb$/i.test(basename)
-  // Grep needs to search the notebook's actual content, not the output-stripped sidecar this intercept would serve instead — exempt it from this intercept (same rationale as the doc-compact exemption above).
-  const insideStripFolder = isNotebook && (() => { // already the stripped copy: stripping it again could only refuse the one way to see the lines a deny withheld
-    const rel = path.relative(path.join(dataDir(), 'nb_strip'), onDisk)
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
-  })()
+  // Grep needs to search the notebook's actual content, not the output-stripped sidecar this intercept would serve instead — exempt it from this intercept (same rationale as the doc-compact exemption above). already the stripped copy: stripping it again could only refuse the one way to see the lines a deny withheld; isInsideRoot resolves links and short Windows names on both sides, so a data folder reached by another spelling still matches
+  const insideStripFolder = isNotebook && onDisk !== path.join(dataDir(), 'nb_strip') && isInsideRoot(onDisk, path.join(dataDir(), 'nb_strip'))
   if (event.toolName !== 'Grep' && isNotebook && !insideStripFolder) {
     try {
       const rawBytes = readPreimageBytes()
