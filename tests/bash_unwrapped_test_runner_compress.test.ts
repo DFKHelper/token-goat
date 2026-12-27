@@ -100,12 +100,71 @@ describe('post-hook compression of unwrapped commands', () => {
     expect(result.updatedOutput).toContain('ℹ fail 1')
   })
 
-  it('leaves an unwrapped cargo build to the build cache instead of rewriting it', async () => {
+  it('shortens an unwrapped cargo build, keeping its warning line and a recall mapping', async () => {
     const cmd = 'cargo build'
-    const result = await postBashHandler(postEvent(cmd, CARGO_BUILD))
-    expect(result.hookType).not.toBe('rewriteOutput')
+    const output = CARGO_BUILD.replace('    Finished', 'warning: unused variable: `keepme`\n    Finished')
+    const result = await postBashHandler(postEvent(cmd, output))
+    expect(result.hookType).toBe('rewriteOutput')
+    if (result.hookType !== 'rewriteOutput') return
+    expect(result.updatedOutput).toContain('warning: unused variable: `keepme`')
+    expect(result.updatedOutput).not.toContain('crate-part100 v')
     const id = getBashOutputId(bashRecallKey(cmd, null))
     expect(id).not.toBeNull()
-    expect(getBashOutput(id!)?.output).toBe(CARGO_BUILD)
+    expect(getBashOutput(id!)?.output).toBe(output)
+  })
+})
+
+// HAND-DERIVED: 300 `commit <sha>` lines in `git log`'s default shape, plus one line the shortening must keep.
+const GIT_LOG = Array.from({ length: 300 }, (_, i) => `commit ${String(i).padStart(40, 'a')}\nAuthor: A <a@example.test>\nDate:   Mon Jan 1 00:00:00 2024\n\n    change number ${i}\n`).join('\n')
+// HAND-DERIVED: a successful build that still prints an error-shaped line the model must see.
+const NPM_BUILD = Array.from({ length: 300 }, (_, i) => `transforming module ${i}`).join('\n') + '\nERROR in ./src/keepme.ts Module not found\nbuild finished\n'
+
+describe('post-hook shortening of a lone command the pre hook could not wrap', () => {
+  for (const harness of ['copilot_cli', 'opencode', 'claudecode']) {
+    it(`shortens a lone git log on ${harness}`, async () => {
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = harness
+      const result = await postBashHandler(postEvent('git log', GIT_LOG))
+      expect(result.hookType).toBe('rewriteOutput')
+      if (result.hookType !== 'rewriteOutput') return
+      expect(result.updatedOutput.length).toBeLessThan(GIT_LOG.length)
+      expect(result.updatedOutput).toContain('bash-output')
+    })
+
+    it(`shortens a lone npm run build on ${harness} and keeps its error line`, async () => {
+      process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = harness
+      const result = await postBashHandler(postEvent('npm run build', NPM_BUILD))
+      expect(result.hookType).toBe('rewriteOutput')
+      if (result.hookType !== 'rewriteOutput') return
+      expect(result.updatedOutput).toContain('ERROR in ./src/keepme.ts Module not found')
+      expect(result.updatedOutput).toContain('build finished')
+      expect(result.updatedOutput.length).toBeLessThan(NPM_BUILD.length)
+    })
+  }
+
+  it('keeps a failed lone build whole', async () => {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    const result = await postBashHandler(postEvent('npm run build', NPM_BUILD, 1))
+    expect(result.hookType).not.toBe('rewriteOutput')
+  })
+
+  it('does not shorten a lone file read or a curl on a host that refuses the wrapper', async () => {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'copilot_cli'
+    const body = Array.from({ length: 400 }, (_, i) => `line ${i} of the file`).join('\n')
+    const cat = await postBashHandler(postEvent('cat notes.txt', body))
+    expect(cat.hookType === 'rewriteOutput' && cat.updatedOutput.includes('compress')).toBe(false)
+    const curl = await postBashHandler(postEvent('curl -s https://example.test/api/items', body))
+    expect(curl.hookType).not.toBe('rewriteOutput')
+  })
+
+  it('never shortens a command that ran inside the wrapper twice', async () => {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'claudecode'
+    const result = await postBashHandler(postEvent('token-goat compress -c "npm run build"', NPM_BUILD))
+    expect(result.hookType).not.toBe('rewriteOutput')
+  })
+
+  it('books nothing on a host that drops a rewritten result', async () => {
+    process.env['TOKEN_GOAT_HARNESS_OVERRIDE'] = 'vscode'
+    const result = await postBashHandler(postEvent('git log', GIT_LOG))
+    expect(result.hookType).not.toBe('rewriteOutput')
   })
 })

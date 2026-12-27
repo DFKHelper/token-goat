@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- On a host that refuses the command wrapper (Copilot CLI, opencode), a lone `npm run build`, `git log` or other command token-goat has a filter for now has its output shortened after the run; a failed command, a file read, `curl` and `gh api` are still passed whole, and a command that already ran wrapped is not shortened twice.
+- On Grok, Kimi and OpenClaw token-goat no longer sends a rewritten tool result, which those hosts drop, so no saving or redacted secret is counted for it there.
 - A command that holds one token-goat command next to only `date`, `echo`, `cd`, `pwd`, `true` or a variable assignment (`cd dir && token-goat read f`) is now treated as token-goat's own and its output is no longer compressed; a command with any other neighbour, or an `echo` that redirects or expands something, is compressed as before.
 - A whole read by shell (`cat`, or `sed`/`awk` over lines 1 to the end) of a file under 200 lines and under the Read tool's size limit now goes through; a secret file such as `.env`, a file of 200 lines or more, and a repeat of a file already read whole are still refused.
 - The line at the end of the session-start project notes that says entries were omitted now names `token-goat note list`, which shows every note.

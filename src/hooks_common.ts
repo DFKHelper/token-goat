@@ -253,7 +253,7 @@ export function withPreservedBlocks(output: HookOutput, blocks: readonly Record<
 
 /** Whether the host has no field that replaces a tool result, so a rewriteOutput never reaches the model. VS Code reads only `additionalContext` and a block (see bridges/vscode_hooks.ts); Codex refuses a reply carrying an unknown key such as `updatedToolOutput` (https://developers.openai.com/codex/hooks). A handler that holds something it must deliver (an evidence receipt) sends it as context there instead of folding it into a rewrite. */
 export function dropsResultRewrite(): boolean {
-  return /^(?:vscode|codex)$/.test(detectHarness())
+  return /^(?:vscode|codex|grok|kimi|openclaw)$/.test(detectHarness())
 }
 
 /** Build a `pass` output — let the tool call proceed unchanged. */

@@ -2,7 +2,7 @@
 
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
-import { contextOutput, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
+import { contextOutput, dropsResultRewrite, emitRewrite, passOutput, extractToolResponseField, OUTPUT_FIRST_TOOL_RESPONSE_KEYS, getCwd } from './hooks_common.js'
 import { fenceUntrusted, fenceUntrustedSpans } from './untrusted_fence.js'
 import { UNTRUSTED_TOOL_TAG, type FenceSpan } from './injection_scan.js'
 import { type HookOutput } from './types.js'
@@ -982,8 +982,10 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     }
 
     const detectedTestRunner = isTestRunnerCommand(cmd) ? detectFromCommand(cmd, runDir ?? undefined) : null
-    // In environments without pre-hook wrapping (VS Code run_in_terminal, unwrapped shells), a test run with a filter or a `git diff` that ran directly is compressed here on post-hook; other unwrapped commands fall through so cat recall, curl and build caching below still see them. Failed supported test runs are distilled here before the generic failing-test advisory below.
-    if (isUnwrapped && (detectedTestRunner !== null || /^git(?:\s+-[^\s]+|\s+--[^\s]+)*\s+diff\b/i.test(cmd))) {
+    // In environments without pre-hook wrapping (VS Code run_in_terminal, unwrapped shells), a test run with a filter or a `git diff` that ran directly is compressed here on post-hook; other unwrapped commands fall through so cat recall, curl and build caching below still see them. Failed supported test runs are distilled here before the generic failing-test advisory below. A host whose pre hook cannot wrap (Copilot CLI, opencode) also gets a lone recognized command shortened here; a host that drops a rewritten result, a file read, curl and `gh api` are left out.
+    const loneKnown = !dropsResultRewrite() && !cmd.startsWith('gh api') && !isCurlGetCommand(cmd) && pureFileReadPath(cmd, postCallShell(event)) === null &&
+      isCompressibleSingleCommand(cmd) && (isBuildCommand(cmd) || detectFromCommand(cmd, runDir ?? undefined) !== null)
+    if (isUnwrapped && (detectedTestRunner !== null || loneKnown || /^git(?:\s+-[^\s]+|\s+--[^\s]+)*\s+diff\b/i.test(cmd))) {
       const unwrappedCompressed = await maybeCompressCompoundOutput(cmd, optedOut, output, exitCode, runDir, cacheMinBytes, isUnwrapped)
       if (unwrappedCompressed !== null) {
         // The compressor already stored this output under bashOutputIdSync's id; record the same session mapping the monitoring cache below writes, or a repeat run of the same test command loses its recall hint.
