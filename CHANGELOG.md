@@ -211,6 +211,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `html-query --text` now ends a tag at the first `>` outside its quotes, so a class such as `[&>p]:mt-4` no longer leaks into the text; a quote that never closes ends the tag at the first `>`. `html-outline` prints the text of a heading whose words sit in a nested link or span. `html-lint` accepts tag names with a colon, such as `svelte:head`.
+- `exports` on a Rust file names the item after `const`, `async`, `unsafe`, `extern "C"` and `static mut`, not the modifier.
+- `deps --importers` on a file of a language whose imports are read but never resolved (Sass, Less, Elixir, Terraform, Thrift, Objective-C++, Perl, shell, Fortran and others) says "not traced" instead of "no project file imports it"; a test fails when the extractor reads a language that is neither resolved nor listed.
 - **A curl or gh call with a quoted or glued write method is no longer taken for a read.** `curl -X 'DELETE'`, `curl --request="POST"` and `gh api -XPOST` now count as writes, while a silent curl with no method, a plain `gh api` read and an explicit GET stay reads.
 - **A `read` of one symbol or range no longer shares a saved answer with a read of the whole file.** The second argument of `token-goat read <file> <symbol-or-range>` is now part of the key.
 - **The saved output of `prettier` and `node scripts/<file>` goes stale when the source changes.** Before, it was served again after an edit.

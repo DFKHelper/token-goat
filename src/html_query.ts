@@ -219,7 +219,7 @@ export function parseHtml(html: string, options: HtmlParseOptions = {}): {
 
       // Closing tag: </tag>
       if (html[pos + 1] === '/') {
-        const closeMatch = /^<\/([a-zA-Z][a-zA-Z0-9_-]*)\s*>$/i.exec(tagSlice.trim())
+        const closeMatch = /^<\/([a-zA-Z][a-zA-Z0-9_:-]*)\s*>$/i.exec(tagSlice.trim())
         if (closeMatch) {
           const closeTag = closeMatch[1]!.toLowerCase()
           if (!tagCounts[closeTag]) tagCounts[closeTag] = { open: 0, close: 0, diff: 0 }
@@ -287,7 +287,7 @@ export function parseHtml(html: string, options: HtmlParseOptions = {}): {
       // HTML ignores the slash on a standard non-void element; svg, math, components and XML keep it
       const selfClosing = slashed && (slashClosesAnyTag || !STANDARD_HTML_ELEMENTS.has(rawTagName))
 
-      if (/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(rawTagName)) {
+      if (/^[a-zA-Z][a-zA-Z0-9_:-]*$/.test(rawTagName)) {
         const tagName = rawTagName.toLowerCase()
         const isVoid = HTML_VOID_TAGS.has(tagName) || selfClosing
 
@@ -452,7 +452,7 @@ export function outlineHtml(htmlText: string, options: HtmlParseOptions = {}): H
         title = node.text.trim()
       } else if (/^h[1-6]$/.test(tag)) {
         const level = parseInt(tag[1]!, 10)
-        headings.push({ level, text: node.text.replace(/\s+/g, ' ').trim().slice(0, 80), line: node.line })
+        headings.push({ level, text: extractNodeText(node, htmlText).slice(0, 80), line: node.line })
       } else if (landmarkTags.has(tag)) {
         landmarks.push({
           tag,
@@ -889,6 +889,22 @@ function dropBlocks(text: string, open: RegExp, close: RegExp): string {
   return out + text.slice(pos)
 }
 
+/** The index of the `>` that ends the tag opened at `lt`, skipping a `>` inside a quoted attribute value; the first `>` when a quote never closes, so one stray quote cannot swallow the rest of the page; -1 when there is none. */
+function textTagEnd(s: string, lt: number): number {
+  let quote = ''
+  for (let i = lt + 1; i < s.length; i++) {
+    const ch = s[i]!
+    if (quote !== '') {
+      if (ch === quote) quote = ''
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '>') {
+      return i
+    }
+  }
+  return s.indexOf('>', lt + 1)
+}
+
 /** `raw` with its comments, script and style blocks removed and every remaining tag replaced by a space, as the node text is read. */
 export function stripMarkupForText(raw: string): string {
   const blocks = dropBlocks(dropBlocks(dropBlocks(raw, /<!--/g, /-->/g), /<script/gi, /<\/script>/gi), /<style/gi, /<\/style>/gi)
@@ -896,7 +912,7 @@ export function stripMarkupForText(raw: string): string {
   let pos = 0
   let lt = blocks.indexOf('<')
   while (lt >= 0) {
-    const gt = blocks.indexOf('>', lt + 1)
+    const gt = textTagEnd(blocks, lt)
     if (gt < 0) break
     if (gt === lt + 1) {
       lt = blocks.indexOf('<', lt + 1)

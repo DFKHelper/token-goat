@@ -20,6 +20,15 @@ const UNTRACED_LANGUAGE_BY_EXTENSION: ReadonlyMap<string, string> = new Map([
   ['.go', 'go'], ['.rs', 'rust'], ['.java', 'java'], ['.rb', 'ruby'], ['.rake', 'ruby'], ['.cs', 'c#'], ['.php', 'php'],
   ['.c', 'c'], ['.h', 'c'], ['.cc', 'c++'], ['.cpp', 'c++'], ['.cxx', 'c++'], ['.hpp', 'c++'], ['.hh', 'c++'],
   ['.zig', 'zig'], ['.lua', 'lua'], ['.swift', 'swift'], ['.hs', 'haskell'], ['.kt', 'kotlin'], ['.kts', 'kotlin'], ['.scala', 'scala'], ['.dart', 'dart'],
+  ['.sc', 'scala'], ['.sh', 'shell'], ['.bash', 'shell'], ['.ps1', 'powershell'], ['.psm1', 'powershell'], ['.bat', 'batch'], ['.cmd', 'batch'],
+  ['.scss', 'sass'], ['.sass', 'sass'], ['.less', 'less'], ['.liquid', 'liquid'], ['.graphql', 'graphql'], ['.gql', 'graphql'],
+  ['.ex', 'elixir'], ['.exs', 'elixir'], ['.erl', 'erlang'], ['.hrl', 'erlang'], ['.r', 'r'], ['.mk', 'make'], ['.cmake', 'cmake'],
+  ['.tf', 'terraform'], ['.tfvars', 'terraform'], ['.hcl', 'terraform'], ['.mm', 'objective-c'], ['.groovy', 'groovy'], ['.gvy', 'groovy'], ['.gradle', 'groovy'],
+  ['.pl', 'perl'], ['.pm', 'perl'], ['.sol', 'solidity'], ['.thrift', 'thrift'], ['.vb', 'visual basic'], ['.bas', 'visual basic'], ['.vbs', 'visual basic'],
+  ['.f', 'fortran'], ['.for', 'fortran'], ['.f77', 'fortran'], ['.f90', 'fortran'], ['.f95', 'fortran'], ['.f03', 'fortran'], ['.f08', 'fortran'],
+  ['.cbl', 'cobol'], ['.cob', 'cobol'], ['.cpy', 'cobol'], ['.cobol', 'cobol'], ['.jcl', 'jcl'], ['.sas', 'sas'], ['.abap', 'abap'],
+  ['.pli', 'pl/i'], ['.pl1', 'pl/i'], ['.rpgle', 'rpg'], ['.sqlrpgle', 'rpg'], ['.pas', 'pascal'], ['.dpr', 'pascal'], ['.dpk', 'pascal'], ['.lpr', 'pascal'],
+  ['.s', 'assembly'], ['.asm', 'assembly'], ['.nasm', 'assembly'], ['.nsp', 'natural'], ['.nsn', 'natural'], ['.nss', 'natural'], ['.nsc', 'natural'], ['.nsh', 'natural'],
 ])
 
 /** The label for TypeScript/JavaScript specifiers that name a project file through a path alias (`@/x`, `~/x`, `#x`), which are not relative and so are not traced. */
