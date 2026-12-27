@@ -41,8 +41,11 @@ export interface ConflictsCliOptions {
 
 export function runConflicts(opts: ConflictsCliOptions): number {
   let files: string[]
+  let walkCut = false
   if (opts.path === undefined) {
-    files = walkProject(process.cwd()).files
+    const walked = walkProject(process.cwd())
+    files = walked.files
+    walkCut = walked.truncated
   } else {
     const abs = path.resolve(opts.path)
     let stat: fs.Stats
@@ -52,8 +55,15 @@ export function runConflicts(opts: ConflictsCliOptions): number {
       emitErr(formatCommandError(couldNotReadError(opts.path)))
       return 1
     }
-    files = stat.isDirectory() ? walkProject(abs).files : [abs]
+    if (stat.isDirectory()) {
+      const walked = walkProject(abs)
+      files = walked.files
+      walkCut = walked.truncated
+    } else {
+      files = [abs]
+    }
   }
+  if (walkCut) emitErr('token-goat: conflicts: the file walk stopped at its limit, so this list is partial; name a narrower directory to cover the rest.')
 
   const contextLines = opts.context !== undefined ? opts.context : 3
   const results: ReturnType<typeof parseConflicts>[] = []

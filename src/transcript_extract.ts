@@ -16,7 +16,7 @@ const TIMESTAMP_RE = /(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{1,3})/
 const CUE_LINE_RE = new RegExp(`^\\s*${TIMESTAMP_RE.source}\\s*-->\\s*${TIMESTAMP_RE.source}`)
 // A voice span start tag carries zero or more `.class` names before the speaker annotation (WebVTT spec, "WebVTT cue voice span": `<v.first.loud Esme>`); each class starts with a literal `.` that the class body excludes, so the repetition is unambiguous.
 const V_TAG_RE = /^<v(?:\.[^\s.>]+)*\s+([^>]+)>\s*(.*)$/
-const NAME_PREFIX_RE = /^([A-Za-z][\w .'-]{0,40}):\s+(.*)$/
+const NAME_PREFIX_RE = /^(\p{L}[\p{L}\p{N}_ .'-]{0,40}):\s+(.*)$/u
 // WebVTT cue text and voice-span annotations carry a literal `&` or `<` only as one of six named escapes (WebVTT spec, "WebVTT cue text span": `&amp;`, `&lt;`, `&gt;`, `&lrm;`, `&rlm;`, `&nbsp;`), so an escaped form is never the author's own text and must be decoded. SRT defines no escape syntax, so the decode is applied only under a `WEBVTT` signature.
 const VTT_SIGNATURE_RE = /^\uFEFF?WEBVTT/
 const VTT_ESCAPE_RE = /&(amp|lt|gt|lrm|rlm|nbsp);/g
@@ -93,8 +93,9 @@ export function formatTimestamp(seconds: number): string {
 }
 
 function parseClockSpec(spec: string): number {
-  const parts = spec.split(':').map((p) => parseInt(p, 10))
-  if (parts.length > 3 || parts.some((p) => Number.isNaN(p))) throw new Error(`invalid time spec: ${spec} (expected HH:MM:SS)`)
+  const raw = spec.split(':')
+  if (raw.length > 3 || raw.some((p) => !/^\d+$/.test(p))) throw new Error(`invalid time spec: ${spec} (expected HH:MM:SS, MM:SS or SS, digits only, e.g. 01:30:00)`)
+  const parts = raw.map((p) => parseInt(p, 10))
   while (parts.length < 3) parts.unshift(0)
   const [h, m, s] = parts as [number, number, number]
   return h * 3600 + m * 60 + s

@@ -1,6 +1,7 @@
 /** Per-tool and per-model tool-error census behind `session-audit --tool-errors`. Every `is_error` tool result in the corpus classified by {@link classifyToolError}, the same table the live failure brake reads, so the report and the brake never disagree about what a failure is. */
 
 import { displaySafeText } from './paths.js'
+import { hideErrorText } from './secret_redact.js'
 import { classifyToolError, CONTENT_DELIVERED_REASON, errorPrefix, type ToolErrorFlags } from './tool_error_class.js'
 
 /** One tool's or one model's row. */
@@ -175,7 +176,7 @@ export function formatToolErrorCensus(census: ToolErrorCensus, scope: { readonly
     ...tableLines(census.byModel),
     '',
     '## Top unknown error prefixes (paths, quoted text and digits masked)',
-    ...census.unknownPrefixes.map((p) => `${fmt(p.count).padStart(7)}  ${displaySafeText(p.tool).padEnd(toolWidth)} ${displaySafeText(p.prefix)}`),
+    ...census.unknownPrefixes.map((p) => `${fmt(p.count).padStart(7)}  ${displaySafeText(p.tool).padEnd(toolWidth)} ${hideErrorText(p.prefix)}`),
   ]
   if (census.unknownPrefixes.length === 0) lines.push('(none)')
   return lines.join('\n')

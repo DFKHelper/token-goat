@@ -202,6 +202,7 @@ export function cmdSharepointResolve(url: string): void {
   const parsed = parseShareUrl(url)
   const result = resolveLocalPath(parsed)
   if (result.resolvedPath !== null) {
+    if (result.nameOnlyMatch === true) emitErr('token-goat: sharepoint-resolve: matched by file name only; no synced folder is named for this site, so this may be a different file of the same name.')
     out(result.resolvedPath)
     return
   }

@@ -73,10 +73,53 @@ export function xmlTokenSource(): string {
   )
 }
 
+/** Finds where a doctype that begins at a given point ends, in work linear in the text. The pattern it replaces for this one token (see XML_DOCTYPE_TOKEN) read to the end of the text from every `<!DOCTYPE` that never closed, so n unclosed openers cost n squared. The walk is the pattern's: from the body start, the next `>`, `"` or `'` ends it, or a quote jumps to its partner and the walk goes on from there. Two things keep the total linear. A table gives the next such character from any point in one step. And a walk that fails marks each quote it opened, because any later walk reaching one of them follows the same steps and fails the same way. */
+class DoctypeScanner {
+  private nextSpecial: Int32Array | null = null
+  private readonly failedAt = new Set<number>()
+
+  constructor(private readonly text: string) {}
+
+  private table(): Int32Array {
+    if (this.nextSpecial !== null) return this.nextSpecial
+    const n = this.text.length
+    const table = new Int32Array(n + 1)
+    table[n] = -1
+    for (let i = n - 1; i >= 0; i--) {
+      const c = this.text.charCodeAt(i)
+      table[i] = c === 62 || c === 34 || c === 39 ? i : table[i + 1]!
+    }
+    this.nextSpecial = table
+    return table
+  }
+
+  /** The index of the `>` that ends the doctype whose body starts at `from`, or -1 when it never closes. */
+  closeOf(from: number): number {
+    const table = this.table()
+    const opened: number[] = []
+    let at = from
+    for (;;) {
+      const s = table[at]!
+      if (s < 0 || this.failedAt.has(s)) break
+      if (this.text.charCodeAt(s) === 62) return s
+      const partner = this.text.indexOf(this.text[s]!, s + 1)
+      if (partner < 0) {
+        opened.push(s)
+        break
+      }
+      opened.push(s)
+      at = partner + 1
+    }
+    for (const s of opened) this.failedAt.add(s)
+    return -1
+  }
+}
+
 /** Every token of `scanText` in order, as the global pattern would find them, without its cost on a malformed document. A comment, CDATA section or processing instruction whose end never comes fails by reading to the end of the text, and the global pattern then tried every later start of the same kind and failed the same way: n unclosed starts cost n squared. A failed search is final (when nothing closes after one start, nothing closes after a later one), so the first miss of a kind rules out the rest of that kind. Tags and doctypes are not final in that way and are tried at every `<`. */
 export function* xmlTokens(scanText: string): Generator<{ match: RegExpExecArray; end: number }> {
   const token = new RegExp(xmlTokenSource(), 'giy')
   const dead = { comment: false, cdata: false, pi: false }
+  const doctype = new DoctypeScanner(scanText)
   let pos = 0
   for (;;) {
     const lt = scanText.indexOf('<', pos)
@@ -87,6 +130,14 @@ export function* xmlTokens(scanText: string): Generator<{ match: RegExpExecArray
     if (next === 33) {
       if (scanText.startsWith('--', lt + 2)) kind = 'comment'
       else if (scanText.slice(lt + 2, lt + 9).toLowerCase() === '[cdata[') kind = 'cdata'
+      else if (scanText.slice(lt + 2, lt + 9).toLowerCase() === 'doctype') {
+        const close = doctype.closeOf(lt + 9)
+        if (close < 0) continue
+        const match = Object.assign([scanText.slice(lt, close + 1), undefined, undefined, undefined, undefined, undefined], { index: lt, input: scanText }) as unknown as RegExpExecArray
+        pos = close + 1
+        yield { match, end: pos }
+        continue
+      }
     } else if (next === 63) kind = 'pi'
     if (kind !== null && dead[kind]) continue
     token.lastIndex = lt

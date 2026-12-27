@@ -78,16 +78,19 @@ function scanTextForTodos(filePath: string, text: string, kindSet: Set<string>):
   return items
 }
 
-function collectTodoFiles(patterns: string[]): { files: string[]; missing: string[] } {
+function collectTodoFiles(patterns: string[]): { files: string[]; missing: string[]; truncated: boolean } {
   if (patterns.length > 0) {
     const files: string[] = []
     const missing: string[] = []
+    let truncated = false
     for (const p of patterns) {
       const abs = path.resolve(p)
       try {
         const stat = fs.statSync(abs)
         if (stat.isDirectory()) {
-          pushAll(files, walkProject(abs).files)
+          const walked = walkProject(abs)
+          pushAll(files, walked.files)
+          if (walked.truncated) truncated = true
         } else {
           files.push(abs)
         }
@@ -95,9 +98,10 @@ function collectTodoFiles(patterns: string[]): { files: string[]; missing: strin
         missing.push(p)
       }
     }
-    return { files, missing }
+    return { files, missing, truncated }
   }
-  return { files: walkProject(process.cwd()).files, missing: [] }
+  const walked = walkProject(process.cwd())
+  return { files: walked.files, missing: [], truncated: walked.truncated }
 }
 
 export function cmdTodo(
@@ -107,7 +111,7 @@ export function cmdTodo(
   // Empty entries (a trailing comma, a lone separator) are dropped: an empty kind is a substring of every line. If none survive, the default kinds apply, as for a missing --kinds.
   const requested = (opts.kinds ?? '').split(',').map((k) => k.trim().toUpperCase()).filter((k) => k.length > 0)
   const kindSet = new Set<string>(requested.length > 0 ? requested : DEFAULT_KINDS)
-  const { files, missing } = collectTodoFiles(patterns)
+  const { files, missing, truncated } = collectTodoFiles(patterns)
   const items: TodoItem[] = []
   noteUnsearchedDenied(files.filter((f) => readDenial(f) !== null).length)
   for (const f of files) {
@@ -118,14 +122,15 @@ export function cmdTodo(
     process.stderr.write(`token-goat: todo: no such path: ${displaySafeText(p)}\n`)
   }
   if (missing.length > 0) process.exitCode = 1
+  if (truncated) process.stderr.write('token-goat: todo: the file walk stopped at its limit, so this list is partial; name a narrower directory to cover the rest.\n')
 
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ items }) + '\n')
+    process.stdout.write(displaySafeJson(truncated ? { items, truncated: true } : { items }) + '\n')
     return
   }
 
   if (items.length === 0) {
-    process.stdout.write('No TODO markers found.\n')
+    process.stdout.write(truncated ? 'No TODO markers found in the files walked (the walk was cut short).\n' : 'No TODO markers found.\n')
     return
   }
 

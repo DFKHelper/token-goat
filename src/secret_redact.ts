@@ -2,6 +2,7 @@
 
 import { loadConfig, loadConfigOrDefaults, type Config } from './config.js'
 import { growsExponentially, hasNestedQuantifier } from './regex_guard.js'
+import { displaySafeText } from './paths.js'
 
 /** Names that make a following value a credential; most allow an identifier tail, bare `token` does not. */
 const SECRET_KEY_NAME_LONG =
@@ -680,4 +681,9 @@ export function redactSerializedJson(
   text += passGap(json.slice(last))
   if (count === 0) return { text: json, count: 0 }
   return { text, count }
+}
+
+/** Error text from a library, a tool server or a transcript, ready to print: secret-shaped values replaced, then control characters made visible. */
+export function hideErrorText(text: string): string {
+  return displaySafeText(redactSecrets(text).text)
 }

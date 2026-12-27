@@ -7,6 +7,12 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - `trace` now keeps the throw site of a Node error whose message runs over several lines before the stack (an `AssertionError`), a Python frame with no `, in <name>` part (a syntax error), and a .NET trace whose first frame has no line number; a .NET block with no frame at all that names a file and line is still not a trace.
+- `todo` now says on stderr when its file walk stopped at the 20000-file limit and adds `truncated: true` to its `--json` object, and `conflicts` says so on stderr only, since its `--json` output stays a bare array.
+- `lockdeps` now refuses a file whose name is not a known lock file (a `.txt` requirements file is still read) and hides the user and password in a dependency address such as `https://user:token@host/x`; the `git@` form of an address is left as it is.
+- `sharepoint-resolve` now tries a folder named for the site before the library root, warns when only the library root matched, and refuses a link that names a site or a OneDrive but no file or folder inside it.
+- `transcript` now refuses a time given as anything but digits separated by colons (`10m`, `1:xx`), and a speaker name may now contain letters outside ASCII (`José Núñez:`).
+- The tool-error census, the stats report's unknown-totals reason and the "stats are unknown" message now replace secret-shaped values in error text and show control characters as visible escapes.
+- XML queries now scan a doctype that never closes in time linear in the text, where each such opener used to cost a read to the end of the document; upgrading reindexes, because the extraction fingerprint changed.
 - The skills section of a resume packet now takes its checklist from the source file recorded for the skill this session loaded, never from another session's copy, and prints only the pointer line when no file is recorded.
 - The skills section of a resume packet redacts secrets in the whole skill text before the checklist is cut out, also when `injection.enabled` is false.
 - `resume` now says a session file that exists but cannot be read or parsed is unreadable, and no longer reports it as missing.
