@@ -212,7 +212,6 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 - A symbol or heading search that cannot read its index now fails with the database error, so `search` names the failed channel instead of printing no hits; a missing search table or a query the search syntax rejects still gives an empty answer.
 - The large text and CSV refusals clip each previewed line to 200 characters after redaction and say how many characters were cut, and a text file of ten lines or fewer no longer lists its lines twice.
-- A `.db` or `.db3` file whose first 16 bytes are plain text (not the SQLite header and no NUL byte) is now read as text; a real database, a file with a NUL in its first 16 bytes, an empty file and a file that cannot be opened still get the SQLite refusal, and `.sqlite` and `.sqlite3` files always do.
 - A file changed by a Copilot CLI `apply_patch` call or a Hermes patch edit is now queued for reindexing, using the paths in the patch headers (Add, Update, Move to and Delete); a patch with no readable header queues nothing.
 - Installing or removing the Hermes hooks keeps an integer larger than 2^53 in your config exactly as written, because such a file is now edited line by line instead of being rewritten through a number that rounds it.
 - The Zed entry now also writes `args` (`mcp-serve`), so Zed quotes the command path; an older entry token-goat wrote without it is refreshed, and an entry you changed yourself is still left alone.
