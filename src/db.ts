@@ -969,6 +969,9 @@ export function getDb(dbPath: string, opts: { create?: boolean } = {}): SqliteDa
   return conn
 }
 
+// A best-effort write waits 200ms on a lock, not 15000ms: a lost row costs a measurement, never a hook's wait.
+export const SHORT_WRITE_BUSY_TIMEOUT_MS = 200
+
 /** Reuse a short-wait telemetry writer; the caller initializes missing databases. */
 export function getTelemetryDb(dbPath: string, busyTimeoutMs: number): SqliteDatabase {
   const { resolved, key } = connectionKey(dbPath)

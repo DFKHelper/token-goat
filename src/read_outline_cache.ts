@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { globalDbPath } from './constants.js'
-import { getDb, getReadDb, isReadOnlyDb } from './db.js'
+import { getDb, getReadDb, isReadOnlyDb, SHORT_WRITE_BUSY_TIMEOUT_MS } from './db.js'
 import { queryFileSymbolsWithIds } from './index_reader.js'
 import type { SymbolEntry } from './parser_types.js'
 import { redactSerializedJson } from './secret_redact.js'
@@ -186,24 +186,31 @@ function writePersistentCache(key: string, value: OutlineListingCacheValue, dbPa
     if (Buffer.byteLength(payload, 'utf8') > MAX_ENTRY_BYTES) return
 
     const db = getDb(dbPath, { create: false })
-    const save = db.transaction(() => {
-      db.prepare('DELETE FROM outline_listing_cache WHERE cache_version = ? AND cache_key = ?').run(
-        PERSISTENT_CACHE_VERSION,
-        persistentKey(key),
-      )
-      db.prepare('INSERT INTO outline_listing_cache (cache_version, cache_key, payload) VALUES (?, ?, ?)').run(
-        PERSISTENT_CACHE_VERSION,
-        persistentKey(key),
-        payload,
-      )
-      db.prepare(
-        `DELETE FROM outline_listing_cache
-         WHERE rowid NOT IN (
-           SELECT rowid FROM outline_listing_cache ORDER BY rowid DESC LIMIT ?
-         )`,
-      ).run(MAX_PERSISTENT_ENTRIES)
-    })
-    save.immediate()
+    // The write gives up after the short wait the stats writer uses, and the connection's own wait is put back on every path.
+    const patientWaitMs = Number(db.pragma('busy_timeout', { simple: true }))
+    db.pragma(`busy_timeout = ${SHORT_WRITE_BUSY_TIMEOUT_MS}`)
+    try {
+      const save = db.transaction(() => {
+        db.prepare('DELETE FROM outline_listing_cache WHERE cache_version = ? AND cache_key = ?').run(
+          PERSISTENT_CACHE_VERSION,
+          persistentKey(key),
+        )
+        db.prepare('INSERT INTO outline_listing_cache (cache_version, cache_key, payload) VALUES (?, ?, ?)').run(
+          PERSISTENT_CACHE_VERSION,
+          persistentKey(key),
+          payload,
+        )
+        db.prepare(
+          `DELETE FROM outline_listing_cache
+           WHERE rowid NOT IN (
+             SELECT rowid FROM outline_listing_cache ORDER BY rowid DESC LIMIT ?
+           )`,
+        ).run(MAX_PERSISTENT_ENTRIES)
+      })
+      save.immediate()
+    } finally {
+      db.pragma(`busy_timeout = ${patientWaitMs}`)
+    }
   } catch {
     // The optional cache is fail-soft: a redaction, lock, or database failure must not block outline or skeleton output.
   }

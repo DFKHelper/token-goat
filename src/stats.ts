@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
 import { closeTelemetryDb } from './db.js'
-import { getDb, getTelemetryDb, isReadOnlyDb, withHookDbWaits, writeMarkDirFor } from './db.js'
+import { getDb, getTelemetryDb, isReadOnlyDb, SHORT_WRITE_BUSY_TIMEOUT_MS, withHookDbWaits, writeMarkDirFor } from './db.js'
 import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
@@ -922,8 +922,7 @@ function recordStatWriteFailure(kind: string, err: unknown, dir: string = dataDi
 }
 export { recordStatWriteFailure }
 
-// Telemetry writes wait 200ms on a lock, not 15000ms: a lost row costs a measurement, never a hook's wait.
-const STATS_WRITE_BUSY_TIMEOUT_MS = 200
+const STATS_WRITE_BUSY_TIMEOUT_MS = SHORT_WRITE_BUSY_TIMEOUT_MS
 
 /** Ensures the stats schema and writes through a separately cached short-wait connection. */
 export function withTelemetryWriteDb(write: (db: SqliteDatabase) => void): void {
@@ -1085,9 +1084,10 @@ export function flushStatBatch(options: FlushStatBatchOptions = {}): void {
     // On the hook budget: a flush can run between requests, and must not hold the server for the patient wait.
     withHookDbWaits(() =>
       withTelemetryWriteDb((db) => {
+        // `.immediate()` takes the write lock at BEGIN, as index_reclaim.ts's reclaimIndex explains, so a flush that cannot get it fails at once and not after a read snapshot has gone stale.
         db.transaction(() => {
           for (const row of rows) writeStatRow(db, row)
-        })()
+        }).immediate()
       }),
     )
     succeeded = true
