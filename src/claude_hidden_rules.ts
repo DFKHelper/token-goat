@@ -56,15 +56,28 @@ interface ScanResult {
   readonly volatile: boolean
 }
 
-let processCache: { readonly key: string; readonly reason: string | null } | undefined
-let fixedCache: (ScanResult & { readonly key: string; readonly at: number }) | undefined
-let nestedCache: (ScanResult & { readonly key: string; readonly at: number }) | undefined
+type Scanned = ScanResult & { readonly key: string; readonly at: number }
+
+const processCache = new Map<string, { readonly key: string; readonly reason: string | null }>()
+const fixedCache = new Map<string, Scanned>()
+const nestedCache = new Map<string, Scanned>()
+const primesInFlight = new Map<string, Promise<void>>()
+const CACHE_KEYS = 32
+
+/** Keep one entry per key, at most {@link CACHE_KEYS}: a key written again moves to the newest place, and the oldest goes above the limit. */
+function keep<V>(cache: Map<string, V>, key: string, value: V): V {
+  cache.delete(key)
+  cache.set(key, value)
+  if (cache.size > CACHE_KEYS) cache.delete(cache.keys().next().value as string)
+  return value
+}
 
 /** Drop the cached answers, for a test that changes what they read. */
 export function resetHiddenRuleCache(): void {
-  processCache = undefined
-  fixedCache = undefined
-  nestedCache = undefined
+  processCache.clear()
+  fixedCache.clear()
+  nestedCache.clear()
+  primesInFlight.clear()
 }
 
 function hasProc(): boolean {
@@ -232,11 +245,12 @@ function commandLineReason(line: string | null): string | null {
 /** Why the claude process behind this hook could be under rules its command line adds, or null when it cannot be: the cached answer for this session, else the entry point and command line read now. Nothing is remembered between processes (a record a hook left in a file the same user can write is a record the agent can write, and a forged "no flags" would approve what `--disallowedTools` refuses). Only a definitive answer is kept in memory (the entry point alone, or a command line that was read): a read that timed out or failed is strict for this call and read again on the next, so one slow query does not end approvals for the session. */
 function processReason(env: NodeJS.ProcessEnv): string | null {
   const key = processKeyOf(env)
-  if (processCache?.key === key) return processCache.reason
+  const cached = processCache.get(key)
+  if (cached !== undefined) return cached.reason
   const entry = entryReason(env)
   const line = entry === null ? commandLine(env['CLAUDE_PID'] as string) : null
   const reason = entry ?? commandLineReason(line)
-  if (entry !== null || line !== null) processCache = { key, reason }
+  if (entry !== null || line !== null) keep(processCache, key, { key, reason })
   return reason
 }
 
@@ -254,10 +268,16 @@ export function commandLineRuleSource(env: NodeJS.ProcessEnv): string | null {
 /** Read the claude process's command line for this session ahead of {@link hiddenRuleSource}, without blocking: the resident hook server awaits this before a call that may be approved, so its event loop keeps answering while the query runs (about a second on Windows) and the check then finds the answer cached. A read that timed out or failed is not kept, so the next call reads again. */
 export async function primeProcessReason(env: NodeJS.ProcessEnv): Promise<void> {
   const key = processKeyOf(env)
-  if (processCache?.key === key) return
+  if (processCache.has(key)) return
+  const running = primesInFlight.get(key)
+  if (running !== undefined) return running
   const entry = entryReason(env)
-  const line = entry === null ? await commandLineAsync(env['CLAUDE_PID'] as string) : null
-  if (entry !== null || line !== null) processCache = { key, reason: entry ?? commandLineReason(line) }
+  const query = (async (): Promise<void> => {
+    const line = entry === null ? await commandLineAsync(env['CLAUDE_PID'] as string) : null
+    if (entry !== null || line !== null) keep(processCache, key, { key, reason: entry ?? commandLineReason(line) })
+  })().finally(() => primesInFlight.delete(key))
+  primesInFlight.set(key, query)
+  return query
 }
 
 /** The frontmatter block of a markdown file, or undefined when it has none. */
@@ -652,10 +672,12 @@ export function hiddenRuleSource(cwd: string, projectDir: string | undefined, en
   const project = projectDir !== undefined && path.isAbsolute(projectDir) ? path.resolve(projectDir) : here
   const scanKey = `${processKey}:${here}:${project}`
   // A stale "hidden" only skips a rewrite, so a found reason keeps its minute; a clean answer is trusted only while nothing it read has changed.
-  if (fixedCache?.key !== scanKey || (fixedCache.reason !== null ? now - fixedCache.at > SCAN_TTL_MS : fixedCache.volatile || !stillCurrent(fixedCache.stamps))) fixedCache = { key: scanKey, at: now, ...scanFixed(here, project, helpers) }
-  if (fixedCache.reason !== null) return fixedCache.reason
-  if (nestedCache?.key !== scanKey || now - nestedCache.at > SCAN_TTL_MS || (nestedCache.reason === null && (nestedCache.volatile || !stillCurrent(nestedCache.stamps)))) nestedCache = { key: scanKey, at: now, ...scanNested(project, helpers) }
-  return nestedCache.reason ?? agentReason(query.agentType, [fixedCache, nestedCache])
+  let fixed = fixedCache.get(scanKey)
+  if (fixed === undefined || (fixed.reason !== null ? now - fixed.at > SCAN_TTL_MS : fixed.volatile || !stillCurrent(fixed.stamps))) fixed = keep(fixedCache, scanKey, { key: scanKey, at: now, ...scanFixed(here, project, helpers) })
+  if (fixed.reason !== null) return fixed.reason
+  let nested = nestedCache.get(scanKey)
+  if (nested === undefined || now - nested.at > SCAN_TTL_MS || (nested.reason === null && (nested.volatile || !stillCurrent(nested.stamps)))) nested = keep(nestedCache, scanKey, { key: scanKey, at: now, ...scanNested(project, helpers) })
+  return nested.reason ?? agentReason(query.agentType, [fixed, nested])
 }
 
 /** The three questions the rewrite decision asks of the unseen rule sources, bound to the caller's helpers: whether a rule source the hook cannot read could apply to a call in `cwd` for `agentType`, whether the claude command line could, and a read of the claude process ahead of both. */

@@ -7,17 +7,18 @@ import * as path from 'node:path'
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { decideRewrite as decideRewriteLoaded, loadCodexRules, loadHiddenRuleCheck, loadPermissionSnapshot, permissionNeutralRewrite, resetPermissionSourceCache, snapshotFromDocs, type RewriteRequest, type SettingsDoc } from '../src/rewrite_permission.js'
+import { decideRewrite as decideRewriteLoaded, loadCodexRules, loadHiddenRuleCheck, loadPermissionSnapshot, permissionNeutralRewrite, readHintCrossesRule, resetPermissionSourceCache, snapshotFromDocs, type RewriteRequest, type SettingsDoc } from '../src/rewrite_permission.js'
 import { CAN_JUNCTION } from './helpers/can-symlink.js'
 import { shortNameOf } from './helpers/short-name.js'
 
 // The product asks git whether a settings.local.json is tracked within 5 s and reads a git that did not answer as untrusted, so a loaded machine turned a spawn that took that long into a rewrite that never approved. Real git runs here with a long budget so every answer arrives, and `timeOutLsFiles` injects the one answer the product fails closed on.
-const gitSeam = vi.hoisted(() => ({ timeOutLsFiles: false }))
+const gitSeam = vi.hoisted(() => ({ timeOutLsFiles: false, lsFilesStarts: 0 }))
 vi.mock('../src/util.js', async (importOriginal) => {
   const actual = await importOriginal<typeof UtilModule>()
   return {
     ...actual,
     runGit: (args: string[], opts?: Parameters<typeof actual.runGit>[1]) => {
+      if (args[0] === 'ls-files' && args.includes('--error-unmatch')) gitSeam.lsFilesStarts++
       if (gitSeam.timeOutLsFiles && args[0] === 'ls-files') return { stdout: '', stderr: 'timed out', exitCode: -1, unfinished: true, timedOut: true }
       return actual.runGit(args, opts?.timeoutMs === undefined ? opts : { ...opts, timeoutMs: 120_000 })
     },
@@ -541,6 +542,33 @@ describe('loadPermissionSnapshot and permissionNeutralRewrite read the real sett
     expect(git(project, 'rev-parse', '--git-dir')).toBe(128)
     writeJson(path.join(project, '.claude', 'settings.local.json'), { permissions: { allow: ['Bash(go build *)'] } })
     expect(permissionNeutralRewrite({ command: wrap('go build ./...') }, goBuild(project))).toBeNull()
+  })
+
+  describe('the trust of settings.local.json is asked of git only when an allow rule is read', () => {
+    const withLocalAllow = (): void => {
+      expect(git(project, 'init', '-q')).toBe(0)
+      writeJson(path.join(project, '.claude', 'settings.local.json'), { permissions: { allow: ['Bash(go build *)'] } })
+      gitSeam.lsFilesStarts = 0
+    }
+
+    it('loading the snapshot and checking a Read hint start no git', () => {
+      withLocalAllow()
+      expect(loadPermissionSnapshot(project)).not.toBeNull()
+      expect(readHintCrossesRule('claudecode', project, [path.join(project, 'a.ts')])).toBe(false)
+      expect(gitSeam.lsFilesStarts).toBe(0)
+    })
+
+    it('a shell rewrite that reads an allow rule starts one git, however many rules it reads', () => {
+      withLocalAllow()
+      expect(permissionNeutralRewrite({ command: wrap('go build ./...') }, goBuild(project))).toEqual({ hookType: 'rewriteInput', updatedInput: { command: wrap('go build ./...') }, approve: true })
+      expect(gitSeam.lsFilesStarts).toBe(1)
+    })
+
+    it('a shell rewrite settled by a read-only command starts no git', () => {
+      withLocalAllow()
+      permissionNeutralRewrite({ command: wrap('ls') }, { ...goBuild(project), original: 'ls', rewritten: wrap('ls') })
+      expect(gitSeam.lsFilesStarts).toBe(0)
+    })
   })
 
   it('an untracked settings.local.json allow inside a git repository approves, and a tracked one does not', () => {
