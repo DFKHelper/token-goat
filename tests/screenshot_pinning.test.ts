@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { takeScreenshot } from '../src/screenshot.js'
 import { clearModuleCaches } from '../src/reset.js'
+import { invalidateConfigCache } from '../src/config.js'
 import { allowNetworkInDescribe } from './helpers/network_opt_out.js'
 
 interface ScriptedRequest {
@@ -23,6 +24,10 @@ interface ScriptedResponse {
 
 const state = vi.hoisted(() => ({
   launchArgs: [] as string[][],
+  /** The `ignoreDefaultArgs` each launch asked for. */
+  ignoredDefaults: [] as string[][],
+  /** The functions each page was told to run in every new document, per launch. */
+  initScripts: [] as Array<Array<() => void>>,
   /** Requests the fake page replays through the real interception handler, per launch. */
   scripts: [] as ScriptedRequest[][],
   /** Responses the fake page replays through its `response` listeners after the requests, per launch. */
@@ -43,14 +48,19 @@ vi.mock('node:dns/promises', () => ({
 }))
 
 vi.mock('puppeteer-core', () => ({
-  launch: vi.fn(async (opts: { args?: string[] }) => {
+  launch: vi.fn(async (opts: { args?: string[]; ignoreDefaultArgs?: string[] }) => {
     const launchIndex = state.launchArgs.length
     state.launchArgs.push(opts.args ?? [])
+    state.ignoredDefaults.push(opts.ignoreDefaultArgs ?? [])
+    state.initScripts.push([])
     const handlers: Record<string, Array<(arg: unknown) => void>> = {}
     return {
       newPage: vi.fn(async () => ({
         setViewport: vi.fn(async () => {}),
         setRequestInterception: vi.fn(async () => {}),
+        evaluateOnNewDocument: vi.fn(async (fn: () => void) => {
+          state.initScripts[launchIndex]?.push(fn)
+        }),
         on: vi.fn((event: string, handler: (arg: unknown) => void) => {
           handlers[event] = [...(handlers[event] ?? []), handler]
         }),
@@ -117,6 +127,8 @@ function resolverRules(args: string[]): string {
 beforeEach(() => {
   clearModuleCaches()
   state.launchArgs.length = 0
+  state.ignoredDefaults.length = 0
+  state.initScripts.length = 0
   state.scripts.length = 0
   state.decisions.length = 0
   state.dns.clear()
@@ -271,6 +283,64 @@ describe('takeScreenshot connected-address check', () => {
       /cdn\.example.*169\.254\.169\.254/,
     )
     expect(fs.existsSync(dest)).toBe(false)
+  })
+
+  it('does not read a main document reported as ::ffff:93.184.216.34 as a proxy, so a 169.254.169.254 sub-resource is still refused', async () => {
+    const dir = makeTmpDir()
+    const dest = path.join(dir, 'a.png')
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.dns.set('cdn.example', ['198.51.100.9'])
+    state.scripts[0] = [{ url: 'https://cdn.example/x.js', isNav: false }]
+    state.responses[0] = [
+      { url: 'https://first.example/p', isNav: true, peer: '::ffff:93.184.216.34' },
+      { url: 'https://cdn.example/x.js', peer: '169.254.169.254' },
+    ]
+    await expect(takeScreenshot('https://first.example/p', dest, { executablePath: fakeChrome(dir) })).rejects.toThrow(
+      /cdn\.example.*169\.254\.169\.254/,
+    )
+    expect(fs.existsSync(dest)).toBe(false)
+  })
+
+  // CAPTURE: the local probe (real Chrome, puppeteer-core request interception on) showed a WebSocket upgrade, a window.open or a programmatic target=_blank popup, and a service worker fetch all reaching a loopback server that the interceptor aborted for page fetches.
+  it('keeps Chromium popup blocker on and runs one init script that withdraws WebSocket and service workers', async () => {
+    const dir = makeTmpDir()
+    state.dns.set('first.example', ['93.184.216.34'])
+    state.responses[0] = [{ url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' }]
+    await takeScreenshot('https://first.example/p', path.join(dir, 'a.png'), { executablePath: fakeChrome(dir) })
+    // Puppeteer passes --disable-popup-blocking by default, which lets a page open a window that request interception never sees.
+    expect(state.ignoredDefaults[0]).toContain('--disable-popup-blocking')
+    expect(state.initScripts[0]).toHaveLength(1)
+
+    class FakeNavigator {}
+    Object.defineProperty(FakeNavigator.prototype, 'serviceWorker', { value: {}, configurable: true })
+    const fakeWindow: Record<string, unknown> = {}
+    vi.stubGlobal('window', fakeWindow)
+    vi.stubGlobal('Navigator', FakeNavigator)
+    vi.stubGlobal('DOMException', class extends Error {})
+    try {
+      state.initScripts[0]![0]!()
+      expect('serviceWorker' in new FakeNavigator()).toBe(false)
+      const Socket = fakeWindow['WebSocket'] as new (url: string) => unknown
+      expect(() => new Socket('ws://169.254.169.254/')).toThrow()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('leaves the popup blocker and sockets alone when the private-target block is opted out', async () => {
+    process.env['TOKEN_GOAT_SCREENSHOT_BLOCK_PRIVATE_TARGETS'] = 'false'
+    invalidateConfigCache()
+    try {
+      const dir = makeTmpDir()
+      state.dns.set('first.example', ['93.184.216.34'])
+      state.responses[0] = [{ url: 'https://first.example/p', isNav: true, peer: '93.184.216.34' }]
+      await takeScreenshot('https://first.example/p', path.join(dir, 'a.png'), { executablePath: fakeChrome(dir) })
+      expect(state.ignoredDefaults[0]).toEqual([])
+      expect(state.initScripts[0]).toHaveLength(0)
+    } finally {
+      delete process.env['TOKEN_GOAT_SCREENSHOT_BLOCK_PRIVATE_TARGETS']
+      invalidateConfigCache()
+    }
   })
 
   it.each([

@@ -41,6 +41,7 @@ interface PuppeteerResponse {
 interface PuppeteerPage {
   setViewport(opts: { width: number; height: number }): Promise<void>
   setRequestInterception(enabled: boolean): Promise<void>
+  evaluateOnNewDocument?(fn: () => void): Promise<unknown>
   on(event: 'request', handler: (req: PuppeteerRequest) => void): void
   on(event: 'response', handler: (res: PuppeteerResponse) => void): void
   goto(url: string, opts: { waitUntil: string; timeout: number }): Promise<unknown>
@@ -52,7 +53,7 @@ interface PuppeteerBrowser {
   close(): Promise<void>
 }
 interface PuppeteerModule {
-  launch(opts: { headless: boolean; executablePath: string; args?: string[] }): Promise<PuppeteerBrowser>
+  launch(opts: { headless: boolean; executablePath: string; args?: string[]; ignoreDefaultArgs?: string[] }): Promise<PuppeteerBrowser>
 }
 
 const loadPuppeteer = createLazyModuleLoader(
@@ -314,10 +315,15 @@ function connectedAddress(res: PuppeteerResponse): string | null {
   return bare === '' ? null : bare
 }
 
-/** True when two addresses name one host; IPv6 compares by its eight groups. */
+/** The eight IPv6 groups of a dotted IPv4 address as its ::ffff: mapped form, or null when the text is not one. */
+function mappedGroups(text: string): number[] | null {
+  return parseIpv6Groups(/^\d{1,3}(\.\d{1,3}){3}$/.test(text) ? `::ffff:${text}` : text)
+}
+
+/** True when two addresses name one host; IPv6 compares by its eight groups, and an IPv4 address equals its ::ffff: mapped form. */
 function sameAddress(a: string, b: string): boolean {
-  const ga = parseIpv6Groups(a)
-  const gb = parseIpv6Groups(b)
+  const ga = parseIpv6Groups(a) ?? mappedGroups(a)
+  const gb = parseIpv6Groups(b) ?? mappedGroups(b)
   if (ga !== null && gb !== null) return ga.every((v, i) => v === gb[i])
   return a.toLowerCase() === b.toLowerCase()
 }
@@ -358,11 +364,32 @@ function createPeerCheck(ctx: CaptureContext, mainFrame: unknown): PeerCheck {
   }
 }
 
+/** Runs inside the page (a copy of its source is sent to Chrome), so it uses only browser globals. Removes `navigator.serviceWorker` and makes `new WebSocket` throw. */
+function withdrawUninterceptedEgress(): void {
+  try {
+    delete (Navigator.prototype as unknown as Record<string, unknown>)['serviceWorker']
+  } catch {
+    // A non-configurable property stays; the launch-level checks still apply.
+  }
+  const refused = function WebSocket(): never {
+    throw new DOMException('WebSocket is refused while screenshot.block_private_targets is on', 'SecurityError')
+  }
+  Object.defineProperty(window, 'WebSocket', { value: refused, configurable: false, writable: false })
+}
+
 /** One browser launch + navigation. Resolves to the captured bytes, or -- when the main frame tries to navigate to a host that is not yet pinned (a cross-host redirect) -- to that hop's URL, so the caller can validate and pin it and try again. */
 async function captureOnce(url: string, ctx: CaptureContext): Promise<{ buffer: Buffer } | { redirectTo: string }> {
-  const browser = await ctx.puppeteer.launch({ headless: true, executablePath: ctx.executablePath, args: ctx.launchArgs })
+  // Puppeteer starts Chrome with --disable-popup-blocking, which lets a page open a window that request interception never sees; under enforcement the blocker stays on.
+  const browser = await ctx.puppeteer.launch({
+    headless: true,
+    executablePath: ctx.executablePath,
+    args: ctx.launchArgs,
+    ...(ctx.enforce ? { ignoreDefaultArgs: ['--disable-popup-blocking'] } : {}),
+  })
   try {
     const page = await browser.newPage()
+    // WebSocket upgrades and service-worker fetches bypass request interception, so the page loses both rather than being judged by peer address.
+    if (ctx.enforce) await page.evaluateOnNewDocument?.(withdrawUninterceptedEgress)
     await page.setViewport({ width: ctx.opts?.width ?? 1280, height: ctx.opts?.height ?? 800 })
     const mainFrame = typeof page.mainFrame === 'function' ? page.mainFrame() : undefined
     const peers = ctx.enforce ? createPeerCheck(ctx, mainFrame) : null
