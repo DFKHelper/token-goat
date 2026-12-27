@@ -1596,7 +1596,7 @@ export async function runWorkerLoop(
     // Auto-prune dead file rows across every known project root -- see sweepKnownRoots' docstring for the safety guarantees (grace period before treating an unreachable root as gone, anomaly-ratio guard against a mount-point outage under a live root). This is what keeps the shared global.db from silently accumulating dead rows indefinitely the way it used to, when pruning only ever ran via a manually-invoked `token-goat index`.
     if (!foregroundBusy && Date.now() - lastKnownRootsSweepMs >= KNOWN_ROOTS_SWEEP_INTERVAL_MS) {
       try {
-        const result = sweepKnownRoots(path.join(dir, 'global.db'))
+        const result = sweepKnownRoots(path.join(dir, 'global.db'), { onRoot: () => writeDrainHeartbeat(dir) })
         if (result.flaggedRoots.length > 0) {
           appendWorkerErrorLog(dir, flaggedRootsLogLine(result.flaggedRoots, new Date().toISOString()))
         }

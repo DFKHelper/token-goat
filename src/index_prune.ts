@@ -369,7 +369,7 @@ export interface KnownRootsSweepResult {
 /** Auto-prune every known project root's dead file rows, safely, on a schedule. Before this, {@link pruneDeletedFiles} only ever ran via the manual `token-goat index [path]` CLI command -- nothing periodic existed, so a shared `global.db` could (and did) accumulate hundreds of dead rows indefinitely with no automatic recovery. This closes that gap while preserving the safety properties manual pruning already had: - A root that's merely unreachable this instant (sleeping external disk, disconnected network share, a drive not yet remounted) is never pruned on first sight -- {@link KNOWN_ROOT_MISSING_GRACE_MS} must elapse across sweeps before it's treated as genuinely gone, at which point every row under it is deleted (correct: the root itself no longer exists) and its {@link recordKnownRoot} tracking row is removed too, so known_roots doesn't accumulate dead entries forever. - A root that IS reachable but would still lose an anomalously large fraction of its rows in one pass ({@link ANOMALY_PRUNE_RATIO} / {@link ANOMALY_MIN_COUNT}) is flagged, not pruned -- that pattern means a mount point/subdirectory inside the root went offline, not that the files were actually deleted, and blindly pruning would wipe real index rows for content that's simply unreachable right now. Called from the worker daemon's existing periodic-sweep loop ({@link runWorkerLoop} in worker.ts) on a long cadence -- see KNOWN_ROOTS_SWEEP_INTERVAL_MS there, and on demand from `token-goat project prune`. Never throws. With `dryRun`, every branch below reaches the same decision and writes nothing: no row is deleted, no grace timestamp is stamped or cleared, and the two orphan passes are skipped because they mutate unconditionally. The result then reports what a real sweep would do. `prunedRows` is a count of rows found deletable rather than of deletes performed, which is the same number the real pass writes except where the recheck-before-delete in {@link removeDeletedFilesBestEffort} catches a file recreated in between -- so it is an upper bound, and the preview says "would" for exactly that reason. */
 export function sweepKnownRoots(
   dbPath: string = globalDbPath(),
-  opts?: { now?: number; missingGraceMs?: number; dryRun?: boolean },
+  opts?: { now?: number; missingGraceMs?: number; dryRun?: boolean; onRoot?: () => void },
 ): KnownRootsSweepResult {
   const db = getDb(dbPath)
   const now = opts?.now ?? Date.now()
@@ -386,6 +386,7 @@ export function sweepKnownRoots(
   const flaggedRoots: string[] = []
 
   for (const { root, first_missing_ms: firstMissingMs } of roots) {
+    opts?.onRoot?.()
     // Defense in depth: recordKnownRoot never writes a too-shallow root, but a hand-edited or otherwise corrupted known_roots row must still never reach a drive-wide prune.
     if (isTooShallowToPrune(root)) continue
 

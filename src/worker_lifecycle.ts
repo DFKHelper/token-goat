@@ -7,6 +7,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { dataDir } from './constants.js'
+import { liveWriteMarks } from './db_write_marks.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { displaySafeText } from './paths.js'
@@ -69,11 +70,18 @@ export function writeDrainHeartbeat(dir: string, force = false): void {
 function hasFreshWorkerHeartbeat(dir: string, pid: number): boolean {
   try {
     const heartbeatPath = drainHeartbeatPathFor(dir)
-    if (Date.now() - fs.statSync(heartbeatPath).mtimeMs > WORKER_HEARTBEAT_STALE_MS) return false
-    return fs.readFileSync(heartbeatPath, 'utf8').trim() === String(pid)
+    if (fs.readFileSync(heartbeatPath, 'utf8').trim() !== String(pid)) return false
+    if (Date.now() - fs.statSync(heartbeatPath).mtimeMs <= WORKER_HEARTBEAT_STALE_MS) return true
   } catch {
     return false
   }
+  return holdsLiveReclaimMark(dir, pid)
+}
+
+// The idle VACUUM blocks the event loop and writes no heartbeat, so a live `reclaim` mark naming this same pid stands in for it until the mark's own age limit (WRITE_MARK_MAX_AGE_MS); any other kind, another pid or an older mark gives no lease, and a daemon stuck past the limit is replaced.
+function holdsLiveReclaimMark(dir: string, pid: number): boolean {
+  const marks = liveWriteMarks(dir)
+  return marks !== null && marks.some((m) => m.pid === pid && m.kind === 'reclaim')
 }
 
 /** Where the pid file stands against the startup grace: written less than the grace ago ('within', strict), older ('elapsed'), or not readable at all ('no-file'). */

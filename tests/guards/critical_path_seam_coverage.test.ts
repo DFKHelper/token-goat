@@ -39,6 +39,13 @@ const DECISIONS: Record<string, Decision> = {
       marker: 'processDirtyBatch(claimedPaths.slice(0, stageBBudget), indexFn, removeFn, dir, requeueFn, handBackFn, cpuGuard, reportCpuSample)',
     },
   },
+  'src/index_prune.ts::sweepKnownRoots::opts': {
+    exempt: {
+      reason: 'the one production caller, the worker loop, passes onRoot to refresh its heartbeat; now, missingGraceMs and dryRun are clock and CLI options, not indexing callbacks',
+      file: 'src/worker.ts',
+      marker: 'onRoot: () => writeDrainHeartbeat(dir)',
+    },
+  },
   'src/worker.ts::processDirtyBatch::handBack': {
     exempt: {
       reason: 'same as processDirtyBatch::index -- drainOnce supplies it on every production call',
