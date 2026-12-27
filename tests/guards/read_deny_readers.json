@@ -164,11 +164,6 @@
     "accessors": 0,
     "reason": "guarded at cli_cached_output.ts:readRecallFile: assertReadAllowed runs before the --file read"
   },
-  "cli_context_stats.ts": {
-    "reads": 1,
-    "accessors": 0,
-    "reason": "own state: the memory report file token-goat wrote"
-  },
   "cli_diagnostics.ts": {
     "reads": 4,
     "accessors": 0,
@@ -195,9 +190,9 @@
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
   },
   "cli_doctor_index.ts": {
-    "reads": 3,
+    "reads": 5,
     "accessors": 0,
-    "reason": "count only: the SQLite header bytes are checked, and the largest-table estimate reads only table names and max(rowid) integers; it prints those names and row upper bounds, never row content"
+    "reason": "count only: the SQLite header bytes are checked, the largest-table estimate reads only table names and max(rowid) integers, and the search-table check reads only table names from sqlite_master; it prints those names and row upper bounds, never row content"
   },
   "cli_doctor_native.ts": {
     "reads": 1,
@@ -223,11 +218,6 @@
     "reads": 2,
     "accessors": 0,
     "reason": "own state: token-goat install, hook and host config files that doctor checks"
-  },
-  "cli_memory.ts": {
-    "reads": 1,
-    "accessors": 0,
-    "reason": "guarded at memory_prune.ts:auditClaudeMd: --fix rereads only files that passed the check"
   },
   "cli_payloads.ts": {
     "reads": 1,
@@ -277,7 +267,7 @@
   "confirm_apply.ts": {
     "reads": 1,
     "accessors": 0,
-    "reason": "in-process: compared with the previewed text and never printed; a skip names only the label"
+    "reason": "in-process: compared with the previewed text and never printed; a skip names only the label and the path"
   },
   "copilot_host_config.ts": {
     "reads": 1,
@@ -425,9 +415,9 @@
     "reason": "names only: line spans, names and locations; the text came from a guarded read"
   },
   "hook_ipc.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: ledger files in the token-goat data directory"
+    "reason": "own state: ledger files and the hook server key (the readSync in readServerKey) in the token-goat data directory"
   },
   "hook_pointer.ts": {
     "reads": 3,
@@ -455,9 +445,9 @@
     "reason": "own state: ledger files in the token-goat data directory"
   },
   "hooks_read.ts": {
-    "reads": 6,
+    "reads": 7,
     "accessors": 4,
-    "reason": "guarded at hooks_read.ts:preReadHandler: asks hookReadDenied before preReadHandlerInner"
+    "reason": "guarded at hooks_read.ts:preReadHandler: asks hookReadDenied before preReadHandlerInner; the seventh read is the 16-byte readFilePrefix head of a .db or .db3 file, which only picks the database or text answer and emits no text"
   },
   "hooks_read_override.ts": {
     "reads": 5,
@@ -715,9 +705,9 @@
     "reason": "fixed path: the host session transcript or event log, not a project file"
   },
   "process_tree.ts": {
-    "reads": 1,
+    "reads": 2,
     "accessors": 0,
-    "reason": "fixed path: /proc/<pid>/environ matched against an owner token, never a project file"
+    "reason": "fixed path: /proc/<pid>/environ matched against an owner token and the start time field of /proc/<pid>/stat, never a project file"
   },
   "resident_process.ts": {
     "reads": 2,
@@ -885,9 +875,9 @@
     "reason": "own state: worker pid, heartbeat, displaced, rss-handoff and cooldown files in the data directory"
   },
   "write_guard_hooks.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "in-process: the old file is compared with the new text and only line numbers print"
+    "reason": "in-process: the old file is compared with the new text and only line numbers print; the fifth read, preWriteContentGuard's known-text thunk, only counts the credential lines the file already holds"
   },
   "write_target.ts": {
     "reads": 2,

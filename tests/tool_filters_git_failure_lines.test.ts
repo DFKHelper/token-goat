@@ -127,4 +127,31 @@ describe('git diff hunk cap (case 3)', () => {
     expect(out).toMatch(/more hunk/)
     expect(out).not.toContain('likely whitespace')
   })
+
+  // PROVENANCE HAND-DERIVED: one hunk moves `moveMe()` below its neighbour (same text, new order); the other re-indents two lines.
+  const moved = [
+    'diff --git a/m.ts b/m.ts',
+    '--- a/m.ts',
+    '+++ b/m.ts',
+    '@@ -1,12 +1,12 @@',
+    ...ctx(5),
+    '-moveMe()',
+    ' neighbour()',
+    '+moveMe()',
+    ...ctx(5),
+    '@@ -40,4 +40,4 @@',
+    '-  a()',
+    '-  b()',
+    '+      a()',
+    '+      b()',
+    ' tail',
+  ].join('\n')
+
+  it('does not call a hunk that only moves a line whitespace only', () => {
+    withCap(1)
+    const out = apply(new GitDiffFilter(), moved, ['git', 'diff'])
+    expect(out).toContain('-moveMe()')
+    expect(out).toContain('+moveMe()')
+    expect(out).not.toContain('whitespace/EOL-only change, collapsed')
+  })
 })

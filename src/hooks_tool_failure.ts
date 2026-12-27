@@ -9,7 +9,7 @@ import { loadConfig } from './config.js'
 import { registerHook, type HookEvent } from './hook_registry.js'
 import type * as EditNearMiss from './edit_near_miss.js'
 import { buildLineIndex, offsetToLine } from './languages/common.js'
-import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, unwrapCompressCommand, writeScopeFor } from './hooks_bash_commands.js'
+import { enqueueNonHeadMovingRewrites, extractCommand, resolveBashCall, shellOfEvent, unwrapCompressCommand, writeScopeFor } from './hooks_bash_commands.js'
 import { forgetPersistedLineRangeReads } from './hooks_bash_post.js'
 import { noteFailedVerificationHandler } from './hooks_verification.js'
 import { applyHintTracking, uncorrelatedHint } from './hint_stats.js'
@@ -503,7 +503,7 @@ export async function shellWriteAfterFailureHandler(event: HookEvent): Promise<H
     const toolUseId = event.raw['tool_use_id']
     const startCwd = (typeof toolUseId === 'string' && toolUseId !== '' ? takeBashStartCwd(toolUseId) : null) ?? getCwd(event) ?? null
     const { rawCmd, cmd, runDir } = resolveBashCall(reported, startCwd)
-    await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), failedShellExitCode(event.raw))
+    await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), failedShellExitCode(event.raw), shellOfEvent(event))
   } catch {
     // A queueing failure must never turn a tool failure into a hook failure.
   }

@@ -13,7 +13,7 @@ import { SESSIONS_SUBDIR, sessionsDir } from './sessions_dir.js'
 import { redactSerializedJson } from './secret_redact.js'
 import { MAX_SEEN_IMAGE_HASHES, MAX_VERIFICATION_RUNS, MAX_BASH_START_CWDS, bashStartCwdsAtLoad, consumedBashStartCwdKeys, consumedCurlDownloadKeys, consumedFileLineRangeKeys, consumedFileServedOutputKeys, migrateCurlDownloadKey, migrateWebFetchKey, consumedOutstandingAgentSpawnKeys, consumedPendingLargeFileHintKeys, curlDownloadsAtLoad, exportSessionState, filesReadCountAtLoad, filesFullReadCountAtLoad, importSessionState, markCompacted, mergeEpochBase, hintScopesTouched, HINT_ONCE_ENTRY, MAX_OUTSTANDING_AGENT_SPAWNS, MAX_RANGES_PER_FILE, MAX_SERVED_OUTPUTS_PER_FILE, MAX_GENERIC_SERVED_OUTPUTS, GENERIC_SERVED_OUTPUT_KEY, outstandingAgentSpawnKey, outstandingAgentSpawnsAtLoad, pendingLargeFileHintsAtLoad, type FileEntry, type FileRangeIdentity, type OpenBooking, type SerializedSession, type TruncatedRepeats, type VerificationRun } from './session.js'
 import { MAX_STORED_TASKS, type TaskItem } from './task_list.js'
-import { MAX_SYMBOLS_PER_FILE, mergedWholeReadFlag, sameStatIdentity } from './session.js'
+import { MAX_EARLIER_BOOKINGS, MAX_SYMBOLS_PER_FILE, mergedWholeReadFlag, sameStatIdentity } from './session.js'
 import { coerceReadRangeEvasion, mergeReadRangeEvasion } from './read_range_evasion.js'
 import { getSharedMemoryDb, redactSharedMemoryText, sharedMemoryDigest } from './shared_memory_db.js'
 
@@ -228,6 +228,7 @@ function asFileEntry(raw: unknown): FileEntry | null {
     sizeBytes: o['sizeBytes'],
   }
   if (o['wasTruncated'] === true) entry = { ...entry, wasTruncated: true }
+  if (o['wholeReadFolded'] === true) entry = { ...entry, wholeReadFolded: true }
   // Preserve the whole-file-read markers so a re-read's "unchanged since last read" denies survive a save -> load round-trip; without this a process boundary (every hook is a fresh process) silently drops them and a ranged-only read looks indistinguishable from a full one on the very next process, or vice versa.
   if (typeof o['lastFullReadAt'] === 'number') entry = { ...entry, lastFullReadAt: o['lastFullReadAt'] }
   if (typeof o['fullReadCount'] === 'number') entry = { ...entry, fullReadCount: o['fullReadCount'] }
@@ -235,6 +236,9 @@ function asFileEntry(raw: unknown): FileEntry | null {
   if (repeats !== undefined) entry = { ...entry, truncatedRepeats: repeats }
   const booking = parseOpenBooking(o['openBooking'])
   if (booking !== undefined) entry = { ...entry, openBooking: booking }
+  const earlierRaw = o['earlierBookings']
+  const earlier = Array.isArray(earlierRaw) ? earlierRaw.slice(-MAX_EARLIER_BOOKINGS).map(parseOpenBooking).filter((x): x is OpenBooking => x !== undefined) : []
+  if (earlier.length > 0) entry = { ...entry, earlierBookings: earlier }
   if (typeof o['lastEditedAt'] === 'number') entry = { ...entry, lastEditedAt: o['lastEditedAt'] }
   // Preserve the surgical-read tokens so compact.ts's symbolsBonus survives a save -> load round-trip; without this the field is silently dropped and the bonus is always zero.
   if (Array.isArray(o['symbols_read'])) {
@@ -474,6 +478,16 @@ function pickOpenBooking(a: OpenBooking | undefined, b: OpenBooking | undefined)
   return a.range === undefined && b.range !== undefined ? b : a
 }
 
+/** Both views' earlier bookings, one per tool-use id, the further-along status winning. */
+function mergeEarlierBookings(a: readonly OpenBooking[] | undefined, b: readonly OpenBooking[] | undefined): OpenBooking[] {
+  const byId = new Map<string, OpenBooking>()
+  for (const booking of [...(a ?? []), ...(b ?? [])]) {
+    const id = booking.toolUseId
+    if (id !== undefined) byId.set(id, pickOpenBooking(byId.get(id), booking) as OpenBooking)
+  }
+  return [...byId.values()].sort((x, y) => x.at - y.at).slice(-MAX_EARLIER_BOOKINGS)
+}
+
 /** The in-process takeback delta is the one FileEntry field that must never reach disk; the merge has already applied it. */
 function stripInProcessFields(entry: FileEntry): FileEntry {
   const { failedTakebacks: _takebacks, ...persisted } = entry
@@ -528,6 +542,9 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   // The flag describes the latest whole read, so the side with the newer full-read stamp decides it; equal stamps keep the either-side rule.
   const truncated = mergedWholeReadFlag(a, b)
   if (truncated) merged = { ...merged, wasTruncated: true }
+  // The folded flag follows the same newest-whole-read rule as the truncation flag above.
+  const newerWhole = (a.lastFullReadAt ?? 0) === (b.lastFullReadAt ?? 0) ? undefined : (a.lastFullReadAt ?? 0) > (b.lastFullReadAt ?? 0) ? a : b
+  if (newerWhole === undefined ? a.wholeReadFolded === true || b.wholeReadFolded === true : newerWhole.wholeReadFolded === true) merged = { ...merged, wholeReadFolded: true }
   // The count belongs to the whole read that decides the flag, so the same side decides it.
   const repeats = mergedTruncatedRepeats(a, b)
   if (repeats !== undefined) merged = { ...merged, truncatedRepeats: repeats }
@@ -545,6 +562,8 @@ function mergeFileEntry(a: FileEntry, b: FileEntry): FileEntry {
   const lastEditedAt = Math.max(a.lastEditedAt ?? 0, b.lastEditedAt ?? 0)
   if (lastEditedAt > 0) merged = { ...merged, lastEditedAt }
   if (booking !== undefined) merged = { ...merged, openBooking: booking }
+  const earlier = mergeEarlierBookings(a.earlierBookings, b.earlierBookings)
+  if (earlier.length > 0) merged = { ...merged, earlierBookings: earlier }
   // A takeback merged from a skipped save must keep its delta, or the disk merge reads the lowered count as a dropped entry.
   if (a.failedTakebacks || b.failedTakebacks) {
     merged = { ...merged, failedTakebacks: { reads: (a.failedTakebacks?.reads ?? 0) + (b.failedTakebacks?.reads ?? 0), fullReads: (a.failedTakebacks?.fullReads ?? 0) + (b.failedTakebacks?.fullReads ?? 0) } }

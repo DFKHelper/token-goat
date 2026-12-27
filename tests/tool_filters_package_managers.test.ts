@@ -645,6 +645,38 @@ describe('CondaFilter install', () => {
   })
 })
 
+describe('CondaFilter failed run', () => {
+  // HAND-DERIVED from the line shapes in report_399_N14 finding 3 (not captured from a live conda run): the failure notice, then one `  - <package>` line per unavailable package
+  const NOISE = ['Collecting package metadata (repodata.json): done', 'Solving environment: failed', ...Array.from({ length: 12 }, (_, i) => `pkg${i}-1.0 | 10 MB | ############ | 100%`)]
+  const FAILED = [...NOISE, '', 'ResolvePackageNotFound:', '  - cudatoolkit=11.8', '  - pytorch==2.1.0', '  - torchvision=0.16'].join('\n')
+  // HAND-DERIVED: the libmamba solver prints its problems as `  - nothing provides ...` lines
+  const MAMBA = [...NOISE, '', 'Could not solve for environment specs', 'The following packages are incompatible', '  - nothing provides libfoo 1.2 needed by bar-3.0', '  - package baz-2.0 requires python <3.9, but none of the providers can be installed'].join('\n')
+
+  it('keeps the unavailable package names under ResolvePackageNotFound when the run failed', () => {
+    const text = condaFilter.apply(FAILED, '', 1, ['conda', 'env', 'create', '-f', 'environment.yml']).text
+    for (const line of ['ResolvePackageNotFound:', '  - cudatoolkit=11.8', '  - pytorch==2.1.0', '  - torchvision=0.16']) expect(text.split('\n')).toContain(line)
+    expect(text).not.toContain('package install lines')
+  })
+
+  it('keeps the libmamba problem lines when the run failed', () => {
+    const text = condaFilter.apply(MAMBA, '', 1, ['mamba', 'install', 'bar']).text
+    for (const line of ['  - nothing provides libfoo 1.2 needed by bar-3.0', '  - package baz-2.0 requires python <3.9, but none of the providers can be installed']) expect(text.split('\n')).toContain(line)
+  })
+
+  it('still folds the download noise of a failed run', () => {
+    const text = condaFilter.apply(FAILED, '', 1, ['conda', 'create', '-n', 'x', 'pytorch']).text
+    expect(text).not.toContain('pkg5-1.0')
+    expect(text).toContain('collapsed 12 download/progress lines')
+  })
+
+  it('still folds the install list of a run that succeeded', () => {
+    const ok = ['Solving environment: done', ...Array.from({ length: 40 }, (_, i) => `  - lib${i} 1.${i} py311 0`), 'Executing transaction: done'].join('\n')
+    const text = condaFilter.apply(ok, '', 0, ['conda', 'install', 'numpy']).text
+    expect(text).toContain('collapsed 40 package install lines')
+    expect(text).not.toContain('  - lib7 ')
+  })
+})
+
 describe('CondaFilter list', () => {
   const makeListOutput = (n: number) =>
     ['# packages in environment at /opt/conda:', '# Name                    Version']

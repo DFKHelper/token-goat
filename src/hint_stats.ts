@@ -208,11 +208,11 @@ export function applyHintTracking(event: HookEvent, output: HookOutput, classify
       return passOutput()
     }
     // Probe occasion: let it through and log it exactly like a normal (non-suppressed) emission -- see the module doc comment for why the streak is deliberately NOT reset here.
-    logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length, toolUseIdOf(event))
+    logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length, toolUseIdOf(event), event.agentId ?? null)
     return output
   }
   resetSuppressionStreak(category)
-  logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length, toolUseIdOf(event))
+  logHintEmission(category, event.sessionId, correlator, compensateSelfResolve, output.context.length, toolUseIdOf(event), event.agentId ?? null)
   return output
 }
 
@@ -231,7 +231,7 @@ export function logSuppressedDetection(category: HintCategory, sessionId: string
   }
 }
 
-export function logHintEmission(category: HintCategory, sessionId: string, correlator: string | null, compensateSelfResolve = false, bytesEmitted: number | null = null, toolCallId: string | null = null): void {
+export function logHintEmission(category: HintCategory, sessionId: string, correlator: string | null, compensateSelfResolve = false, bytesEmitted: number | null = null, toolCallId: string | null = null, agentKey: string | null = null): void {
   try {
     const db = getDb(globalDbPath())
     // A self-scored category waits for its emitter's verdict instead of a correlator.
@@ -240,8 +240,8 @@ export function logHintEmission(category: HintCategory, sessionId: string, corre
     // A row with no correlator names nothing a later command could match, so no verdict about it is ever observed. It used to be booked as a failure here, except in a suppression category where it was booked as a success instead -- two opposite fabrications, both averaged into a measured rate. It is now marked unobservable and left at acted_on=0, which the efficacy queries skip entirely rather than read; see the hint_emissions.observable schema comment in db.ts.
     const window = ACTED_ON_WINDOW + (compensateSelfResolve ? 1 : 0)
     db.prepare(
-      `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, text_revision, tool_call_id)
-       VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, @resolved, 0, @callsRemaining, @bytesEmitted, @observable, @textRevision, @toolCallId)`,
+      `INSERT INTO hint_emissions (category, session_id, harness, correlator, emitted_at, resolved, acted_on, calls_remaining, bytes_emitted, observable, text_revision, tool_call_id, agent_key)
+       VALUES (@category, @sessionId, @harness, @correlator, @emittedAt, @resolved, 0, @callsRemaining, @bytesEmitted, @observable, @textRevision, @toolCallId, @agentKey)`,
     ).run({
       category,
       sessionId,
@@ -254,6 +254,7 @@ export function logHintEmission(category: HintCategory, sessionId: string, corre
       observable: observable ? 1 : 0,
       textRevision: HINT_TEXT_REVISIONS[category],
       toolCallId,
+      agentKey,
     })
   } catch {
     // Fail-soft: a hint-tracking failure must never block the hint (or the tool call) it accompanies.
@@ -344,10 +345,11 @@ export function resolvePendingHintsForEvent(event: HookEvent): void {
     const command = event.toolName === 'Bash' && typeof event.toolInput['command'] === 'string' ? event.toolInput['command'] : ''
     const toolUseId = toolUseIdOf(event)
     const pending = db
-      .prepare(`SELECT id, category, correlator, calls_remaining, tool_call_id FROM hint_emissions WHERE session_id = ? AND resolved = 0`)
-      .all(event.sessionId) as Array<{ id: number; category: string; correlator: string | null; calls_remaining: number; tool_call_id: string | null }>
+      .prepare(`SELECT id, category, correlator, calls_remaining, tool_call_id, agent_key FROM hint_emissions WHERE session_id = ? AND resolved = 0`)
+      .all(event.sessionId) as Array<{ id: number; category: string; correlator: string | null; calls_remaining: number; tool_call_id: string | null; agent_key: string | null }>
 
     for (const row of pending) {
+      if ((row.agent_key ?? null) !== (event.agentId ?? null)) continue
       if (isHintCategory(row.category) && SELF_SCORED_HINT_CATEGORIES.has(row.category)) continue
       if (!isHintCategory(row.category) || row.correlator === null) {
         // Nothing observable to wait for: no later command can match a pointer this row does not carry. Recorded as unobservable rather than given a manufactured verdict in either direction -- this branch used to book a failure, or a success in a suppression category, and efficacy averaged both. See hint_emissions.observable's schema comment in db.ts.

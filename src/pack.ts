@@ -29,6 +29,8 @@ export interface PackResult {
   skipped: string[]
   total_lines: number
   total_tokens: number
+  /** Set when collection stopped early because the running token count passed `budget_tokens`; `total_tokens` is then a lower bound. */
+  over_budget?: boolean
 }
 
 export interface SecretHit {
@@ -785,6 +787,8 @@ export function scanSecrets(files: PackFile[]): SecretHit[] {
   return hits
 }
 
+const MAX_PACK_TOTAL_BYTES = 256 * 1024 * 1024
+
 export function collectFiles(
   projectRoot: string,
   patterns: string[],
@@ -792,9 +796,15 @@ export function collectFiles(
     ignore_patterns?: string[]
     max_file_bytes?: number
     do_strip_comments?: boolean
+    /** Stop reading as soon as the running token count passes this; the result is then marked `over_budget`. */
+    budget_tokens?: number
+    /** Total bytes read when no budget is given; later files go to `skipped`. Defaults to 256 MiB. */
+    max_total_bytes?: number
   } = {},
 ): PackResult {
   const result: PackResult = { files: [], skipped: [], total_lines: 0, total_tokens: 0 }
+  const maxTotalBytes = opts.max_total_bytes ?? MAX_PACK_TOTAL_BYTES
+  let totalBytes = 0
   const seen = new Set<string>()
   const rootResolved = path.resolve(projectRoot)
   let rootReal: string
@@ -817,6 +827,10 @@ export function collectFiles(
       const size = stat.size
       if (size > maxFileBytes) {
         result.skipped.push(`${rel} (too large: ${Math.floor(size / 1024)}KB)`)
+        continue
+      }
+      if (opts.budget_tokens === undefined && totalBytes + size > maxTotalBytes) {
+        result.skipped.push(`${rel} (past the total byte ceiling of ${Math.floor(maxTotalBytes / (1024 * 1024))}MB)`)
         continue
       }
 
@@ -846,6 +860,11 @@ export function collectFiles(
       result.files.push(pf)
       result.total_lines += lines
       result.total_tokens += tokens
+      totalBytes += size
+      if (opts.budget_tokens !== undefined && result.total_tokens > opts.budget_tokens) {
+        result.over_budget = true
+        break
+      }
     } finally {
       fs.closeSync(fd)
     }

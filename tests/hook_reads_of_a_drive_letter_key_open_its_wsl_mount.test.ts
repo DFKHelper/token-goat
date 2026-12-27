@@ -155,7 +155,7 @@ describe('a hook reading the file behind a drive-letter key opens it where the h
 
   it('the Bash hooks recall a curl -o download from the path it was written to', async () => {
     place('out.json', JSON.stringify({ rows: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `row ${i}` })) }))
-    const command = 'curl -sS -o out.json https://example.invalid/data.json'
+    const command = 'curl -fsS -o out.json https://example.invalid/data.json'
     const sid = newSession()
     await asHook(sid, () => postBashHandler(bashEvent(sid, 'post_tool_use', command)))
     const again = await asHook(sid, () => preBashHandler(bashEvent(sid, 'pre_tool_use', command)))

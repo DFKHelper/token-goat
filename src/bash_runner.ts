@@ -15,6 +15,7 @@ import { displaySafeText } from './paths.js'
 import { adaptPowerShellCommand } from './powershell_compat.js'
 import { powerShellCommandArgs, resolvePowerShell, wrappedShell } from './shell.js' // tg-powershell-output-unread: runs the user's own command, not a token-goat process query
 import { type KillResult, type OwnedChild, spawnOwned } from './process_tree.js'
+import { redactSecrets } from './secret_redact.js'
 import { recordStat } from './stats.js'
 import { PassthroughFilter } from './tool_filters/generic.js'
 import {
@@ -483,9 +484,10 @@ async function wrapAndCompress(
     // The marker's own notice names TOKEN_GOAT_BASH_COMPRESS as the way to disable compression, and a rerun carrying it as a prefix is left unwrapped by the pre-hook, but that costs the command a second run. A recall of the untruncated bytes is the cheaper follow-up, so store them the same way the compound post-hook path already does and point at it.
     const fullRaw = (stdoutText + (stderrText ? '\n' + stderrText : '')).trim()
     const recallId = storeBashOutputSync(command, fullRaw, exitCode, opts.cwd ?? null)
-    // Without a stored copy nothing can be recalled, so the cut would be lost: the full output goes out as it came, and no saving is booked.
+    // Without a stored copy nothing can be recalled, so the cut would be lost: the full output goes out as it came with secrets hidden, and no saving is booked.
     if (recallId === null) {
-      writeStdout(fullRaw.endsWith('\n') ? fullRaw : fullRaw + '\n')
+      const safeRaw = redactSecrets(fullRaw).text
+      writeStdout(safeRaw.endsWith('\n') ? safeRaw : safeRaw + '\n')
       return exitCode
     }
     body += '\n[token-goat] full output: token-goat bash-output ' + recallId + ' --full'

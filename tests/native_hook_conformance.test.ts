@@ -436,10 +436,17 @@ describe('server key', () => {
       keyDir('short', crypto.randomBytes(31)),
       keyDir('long', crypto.randomBytes(33)),
       keyDir('empty', Buffer.alloc(0)),
+      keyDir('oversize', crypto.randomBytes(1024 * 1024)),
       keyDir('missing'),
       keyDir('is-a-directory', 'dir'),
       path.join(scratch, 'keys', 'no-such-dir'),
     ]
+    // A FIFO at the key path: both sides must answer none without waiting for a writer.
+    if (!WIN) {
+      const fifoDir = keyDir('fifo')
+      spawnSync('mkfifo', [serverKeyPath(fifoDir)], { stdio: 'ignore' })
+      dirs.push(fifoDir)
+    }
     if (!WIN) dirs.push(keyDir('group-readable', crypto.randomBytes(32), 0o640), keyDir('world-readable', crypto.randomBytes(32), 0o644), keyDir('owner-read-only', crypto.randomBytes(32), 0o400))
     const pathOnly = [...dirs, `${dirs[0] as string}${path.sep}`, (dirs[0] as string).split(path.sep).join('/'), path.join(dirs[0] as string, '..', 'good'), String.raw`C:\x\..\y`, '/a/./b']
     expectConforms(

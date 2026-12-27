@@ -1,4 +1,6 @@
 /** Unit coverage for the resident hook server's wire protocol and on-disk state (src/hook_ipc.ts): frame codec, HMAC handshake primitives, the shared key, endpoint naming, marker files and the config stamp. The end-to-end behavior of a real server built on these lives in the tests/hook_server.*.test.ts files. */
+import { execFileSync, spawn } from 'node:child_process'
+import * as crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import * as fs from 'node:fs'
 import type * as net from 'node:net'
@@ -233,6 +235,44 @@ describe('server key', () => {
     ensureServerKey(tmp)
     fs.chmodSync(serverKeyPath(tmp), 0o644)
     expect(readServerKey(tmp)).toBeUndefined()
+  })
+
+  // HAND-DERIVED: a file of KEY_BYTES+1 and a 1 MiB file are the smallest and a large over-length key; the counting wrapper records the bytes the read asks of the disk.
+  it('reads at most the key length through one handle and nothing for a longer file', () => {
+    const asked: number[] = []
+    const io = { ...fs, readSync: ((fd: number, buf: Buffer, off: number, len: number, pos: number) => (asked.push(len), fs.readSync(fd, buf, off, len, pos))) as typeof fs.readSync }
+    const good = crypto.randomBytes(32)
+    fs.writeFileSync(serverKeyPath(tmp), good, { mode: 0o600 })
+    expect(readServerKey(tmp, io)?.equals(good)).toBe(true)
+    expect(asked.length).toBeGreaterThan(0)
+    for (const size of [33, 1024 * 1024]) {
+      asked.length = 0
+      fs.writeFileSync(serverKeyPath(tmp), crypto.randomBytes(size), { mode: 0o600 })
+      expect(readServerKey(tmp, io)).toBeUndefined()
+      expect(asked).toEqual([])
+    }
+  })
+
+  it('answers undefined for a directory at the key path', () => {
+    fs.mkdirSync(serverKeyPath(tmp))
+    expect(readServerKey(tmp)).toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')('answers undefined for a FIFO at the key path without waiting for a writer', async () => {
+    execFileSync('mkfifo', [serverKeyPath(tmp)])
+    const script = `import { readServerKey } from './src/hook_ipc.ts'; console.log(String(readServerKey(process.argv[1])))`
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, tmp], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'inherit'] })
+    let out = ''
+    child.stdout.on('data', (d: Buffer) => (out += d.toString()))
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once('error', reject)
+        child.once('exit', () => resolve())
+      })
+      expect(out.trim()).toBe('undefined')
+    } finally {
+      child.kill('SIGKILL')
+    }
   })
 
   it('does not read a key of the wrong length, and replaces a stale one with a fresh 32-byte key', () => {

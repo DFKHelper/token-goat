@@ -5,11 +5,9 @@ import type { MiniSection } from './common.js'
 import {
   assignFlatEndLines,
   buildLineIndex,
-  isInsideStringLiteral,
   makeSymbolEmitter,
   offsetToLine,
   propagateEndLinesToSymbols,
-  scanQuotedStringEnd,
 } from './common.js'
 import { findMatchingBraceEndLine } from './brace_spans.js'
 import { countContentLines } from '../util.js'
@@ -18,11 +16,97 @@ const MAX_SYMBOLS = 10_000 // raised from 500: see makeSymbolEmitter's own comme
 const MAX_HEADING_LEN = 120
 
 // HCL heredocs (`<<EOF ... EOF` / `<<-EOF ... EOF`) can legally contain brace characters, quote characters, and `#`/`//`/`/* */`-looking text in their body (e.g. an embedded JSON or shell snippet). None of that is real HCL syntax, so it must never reach the comment-stripping or brace-counting passes below -- if it did, an unbalanced `"` or `{` inside the heredoc body would desync quote/brace tracking for the rest of the file, mis-parenting every symbol after it (the same class of bug previously fixed for other regex adapters' brace counters). Masking runs first, on the raw content, and blanks each body line to spaces (never removing the line itself) so line numbers stay correct for everything downstream.
-const HEREDOC_START_RE = /<<-?([A-Za-z_][A-Za-z0-9_]*)/g
+const HEREDOC_START_RE = /<<-?([A-Za-z_][A-Za-z0-9_]*)/y
+
+// limit: the holes of one quoted string are read up to this many characters in all and nested no deeper than HOLE_MAX_DEPTH; revisit-when: a real template is longer or deeper.
+const HOLE_MAX_CHARS = 4096
+const HOLE_MAX_DEPTH = 16
+
+/** The index just past the `}` that closes a template hole whose body starts at `from`, or -1 when it does not close within the bound. Quoted strings inside the hole may hold braces and further holes. */
+function holeEnd(text: string, from: number, depth: number, budget: { left: number }): number {
+  if (depth > HOLE_MAX_DEPTH) return -1
+  let braces = 1
+  let j = from
+  while (j < text.length && budget.left > 0) {
+    const c = text.charAt(j)
+    if (c === '"') {
+      const end = quotedEnd(text, j, depth + 1, budget)
+      budget.left -= end - j
+      j = end
+      continue
+    }
+    budget.left--
+    if (c === '{') braces++
+    else if (c === '}' && --braces === 0) return j + 1
+    j++
+  }
+  return -1
+}
+
+/** The index just past a quoted HCL string that starts at `start`: an escape, `$${` and `%%{` stay literal, and a `${...}` or `%{...}` hole is skipped whole so a quote inside it does not end the string. A hole that does not close ends the string at the line break, as before. */
+function quotedEnd(text: string, start: number, depth = 0, budget = { left: HOLE_MAX_CHARS }): number {
+  const n = text.length
+  let j = start + 1
+  while (j < n) {
+    const c = text.charAt(j)
+    if (c === '\\' && j + 1 < n) {
+      j += 2
+      continue
+    }
+    if (c === '"') return j + 1
+    if (c === '\n') return j + 1
+    if ((c === '$' || c === '%') && text.charAt(j + 1) === c && text.charAt(j + 2) === '{') {
+      j += 3
+      continue
+    }
+    if ((c === '$' || c === '%') && text.charAt(j + 1) === '{') {
+      const end = holeEnd(text, j + 2, depth, budget)
+      if (end > 0) {
+        j = end
+        continue
+      }
+    }
+    j++
+  }
+  return n
+}
+
+/** The heredoc terminator a line opens, or null; an opener inside a quoted string or a `#`, `//` or slash-star comment opens nothing. `inBlock` carries an open slash-star comment across lines. */
+function heredocOpener(line: string, state: { inBlock: boolean }): string | null {
+  let i = 0
+  while (i < line.length) {
+    if (state.inBlock) {
+      const close = line.indexOf('*/', i)
+      if (close < 0) return null
+      i = close + 2
+      state.inBlock = false
+      continue
+    }
+    const c = line.charAt(i)
+    if (c === '"') {
+      i = quotedEnd(line, i)
+      continue
+    }
+    if (c === '#' || (c === '/' && line.charAt(i + 1) === '/')) return null
+    if (c === '/' && line.charAt(i + 1) === '*') {
+      state.inBlock = true
+      i += 2
+      continue
+    }
+    if (c === '<' && line.charAt(i + 1) === '<') {
+      HEREDOC_START_RE.lastIndex = i
+      const m = HEREDOC_START_RE.exec(line)
+      if (m) return m[1] ?? null
+    }
+    i++
+  }
+  return null
+}
 
 function maskHeredocs(text: string): string {
   const lines = text.split('\n')
   let terminator: string | null = null
+  const state = { inBlock: false }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (line === undefined) continue
@@ -34,15 +118,7 @@ function maskHeredocs(text: string): string {
       }
       continue
     }
-    HEREDOC_START_RE.lastIndex = 0
-    let m: RegExpExecArray | null
-    let found: string | null = null
-    while ((m = HEREDOC_START_RE.exec(line)) !== null) {
-      if (isInsideStringLiteral(line, m.index)) continue
-      found = m[1] ?? null
-      break
-    }
-    if (found !== null) terminator = found
+    terminator = heredocOpener(line, state)
   }
   return lines.join('\n')
 }
@@ -54,7 +130,7 @@ function stripComments(text: string): string {
   while (i < text.length) {
     const ch = text.charAt(i)
     if (ch === '"') {
-      const end = scanQuotedStringEnd(text, i)
+      const end = quotedEnd(text, i)
       out += text.slice(i, end)
       i = end
     } else if (ch === '#' || (ch === '/' && text.charAt(i + 1) === '/')) {

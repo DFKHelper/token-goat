@@ -839,6 +839,19 @@ describe('HelmFilter', () => {
     expect(result).toContain('---')
   })
 
+  // FORMAT-DERIVED: helm template prints `---` then `# Source: <chart>/templates/<file>` above each rendered document (helm pkg/action/action.go renders manifests with that header).
+  it('template keeps the source name of every document, not only the separator', () => {
+    const lines: string[] = []
+    for (const name of ['deployment', 'service', 'ingress']) {
+      lines.push('---', `# Source: my-chart/templates/${name}.yaml`)
+      for (let i = 0; i < 80; i++) lines.push(`  field${i}: value`)
+    }
+    const result = apply(f, lines.join('\n'), '', 0, ['helm', 'template', './chart'])
+    expect(result).toContain('document headers only')
+    for (const name of ['deployment', 'service', 'ingress']) expect(result).toContain(`# Source: my-chart/templates/${name}.yaml`)
+    expect(result).not.toContain('field5: value')
+  })
+
   it('template passes through short output unchanged', () => {
     const lines: string[] = []
     lines.push('---')

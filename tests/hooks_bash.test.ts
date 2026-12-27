@@ -783,6 +783,16 @@ describe('preBashHandler — unbalanced shell quoting false positives (detectUnb
     expect(result.hookType).toBe('pass')
   })
 
+  // HAND-DERIVED: a `#` that starts a word right after an operator opens a comment in bash, so the apostrophe after it is text.
+  it.each(['echo done;# it\'s late', 'echo done&&# it\'s late', 'true|# it\'s late', '(# it\'s late\n)'])('gives no syntax hint for a comment right after an operator: %s', (command) => {
+    expect(preBashHandler(makeBashEvent(command)).hookType).toBe('pass')
+  })
+
+  it.each(['echo done;echo \'open', 'echo ${#a} it\'s open', 'echo a#b it\'s open'])('still hints at a real open quote: %s', (command) => {
+    const result = preBashHandler(makeBashEvent(command))
+    expect(result.hookType === 'context' ? result.context : '').toContain('unclosed single quote')
+  })
+
   // HAND-DERIVED: valid bash. The case pattern's `)` closes the double-quoted substitution, which then must not leave the apostrophe in "it's" open.
   it('does not false-positive on a case clause with a quote inside a double-quoted substitution', () => {
     const result = preBashHandler(makeBashEvent('echo "$(case x in a) echo "it\'s";; esac)"'))
@@ -2909,20 +2919,14 @@ describe('preBashHandler — grep pipe chain hint', () => {
     clearModuleCaches()
   })
 
-  it('emits hint for grep | grep double filter', () => {
+  it('gives no rg -e advice for grep | grep double filter (that is an AND, rg -e is an OR)', () => {
     const result = preBashHandler(makeBashEvent('grep -rn "foo" . | grep "bar"'))
-    expect(result.hookType).toBe('context')
-    if (result.hookType === 'context') {
-      expect(result.context).toContain('rg -e')
-    }
+    expect(result.hookType).toBe('pass')
   })
 
-  it('emits hint for rg | grep chain', () => {
+  it('gives no rg -e advice for rg | grep chain', () => {
     const result = preBashHandler(makeBashEvent('rg "foo" | grep "bar"'))
-    expect(result.hookType).toBe('context')
-    if (result.hookType === 'context') {
-      expect(result.context).toContain('rg -e')
-    }
+    expect(result.hookType).toBe('pass')
   })
 
   it('does not fire for grep | wc', () => {
@@ -3570,7 +3574,7 @@ describe('preBashHandler — curl download dedup', () => {
       // Above hints.bash_dedup_min_bytes (default 200) so the recall deny actually fires.
       writeFileSync(v1Path, JSON.stringify({ items: new Array(20).fill({ id: 1, name: 'foo' }) }))
       const url = 'https://example.com/report.json'
-      const firstCmd = `curl ${url} -o ${v1Path}`
+      const firstCmd = `curl -f ${url} -o ${v1Path}`
       await postBashHandler(makePostBashEvent(firstCmd, ''))
 
       const v2Path = join(dir, 'report-v2.json')
@@ -3601,7 +3605,7 @@ describe('preBashHandler — curl download dedup', () => {
     try {
       // Above hints.bash_dedup_min_bytes (default 200) so the recall deny actually fires.
       writeFileSync(outPath, '#!/bin/sh\necho hi\n' + '# padding to clear the dedup min-bytes floor\n'.repeat(10))
-      const cmd = `curl https://example.com/script.sh -o ${outPath}`
+      const cmd = `curl -f https://example.com/script.sh -o ${outPath}`
       await postBashHandler(makePostBashEvent(cmd, ''))
       const result = preBashHandler(makeBashEvent(cmd))
       expect(result.hookType).toBe('deny')
@@ -3615,7 +3619,7 @@ describe('preBashHandler — curl download dedup', () => {
     const outPath = join(dir, 'artifact.json')
     try {
       const url = 'https://example.com/artifact.json'
-      const cmd = `curl ${url} -o ${outPath}`
+      const cmd = `curl -f ${url} -o ${outPath}`
       // Above hints.bash_dedup_min_bytes (default 200) so the recall deny actually fires.
       writeFileSync(outPath, JSON.stringify({ v: 1, padding: 'x'.repeat(200) }))
       await postBashHandler(makePostBashEvent(cmd, ''))
@@ -3650,7 +3654,7 @@ describe('preBashHandler — curl download dedup', () => {
       writeFileSync(absPathB, '{}')
 
       const url = 'https://example.com/relative-cwd-file.json'
-      const cmd = `curl ${url} -o ${relOutputPath}`
+      const cmd = `curl -f ${url} -o ${relOutputPath}`
 
       // Record the download as if it ran from dirA.
       await postBashHandler(makePostBashEvent(cmd, '', dirA))
@@ -3678,7 +3682,7 @@ describe('preBashHandler — curl download dedup', () => {
     const outPath = join(dir, 'missing.json')
     try {
       const url = 'https://example.com/missing.json'
-      const cmd = `curl ${url} -o ${outPath}`
+      const cmd = `curl -f ${url} -o ${outPath}`
       // Simulate a failed download: curl exited non-zero and never wrote the output file.
       const failedEvent: HookEvent = {
         eventName: 'post_tool_use',
@@ -4132,7 +4136,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
   it('hits cache when command is rerun with a double-quoted redirect target added', async () => {
     // Bug: the masked quoted filename " " has spaces inside, so [^\s|]+ failed to match it as a redirect target, leaving "> \"tsc.log\"" in the cache key. Commands with and without a quoted redirect must share a single cache entry.
     const baseCmd = 'npx tsc --noEmit'
-    const withRedirect = baseCmd + ' > "tsc.log"'
+    const withRedirect = baseCmd + ' 2> "tsc.log"'
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
     // Post: run with quoted redirect — must be stored under the base command key.
@@ -4148,7 +4152,7 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
 
   it('hits cache when command is rerun with a single-quoted redirect target added', async () => {
     const baseCmd = 'npx tsc --noEmit'
-    const withRedirect = baseCmd + " > 'tsc.log'"
+    const withRedirect = baseCmd + " 2> 'tsc.log'"
     const largeOutput = 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50)
 
     await postBashHandler(makePostBashEvent(withRedirect, largeOutput, process.cwd()))
@@ -4158,6 +4162,14 @@ describe('postBashHandler — redirect to quoted filename is stripped for cache 
     if (result.hookType === 'context') {
       expect(result.context).toContain('token-goat bash-output')
     }
+  })
+
+  // The output of a stdout redirect went to the file, so the plain command must not recall it.
+  it.each([' > "tsc.log"', " > 'tsc.log'", ' >> tsc.log', ' &> tsc.log'])('does not recall a run whose stdout went to a file (%s)', async (redirect) => {
+    const baseCmd = 'npx tsc --noEmit'
+    await postBashHandler(makePostBashEvent(baseCmd + redirect, 'src/auth.ts(12,5): error TS2345: ...\n'.repeat(50), process.cwd()))
+    const result = preBashHandler(makeBashEvent(baseCmd, process.cwd()))
+    expect(result.hookType === 'context' && result.context.includes('token-goat bash-output')).toBe(false)
   })
 })
 
@@ -4776,7 +4788,7 @@ describe('preBashHandler — config-driven bash_compress.timeout_seconds', () =>
   })
 })
 
-// Regression: the wrap ignored the Bash call's own timeout, so `run_in_background` and a long foreground `timeout` were cut at the configured 600 s. A background call takes the config's 7200 s bound (config.ts bash_compress.timeout_seconds max); a foreground call takes max(configured, its timeout in ms rounded up to seconds), never past that bound.
+// Regression: the wrap ignored the Bash call's own timeout, so a long foreground `timeout` was cut at the configured 600 s. A background call is never wrapped; a foreground call takes max(configured, its timeout in ms rounded up to seconds), never past that bound.
 describe('preBashHandler — compress --timeout follows the Bash call (run_in_background / timeout)', () => {
   afterEach(() => {
     invalidateConfigCache()
@@ -4808,8 +4820,15 @@ describe('preBashHandler — compress --timeout follows the Bash call (run_in_ba
     expect(numericFieldBounds('bash_compress.timeout_seconds')?.max).toBe(COMPRESS_TIMEOUT_MAX)
   })
 
-  it('gives a run_in_background call the 7200 s config bound', () => {
-    expect(wrappedTimeout({ run_in_background: true })).toContain(' --timeout 7200 ')
+  // A wrapped call holds all output until the process ends, so a background dev server or watcher would show nothing: it passes unwrapped, as a call ending in an ampersand does.
+  it.each(['npm run dev', 'npm test', 'vite dev'])('passes a background call of %s unwrapped', (command) => {
+    const event = makeHookEvent({ toolName: 'Bash', toolInput: { command, run_in_background: true }, sessionId: 'test-session', agentId: undefined, raw: {} })
+    expect(preBashHandler(event).hookType).toBe('pass')
+  })
+
+  it('still wraps the same command as a foreground call', () => {
+    expect(wrappedTimeout({ command: 'npm test' })).toContain(' --timeout 42 ')
+    expect(wrappedTimeout({ command: 'npm test', run_in_background: false })).toContain(' --timeout 42 ')
   })
 
   it('raises a foreground call to its own 900000 ms timeout as 900 s', () => {
@@ -4842,8 +4861,9 @@ describe('preBashHandler — compress --timeout follows the Bash call (run_in_ba
     expect(wrappedTimeout({ run_in_background: false, timeout: 900000 })).toContain(' --timeout 900 ')
   })
 
-  it('gives a background call the bound even when it also carries a timeout', () => {
-    expect(wrappedTimeout({ run_in_background: true, timeout: 900000 })).toContain(' --timeout 7200 ')
+  it('passes a background call unwrapped even when it also carries a timeout', () => {
+    const event = makeHookEvent({ toolName: 'Bash', toolInput: { command: 'npm test', run_in_background: true, timeout: 900000 }, sessionId: 'test-session', agentId: undefined, raw: {} })
+    expect(preBashHandler(event).hookType).toBe('pass')
   })
 })
 
@@ -4898,6 +4918,9 @@ describe('isHeadMovingGitCommand — classification table', () => {
     ['git checkout -- a.txt', false],
     ['git checkout -- a.txt b.txt', false],
     ['git checkout main -- a.txt', false],
+    // HAND-DERIVED: git reads a branch name before `--` and no path after it as a branch switch.
+    ['git checkout main --', true],
+    ['git checkout main -- ', true],
     ['git status', false],
     ['git diff --stat', false],
     ['git log', false],
@@ -5910,6 +5933,41 @@ describe('an export ahead of a cd keeps the cd', () => {
     expect(key('cd sub && NODE_ENV=production npm test')).toBe(key('cd sub && NODE_ENV=production npm test'))
     expect(key('NODE_ENV=production npm test')).toMatch(/^[0-9a-f]+$/)
     expect(key('npm test')).toBe(bashRecallKey('npm test', resolveBashCall('npm test', start).runDir))
+  })
+
+  // HAND-DERIVED: each host's spelling of one variable set before a build; the two values run different builds, so the cached output of one must not answer the other.
+  describe.each([
+    ['Claude Code Bash', 'export NODE_ENV=production && npm run build', 'export NODE_ENV=development && npm run build', 'npm run build'],
+    ['Claude Code Bash, assignment prefix', 'NODE_ENV=production npm run build', 'NODE_ENV=development npm run build', 'npm run build'],
+    ['Copilot CLI bash', 'export NODE_ENV=production; npm run build', 'export NODE_ENV=development; npm run build', 'npm run build'],
+    ['Copilot CLI powershell', "$env:NODE_ENV = 'production'; npm run build", "$env:NODE_ENV = 'development'; npm run build", 'npm run build'],
+    ['Copilot CLI cmd shape', 'set NODE_ENV=production&& npm run build', 'set NODE_ENV=development&& npm run build', 'npm run build'],
+  ])('keys a build under its leading variables: %s', (_host, prod, dev, bare) => {
+    const key = (command: string): string => {
+      const call = resolveBashCall(command, start)
+      return bashRecallKey(call.cmd, call.runDir, call.env)
+    }
+    it('keeps the two values and the unset run as three entries', () => {
+      expect(key(prod)).not.toBe(key(dev))
+      expect(key(prod)).not.toBe(key(bare))
+      expect(key(prod)).toBe(key(prod))
+    })
+    it('never carries the value itself in the key', () => {
+      expect(resolveBashCall(prod, start).env).not.toContain('production')
+      expect(key(prod)).toMatch(/^[0-9a-f]+$/)
+    })
+  })
+
+  it('ignores the order of different variables and lets the last value of one win', () => {
+    const key = (command: string): string => {
+      const call = resolveBashCall(command, start)
+      return bashRecallKey(call.cmd, call.runDir, call.env)
+    }
+    expect(key('export A=1 B=2 && npm run build')).toBe(key('export B=2 A=1 && npm run build'))
+    expect(key('export A=1; export B=2; npm run build')).toBe(key('export B=2; export A=1; npm run build'))
+    expect(key('export A=1 && B=2 npm run build')).toBe(key('export B=2 && A=1 npm run build'))
+    expect(key('export A=1 && export A=2 && npm run build')).toBe(key('export A=2 && npm run build'))
+    expect(key('export A=1 && export A=2 && npm run build')).not.toBe(key('export A=1 && npm run build'))
   })
 
   it('leaves the directory alone behind an export that is not peeled', () => {

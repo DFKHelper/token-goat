@@ -31,20 +31,34 @@ function taskkillPath(): string {
 }
 
 /** The process table as parent pid to child pids, or null when `ps` cannot list it. `-A -o pid=,ppid=` is accepted by procps (Linux) and by the BSD `ps` on macOS. */
-function childrenByParent(): Map<number, number[]> | null {
+function childrenByParent(): ProcessTable | null {
   const ps = psBinary()
   if (ps === null) return null
-  const listed = spawnSync(ps, ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+  const run = (columns: string) => spawnSync(ps, ['-A', '-o', columns], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+  // A ps without the lstart column (BusyBox) fails the first run; the second lists the tree without start times.
+  let listed = run('pid=,ppid=,lstart=')
+  if (listed.status !== 0) listed = run('pid=,ppid=')
   if (listed.status !== 0 || typeof listed.stdout !== 'string') return null
-  const table = new Map<number, number[]>()
+  const children = new Map<number, number[]>()
+  const starts = new Map<number, string>()
   for (const line of listed.stdout.split('\n')) {
-    const [pid, ppid] = line.trim().split(/\s+/).map(Number)
-    if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue
-    const siblings = table.get(ppid as number)
-    if (siblings === undefined) table.set(ppid as number, [pid as number])
-    else siblings.push(pid as number)
+    const row = /^\s*(\d+)\s+(\d+)(?:\s+(\S.*))?$/.exec(line.trimEnd())
+    if (row === null) continue
+    const pid = Number(row[1])
+    const ppid = Number(row[2])
+    const start = (row[3] ?? '').trim().replace(/\s+/g, ' ')
+    if (start !== '') starts.set(pid, start)
+    const siblings = children.get(ppid)
+    if (siblings === undefined) children.set(ppid, [pid])
+    else siblings.push(pid)
   }
-  return table
+  return { children, starts }
+}
+
+/** The process table as parent pid to child pids, and each pid's start time as ps prints it (absent when ps gave none). */
+interface ProcessTable {
+  readonly children: Map<number, number[]>
+  readonly starts: ReadonlyMap<number, string>
 }
 
 function descendantsOf(root: number, table: Map<number, number[]>): number[] {
@@ -88,7 +102,9 @@ export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {})
   const known = new Set(frozen)
   let note: string | undefined
   let settled = false
-  let lastTable: Map<number, number[]> | null = null
+  let lastTable: ProcessTable | null = null
+  // The start time each member had when it was stopped; a member without one can never be proven the same process later.
+  const startAtStop = new Map<number, string>()
   for (let pass = 0; pass < MAX_FREEZE_PASSES && !settled; pass++) {
     const table = childrenByParent()
     if (table === null) {
@@ -98,34 +114,40 @@ export function killProcessTree(pid: number | undefined, seam: TreeEndSeam = {})
     }
     lastTable = table
     settled = true
-    for (const d of descendantsOf(pid, table)) {
+    for (const d of descendantsOf(pid, table.children)) {
       if (known.has(d)) continue
       known.add(d)
       frozen.push(d)
+      const start = table.starts.get(d)
+      if (start !== undefined) startAtStop.set(d, start)
       signalPid(d, 'SIGSTOP')
       settled = false
     }
   }
   if (!settled) note = `the tree was still growing after ${MAX_FREEZE_PASSES} passes, so it was killed as found`
   // Deepest first, root last; every member is stopped, so the order only matters for tidiness. A member is killed only if the last listing, taken just before, still shows it under the root: one that left the table or was reparented is not proven ours.
-  const proven = new Set(lastTable === null ? [] : descendantsOf(pid, lastTable))
+  const proven = new Set(lastTable === null ? [] : descendantsOf(pid, lastTable.children))
   const signalled: number[] = []
   const unproven: number[] = []
+  const resumed: number[] = []
   for (const p of [...frozen].reverse()) {
     if (p !== pid && !proven.has(p)) {
       unproven.push(p)
+      // Never killed; resumed only when the last listing shows the same start time it had when it was stopped, so a reused pid gets nothing.
+      const stoppedAt = startAtStop.get(p)
+      if (stoppedAt !== undefined && lastTable?.starts.get(p) === stoppedAt && signalPid(p, 'SIGCONT') === undefined) resumed.push(p)
       continue
     }
     signalled.push(p)
     const failure = signalPid(p, 'SIGKILL')
     if (p === pid) rootFailure = failure
   }
-  // Frozen members: proven ones were killed; an unproven one is never signalled again, only named.
+  // Frozen members: proven ones were killed; an unproven one is never killed, is resumed only on an unchanged start time, and is named.
   const survivors = stillRunning([...signalled, ...unproven], seam)
   const killedLeft = survivors.filter((p) => signalled.includes(p))
   const unprovenLeft = survivors.filter((p) => unproven.includes(p))
   if (killedLeft.length > 0) note = `${killedLeft.length === 1 ? 'pid' : 'pids'} ${killedLeft.join(', ')} still running after SIGKILL${note === undefined ? '' : `; ${note}`}`
-  if (unprovenLeft.length > 0) note = `${unprovenLeft.length === 1 ? 'pid' : 'pids'} ${unprovenLeft.join(', ')} stopped but not proven ours, not signalled and still running${note === undefined ? '' : `; ${note}`}`
+  if (unprovenLeft.length > 0) note = `${unprovenLeft.length === 1 ? 'pid' : 'pids'} ${unprovenLeft.join(', ')} stopped but not proven ours, ${unprovenLeft.every((p) => resumed.includes(p)) ? 'resumed and not killed' : 'not killed'} and still running${note === undefined ? '' : `; ${note}`}`
   // The root's last signal decides: one that refused the stop but took the kill is ended. A root that refuses the kill (EPERM) is still running, so the caller must not read this as an ended tree.
   if (rootFailure !== undefined) note = `pid ${pid} could not be signalled (${rootFailure})${note === undefined ? '' : `; ${note}`}`
   return note === undefined ? { ok: true } : { ok: false, note }
@@ -146,12 +168,24 @@ export interface TokenCarrierLookup {
   list: (token: string, already: ReadonlySet<number>) => number[] | null
   carries: (pid: number, token: string) => boolean | undefined
   signal: (pid: number, signal: NodeJS.Signals) => string | undefined
+  /** The pid's start time as the platform prints it, undefined when unreadable; absent when the lookup cannot read one, so a pid it stopped is never resumed. */
+  startOf?: (pid: number) => string | undefined
 }
 
 /** Whether /proc/<pid>/environ carries *token* right now; undefined when it cannot be read (gone, or another user's). */
 function procCarries(pid: number, token: string): boolean | undefined {
   try {
     return environCarriesToken(fs.readFileSync(`/proc/${pid}/environ`), token)
+  } catch {
+    return undefined
+  }
+}
+
+/** Field 22 of /proc/<pid>/stat (start time in clock ticks after boot), read after the last `)` because the command name may hold spaces; undefined when unreadable. */
+function procStart(pid: number): string | undefined {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'latin1')
+    return stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[19]
   } catch {
     return undefined
   }
@@ -197,6 +231,13 @@ function psTokenLookup(): TokenCarrierLookup {
       return listing === null ? undefined : psCarrierPids(listing, token).includes(pid)
     },
     signal: signalPid,
+    startOf: (pid) => {
+      const ps = psBinary()
+      if (ps === null) return undefined
+      const listed = spawnSync(ps, ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', timeout: HELPER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true })
+      const start = listed.status === 0 && typeof listed.stdout === 'string' ? listed.stdout.trim() : ''
+      return start === '' ? undefined : start
+    },
   }
 }
 
@@ -222,11 +263,13 @@ function pidsCarryingToken(token: string, already: ReadonlySet<number>): number[
   return found
 }
 
-const procLookup: TokenCarrierLookup = { list: pidsCarryingToken, carries: procCarries, signal: signalPid }
+const procLookup: TokenCarrierLookup = { list: pidsCarryingToken, carries: procCarries, signal: signalPid, startOf: procStart }
 
 /** Stops, then kills, every process carrying *token*; unproven pids are named, never signalled. */
 export function killTokenCarriers(token: string, io: TokenCarrierLookup = tokenLookup(), seam: TreeEndSeam = {}): KillResult {
   const stopped = new Set<number>()
+  const startAtStop = new Map<number, string>()
+  const resumed: number[] = []
   let lastFound: number[] = []
   let scanFailed = false
   for (let pass = 0; pass < MAX_FREEZE_PASSES; pass++) {
@@ -240,6 +283,8 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = tokenL
     for (const pid of fresh) {
       if (io.carries(pid, token) !== true) continue
       stopped.add(pid)
+      const start = io.startOf?.(pid)
+      if (start !== undefined) startAtStop.set(pid, start)
       io.signal(pid, 'SIGSTOP')
     }
   }
@@ -248,15 +293,18 @@ export function killTokenCarriers(token: string, io: TokenCarrierLookup = tokenL
   for (const pid of stopped) {
     if (io.carries(pid, token) !== true) {
       unproven.push(pid)
+      // Never killed; resumed only when its start time still equals the one read before it was stopped.
+      const stoppedAt = startAtStop.get(pid)
+      if (stoppedAt !== undefined && io.startOf?.(pid) === stoppedAt && io.signal(pid, 'SIGCONT') === undefined) resumed.push(pid)
       continue
     }
     io.signal(pid, 'SIGKILL')
     killed.push(pid)
   }
-  // A stopped member not proven ours gets no signal: each signal needs proof of identity, so it is only named.
+  // A stopped member not proven ours is never killed; it is resumed only on an unchanged start time, and named.
   const survivors = stillRunning(killed, seam)
   const notes: string[] = []
-  if (unproven.length > 0) notes.push(`${unproven.length === 1 ? 'pid' : 'pids'} ${unproven.join(', ')} stopped but not proven ours, not signalled`)
+  if (unproven.length > 0) notes.push(`${unproven.length === 1 ? 'pid' : 'pids'} ${unproven.join(', ')} stopped but not proven ours, ${unproven.every((p) => resumed.includes(p)) ? 'resumed and not killed' : 'not killed'}`)
   if (survivors.length > 0) notes.push(`${survivors.length === 1 ? 'pid' : 'pids'} ${survivors.join(', ')} still running after SIGKILL`)
   if (scanFailed) notes.push('the process table could not be listed, so held processes may still run')
   if (lastFound.length > 0) notes.push(`${lastFound.length === 1 ? 'pid' : 'pids'} ${lastFound.join(', ')} still found after ${MAX_FREEZE_PASSES} passes, so more may be unseen`)

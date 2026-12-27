@@ -28,8 +28,13 @@ interface FoldedLine {
 
 const MAX_FOLD_REPEATS_KEYS = 20_000
 
-function applyFiltersAndFold(lines: string[], noNormalize: boolean, foldRepeats: boolean): FoldedLine[] {
+// Progress filters whose dropped lines are still kept when they name a failure; the leading word alone does not make a line progress.
+const KEEP_FAILURE_FILTERS = new Set(['pip-download', 'cargo-progress'])
+const NAMES_FAILURE = /\b(?:errors?|failed|failures?|fatal|panicked|cannot|could not|unable to|denied|timed out|refused)\b/i
+
+function applyFiltersAndFold(lines: string[], noNormalize: boolean, foldRepeats: boolean): { folded: FoldedLine[]; dropped: number } {
   const folded: FoldedLine[] = []
+  let dropped = 0
   const keyIndex = foldRepeats ? new Map<string, number>() : null
   let prevKey: string | null = null
   let lastText = ''
@@ -40,10 +45,14 @@ function applyFiltersAndFold(lines: string[], noNormalize: boolean, foldRepeats:
     for (const filter of FILTERS) {
       if (line === null) break
       if (filter.pattern !== null && !filter.pattern.test(line)) continue
+      if (KEEP_FAILURE_FILTERS.has(filter.name) && NAMES_FAILURE.test(line)) break
       line = filter.replacer(line)
       break
     }
-    if (line === null) continue
+    if (line === null) {
+      dropped++
+      continue
+    }
 
     const key = noNormalize ? line : normalizeVolatile(line)
     if (keyIndex !== null) {
@@ -73,7 +82,7 @@ function applyFiltersAndFold(lines: string[], noNormalize: boolean, foldRepeats:
   }
 
   if (keyIndex === null && prevKey !== null) folded.push({ text: lastText, count })
-  return folded
+  return { folded, dropped }
 }
 
 function readInput(src: string | undefined): string {
@@ -105,14 +114,18 @@ export function cmdLogfold(
   const shownLines = lines.length
   const truncated = shownLines < inputLines
 
-  const folded = applyFiltersAndFold(lines, opts.noNormalize === true, opts.foldRepeats === true)
+  const { folded, dropped } = applyFiltersAndFold(lines, opts.noNormalize === true, opts.foldRepeats === true)
 
   if (truncated) {
     process.stderr.write(`Showing last ${shownLines} of ${inputLines} lines (raise --tail to see more).\n`)
   }
 
+  if (dropped > 0 && opts.json !== true) {
+    process.stderr.write(`Dropped ${dropped} progress lines (lines that name a failure are kept).\n`)
+  }
+
   if (opts.json === true) {
-    process.stdout.write(displaySafeJson({ lines: folded, truncated, inputLines, shownLines }) + '\n')
+    process.stdout.write(displaySafeJson({ lines: folded, truncated, inputLines, shownLines, ...(dropped > 0 ? { droppedLines: dropped } : {}) }) + '\n')
     return
   }
 

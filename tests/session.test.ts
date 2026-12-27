@@ -2,11 +2,14 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { normalizePath } from '../src/paths.js'
 import { clearModuleCaches } from '../src/reset.js'
 import {
+  bookFileRead,
+  confirmFileReadDelivered,
+  unrecordFailedRead,
   consumedOutstandingAgentSpawnKeys,
   exportSessionState,
   getBashOutputId,
@@ -539,5 +542,57 @@ describe('outstanding agent spawn tracking (mutation-testing gap)', () => {
     recordOutstandingAgentSpawn('deploy creds: AKIAIOSFODNN7EXAMPLE please rotate after use')
     const spawns = getOutstandingAgentSpawns()
     expect(spawns[0]?.prompt ?? '').not.toMatch(/AKIA[0-9A-Z]{4,}/)
+  })
+})
+
+describe('a failed read never counts as read', () => {
+  const prevCaseEnv = process.env.TOKEN_GOAT_CASE_INSENSITIVE_FS
+  afterEach(() => {
+    vi.useRealTimers()
+    if (prevCaseEnv === undefined) delete process.env.TOKEN_GOAT_CASE_INSENSITIVE_FS
+    else process.env.TOKEN_GOAT_CASE_INSENSITIVE_FS = prevCaseEnv
+  })
+
+  // HAND-DERIVED: read at 1000, compaction at 2000, a read booked at 3000 and then failed. The failed attempt leaves lastReadAt 3000 (protect_recent_reads ranks on it) but its count is taken back, so nothing is in context.
+  it('a failed read after a compaction leaves the file unread', () => {
+    vi.useFakeTimers()
+    const p = makeTmpFile()
+    vi.setSystemTime(1000)
+    recordFileRead(p)
+    markCompacted(2000)
+    vi.setSystemTime(3000)
+    bookFileRead(p, true)
+    unrecordFailedRead(p)
+    expect(wasFileReadThisSession(p)).toBe(false)
+  })
+
+  it('a delivered read after a compaction still counts as read', () => {
+    vi.useFakeTimers()
+    const p = makeTmpFile()
+    vi.setSystemTime(1000)
+    recordFileRead(p)
+    markCompacted(2000)
+    vi.setSystemTime(3000)
+    bookFileRead(p, true)
+    confirmFileReadDelivered(p)
+    expect(wasFileReadThisSession(p)).toBe(true)
+  })
+
+  it('on a case-insensitive filesystem an all-lower-case spelling joins the entry of another spelling', () => {
+    process.env.TOKEN_GOAT_CASE_INSENSITIVE_FS = '1'
+    const p = makeTmpFile()
+    recordFileRead(p)
+    recordFileRead(p.toLowerCase())
+    const entries = [...getSessionFiles().values()]
+    expect(entries.length).toBe(1)
+    expect(entries[0]?.readCount).toBe(2)
+  })
+
+  it('on a case-sensitive filesystem two spellings stay two files', () => {
+    process.env.TOKEN_GOAT_CASE_INSENSITIVE_FS = '0'
+    const p = makeTmpFile()
+    recordFileRead(p)
+    recordFileRead(p.toLowerCase())
+    expect(getSessionFiles().size).toBe(2)
   })
 })

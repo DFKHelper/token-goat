@@ -2,7 +2,7 @@
 
 import { shortFingerprint } from './fingerprint.js'
 import { storeBlob } from './disk_cache.js'
-import { BASH_OUTPUT_SUBDIR, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
+import { BASH_OUTPUT_SUBDIR, MCP_WRITE_MARKER_COMMAND, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { indexRecallEntry } from './recall_index.js'
 import { redactSecrets, redactSerializedJson } from './secret_redact.js'
 
@@ -11,11 +11,11 @@ export const MCP_MAX_CACHE_BYTES = 2 * 1024 * 1024
 
 // Allowlist, not a blocklist: any method that doesn't match a known-safe read verb defaults to NOT read-only, since a blocklist of mutating verbs (e.g. `finalize_plan`, `approve`, `cancel`, `deploy`, `toggle`, `pin`, `grant`, `sync`, `commit`, `apply`, `trigger`) can never be exhaustive, so an unclassified/unknown method must fail safe as mutating rather than silently being cached/deduped.
 const READ_VERBS_RE =
-  /(?:^|_)(?:get|list|search|read|view|fetch|describe|export|download|find|show|query|resolve|context)(?=_|$)/i
+  /^resolve-library-id$|(?:^|_)(?:get|list|search|read|view|fetch|describe|export|download|find|show|query|resolve|context)(?=_|$)/i
 
 // Second guard layer, not a return to blocklist-only: a compound method name can carry a read-verb token (matching READ_VERBS_RE above) alongside a mutating-verb token, e.g. `get_or_create`, `search_and_update`, `view_and_delete` -- READ_VERBS_RE alone only checks that ONE token is a read verb, not that every token is read-safe, so those three would otherwise be misclassified as read-only. A method is only read-only when it matches the read-verb allowlist AND contains none of these mutating-verb tokens. `request` and `run` are anchored to the START of the method only (not any underscore token), same as the old blocklist: a leading `request_*` (e.g. `request_copilot_review`) or `run_*` (e.g. `run_workflow`, a dispatch/trigger call) is a mutating verb, but both also show up as a trailing noun in genuinely read-only names -- `request` in `get_network_request` / `get_console_message`'s siblings, and `run` in GitHub Actions' `get_workflow_run` / `get_workflow_run_logs` / `get_workflow_run_usage` / `list_workflow_run_artifacts` (an execution-instance noun, not the verb "to run") -- so matching either as a normal mid/trailing token would misclassify those real, commonly-called read-only tools as mutating and permanently block their caching/dedup.
 const MUTATING_VERBS_RE =
-  /^(?:request|run)(?=_|$)|(?:^|_)(?:create|update|delete|send|write|push|post|remove|label|unlabel|merge|modify|draft|fork|reply|move|rename|set|add|execute|close|copy|upload|insert|revoke|reset|archive|restore|annotate|register|unregister|star|unstar|like|unlike|vote|block|unblock|invite|kick|ban|click|fill|press|type|navigate|evaluate|drag|hover|handle|snapshot|wait|emulate|new|select|resize|audit|apply|commit|grant|deploy|toggle|pin|trigger|finalize|approve|cancel|sync)(?=_|$)/i
+  /^resolve(?=_(?:review|thread|comment|conversation|discussion|alert|issue|incident)(?:_|$))|^(?:request|run)(?=_|$)|(?:^|_)(?:create|update|delete|send|write|push|post|remove|label|unlabel|merge|modify|draft|fork|reply|move|rename|set|add|execute|close|copy|upload|insert|revoke|reset|archive|restore|annotate|register|unregister|star|unstar|like|unlike|vote|block|unblock|invite|kick|ban|click|fill|press|type|navigate|evaluate|drag|hover|handle|snapshot|wait|emulate|new|select|resize|audit|apply|commit|grant|deploy|toggle|pin|trigger|finalize|approve|cancel|sync)(?=_|$)/i
 
 /** Input keys that make an otherwise read-verb MCP call state-changing regardless of tool name, e.g. `createIfEmpty` on `tabs_context_mcp`, `clear` on the claude-in-chrome console/network readers, or `save_to_disk` on a screenshot call. Anthropic's own permission system already treats these flags as mutating (code.claude.com/docs/en/chrome), so the cache must never dedup/serve a stale result for a call carrying one truthy. */
 const STATE_CHANGING_INPUT_KEYS = ['createIfEmpty', 'clear', 'save_to_disk']
@@ -25,7 +25,10 @@ export function isMcpReadOnly(toolName: string, toolInput: Record<string, unknow
   if (!toolName.startsWith('mcp__')) {
     return false
   }
-  const method = toolName.split('__').pop() || ''
+  const parts = toolName.split('__')
+  const method = parts.pop() || ''
+  // A browser server's page readers show a live page, which changes between calls with no call to this server in between, so their results are never stored; its listings and console readers stay cacheable.
+  if (parts.length > 1 && /chrome|playwright|puppeteer|browser|selenium|devtools/i.test(parts[1] ?? '') && /^(?:read_page|get_page_text|get_page_content|get_page_html|get_text|get_html|get_dom|find|extract_\w+)$/i.test(method)) return false
   // Screenshots are not idempotent: page content can change between calls, so they must never be cached/dedup'd.
   if (/screenshot/i.test(method)) return false
   if (READ_VERBS_RE.test(method) && !MUTATING_VERBS_RE.test(method)) {
@@ -106,5 +109,16 @@ export function getMcpOutput(
   const entry = getBashOutput(id)
   if (!entry) return null
   if (Date.now() - entry.storedAt > ttlMs) return null
+  // A later call to the same server that was not read-only may have changed what this result described, so the stored copy is no longer an answer.
+  const wroteAt = getBashOutput(mcpOutputId(sessionId, `write:${toolName.split('__')[1] ?? ''}`))?.storedAt
+  if (wroteAt !== undefined && wroteAt >= entry.storedAt) return null
   return id
+}
+
+/** Note that a call to this tool's server was not read-only, so every result stored for that server before now stops being served. The marker is a small blob keyed by session and server, because the hook that stores a result and the hook that serves it run in different processes. */
+export function markMcpServerWrite(sessionId: string, toolName: string): void {
+  if (!sessionId) return
+  const id = mcpOutputId(sessionId, `write:${toolName.split('__')[1] ?? ''}`)
+  const entry: BashOutputEntry = { id, command: MCP_WRITE_MARKER_COMMAND, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 }
+  storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
 }

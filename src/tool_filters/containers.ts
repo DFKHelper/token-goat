@@ -742,7 +742,8 @@ function _compressHelmTemplate(lines: string[]): string {
   const total = lines.length
   const sections: string[] = []
   for (const line of lines) {
-    if (line.trim().startsWith('---')) sections.push(line)
+    // The `# Source:` line under each separator names the template file the document came from.
+    if (line.trim().startsWith('---') || /^#\s*Source:/.test(line)) sections.push(line)
   }
   if (sections.length === 0) {
     return headTailCompress(lines, 10, 10, 'template line')

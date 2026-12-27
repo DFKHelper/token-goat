@@ -55,6 +55,9 @@ const PII_PATTERNS: Array<[RegExp, string]> = [
   [/\b\d{3}-\d{2}-\d{4}\b/g, 'id-number'],
   [/\b(?:\d[ -]?){13,16}\b/g, 'card-number'],
   [/(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)/g, 'phone'],
+  // A bracketed area code with no separator after it, and an international number written as a plus and 10 to 15 digits.
+  [/(?<!\d)\(\d{3}\)[ .-]?\d{3}[ .-]?\d{4}(?!\d)/g, 'phone'],
+  [/(?<![\w+])\+\d{10,15}(?!\d)/g, 'phone'],
 ]
 
 /** The scrubbed text and how many items came out of it, returned together. A module-level counter written by one call and read by another is only correct while exactly one compression is in flight. Two selections compressed at once both await a decoder check and a subprocess, so the second overwrites the first's count and the user is told the wrong number of items was removed from the wrong text. The count belongs to the call that produced it. */
@@ -339,7 +342,14 @@ export async function refreshSavingsBar(): Promise<void> {
   }
 }
 
-async function displaySavingsStatus(): Promise<void> {
+// The terminal this extension created for the stats command; the one the user has focused is never typed into.
+let ownTerminal: vscode.Terminal | undefined
+
+export function resetOwnTerminalForTests(): void {
+  ownTerminal = undefined
+}
+
+export async function displaySavingsStatus(): Promise<void> {
   await refreshSavingsBar()
   const rendered = formatSavingsBar(lastParsedStats)
   const choice = await vscode.window.showInformationMessage(
@@ -347,7 +357,9 @@ async function displaySavingsStatus(): Promise<void> {
     'Run `token-goat stats --full` in Terminal',
   )
   if (choice) {
-    const terminal = vscode.window.activeTerminal ?? vscode.window.createTerminal('token-goat')
+    // A closed terminal is never reused: its exit status is set once it has ended.
+    if (!ownTerminal || ownTerminal.exitStatus !== undefined) ownTerminal = vscode.window.createTerminal('token-goat')
+    const terminal = ownTerminal
     terminal.show()
     terminal.sendText('token-goat stats --full')
   }
@@ -381,9 +393,15 @@ async function compressSelectionPayload(signal?: AbortSignal): Promise<string> {
   return compressText(text, '.txt', signal)
 }
 
-async function compressSurgicalPayload(signal?: AbortSignal): Promise<string> {
+/** The document and selection a command acts on, taken once at its start so a later switch of the active editor cannot change what is sent. */
+interface EditorView {
+  readonly document: vscode.TextDocument
+  readonly selection: vscode.Selection
+}
+
+async function compressSurgicalPayload(signal?: AbortSignal, view?: EditorView): Promise<string> {
   throwIfCancelled(signal)
-  const editor = vscode.window.activeTextEditor
+  const editor = view ?? vscode.window.activeTextEditor
   if (!editor) throw new Error('No active file is open.')
   const radius = contextRadius()
   const line = editor.selection.active.line
@@ -397,7 +415,7 @@ async function compressSurgicalPayload(signal?: AbortSignal): Promise<string> {
 }
 
 // Resolve the symbol under the cursor via the token-goat index (`scope "file:line"` prints "name\tkind\tfile:start-end", innermost first), then pull its full body. Falls back to the cursor-window excerpt when the project is not indexed or the cursor sits outside any symbol.
-async function compressSymbolPayload(signal?: AbortSignal): Promise<string> {
+export async function compressSymbolPayload(signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   requireTrustedWorkspace('Sending a symbol')
   const editor = vscode.window.activeTextEditor
@@ -406,17 +424,20 @@ async function compressSymbolPayload(signal?: AbortSignal): Promise<string> {
   if (!workspace) throw new Error('The file is not inside the workspace folder.')
   const relative = path.relative(workspace.uri.fsPath, editor.document.uri.fsPath)
   assertSafeArgSegment(relative, 'The file path')
-  const line = editor.selection.active.line + 1
+  const view: EditorView = { document: editor.document, selection: editor.selection }
+  // The index holds the saved copy, so a document with unsaved edits is sent as it stands on screen.
+  if (editor.document.isDirty) return compressSurgicalPayload(signal, view)
+  const line = view.selection.active.line + 1
   let scope: string
   try {
     scope = await runTokenGoatCancellable(['scope', `${relative}:${line}`], workspace.uri.fsPath, signal)
   } catch (error) {
     if (signal?.aborted) throw error
-    return compressSurgicalPayload(signal)
+    return compressSurgicalPayload(signal, view)
   }
   throwIfCancelled(signal)
   const first = scope.split('\n')[0]?.split('\t')
-  if (!first || first.length < 3) return compressSurgicalPayload(signal)
+  if (!first || first.length < 3) return compressSurgicalPayload(signal, view)
   const [name, kind, location] = first
   assertSafeArgSegment(name, 'The symbol name')
   const startLine = /:(\d+)-\d+$/.exec(location)?.[1]
@@ -428,21 +449,77 @@ async function compressSymbolPayload(signal?: AbortSignal): Promise<string> {
   return `Symbol ${name} (${kind}) from ${path.basename(relative)}:\n${payload}`
 }
 
-async function compressFilePayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
+// The most text one command reads from a file on disk: a larger file is left out and named to the user, never read whole into memory.
+const MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024
+// The most the folder command reads across all its files together.
+const MAX_FOLDER_BYTES = 16 * 1024 * 1024
+
+class FileTooLargeError extends Error {
+  constructor(file: string, readonly size: number, limit: number) {
+    super(`${path.basename(file)} is ${size} bytes, over the ${limit} byte limit, so it was not read.`)
+    this.name = 'FileTooLargeError'
+  }
+}
+
+/** The text of a regular file no larger than `limit` bytes, checked on the opened handle before any of it is read; throws FileTooLargeError past the limit, also for a file that grew while it was read. */
+async function readBoundedText(file: string, limit: number, signal?: AbortSignal): Promise<string> {
+  throwIfCancelled(signal)
+  const handle = await fs.open(file, 'r')
+  try {
+    const st = await handle.stat()
+    if (!st.isFile()) throw new Error(`${path.basename(file)} is not a regular file.`)
+    if (st.size > limit) throw new FileTooLargeError(file, st.size, limit)
+    const buffer = Buffer.alloc(st.size + 1)
+    let total = 0
+    while (total < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total)
+      if (bytesRead === 0) break
+      total += bytesRead
+    }
+    if (total > st.size) throw new FileTooLargeError(file, total, st.size)
+    throwIfCancelled(signal)
+    return decodeText(buffer.subarray(0, total))
+  } finally {
+    await handle.close()
+  }
+}
+
+/** File bytes as text, by the byte-order mark: UTF-16 little or big endian and UTF-8 with a mark are decoded and the mark dropped; anything else is read as UTF-8. Read as UTF-8 regardless, a UTF-16 log is NUL-separated and no scrubbing pattern matches across the gaps. */
+export function decodeText(bytes: Buffer): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString('utf16le', 2)
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const swapped = Buffer.from(bytes.subarray(2, 2 + ((bytes.length - 2) & ~1)))
+    swapped.swap16()
+    return swapped.toString('utf16le')
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.toString('utf8', 3)
+  return bytes.toString('utf8')
+}
+
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/** The whole address, not only the path: a comparison view of a file shares its path with the working copy but not its scheme or query. A part a document does not carry is the file scheme and empty. */
+function sameUri(a: vscode.Uri, b: vscode.Uri): boolean {
+  return (a.scheme ?? 'file') === (b.scheme ?? 'file') && (a.authority ?? '') === (b.authority ?? '') && samePath(a.fsPath, b.fsPath) && (a.query ?? '') === (b.query ?? '') && (a.fragment ?? '') === (b.fragment ?? '')
+}
+
+export async function compressFilePayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
   const editor = vscode.window.activeTextEditor
-  if (target && editor && editor.document.uri.fsPath === target.fsPath) {
-    // The target is open in the editor: compress the in-memory text so unsaved changes are included.
-    const sourceName = path.basename(target.fsPath)
-    const payload = await compressText(editor.document.getText(), path.extname(target.fsPath) || '.txt', signal)
+  // A file open in an editor is sent as it stands on screen, unsaved edits included, with or without a target; the disk copy is read only when no editor holds it.
+  const open = target
+    ? [editor?.document, ...vscode.workspace.textDocuments].find((d) => d !== undefined && !d.isUntitled && sameUri(d.uri, target))
+    : editor?.document
+  if (open) {
+    const sourceName = open.isUntitled ? 'untitled document' : path.basename(open.uri.fsPath)
+    const payload = await compressText(open.getText(), path.extname(sourceName) || '.txt', signal)
     return `Whole file ${sourceName}:\n${payload}`
   }
-  const file = target?.fsPath ?? editor?.document.uri.fsPath
+  const file = target?.fsPath
   if (!file) throw new Error('No file is open or selected.')
-  const text = signal
-    ? await fs.readFile(file, { encoding: 'utf8', signal })
-    : await fs.readFile(file, 'utf8')
-  throwIfCancelled(signal)
+  const text = await readBoundedText(file, MAX_TEXT_FILE_BYTES, signal)
   const payload = await compressText(text, path.extname(file) || '.txt', signal)
   return `Whole file ${path.basename(file)}:\n${payload}`
 }
@@ -478,24 +555,30 @@ function extractLogSignal(text: string): string {
   return out.join('\n')
 }
 
-async function compressErrorsPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
+export async function compressErrorsPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
-  const file = target?.fsPath ?? vscode.window.activeTextEditor?.document.uri.fsPath
+  const active = vscode.window.activeTextEditor?.document
+  const file = target?.fsPath ?? active?.uri.fsPath
   if (!file) throw new Error('Open a log file, or right-click one in the Explorer.')
-  const text = signal
-    ? await fs.readFile(file, { encoding: 'utf8', signal })
-    : await fs.readFile(file, 'utf8')
-  throwIfCancelled(signal)
+  // A log open with unsaved edits is sent as it stands on screen, as Send File does.
+  const open = target
+    ? [active, ...vscode.workspace.textDocuments].find((d) => d !== undefined && !d.isUntitled && d.isDirty && sameUri(d.uri, target))
+    : active?.isDirty && !active.isUntitled
+      ? active
+      : undefined
+  const text = open ? open.getText() : await readBoundedText(file, MAX_TEXT_FILE_BYTES, signal)
   const extracted = extractLogSignal(text)
   const payload = await compressText(extracted, '.log', signal)
   return `Errors and warnings from ${path.basename(file)} (${text.length} → ${extracted.length} characters before compression):\n${payload}`
 }
 
-async function zipListPayload(target?: vscode.Uri): Promise<string> {
+export async function zipListPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
   requireTrustedWorkspace('Listing an archive')
   const file = target?.fsPath ?? vscode.window.activeTextEditor?.document.uri.fsPath
   if (!file) throw new Error('Right-click a .zip/.vsix/.nupkg file in the Explorer first.')
-  return `Contents of ${path.basename(file)} (listed without extracting):\n${await runTokenGoat(['zip-list', file])}`
+  // Entry names carry the same addresses and ids as any other text, so the listing is scrubbed and fenced like it.
+  const payload = await compressText(await runTokenGoat(['zip-list', file]), '.txt', signal)
+  return `Contents of ${path.basename(file)} (listed without extracting):\n${payload}`
 }
 
 // Ticket attachments arrive as PDFs and Word documents; extract their text with the CLI's document readers, then compress like any other payload.
@@ -516,19 +599,30 @@ async function compressDocumentPayload(target?: vscode.Uri): Promise<string> {
 const BATCHABLE = /\.(txt|log|md|csv|json|ya?ml|xml|html?|eml)$/i
 const BATCH_LIMIT = 20
 
-async function analyzeFolderPayload(target?: vscode.Uri): Promise<string> {
+export async function analyzeFolderPayload(target?: vscode.Uri): Promise<string> {
   if (!target) throw new Error('Right-click a folder in the Explorer first.')
   const names = (await fs.readdir(target.fsPath, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && BATCHABLE.test(entry.name))
     .slice(0, BATCH_LIMIT)
   if (names.length === 0) throw new Error('That folder has no readable text files (.txt, .log, .csv, .md, …).')
   const parts: string[] = []
+  const leftOut: string[] = []
+  let remaining = MAX_FOLDER_BYTES
   for (const entry of names) {
-    const text = await fs.readFile(path.join(target.fsPath, entry.name), 'utf8')
-    parts.push(`=== ${entry.name} ===\n${text}`)
+    try {
+      const text = await readBoundedText(path.join(target.fsPath, entry.name), Math.min(MAX_TEXT_FILE_BYTES, remaining))
+      remaining -= Buffer.byteLength(text)
+      parts.push(`=== ${entry.name} ===\n${text}`)
+    } catch (error) {
+      if (!(error instanceof FileTooLargeError)) throw error
+      leftOut.push(`${entry.name} (${error.size} bytes; at most ${MAX_TEXT_FILE_BYTES} per file and ${MAX_FOLDER_BYTES} in all)`)
+    }
   }
+  const notice = leftOut.length > 0 ? `\nLeft out because of their size: ${leftOut.join(', ')}.` : ''
+  if (leftOut.length > 0) void vscode.window.showWarningMessage(`token-goat left out ${leftOut.length} file(s) that are too large to send: ${leftOut.join(', ')}.`)
+  if (parts.length === 0) throw new Error(`Every text file in that folder is too large to send.${notice}`)
   const payload = await compressText(parts.join('\n\n'), '.txt')
-  return `These are ${names.length} documents from the folder "${path.basename(target.fsPath)}". What are the top recurring issues or themes across them?\n${payload}`
+  return `These are ${parts.length} documents from the folder "${path.basename(target.fsPath)}".${notice} What are the top recurring issues or themes across them?\n${payload}`
 }
 
 // Canned plain-language prompts: the source is the selection if one exists, otherwise the clipboard (tickets usually arrive via copy-paste), otherwise the active file.

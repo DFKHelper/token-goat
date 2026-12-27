@@ -66,6 +66,7 @@
     ["src/paths.ts","Paths, Filesystem, and Project Detection"],
     ["src/project.ts","Paths, Filesystem, and Project Detection"],
     ["src/repomap.ts","Paths, Filesystem, and Project Detection"],
+    ["src/browser_screenshot_shrink.ts","Hook Subsystem"],
     ["src/code_fold.ts","Hook Subsystem"],
     ["src/glob_fold.ts","Hook Subsystem"],
     ["src/hook_capture.ts","Hook Subsystem"],

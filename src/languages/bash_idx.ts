@@ -180,12 +180,17 @@ function findHeredocOpeners(line: string, carryDepth: number): { terminators: st
 /** Blanks quoted words on one shell line, keeping quotes and length; `$'...'` words escape like double quotes. */
 type BashOpenQuote = "'" | '"' | "$'"
 
-function stripBashQuoteSpan(line: string, carried: BashOpenQuote | null): { code: string; open: BashOpenQuote | null } {
+function stripBashQuoteSpan(line: string, carried: BashOpenQuote | null): { code: string; open: BashOpenQuote | null; carriedEnd: number; cut: number } {
   let code = ''
   let open: BashOpenQuote | null = carried
+  // Index just past the closing quote of the quote carried in from the line above (`line.length` when it stays open, 0 when none was carried).
+  let carriedEnd = carried === null ? 0 : line.length
+  let carriedOpen = carried !== null
   let i = 0
   while (i < line.length) {
     const ch = line[i] as string
+    // A `#` after whitespace outside every quote starts a comment: the rest of the line is dropped, so an apostrophe in it opens nothing.
+    if (open === null && ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) return { code, open, carriedEnd, cut: i }
     if (ch === '\\' && open !== "'") {
       const width = Math.min(2, line.length - i)
       code += open === null ? line.slice(i, i + width) : ' '.repeat(width)
@@ -204,12 +209,16 @@ function stripBashQuoteSpan(line: string, carried: BashOpenQuote | null): { code
     } else if (ch === (open === "$'" ? "'" : open)) {
       code += ch
       open = null
+      if (carriedOpen) {
+        carriedEnd = i + 1
+        carriedOpen = false
+      }
     } else {
       code += ' '
     }
     i++
   }
-  return { code, open }
+  return { code, open, carriedEnd, cut: line.length }
 }
 
 export function extractBash(content: string, filePath: string): SymbolEntry[] {
@@ -274,7 +283,10 @@ export function extractBash(content: string, filePath: string): SymbolEntry[] {
       }
     }
 
-    const noComment = stripBashComment(rawLine)
+    // The quote carried from the line above is applied first, so a `#` or `<<` inside it is text and an apostrophe in a real comment opens nothing.
+    const quoted = stripBashQuoteSpan(rawLine, openQuote)
+    openQuote = quoted.open
+    const noComment = ' '.repeat(quoted.carriedEnd) + rawLine.slice(quoted.carriedEnd, quoted.cut)
     const stripped = noComment.trim()
 
     const opened = findHeredocOpeners(noComment, arithmeticDepth)
@@ -355,10 +367,8 @@ export function extractBash(content: string, filePath: string): SymbolEntry[] {
       functionBraceDepth = braceDepth
     }
 
-    // A quoted word can run across lines (`awk '{` ... `}' file`); its braces are text, so the quote is carried to the next line.
-    const quoted = stripBashQuoteSpan(stripped, openQuote)
-    openQuote = quoted.open
-    const braceLine = stripStringLiterals(quoted.code)
+    // A quoted word can run across lines (`awk '{` ... `}' file`); its braces are text, so the quote was carried to the next line above.
+    const braceLine = quoted.code
     braceDepth += (braceLine.match(/\{/g) ?? []).length - (braceLine.match(/\}/g) ?? []).length
 
     if (inFunction && braceDepth <= functionBraceDepth) {

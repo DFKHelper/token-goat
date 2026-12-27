@@ -165,7 +165,7 @@ describe('a cd-prefixed Bash read is recorded against the file the cd landed on'
     const url = 'https://example.com/data.json'
     // The download landed in sub/, and root/ holds an unrelated file of the same name, which is the only case where the old key recorded anything.
     for (const dir of [root, sub]) fs.writeFileSync(path.join(dir, 'data.json'), '{"a":1}')
-    await runBash(sid, root, `cd sub && curl -o data.json ${url}`, '')
+    await runBash(sid, root, `cd sub && curl -f -o data.json ${url}`, '')
 
     loadSessionState(sid)
     expect(getCurlDownloadPath(url)).toBe(resolveIndexPath('data.json', sub))
@@ -211,7 +211,7 @@ describe('on the main thread, whose post hook reports the directory the cd moved
     const sid = newSession()
     const url = 'https://example.com/data.json'
     fs.writeFileSync(path.join(sub, 'data.json'), '{"a":1}')
-    await runMainThreadBash(sid, root, sub, `cd sub && curl -o data.json ${url}`, '')
+    await runMainThreadBash(sid, root, sub, `cd sub && curl -f -o data.json ${url}`, '')
 
     loadSessionState(sid)
     expect(getCurlDownloadPath(url)).toBe(resolveIndexPath('data.json', sub))

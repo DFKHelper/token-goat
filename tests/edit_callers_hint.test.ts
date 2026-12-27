@@ -330,3 +330,26 @@ describe('edit callers hint', () => {
     expect(hintStats()).toBe(0)
   })
 })
+
+describe('edit callers hint on a replace_all with thousands of matches', () => {
+  // HAND-DERIVED: work is counted as the characters handed to String.prototype.split, so the check holds on any machine speed.
+  it('splits text in proportion to the file once, not once per match', async () => {
+    const name = freshName()
+    const filler = '  // filler line\n'.repeat(4000)
+    const lib = put('lib.ts', signature(name) + '\n' + filler + '}\n')
+    put('use.ts', "import { " + name + " } from './lib'\nexport const total = " + name + '(3)\n')
+    const fileLength = fs.readFileSync(lib, 'utf8').length
+    const realSplit = String.prototype.split
+    let splitChars = 0
+    const spy = vi.spyOn(String.prototype, 'split').mockImplementation(function (this: string, ...args: Parameters<typeof realSplit>) {
+      splitChars += this.length
+      return realSplit.apply(this, args)
+    } as typeof String.prototype.split)
+    try {
+      await preWriteRewriteHandler(edit(lib, '// filler line', '// other line', 'Edit', true))
+    } finally {
+      spy.mockRestore()
+    }
+    expect(splitChars).toBeLessThan(fileLength * 10)
+  })
+})

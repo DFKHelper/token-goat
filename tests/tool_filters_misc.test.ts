@@ -455,6 +455,27 @@ describe('Sqlite3Filter schema passthrough', () => {
   })
 })
 
+describe('Sqlite3Filter multi-line schema', () => {
+  // HAND-DERIVED: `.schema` keeps each table's body as the author wrote it, one column per line, so under half of the lines start a statement. The bodies here are synthetic.
+  const table = (name: string): string[] => [`CREATE TABLE ${name} (`, '  id INTEGER PRIMARY KEY,', `  ${name}_name TEXT NOT NULL,`, '  created_at TEXT,', '  status TEXT', ');']
+  const schema = ['users', 'posts', 'tags', 'votes', 'notes'].flatMap(table)
+
+  it('keeps a schema with multi-line table bodies whole', () => {
+    const out = apply(sqlite3Filter, schema.join('\n'), ['sqlite3', 'app.db', '.schema'])
+    for (const line of schema) expect(out.split('\n')).toContain(line)
+    expect(out).not.toContain('rows (showing')
+  })
+
+  it('still shrinks a long row listing in which some rows start like a table statement or mention one', () => {
+    // HAND-DERIVED: 40 rows of a notes table whose text cell holds SQL; none of them is a terminated statement block
+    const rows = Array.from({ length: 40 }, (_, i) => (i % 8 === 0 ? `CREATE TABLE scratch${i} (a INT);|note ${i}` : `${i}|how to CREATE TABLE x (a INT); first`))
+    const out = apply(sqlite3Filter, rows.join('\n'), ['sqlite3', 'app.db', 'select * from notes'])
+    expect(out).toContain('40 rows')
+    expect(out).not.toContain('|how to CREATE TABLE x (a INT); first\n7|')
+    expect(out).not.toContain('19|how')
+  })
+})
+
 describe('Sqlite3Filter row collapse', () => {
   it('collapses many data rows', () => {
     const rows = Array.from({ length: 25 }, (_, i) => `row${i}|data`).join('\n')

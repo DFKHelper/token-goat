@@ -382,6 +382,7 @@ const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
   pattern: RegExp
+  confirm?: (match: RegExpExecArray) => boolean
   token: string
   message: string
 }> = [
@@ -393,7 +394,8 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   },
   {
     rule: 'root-recursive-delete',
-    pattern: /\b(?:sudo\s+)?rm\s+(?=[^\s]*r)(?=[^\s]*f)-[^\s]+\s+(?:--no-preserve-root\s+)?(?:\/(?=\s|$)|~\/?(?=\s|$)|\$\{?HOME\}?(?:\/)?(?=\s|$))/i,
+    pattern: /\b(?:sudo\s+)?rm\s+(?<options>(?:-\S*\s+)+)(?:["']?(?:\/+\*?|\$\{?HOME\}?(?:\/+\*?)?)(?:["']\/*\*?)?|~(?:\/+\*?)?)(?=["']*(?:[\s`;&|)]|$))/gi,
+    confirm: (match) => recursiveForceOptions(match.groups?.['options'] ?? ''),
     token: 'rm -rf /',
     message: 'Recursive deletion of a filesystem root is blocked.',
   },
@@ -423,7 +425,7 @@ function safetyViolation(
 
 function isTestOrFixturePath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/')
-  return /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$/i.test(normalized)
+  return /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$|_(?:test\.go|spec\.rb)$|(?:^|\/)conftest\.py$/i.test(normalized)
 }
 
 // Refs that name the default branch, in order; the first one that resolves wins.
@@ -462,8 +464,11 @@ function committedLinesOf(filePath: string): Set<string> | null {
   return lines
 }
 
+const TRAILER_KEY = /^[ \t]*(?:co-authored-by|claude-session)[ \t]*:/gim
+
+// Only a trailer's value can name a model: its key (`Claude-Session`) is blanked to spaces of the same length, so offsets still point into the message.
 function firstModelIdentifier(message: string): RegExpExecArray | null {
-  return MODEL_IDENTIFIER.exec(message)
+  return MODEL_IDENTIFIER.exec(message.replace(TRAILER_KEY, (key) => ' '.repeat(key.length)))
 }
 
 /** A model name on an attribution trailer line of text, as an offset into text; null when no trailer names one. */
@@ -500,7 +505,7 @@ function commitModelViolation(text: string, offset: number, token: string, trail
 }
 
 /** Find new mock data markers in a production file, excluding test and fixture paths. */
-export function findWriteSafetyViolation(filePath: string, content: string): SafetyViolation | null {
+export function findWriteSafetyViolation(filePath: string, content: string, known?: () => string): SafetyViolation | null {
   if (isTestOrFixturePath(filePath) || /[\\/]write_guards(?:_hooks)?\.ts$/i.test(filePath)) return null
 
   if (/\.git[\\/](?:COMMIT_EDITMSG|MERGE_MSG)$/i.test(filePath)) {
@@ -511,10 +516,33 @@ export function findWriteSafetyViolation(filePath: string, content: string): Saf
   const lines = content.split(/\r\n|\r|\n/)
   // Read on the first declaration match, once: undefined until then, null when git cannot read the file.
   let committed: Set<string> | null | undefined
+  // The credential lines the file already holds, counted per trimmed line: read on the first credential line, once.
+  let held: Map<string, number> | undefined
+  const usedFromCommit = new Set<string>()
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!
+    let cleared = false
     for (const credential of line.matchAll(MOCK_CREDENTIAL_ASSIGNMENT)) {
       if (!MOCK_SECRET_VALUE.test(credential[2] ?? '')) continue
+      if (cleared) continue
+      if (held === undefined) {
+        held = new Map()
+        for (const text of splitLines(known?.() ?? '')) held.set(text.trim(), (held.get(text.trim()) ?? 0) + 1)
+      }
+      const left = held.get(line.trim()) ?? 0
+      if (left > 0) {
+        held.set(line.trim(), left - 1)
+        cleared = true
+        continue
+      }
+      if (!usedFromCommit.has(line.trim())) {
+        committed = committed === undefined ? committedLinesOf(filePath) : committed
+        if (committed?.has(line.trim()) === true) {
+          usedFromCommit.add(line.trim())
+          cleared = true
+          continue
+        }
+      }
       const token = line.slice(0, credential.index ?? 0).trim().split(/\s+/).pop() || 'credential'
       return {
         rule: 'mock-data-leak',
@@ -609,6 +637,9 @@ function commitMessageViolationAt(command: string, argsStart: number): { violati
 /** Commands that print or search their quoted arguments and never run them. */
 const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat'])
 
+/** PowerShell searches; a script block or a PowerShell runner can follow in a pipeline without a command word this scanner reads, so their quoted pattern counts as data only when nothing follows on the line. */
+const POWERSHELL_SEARCH_COMMANDS = new Set(['select-string', 'sls'])
+
 /** Shells, eval-like words and interpreters that run the text a quoted argument carries. */
 const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh', 'ash', 'mksh', 'busybox', 'csh', 'tcsh', 'nu', 'deno', 'bun', 'tclsh', 'osascript', 'wsl', 'su', 'sudo', 'doas', 'env', 'nohup', 'timeout', 'nice', 'docker', 'podman', 'kubectl'])
 
@@ -621,7 +652,7 @@ const SHELL_STATE_WORDS = new Set(['.', 'source', 'eval', 'exec'])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
 /** How a simple command's effective command word runs: `shell` changes the shell or runs a variable or quoted word, `running` starts a child that runs its quoted arguments, `data` only prints or searches them. */
-type CommandKind = 'running' | 'shell' | 'data' | 'other'
+type CommandKind = 'running' | 'shell' | 'data' | 'last-data' | 'other'
 
 /** One word of a simple command: its unquoted text, and whether any part of it is quoted. */
 interface ShellWord {
@@ -740,7 +771,18 @@ function classifyCommand(words: ShellWord[]): CommandKind {
   }
   if (SHELL_STATE_WORDS.has(name)) return 'shell'
   if (RUNNING_WORDS.has(name)) return 'running'
+  const rest = args.slice(i + 1)
+  if (name === 'token-goat') return rest[0]?.quoted === true ? 'other' : rest[0]?.text === 'grep' ? 'data' : rest[0]?.text === 'compress' ? 'running' : 'other'
+  if (name === 'git') return gitSearchKind(rest)
+  if (POWERSHELL_SEARCH_COMMANDS.has(name)) return 'last-data'
   return DATA_ARGUMENT_COMMANDS.has(name) ? 'data' : 'other'
+}
+
+/** `git grep` and `git log` search their pattern and never run it, unless an option names a program (`-O<pager>`, `--open-files-in-pager`) or an option before the subcommand (`-c alias.grep=!cmd`) changes what the subcommand is. */
+function gitSearchKind(rest: ShellWord[]): CommandKind {
+  const sub = rest[0]
+  if (sub === undefined || sub.quoted || (sub.text !== 'grep' && sub.text !== 'log')) return 'other'
+  return rest.some((word) => word.text.startsWith('-O') || word.text.startsWith('--open')) ? 'other' : 'data'
 }
 
 function extendWord(word: ShellWord | null, text: string, quoted: boolean): ShellWord {
@@ -801,7 +843,8 @@ function commandWithDataQuotesBlanked(command: string): string {
   if (kinds.includes('shell')) return command
   const view = command.split('')
   for (const [k, simple] of commands.entries()) {
-    if (kinds[k] !== 'data' || runsLater(commands, kinds, k)) continue
+    if (kinds[k] !== 'data' && kinds[k] !== 'last-data') continue
+    if (runsLater(commands, kinds, k) || (kinds[k] === 'last-data' && commands.some((later, j) => j > k && later.words.length > 0))) continue
     for (const span of simple.spans) {
       if (span.substitutes) continue
       for (let p = span.start; p < span.end; p++) view[p] = ' '
@@ -810,11 +853,23 @@ function commandWithDataQuotesBlanked(command: string): string {
   return view.join('')
 }
 
+/** True when the option words before an rm target ask for both recursion and force, in one word (-rf) or split (-r -f, --recursive --force). */
+function recursiveForceOptions(options: string): boolean {
+  const words = options.trim().split(/\s+/)
+  const letters = words.filter((word) => /^-[^-]/.test(word)).join('').toLowerCase()
+  const recursive = letters.includes('r') || words.includes('--recursive')
+  const force = letters.includes('f') || words.includes('--force')
+  return recursive && force
+}
+
 /** Return the first high-confidence shell or commit-message safety violation. */
 export function findShellSafetyViolation(command: string): SafetyViolation | null {
   for (const rule of DANGEROUS_SHELL_PATTERNS) {
-    const text = rule.rule === 'destructive-git-reset' ? commandWithDataQuotesBlanked(command) : command
-    const match = rule.pattern.exec(text)
+    const text = rule.rule === 'destructive-git-reset' || rule.rule === 'root-recursive-delete' ? commandWithDataQuotesBlanked(command) : command
+    rule.pattern.lastIndex = 0
+    let match = rule.pattern.exec(text)
+    // A rule with a confirm check is global, so a later match is tried when the first one fails it.
+    while (match !== null && rule.confirm !== undefined && !rule.confirm(match)) match = rule.pattern.exec(text)
     if (match !== null) {
       return safetyViolation(rule.rule, rule.message, command, match.index ?? 0, rule.token)
     }

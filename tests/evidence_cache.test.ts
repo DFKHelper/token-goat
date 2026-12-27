@@ -89,6 +89,59 @@ describe('workspace evidence cache', () => {
     expect(searchEvidence(project, 'answer')).toHaveLength(1)
   })
 
+  // PROVENANCE: HAND-DERIVED. Ten files recorded then deleted, then one that changed: the capsule has to name only the changed one.
+  it('leaves a deleted file out of the capsule so it cannot crowd out a changed one', () => {
+    const project = path.join(testDataDir, 'project')
+    fs.mkdirSync(path.join(project, 'src'), { recursive: true })
+    for (let i = 0; i < 10; i += 1) {
+      const gone = path.join(project, 'src', `gone${i}.ts`)
+      fs.writeFileSync(gone, `export const gone = ${i}\n`)
+      recordEvidence({ projectRoot: project, source: gone, representation: 'file', text: `export const gone = ${i}\n` })
+      fs.rmSync(gone)
+    }
+    const kept = path.join(project, 'src', 'kept.ts')
+    fs.writeFileSync(kept, 'export const kept = 1\n')
+    recordEvidence({ projectRoot: project, source: kept, representation: 'file', text: 'export const kept = 0\n' })
+    const capsule = buildDeltaCapsule(project)
+    expect(capsule).toContain('kept.ts')
+    expect(capsule).not.toContain('gone')
+  })
+
+  it('reports nothing when the only recorded file was deleted', () => {
+    const project = path.join(testDataDir, 'project')
+    fs.mkdirSync(path.join(project, 'src'), { recursive: true })
+    const gone = path.join(project, 'src', 'gone.ts')
+    fs.writeFileSync(gone, 'export const gone = 1\n')
+    recordEvidence({ projectRoot: project, source: gone, representation: 'file', text: 'export const gone = 1\n' })
+    fs.rmSync(gone)
+    expect(buildDeltaCapsule(project)).toBeNull()
+  })
+
+  it('stops reading files once the limit of changed ones is reached', () => {
+    const project = path.join(testDataDir, 'project')
+    fs.mkdirSync(path.join(project, 'src'), { recursive: true })
+    const sources: string[] = []
+    for (let i = 0; i < 6; i += 1) {
+      const source = path.join(project, 'src', `moved${i}.ts`)
+      sources.push(normalizePath(source))
+      fs.writeFileSync(source, `export const v = ${i}\n`)
+      recordEvidence({ projectRoot: project, source, representation: 'file', text: `export const old = ${i}\n` })
+    }
+    const real = fsDefault.readFileSync
+    const opened: string[] = []
+    const spy = vi.spyOn(fsDefault, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      opened.push(String(file))
+      return (real as (...args: unknown[]) => unknown)(file, ...rest)
+    }) as typeof fsDefault.readFileSync)
+    try {
+      const capsule = buildDeltaCapsule(project, 2)
+      expect(capsule?.split('\n').filter((line) => line.startsWith('- '))).toHaveLength(2)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(opened.filter((file) => /moved\d\.ts$/.test(file))).toHaveLength(2)
+  })
+
   // PROVENANCE: HAND-DERIVED. The path and the expected escaping are computed from neutralizeSpokenMarkers' documented substitution, independently of buildDeltaCapsule's own source.
   it("escapes token-goat's own markers in a repository-authored path, without dropping the row", () => {
     const project = path.join(testDataDir, 'project')

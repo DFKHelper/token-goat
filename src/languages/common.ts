@@ -303,35 +303,43 @@ const HTML_CDATA_CLOSE_RE = /\]\]>/g
 const LIQUID_COMMENT_OPEN_RE = /{%-?\s*comment\s*-?%}/gi
 const LIQUID_COMMENT_CLOSE_RE = /{%-?\s*endcomment\s*-?%}/gi
 
-/** Blanks each open..close span, keeping newlines; keepEdges keeps the tags and blanks only the body. */
-function blankHtmlSpans(text: string, open: RegExp, close: RegExp, keepEdges: boolean): string {
+// Blanks HTML comments, Liquid {% comment %} blocks, <script> element bodies (tags kept intact so callers that still need to read the opening tag, e.g. a script `src=` extractor, are unaffected), and CDATA sections - all with spaces, never newlines, so line/offset math against the original text stays valid. Style bodies are handled separately for HTML-only extraction so Liquid code inside them remains visible to the Liquid adapter.
+export function maskHtmlNoise(text: string): string {
+  // One pass in which the earliest opener wins: a <!-- inside a script body is script text, and a <script> inside a comment is comment text.
+  const kinds = [
+    { open: HTML_SCRIPT_OPEN_RE, close: HTML_SCRIPT_CLOSE_RE, keepEdges: true },
+    { open: HTML_COMMENT_OPEN_RE, close: HTML_COMMENT_CLOSE_RE, keepEdges: false },
+    { open: LIQUID_COMMENT_OPEN_RE, close: LIQUID_COMMENT_CLOSE_RE, keepEdges: false },
+    { open: HTML_CDATA_OPEN_RE, close: HTML_CDATA_CLOSE_RE, keepEdges: false },
+  ].map((k) => ({ ...k, next: undefined as RegExpExecArray | null | undefined }))
   let out = ''
   let pos = 0
   for (;;) {
-    open.lastIndex = pos
-    const opened = open.exec(text)
-    if (opened === null) break
+    // Each kind keeps its next opener at or after pos, searched again only once pos has passed it; a kind with no opener or no closer left is finished for good.
+    let best: (typeof kinds)[number] | undefined
+    for (const k of kinds) {
+      if (k.next === null) continue
+      if (k.next === undefined || k.next.index < pos) {
+        k.open.lastIndex = pos
+        k.next = k.open.exec(text)
+      }
+      if (k.next !== null && (best === undefined || k.next.index < (best.next as RegExpExecArray).index)) best = k
+    }
+    if (best === undefined) break
+    const opened = best.next as RegExpExecArray
     const bodyStart = opened.index + opened[0].length
-    close.lastIndex = bodyStart
-    const closed = close.exec(text)
-    // No closer after this opener means none after any later opener either, so stop rather than search again.
-    if (closed === null) break
-    const from = keepEdges ? bodyStart : opened.index
-    const to = keepEdges ? closed.index : closed.index + closed[0].length
+    best.close.lastIndex = bodyStart
+    const closed = best.close.exec(text)
+    if (closed === null) {
+      best.next = null
+      continue
+    }
+    const from = best.keepEdges ? bodyStart : opened.index
+    const to = best.keepEdges ? closed.index : closed.index + closed[0].length
     out += text.slice(pos, from) + text.slice(from, to).replace(/[^\n]/g, ' ')
     pos = to
   }
   return out + text.slice(pos)
-}
-
-// Blanks HTML comments, Liquid {% comment %} blocks, <script> element bodies (tags kept intact so callers that still need to read the opening tag, e.g. a script `src=` extractor, are unaffected), and CDATA sections - all with spaces, never newlines, so line/offset math against the original text stays valid. Style bodies are handled separately for HTML-only extraction so Liquid code inside them remains visible to the Liquid adapter.
-export function maskHtmlNoise(text: string): string {
-  // Script bodies are blanked first: a literal <!-- inside a script must not open a comment past it.
-  let out = blankHtmlSpans(text, HTML_SCRIPT_OPEN_RE, HTML_SCRIPT_CLOSE_RE, true)
-  out = blankHtmlSpans(out, HTML_COMMENT_OPEN_RE, HTML_COMMENT_CLOSE_RE, false)
-  out = blankHtmlSpans(out, LIQUID_COMMENT_OPEN_RE, LIQUID_COMMENT_CLOSE_RE, false)
-  out = blankHtmlSpans(out, HTML_CDATA_OPEN_RE, HTML_CDATA_CLOSE_RE, false)
-  return out
 }
 
 // ATX-style HTML/Liquid `<h1>`-`<h6>` headings. `s` (dotall) lets `.*?` cross newlines so a heading formatted across multiple lines (e.g. `<h1>\n  Title\n</h1>`, common HTML-formatter/pretty-printer output) still matches -- the non-greedy `.*?` still stops at the first matching `</hN>`, so this doesn't introduce over-greedy matches.
@@ -561,7 +569,7 @@ export function scalaCharLiteralLength(line: string, index: number): number {
 }
 export function stripStringLiterals(line: string, opts: StripStringOpts = {}): string {
   // A string frame blanks its content until the matching quote (unless a hole is open on top of it). A hole frame passes its content through unblanked - it's real code - tracking nested `{`/`}` depth so a nested code brace doesn't close the hole early, and pushing a new string frame for any quote it encounters (e.g. the nested string in `Replace("}", "")`).
-  type Frame = { kind: 'string'; quote: string; bareBraceHole: boolean; plain: boolean } | { kind: 'hole'; depth: number; paren?: boolean }
+  type Frame = { kind: 'string'; quote: string; bareBraceHole: boolean; plain: boolean; raw: boolean } | { kind: 'hole'; depth: number; paren?: boolean }
 
   // The frame for the string whose opening quote is at `idx`. A `$` before the quote (or `$@`/`@$`) marks a C# interpolated string, where a bare `{` (not `${`) opens an interpolation hole. A `plain` string has no holes: a Scala string with no interpolator prefix, or a Dart raw string.
   const stringFrame = (idx: number, delim: string): Frame => {
@@ -575,7 +583,8 @@ export function stripStringLiterals(line: string, opts: StripStringOpts = {}): s
     const plain =
       (opts.interpolatorPrefix === true && !/[A-Za-z0-9_]/.test(prev)) ||
       (opts.singleQuoteHoles === true && prev === 'r' && !/[A-Za-z0-9_$]/.test(line[idx - 2] ?? ''))
-    return { kind: 'string', quote: delim, bareBraceHole, plain }
+    const raw = opts.singleQuoteHoles === true && prev === 'r' && !/[A-Za-z0-9_$]/.test(line[idx - 2] ?? '')
+    return { kind: 'string', quote: delim, bareBraceHole, plain, raw }
   }
 
   // With `tripleQuotes`, a run of three identical quotes opens a frame whose delimiter is all three, so a lone interior quote stays blanked string content instead of closing the string and letting the rest of the line (braces included) through as code.
@@ -684,7 +693,7 @@ export function stripStringLiterals(line: string, opts: StripStringOpts = {}): s
       continue
     }
     // `line[i + 1] !== '\n'` because a backslash is never an escape for the line break that follows it in any language this runs over, and consuming the pair here would skip past the `\n` handler above -- the one that closes a frame a stray apostrophe in a comment opened. An Apex comment ending in a path like `C:\` did exactly that: the newline was replaced by a space, the stack never reset, and the open frame blanked every following method until the next stray quote. Leaving the backslash to fall through costs nothing, since it is blanked as ordinary string content on the next pass and the newline then terminates the frame.
-    if (ch === '\\' && i + 1 < line.length && line[i + 1] !== '\n') {
+    if (ch === '\\' && !top.raw && i + 1 < line.length && line[i + 1] !== '\n') {
       out += '  '
       i += 2
       continue

@@ -30,9 +30,26 @@ let _ocrTimeoutMs = 12_000
 /** How long past the parent's own timeout the OCR child waits before it ends itself. */
 const OCR_CHILD_GRACE_MS = 5_000
 
-/** Test seam for {@link _ocrTimeoutMs}. */
+/** Extra time allowed on top of {@link _ocrTimeoutMs} only while the language model is not cached yet, so the first download is not charged to the recognition limit. */
+const OCR_DOWNLOAD_TIMEOUT_MS = 30_000
+let _ocrDownloadTimeoutMs = OCR_DOWNLOAD_TIMEOUT_MS
+
+let _ocrTimedOutPart: 'download' | 'recognition' | null = null
+
+/** Which part of the last OCR ran out of time: the first-run model download or the recognition itself; null when nothing timed out. */
+export function ocrTimedOutPart(): 'download' | 'recognition' | null {
+  return _ocrTimedOutPart
+}
+
+/** Test seam for {@link _ocrTimeoutMs}; it also drops the download allowance to zero so a test that sets the whole budget keeps that budget. */
 export function setOcrTimeoutForTesting(ms: number | undefined): void {
   _ocrTimeoutMs = ms ?? 12_000
+  _ocrDownloadTimeoutMs = ms === undefined ? OCR_DOWNLOAD_TIMEOUT_MS : 0
+}
+
+/** Test seam for the download allowance; call it after {@link setOcrTimeoutForTesting}. */
+export function setOcrDownloadTimeoutForTesting(ms: number): void {
+  _ocrDownloadTimeoutMs = ms
 }
 
 /** Resolves all active OCR languages. English ('eng') is always included, plus any configured or requested additions. */
@@ -172,6 +189,8 @@ export function resetOcrStateForTesting(): void {
   _ocrIntegrityFailed = false
   _tesseractEntryPath = undefined
   _ocrTimeoutMs = 12_000
+  _ocrDownloadTimeoutMs = OCR_DOWNLOAD_TIMEOUT_MS
+  _ocrTimedOutPart = null
 }
 
 /** Inline child-process script: loads `tesseract.js` from the resolved absolute entry path (never a bare specifier — the child's own module resolution starts from `process.cwd()`, which for a globally installed CLI is the caller's project directory, not token-goat's install dir), reads the image bytes from stdin, OCRs them, and prints a one-line JSON result to stdout. `errorHandler: () => {}` swallows tesseract.js's internal "load failed" event so it does not throw inside the worker's message handler (see module doc comment) — the parent's timeout is what actually bounds a load failure, not this handler. */
@@ -226,11 +245,15 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
   if (_ocrIntegrityFailed) return null
 
   // A warm cache is verified before the model is ever handed to the parser, which is the common case once the first OCR of the install has run. A cold cache cannot be: the file does not exist until tesseract.js downloads it, so that first pass is verified after the fact below, which guards the returned text and every later call rather than that one parse.
-  if (verifyOcrLangCache(lang) === 'mismatch') {
+  const cacheState = verifyOcrLangCache(lang)
+  if (cacheState === 'mismatch') {
     _ocrIntegrityFailed = true
     quarantineOcrLangCache(lang)
     return null
   }
+  // A model that is not cached yet is downloaded inside the child, so that run gets the download allowance on top of the recognition limit.
+  const budgetMs = cacheState === 'ok' ? _ocrTimeoutMs : _ocrTimeoutMs + _ocrDownloadTimeoutMs
+  _ocrTimedOutPart = null
 
   // Pre-download and verify any additional non-English languages that are absent from cache. English is handled by Tesseract.js directly (or already cached), but additional languages need their respective pinned CDN packages fetched and verified into cacheDir before worker init.
   for (const l of activeLangs) {
@@ -266,7 +289,7 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
       // tesseract.js swallows a failed cache write, so an absent directory does not fail the OCR -- it silently re-downloads the ~2.9 MB language model on every single call, and leaves the warm-cache verification above with nothing to verify. Nothing else creates this directory.
       ensureOcrCacheDir()
       // Owned: the child (and any process it starts) is ended on the timeout, when this process exits, and on INT/TERM/HUP, and it ends itself if this process is killed outright (see buildChildScript).
-      owned = spawnOwned(process.execPath, ['-e', buildChildScript(entryPath, ocrCacheDir(), lang, _ocrTimeoutMs)], {
+      owned = spawnOwned(process.execPath, ['-e', buildChildScript(entryPath, ocrCacheDir(), lang, budgetMs)], {
         stdio: ['pipe', 'pipe', 'ignore'],
       })
     } catch {
@@ -292,7 +315,10 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
     }
 
     // See module doc comment: a load failure inside tesseract.js can hang the child's own createWorker promise forever rather than reject it, so this timeout — not a rejection handler — is what guarantees the parent (and thus the hook process) never blocks.
-    const timer = setTimeout(() => finish(null, true), _ocrTimeoutMs)
+    const timer = setTimeout(() => {
+      _ocrTimedOutPart = cacheState === 'ok' ? 'recognition' : 'download'
+      finish(null, true)
+    }, budgetMs)
 
     child.stdout?.on('data', (c: Buffer) => chunks.push(c))
     child.on('error', () => finish(null, true))

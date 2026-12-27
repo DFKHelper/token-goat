@@ -1,5 +1,6 @@
 /** Universal large-file interception for non-code, non-markdown file types. Dispatches based on file extension and content length to provide targeted hints for PDFs, HTML, plain text, office binaries, CSV/TSV, and a generic catch-all for unrecognized large files. */
 
+import { countNoun } from '../util.js'
 import { findHtmlHeadingMatches } from '../languages/common.js'
 import { fenceUntrustedFileContent } from '../injection_scan.js'
 import { redactReadText } from '../fence_cap.js'
@@ -12,6 +13,22 @@ import { sourceLines } from '../source_lines.js'
 // A name or line listed from the file (a JSON key, a CSV header, a speaker, a heading) can itself be a credential, so it is redacted before it is fenced; none of these is ever put in a command, so a placeholder cannot break one.
 function fenceListed(text: string): string {
   return fenceUntrustedFileContent(redactReadText(text))
+}
+
+const PREVIEW_LINE_MAX = 200
+
+/** `line` cut to {@link PREVIEW_LINE_MAX} characters with the count it lost, so one huge line cannot make a refusal larger than the read it stands in for; call it on redacted text, never before redaction. */
+function clipPreviewLine(line: string): string {
+  if (line.length <= PREVIEW_LINE_MAX) return line
+  let cut = PREVIEW_LINE_MAX
+  const last = line.charCodeAt(cut - 1)
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1
+  return `${line.slice(0, cut)} ... [clipped: ${countNoun(line.length - cut, 'character')} cut]`
+}
+
+/** Like {@link fenceListed}, with each line clipped after the redaction. */
+function fenceListedClipped(text: string): string {
+  return fenceUntrustedFileContent(redactReadText(text).split('\n').map(clipPreviewLine).join('\n'))
 }
 
 export interface FileTypeResult {
@@ -258,16 +275,19 @@ export function handleTxt(filePath: string, content: string, contentLengthHint?:
   const shownLine = (index: number): string => {
     if (view === null) return ''
     const { start, end } = textLineBounds(view.buf, view.starts, index)
-    return view.buf.subarray(start, end).toString('utf8')
+    return clipPreviewLine(view.buf.subarray(start, end).toString('utf8'))
   }
+  // The last lines start after the first ones, so a file of ten lines or fewer shows each line once.
+  const firstCount = Math.min(5, lineCount)
+  const lastStart = Math.max(firstCount, lineCount - 5)
   const preview = view === null
     ? `... (${lineCount.toLocaleString()} lines total; line preview withheld) ...`
     : [
         '--- first 5 lines ---',
-        ...Array.from({ length: Math.min(5, lineCount) }, (_, i) => shownLine(i)),
+        ...Array.from({ length: firstCount }, (_, i) => shownLine(i)),
         `... (${lineCount.toLocaleString()} lines total) ...`,
         '--- last 5 lines ---',
-        ...Array.from({ length: Math.min(5, lineCount) }, (_, i) => shownLine(Math.max(0, lineCount - 5) + i)),
+        ...(lastStart < lineCount ? Array.from({ length: lineCount - lastStart }, (_, i) => shownLine(lastStart + i)) : ['(no more lines: every line is shown above)']),
       ].join('\n')
 
   return {
@@ -517,7 +537,7 @@ export function handleCsv(filePath: string, content: string, contentLengthHint?:
     message: [
       `Large CSV file (${formatBytes(length)}, ~${lines.length.toLocaleString()} rows, ${colCount} ${colCount === 1 ? 'column' : 'columns'}).`,
       // Header row and sample rows are verbatim file bytes, so they are fenced as untrusted data.
-      fenceListed(`Columns: ${headers}\nSample rows:\n${sampleRows.join('\n')}`),
+      fenceListedClipped(`Columns: ${headers}\nSample rows:\n${sampleRows.join('\n')}`),
       `Use ${csvQueryCommand(filePath, columns)} to query narrow slices.`,
     ].join('\n'),
   }
@@ -554,6 +574,15 @@ export function handleTranscript(filePath: string, content: string, contentLengt
       `Slice by speaker/time/pattern: token-goat transcript ${quoted} --speaker ${speaker} --from 00:05:00 --to 00:10:00 --grep pattern`,
     ].filter(Boolean).join('\n'),
   }
+}
+
+const SQLITE_MAGIC = 'SQLite format 3\0'
+
+/** True when the first bytes read are neither the SQLite header nor binary (a NUL in the first 16 bytes), so a `.db` file that is really text is handled as text; no bytes (an unreadable file) is false and keeps the database answer. */
+function headIsPlainText(head: Buffer | undefined): boolean {
+  if (head === undefined || head.length === 0) return false
+  const first = head.subarray(0, 16)
+  return first.toString('latin1') !== SQLITE_MAGIC && !first.includes(0)
 }
 
 /** SQLite handler — always blocks regardless of size, redirects to sqlite-* commands. */
@@ -740,6 +769,7 @@ export function dispatchFileTypeHandler(
   if (ext === 'pptx') return handlePptx(filePath)
   if (ext === 'docx') return handleDocx(filePath)
   if (['odt', 'ods', 'ott', 'odp'].includes(ext)) return handleOfficeBinary(filePath)
+  if ((ext === 'db' || ext === 'db3') && headIsPlainText(head)) return { shouldBlock: false, message: '' }
   if (['sqlite', 'db', 'sqlite3', 'db3'].includes(ext)) return handleSqlite(filePath)
   if (ext === 'parquet') return handleParquet(filePath)
   if (ext === 'csv' || ext === 'tsv') return handleCsv(filePath, content, effectiveLength)

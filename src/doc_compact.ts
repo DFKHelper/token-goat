@@ -8,7 +8,7 @@ import { fingerprintContent } from './fingerprint.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, atomicWriteText, foldPath, sanitizeIdForFilename } from './util.js'
 import { resolveIndexPath } from './paths.js'
-import { eachUnfencedLine } from './markdown_lines.js'
+import { eachUnfencedLine, matchFenceLine } from './markdown_lines.js'
 import { ATX_DOT_BREAK_RE, matchAtxHeading } from './line_matchers.js'
 
 const defaultSentencesPerSection = 2
@@ -176,12 +176,10 @@ export function buildExtractiveCompact(text: string, maxSentences?: number): str
     const line = lines[i]!
     const stripped = line.trim()
 
-    const fm = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
-    if (fm !== null && fm[1] !== undefined) {
-      const run = fm[1]
-      const ch = run[0] ?? ''
+    const fm = matchFenceLine(line)
+    if (fm !== null) {
       if (fence === null) {
-        fence = { ch, len: run.length }
+        fence = { ch: fm.ch, len: fm.len }
         inCodeBlock = true
         codeBlockLines = 0
         if (currentHeading && sentencesEmitted < max) {
@@ -190,7 +188,7 @@ export function buildExtractiveCompact(text: string, maxSentences?: number): str
         }
         i++
         continue
-      } else if (ch === fence.ch && run.length >= fence.len && (fm[2] ?? '').trim() === '') {
+      } else if (fm.ch === fence.ch && fm.len >= fence.len && fm.info.trim() === '') {
         fence = null
         inCodeBlock = false
         // The closing fence delimiter is structural code-block syntax, not one of the "first N real sentences" this budget tracks -- counting it against sentencesEmitted silently ate one legitimate trailing prose sentence per code block. Gate on codeBlockLines (mirroring the opening-fence branch) so it doesn't touch the sentence budget at all. codeBlockLines > 0 also requires the opener to have actually been emitted -- when the sentence budget was already exhausted before this fence opened, codeBlockLines stayed 0 and the opener/content were suppressed, so the closer must stay suppressed too or it becomes an orphaned, unpaired ``` with no matching opener in the compact output. Unlike the opener/content branches, there is no `< 10` cap here: once the opener was emitted the closer must always be emitted too, even when the 10-line content cap was hit, otherwise a long code block leaves an unterminated fence in the compact output.

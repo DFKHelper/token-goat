@@ -616,6 +616,9 @@ class BiomeFilter extends ToolFilter {
 
 const _LINTER_DIAG_KEY_RE = /\b([A-Z][A-Z0-9]+\d+|error|warning|note)\b/
 
+const _PYRIGHT_DIAG_RE = /^(.+?):\d+(?::\d+)? - (error|warning|information):/
+const _PYRIGHT_RULE_RE = /\((\w+)\)\s*$/
+
 class LinterFilter extends ToolFilter {
   readonly name = 'linter'
   override readonly binaries = new Set(['pyright', 'pylint', 'stylelint', 'rome'])
@@ -630,9 +633,12 @@ class LinterFilter extends ToolFilter {
       const summaries = new Map<string, number>()
       const out: string[] = []
       for (const line of merged.split('\n')) {
-        const m = _LINTER_DIAG_KEY_RE.exec(line)
-        if (!m) { out.push(line); continue }
-        const bucket = m[1]!
+        const py = binary === 'pyright' ? _PYRIGHT_DIAG_RE.exec(line.trimStart()) : null
+        const m = py ? null : _LINTER_DIAG_KEY_RE.exec(line)
+        if (!py && !m) { out.push(line); continue }
+        // pyright prints no leading code, so one bucket per file and trailing rule keeps one file's errors from hiding another's.
+        const rule = py ? _PYRIGHT_RULE_RE.exec(line)?.[1] : undefined
+        const bucket = py ? `${py[2]!} in ${py[1]!}${rule ? ` (${rule})` : ''}` : m![1]!
         const count = (seen.get(bucket) ?? 0) + 1
         seen.set(bucket, count)
         if (count <= 3) out.push(line)
@@ -668,8 +674,10 @@ class PrettierFilter extends ToolFilter {
     return (stem === 'npx' || stem === 'pnpx') && argv.length > 1 && argv[1]!.toLowerCase() === 'prettier'
   }
 
-  override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
+  override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     const combined = this.combineOutput(stdout, stderr)
+    // Without a mode that lists files, prettier prints the formatted source itself, and a source line shaped like a file name must stay where it is.
+    if (!argv.some((a) => a === '--write' || a === '-w' || a === '--check' || a === '-c' || a === '--list-different' || a === '-l')) return combined
     const lines = combined.split('\n')
     const kept: string[] = []
     const changedSample: string[] = []

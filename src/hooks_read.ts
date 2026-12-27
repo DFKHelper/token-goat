@@ -1827,7 +1827,9 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
     } else if (TEXT_FILE_TYPE_EXTS.has(fileTypeExt) && fileStatSize > SLICE_ESTIMATE_SCAN_CAP_BYTES) {
       ftHead = readFilePrefix(onDisk, TEXT_PREFIX_PROBE_BYTES)
     }
-    const ftResult = dispatchFileTypeHandler(normalized, ftContent, ftEffectiveLength, fileTypeHost(event), ftHead, (format) => queryPathArg(normalized, format, ftContent === '' ? undefined : ftContent))
+    // A `.db` or `.db3` file is told from a database by its first 16 bytes; the probe is bounded and runs only for a regular file of those two extensions.
+    const dbHead = (fileTypeExt === 'db' || fileTypeExt === 'db3') && statSize(onDisk) !== null ? readFilePrefix(onDisk, 16) : undefined
+    const ftResult = dispatchFileTypeHandler(normalized, ftContent, ftEffectiveLength, fileTypeHost(event), ftHead ?? dbHead, (format) => queryPathArg(normalized, format, ftContent === '' ? undefined : ftContent))
     if (ftResult?.shouldBlock && !readOverridesFileTypeDeny(event, fileTypeExt, TEXT_FILE_TYPE_EXTS.has(fileTypeExt), onDisk)) {
       // Blocked read never happened — don't count it against re-read dedup. These messages (large txt/log/csv/generic) tell the caller to retry with offset/limit; recording the read here would make that retry hit the "already read this session" deny instead, with no way to ever read the file.
       const escalated = escalateRepeatedFileTypeDeny(event, normalized, ftHead === undefined ? { bytes: ftBytes, complete: true } : { bytes: ftHead, complete: false })

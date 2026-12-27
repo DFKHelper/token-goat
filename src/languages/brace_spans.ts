@@ -1,11 +1,15 @@
 /** Brace-span pass shared by the regex language adapters: finds the block a declaration opens and the line that closes it. Lives apart from common.ts so the hook entry, which needs only the line and comment helpers there, does not load it. */
 
 import type { SymbolEntry } from '../parser_types.js'
+import { conditionalArmOf, MAX_CONDITIONAL_NESTING } from './brace_engine.js'
 import { buildLineIndex, closingQuoteRunEnd, lineTextAt, matchRRawOpener, offsetToLine, scalaCharLiteralLength, stripMultilineStringSpan, type MultilineStringLang, type MultilineStringState, type QuoteRunClose } from './common.js'
 
 /** Find the line of the closing brace that matches the `{` at `openBraceIndex`, by walking forward from that offset and tracking brace depth. Used by adapters (proto_idx, terraform_idx) whose blocks can nest arbitrarily (a message can contain another message, a resource can contain a lifecycle block, ...), where the shared assignFlatEndLines/propagateEndLinesToSymbols flat "ends where the next section starts" propagation is wrong: an outer block's end gets truncated to right before its first nested child, and an innermost/last-in-file nested block over-extends to EOF instead of stopping at its own closing brace. Since each caller's regex ends with `\{`, the opening brace's offset is already known, making a true matching-brace walk possible. Tracks single/double-quoted string literals (backslash-escape aware) so a brace character inside a quoted value (e.g. `default = "{}"`, `option (x) = "{"`) is never miscounted as real nesting. Returns `totalLines` if the brace is never closed. */
 /** A `#` directive line (`#region`, `#if`, `#pragma`) from its `#` to the end of the line. */
 const DIRECTIVE_LINE_RE = /^[ \t]*#[a-z]+\b[^\n]*/gm
+const COND_IF = '\u0001'
+const COND_ELSE = '\u0002'
+const COND_END = '\u0003'
 
 /** Per-language options for {@link assignBraceBlockSpans}. Named rather than positional because the set grew past what a reader can keep straight in a call like `(syms, src, '//', 'backslash', true, true)`. */
 export interface BraceSpanOpts {
@@ -29,6 +33,8 @@ export interface BraceSpanOpts {
   rawStringQuotes?: boolean
   /** See {@link BraceScanOpts.rRawStrings}. */
   rRawStrings?: boolean
+  /** See {@link BraceScanOpts.rPrefixRawStrings}. */
+  rPrefixRawStrings?: boolean
   /** See {@link BraceScanOpts.lineStringPrefix}. */
   lineStringPrefix?: string
   /** See {@link BraceScanOpts.symbolLiterals}. */
@@ -69,6 +75,8 @@ export interface BraceScanOpts {
   rawStringQuotes?: boolean
   /** Whether `r"(` (R's raw character constant, with optional dash padding as in `r"---(`) opens a literal that runs verbatim to its mirrored closer. R spells it this way per the base help page `?Quotes`, "Raw character constants"; no other language here does. Its content takes no escapes and may hold an unpaired quote, so without this the scan reads it as an ordinary quoted string, re-pairs the quotes inside it, and then counts a `}` sitting in the constant's text as a real closing brace -- ending the enclosing function at that line instead of at its body. */
   rRawStrings?: boolean
+  /** Dart: a quote directly after a lone `r` opens a raw string, where a backslash is ordinary text, so `r'\'` closes at its second quote. */
+  rPrefixRawStrings?: boolean
   /** Whether ''' opens a triple-quoted string on the same terms as {@link tripleQuote}. Dart has both spellings; Kotlin, Scala and Swift have only the double-quoted one, and there ''' is something else. Without this a Dart literal holding an odd number of single quotes, such as '''a ' } b''', re-pairs them so the brace between them is read as code and the enclosing method ends on it. */
   tripleSingleQuote?: boolean
   /** The language's string-interpolation syntax, so a `}` or quote inside a hole (`"${raw.replace("}", "")}"`) is read as code of the hole and never closes the outer string or counts as a brace. */
@@ -139,6 +147,14 @@ function skipBlockComment(content: string, start: number, block: readonly [strin
   return -1
 }
 
+function blankDirective(m: string): string {
+  const arm = conditionalArmOf(m.trim())
+  const blank = m.replace(/[^\n]/g, ' ')
+  if (arm === null) return blank
+  const at = m.search(/\S/)
+  return blank.slice(0, at) + (arm === 'if' ? COND_IF : arm === 'else' ? COND_ELSE : COND_END) + blank.slice(at + 1)
+}
+
 export function findMatchingBraceEndLine(
   content: string,
   openBraceIndex: number,
@@ -160,6 +176,8 @@ export function findMatchingBraceEndLine(
   const interpolation = opts?.interpolation
   let interpolated = false
   let depth = 0
+  const armDepths: number[] = []
+  let rawPrefixed = false
   let quote: string | null = null
   // Set when `quote` was opened by a C# verbatim string: inside one, `\` is an ordinary character and a doubled `""` is the escaped quote.
   let verbatim = false
@@ -184,7 +202,7 @@ export function findMatchingBraceEndLine(
         if (!step.open) quote = null
         continue
       }
-      if (ch === '\\') { i++; continue }
+      if (ch === '\\' && !rawPrefixed) { i++; continue }
       if (ch === quote) quote = null
       continue
     }
@@ -229,6 +247,12 @@ export function findMatchingBraceEndLine(
       i = end === -1 ? content.length : end - 1
       continue
     }
+    // Swift: a `/` after `=`, `(`, `,` or `:` opens a regex literal that closes on the same line, so a quote inside it is text.
+    if (ch === '/' && interpolation === 'swift' && content[i + 1] !== '/' && content[i + 1] !== '*' && /[=(,:]\s*$/.test(content.slice(Math.max(0, i - 8), i))) {
+      let j = i + 1
+      while (j < content.length && content[j] !== '\n' && content[j] !== '/') j += content[j] === '\\' ? 2 : 1
+      if (content[j] === '/') { i = j; continue }
+    }
     if (ch === "'" && opts?.symbolLiterals === true) {
       const charLen = scalaCharLiteralLength(content, i)
       if (charLen > 0) i += charLen - 1
@@ -236,10 +260,26 @@ export function findMatchingBraceEndLine(
     }
     if (ch === '"' || ch === "'" || (backtick && ch === '`')) {
       quote = ch
+      rawPrefixed = opts?.rPrefixRawStrings === true && content[i - 1] === 'r' && !/[A-Za-z0-9_$]/.test(content[i - 2] ?? '')
       verbatim = escapes === 'csharp' && ch === '"' && opensCsharpVerbatimString(content, i)
       interpolated = interpolation !== undefined && opensInterpolatedString(content, i, interpolation)
       continue
     }
+    if (ch === COND_IF) { if (armDepths.length < MAX_CONDITIONAL_NESTING) armDepths.push(depth); continue }
+    if (ch === COND_ELSE) {
+      if (armDepths.length > 0) depth = armDepths[armDepths.length - 1] ?? depth
+      else {
+        // The walk began inside the first arm: the other arms are alternatives, so skip to the matching #endif.
+        let nested = 0
+        while (++i < content.length) {
+          const c = content[i]
+          if (c === COND_IF) nested++
+          else if (c === COND_END) { if (nested === 0) break; nested-- }
+        }
+      }
+      continue
+    }
+    if (ch === COND_END) { armDepths.pop(); continue }
     if (ch === '{') depth++
     else if (ch === '}') {
       depth--
@@ -272,7 +312,7 @@ export function assignBraceBlockSpans(
   // Braces are walked over a copy with every multi-line-capable string literal blanked, so a brace or a quote inside one is text. The blanking is offset-preserving, so `lineIndex` and every offset below still address the same places, and bodies are still sliced from the untouched `lines`.
   const maskedContent = opts.multilineLang === undefined ? content : maskMultilineStrings(content, opts.multilineLang)
   // A directive's free text (`#region User's helpers`) is not code, so an apostrophe in it must not open a character literal in the scan copy; blanking keeps every offset.
-  const scanContent = opts.preprocessorDirectives === true ? maskedContent.replace(DIRECTIVE_LINE_RE, (m) => m.replace(/[^\n]/g, ' ')) : maskedContent
+  const scanContent = opts.preprocessorDirectives === true ? maskedContent.replace(DIRECTIVE_LINE_RE, blankDirective) : maskedContent
   // Block-comment delimiters for the two comment styles these callers use, so a brace inside a `/* ... */` (C-style) or `<# ... #>` (PowerShell) comment never derails the brace search. An explicit `blockComment` overrides the guess, and `null` means the language has none at all: Zig writes `//` line comments but has no block comment, so deriving `/* */` from the prefix made an ordinary `a/*b` (divide then dereference) open a comment that never closed.
   const blockComment: readonly [string, string] | undefined =
     opts.blockComment !== undefined
@@ -289,14 +329,15 @@ export function assignBraceBlockSpans(
     ...(blockComment === undefined ? {} : { blockComment, nestedBlockComments }),
     ...(lineStringPrefix === undefined ? {} : { lineStringPrefix }),
     ...(opts.symbolLiterals === true ? { symbolLiterals: true } : {}),
+    ...(opts.rPrefixRawStrings === true ? { rPrefixRawStrings: true } : {}),
     ...(opts.lineCommentExceptions === undefined ? {} : { lineCommentExceptions: opts.lineCommentExceptions }),
   }
   return symbols.map((sym) => {
     if (sym.lineEnd !== sym.lineStart) return sym
     const nextStart = starts.find((s) => s > sym.lineStart)
     if (opts.expressionBodies === true) {
-      const arrowLast = Math.min(nextStart !== undefined ? nextStart - 1 : totalLines, sym.lineStart + BRACE_SEARCH_MAX_LINES)
-      const arrowEnd = findArrowBodyEndLine(scanContent, lineIndex, sym.lineStart, arrowLast)
+      const arrowLast = Math.min(nextStart !== undefined ? nextStart - 1 : totalLines, sym.lineStart + BRACE_SEARCH_HARD_MAX_LINES)
+      const arrowEnd = findArrowBodyEndLine(scanContent, lineIndex, sym.lineStart, arrowLast, BRACE_SEARCH_MAX_LINES)
       if (arrowEnd !== null) {
         return arrowEnd <= sym.lineStart ? withWholeLineBody(sym, lines) : { ...sym, lineEnd: arrowEnd, body: lines.slice(sym.lineStart - 1, arrowEnd).join('\n') }
       }
@@ -307,8 +348,8 @@ export function assignBraceBlockSpans(
       }
     }
     // Cap the window so the last symbol in a file cannot reach an unrelated brace far below it.
-    const lastSearchLine = Math.min(nextStart !== undefined ? nextStart - 1 : totalLines, sym.lineStart + BRACE_SEARCH_MAX_LINES)
-    const openIndex = findBlockOpenBrace(scanContent, lineIndex, sym.lineStart, lastSearchLine, lineCommentPrefix, TYPE_HEADER_KINDS.test(sym.kind) ? { ...scanOpts, typeHeader: true } : scanOpts)
+    const lastSearchLine = Math.min(nextStart !== undefined ? nextStart - 1 : totalLines, sym.lineStart + BRACE_SEARCH_HARD_MAX_LINES)
+    const openIndex = findBlockOpenBrace(scanContent, lineIndex, sym.lineStart, lastSearchLine, lineCommentPrefix, TYPE_HEADER_KINDS.test(sym.kind) ? { ...scanOpts, typeHeader: true } : scanOpts, BRACE_SEARCH_MAX_LINES)
     if (openIndex === null) return sym
     if (opts.expressionBodies === 'kotlin' && isAbstractValueFollowedByBareBlock(sym, scanContent, lineIndex, openIndex)) return sym
     // noMatchValue -1: an unbalanced/unclosed brace must not stretch the symbol to end-of-file.
@@ -330,6 +371,9 @@ function withWholeLineBody(sym: SymbolEntry, lines: readonly string[]): SymbolEn
 
 /** How far past a symbol's start line {@link assignBraceBlockSpans} will look for the brace that opens its body. Generous enough for a signature whose parameters are broken across lines, while still bounding the damage when a symbol genuinely has no block and no later sibling caps the search. */
 const BRACE_SEARCH_MAX_LINES = 10
+
+/** The absolute limit on that search, which counts every line, including those inside an open parenthesis or after a `=>`. A long parameter list or a long arrow body is read whole up to here, and the search still never passes the next symbol's start line. */
+const BRACE_SEARCH_HARD_MAX_LINES = 400
 
 /** Index just past the `{ ... }` hole that opens at `i` inside a C# interpolated string, skipping any literal nested in it. */
 function skipCsharpInterpolationHole(content: string, i: number, to: number): number {
@@ -387,15 +431,18 @@ function skipCsharpLiteral(content: string, i: number, to: number): number | nul
 }
 
 /** Last line of a C# expression-bodied member (`Name(args) => expr;`, `Prop => expr;`) that starts on `startLine`, or null when the declaration has no `=>` body: a `{` or `;` reached at bracket depth 0 before any `=>` means a block body or a bodiless declaration, and the brace walk owns those. The body ends at the first `;` at depth 0, so a multi-line `a &&\n b;` is spanned whole. Strings, chars, comments, verbatim, interpolated and raw strings are skipped, so a `;` or `=>` inside one is text. */
-function findArrowBodyEndLine(content: string, lineIndex: readonly number[], startLine: number, lastSearchLine: number): number | null {
+function findArrowBodyEndLine(content: string, lineIndex: readonly number[], startLine: number, lastSearchLine: number, softLines: number): number | null {
   const from = lineIndex[startLine - 1]
   if (from === undefined) return null
   const to = lineIndex[lastSearchLine] ?? content.length
   let depth = 0
   let seenArrow = false
+  let linesSeen = 0
   for (let i = from; i < to; i++) {
     const ch = content[i]
     if (ch === undefined) break
+    // Lines inside an open bracket or after the arrow are free; only a bare header line counts against the soft limit.
+    if (ch === '\n' && ++linesSeen > softLines && depth === 0 && !seenArrow) return null
     if (ch === '/' && content[i + 1] === '/') {
       while (i + 1 < to && content[i + 1] !== '\n') i++
       continue
@@ -646,6 +693,7 @@ function findBlockOpenBrace(
   lastSearchLine: number,
   lineCommentPrefix?: string | readonly string[],
   opts?: BraceScanOpts,
+  softLines = Infinity,
 ): number | null {
   const blockComment = opts?.blockComment
   const stringEscapes = opts?.stringEscapes ?? 'backslash'
@@ -696,7 +744,12 @@ function findBlockOpenBrace(
       if (ch === quote) quote = null
       continue
     }
-    if (ch === '\n') { linesSeen++; atLineStart = true; continue }
+    if (ch === '\n') {
+      // Lines inside an open bracket are free, so a long parameter list is not cut off; a bare header line past the soft limit ends the search.
+      if (++linesSeen > softLines && parenDepth === 0) return null
+      atLineStart = true
+      continue
+    }
     if (blockComment !== undefined && content.startsWith(blockComment[0], i)) {
       const end = skipBlockComment(content, i, blockComment, nestedBlockComments)
       if (end === -1) return null

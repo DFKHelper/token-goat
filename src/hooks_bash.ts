@@ -3,7 +3,7 @@
 import type { HookEvent } from './hook_registry.js'
 import { registerHook } from './hook_registry.js'
 import { leadWithCommand, docSectionHint, fileSubject, nameSubject, quotedArg, quotedArgs, sentenceStart, stripUnsafeSuggestions, jsonQueryExample, xmlXPathQueryCommand } from './hint_suggestion_guard.js'
-import { contextOutput, denyOutput, passOutput, getCwd } from './hooks_common.js'
+import { contextOutput, denyOutput, policyDenyOutput, passOutput, getCwd } from './hooks_common.js'
 import { applyHintTracking, classifyBashHint, meetsSavingsFloor, logSuppressedDetection } from './hint_stats.js'
 import type { HookOutput } from './types.js'
 import { getBashOutputId, getCurlDownloadPath, clearCurlDownload, dropFileLineRangesIfChanged, getFileLineRanges, onceCurrentFileHash, recordBashStartCwd, recordFileLineRange, wasHintShown, markHintShown, wasCliReadThisSession, wasFileFullyReadThisSession } from './session.js'
@@ -83,7 +83,6 @@ import {
   extractFindCommand,
   extractMarkdownHeadingGrep,
   extractRgStructuralSearch,
-  extractGrepPipeChain,
   extractCurlUrl,
   extractTgSurgicalRead,
   cliReadKey,
@@ -125,13 +124,16 @@ function isPwshHarness(event: HookEvent): boolean {
   return process.platform === 'win32' && (h === 'codex' || h === 'copilot_cli' || isPs(event))
 }
 
+/** How long a recorded `curl -o` download keeps refusing its repeat, measured from the saved file's modification time. */
+const CURL_DOWNLOAD_RECORD_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
 /** Equals the config upper bound for bash_compress.timeout_seconds; a test pins it. */
 export const COMPRESS_TIMEOUT_MAX = 7200
 
-/** The `--timeout` seconds a wrapped command runs under: a background call gets the config's upper bound, a foreground call its own Bash timeout (milliseconds) when that exceeds the configured value, and both never exceed the bound. */
+/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
   const ms = event.toolInput['timeout']
-  return event.toolInput['run_in_background'] === true ? COMPRESS_TIMEOUT_MAX : typeof ms === 'number' ? Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
+  return typeof ms === 'number' ? Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
 }
 
 /** Wrap a recognized command in `token-goat compress` so its output is structurally compressed on this run. Returns a `rewriteInput` HookOutput that replaces the Bash tool input wholesale (preserving description/timeout), or null when compression is disabled (`TOKEN_GOAT_BASH_COMPRESS=0` or config), the command is unsuitable, or the chosen filter is disabled. @param event  hook event; its toolInput is preserved verbatim except `command` @param rawCmd original command INCLUDING any `cd … &&` prefix and leading assignments (run by compress) @param cmd    the command with both stripped, used only to pick the filter */
@@ -142,6 +144,8 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   if (compressionOptedOut(rawCmd)) return null
   // VS Code's run_in_terminal runs the command in whatever shell the user's terminal uses, and its payload does not say which one, so no quoting of the wrapped command is safe in every one of them: the command is never rewritten there.
   if (event.raw['_tg_harness'] === 'vscode') return null
+  // A background call is never wrapped, as a call ending in `&` is not: the wrapper holds all output until the process ends, so a dev server or watcher would show nothing; the poll hooks shorten what is read back.
+  if (event.toolInput['run_in_background'] === true) return null
   // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
   const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
@@ -249,7 +253,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const env = leadingEnvAssignments(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // Only a stripped `cd` moves the directory a relative path resolves against; a stripped assignment or subshell group does not, though a `cd` inside the group does.
   const grouped = stripGroupAndExports(rawCmd)
-  const cdStripped = stripCdPrefix(grouped) !== grouped
+  const cdStripped = stripCdPrefix(grouped) !== grouped || (isPwshHarness(event) && stripPwshLocationHead(grouped) !== grouped)
   // The bash event's cwd, used to resolve any relative file path the same way the CLI/shell itself would — hoisted here (rather than computed right before its first use) so every path-keyed dedup check below (sed line-ranges, CLI surgical reads) shares one resolution.
   const preHookCwd = getCwd(event) ?? null
   // Held for this call's post hook, which resolves the command's cd against the directory the call started in rather than the one Claude Code's main thread reports after it: see session.ts::_bashStartCwds.
@@ -635,14 +639,6 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     if (rewrite !== null) return rewrite
   }
 
-  if (extractGrepPipeChain(cmd)) {
-    recordStat('session_hint', 0, 0)
-    return contextOutput(
-      'Collapse `grep | grep` into `rg -e PAT1 -e PAT2` (single pass). ' +
-      'For symbol discovery: `token-goat refs <symbol>` or `token-goat semantic`.',
-    )
-  }
-
   // Markdown heading grep: `grep -n "^#" SKILL.md` → outline hint (before structural search so .md heading patterns don't get misrouted to the symbol-search advice)
   const mdHeadingGrep = extractMarkdownHeadingGrep(cmd)
   if (mdHeadingGrep !== null) {
@@ -714,6 +710,9 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       : null
     if (prevPath !== null && prevOnDisk !== null && !existsSync(prevOnDisk)) {
       // The previously downloaded file is gone (deleted/moved since). Forget the stale session record and let the re-download proceed instead of denying.
+      clearCurlDownload(curlDl.url)
+    } else if (prevPath !== null && prevOnDisk !== null && Date.now() - statSync(prevOnDisk).mtimeMs > CURL_DOWNLOAD_RECORD_MAX_AGE_MS) {
+      // A download recorded long ago no longer says what the URL serves now; let the retry run and drop the record.
       clearCurlDownload(curlDl.url)
     } else if (prevPath !== null && prevOnDisk !== null && statSync(prevOnDisk).size >= loadConfig().hints.bash_dedup_min_bytes) {
       recordStat('session_hint', 0, 0)
@@ -923,7 +922,7 @@ export async function walkRefusal(event: HookEvent): Promise<HookOutput | null> 
     )
     if (walk === null) return null
     recordStat('session_hint', 0, 0)
-    return syntaxOutput(denyOutput(walk.message))
+    return syntaxOutput(policyDenyOutput(walk.message))
   } catch {
     return null
   }

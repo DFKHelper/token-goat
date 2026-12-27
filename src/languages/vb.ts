@@ -34,7 +34,9 @@ interface Frame {
 const PROCEDURE_KINDS: ReadonlySet<FrameKind> = new Set<FrameKind>(['sub', 'function', 'property', 'event', 'operator'])
 const TYPE_KINDS: ReadonlySet<FrameKind> = new Set<FrameKind>(['module', 'class', 'structure', 'interface'])
 
-const ID = String.raw`\[?[A-Za-z_][A-Za-z0-9_]*\]?[$%&!#@]?`
+// Letters outside ASCII (Latin-1 and the Latin, Greek and Cyrillic blocks up to U+1FFF, minus the multiplication and division signs) are identifier characters in VB.NET, so `Café` is one name.
+const LETTER = String.raw`A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u167F\u1681-\u1FFF`
+const ID = String.raw`\[?[${LETTER}_][${LETTER}0-9_]*\]?[$%&!#@]?`
 
 // Declaration modifiers, any number and any order, before the declaring keyword. `Global` is the VB6 spelling of a public module-level variable; `Custom` only ever precedes `Event`.
 const MODIFIERS_RE = /^(?:(?:Public|Private|Friend|Protected|Shared|Static|Overrides|Overridable|NotOverridable|MustOverride|MustInherit|NotInheritable|Overloads|Shadows|Partial|Async|Iterator|Default|WithEvents|ReadOnly|WriteOnly|Widening|Narrowing|Custom|Global)\s+)+/i
@@ -277,7 +279,8 @@ function buildStatements(lines: readonly string[]): Statement[] {
       }
       const trimmed = code.trimEnd()
       const explicit = /(?:^|\s)_$/.test(trimmed)
-      const implicit = depth > 0 && !open && joined < MAX_PAREN_JOIN_LINES
+      // A line that ends a multi-line lambda header (`Run(Sub()`) is not joined with its body: the body is statements of its own and the lambda's `End Sub)` closes it, however long it runs.
+      const implicit = depth > 0 && !open && joined < MAX_PAREN_JOIN_LINES && opensMultilineLambda(code) === null
       if ((!explicit && !implicit) || i + 1 >= lines.length) {
         if (explicit) code = trimmed.slice(0, -1)
         break

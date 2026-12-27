@@ -146,6 +146,7 @@ const TOOL_TO_TG = {
   view: 'Read',
   create: 'Write',
   edit: 'Edit',
+  apply_patch: 'Edit',
   web_fetch: 'WebFetch',
   web_search: 'WebSearch',
   grep: 'Grep',
@@ -490,6 +491,10 @@ async function main() {
   let originalToolArgs = {}
   if (toolName) {
     originalToolArgs = parseMaybeJsonObject(payload && payload.toolArgs)
+    // An apply_patch can send its patch as a bare string, which is no JSON object: keep it under input, the key token-goat reads the patch from.
+    if (typeof payload.toolArgs === 'string' && Object.keys(originalToolArgs).length === 0 && foldToolName(toolName) === 'applypatch') {
+      originalToolArgs = { input: payload.toolArgs }
+    }
     canonical.tool_name = resolveCanonicalToolName(toolName)
     canonical.tool_input = remapToolInput(toolName, originalToolArgs)
   }

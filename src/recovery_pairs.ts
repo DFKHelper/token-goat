@@ -598,8 +598,8 @@ export function recoveryAfterSuccess(event: HookEvent, command: string): void {
             same.lastSeen = now
             addSession(same, tag)
             changed = true
-          } else if (!sameShape.some((p) => p.helped > 0)) {
-            store = [...store.filter((p) => !matches(p, open.signature, open.shape)), { signature: open.signature, commandShape: open.shape, fix, count: 1, lastSeen: now, helped: 0, hurt: 0, sessions: [tag] }]
+          } else if (!sameShape.some((p) => !isRetired(p) && p.helped > 0)) {
+            store = [...store.filter((p) => !matches(p, open.signature, open.shape) || isRetired(p)), { signature: open.signature, commandShape: open.shape, fix, count: 1, lastSeen: now, helped: 0, hurt: 0, sessions: [tag] }]
             changed = true
           }
         }

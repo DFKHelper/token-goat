@@ -89,6 +89,7 @@ function toLines(rawLines: readonly string[]): CobolLine[] {
   const out: CobolLine[] = []
   const pendingComments: string[] = []
   let free = startsFree(rawLines)
+  let prevEndedSentence = true
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i]!
     const directive = SOURCE_DIRECTIVE_RE.exec(free ? raw : raw.slice(7))
@@ -107,7 +108,7 @@ function toLines(rawLines: readonly string[]): CobolLine[] {
       }
       text = raw
       offset = 0
-      areaA = true
+      areaA = prevEndedSentence
     } else {
       if (raw.length <= 7) {
         if (raw.trim() === '') pendingComments.length = 0
@@ -148,6 +149,8 @@ function toLines(rawLines: readonly string[]): CobolLine[] {
     const leadingComments = pendingComments.join('\n')
     pendingComments.length = 0
     out.push({ line: i + 1, text: text.trimStart(), code: blankStrings(text.trimStart()), offset: offset + lead, areaA, leadingComments, raw })
+    // A compiler directive line (`$SET ...`) is no part of a sentence; an `END-EXEC` closes its embedded statement, so the next name starts a header.
+    if (!/^\s*\$\s*SET\b/i.test(text)) prevEndedSentence = text.endsWith('.') || /\bEND-EXEC$/i.test(text)
   }
   return out
 }

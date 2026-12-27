@@ -67,6 +67,20 @@ interface Classification {
 /** The contract. Every name {@link truncatorSites} finds must appear here -- an unclassified truncator fails the "every discovered truncator is classified" test below, deliberately, so a new one is red until someone puts a real answer next to it. */
 const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
   [
+    'clipPreviewLine',
+    {
+      bucket: 'redacts-before-truncating',
+      reason: 'Its two callers pass text already redacted over the whole content: handleTxt cuts from redactedLineView, whose bytes are redactSecrets output, and fenceListedClipped calls redactReadText first.',
+    },
+  ],
+  [
+    'fenceListedClipped',
+    {
+      bucket: 'redacts-before-truncating',
+      reason: 'Calls redactReadText on the whole listing, then clips each already-redacted line, so a credential across the cut is gone before the cut.',
+    },
+  ],
+  [
     'mcpInputPreview',
     {
       bucket: 'redacts-before-truncating',

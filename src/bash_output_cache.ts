@@ -1,8 +1,9 @@
 /** Bash-output cache with cross-process disk persistence. Ports the bash-output dedup concept from `session.py` / `bash_cache.py` (mark_bash_run / lookup_bash_entry): a command's full stdout is kept so a later identical command can be served from cache, and so surgical re-reads (`token-goat bash-output <id>`) can extract a slice without re-running it. A per-process `id -> entry` map fronts a content-addressed disk store (`~/.token-goat/bash_outputs/<id>.json`). The hooks run as a fresh process per tool call, so the disk layer is what lets a value cached by the post_tool_use hook be recalled by a later pre_tool_use process and by the session-less CLI. The in-memory map is cleared between tests via {@link registerReset}; the disk store is pruned by age/count on each write. */
 
-import { readdirSync, readFileSync, statSync } from 'fs'
+import { lstatSync, readdirSync, readFileSync, statSync } from 'fs'
+import * as os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { resolve } from 'path'
+import { join, resolve } from 'path'
 import { normalizePath } from './paths.js'
 import { shortFingerprint } from './fingerprint.js'
 import { parsePorcelainZ, safeShlexSplit, skipEnvAssignments, skipGitLeadingOptions } from './git_porcelain.js'
@@ -21,6 +22,14 @@ const GIT_STATE_UNKNOWN = 'unknown'
 
 /** Subdir under the token-goat home where bash-output blobs live. */
 export const BASH_OUTPUT_SUBDIR = 'bash_outputs'
+
+/** The `command` of the bookkeeping blob markMcpServerWrite stores in this subdir: it holds no output, so no listing may offer it. */
+export const MCP_WRITE_MARKER_COMMAND = 'mcp-write-marker'
+
+/** Whether a blob value read from the bash-output subdir is the MCP write marker rather than stored output. */
+export function isMcpWriteMarker(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as Record<string, unknown>)['command'] === MCP_WRITE_MARKER_COMMAND
+}
 
 /** A stored bash command invocation and its captured output. */
 export interface BashOutputEntry {
@@ -162,9 +171,12 @@ function readGitStateFingerprintSync(cwd: string): string | null {
 // One git-state read per directory for each Bash post request; outside a request every call reads.
 const requestGitState = new AsyncLocalStorage<Map<string, string | null>>()
 
+// The shell of the Bash post request being served, which the command hash folds backslashes for; outside a request it is unknown.
+const requestShell = new AsyncLocalStorage<CommandShell | undefined>()
+
 /** Runs one Bash post request so its git-state reads share one answer per directory. */
-export function withRequestGitState<T>(request: () => T): T {
-  return requestGitState.run(new Map(), request)
+export function withRequestGitState<T>(request: () => T, shell?: CommandShell): T {
+  return requestShell.run(shell, () => requestGitState.run(new Map(), request))
 }
 
 function gitStateFingerprintSync(cwd: string): string | null {
@@ -177,11 +189,24 @@ function gitStateFingerprintSync(cwd: string): string | null {
 /** Directories at/under this many entries are fingerprinted by their entry-name listing (exact, immune to the same-mtime-tick race a fast successive write/rm inside the dir can trigger); larger directories fall back to mtime to avoid a full readdir on every staleness check. */
 const DIR_FINGERPRINT_LISTING_CAP_ENTRIES = 10_000
 
-function dirStateFingerprintSync(path: string): string | null {
+/** A listing that shows size and time is fingerprinted by each entry's size and time too, up to this many entries; a larger folder reads as unknown. */
+const DETAILED_LISTING_CAP_ENTRIES = 2000
+
+function detailedEntry(dir: string, name: string): string {
+  try {
+    const s = lstatSync(join(dir, name))
+    return `${name}\x01${s.size}\x01${s.mtimeMs}`
+  } catch {
+    return name
+  }
+}
+
+function dirStateFingerprintSync(path: string, detailed = false): string | null {
   try {
     const stat = statSync(path)
     if (!stat.isDirectory()) return null
     const entries = readdirSync(path)
+    if (detailed) return entries.length > DETAILED_LISTING_CAP_ENTRIES ? null : shortFingerprint(entries.slice().sort().map((name) => detailedEntry(path, name)).join('\x00'))
     if (entries.length <= DIR_FINGERPRINT_LISTING_CAP_ENTRIES) {
       return shortFingerprint(entries.slice().sort().join('\x00'))
     }
@@ -231,8 +256,11 @@ export async function depLockfileFingerprint(cmd: string, cwd: string | null): P
   return depLockfileFingerprintSync(cmd, cwd)
 }
 
+/** The shell a command ran in, where the caller knows it: only a PowerShell or cmd command reads a backslash as a path separator, so only those fold it to a slash in the cache key, and an unknown shell folds nothing. */
+export type CommandShell = 'ps' | 'cmd' | 'posix'
+
 /** Normalize a command string into a stable cache-key form: collapse whitespace runs to a single space, convert backslashes to forward slashes, strip a leading `./` and a trailing `/` from path-like tokens. Quote-aware: whitespace-collapsing and backslash normalization are only applied to characters outside a single- or double-quoted span, tracked character-by-character (same approach as `isInsideStringLiteral` in text_commands.ts / pack.ts). Applying them inside quotes would mangle quoted argument content -- e.g. `echo "a   b"` and `echo "a b"` are genuinely different commands but would otherwise collapse to the same normalized string, and a quoted regex containing a literal backslash would have it silently rewritten to a slash -- both causing distinct commands to collide on the same cache key. */
-export function normalizeCommandForCacheKey(cmd: string): string {
+export function normalizeCommandForCacheKey(cmd: string, shell?: CommandShell): string {
   const trimmed = cmd.trim()
   const tokens: string[] = []
   let current = ''
@@ -262,7 +290,7 @@ export function normalizeCommandForCacheKey(cmd: string): string {
       flush()
       continue
     }
-    current += ch === '\\' ? '/' : ch
+    current += ch === '\\' && (shell === 'ps' || shell === 'cmd') ? '/' : ch
   }
   flush()
 
@@ -283,7 +311,7 @@ export function normalizeCommandForCacheKey(cmd: string): string {
 
 /** Return the stable hash for a command: 16-hex-char SHA-256 prefix of the normalized command with cwd scoping. The async {@link commandHash} below is the long-standing public name and stays; this is the same body, exposed synchronously for callers that must finish the write before their (very short-lived) hook process exits. Every fingerprint helper it reaches for is already a `*Sync` one, so nothing is lost by dropping the promise. */
 export function commandHashSync(command: string, cwd: string | null = null, gitState: () => string | null = () => (cwd ? gitStateFingerprintSync(gitRunDirOf(command, cwd)) : null)): string {
-  const normalized = normalizeCommandForCacheKey(command)
+  const normalized = normalizeCommandForCacheKey(command, requestShell.getStore())
   let key = cwd ? `${normalizePath(cwd)}\x00${normalized}` : normalized
 
   if (cwd && isGitMutableCommand(command)) {
@@ -292,11 +320,8 @@ export function commandHashSync(command: string, cwd: string | null = null, gitS
   }
 
   if (cwd && isDirListingCommand(command)) {
-    const target = extractFirstPathArg(command, cwd, cwd)
-    if (target) {
-      const fp = dirStateFingerprintSync(target)
-      if (fp) key = `${key}\x00dir:${fp}`
-    }
+    const fp = listingFingerprint(command, cwd)
+    if (fp) key = `${key}\x00dir:${fp}`
   }
 
   if (isDepListCommand(command)) {
@@ -343,11 +368,8 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
   }
 
   if (cwd && isDirListingCommand(command)) {
-    const target = extractFirstPathArg(command, cwd, cwd)
-    if (target) {
-      const fp = dirStateFingerprintSync(target)
-      if (fp) fingerprints.dir = fp
-    }
+    const fp = listingFingerprint(command, cwd)
+    if (fp) fingerprints.dir = fp
   }
 
   if (isDepListCommand(command) || (cwd && (isNpmInstallCommand(command) || isNpmAuditCommand(command) || isNpmOutdatedCommand(command)))) {
@@ -356,11 +378,8 @@ export function computeBashFingerprints(command: string, cwd: string | null, git
   }
 
   if (cwd && isCatCommand(command)) {
-    const target = extractFirstPathArg(command, cwd, null)
-    if (target) {
-      const fp = fileStateFingerprintSync(target)
-      if (fp) fingerprints.file = fp
-    }
+    const fp = operandsFingerprint(commandOperands(command), cwd, fileStateFingerprintSync)
+    if (fp) fingerprints.file = fp
   }
 
   return Object.keys(fingerprints).length > 0 ? fingerprints : undefined
@@ -372,13 +391,13 @@ export function isBashEntryStale(entry: BashOutputEntry, command: string, cwd: s
   if (!stored) return dependsOnSourceState(command)
   const current = computeBashFingerprints(command, cwd)
   if (stored.git !== undefined && (stored.git === GIT_STATE_UNKNOWN || stored.git !== current?.git)) return true
-  if (stored.dir !== undefined && stored.dir !== current?.dir) return true
+  if (stored.dir !== undefined && (stored.dir === OPERAND_STATE_UNKNOWN || stored.dir !== current?.dir)) return true
   if (stored.lockfile !== undefined && stored.lockfile !== current?.lockfile) return true
-  if (stored.file !== undefined && stored.file !== current?.file) return true
+  if (stored.file !== undefined && (stored.file === OPERAND_STATE_UNKNOWN || stored.file !== current?.file)) return true
   return false
 }
 
-/** Split a command string into argv-like tokens, quote-aware: whitespace inside a single- or double-quoted span does not split a token, and the surrounding quote characters are stripped from the result. Used by {@link extractFirstPathArg} so a quoted path with a space (e.g. `cat "release notes.txt"`) resolves to the real path instead of a garbage partial token like `"release`. */
+/** Split a command string into argv-like tokens, quote-aware: whitespace inside a single- or double-quoted span does not split a token, and the surrounding quote characters are stripped from the result. Used by {@link commandOperands} so a quoted path with a space (e.g. `cat "release notes.txt"`) resolves to the real path instead of a garbage partial token like `"release`. */
 function tokenizeShellArgs(cmd: string): string[] {
   const trimmed = cmd.trim()
   const tokens: string[] = []
@@ -416,19 +435,48 @@ function tokenizeShellArgs(cmd: string): string[] {
   return tokens
 }
 
-/** First non-flag argument of `cmd`, resolved against `cwd`. `fallback` is returned when no such argument exists -- `ls`'s implicit target is the cwd itself, while `cat` with no file argument reads stdin and has no sensible default target. */
-function extractFirstPathArg(cmd: string, cwd: string, fallback: string | null): string | null {
-  const tokens = tokenizeShellArgs(cmd)
-  for (let i = 1; i < tokens.length; i++) {
-    const token = tokens[i]!
-    if (!token.startsWith('-')) {
-      if (!token.startsWith('/')) {
-        return resolve(cwd, token)
-      }
-      return token
-    }
+/** The fingerprint of an operand set no single path stands for: nothing proves it fresh, so a recall that meets it is stale. */
+const OPERAND_STATE_UNKNOWN = 'unknown'
+
+/** The non-flag words after the command word, up to the first shell operator. */
+function commandOperands(cmd: string): string[] {
+  const out: string[] = []
+  for (const token of tokenizeShellArgs(cmd).slice(1)) {
+    if (/^[|&;<>]|^[0-9]*>/.test(token)) break
+    if (!token.startsWith('-')) out.push(token)
   }
-  return fallback
+  return out
+}
+
+/** The path an operand names for a POSIX shell (home folder, a Git Bash drive spelling), or null when a variable, substitution, glob or another user's home keeps it from being read off the text. */
+function resolveOperand(token: string, cwd: string): string | null {
+  const home = /^(?:~|\$HOME|\$\{HOME\})(?=[\\/]|$)/.exec(token)
+  const rest = home ? token.slice(home[0].length) : token
+  if (/[$`*?[{]/.test(rest) || (!home && rest.startsWith('~'))) return null
+  if (home) return resolve(os.homedir() + rest)
+  const drive = process.platform === 'win32' ? /^\/([a-zA-Z])(?=\/|$)/.exec(rest) : null
+  return resolve(cwd, drive ? `${drive[1]!.toUpperCase()}:${rest.slice(2)}` : rest)
+}
+
+/** One fingerprint over every operand, or the unknown marker when any one has none. `read` fingerprints one resolved path. */
+function operandsFingerprint(operands: string[], cwd: string, read: (path: string) => string | null): string | null {
+  if (operands.length === 0) return null
+  const parts: string[] = []
+  for (const operand of operands) {
+    const path = resolveOperand(operand, cwd)
+    const fp = path === null ? null : read(path)
+    if (fp === null) return OPERAND_STATE_UNKNOWN
+    parts.push(fp)
+  }
+  return parts.length === 1 ? parts[0]! : shortFingerprint(parts.join('\x00'))
+}
+
+/** The fingerprint of what a listing command lists: every folder operand, or `cwd` with none, by entry names, or by size and time too when the listing shows them (any `ls` flag, and the other listers). */
+function listingFingerprint(cmd: string, cwd: string): string | null {
+  const tokens = tokenizeShellArgs(cmd)
+  const detailed = !/^ls$/i.test(tokens[0] ?? '') || tokens.slice(1).some((t) => t.startsWith('-'))
+  const operands = commandOperands(cmd)
+  return operandsFingerprint(operands.length > 0 ? operands : ['.'], cwd, (path) => (statSync(path, { throwIfNoEntry: false })?.isFile() ? fileStateFingerprintSync(path) : dirStateFingerprintSync(path, detailed)))
 }
 
 /** A line that looks like it reports a problem: generic error/failure/warning marker, not tied to any specific test-runner or linter's output format. */

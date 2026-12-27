@@ -238,10 +238,12 @@ function powershellDirChangeBody(segment: string): string | null {
 }
 
 /** `cmd` with each `bash -c '<script>'` segment (see {@link posixWrapperBody}) and each `pwsh -Command "<script>"` segment that changes directory (see {@link powershellDirChangeBody}) replaced by its script, repeated up to {@link MAX_WRAPPER_DEPTH} levels, so the script is read as the bare command would be: its `sed -i` names its file, a `cd` inside it moves what follows. Segments join with `;`, which the analysis treats like any other separator. A command with no such wrapper comes back unchanged. */
-function inlineWrappedShellScripts(cmd: string): string {
+type ShellKind = 'posix' | 'powershell'
+
+function inlineWrappedShellScripts(cmd: string, shell: ShellKind = 'posix'): string {
   let current = cmd
   for (let depth = 0; depth < MAX_WRAPPER_DEPTH; depth++) {
-    const segments = splitShellSegments(current)
+    const segments = splitShellSegments(current, shell)
     const bodies = segments.map((segment) => posixWrapperBody(segment) ?? powershellDirChangeBody(segment))
     if (bodies.every((body) => body === null)) return current
     current = segments.map((segment, i) => bodies[i] ?? segment).join(' ; ')
@@ -291,13 +293,13 @@ function valueSegment(segment: string): string | null {
 }
 
 /** The segments to judge for `segment`: a `-Command` wrapper stands for the segments of its body, and a script block's own segments are judged beside the segment holding it (an assignment by its right-hand side, a bare variable expression not at all). `opaque` is set when the nesting ran past {@link MAX_WRAPPER_DEPTH}. */
-function judgedSegments(segment: string, depth = 0): { segments: string[]; opaque: boolean } {
+function judgedSegments(segment: string, depth = 0, shell: ShellKind = 'posix'): { segments: string[]; opaque: boolean } {
   const body = wrapperBody(segment)
   if (body !== null) {
     if (depth >= MAX_WRAPPER_DEPTH) return { segments: [], opaque: true }
     const out = { segments: [] as string[], opaque: false }
-    for (const inner of splitShellSegments(body)) {
-      const sub = judgedSegments(inner, depth + 1)
+    for (const inner of splitShellSegments(body, shell)) {
+      const sub = judgedSegments(inner, depth + 1, shell)
       out.segments.push(...sub.segments)
       out.opaque ||= sub.opaque
     }
@@ -305,7 +307,7 @@ function judgedSegments(segment: string, depth = 0): { segments: string[]; opaqu
   }
   const segments = [segment]
   for (const block of scriptBlocks(segment)) {
-    for (const inner of splitShellSegments(block)) {
+    for (const inner of splitShellSegments(block, shell)) {
       const value = valueSegment(inner)
       if (value !== null) segments.push(value)
     }
@@ -514,14 +516,14 @@ function reconcileAlreadyPending(projectDir: string): boolean {
 }
 
 /** Queue what a shell command wrote: each file its PowerShell write cmdlets and .NET writers name goes to `enqueue` (`written` to reindex, `removed` for a file that is gone), and a segment that may have written files it does not name asks the worker to reconcile `runDir`'s project, once while that request is pending. `handled` holds the segments another extractor already named files for, or that are token-goat's own command, which queues its own writes. */
-export function enqueueShellWrites(cmd: string, runDir: string, handled: ReadonlySet<string>, enqueue: { written: (absPath: string) => void; removed: (absPath: string) => void }): string[] {
+export function enqueueShellWrites(cmd: string, runDir: string, handled: ReadonlySet<string>, enqueue: { written: (absPath: string) => void; removed: (absPath: string) => void }, shell: ShellKind = 'posix'): string[] {
   const written = new Set<string>()
   const aimedRepos = new Set<string>()
   const removed = new Set<string>()
   let unnamed = false
   const judged: string[] = []
-  for (const top of splitShellSegments(cmd)) {
-    const expanded = judgedSegments(top)
+  for (const top of splitShellSegments(cmd, shell)) {
+    const expanded = judgedSegments(top, 0, shell)
     if (expanded.opaque) unnamed = true
     judged.push(...expanded.segments)
   }
@@ -1021,8 +1023,8 @@ const DIR_CHANGE_HEADS: ReadonlySet<string> = new Set(['cd', 'chdir', 'sl', 'pus
 const DIR_CHANGE_RE = new RegExp(`(?:^|[\\s(){}&|;"'\`])(?:${[...DIR_CHANGE_HEADS].join('|')})(?=[\\s;|&(){}"'\`]|$)`, 'i')
 
 /** Split `cmd` where its text stops resolving against the run directory: at the first top-level segment holding a directory change, since the leading `cd` was consumed before the text got here. Returns the text before that segment, and from it on. */
-function splitAtDirChange(cmd: string): { head: string; tail: string } {
-  const tops = splitShellSegments(cmd)
+function splitAtDirChange(cmd: string, shell: ShellKind = 'posix'): { head: string; tail: string } {
+  const tops = splitShellSegments(cmd, shell)
   const k = tops.findIndex((segment) => DIR_CHANGE_RE.test(segment))
   if (k < 0) return { head: cmd, tail: '' }
   let at = 0
@@ -1037,15 +1039,15 @@ function segmentMayChangeFiles(segment: string): boolean {
 }
 
 /** True when the text after a directory change may change a file. A directory-change segment is no write itself, but its redirect or substitution can create one (`cd sub 2> a.txt`), so it is checked for those. */
-function tailMayChangeFiles(tail: string): boolean {
-  return splitShellSegments(tail).some((segment) => (DIR_CHANGE_HEADS.has(headOf(psTokens(segment))) ? redirectsMayWrite(segment) : segmentMayChangeFiles(segment)))
+function tailMayChangeFiles(tail: string, shell: ShellKind = 'posix'): boolean {
+  return splitShellSegments(tail, shell).some((segment) => (DIR_CHANGE_HEADS.has(headOf(psTokens(segment))) ? redirectsMayWrite(segment) : segmentMayChangeFiles(segment)))
 }
 
 /** The directories to reconcile for the text after a directory change: `runDir` and `startDir`, each directory a concrete `cd`, `pushd`, `Set-Location` or `sl` in it moves to (resolved from the one before), and each repository a `git` segment in it names, resolved from the directory the shell is then in. A target the text cannot resolve (`-`, `~`, a variable) moves nothing here, which `runDir` and `startDir` already cover as far as they go. */
-function tailReconcileDirs(tail: string, runDir: string, startDir: string): string[] {
+function tailReconcileDirs(tail: string, runDir: string, startDir: string, shell: ShellKind = 'posix'): string[] {
   const dirs = [runDir, startDir]
   let dir = path.resolve(runDir)
-  for (const segment of splitShellSegments(tail)) {
+  for (const segment of splitShellSegments(tail, shell)) {
     const tokens = psTokens(segment)
     if (DIR_CHANGE_HEADS.has(headOf(tokens))) {
       const target = tokens.slice(1).find((t) => !t.startsWith('-'))
@@ -1198,14 +1200,14 @@ export function requestReconcileOnce(dir: string): void {
 }
 
 /** Request the reconciles a head-moving git command needs, one per repository root, and report whether the reflog diff of `runDir` may run. Each segment that ran in `runDir` with a known target is the narrow case the diff lists (unless {@link reflogDiffMisses}); any other segment reconciles every repository it can change. A segment after a directory change ran wherever the cd left the shell, so `runDir` and `startDir` both reconcile. Returns false when no segment ran in `runDir` as a narrow head move. */
-export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string): Promise<boolean> {
-  const { head, tail } = splitAtDirChange(cmd)
+export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string, shell: 'posix' | 'powershell' = 'posix'): Promise<boolean> {
+  const { head, tail } = splitAtDirChange(cmd, shell)
   const base = path.resolve(runDir)
   const dirs = new Set<string>()
-  if (headMovingSegments(cmd).length >= 2) dirs.add(runDir)
+  if (headMovingSegments(cmd, shell).length >= 2) dirs.add(runDir)
   let narrow = 0
   let exact = true
-  for (const segment of headMovingSegments(head)) {
+  for (const segment of headMovingSegments(head, shell)) {
     const target = gitRunTarget(segment, runDir)
     const isNarrow = !target.known || (target.repos.length === 1 && target.repos[0] === base)
     if (!isNarrow) {
@@ -1219,7 +1221,7 @@ export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: 
       dirs.add(runDir)
     }
   }
-  if (headMovingSegments(tail).length > 0) for (const dir of tailReconcileDirs(tail, runDir, startDir)) dirs.add(dir)
+  if (headMovingSegments(tail, shell).length > 0) for (const dir of tailReconcileDirs(tail, runDir, startDir, shell)) dirs.add(dir)
   const roots = new Set<string>()
   for (const dir of dirs) roots.add(await reconcileRootOf(dir, runDir))
   for (const root of roots) requestReconcileOnce(root)
@@ -1227,14 +1229,14 @@ export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: 
 }
 
 /** Enqueue every file rewritten by a working-tree mutation that does NOT move HEAD, so the index does not silently keep serving pre-mutation symbols. The sibling {@link isHeadMovingGitCommand} block covers the reflog-diffable git commands. This covers the rest: `git restore` and `git stash pop|apply` (git, but HEAD never moves, so no reflog base exists) and the plain shell in-place writes that never touch git at all -- `sed -i`, `>`/`>>` redirection, `tee`, `git apply`, `patch`, `prettier --write`, `eslint --fix`. None of these go through Claude Code's Edit tool, so none of them reached `queue/dirty.txt` before. `exitCode` is the command's exit status when the harness reports one, and a non-zero one drops the named files (a failed `sed -i` or `git restore` changed nothing) but keeps the shell-write pass and the sweeps. Paths that ARE on the command line are taken from it; the rest fall back to the working-tree status sweep rather than a second guessing mechanism. Every path resolves against `runDir`, the directory the command ran in, which a stripped `cd sub && ...` prefix moves: there `sed -i ... f`, a redirect into `f` and `git restore f` all name `sub/f`, and resolved from anywhere else each names a file that is not on disk and silently enqueues nothing. */
-export async function enqueueNonHeadMovingRewrites(command: string, scope: WriteScope, exitCode?: number | null): Promise<void> {
-  const cmd = inlineWrappedShellScripts(command)
+export async function enqueueNonHeadMovingRewrites(command: string, scope: WriteScope, exitCode?: number | null, shell: ShellKind = 'posix'): Promise<void> {
+  const cmd = inlineWrappedShellScripts(command, shell)
   if (!scope.cdTrusted) {
-    if (splitShellSegments(cmd).some((segment) => segmentMayChangeFiles(segment)) && !reconcileAlreadyPending(scope.startDir)) requestReconcileSafe(scope.startDir)
+    if (splitShellSegments(cmd, shell).some((segment) => segmentMayChangeFiles(segment)) && !reconcileAlreadyPending(scope.startDir)) requestReconcileSafe(scope.startDir)
     return
   }
   const { runDir } = scope
-  const { head, tail } = splitAtDirChange(cmd)
+  const { head, tail } = splitAtDirChange(cmd, shell)
   const atRunDir = (f: string): string => resolveIndexPath(f, runDir)
   const paths: string[] = []
   // Each directory whose working tree needs a status sweep: the run directory for a patch or formatter, or wherever `git -C` pointed a stash.
@@ -1245,8 +1247,8 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
   const reconcileDirs = new Set<string>()
   const failed = Boolean(exitCode)
   // The head-moving block ran on the command as typed, so a head move found only inside a `bash -c` script was never given its reflog diff and is left to the reconcile.
-  const headMovers = new Set(headMovingSegments(command))
-  for (const segment of splitShellSegments(head)) {
+  const headMovers = new Set(headMovingSegments(command, shell))
+  for (const segment of splitShellSegments(head, shell)) {
     const target = gitRunTarget(segment, runDir)
     let swept = false
     if (PATCH_APPLY_SEGMENT_RE.test(segment) && !PATCH_APPLY_INSPECT_ONLY_RE.test(segment)) { sweepDirs.add(runDir); swept = true }
@@ -1280,8 +1282,8 @@ export async function enqueueNonHeadMovingRewrites(command: string, scope: Write
     if (swept || namesEveryFile || tokenGoatInvocation(segment) !== null || (isHeadMovingGitCommand(segment) && headMovers.has(segment))) handled.add(segment)
   }
   // Loaded on use: the hook entry's eager set is size-guarded (tests/guards/dist_chunks_deduped.test.ts), and this pass is the part of it that grows with the shells it knows.
-  if (tailMayChangeFiles(tail)) for (const dir of tailReconcileDirs(tail, runDir, scope.startDir)) reconcileDirs.add(dir)
-  for (const repo of enqueueShellWrites(head, runDir, handled, { written: enqueueRewrittenPath, removed: enqueueSweptPath })) reconcileDirs.add(repo)
+  if (tailMayChangeFiles(tail, shell)) for (const dir of tailReconcileDirs(tail, runDir, scope.startDir, shell)) reconcileDirs.add(dir)
+  for (const repo of enqueueShellWrites(head, runDir, handled, { written: enqueueRewrittenPath, removed: enqueueSweptPath }, shell)) reconcileDirs.add(repo)
   const reconcileRoots = new Set<string>()
   for (const dir of reconcileDirs) reconcileRoots.add(await reconcileRootOf(dir, runDir))
   for (const root of reconcileRoots) requestReconcileOnce(root)

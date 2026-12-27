@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { HookEvent } from './hook_registry.js';
-import { registerHook } from './hook_registry.js';
+import { registerHook, sessionStateKey } from './hook_registry.js';
 import { readDenial } from './read_deny.js';
 import type { HookOutput } from './types.js';
 import { passOutput, denyOutput, getToolName, getToolInput, getCwd, extractToolResponseField, BODY_FIRST_TOOL_RESPONSE_KEYS } from './hooks_common.js';
@@ -118,8 +118,8 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
       return passOutput();
     }
 
-    // Skill already loaded earlier this session: its body is cached and recallable, so re-loading just re-injects the whole thing. Deny and point at the cheaper compact recall instead.
-    if (await hasSessionOutput(event.sessionId, skillName)) {
+    // Skill already loaded earlier this session: its body is cached and recallable, so re-loading just re-injects the whole thing. Deny and point at the cheaper compact recall instead. A subagent starts with an empty conversation, so a body its parent loaded is no reason to refuse its own first load: the key carries the agent id where the host sends one.
+    if (await hasSessionOutput(sessionStateKey(event), skillName)) {
       // The blocked re-load's body never reaches the model -- this is the same shape as read_count_deny's blocked re-read, so credit it the same way: the cached body's real byte size (sessionOutputBodyBytes), capped at PER_FILE_COUNTERFACTUAL_CEILING because the counterfactual being priced is "the load that didn't happen", and that load would itself have been truncated past this ceiling (see PER_FILE_COUNTERFACTUAL_CEILING). No sibling stat credits these same bytes: skill_load (postSkillHandler) is event-only (0 bytes) and only fires on an actual load, which this deny prevents.
       const resolvedPath = await harnessSkillPath(event, skillName);
       const reloadCwd = getCwd(event);
@@ -127,11 +127,11 @@ export async function preSkillHandler(event: HookEvent): Promise<HookOutput> {
       const reloadDenied = resolvedPath !== null && readDenial(resolvedPath, reloadCtx) !== null;
       // A denied skill file is never opened for a heading, so its hint carries the placeholder.
       const reloadPath = reloadDenied ? null : resolvedPath;
-      const cachedBytes = await sessionOutputBodyBytes(event.sessionId, skillName);
+      const cachedBytes = await sessionOutputBodyBytes(sessionStateKey(event), skillName);
       const denyCredit = cachedBytes !== null ? Math.min(cachedBytes, PER_FILE_COUNTERFACTUAL_CEILING) : 0;
       recordStat('session_hint', denyCredit, savedTokensFromBytes(denyCredit), undefined, 'skill-reload-deny');
       // A recall command is named only when it would print this loaded skill: with another project's skill of the same name in reach, the command answers with the wrong text.
-      if (!(await skillRecallPrintsLoaded(event.sessionId, skillName, reloadCwd ?? null))) {
+      if (!(await skillRecallPrintsLoaded(sessionStateKey(event), skillName, reloadCwd ?? null))) {
         return denyOutput(skillSubject + ' was already loaded this session, so its text is already in the conversation; it is not loaded again.');
       }
       return denyOutput(
@@ -241,7 +241,7 @@ export async function postSkillHandler(event: HookEvent): Promise<HookOutput> {
     }
 
     // Persist the loaded body under the real skill name (toolInput.skill), so skill-compact/skill-body/skill-list can recall it after compaction. Keyed by skill name + content hash; storeOutput dedups identical bodies across sessions. sourcePath points at the on-disk install when present, so getSkillFilePath resolves it without the disk-scan fallback.
-    await storeOutput(event.sessionId, skillName, body, sourcePath ? { sourcePath } : undefined);
+    await storeOutput(sessionStateKey(event), skillName, body, sourcePath ? { sourcePath } : undefined);
     // Increment hit count for skill recall tracking.
     await incrementSkillHit(skillName);
     // Stamp this (re)load's CLI version/command set as the session's drift baseline -- see skill_version_drift.ts. No-op unless skillName is 'token-goat' itself.

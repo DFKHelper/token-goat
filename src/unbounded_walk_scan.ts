@@ -179,8 +179,8 @@ function substitutions(text: string): string[] {
   return out
 }
 
-/** Split into statements of words; `posix` decodes backslash escapes, else literal (Windows paths). */
-export function scan(command: string, posix: boolean, psEscape: boolean): { segments: Segment[]; open: boolean } {
+/** Split into statements of words; `posix` decodes backslash escapes, else literal (Windows paths); `escapedQuote` keeps `\"` inside double quotes escaped in the literal reading too (any shell but PowerShell). */
+export function scan(command: string, posix: boolean, psEscape: boolean, escapedQuote = false): { segments: Segment[]; open: boolean } {
   const segments: Segment[] = []
   const owners: Segment[] = []
   let subs: string[] = []
@@ -240,6 +240,11 @@ export function scan(command: string, posix: boolean, psEscape: boolean): { segm
     if (quote !== null) {
       if (psEscape && quote === '"' && ch === '`' && i + 1 < command.length) {
         text += command[++i]!
+        continue
+      }
+      if (escapedQuote && !posix && quote === '"' && ch === '\\' && command[i + 1] === '"') {
+        text += '"'
+        i++
         continue
       }
       if (posix && ch === '\\' && i + 1 < command.length

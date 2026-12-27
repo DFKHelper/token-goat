@@ -88,6 +88,36 @@ describe('GrepFilter compression', () => {
     }
   })
 
+  // HAND-DERIVED: match lines whose text holds a colon after a dotted word (`Release v1.2: shipped`) have the `name.ext:` shape of a file prefix; a sentence is not a file name.
+  const sentences = (n: number): string[] => Array.from({ length: n }, (_, i) => `Release v1.${i}: shipped to the users`)
+
+  it('counts no files from the text when the search names one file', () => {
+    const out = compress(f, sentences(40).join('\n'), ['grep', 'Release', 'notes.txt'])
+    expect(out).toContain('grep: 40 matches across 1 file')
+    expect(out).toContain('  notes.txt: 40 matches')
+    expect(out).not.toContain('v1.')
+    expect(out).not.toContain('unattributed')
+  })
+
+  it('counts only paths among the operands from several, and sets the sentences aside', () => {
+    const real = [...Array.from({ length: 20 }, (_, i) => `a.txt:${i + 1}:Release ok`), ...Array.from({ length: 5 }, (_, i) => `b.txt:${i + 1}:Release ok`)]
+    const out = compress(f, [...real, ...sentences(15)].join('\n'), ['grep', '-n', 'Release', 'a.txt', 'b.txt'])
+    expect(out).toContain('across 2 files')
+    expect(out).toContain('  a.txt: 20 matches')
+    expect(out).toContain('  b.txt: 5 matches')
+    expect(out).toContain('(unattributed lines: 15)')
+    expect(out).not.toContain('v1.')
+  })
+
+  it('counts only paths below a folder operand', () => {
+    const real = [...Array.from({ length: 25 }, (_, i) => `src/a.ts:${i + 1}:Release ok`), ...Array.from({ length: 4 }, (_, i) => `src/sub/b.ts:${i + 1}:Release ok`)]
+    const out = compress(f, [...real, ...sentences(10)].join('\n'), ['grep', '-rn', 'Release', 'src'])
+    expect(out).toContain('across 2 files')
+    expect(out).toContain('  src/a.ts: 25 matches')
+    expect(out).toContain('  src/sub/b.ts: 4 matches')
+    expect(out).toContain('(unattributed lines: 10)')
+  })
+
   // HAND-DERIVED from the lane brief's flag spelling: `--json=<value>` is read as `--json`; no captured rg run.
   it('releases a --json=<value> search whole, as it does --json (the prefixed spelling fell to the summarizer)', () => {
     const out = Array.from({ length: 40 }, (_, i) =>
@@ -428,7 +458,7 @@ describe('RgFilter dispatch', () => {
 
 describe('RgFilter compression', () => {
   const f = new RgFilter()
-  const argv = ['rg', '-C', '3', 'error']
+  const argv = ['rg', '-n', '-C', '3', 'error']
 
   // CAPTURE: line shapes from `rg -n -C 1 "_RG_GROUP_THRESHOLD" src/tool_filters/shell_file.ts src/tool_filters/helpers.ts`, run in this repo on 2026-09-22 -- context as `path-LINENO-text`, matches as `path:LINENO:text`, groups divided by a bare `--`. The separator is load-bearing and was missing here: without a `--` line the filter returns its input untouched, so the old shorter-than-input assertion was satisfied by the trailing blank alone and this test passed without the compression path ever running.
   it('strips context lines when output is large with many context groups', () => {
@@ -462,10 +492,75 @@ describe('RgFilter compression', () => {
       groups.push(`src/a_${i}.ts-7-  after context line`)
       groups.push('--')
     }
-    const out = compress(f, groups.join('\n'), ['rg', '-C', '3', '-rlfoo', 'error'])
+    const out = compress(f, groups.join('\n'), ['rg', '-n', '-C', '3', '-rlfoo', 'error'])
     // The context lines are what compression removes, so their absence is the signal. A line count alone is not: releasing the input whole also drops its trailing blank and so comes in one line under it.
     expect(out).not.toContain('before context line')
     expect(out).toContain('error found here')
+  })
+})
+
+describe('RgFilter context lines only where the output carries line numbers', () => {
+  const f = new RgFilter()
+  // HAND-DERIVED: a changelog search, 9 groups of one dated heading (the match) and three body lines. Without a line-number flag the output has no number column, so `2025-01-0N Release N` is a match whose text starts with digits and a dash, the shape a numbered context line has. A piped `rg -C1` printed `path-text` / `path:text` with no numbers (CAPTURE: ripgrep 15.2.0 on this repo, 2026-12-27).
+  const plain = (): string => {
+    const out: string[] = []
+    for (let i = 1; i <= 9; i++) out.push(`2025-01-0${i} Release ${i}`, `- change ${i} a`, `- change ${i} b`, `- change ${i} c`, '--')
+    return out.join('\n')
+  }
+  // HAND-DERIVED: the same groups as `grep -n -C4` prints them, match as `N:text` and context as `N-text`
+  const numbered = (): string => {
+    const out: string[] = []
+    for (let i = 1; i <= 9; i++) out.push(`${10 * i}:2025-01-0${i} Release ${i}`, `${10 * i + 1}-- change ${i} a`, `${10 * i + 2}-- change ${i} b`, `${10 * i + 3}-- change ${i} c`, '--')
+    return out.join('\n')
+  }
+
+  it('keeps every dated heading of plain `grep -C4` output with no -n', () => {
+    const out = compress(f, plain(), ['grep', '-m', '9', '-C4', '^2025', 'CHANGELOG.md'])
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`2025-01-0${i} Release ${i}`)
+    expect(out).not.toContain('context lines suppressed')
+  })
+
+  it('keeps every dated heading of `rg -C2` output with no -n', () => {
+    const out = compress(f, plain(), ['rg', '-C2', '^2025', 'CHANGELOG.md'])
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`2025-01-0${i} Release ${i}`)
+    expect(out).not.toContain('context lines suppressed')
+  })
+
+  it.each([
+    ['grep', ['grep', '-n', '-C4', '^2025', 'CHANGELOG.md']],
+    ['a short bundle', ['grep', '-rnC4', '^2025', '.']],
+    ['a long form', ['grep', '--line-number', '--context=4', '^2025', 'CHANGELOG.md']],
+    ['rg', ['rg', '-n', '-C2', '^2025', 'CHANGELOG.md']],
+  ])('still drops the context lines of numbered %s output and keeps each match', (_name, argv) => {
+    const out = compress(f, numbered(), argv)
+    expect(out).not.toContain('change 3 a')
+    expect(out).toContain('context lines suppressed')
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`${10 * i}:2025-01-0${i} Release ${i}`)
+  })
+
+  // HAND-DERIVED: a dated log where every printed line, match or context, starts with a date, so the all-lines-numbered fallback read each one as `<digits>-`.
+  const dated = (): string => {
+    const out: string[] = []
+    for (let i = 1; i <= 9; i++) out.push(`2025-01-0${i} Release ${i}`, `2025-01-0${i} note a`, `2025-01-0${i} note b`, `2025-01-0${i} note c`, '--')
+    return out.join('\n')
+  }
+
+  it.each([
+    ['grep', ['grep', '-C2', 'Release', 'log.txt']],
+    ['rg', ['rg', '-C2', 'Release', 'log.txt']],
+  ])('keeps every all-date line of %s output when argv has no line-number flag', (_name, argv) => {
+    const out = compress(f, dated(), argv)
+    for (let i = 1; i <= 9; i++) {
+      expect(out).toContain(`2025-01-0${i} Release ${i}`)
+      expect(out).toContain(`2025-01-0${i} note a`)
+      expect(out).toContain(`2025-01-0${i} note c`)
+    }
+    expect(out).not.toContain('context lines suppressed')
+  })
+
+  it('treats -N after -n as no line numbers', () => {
+    const out = compress(f, plain(), ['rg', '-n', '-N', '-C2', '^2025', 'CHANGELOG.md'])
+    for (let i = 1; i <= 9; i++) expect(out).toContain(`2025-01-0${i} Release ${i}`)
   })
 })
 
@@ -500,6 +595,18 @@ describe('LsFilter compression', () => {
 
   it('returns empty output for empty stdout', () => {
     expect(compress(f, '', argv)).toBe('')
+  })
+
+  // HAND-DERIVED: `ls -lR` prints each folder as `<path>:` above its own `total` and entries. A header was refused when its first letter was one of the long-format type letters (d, l, c, b, p, s) or when it held a space, so those folders' headers were read as entries and dropped past the cap.
+  it.each(['docs:', 'lib:', 'drwx-notes:', 'my docs:', 'src:', 'bin:', './my docs:'])('keeps the folder header %s of a recursive listing as a header', (header) => {
+    const section = (tag: string) => [`total 64`, ...Array.from({ length: 14 }, (_, i) => `-rw-r--r-- 1 u g 100 Jan 1 ${tag}${i}.ts`)]
+    const lines = ['.:', ...section('top'), '', header, ...section('inner')]
+    const out = compress(f, lines.join('\n'), ['ls', '-lR'])
+    expect(out.split('\n')).toContain(header)
+    expect(out).toContain('inner0.ts')
+    expect(out).toContain('top0.ts')
+    // The long-format entry rows still count as entries, not headers: each section is capped on its own.
+    expect(out.match(/more entries/g)?.length).toBe(2)
   })
 
   it('keeps an ls error line verbatim when the listing runs past the entry cap', () => {

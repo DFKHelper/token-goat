@@ -61,10 +61,15 @@ const loadPuppeteer = createLazyModuleLoader(
   'screenshot disabled (puppeteer-core unavailable)',
 )
 
-/** Playwright's own Chrome-for-Testing cache directory name changed across versions (`chrome-win` on older installs, `chrome-win64` on current ones) -- probe both. */
-const PLAYWRIGHT_CHROME_SUBDIRS = ['chrome-win64', 'chrome-win']
+/** Folder and file names under `chromium-<revision>` per platform, read off playwright-core 1.61.0-alpha lib/coreBundle.js EXECUTABLE_PATHS.chromium (win-x64, linux-x64, linux-arm64, mac-x64, mac-arm64). The Windows `chrome-win` folder is from older installs, `chrome-win64` is the current one -- probe both. */
+const MAC_CHROME = ['Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing']
+const PLAYWRIGHT_CHROME_PATHS: Partial<Record<NodeJS.Platform, string[][]>> = {
+  win32: [['chrome-win64', 'chrome.exe'], ['chrome-win', 'chrome.exe']],
+  darwin: [['chrome-mac-arm64', ...MAC_CHROME], ['chrome-mac-x64', ...MAC_CHROME]],
+  linux: [['chrome-linux64', 'chrome'], ['chrome-linux', 'chrome']],
+}
 
-function findPlaywrightChromium(msPlaywrightDir: string): string[] {
+function findPlaywrightChromium(msPlaywrightDir: string, platform: NodeJS.Platform): string[] {
   let entries: string[]
   try {
     entries = fs.readdirSync(msPlaywrightDir)
@@ -78,50 +83,54 @@ function findPlaywrightChromium(msPlaywrightDir: string): string[] {
 
   const candidates: string[] = []
   for (const m of versioned) {
-    for (const sub of PLAYWRIGHT_CHROME_SUBDIRS) {
-      candidates.push(path.join(msPlaywrightDir, m[0], sub, 'chrome.exe'))
+    for (const parts of PLAYWRIGHT_CHROME_PATHS[platform] ?? PLAYWRIGHT_CHROME_PATHS.linux ?? []) {
+      candidates.push(path.join(msPlaywrightDir, m[0], ...parts))
     }
   }
   return candidates
 }
 
-function platformCandidatePaths(): string[] {
-  if (process.platform === 'win32') {
+/** The places a browser may be found on `platform`, with `env` as that platform's environment. Both are injectable so a row can run each platform's rules on any host. */
+export function browserCandidatePaths(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (platform === 'win32') {
     const candidates: string[] = []
-    const programFiles = process.env['PROGRAMFILES']
-    const programFilesX86 = process.env['PROGRAMFILES(X86)']
-    const localAppData = process.env['LOCALAPPDATA']
+    const programFiles = env['PROGRAMFILES']
+    const programFilesX86 = env['PROGRAMFILES(X86)']
+    const localAppData = env['LOCALAPPDATA']
     if (programFiles) candidates.push(path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'))
     if (programFilesX86) candidates.push(path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'))
     if (localAppData) {
       candidates.push(path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'))
-      candidates.push(...findPlaywrightChromium(path.join(localAppData, 'ms-playwright')))
+      candidates.push(...findPlaywrightChromium(path.join(localAppData, 'ms-playwright'), platform))
     }
     return candidates
   }
-  if (process.platform === 'darwin') {
-    const home = process.env['HOME']
+  const home = env['HOME']
+  if (platform === 'darwin') {
     const candidates = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-    if (home) candidates.push(...findPlaywrightChromium(path.join(home, 'Library', 'Caches', 'ms-playwright')))
+    if (home) candidates.push(...findPlaywrightChromium(path.join(home, 'Library', 'Caches', 'ms-playwright'), platform))
     return candidates
   }
-  const home = process.env['HOME']
   const candidates = ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/usr/bin/chromium']
-  if (home) candidates.push(...findPlaywrightChromium(path.join(home, '.cache', 'ms-playwright')))
+  const cacheRoot = env['XDG_CACHE_HOME'] || (home ? path.join(home, '.cache') : undefined)
+  if (cacheRoot) candidates.push(...findPlaywrightChromium(path.join(cacheRoot, 'ms-playwright'), platform))
   return candidates
 }
 
-/** Resolves a browser executable: explicit param > config `screenshot.chrome_path` > `TOKEN_GOAT_CHROME_PATH` env > common per-platform install/Playwright-cache locations. */
+/** Resolves a browser executable: explicit param > config `screenshot.chrome_path` > `TOKEN_GOAT_CHROME_PATH` env > common per-platform install/Playwright-cache locations. A path the user named that does not exist throws, naming the path and where it was set: starting another browser than the one named would drive the wrong one. */
 export function resolveBrowserExecutablePath(explicit?: string): string | null {
-  if (explicit && fs.existsSync(explicit)) return explicit
+  const named: Array<[string | undefined, string]> = [
+    [explicit, '--executable-path'],
+    [loadConfig().screenshot.chrome_path, 'screenshot.chrome_path'],
+    [process.env['TOKEN_GOAT_CHROME_PATH'], 'TOKEN_GOAT_CHROME_PATH'],
+  ]
+  for (const [value, source] of named) {
+    if (!value) continue
+    if (fs.existsSync(value)) return value
+    throw new Error(`The Chrome/Chromium executable ${value} (set by ${source}) does not exist; fix that setting or remove it to let token-goat look for a browser.`)
+  }
 
-  const cfgPath = loadConfig().screenshot.chrome_path
-  if (cfgPath && fs.existsSync(cfgPath)) return cfgPath
-
-  const envPath = process.env['TOKEN_GOAT_CHROME_PATH']
-  if (envPath && fs.existsSync(envPath)) return envPath
-
-  for (const candidate of platformCandidatePaths()) {
+  for (const candidate of browserCandidatePaths()) {
     if (fs.existsSync(candidate)) return candidate
   }
   return null
@@ -364,17 +373,90 @@ function createPeerCheck(ctx: CaptureContext, mainFrame: unknown): PeerCheck {
   }
 }
 
-/** Runs inside the page (a copy of its source is sent to Chrome), so it uses only browser globals. Removes `navigator.serviceWorker` and makes `new WebSocket` throw. */
-function withdrawUninterceptedEgress(): void {
+/** Runs inside the page and every frame (a copy of its source is sent to Chrome), so it uses only browser globals. Replaces `WebSocket`, `Worker` and `SharedWorker` with stubs that open nothing and report a failed connection in a later task, and makes `navigator.serviceWorker.register` reject, so a page script that uses them keeps running. */
+export function withdrawUninterceptedEgress(): void {
+  const message = 'refused while screenshot.block_private_targets is on'
+  const later = (fn: () => void): void => {
+    setTimeout(fn, 0)
+  }
+  const plainEvent = (type: string, extra: Record<string, unknown>): Event => {
+    const make = (): Event => (extra['code'] !== undefined && typeof CloseEvent === 'function' ? new CloseEvent(type, extra) : new Event(type))
+    const event = make()
+    for (const key of Object.keys(extra)) if (!(key in event)) Object.defineProperty(event, key, { value: extra[key] })
+    return event
+  }
+  const fire = (target: EventTarget & Record<string, unknown>, type: string, extra: Record<string, unknown>): void => {
+    const event = plainEvent(type, extra)
+    const handler = target['on' + type]
+    if (typeof handler === 'function') (handler as (e: Event) => void).call(target, event)
+    target.dispatchEvent(event)
+  }
+  const defineStub = (name: string, value: unknown): void => {
+    try {
+      Object.defineProperty(window, name, { value, configurable: false, writable: false })
+    } catch {
+      // A non-configurable property stays; the launch-level checks still apply.
+    }
+  }
+  class WebSocketStub extends EventTarget {
+    static readonly CONNECTING = 0
+    static readonly OPEN = 1
+    static readonly CLOSING = 2
+    static readonly CLOSED = 3
+    readonly CONNECTING = 0
+    readonly OPEN = 1
+    readonly CLOSING = 2
+    readonly CLOSED = 3
+    readyState = 0
+    bufferedAmount = 0
+    extensions = ''
+    protocol = ''
+    binaryType = 'blob'
+    onopen: unknown = null
+    onerror: unknown = null
+    onclose: unknown = null
+    onmessage: unknown = null
+    readonly url: string
+    constructor(url: string | URL) {
+      super()
+      this.url = String(url)
+      later(() => {
+        this.readyState = 3
+        fire(this as unknown as EventTarget & Record<string, unknown>, 'error', {})
+        fire(this as unknown as EventTarget & Record<string, unknown>, 'close', { code: 1006, reason: '', wasClean: false })
+      })
+    }
+    send(): void {}
+    close(): void {}
+  }
+  class WorkerStub extends EventTarget {
+    onerror: unknown = null
+    onmessage: unknown = null
+    onmessageerror: unknown = null
+    readonly port = { postMessage(): void {}, start(): void {}, close(): void {}, onmessage: null }
+    constructor() {
+      super()
+      later(() => fire(this as unknown as EventTarget & Record<string, unknown>, 'error', {}))
+    }
+    postMessage(): void {}
+    terminate(): void {}
+  }
+  const refusal = (): Promise<never> => Promise.reject(new DOMException(`Service workers are ${message}`, 'SecurityError'))
+  const serviceWorker = {
+    controller: null,
+    ready: new Promise<never>(() => {}),
+    register: refusal,
+    getRegistration: (): Promise<undefined> => Promise.resolve(undefined),
+    getRegistrations: (): Promise<unknown[]> => Promise.resolve([]),
+  }
   try {
-    delete (Navigator.prototype as unknown as Record<string, unknown>)['serviceWorker']
+    Object.defineProperty(Navigator.prototype, 'serviceWorker', { get: () => serviceWorker, configurable: true })
   } catch {
     // A non-configurable property stays; the launch-level checks still apply.
   }
-  const refused = function WebSocket(): never {
-    throw new DOMException('WebSocket is refused while screenshot.block_private_targets is on', 'SecurityError')
-  }
-  Object.defineProperty(window, 'WebSocket', { value: refused, configurable: false, writable: false })
+  defineStub('WebSocket', WebSocketStub)
+  defineStub('Worker', WorkerStub)
+  defineStub('SharedWorker', WorkerStub)
 }
 
 /** One browser launch + navigation. Resolves to the captured bytes, or -- when the main frame tries to navigate to a host that is not yet pinned (a cross-host redirect) -- to that hop's URL, so the caller can validate and pin it and try again. */

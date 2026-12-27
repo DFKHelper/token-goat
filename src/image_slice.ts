@@ -61,6 +61,10 @@ export interface ImageDiffResult {
     readonly width: number
     readonly height: number
   } | null
+  /** Set only when either file has more than one frame: the diff compared the first frame of each. */
+  readonly comparedFrames?: 1
+  readonly framesA?: number
+  readonly framesB?: number
 }
 
 async function decodeImageRgba(data: Buffer, format: string | null, orientation?: number): Promise<{ width: number; height: number; data: Uint8Array }> {
@@ -215,7 +219,11 @@ export async function diffImages(
   const diffPercentage = totalPixels > 0 ? Number(((diffPixels / totalPixels) * 100).toFixed(2)) : 0
   const identical = diffPixels === 0
 
+  const framesA = probeA.pages ?? 1
+  const framesB = probeB.pages ?? 1
+  const animated = framesA > 1 || framesB > 1
   return {
+    ...(animated ? { comparedFrames: 1 as const, framesA, framesB } : {}),
     width,
     height,
     totalPixels,

@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { dataDir } from './constants.js';
+import { maskSignature } from './failures.js';
 import { atomicWriteText, ensureDirSync, withFileLock } from './util.js';
 
 const KEY_RE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -42,7 +43,7 @@ export function loadFailureSnapshot(projectHash: string, key: string): FailureSn
     const obj = parsed as { signatures?: unknown; runner?: unknown; storedAt?: unknown };
     if (!Array.isArray(obj.signatures)) return null;
     return {
-      signatures: obj.signatures.filter((s): s is string => typeof s === 'string'),
+      signatures: obj.signatures.filter((s): s is string => typeof s === 'string').map(maskSignature),
       runner: typeof obj.runner === 'string' ? obj.runner : 'unknown',
       storedAt: typeof obj.storedAt === 'number' ? obj.storedAt : 0,
     };

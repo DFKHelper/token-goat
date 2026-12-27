@@ -271,6 +271,24 @@ export const mySQLFilter = new MySQLFilter()
 const SQLITE3_ERROR_RE = /^(Error:|Parse error:|Runtime error:)/i
 const SQLITE3_SCHEMA_RE = /^(CREATE TABLE|CREATE INDEX|CREATE UNIQUE INDEX|CREATE VIEW|CREATE TRIGGER)\b/i
 
+/** Count the non-blank lines inside statements that start with a schema keyword and end on a line ending `;` before the next such start; a row that merely begins with or mentions the keyword closes no statement and counts nothing. */
+function sqlite3StatementLines(lines: string[]): number {
+  let covered = 0
+  let i = 0
+  while (i < lines.length) {
+    if (!SQLITE3_SCHEMA_RE.test(lines[i]!)) { i++; continue }
+    let j = i
+    while (j < lines.length && !lines[j]!.trimEnd().endsWith(';') && (j === i || !SQLITE3_SCHEMA_RE.test(lines[j]!))) j++
+    if (j < lines.length && lines[j]!.trimEnd().endsWith(';') && (j === i || !SQLITE3_SCHEMA_RE.test(lines[j]!))) {
+      for (let k = i; k <= j; k++) if (lines[k]!.trim()) covered++
+      i = j + 1
+    } else {
+      i = Math.max(j, i + 1)
+    }
+  }
+  return covered
+}
+
 export class Sqlite3Filter extends ToolFilter {
   readonly name = 'sqlite3'
   override readonly binaries = new Set(['sqlite3', 'duckdb'])
@@ -286,6 +304,8 @@ export class Sqlite3Filter extends ToolFilter {
     const nonEmpty = lines.filter((ln) => ln.trim())
     const schemaLines = nonEmpty.filter((ln) => SQLITE3_SCHEMA_RE.test(ln))
     if (nonEmpty.length && schemaLines.length / nonEmpty.length >= 0.5) return merged
+    // A schema whose table bodies run over several lines starts a statement on well under half of its lines.
+    if (nonEmpty.length && sqlite3StatementLines(lines) / nonEmpty.length >= 0.5) return merged
 
     const errors = lines.filter((ln) => SQLITE3_ERROR_RE.test(ln))
     const dataLines = lines.filter((ln) => !SQLITE3_ERROR_RE.test(ln))

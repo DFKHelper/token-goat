@@ -50,7 +50,12 @@ export interface SkillMeta {
   readonly ts: number
   readonly truncated: boolean
   readonly sourcePath?: string
+  /** The safe fragment of the parent session, set when a subagent stored this copy under its own `<session>:agent:<id>` key, so the parent's `skill-body` finds it. */
+  readonly parentSession?: string
 }
+
+/** The marker `sessionStateKey` puts between a session id and a subagent's agent id (session_store.ts AGENT_SALT_SEPARATOR; not imported, to keep that module out of the hook path). */
+const AGENT_KEY_MARKER = ':agent:'
 
 export interface CachedSkillInfo {
   readonly name: string
@@ -524,6 +529,7 @@ export async function storeOutput(
       ts,
       truncated,
       sourcePath: opts?.sourcePath || '',
+      ...(sessionId.includes(AGENT_KEY_MARKER) ? { parentSession: safeSessionFragment(sessionId.slice(0, sessionId.indexOf(AGENT_KEY_MARKER))) } : {}),
     }
 
     await atomicWriteText(resolve(dir, `${outId}.meta`), JSON.stringify(meta, null, 2))
@@ -874,7 +880,11 @@ export async function getSkillFilePath(skillName: string, ctx: SkillPathContext 
     if (copilotPath) return copilotPath
 
     const metas = await listOutputs()
-    const mine = await sessionEntries(metas, ctx.sessionId, name)
+    const own = await sessionEntries(metas, ctx.sessionId, name)
+    // A subagent's copy is stored under its own key; the parent's command, run without the agent id, still prefers it over another session's copy.
+    const parentFragment = ctx.sessionId ? safeSessionFragment(ctx.sessionId) : undefined
+    const byAgents = parentFragment === undefined ? [] : metas.filter((m) => m.skillName === name && m.parentSession === parentFragment).sort((a, b) => b.ts - a.ts)
+    const mine = [...own, ...byAgents]
     const newest = metas.filter((m) => m.skillName === name).sort((a, b) => b.ts - a.ts)
     for (const meta of [...mine, ...newest]) {
       if (meta.sourcePath && (await fileExists(meta.sourcePath))) return meta.sourcePath

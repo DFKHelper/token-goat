@@ -873,4 +873,48 @@ describe('Write safety preflight', () => {
     if (result.hookType === 'deny') expect(result.message).toContain('mock-data-leak')
     if (result.hookType === 'deny') expect(result.message).toMatch(/line 1, column \d+, token/)
   })
+
+  describe('a credential line the file already holds', () => {
+    // Provenance: Claude Code Edit {file_path, old_string, new_string} and MultiEdit {file_path, edits[]} are FORMAT-DERIVED from https://code.claude.com/docs/en/hooks; the Copilot CLI edit {path, old_str, new_str} is FORMAT-DERIVED from COPILOT_CLI_INPUT_KEY_MAP in src/hooks_cli.ts, run through the real normalizePayload. The file text is HAND-DERIVED.
+    const CREDENTIAL = 'export const API_KEY = "mock-placeholder"'
+    const BASE = `${CREDENTIAL}\nexport const retries = 1\n`
+    const seed = (name: string, text = BASE): string => {
+      const target = path.join(FILES_DIR, name)
+      fs.writeFileSync(target, text)
+      return target
+    }
+    const event = (toolName: string, toolInput: Record<string, unknown>): HookEvent => makeHookEvent({ eventName: 'pre_tool_use', toolName, toolInput, sessionId: 'test' })
+    const copilotEdit = (target: string, oldStr: string, newStr: string): HookEvent => {
+      const wire = normalizePayload({ tool_name: 'edit', tool_input: { path: target, old_str: oldStr, new_str: newStr } }, 'copilot_cli') as { tool_name: string; tool_input: Record<string, unknown> }
+      return event(wire.tool_name, wire.tool_input)
+    }
+
+    it('passes an Edit of another line, from Claude Code and Copilot CLI', async () => {
+      const target = seed('held-edit.ts')
+      expect((await preWriteRewriteHandler(event('Edit', { file_path: target, old_string: 'retries = 1', new_string: 'retries = 2' }))).hookType).toBe('pass')
+      expect((await preWriteRewriteHandler(copilotEdit(target, 'retries = 1', 'retries = 2'))).hookType).toBe('pass')
+    })
+
+    it('passes a MultiEdit and a Write that leave the credential line as it is', async () => {
+      const target = seed('held-multi.ts')
+      const edits = [{ old_string: 'retries = 1', new_string: 'retries = 2' }]
+      expect((await preWriteRewriteHandler(event('MultiEdit', { file_path: target, edits }))).hookType).toBe('pass')
+      expect((await preWriteRewriteHandler(writeEvent(target, `${CREDENTIAL}\nexport const retries = 3\n`))).hookType).toBe('pass')
+    })
+
+    it('still refuses an edit that copies the credential to a second place', async () => {
+      const target = seed('held-copy.ts')
+      const added = event('Edit', { file_path: target, old_string: 'retries = 1', new_string: `retries = 1\n${CREDENTIAL}` })
+      expect((await preWriteRewriteHandler(added)).hookType).toBe('deny')
+      expect((await preWriteRewriteHandler(copilotEdit(target, 'retries = 1', `retries = 1\n${CREDENTIAL}`))).hookType).toBe('deny')
+      expect((await preWriteRewriteHandler(writeEvent(target, `${BASE}${CREDENTIAL}\n`))).hookType).toBe('deny')
+    })
+
+    it('still refuses a new credential, a changed credential value and a new file', async () => {
+      const target = seed('held-new.ts')
+      expect((await preWriteRewriteHandler(event('Edit', { file_path: target, old_string: 'retries = 1', new_string: 'retries = 1\nexport const PASSWORD = "mock-other"' }))).hookType).toBe('deny')
+      expect((await preWriteRewriteHandler(event('Edit', { file_path: target, old_string: 'mock-placeholder', new_string: 'mock-changed' }))).hookType).toBe('deny')
+      expect((await preWriteRewriteHandler(writeEvent(path.join(FILES_DIR, 'held-fresh.ts'), `${BASE}`))).hookType).toBe('deny')
+    })
+  })
 })

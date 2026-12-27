@@ -5,7 +5,8 @@ import path from 'node:path'
 import { BRIDGE_CAPABILITY_MATRIX } from './bridges_status.js'
 import type { HarnessName } from './bridges/types.js'
 import { displaySafeText } from './paths.js'
-import { resolveOnPath, spawnResolvedSync } from './process_util.js'
+import { resolveOnPath, spawnCommandFor } from './process_util.js'
+import { spawnOwned, type OwnedChild } from './process_tree.js'
 import { PROBE_EVENT_TAGS, PROBE_NONCE_ENV, probeDir } from './probe_marker.js'
 import { HOOK_PROBE_ENV } from './stats.js'
 import type { HookEventName } from './types.js'
@@ -117,8 +118,68 @@ function tail(text: string): string {
 // The codes spawnSync reports when the binary cannot be launched at all (EFTYPE is what Windows gives a file that is not an executable); anything else, such as ENOBUFS, means the harness ran. The code alone is the detail: the error message names the resolved binary path.
 const START_ERROR_CODES: ReadonlySet<string> = new Set(['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'EFTYPE', 'ENOEXEC', 'ENOTDIR'])
 
+const PROBE_MAX_OUTPUT_BYTES = 1024 * 1024
+
+interface ProbeRun {
+  status: number | null
+  stdout: string
+  stderr: string
+  error?: NodeJS.ErrnoException
+}
+
+/** Run the harness as an owned child, so a time-out, an output overflow or this process ending takes its whole process tree down, not only the shell shim or launcher at its root. */
+function runOwnedHarness(resolved: string, args: readonly string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number }): Promise<ProbeRun> {
+  const command = spawnCommandFor(resolved, args)
+  return new Promise<ProbeRun>((resolve) => {
+    let owned: OwnedChild
+    try {
+      owned = spawnOwned(command.file, command.args, { cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(command.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) })
+    } catch (err) {
+      resolve({ status: null, stdout: '', stderr: '', error: err as NodeJS.ErrnoException })
+      return
+    }
+    const { child } = owned
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let bytes = 0
+    let cause: 'ETIMEDOUT' | 'ENOBUFS' | undefined
+    let settled = false
+    const settle = (run: ProbeRun): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      owned.release()
+      resolve(run)
+    }
+    const stop = (why: 'ETIMEDOUT' | 'ENOBUFS'): void => {
+      if (cause !== undefined || settled) return
+      cause = why
+      owned.kill()
+    }
+    const timer = setTimeout(() => stop('ETIMEDOUT'), opts.timeoutMs)
+    const collect = (into: Buffer[]) => (chunk: Buffer): void => {
+      if (cause !== undefined) return
+      bytes += chunk.length
+      into.push(chunk)
+      if (bytes > PROBE_MAX_OUTPUT_BYTES) stop('ENOBUFS')
+    }
+    child.stdout?.on('data', collect(out))
+    child.stderr?.on('data', collect(err))
+    child.once('error', (e: NodeJS.ErrnoException) => {
+      if (child.pid === undefined) settle({ status: null, stdout: '', stderr: '', error: e })
+    })
+    child.once('close', (code) => {
+      const failure = cause === undefined ? undefined : Object.assign(new Error(`spawn ${cause}`), { code: cause })
+      owned.endLeftovers()
+      settle({ status: code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), ...(failure === undefined ? {} : { error: failure }) })
+    })
+  })
+}
+
 /** Run the probe for `harness` in `cwd`. `resolve` is the PATH lookup, a parameter only so a test can name a stand-in harness; everything after it (the spawn, the hooks the child runs, the receipt directory) is the shipping path. */
-export function runProbe(harness: HarnessName, opts: { cwd?: string; resolve?: (bin: string) => string | null; timeoutMs?: number } = {}): ProbeReport {
+export async function runProbe(harness: HarnessName, opts: { cwd?: string; resolve?: (bin: string) => string | null; timeoutMs?: number } = {}): Promise<ProbeReport> {
   const spec = PROBE_COMMANDS[harness]
   if (spec === undefined) throw new Error(`no headless probe for ${harness}; supported: ${Object.keys(PROBE_COMMANDS).join(', ')}`)
   const command = `${spec.bin} ${spec.args[0] ?? ''} "<probe prompt>"`
@@ -130,7 +191,7 @@ export function runProbe(harness: HarnessName, opts: { cwd?: string; resolve?: (
   }
   const nonce = randomBytes(10).toString('hex')
   try {
-    const run = spawnResolvedSync(resolved, spec.args, { cwd: opts.cwd ?? process.cwd(), env: probeEnv(nonce), encoding: 'utf8', timeout: opts.timeoutMs ?? PROBE_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const run = await runOwnedHarness(resolved, spec.args, { cwd: opts.cwd ?? process.cwd(), env: probeEnv(nonce), timeoutMs: opts.timeoutMs ?? PROBE_TIMEOUT_MS })
     const stdout = run.stdout ?? ''
     const receipts = receiptTags(nonce)
     const timedOut = (run.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'

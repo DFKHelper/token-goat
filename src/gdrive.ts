@@ -3,6 +3,7 @@
 import { storeWebOutput, getWebOutputByUrlFromDisk } from './web_cache.js'
 import { estimateTokens } from './compact.js'
 import { performHttpFetch } from './webfetch.js'
+import { matchFenceLine } from './markdown_lines.js'
 
 export interface GdriveSection {
   heading: string
@@ -95,13 +96,11 @@ function parseDocSections(text: string): GdriveSection[] {
     const line = text.slice(i, lineEndPos)
     const newlineLen = newlineMatch ? newlineMatch[0].length : 0
 
-    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
-    if (fenceMatch !== null && fenceMatch[1] !== undefined) {
-      const run = fenceMatch[1]
-      const ch = run[0] ?? ''
+    const fenceMatch = matchFenceLine(line)
+    if (fenceMatch !== null) {
       if (fence === null) {
-        fence = { ch, len: run.length }
-      } else if (ch === fence.ch && run.length >= fence.len && /^[ \t]*$/.test(line.slice(fenceMatch[0].length))) {
+        fence = { ch: fenceMatch.ch, len: fenceMatch.len }
+      } else if (fenceMatch.ch === fence.ch && fenceMatch.len >= fence.len && /^[ \t]*$/.test(fenceMatch.info)) {
         fence = null
       }
       if (currentSection !== null) {

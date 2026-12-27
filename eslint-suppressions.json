@@ -14,11 +14,6 @@
       "count": 3
     }
   },
-  "src/doc_compact.ts": {
-    "regexp/no-super-linear-backtracking": {
-      "count": 2
-    }
-  },
   "src/failures.ts": {
     "regexp/no-super-linear-backtracking": {
       "count": 6
@@ -29,22 +24,9 @@
       "count": 1
     }
   },
-  "src/graph_analysis.ts": {
-    "regexp/no-misleading-capturing-group": {
-      "count": 1
-    },
-    "regexp/no-super-linear-backtracking": {
-      "count": 2
-    }
-  },
   "src/hints/file_type_handler.ts": {
     "regexp/no-super-linear-backtracking": {
       "count": 1
-    }
-  },
-  "src/hooks_agent_spawn.ts": {
-    "regexp/no-super-linear-backtracking": {
-      "count": 2
     }
   },
   "src/import_export_extract.ts": {
@@ -85,11 +67,6 @@
   "src/languages/sfc_idx.ts": {
     "regexp/no-super-linear-backtracking": {
       "count": 1
-    }
-  },
-  "src/markdown_lines.ts": {
-    "regexp/no-super-linear-backtracking": {
-      "count": 2
     }
   },
   "src/secret_redact.ts": {

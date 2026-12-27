@@ -15,18 +15,21 @@ function normalizeQuery(query: string): string {
   return query.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-/** Canonical, order-stable input to hash/store this WebSearch call under. Keyed on the normalized query plus sorted allow/block domain lists (both change what results come back, so they must be part of the identity), never on the raw `query` string, so near-identical repeats collapse to one cache entry the same way `grepSignature` does for Grep. Returns `null` when there is no usable query to key on. */
+/** Canonical, order-stable input to hash/store this WebSearch call under. Keyed on the normalized query plus every other argument (sorted by key, domain lists sorted too), since each can change what results come back, never on the raw `query` string, so near-identical repeats collapse to one cache entry the same way `grepSignature` does for Grep. Returns `null` when there is no usable query to key on. */
 function webSearchSignatureInput(toolInput: Record<string, unknown>): Record<string, unknown> | null {
   const query = toolInput['query']
   if (typeof query !== 'string' || query.trim() === '') return null
   const canonical: Record<string, unknown> = { query: normalizeQuery(query) }
-  const allowed = toolInput['allowed_domains']
-  if (Array.isArray(allowed) && allowed.length > 0) {
-    canonical['allowed_domains'] = [...allowed].sort()
-  }
-  const blocked = toolInput['blocked_domains']
-  if (Array.isArray(blocked) && blocked.length > 0) {
-    canonical['blocked_domains'] = [...blocked].sort()
+  // Every other argument can change what comes back (result count, search type), so each is part of the identity, keys sorted. Domain lists are order-insensitive; an undefined value counts as absent.
+  for (const key of Object.keys(toolInput).sort()) {
+    if (key === 'query') continue
+    const value = toolInput[key]
+    if (value === undefined) continue
+    if (key === 'allowed_domains' || key === 'blocked_domains') {
+      if (Array.isArray(value) && value.length > 0) canonical[key] = [...value].sort()
+      continue
+    }
+    canonical[key] = value
   }
   return canonical
 }

@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // Importing relay registers EVERY hook module (including hooks_websearch) for its side-effects, so runHook dispatches through the real production registry -- not a test-only handler reference. buildEvent maps a Claude Code payload onto a HookEvent exactly as relay() does on stdin.
 import { buildEvent } from '../src/relay.js'
+import { translateCopilotPayload } from '../src/bridges/copilot_cli.js'
 import { runHook } from '../src/hook_registry.js'
 import { getBashOutput } from '../src/bash_output_cache.js'
 import type { HookOutput } from '../src/types.js'
@@ -332,5 +333,35 @@ describe('WebSearch post hook when the config cannot be loaded', () => {
     if (out.hookType !== 'rewriteOutput') throw new Error('unreachable')
     expect(out.updatedOutput).not.toContain(AWS_KEY)
     expect(out.updatedOutput).toContain('[REDACTED:aws_access_key]')
+  })
+})
+
+// HAND-DERIVED: the arguments are chosen here so that two searches differ only in an argument other than query and domains. The Copilot row feeds the host's own `web_search` name through its translator, the Claude Code row uses `WebSearch`.
+describe.each([
+  ['Claude Code', 'WebSearch', (input: Record<string, unknown>) => ({ tool_name: 'WebSearch', tool_input: input })],
+  ['Copilot CLI', 'web_search', (input: Record<string, unknown>) => translateCopilotPayload({ event: 'pre_tool_use', tool_name: 'web_search', tool_input: input })],
+])('WebSearch signature covers every argument that changes the result (%s)', (_host, _name, shape) => {
+  const query = 'latest react release'
+  const payload = (input: Record<string, unknown>, result?: string): Record<string, unknown> => ({
+    ...shape(input),
+    session_id: `ws-sig-${path.basename(tmpHome)}`,
+    ...(result !== undefined ? { tool_response: result } : {}),
+  })
+
+  it('a repeat asking for more results is not refused in favour of the first', async () => {
+    await runHook(buildEvent('post_tool_use', payload({ query, numResults: 5 }, 'five results')))
+    const more = await runHook(buildEvent('pre_tool_use', payload({ query, numResults: 10 })))
+    expect(more.hookType).toBe('pass')
+    const same = await runHook(buildEvent('pre_tool_use', payload({ query, numResults: 5 })))
+    expect(same.hookType).toBe('deny')
+  })
+
+  it('an argument that is absent and one that is undefined give the same key, whatever the key order', async () => {
+    await runHook(buildEvent('post_tool_use', payload({ query, numResults: 5, type: 'fast' }, 'cached')))
+    const reordered = await runHook(buildEvent('pre_tool_use', payload({ type: 'fast', numResults: 5, query, extra: undefined })))
+    expect(reordered.hookType).toBe('deny')
+    await runHook(buildEvent('post_tool_use', payload({ query: 'other words' }, 'plain')))
+    const withUndefined = await runHook(buildEvent('pre_tool_use', payload({ query: 'other words', numResults: undefined })))
+    expect(withUndefined.hookType).toBe('deny')
   })
 })

@@ -231,10 +231,22 @@ pub fn server_key_path(data_dir: &str) -> String {
 
 pub const KEY_BYTES: usize = 32;
 
-/// `readServerKey`: the 32-byte key, or `None` when it is absent, the wrong size, or (POSIX) open to anyone but its owner or owned by someone else.
+/// `readServerKey`: the 32-byte key, or `None` when the path is absent, is not a regular file of exactly that size, or (POSIX) is open to anyone but its owner or owned by someone else. The checks run on the opened handle and the read is bounded to the key's length; on POSIX the open does not wait, so a FIFO at the path cannot hold the hook.
 pub fn read_server_key(data_dir: &str) -> Option<[u8; KEY_BYTES]> {
+    use std::io::Read;
     let p = server_key_path(data_dir);
-    let st = std::fs::metadata(OsStr::new(&p)).ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = opts.open(OsStr::new(&p)).ok()?;
+    let st = file.metadata().ok()?;
+    if !st.is_file() || st.len() != KEY_BYTES as u64 {
+        return None;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -242,9 +254,9 @@ pub fn read_server_key(data_dir: &str) -> Option<[u8; KEY_BYTES]> {
             return None;
         }
     }
-    #[cfg(not(unix))]
-    let _ = st;
-    std::fs::read(&p).ok()?.try_into().ok()
+    let mut key = [0u8; KEY_BYTES];
+    file.read_exact(&mut key).ok()?;
+    Some(key)
 }
 
 #[cfg(test)]
@@ -272,6 +284,54 @@ mod tests {
         assert_eq!(node_homedir(&env(&[("USERPROFILE", "é")]), Platform::Win32), None);
         assert_eq!(node_homedir(&env(&[("USERPROFILE", "éa")]), Platform::Win32).as_deref(), Some("éa"));
         assert_eq!(node_homedir(&env(&[("HOME", "")]), Platform::Other).as_deref(), Some(""));
+    }
+
+    fn key_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tg-hook-key-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn key_read_takes_only_a_regular_file_of_exactly_the_key_length() {
+        let dir = key_dir("rules");
+        let d = dir.to_str().unwrap();
+        let key_path = server_key_path(d);
+        let write = |bytes: &[u8]| {
+            let _ = std::fs::remove_file(&key_path);
+            let _ = std::fs::remove_dir_all(&key_path);
+            std::fs::write(&key_path, bytes).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
+        write(&[7u8; KEY_BYTES]);
+        assert_eq!(read_server_key(d), Some([7u8; KEY_BYTES]));
+        write(&[7u8; KEY_BYTES + 1]);
+        assert_eq!(read_server_key(d), None);
+        write(&vec![7u8; 1 << 20]);
+        assert_eq!(read_server_key(d), None);
+        write(&[7u8; KEY_BYTES - 1]);
+        assert_eq!(read_server_key(d), None);
+        let _ = std::fs::remove_file(&key_path);
+        std::fs::create_dir(&key_path).unwrap();
+        assert_eq!(read_server_key(d), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_read_does_not_wait_on_a_fifo() {
+        let dir = key_dir("fifo");
+        let d = dir.to_str().unwrap();
+        let c = std::ffi::CString::new(server_key_path(d)).unwrap();
+        // SAFETY: c is a valid NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_server_key(d), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

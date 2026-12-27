@@ -53,6 +53,30 @@ describe("Claude Code's PowerShell tool reaches the same shell hooks as Bash", (
     expect(getDirtyPaths().map(foldPath)).toContain(foldPath(resolveIndexPath('a.txt', dir)))
   })
 
+  // HAND-DERIVED: in PowerShell a backslash is no escape, so the quote after `out\` closes the string and the `;` starts a second command; in a posix shell `\"` is an escaped quote.
+  it('queues the file a second command wrote after a quoted folder ending in a backslash', async () => {
+    const dir = gitRepoWithCommit()
+    dirs.push(dir)
+    await runHook(powerShellCall('Copy-Item x.txt "C:\\out\\"; sed -i s/a/b/ a.txt', dir))
+    expect(getDirtyPaths().map(foldPath)).toContain(foldPath(resolveIndexPath('a.txt', dir)))
+  })
+
+  it('queues that file also when the PowerShell call failed', async () => {
+    const dir = gitRepoWithCommit()
+    dirs.push(dir)
+    const toolInput = { command: 'Copy-Item x.txt "C:\\out\\"; sed -i s/a/b/ a.txt', description: 'run' }
+    await runHook(makeHookEvent({ eventName: 'post_tool_use_failure', toolName: 'PowerShell', toolInput, sessionId: 'shell-ps-tool-session', raw: { tool_name: 'PowerShell', tool_input: toolInput, error: 'exit 1', cwd: dir } }))
+    expect(getDirtyPaths().map(foldPath)).toContain(foldPath(resolveIndexPath('a.txt', dir)))
+  })
+
+  it('keeps the posix reading of the same text on the Bash tool', async () => {
+    const dir = gitRepoWithCommit()
+    dirs.push(dir)
+    const toolInput = { command: 'Copy-Item x.txt "C:\\out\\"; sed -i s/a/b/ a.txt', description: 'run' }
+    await runHook(makeHookEvent({ eventName: 'post_tool_use', toolName: 'Bash', toolInput, sessionId: 'shell-ps-tool-session', raw: { tool_name: 'Bash', tool_input: toolInput, tool_response: { stdout: 'done', stderr: '', exit_code: 0 }, cwd: dir } }))
+    expect(getDirtyPaths().map(foldPath)).not.toContain(foldPath(resolveIndexPath('a.txt', dir)))
+  })
+
   it('queues nothing for a Get-Content read', async () => {
     const dir = gitRepoWithCommit()
     dirs.push(dir)

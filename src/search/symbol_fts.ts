@@ -63,7 +63,7 @@ function exactNameTerms(query: string): ExactNameTerms {
   return { whole: keep(words.flatMap((w) => [w, trimmed(w)])), tokens: keep(words.flatMap((w) => w.match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [])) }
 }
 
-/** Same matching as index_reader.ts::searchSymbolsFts (every term first, any term when that finds nothing), restricted to one side of `kind`, but not the same ordering: this adds a tiebreak for equal bm25 scores (see TIE_ORDER), while index_reader.ts keeps `ORDER BY bm25` alone because editing it moves EMBED_FINGERPRINT and would make every user re-embed their index. Degrades to empty when FTS5 is missing or the MATCH expression is invalid. */
+/** Same matching as index_reader.ts::searchSymbolsFts (every term first, any term when that finds nothing), restricted to one side of `kind`, but not the same ordering: this adds a tiebreak for equal bm25 scores (see TIE_ORDER), while index_reader.ts keeps `ORDER BY bm25` alone because editing it moves EMBED_FINGERPRINT and would make every user re-embed their index. Degrades to empty when FTS5 is missing or the MATCH expression is invalid; any other database error is thrown. */
 export function searchSymbolsFtsByKind(query: string, limit: number, dbPath: string, rootDir: string | undefined, kind: SymbolKindFilter): SymbolEntry[] {
   const andMatch = sanitizeFtsQuery(query, 'AND')
   if (andMatch === '') return []
@@ -74,7 +74,15 @@ export function searchSymbolsFtsByKind(query: string, limit: number, dbPath: str
     const orMatch = sanitizeFtsQuery(query, 'OR')
     if (orMatch === andMatch) return andResults
     return runKindFtsQuery(dbPath, orMatch, terms, limit, rootDir, kind)
-  } catch {
-    return []
+  } catch (err) {
+    // Only a missing FTS table or a bad MATCH expression is an empty answer; any other database error reaches the caller, which names the failed channel instead of claiming absence.
+    if (isBenignFtsError(err)) return []
+    throw err
   }
+}
+
+/** A missing FTS5 table or module, or a MATCH expression SQLite rejects: the same set index_reader.ts::searchSymbolsFts answers with an empty list. */
+function isBenignFtsError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /no such table|no such module|no such column|fts5: syntax error|malformed MATCH|unterminated string|syntax error/i.test(message)
 }

@@ -155,14 +155,36 @@ describe('the liveness wait is one wall-clock budget', () => {
 })
 
 describe('a POSIX tree end accounts for every member it froze', () => {
-  it('a frozen member not proven ours is not signalled again, is named, never killed or counted ended', () => {
+  // HAND-DERIVED: a listing row is `pid ppid <start>`; the start text is whatever ps prints for lstart, compared only for equality.
+  const START = 'Sun Dec 27 02:35:42 2026'
+
+  it('a frozen member that left the tree with the same start time is resumed, never killed, and named', () => {
     const clock = fakeClock()
-    const { result, sent } = posixTree([`${ROOT} 1\n${CHILD} ${ROOT}\n`, `${ROOT} 1\n`], (pid) => pid === ROOT, clock)
+    const { result, sent } = posixTree([`${ROOT} 1\n${CHILD} ${ROOT} ${START}\n`, `${ROOT} 1\n${CHILD} 1 ${START}\n`], (pid) => pid === ROOT, clock)
     expect(sent, 'the unproven member was frozen first').toContain(`${CHILD} SIGSTOP`)
-    expect(sent, 'the unproven member is not signalled again, so it is not resumed').not.toContain(`${CHILD} SIGCONT`)
-    expect(sent, 'the unproven member was not killed').not.toContain(`${CHILD} SIGKILL`)
+    expect(sent, 'the unproven member with an unchanged start time was left paused').toContain(`${CHILD} SIGCONT`)
+    expect(sent.indexOf(`${CHILD} SIGCONT`), 'the continue came before the stop').toBeGreaterThan(sent.indexOf(`${CHILD} SIGSTOP`))
+    expect(sent, 'the unproven member was killed').not.toContain(`${CHILD} SIGKILL`)
     expect(result.ok, 'a member still running was reported as ended').toBe(false)
     expect(result.note, 'the note names the unproven member').toContain(`pid ${CHILD} stopped but not proven ours`)
+  })
+
+  it('a frozen member whose start time differs from the one recorded at the stop gets no signal after it', () => {
+    const clock = fakeClock()
+    const { sent } = posixTree([`${ROOT} 1\n${CHILD} ${ROOT} ${START}\n`, `${ROOT} 1\n${CHILD} 1 Sun Dec 27 03:00:00 2026\n`], (pid) => pid === ROOT, clock)
+    expect(sent, 'the member was frozen first').toContain(`${CHILD} SIGSTOP`)
+    expect(sent, 'a pid with another start time was sent a continue').not.toContain(`${CHILD} SIGCONT`)
+    expect(sent, 'a pid with another start time was killed').not.toContain(`${CHILD} SIGKILL`)
+  })
+
+  it('a frozen member the last listing no longer shows, or never showed a start time for, gets no continue and no kill', () => {
+    const gone = posixTree([`${ROOT} 1\n${CHILD} ${ROOT} ${START}\n`, `${ROOT} 1\n`], (pid) => pid === ROOT, fakeClock())
+    expect(gone.sent, 'a member absent from the last listing was sent a continue').not.toContain(`${CHILD} SIGCONT`)
+    expect(gone.sent, 'a member absent from the last listing was killed').not.toContain(`${CHILD} SIGKILL`)
+    expect(gone.result.note, 'the note names the unproven member').toContain(`pid ${CHILD} stopped but not proven ours`)
+    const unread = posixTree([`${ROOT} 1\n${CHILD} ${ROOT}\n`, `${ROOT} 1\n${CHILD} 1\n`], (pid) => pid === ROOT, fakeClock())
+    expect(unread.sent, 'a member with no recorded start time was sent a continue').not.toContain(`${CHILD} SIGCONT`)
+    expect(unread.sent, 'a member with no recorded start time was killed').not.toContain(`${CHILD} SIGKILL`)
   })
 
   it('a tree whose members are all proven and gone ends with no note', () => {
@@ -174,22 +196,38 @@ describe('a POSIX tree end accounts for every member it froze', () => {
 
 describe('a token carrier stopped by the pass is left stopped when it can no longer be read as ours', () => {
   // HAND-DERIVED: frozen while readable, then environ unreadable: not proven ours, so left stopped.
-  it('a stopped carrier not proven ours at the kill is not signalled again, is named, never killed or counted ok', () => {
-    const sent: string[] = []
-    const io: TokenCarrierLookup = {
+  /** A lookup whose carrier reads as ours until it is stopped; `startOf` answers the start time per call. */
+  function lookupWith(sent: string[], startOf?: (pid: number) => string | undefined): TokenCarrierLookup {
+    return {
       list: (_token, already) => (already.has(2001) ? [] : [2001]),
       carries: () => (sent.includes('2001 SIGSTOP') ? undefined : true),
       signal: (pid, signal) => {
         sent.push(`${pid} ${signal}`)
         return undefined
       },
+      ...(startOf === undefined ? {} : { startOf }),
     }
-    const result = killTokenCarriers('token', io, { isGone: () => true, pause: () => {} })
+  }
+
+  it('a stopped carrier not proven ours at the kill is resumed when its start time is unchanged, never killed or counted ok', () => {
+    const sent: string[] = []
+    const result = killTokenCarriers('token', lookupWith(sent, () => 'T1'), { isGone: () => true, pause: () => {} })
     expect(sent, 'the carrier was not frozen first').toContain('2001 SIGSTOP')
-    expect(sent, 'the carrier left stopped was not signalled again').not.toContain('2001 SIGCONT')
+    expect(sent, 'the carrier with an unchanged start time was left paused').toContain('2001 SIGCONT')
     expect(sent, 'a carrier not proven ours was killed').not.toContain('2001 SIGKILL')
-    expect(result.ok, 'a carrier left stopped was reported ok').toBe(false)
-    expect(result.note, 'the note does not name the carrier left stopped').toContain('pid 2001 stopped but not proven ours')
+    expect(result.ok, 'a carrier left unproven was reported ok').toBe(false)
+    expect(result.note, 'the note does not name the carrier left unproven').toContain('pid 2001 stopped but not proven ours')
+  })
+
+  it('a stopped carrier whose start time changed, or that has no start time reader, gets no signal after the stop', () => {
+    const changed: string[] = []
+    killTokenCarriers('token', lookupWith(changed, () => (changed.includes('2001 SIGSTOP') ? 'T2' : 'T1')), { isGone: () => true, pause: () => {} })
+    expect(changed, 'a pid with another start time was sent a continue').not.toContain('2001 SIGCONT')
+    expect(changed, 'a pid with another start time was killed').not.toContain('2001 SIGKILL')
+    const unread: string[] = []
+    killTokenCarriers('token', lookupWith(unread), { isGone: () => true, pause: () => {} })
+    expect(unread, 'a carrier with no start time reader was sent a continue').not.toContain('2001 SIGCONT')
+    expect(unread, 'a carrier with no start time reader was killed').not.toContain('2001 SIGKILL')
   })
 })
 

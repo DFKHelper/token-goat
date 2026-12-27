@@ -78,13 +78,19 @@ export function surgicalHintForConfigDoc(filePath: string, isConfig: boolean, is
 
 
 /** Split a compound command into the individual simple commands the shell would run, on `|`, `||`, `&&`, `;` and newline. Quote-aware on purpose: a plain `cmd.split(/\|/)` would tear `sed -i 's/a|b/c/' f` apart at the alternation inside the script and lose the file argument entirely -- a silent miss in exactly the case this detection exists for. */
-export function splitShellSegments(cmd: string): string[] {
+export function splitShellSegments(cmd: string, shell: 'posix' | 'powershell' = 'posix'): string[] {
   const segments: string[] = []
   let cur = ''
   let quote: string | null = null
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]!
     if (quote !== null) {
+      // In a POSIX double quote a backslash escapes the next character, so `\"` does not close it; PowerShell reads a backslash there as a plain character, so a quoted folder ending in one still closes.
+      if (quote === '"' && ch === '\\' && shell === 'posix' && i + 1 < cmd.length) {
+        cur += ch + cmd[i + 1]!
+        i++
+        continue
+      }
       cur += ch
       if (ch === quote) quote = null
       continue
@@ -607,6 +613,25 @@ export function pythonOpenPathsAreAllLiteral(text: string): boolean {
   return calls.length > 0 && calls.every((call) => call.pathLiteral !== null)
 }
 
+/** `body` as the open() scans below should see it: a `python -c` snippet lifted and its strings blanked, a pure-Python body (heredoc, here-string) blanked as it stands, and a command line that cannot be lifted (`py -c`, `python.exe`) or code that evaluates a string (`exec`, `eval`, `compile`, where a real call can sit inside the text) left whole, which is what these scans read before. */
+function pythonOpenScanView(body: string): { source: string; masked: string } {
+  const trimmed = body.trim()
+  const liftable = /^python3?\s+-c\s*(['"])([\s\S]*)\1\s*$/.test(trimmed)
+  if (/\b(?:exec|eval|compile)\s*\(/.test(body) || (!liftable && /^(?:python3?|py)(?:\.exe)?\b/i.test(trimmed))) return { source: body, masked: body }
+  return pythonScanText(trimmed)
+}
+
+/** The first `open(<literal>.<ext>)` call in `body` that is code and not text inside a string, as the literal's path, or null. */
+function firstPythonOpenLiteral(body: string, extPattern: string): string | null {
+  const { source, masked } = pythonOpenScanView(body)
+  const literal = new RegExp(`^\\s*r?['"]([^'"]+\\.(?:${extPattern}))['"]`, 'i')
+  for (const opener of masked.matchAll(/open\s*\(/g)) {
+    const found = literal.exec(source.slice((opener.index ?? 0) + opener[0].length))
+    if (found?.[1]) return found[1]
+  }
+  return null
+}
+
 export interface PythonFileReadResult {
   filePath: string
   isDoc: boolean
@@ -645,9 +670,9 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
   if (pythonOpenWritesAFile(pythonBody) || pythonWritesThroughFileObject(pythonBody)) return null
 
   // .output files are task artifacts, not source, so neither a symbol read nor a section read fits. Which recall command fits is decided by the caller, which can look at the bytes; the extension alone does not say whether this is an agent transcript or a background command's stdout.
-  const outputOpen = /open\s*\(\s*r?['"]([^'"]+\.output)['"]/i.exec(pythonBody)
-  if (outputOpen?.[1]) {
-    const filePath = outputOpen[1]
+  const outputOpen = firstPythonOpenLiteral(pythonBody, 'output')
+  if (outputOpen) {
+    const filePath = outputOpen
     if (isOrchestratorStateFile(filePath)) return null
     return { filePath, isDoc: false, isConfig: false, isEnv: false, isSql: false, isOutputFile: true }
   }
@@ -672,14 +697,14 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
     // Write-mode exclusion in the heredoc body
     if (pythonOpenWritesAFile(body) || pythonWritesThroughFileObject(body)) return null
     // Direct: open(r'path.ext') or open("path.ext") in body
-    const heredocOpen = new RegExp(`open\\s*\\(\\s*r?['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(body)
-    if (heredocOpen?.[1]) {
-      const filePath = heredocOpen[1]
+    const heredocOpen = firstPythonOpenLiteral(body, KNOWN_PYTHON_EXT_STR)
+    if (heredocOpen) {
+      const filePath = heredocOpen
       if (isOrchestratorStateFile(filePath)) return null
       return classifyResult(filePath)
     }
     // Indirect: open(var, ...) where a string literal with known ext appears in the body
-    if (/open\s*\(/.test(body) && !pythonOpenPathsAreAllLiteral(body)) {
+    if (/open\s*\(/.test(pythonOpenScanView(body).masked) && !pythonOpenPathsAreAllLiteral(body)) {
       const literal = new RegExp(`['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(body)
       if (literal?.[1]) {
         const filePath = literal[1]
@@ -693,15 +718,15 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
   }
 
   // Direct: open('path.ext') or open("path.ext")
-  const direct = new RegExp(`open\\s*\\(\\s*r?['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(pythonBody)
-  if (direct) {
-    const filePath = direct[1] ?? ''
+  const direct = firstPythonOpenLiteral(pythonBody, KNOWN_PYTHON_EXT_STR)
+  if (direct !== null) {
+    const filePath = direct
     if (!filePath) return null
     if (isOrchestratorStateFile(filePath)) return null
     return classifyResult(filePath)
   }
   // Indirect: open(var, ...) where a string literal with a known extension appears elsewhere in the cmd
-  if (/open\s*\(/.test(pythonBody) && !pythonOpenPathsAreAllLiteral(pythonBody)) {
+  if (/open\s*\(/.test(pythonOpenScanView(pythonBody).masked) && !pythonOpenPathsAreAllLiteral(pythonBody)) {
     const literal = new RegExp(`['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(pythonBody)
     if (literal) {
       const filePath = literal[1] ?? ''
@@ -962,10 +987,11 @@ export function extractGetContentTail(cmd: string): { filePath: string; isDoc: b
   if (!getnMatch) return null
   // Extract filePath: everything between command and -Tail, or between -Tail N and end. A `-Path` flag is stripped wherever it falls (it names the very positional argument that follows it, e.g. `Get-Content -Path src/auth.ts -Tail 50` or `Get-Content -Tail 50 -Path src/auth.ts`), matching PS_GETCONTENT_INNER_RE and extractCatFile's own leading-flag skip -- without it, "-Path " itself became a permanent prefix of the extracted path.
   const afterCmd = cmd.slice(getnMatch[0].length).replace(/-Path\s+/i, '')
-  const beforeTail = afterCmd.split(/(?:^|\s)-Tail\b/i)[0]?.trim() ?? ''
-  const afterTail = afterCmd.split(/-Tail\s+\d+/i)[1]?.trim() ?? ''
+  const stripSwitches = (s: string): string => s.replace(/(?:^|\s)-(?:Encoding|Delimiter)\s+\S+/gi, ' ').replace(/(?:^|\s)-[a-zA-Z]+(?=\s|$)/g, ' ').trim()
+  const beforeTail = stripSwitches(afterCmd.split(/(?:^|\s)-Tail\b/i)[0] ?? '')
+  const afterTail = stripSwitches(afterCmd.split(/-Tail\s+\d+/i)[1] ?? '')
   const filePath = (beforeTail || afterTail).replace(/^["']|["']$/g, '')
-  if (!filePath) return null
+  if (!filePath || filePath.startsWith('-')) return null
   if (isTempPath(filePath)) return null
   if (!/\.(?:ts|tsx|js|jsx|py|go|java|rs|rb|cs|md|mdx|rst|txt|json|yaml|yml|toml|sql|sh|ps1|psm1|xml|dtsx|ampkg|xaml)$/i.test(filePath)) return null
   const { isDoc, isConfig, isSql, isXml } = classifyDocConfig(filePath)
@@ -1149,7 +1175,8 @@ export function extractForLoopWcL(cmd: string): boolean {
 /** Returns a parsed find command descriptor when the command is a `find` invocation. - `extGlob`: the glob pattern from `-name "*.ext"`, or null when absent. - `isXargsGrepL`: true when the pipeline ends with `| xargs grep -l` (symbol search anti-pattern). Returns null when the command does not start with `find`. */
 export function extractFindCommand(cmd: string): { extGlob: string | null; isXargsGrepL: boolean } | null {
   if (!/^find\b/.test(cmd)) return null
-  const isXargsGrepL = cmd.split('|').some((part, index) => {
+  const findOnlyNamesAndTypes = (cmd.split('|')[0] ?? '').match(/\s-[A-Za-z]\w*|\s[!(]/g)?.every((flag) => /^\s-(?:name|iname|type|maxdepth|mindepth|print0?)$/.test(flag)) ?? true
+  const isXargsGrepL = findOnlyNamesAndTypes && cmd.split('|').some((part, index) => {
     if (index === 0) return false
     const grepCommand = /^\s*xargs\s+(?:grep|rg)\s+/.exec(part)
     return grepCommand !== null && /-l\b/.test(part.slice(grepCommand[0].length))
@@ -1206,11 +1233,6 @@ export function extractRgStructuralSearch(cmd: string): { filePath: string } | n
   if (isTempPath(filePath)) return null
 
   return { filePath }
-}
-
-/** Returns true when a command chains two grep/rg stages together (e.g. `grep … | grep …`). Only matches when BOTH pipeline stages are grep or rg — does not fire for `grep | wc`, `grep | head`, `grep | sort`, `grep | awk`, etc. */
-export function extractGrepPipeChain(cmd: string): boolean {
-  return /^(?:rg|grep)\b.*\|\s*(?:rg|grep)\b/.test(cmd)
 }
 
 /** Splits a command into shell-ish words, honouring single and double quotes and dropping the quote characters, so a flag value that contains spaces stays one word. */
@@ -1589,12 +1611,20 @@ export function curlHasUnsafeFlags(cmd: string): boolean {
   // Request body (implies non-GET); `--json` sends its value as a POST body, and `-T` / `--upload-file` send a file
   if (/(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form|--json)\b/.test(cmd)) return true
   if (/(?:^|\s)(?:-T|--upload-file)/.test(cmd)) return true
+  // A header-only reply (-I, --head) or a byte range (-r, --range) is not the body a plain fetch gets; the short flag may sit in a bundle such as `-sI`, and only letters that take no value may precede it.
+  if (/(?:^|\s)-[sSLfkvgGiNOJZ#0-9]*[Ir]/.test(cmd)) return true
+  if (/(?:^|\s)--(?:head|range)(?:\s|=|$)/.test(cmd)) return true
   // A local server answers differently after each change to it, so its response is never recalled or downloaded again
   if (curlTargetsLoopback(cmd)) return true
   // Auth credentials — skip caching to avoid leaking tokens into the output store. The header check covers both curl's short (-H) and long (--header) spellings — the long form was previously unmatched, so `curl --header 'Authorization: ...' <url>` slipped past this guard and got cached (and recall-hinted) with the credential embedded in the stored command string. It also allows `=` as well as whitespace between the long flag and its value, since curl accepts both `--header 'Authorization: ...'` and `--header='Authorization: ...'` (and same for --user) -- the space-only form previously let the `=` spelling slip past uncached.
   if (/(?:^|\s)(?:-u|--user)\b/.test(cmd)) return true
   if (/(?:-H|--header)(?:\s+|=)['"]?Authorization/i.test(cmd)) return true
   return false
+}
+
+/** True when curl fails on an HTTP error (`-f`, `--fail`, `--fail-with-body`, the short flag alone or in a bundle such as `-fsS`), so a run that exits 0 saved the body the server meant, not an error page. */
+export function curlFailsOnHttpError(cmd: string): boolean {
+  return /(?:^|\s)-[sSLkvgGiNOJZ#0-9]*f/.test(cmd) || /(?:^|\s)--fail(?:-with-body)?(?=\s|$)/.test(cmd)
 }
 
 /** Returns true when the command is a `curl` GET request whose response is safe to cache (no -X POST/PUT/PATCH/DELETE, no request body flags, no auth credentials). */

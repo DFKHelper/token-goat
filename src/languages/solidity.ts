@@ -34,7 +34,7 @@ function matchSolidity(code: string, ctx: DeclContext): Decl | null {
 const SOLIDITY: BraceLanguage = {
   lex: { lineComments: ['//'], blockComment: ['/*', '*/'], quotes: '"\'' },
   match: matchSolidity,
-  importOf: (code, raw) => (/^import\b/.test(code) ? quotedTarget(raw) : null),
+  importOf: (code, raw) => (/^import\b|^\}\s*from\b/.test(code) ? quotedTarget(raw) : null),
   docComments: true,
 }
 

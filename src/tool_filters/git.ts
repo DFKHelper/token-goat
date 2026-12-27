@@ -237,7 +237,14 @@ function _collapseCommitBody(block: string): string {
   const header = _summariseCommitHeader(lines)
   const isHeaderLine = (ln: string) =>
     _GIT_LOG_COMMIT_RE.test(ln) || _GIT_LOG_MERGE_RE.test(ln) || _GIT_LOG_AUTHOR_RE.test(ln) || _GIT_LOG_DATE_RE.test(ln)
-  const rest = lines.filter((ln) => ln.trim() && !_GIT_LOG_MESSAGE_LINE_RE.test(ln) && !isHeaderLine(ln))
+  // A four-space line is message text only between the header and the first file header; after that it is patch context (a source line indented by three, plus git's one-column marker).
+  let inPatch = false
+  const rest = lines.filter((ln) => {
+    if (_GIT_DIFF_FILE_RE.test(ln)) inPatch = true
+    if (!ln.trim()) return false
+    if (inPatch) return true
+    return !_GIT_LOG_MESSAGE_LINE_RE.test(ln) && !isHeaderLine(ln)
+  })
   return [...header, ...rest].join('\n')
 }
 
@@ -571,6 +578,19 @@ function _hunkWhitespaceEolOnlyPairCount(hunkLines: string[]): number | null {
   for (let i = 0; i < removed.length; i++) {
     if (_normalizeLineForWhitespaceCompare(removed[i]!) !== _normalizeLineForWhitespaceCompare(added[i]!)) return null
   }
+  // A line that only moves past its context pairs up with itself above but changes the order, so the two sides must also agree line by line with the context kept.
+  const before: string[] = []
+  const after: string[] = []
+  for (const ln of hunkLines.slice(1)) {
+    const text = _normalizeLineForWhitespaceCompare(ln.slice(1))
+    if (isDiffRemove(ln)) before.push(text)
+    else if (isDiffAdd(ln)) after.push(text)
+    else if (ln.startsWith(' ')) {
+      before.push(text)
+      after.push(text)
+    }
+  }
+  if (before.join('\n') !== after.join('\n')) return null
   return removed.length
 }
 
@@ -607,15 +627,20 @@ function _capHunksByDensity(hunks: string[], maxHunksPerFile: number): { hunks: 
   }
 }
 
-// True when the removed and the added lines of one hunk are equal once whitespace is removed (a re-indent or a re-wrap, no change of text).
+// True when the old side (context plus removed lines) and the new side (context plus added lines) of one hunk are equal in order once whitespace is removed, so a re-indent or re-wrap counts and a moved line does not.
 function _hunkIsWhitespaceOnly(hunkText: string): boolean {
-  let removed = ''
-  let added = ''
+  let before = ''
+  let after = ''
   for (const ln of hunkText.split('\n').slice(1)) {
-    if (ln.startsWith('-')) removed += ln.slice(1).replace(/\s+/g, '')
-    else if (ln.startsWith('+')) added += ln.slice(1).replace(/\s+/g, '')
+    const text = ln.slice(1).replace(/\s+/g, '')
+    if (ln.startsWith('-')) before += text
+    else if (ln.startsWith('+')) after += text
+    else if (ln.startsWith(' ')) {
+      before += text
+      after += text
+    }
   }
-  return removed === added
+  return before === after
 }
 
 // Collapses per-file diff blocks in order to fit maxLines when the per-hunk compression above still leaves the whole body over the cap. The budgeting rule and its rationale live with the shared implementation; git's dialect is `diff --git`/`diff --cc` file blocks, matched against the whole block, and `@@` hunk headers.
@@ -1136,7 +1161,9 @@ const _BUNDLER_DONE_RE = new RegExp(
 // At least one progress character, so a blank or space-only line is not a dot line.
 const _PYTEST_DOT_LINE_RE = /^ *[.sF][.sF ]*(?:\[\s*\d+%\])?$/
 const _PYTEST_SUMMARY_RE =
-  /(\d+\s+(?:failed|passed|error(?:ed)?|warning)[,\s].*?(?:in\s+[\d:]+[smh.]+)?)/i
+  /(\d+\s+(?:failed|passed|errors?|errored|warning)[,\s].*?(?:in\s+[\d:]+[smh.]+)?)/i
+// A count of failed or errored tests above zero; `xfailed`, `0 failed` and `1 xpassed` do not match.
+const _PYTEST_FAILURE_COUNT_RE = /(?<![A-Za-z])([1-9]\d*)\s+(?:failed|errors?|errored)\b/i
 
 /** Collapse repeated remote/local percentage-progress lines; keep only final per stage. */
 function _compressGitPushRemoteProgress(lines: string[]): string[] {
@@ -1264,7 +1291,7 @@ function _compressGitPush(stdout: string, stderr: string, exitCode: number): str
     .filter((ln) => _GIT_PUSH_REF_RE.test(ln) || _GIT_PUSH_TRACK_RE.test(ln))
     .map((ln) => ln.trim())
 
-  const failed = pytestSummary ? pytestSummary.toLowerCase().includes('failed') : false
+  const failed = _PYTEST_FAILURE_COUNT_RE.test(pytestSummary)
   const pushFailed = exitCode !== 0 || lines.some((ln) => _GIT_PUSH_FAILURE_RE.test(ln))
 
   if (failed) {

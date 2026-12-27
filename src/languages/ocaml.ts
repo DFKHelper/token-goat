@@ -182,7 +182,7 @@ export function extractOcaml(content: string, filePath: string): SymbolEntry[] {
     const maskedLine = maskedLines[idx] ?? ''
     const trimmed = maskedLine.trim()
     if (trimmed === '') continue // a full-line comment, masked away
-    if (/^end\b/.test(trimmed)) continue // closes a `struct`/`sig`: part of the module before it
+    if (/^(?:end\b|in\b|[\]|)}])/.test(trimmed)) continue // closes a `struct`/`sig`, a bracket or a `let ... in`, or is a match arm: part of the definition before it
     const def = classify(trimmed)
     boundaries.push(def === undefined ? { num: idx + 1 } : { num: idx + 1, def })
   }

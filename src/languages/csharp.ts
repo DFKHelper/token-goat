@@ -2,6 +2,7 @@
 
 import type { RefEntry, SymbolEntry } from '../parser_types.js'
 import { pushAll } from '../util.js'
+import { conditionalArmOf, MAX_CONDITIONAL_NESTING } from './brace_engine.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
 import {
   stripBlockCommentSpan,
@@ -88,6 +89,9 @@ function splitEventDeclarators(decl: string): string[] {
 const ALLMAN_ACCESSOR_RE = /^(?:get\s*;\s*set\s*;|set\s*;\s*get\s*;|get\s*;|set\s*;)$/
 // A real (non-shorthand) accessor body opener, e.g. `get { return 1; }` or `set {`. Safe to OR into the shorthand check below: PROPERTY_HEADER_RE already restricts the header line to a bare `Type Name` with no `(`, so in legal C# a following `{` plus a `get`/`set`-led line can only be a property/indexer/event accessor block, never a method body.
 const ALLMAN_ACCESSOR_BODY_RE = /^(?:get|set)\b/
+// Attribute lists in front of an accessor, and the access modifier it may carry (`private set;`).
+const LEADING_ATTRIBUTES_RE = /^(?:\[[^\]]*\]\s*)+/
+const ACCESSOR_MODIFIER_RE = /^(?:(?:private|protected|internal)\s+)+(?=(?:get|set|init)\b)/
 // Expression-bodied property (`public string Name => "value";` / `int Count => count;`) - the character classes used for the leading type/modifier filler exclude `(`/`)`, so this can never accidentally match an expression-bodied METHOD (`Add(int a, int b) => a + b;`), where the parens sit between the name and `=>`.
 const PROPERTY_ARROW_RE = new RegExp(
   `${MEMBER_INDENT}(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|new|readonly)\\s+)*` +
@@ -121,6 +125,15 @@ const METHOD_RE = new RegExp(
   'sealed|new|async|extern|partial|readonly)\\s+)*' +
   `${TYPE_SLOT}\\s+${MEMBER_NAME}\\s*(?:<[^<>]*>\\s*)?\\(`,
 )
+
+// METHOD_RE read as a declaration, except where the text before the name is only an expression word: a wrapped `new Regex("x");`, `select Convert(x);` or `from x in Source(1)` line is a call, never a method, and a phantom method there cut the real member above it.
+const EXPRESSION_PREFIX_RE = /^(?:new|select|where|from\s+\S+\s+in)$/
+function matchMethod(text: string): RegExpExecArray | null {
+  const m = METHOD_RE.exec(text)
+  if (m === null) return null
+  const head = m[0].slice(0, m[0].lastIndexOf(m[1] ?? ''))
+  return EXPRESSION_PREFIX_RE.test(head.trim()) ? null : m
+}
 
 // The next `count` lines that carry code, skipping blanks, `//` comments and preprocessor directives. The Allman auto-property peek uses this rather than raw `lines[i + 1]`/`[i + 2]`: a documentation or `#region` line between the header and its `{` used to shift the accessor block out of the two-line window, dropping the property.
 function nextCodeLines(lines: readonly string[], from: number, count: number): string[] {
@@ -166,7 +179,7 @@ function memberDecls(decl: string, parent: string): Array<[string, string]> {
   if (opM && isDeclarationPrefix(decl.slice(0, opM.index))) return [[operatorName(opM), 'method']]
   const ixM = INDEXER_RE.exec(decl)
   if (ixM && isDeclarationPrefix(decl.slice(0, ixM.index))) return [['this[]', 'var']]
-  const methM = METHOD_RE.exec(decl)
+  const methM = matchMethod(decl)
   const mname = methM ? stripVerbatim(methM[1] ?? '') : ''
   return mname && mname !== parent ? [[mname, 'method']] : []
 }
@@ -310,6 +323,8 @@ export function extractCsharp(
   let braceDepth = 0
   let inComment = false
   let mlState: MultilineStringState | null = null
+  // The brace depth and class-stack height at each `#if` still open, null past the nesting limit.
+  const arms: ({ depth: number; frames: number } | null)[] = []
   let inFalseBlock = false
   let falseNesting = 0
   let currentMember: string | undefined
@@ -342,6 +357,17 @@ export function extractCsharp(
 
     // Preprocessor directives are not code: a brace inside one (`#region {`, a very common way to label a region after an opening brace) previously incremented braceDepth with no matching decrement, leaving the enclosing type "open" for the rest of the file - its own members were lost and every later top-level type was recorded as nested inside it.
     if (stripped.startsWith('#')) {
+      const arm = conditionalArmOf(stripped)
+      if (arm === 'if') arms.push(arms.length < MAX_CONDITIONAL_NESTING ? { depth: braceDepth, frames: classStack.length } : null)
+      else if (arm === 'endif') arms.pop()
+      else if (arm === 'else') {
+        // The other arm of a conditional starts from the depth the first one did, so its braces are not added to those of the arm before it.
+        const saved = arms[arms.length - 1]
+        if (saved !== undefined && saved !== null) {
+          braceDepth = saved.depth
+          if (classStack.length > saved.frames) classStack.length = saved.frames
+        }
+      }
       if (inFalseBlock) {
         if (/^#if\b/.test(stripped)) falseNesting++
         else if (/^#endif\b/.test(stripped)) {
@@ -430,8 +456,15 @@ export function extractCsharp(
           // Allman-style auto-property: the `{`/`get;`/`set;` tokens live on their own following lines rather than trailing the header line, so PROPERTY_RE (which requires a same-line `{`) never matches. Peek the next two lines for that shape.
           headerM = PROPERTY_HEADER_RE.exec(lineNoAttr)
           if (headerM) {
-            const [braceLineNext = '', accessorLine = ''] = nextCodeLines(lines, i, 2)
-            if (braceLineNext === '{' && (ALLMAN_ACCESSOR_RE.test(accessorLine) || ALLMAN_ACCESSOR_BODY_RE.test(accessorLine))) {
+            const ahead = nextCodeLines(lines, i, 8)
+            const braceLineNext = ahead[0] ?? ''
+            // The first accessor line, past attribute-only lines, attributes sharing its line and an access modifier.
+            let accessorLine = ''
+            for (let k = 1; k < ahead.length; k++) {
+              accessorLine = (ahead[k] ?? '').replace(LEADING_ATTRIBUTES_RE, '').replace(ACCESSOR_MODIFIER_RE, '')
+              if (accessorLine !== '') break
+            }
+            if (braceLineNext.startsWith('=>') || (braceLineNext === '{' && (ALLMAN_ACCESSOR_RE.test(accessorLine) || ALLMAN_ACCESSOR_BODY_RE.test(accessorLine)))) {
               isPropertyLine = true
               const propName = stripVerbatim(headerM[1] ?? '')
               symbols.push(makeLineSymbol(filePath, propName, 'var', lineNum, stripped.slice(0, 200), frame.name, lines, 'c'))
@@ -472,7 +505,7 @@ export function extractCsharp(
           memberBodyEntered = line.includes('{')
         }
         // method - skipped when the property detection above already matched this line, so a property/auto-property declaration is never double-processed as a phantom method too.
-        methM = isPropertyLine ? null : METHOD_RE.exec(lineNoAttr)
+        methM = isPropertyLine ? null : matchMethod(lineNoAttr)
         if (methM) {
           const mname = stripVerbatim(methM[1] ?? '')
           if (mname && mname !== frame.name) {

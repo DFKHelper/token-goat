@@ -15,7 +15,7 @@ import { decodeSource } from './encoding.js'
 import { fingerprintFileWithBytes, shortFingerprint } from './fingerprint.js'
 import type { SectionReadReceipt } from './served_extent.js'
 import { isBuildCommand, getMonitoringRecallHint, isTestRunnerCommand } from './hints/lang_patterns.js'
-import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState } from './bash_output_cache.js'
+import { storeBashOutput, getBashOutput, isScopedGitStatusOrDiffStatCommand, commandHash, bashOutputIdSync, summarizeOutputDelta, withRequestGitState, type CommandShell } from './bash_output_cache.js'
 import { recordStat } from './stats.js'
 import { loadConfig } from './config.js'
 import { deliveredOutputBytes, clipToDeliveryCap } from './delivery_cap.js'
@@ -53,6 +53,7 @@ import {
   enqueueNonHeadMovingRewrites,
   reconcileHeadMoves,
   writeScopeFor,
+  shellOfEvent,
   pipelineShapeFilter,
   isFullRecallCommand,
   isRecallCommand,
@@ -85,6 +86,7 @@ import {
   extractGhViewForBatchAdvisory,
   buildGhViewBatchAdvisory,
   extractCurlDownload,
+  curlFailsOnHttpError,
   isCompressibleSingleCommand,
   compressionOptedOut,
 } from './bash_extractors.js'
@@ -507,11 +509,13 @@ async function maybeFoldCurlHtml(cmd: string, output: string, id: string): Promi
 }
 
 /** Read the full text a Bash tool_response points at via `persistedOutputPath`, when Claude Code already wrote the complete output to disk because it exceeded the harness's 20,000-char inline head -- `tool_response.stdout` in that case is only the head, so compressing or caching from it alone silently drops the rest of a larger real result. Confined to this session's own `<claude home>/projects/<slug>/<session id>/tool-results/` directory (resolved through symlinks via isInsideRoot, so a link escaping that directory cannot be followed), bounded to MAX_CAPTURE_BYTES, and sanity-checked against `persistedOutputSize`. Any failure returns null so the caller falls back to the head. */
-export function readPersistedBashOutput(resp: Record<string, unknown>, cwd: string | null, sessionId: string): string | null {
+export function readPersistedBashOutput(resp: Record<string, unknown>, cwd: string | null, sessionId: string, transcriptPath?: unknown): string | null {
   const persistedPath = resp['persistedOutputPath']
   if (typeof persistedPath !== 'string' || persistedPath === '' || sessionId === '') return null
-  const root = path.join(projectTranscriptsDir(cwd ?? process.cwd()), sessionId, 'tool-results')
-  if (!isInsideRoot(persistedPath, root)) return null
+  // The host's own transcript path names the project folder the session was started in, which a `cd` in the command does not change; a deeper transcript (a sub-agent's) names another folder, so the working folder's own session folder is accepted too. Nothing outside both is read.
+  const roots = [path.join(projectTranscriptsDir(cwd ?? process.cwd()), sessionId, 'tool-results')]
+  if (typeof transcriptPath === 'string' && transcriptPath !== '') roots.unshift(path.join(path.dirname(transcriptPath), sessionId, 'tool-results'))
+  if (!roots.some((root) => isInsideRoot(persistedPath, root))) return null
   try {
     const stat = statSync(persistedPath)
     if (!stat.isFile() || stat.size > MAX_CAPTURE_BYTES) return null
@@ -529,7 +533,7 @@ function extractBashOutput(event: HookEvent): string {
   const raw = event.raw
   const resp = raw['tool_response']
   if (resp !== null && typeof resp === 'object') {
-    const persisted = readPersistedBashOutput(resp as Record<string, unknown>, getCwd(event) ?? null, event.sessionId)
+    const persisted = readPersistedBashOutput(resp as Record<string, unknown>, getCwd(event) ?? null, event.sessionId, raw['transcript_path'])
     if (persisted !== null) return persisted
   }
   const text = extractToolResponseField(raw, OUTPUT_FIRST_TOOL_RESPONSE_KEYS)
@@ -753,10 +757,11 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const optedOut = compressionOptedOut(rawCmd)
 
     // Git-mutation staleness enqueue: checkout/switch/pull/merge/rebase/reset/cherry-pick move HEAD and rewrite working-tree file content without ever going through Claude Code's Edit tool, so those files never enter queue/dirty.txt via the normal postEditHandler path -- every surgical-read command (symbol/refs/semantic/dead/map) would otherwise silently keep serving whatever was indexed before the mutation until each file happens to be individually read. `HEAD@{1}` is git's own reflog record of "where HEAD was immediately before this command moved it" -- correct for single-step operations, but a multi-commit rebase or `pull --rebase` creates several intermediate reflog entries, so `HEAD@{1}` can only capture the last replayed step. `ORIG_HEAD` is the more robust base for the subcommands that set it (see ORIG_HEAD_ELIGIBLE_GIT_RE above) since it survives that internal churn; `HEAD@{1}` remains the fallback for checkout/switch/reset/cherry-pick (which never set it, or for which it's excluded) and for the rare case ORIG_HEAD hasn't been set yet at all.
-    const headMoving = headMovingSegments(cmd)
+    const shell = shellOfEvent(event)
+    const headMoving = headMovingSegments(cmd, shell)
     const gitDir = runDir ?? process.cwd()
     // Each head-moving segment reconciles the repository it ran in (its `git -C`, `--git-dir` or env prefix, or the run directory), whatever the exit code: two or more can move HEAD more than once, and a `;` chain can move HEAD and still exit non-zero. The reflog diff below runs only when the one narrow move it can list exactly is the whole story.
-    const headDiffExact = headMoving.length > 0 && (await reconcileHeadMoves(cmd, gitDir, startCwd ?? gitDir))
+    const headDiffExact = headMoving.length > 0 && (await reconcileHeadMoves(cmd, gitDir, startCwd ?? gitDir, shell))
     if (headDiffExact && (exitCode === null || exitCode === 0)) {
       let diffBase = 'HEAD@{1}'
       // Why the changed-file list cannot be trusted, when it cannot: a read git did not answer at all (spawn failure or timeout, exit -1) leaves the base possibly wrong even when the diff then succeeds.
@@ -795,11 +800,12 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     }
 
     // Working-tree rewrites that never move HEAD, so the block above cannot see them: `git restore`, `git stash pop|apply`, and the plain shell in-place writes (`sed -i`, `>`/`>>`, `tee`, `git apply`, `patch`, `prettier --write`, `eslint --fix`). Same staleness failure class, one gap over -- none of these go through the Edit tool either, so before this nothing enqueued them and every surgical read kept serving pre-mutation content. See enqueueNonHeadMovingRewrites. Run whatever the exit code was: a script that wrote files and then failed has changed the tree, and a path queued for a file that did not change costs one SHA check.
-    await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), exitCode)
+    await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), exitCode, shell)
 
     // Item 2: record curl -o downloads by URL for cross-command dedup — only after confirming the download actually succeeded. Recording it unconditionally (before checking exit code or that the file landed on disk) meant a FAILED curl (network error, 404, ...) still got recorded as if it succeeded, and the recall-deny above would then block the user from ever retrying the same download.
     const curlDl = extractCurlDownload(cmd)
-    if (curlDl !== null && (exitCode === null || exitCode === 0)) {
+    // Without a fail flag curl exits 0 on an HTTP error and saves the error page, which a recall would then hold against every retry.
+    if (curlDl !== null && curlFailsOnHttpError(cmd) && (exitCode === null || exitCode === 0)) {
       // Recorded at its host path, which is the key except for a drive-letter key on WSL, so the recall names a file the shell there can open.
       const outputOnDisk = hostPathOfTypedPath(curlDl.outputPath, runDir ?? process.cwd())
       if (existsSync(outputOnDisk)) {
@@ -840,9 +846,12 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       }
     }
     if (tgRead !== null && (exitCode === null || exitCode === 0)) {
-      recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd))
+      const { isCappedOutput } = await import('./overflow_guard.js')
+      // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither counts as a read of what the command named.
+      const deliveredWhole = !persisted && !isCappedOutput(output)
+      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd))
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
-      if (tgRead.filePath !== null) {
+      if (deliveredWhole && tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)
         if (narrowing.length > 0) recordSymbolRead(tgRead.filePath, narrowing.replace(/^::/, ''))
       }
@@ -850,9 +859,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       if (tgRead.filePath !== null && isFileAtIndexKey(tgRead.filePath)) {
         try {
           const { servedExtents, isWholeFileRead, sectionReadReceiptMatches } = await import('./served_extent.js')
-          const { isCappedOutput } = await import('./overflow_guard.js')
-          // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither shows the lines the command named.
-          if (!persisted && !isCappedOutput(output)) {
+          if (deliveredWhole) {
             if (tgRead.sub === 'section') {
               const sectionPrefix = [tgRead.filePath, ''].join('::')
               const target = tgRead.spec.startsWith(sectionPrefix) ? tgRead.spec.slice(sectionPrefix.length) : ''
@@ -1032,7 +1039,14 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
-  })
+  }, postCallShell(event))
+}
+
+/** The shell this post call's command ran in where the event says so: the PowerShell tool, or Codex or Copilot CLI on Windows, run PowerShell; the Bash tool runs a POSIX shell. */
+function postCallShell(event: HookEvent): CommandShell | undefined {
+  const harness = event.raw['_tg_harness']
+  if (/^powershell$/i.test(String(event.raw['tool_name'])) || (process.platform === 'win32' && (harness === 'codex' || harness === 'copilot_cli'))) return 'ps'
+  return /^bash$/i.test(String(event.raw['tool_name'])) ? 'posix' : undefined
 }
 
 // Claude Code's PowerShell tool reports the same `command` input as Bash (https://code.claude.com/docs/en/hooks.md, PowerShell section), so a Set-Content or redirect there reaches the same reindex queue.

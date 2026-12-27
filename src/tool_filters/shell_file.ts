@@ -40,6 +40,19 @@ function grepOperands(argv: string[]): string[] {
 }
 
 /** True when a grep/rg command asks for one of the two output shapes whose lines are not matches. `-l`/`--files-with-matches` emits a bare path per line and `-c`/`--count` emits `path:count`. Neither is a `path:lineno:text` match line, and GrepFilter's summarizer reads every line as one match on the text before its first colon. So `-l` attributed all 385 paths of an `rg -l export src/` to `src/` -- the search root, which is not a file -- and reported "385 matches across 1 file(s)", destroying the only thing the caller asked for. `-c` was worse in kind: each `path:6` became one match for `path`, so every real count printed as 1, the header's total was the file count, and the top-20 cap then ranked on a number the filter had fabricated. Short flags are matched inside a cluster, not just alone: `grep -rl` and `grep -rc` are the ordinary spellings and an exact-token test misses both. Case is load-bearing -- `-c` is count, `-C` is context. A cluster is only flags up to the first one that takes a value, because that flag consumes the rest of the token: `rg -tcss` is `--type=css`, not `-t -c -s -s`, and reading a `c` out of `css` claimed a match-listing search was a count-only one and shipped every match line uncompressed. Which letters eat the rest is a property of the tool, so the caller passes its own set: {@link _GREP_GLUED_VALUE_SHORT_FLAGS} or {@link _RG_GLUED_VALUE_SHORT_FLAGS}. */
+/** A search operand without a leading `./` and trailing separators; the empty string stands for the working folder. */
+function _grepOperandRoot(operand: string): string {
+  const root = operand.replace(/^(?:\.[\\/])+/, '').replace(/[\\/]+$/, '')
+  return root === '.' ? '' : root
+}
+
+/** True when `candidate` is the operand root itself or lies below it. */
+function _grepPathUnder(candidate: string, root: string): boolean {
+  const c = candidate.replace(/^(?:\.[\\/])+/, '')
+  if (root === '') return true
+  return c === root || c.startsWith(root + '/') || c.startsWith(root + '\\')
+}
+
 function grepFlagInCluster(argv: string[], short: string, long: string): boolean {
   const glued = gluedValueShortFlags(argv)
   for (const a of argv) {
@@ -128,14 +141,25 @@ export class GrepFilter extends ToolFilter {
     // grep only prefixes a filename when the search covers more than one file, so a single-file search (e.g. `grep -n alpha b1.txt`) emits bare `12:text` or `12-text` lines with nothing to attribute -- every such line used to fall into the unattributed bucket even though the target file is right there in argv. When the command names exactly one file, attribute those bare lines to it instead.
     const searchFiles = grepOperands(argv).slice(1)
     const singleFile = searchFiles.length === 1 ? searchFiles[0] : undefined
+    const operandRoots = searchFiles.map(_grepOperandRoot)
+    const searchesCwd = operandRoots.length === 0 || operandRoots.includes('')
+    // One operand that no output line starts under is a file: every line belongs to it, and no name is read out of the text.
+    const singleIsFile = singleFile !== undefined && !matchLines.some((l) => _grepPathUnder(l.split(':')[0] ?? '', operandRoots[0]!))
     for (const line of matchLines) {
+      if (singleIsFile) {
+        fileCounts.set(singleFile!, (fileCounts.get(singleFile!) ?? 0) + 1)
+        continue
+      }
       // A Windows absolute path (C:\foo\bar.py:12:text) has its own colon right after the single-letter drive, which line.indexOf(':') would otherwise pick up as the field separator -- leaving candidate as just "C" (no '.', '/', or '\\') and silently dumping every match on such a path into the unattributed bucket. Skip past a leading drive-letter colon before looking for the real path/lineno separator.
       const driveColonMatch = /^[A-Za-z]:[\\/]/.exec(line)
       const searchFrom = driveColonMatch ? 2 : 0
       const colonIdx = line.indexOf(':', searchFrom)
       if (colonIdx > 0) {
         const candidate = line.slice(0, colonIdx)
-        if (candidate.includes('.') || candidate.includes('/') || candidate.includes('\\')) {
+        // Only a path among the operands or below one is a file; a sentence such as `Release v1.2: shipped` has the same shape. A search of the working folder has no operand to compare with, so a name there must at least hold no space.
+        const pathLike = candidate.includes('.') || candidate.includes('/') || candidate.includes('\\')
+        const belongs = searchesCwd ? !/\s/.test(candidate) : operandRoots.some((r) => _grepPathUnder(candidate, r))
+        if (pathLike && belongs) {
           fileCounts.set(candidate, (fileCounts.get(candidate) ?? 0) + 1)
           continue
         }
@@ -222,6 +246,24 @@ export class RgFilter extends ToolFilter {
     return RgFilter._hasContextFlags(argv)
   }
 
+  // A context line is only told apart from a match by its line-number column, which a piped grep or rg prints only for -n / --line-number (rg also for --column and --vimgrep, and -N undoes it). Without the column a match such as `2025-01-01 Release` has the `<digits>-` shape of a context line and was dropped as one. With no flag in argv the output is taken as not numbered and nothing is dropped.
+  private static _numbersLines(argv: string[]): boolean {
+    let flag: boolean | null = null
+    for (const a of argv) {
+      if (a === '--line-number' || a === '--column' || a === '--vimgrep') flag = true
+      else if (a === '--no-line-number') flag = false
+      else if (/^-[A-Za-z]/.test(a)) {
+        // Letters after a flag that takes a value (-A3, -e pat) are that value, not more flags.
+        for (const ch of a.slice(1)) {
+          if (ch === 'n') flag = true
+          else if (ch === 'N') flag = false
+          else if ('ABCefgmtTjdM'.includes(ch)) break
+        }
+      }
+    }
+    return flag === true
+  }
+
   private _compressGroups(groups: string[]): string {
     const scored = groups
       .map((g, i) => ({
@@ -254,6 +296,7 @@ export class RgFilter extends ToolFilter {
     const lines = text.split('\n')
     if (lines.length <= _RG_CONTEXT_THRESHOLD) return text
     if (!lines.some(l => l === RgFilter._SEP)) return text
+    if (!RgFilter._numbersLines(argv)) return text
 
     const groups = text.split('\n' + RgFilter._SEP + '\n').filter(g => g.trim())
     if (groups.length > _RG_GROUP_THRESHOLD) return this._compressGroups(groups)
@@ -282,6 +325,7 @@ export class RgFilter extends ToolFilter {
 
 const _LS_PASSTHROUGH = 25
 const _LS_MAX_ENTRIES = 10
+const _LS_MODE_COLUMN_RE = /^[-dlcbpsDw?][-rwxsStTlL?]{9}[.+@]?\s/
 const _LS_HIDDEN_MARKER =
   '[token-goat: {n} — use eza --tree or ls | grep PATTERN to filter]'
 const _LS_HIDDEN_MARKER_EXT = '[token-goat: {n} — by type: {ext_summary}]'
@@ -389,9 +433,9 @@ export class LsFilter extends ToolFilter {
   private static _isSectionHeader(line: string): boolean {
     const stripped = line.trimEnd()
     if (!stripped || !stripped.endsWith(':')) return false
-    if (stripped[0] !== undefined && '-dlcbps'.includes(stripped[0])) return false
-    const token = stripped.slice(0, -1)
-    return !/\s/.test(token.trim())
+    // A long-format entry is told apart by its whole mode column (type letter plus nine permission characters, then a space or an ACL mark), not by its first letter, so `docs:` and `drwx-notes:` stay headers.
+    if (_LS_MODE_COLUMN_RE.test(stripped)) return false
+    return stripped.length > 1
   }
 
   private static _compressOneSection(lines: string[]): string[] {

@@ -235,10 +235,11 @@ export function isDirectTestRunnerCommand(cmd: string): boolean {
 /** Extracts each `cd <dir>` target from a leading `cd <dir> && cd <dir2> && ...` prefix, in the order stripCdPrefix consumes them. Used to resolve a relative filePath extracted from the remaining command against the directory the shell would actually land in — not this hook's own cwd — before that path is embedded in a suggested follow-up command. */
 function extractCdPrefixDirs(rawCmd: string): string[] {
   // Must stay in step with CD_PREFIX_RE: this names the directories that one consumes, and a prefix stripped there but not extracted here resolves the file against the hook's own cwd instead of the directory the shell actually landed in. A `cd` inside a subshell group wrapping the whole command still moves the directory the rest of the group runs in.
-  const prefixMatch = stripGroupAndExports(rawCmd).match(CD_PREFIX_RE)
+  const grouped = stripGroupAndExports(rawCmd)
+  const prefixMatch = grouped.match(CD_PREFIX_RE) ?? grouped.match(PWSH_LOCATION_PREFIX_RE)
   if (prefixMatch === null) return []
   const dirs: string[] = []
-  const segmentPattern = /cd\s+(?:"([^"]*)"|'([^']*)'|(\S+))[ \t]*(?:&&|;|\r?\n)/g
+  const segmentPattern = /(?:cd|sl|Set-Location)\s+(?:"([^"]*)"|'([^']*)'|(\S+))[ \t]*(?:&&|;|\r?\n)/gi
   let match: RegExpExecArray | null
   while ((match = segmentPattern.exec(prefixMatch[0])) !== null) {
     const dir = match[1] ?? match[2] ?? (match[3] === undefined ? undefined : expandHomePrefix(match[3]))
@@ -314,11 +315,30 @@ export function bashRecallKey(cmd: string, runDir: string | null, env = ''): str
   return shortFingerprint(runDir === null ? base : `${normalizePath(runDir)}\x00${base}`)
 }
 
-/** The leading `NAME=value` words `stripCommandPrefix` drops from `rawCmd`, or an empty string when it drops none: they change what the command does, so the recall key carries them. */
+const ENV_ASSIGNMENT_RE = /(?:^|[\s;&])(?:export[ \t]+)?([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&]*)/g
+
+/** What `whole` loses to `rest`: the text before it when `rest` is the end of `whole`, else an empty string. */
+function peeledHead(whole: string, rest: string): string {
+  return rest !== whole && whole.endsWith(rest) ? whole.slice(0, whole.length - rest.length) : ''
+}
+
+/** The variables `stripCommandPrefix` drops from `rawCmd` (its leading `export NAME=value` statements and `NAME=value` words), or an empty string when it drops none: they change what the command does, so the recall key carries them. One `NAME=<digest of value>` per variable, sorted by name with the last value of a name winning, so the order of different variables does not matter and a secret value never appears in clear; words such as `env -u X` that are not assignments follow as written. */
 export function leadingEnvAssignments(rawCmd: string): string {
-  const before = stripExportPrefix(stripCdPrefix(stripGroupAndExports(rawCmd)))
-  const after = stripLeadingAssignments(before)
-  return after !== before && before.endsWith(after) ? before.slice(0, before.length - after.length).trim() : ''
+  const grouped = stripSubshellGroup(rawCmd)
+  const afterExports = stripExportPrefix(grouped)
+  const afterCd = stripCdPrefix(afterExports)
+  const afterSecondExports = stripExportPrefix(afterCd)
+  const afterAssignments = stripLeadingAssignments(afterSecondExports)
+  const heads = [peeledHead(grouped, afterExports), peeledHead(afterCd, afterSecondExports), peeledHead(afterSecondExports, afterAssignments)]
+  const values = new Map<string, string>()
+  const others: string[] = []
+  for (const head of heads) {
+    for (const m of head.matchAll(ENV_ASSIGNMENT_RE)) values.set(m[1] ?? '', (m[2] ?? '').replace(/^(["'])(.*)\1$/s, '$2'))
+    const rest = head.replace(ENV_ASSIGNMENT_RE, ' ').replace(/\b(?:export)\b|[;&]+/g, ' ').trim().replace(/\s+/g, ' ')
+    if (rest !== '') others.push(rest)
+  }
+  const parts = [...values.keys()].sort().map((variable) => [variable, shortFingerprint(values.get(variable) ?? '')].join('='))
+  return [...parts, ...others].join(' ')
 }
 
 /** A Bash call as its output is cached: `rawCmd` is the command reported with any `token-goat compress` wrapper unwrapped, `cmd` that command past its subshell group, cd prefix and leading assignments, and `runDir` the directory it ran in, reached from the directory the call started in. The post hook stores a call's output under `cmd` and `runDir`, and the waste report looks a transcript's call up through this same function, so the two agree on every wrapped, cd-prefixed or assignment-prefixed spelling. */
@@ -337,7 +357,8 @@ export function stripOutputPipeline(cmd: string): string {
     const masked = base
       .replace(/"((?:[^"\\]|\\.)*)"/g, (_m, inner: string) => '"' + ' '.repeat(inner.length) + '"')
       .replace(/'([^']*)'/g, (_m, inner: string) => "'" + ' '.repeat(inner.length) + "'")
-    const newMasked = masked.replace(/\s*(?:[0-9]*>&[0-9]+|[0-9&]*>>?\s*(?:"[^"]*"|'[^']*'|[^\s|]+))\s*$/, '')
+    // Only a stderr redirection or a stream merge leaves the printed output alone; a stdout redirect to a file (`> f`, `>> f`, `&> f`) makes a different command.
+    const newMasked = masked.replace(/\s*(?:[0-9]*>&[0-9]+|[2-9]>>?\s*(?:"[^"]*"|'[^']*'|[^\s|]+))\s*$/, '')
     if (newMasked.length < masked.length) {
       base = base.slice(0, newMasked.length)
     }
@@ -351,9 +372,12 @@ function firstTopLevelPipe(cmd: string): number {
   let inDouble = false
   let cut = cmd.length
   let backslashes = 0
+  let substitutionDepth = 0
+  let inBacktick = false
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
-    if (ch === '\\') {
+    // Inside single quotes a backslash is a plain character, not an escape.
+    if (ch === '\\' && !inSingle) {
       backslashes++
       continue
     }
@@ -364,7 +388,16 @@ function firstTopLevelPipe(cmd: string): number {
       if (!escaped) inSingle = !inSingle
     } else if (ch === '"' && !inSingle) {
       if (!escaped) inDouble = !inDouble
-    } else if (ch === '|' && !inSingle && !inDouble) {
+    } else if (inSingle) {
+      continue
+    } else if (ch === '`' && !escaped) {
+      inBacktick = !inBacktick
+    } else if (ch === '$' && cmd[i + 1] === '(' && !escaped) {
+      substitutionDepth++
+      i++
+    } else if (ch === ')' && substitutionDepth > 0) {
+      substitutionDepth--
+    } else if (ch === '|' && !inDouble && substitutionDepth === 0 && !inBacktick) {
       if (cmd[i + 1] === '|') {
         i++ // skip the `||` logical-OR operator; keep scanning
         continue
@@ -429,7 +462,7 @@ const GIT_OPTION_VALUE = String.raw`(?:"[^"]*"|'[^']*'|"(?![^"]*")|'(?![^']*')|[
 /** The text before a git subcommand: leading `NAME=value` assignments, then git's global options (`-C <path>`, `-c <name>=<value>`, `--git-dir`, `--work-tree`, other flags), values bare or quoted, so `git -C ../b checkout other` and `GIT_DIR=... git checkout other` read as the checkout they run. Exported for the git patterns in shell_writes.ts. */
 export const GIT_PREFIX_RE_SRC = String.raw`^\s*${LEADING_ENV_ASSIGNMENTS}git(?:\s+(?:-[Cc]\s+${GIT_OPTION_VALUE}|--git-dir(?:=|\s+)${GIT_OPTION_VALUE}|--work-tree(?:=|\s+)${GIT_OPTION_VALUE}|--(?!(?:git-dir|work-tree)(?:=|\s))[A-Za-z][\w-]*|-(?![Cc]\s)[A-Za-z][\w-]*))*\s+`
 const HEAD_MOVING_GIT_RE = new RegExp(`${GIT_PREFIX_RE_SRC}(?:checkout|switch|pull|merge|rebase|reset|cherry-pick|stash\\s+branch)\\b`, 'i')
-const PATH_SCOPED_CHECKOUT_RE = new RegExp(`${GIT_PREFIX_RE_SRC}checkout\\s+(?:\\S.*?\\s)?--(?:\\s|$)`, 'i')
+const PATH_SCOPED_CHECKOUT_RE = new RegExp(`${GIT_PREFIX_RE_SRC}checkout\\s+(?:\\S.*?\\s)?--\\s+\\S`, 'i')
 
 export function isHeadMovingGitCommand(cmd: string): boolean {
   if (!HEAD_MOVING_GIT_RE.test(cmd)) return false
@@ -437,9 +470,16 @@ export function isHeadMovingGitCommand(cmd: string): boolean {
   return true
 }
 
+/** The shell a Bash-hook call's command runs in: PowerShell for the PowerShell tool and, on Windows, Codex and Copilot CLI (whose bridges name the tool Bash); POSIX otherwise. */
+export function shellOfEvent(event: { raw: Record<string, unknown> }): 'posix' | 'powershell' {
+  const harness = event.raw['_tg_harness']
+  const ps = /^powershell$/i.test(String(event.raw['tool_name'])) || (process.platform === 'win32' && (harness === 'codex' || harness === 'copilot_cli'))
+  return ps ? 'powershell' : 'posix'
+}
+
 /** The segments of a compound command that are head-moving git commands, so `echo hi && git checkout other` is judged by its checkout segment as a bare `git checkout other` is. */
-export function headMovingSegments(cmd: string): string[] {
-  return splitShellSegments(cmd).filter((segment) => isHeadMovingGitCommand(segment))
+export function headMovingSegments(cmd: string, shell: 'posix' | 'powershell' = 'posix'): string[] {
+  return splitShellSegments(cmd, shell).filter((segment) => isHeadMovingGitCommand(segment))
 }
 
 /** Subcommands where ORIG_HEAD survives multi-step operations (merge/rebase/pull). */
@@ -460,13 +500,13 @@ export async function gitRepoRootOrNull(gitDir: string): Promise<string | null> 
 }
 
 /** Enqueue every file rewritten by a working-tree mutation that does NOT move HEAD (`git restore`, `git stash pop|apply`, the plain shell in-place writes, the formatters), so the index does not keep serving pre-mutation symbols. Loaded on use: the hook entry's eager set is size-guarded (tests/guards/dist_chunks_deduped.test.ts). See shell_writes.ts. */
-export async function enqueueNonHeadMovingRewrites(cmd: string, scope: WriteScope, exitCode?: number | null): Promise<void> {
-  await (await import('./shell_writes.js')).enqueueNonHeadMovingRewrites(cmd, scope, exitCode)
+export async function enqueueNonHeadMovingRewrites(cmd: string, scope: WriteScope, exitCode?: number | null, shell: 'posix' | 'powershell' = 'posix'): Promise<void> {
+  await (await import('./shell_writes.js')).enqueueNonHeadMovingRewrites(cmd, scope, exitCode, shell)
 }
 
 /** Request the reconciles a head-moving git command needs, one per repository root, and report whether the reflog diff of `runDir` may stand in for it. Loaded on use, like {@link enqueueNonHeadMovingRewrites}. See shell_writes.ts. */
-export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string): Promise<boolean> {
-  return (await import('./shell_writes.js')).reconcileHeadMoves(cmd, runDir, startDir)
+export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string, shell: 'posix' | 'powershell' = 'posix'): Promise<boolean> {
+  return (await import('./shell_writes.js')).reconcileHeadMoves(cmd, runDir, startDir, shell)
 }
 
 export const PIPELINE_PASSTHROUGH_HEADS = new Set(['head', 'tail', 'cat', 'tee', 'less', 'more'])
@@ -602,7 +642,8 @@ export function deliveredLineNumbers(cmd: string, lineCount: number): Array<numb
   const ranged = extractLineRangeRead(cmd)
   if (ranged !== null) {
     const nums: number[] = []
-    for (const [lo, hi] of ranged.ranges) for (let n = lo; n <= hi; n++) nums.push(n)
+    // A typed end line past the output (`sed -n '50,999999999p'`) must not cost one number per typed line: no more rows are read than the output has.
+    for (const [lo, hi] of ranged.ranges) for (let n = lo; n <= hi && nums.length < lineCount; n++) nums.push(n)
     if (nums.length === 0) return null
     while (nums.length < lineCount) nums.push((nums[nums.length - 1] ?? 0) + 1)
     return nums
@@ -779,7 +820,7 @@ export function detectUnbalancedShellSyntax(cmd: string): string | null {
     }
 
     // A `#` that starts a word (preceded by whitespace, or at the very start of the command) opens a real shell comment running to end of line — quote-like characters in it (e.g. an apostrophe in "don't") are literal text, not shell syntax.
-    if (ch === '#' && (i === 0 || /\s/.test(cmd[i - 1] ?? ''))) {
+    if (ch === '#' && (i === 0 || /[\s;&|(]/.test(cmd[i - 1] ?? ''))) {
       const nl = cmd.indexOf('\n', i)
       i = nl === -1 ? cmd.length : nl + 1
       continue

@@ -15,7 +15,8 @@ const MAX_SYMBOLS = 10_000 // raised from 500: see makeSymbolEmitter's own comme
 const MAX_HEADING_LEN = 128
 
 // SQL identifier: bare, double-quoted, backtick-quoted, or bracket-quoted. Qualified names are captured as a single token, up to the four parts SQL Server permits (server.database.schema.object); BigQuery/Snowflake/SQL Server three-part names (project.dataset.table, db.schema.table) are common, and capturing only two segments would name the symbol after its schema and silently drop the real object name.
-const BARE = '[A-Za-z_][A-Za-z0-9_$]*'
+const LETTER = 'A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u167F\u1681-\u1FFF'
+const BARE = `[${LETTER}_][${LETTER}0-9_$]*`
 // Every one of the three delimited-identifier forms escapes its own closing delimiter by doubling it: `""` in a SQL:2016 delimited identifier, ` `` ` in a MySQL backtick-quoted identifier, `]]` in a T-SQL bracketed identifier. Without the doubled alternative the match stops at the first half of the escape, so `"a.""b".c` was captured as `"a."` and indexed under the name `a.`, which is a name the file never declares. The two branches of each alternation are disjoint on their first character, so the repetition cannot backtrack ambiguously.
 const QUOTED = '"(?:[^"]|""){1,128}"|`(?:[^`]|``){1,128}`|\\[(?:[^\\]]|\\]\\]){1,128}\\]'
 const NAME_PAT = `(?:${QUOTED}|${BARE})(?:\\.(?:${QUOTED}|${BARE})){0,3}`
@@ -41,7 +42,7 @@ const FUNCTION_RE = makeCreateRe('FUNCTION', `${OR_REPLACE}${EDITIONING}`)
 const PROCEDURE_RE = makeCreateRe('PROC(?:EDURE)?', `${OR_REPLACE}${EDITIONING}`)
 const SEQUENCE_RE = makeCreateRe('SEQUENCE', PERSISTENCE)
 const INDEX_RE = new RegExp(
-  `(?<!\\w)CREATE\\s+(?:UNIQUE\\s+)?INDEX(?:\\s+CONCURRENTLY)?\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${NAME_PAT})`,
+  `(?<!\\w)CREATE\\s+(?:UNIQUE\\s+)?INDEX(?:\\s+CONCURRENTLY)?\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?!ON\\b)(${NAME_PAT})`,
   'gi',
 )
 const TRIGGER_RE = makeCreateRe('TRIGGER', `${OR_REPLACE}${EDITIONING}(?:CONSTRAINT\\s+)?`)
@@ -117,20 +118,45 @@ function sqlSingleQuoteClose(text: string, openIdx: number): number {
   return -1
 }
 
+const DOLLAR_TAG_RE = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y
+const DELIMITER_RE = /DELIMITER[ \t]+(\S+)/iy
+// T-SQL local and global temporary table names (`#t`, `##t`) after a keyword that takes a table, which is no MySQL `#` comment.
+const TSQL_TEMP_RE = /#{1,2}[A-Za-z_]/y
+const TSQL_TEMP_AFTER_RE = /\b(?:TABLE|INTO|FROM|JOIN|UPDATE|DELETE|MERGE|USING|EXEC|EXECUTE|PROC|PROCEDURE)\s+$/i
+
+// True when only blanks sit between the previous newline (or the start) and `i`; looks back at most 64 characters.
+function atLineStart(text: string, i: number): boolean {
+  for (let j = i - 1; j >= 0 && i - j <= 64; j--) {
+    const c = text[j]
+    if (c === '\n') return true
+    if (c !== ' ' && c !== '\t') return false
+  }
+  return i <= 64
+}
+
 function stripSqlStringLiterals(text: string): string {
   let out = ''
+  // A MySQL client `DELIMITER $$` (or other dollar-based token) is a statement terminator, not a PostgreSQL dollar quote, until `DELIMITER ;` resets it.
+  let mysqlDelimiter: string | null = null
   let i = 0
   while (i < text.length) {
     const ch = text[i]
     if (ch === '$') {
       // PostgreSQL dollar-quoted string constant (`$$...$$` or `$tag$...$tag$`), legal anywhere a string literal is, not just a function body -- e.g. `DEFAULT $$It's a great day$$` is a common way to embed a value containing an apostrophe without doubling it. Without this branch that un-doubled apostrophe fell through to the `'` branch below as a phantom string opener with no matching close anywhere else in the file, blanking every DDL statement after it through EOF, exactly the failure mode the double-quote/backtick/bracket branches already guard against for their own delimiters. The tag (identifier chars only, may be empty) must be bounded by a `$` on each side to avoid misreading a bare `$` inside an ordinary `$`-bearing bare identifier (Oracle/legacy dialects permit `$` in unquoted names) as an opener.
-      const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i))
+      if (mysqlDelimiter !== null && text.startsWith(mysqlDelimiter, i)) {
+        out += mysqlDelimiter
+        i += mysqlDelimiter.length
+        continue
+      }
+      DOLLAR_TAG_RE.lastIndex = i
+      const tagMatch = DOLLAR_TAG_RE.exec(text)
       if (tagMatch) {
         const delim = tagMatch[0]
         out += delim
         i += delim.length
         const closeIdx = text.indexOf(delim, i)
-        const end = closeIdx === -1 ? text.length : closeIdx
+        if (closeIdx === -1) continue
+        const end = closeIdx
         while (i < end) {
           out += text[i] === '\n' ? '\n' : ' '
           i++
@@ -139,6 +165,16 @@ function stripSqlStringLiterals(text: string): string {
           out += delim
           i += delim.length
         }
+        continue
+      }
+    }
+    if ((ch === 'D' || ch === 'd') && atLineStart(text, i)) {
+      DELIMITER_RE.lastIndex = i
+      const dm = DELIMITER_RE.exec(text)
+      if (dm) {
+        mysqlDelimiter = dm[1]!.includes('$') ? dm[1]! : null
+        out += dm[0]
+        i += dm[0].length
         continue
       }
     }
@@ -230,6 +266,15 @@ function stripSqlStringLiterals(text: string): string {
         i++
       }
       continue
+    }
+    if (ch === '#') {
+      TSQL_TEMP_RE.lastIndex = i
+      const tm = TSQL_TEMP_RE.exec(text)
+      if (tm && TSQL_TEMP_AFTER_RE.test(out.slice(-24))) {
+        out += tm[0]
+        i += tm[0].length
+        continue
+      }
     }
     if (ch === '#' && text[i + 1] !== '>' && text[i + 1] !== '-') {
       // `#` line comment: MySQL/MariaDB's third comment form, alongside `--` and `/* */`. Same string-literal guarantee as `--` above. Without this branch, a `CREATE TABLE ...` sitting inside a `#` comment (leading or trailing) survives masking and gets matched by the DDL patterns below as a live symbol.
@@ -357,7 +402,7 @@ function endNameRe(name: string): RegExp {
   return new RegExp(`(?<![\\w$])END\\s+(?:"${simple}"|${simple})\\s*;`, 'i')
 }
 
-const BARE_END_RE = /(?<![\w$])END\s*;/gi
+const BARE_END_RE = /(?<![\w$])END(?:\s*;|(?=\s+GO\b)|\s*$)/gi
 
 interface PlsqlUnit {
   readonly name: string
@@ -441,7 +486,8 @@ function isBodylessFunction(kind: string, header: string): boolean {
 // Walk a span's end back over trailing lines that are blank once comments are stripped, bounded by the span's own first line.
 function trimBlankTail(lines: readonly string[], start: number, end: number): number {
   let e = end
-  while (e > start && (lines[e - 1] ?? '').trim() === '') e--
+  // A trailing client `DELIMITER x` line belongs to no statement.
+  while (e > start && /^\s*(?:DELIMITER\b.*)?$/i.test(lines[e - 1] ?? '')) e--
   return e
 }
 

@@ -164,6 +164,13 @@ describe('opencode v2 hooks relay to the same hook events as v1', () => {
     expect(calls.map((c) => [c.event, c.payload['tool_name'], c.payload['tool_input']])).toEqual([['pre_tool_use', tgName, tgInput]])
   })
 
+  it('execute.before forwards the number of results a websearch asks for', async () => {
+    const { mod, dir, calls } = await loadPlugin()
+    const hooks = await setupV2(mod, dir)
+    await hooks['tool.execute.before']!(beforeEvent('websearch', { query: 'q', numResults: 7 }))
+    expect(calls.map((c) => c.payload['tool_input'])).toEqual([{ query: 'q', numResults: 7 }])
+  })
+
   it('execute.before on tools with no pre-hook or no token-goat equivalent relays nothing', async () => {
     const { mod, dir, calls } = await loadPlugin()
     const hooks = await setupV2(mod, dir)

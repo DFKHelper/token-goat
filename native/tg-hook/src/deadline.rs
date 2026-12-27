@@ -155,12 +155,12 @@ fn claude_answer(payload: Option<&[u8]>) -> Deadline {
     }
 }
 
-/// Copilot CLI `create` and `edit` are writes, `bash` and `powershell` shells (src/copilot_tool_names.ts).
+/// Copilot CLI `create`, `edit` and `apply_patch` are writes, `bash` and `powershell` shells (src/copilot_tool_names.ts).
 fn copilot_answer(payload: Option<&[u8]>) -> Deadline {
     let Some(value) = payload.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok()) else { return Deadline::Allow };
     let name = value.get("toolName").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
     match name.as_str() {
-        "create" | "edit" => Deadline::Busy,
+        "create" | "edit" | "apply_patch" => Deadline::Busy,
         "bash" | "powershell" => match copilot_command(value.get("toolArgs")) {
             Some(command) if !prefilter_hits(&command) => Deadline::Allow,
             _ => Deadline::Busy,
@@ -255,9 +255,11 @@ mod tests {
     /// HAND-DERIVED: src/copilot_tool_names.ts maps create and edit to writes, bash and powershell to shells.
     #[test]
     fn copilot_cli_guarded_tools_get_busy_and_the_rest_stay_allowed() {
-        let rows: [(&str, &str, Deadline); 8] = [
+        let rows: [(&str, &str, Deadline); 10] = [
             ("preToolUse", r#"{"toolName":"create","toolArgs":{"path":"a.txt"}}"#, Deadline::Busy),
             ("preToolUse", r#"{"toolName":"edit","toolArgs":{"path":"a.txt"}}"#, Deadline::Busy),
+            ("preToolUse", r#"{"toolName":"apply_patch","toolArgs":{"input":"*** Begin Patch"}}"#, Deadline::Busy),
+            ("preToolUse", r#"{"toolName":"apply_patch","toolArgs":"*** Begin Patch"}"#, Deadline::Busy),
             ("preToolUse", r#"{"toolName":"bash","toolArgs":{"command":"find / -name x"}}"#, Deadline::Busy),
             ("preToolUse", r#"{"toolName":"powershell","toolArgs":{"command":"find / -name x"}}"#, Deadline::Busy),
             ("preToolUse", r#"{"toolName":"bash","toolArgs":"{\"command\":\"find / -name x\"}"}"#, Deadline::Busy),

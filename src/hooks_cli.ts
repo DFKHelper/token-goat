@@ -266,6 +266,17 @@ export function patchFilePaths(patch: string): string[] {
   return paths
 }
 
+const PATCH_TEXT_KEYS = ['input', 'patch', 'command'] as const
+
+/** `input` with the files a patch names added as `file_paths`, read from the first of `keys` that holds a string. Input that already names a file, holds no patch text or is no object comes back unchanged, so a malformed patch queues nothing and breaks nothing. */
+function withPatchPaths(input: unknown, keys: readonly string[]): unknown {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return input
+  const record = input as Record<string, unknown>
+  if (record['file_path'] !== undefined || record['file_paths'] !== undefined || record['path'] !== undefined) return input
+  const key = keys.find((k) => typeof record[k] === 'string')
+  return key === undefined ? input : { ...record, ...derivedPaths(patchFilePaths(record[key] as string)) }
+}
+
 /** Canonical keys read out of the structure a VS Code tool sends, for the tools whose input a key rename cannot express. Each entry returns keys to ADD beside the native ones, never to replace them, and {@link vscodeNativeToolInput} removes exactly those keys again. multi_replace_string_in_file names its files inside `replacements[]` and apply_patch inside the patch text, so the post-edit handler, which enqueues edited files for reindexing, gets them as `file_paths`. fetch_webpage takes `urls[]`: `url` is filled only when exactly one was asked for, because a call with several `urls` is keyed by its whole set (the set key in hooks_fetch.ts), not by one URL, while the policy check there reads every entry of `urls`. Its `query` is WebFetch's `prompt`. */
 export const VSCODE_DERIVED_INPUT: Record<string, (input: Record<string, unknown>) => Record<string, unknown>> = {
   multi_replace_string_in_file: (input) => {
@@ -365,6 +376,9 @@ function antigravityToCanonicalWire(obj: Record<string, unknown>): Record<string
   }
   if (typeof wire['conversationId'] === 'string' && wire['session_id'] === undefined) wire['session_id'] = wire['conversationId']
   const workspaces = wire['workspacePaths']
+  const callArgs = wire['tool_input']
+  const callCwd = wire['tool_name'] === 'run_command' && callArgs !== null && typeof callArgs === 'object' ? (callArgs as Record<string, unknown>)['Cwd'] : undefined
+  if (typeof callCwd === 'string' && callCwd !== '') wire['cwd'] = callCwd
   if (wire['cwd'] === undefined && Array.isArray(workspaces) && typeof workspaces[0] === 'string' && workspaces[0] !== '') wire['cwd'] = workspaces[0]
   if (wire['tool_response'] === undefined && typeof wire['result'] === 'string') {
     wire['tool_response'] = typeof wire['error'] === 'string' && wire['error'] !== '' ? { output: wire['result'], error: wire['error'] } : { output: wire['result'] }
@@ -499,6 +513,8 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
   if (harness === 'copilot_cli') {
     const result = remapToolName(obj, toolName, COPILOT_CLI_TOOL_NAME_MAP, COPILOT_CLI_INPUT_KEY_MAP)
     result['tool_name'] = canonicalizeCopilotMcpToolName(result['tool_name'] as string)
+    // An apply_patch names its files only inside the patch text, which the shim keeps under `input`; the other Edit shapes name a `path`.
+    if (result['tool_name'] === 'Edit') result['tool_input'] = withPatchPaths(result['tool_input'], PATCH_TEXT_KEYS)
     result['_tg_harness'] = harness
     return result
   }
@@ -535,7 +551,10 @@ export function normalizePayload(payload: unknown, harness: Harness = 'claude'):
   }
 
   if (harness === 'hermes') {
-    return hermesCanonicalPayload(obj)
+    const canonical = hermesCanonicalPayload(obj)
+    // Hermes's patch tool in mode "patch" sends the patch text and no `path`.
+    if (canonical['tool_name'] === 'Edit') canonical['tool_input'] = withPatchPaths(canonical['tool_input'], PATCH_TEXT_KEYS)
+    return canonical
   }
 
   if (harness === 'kimi') {

@@ -77,8 +77,8 @@ function logStandDown(reason: string, event: HookEvent): void {
 }
 
 /** A stable, filesystem-safe name for one logical event. Not a cryptographic hash: it only has to separate distinct events within one marker directory, and a collision costs a suppressed duplicate rather than anything unsafe. The fields are NUL-separated so no field's content can impersonate a boundary, written as an escape rather than a literal control byte: a raw NUL in source survives neither every editor nor every diff tool, and losing the separator silently merges distinct events onto one marker. */
-function markerName(sessionId: string, eventName: string, timestamp: string): string {
-  const raw = `${sessionId}\u0000${eventName}\u0000${timestamp}`
+function markerName(sessionId: string, eventName: string, timestamp: string, toolUseId = ''): string {
+  const raw = `${sessionId}\u0000${eventName}\u0000${timestamp}${toolUseId === '' ? '' : `\u0000${toolUseId}`}`
   let h1 = 0x811c9dc5
   let h2 = 0x01000193
   for (let i = 0; i < raw.length; i++) {
@@ -122,7 +122,7 @@ function pruneMarkers(dir: string): void {
 }
 
 /** Claim this logical event for this process. Returns true when some earlier copy already claimed it (so this one should stand down), false when this copy is the winner OR when the election could not be held at all -- an unwritable data directory elects everybody, which duplicates a hook rather than silencing one. */
-function alreadyClaimed(sessionId: string, eventName: string, timestamp: string): boolean {
+function alreadyClaimed(sessionId: string, eventName: string, timestamp: string, toolUseId = ''): boolean {
   const dir = markerDir()
   try {
     // ensureDirSync, not a bare recursive mkdir: it hardens the data ROOT to 0700 before creating anything under it. A bare mkdir here takes the process umask, which is 0755 on a stock Linux box -- and this is a first-write path, so on a fresh install it is what creates the root.
@@ -130,7 +130,7 @@ function alreadyClaimed(sessionId: string, eventName: string, timestamp: string)
   } catch {
     return false
   }
-  const marker = path.join(dir, markerName(sessionId, eventName, timestamp))
+  const marker = path.join(dir, markerName(sessionId, eventName, timestamp, toolUseId))
   try {
     // 'wx' is the election: exactly one caller creates the file, every later one gets EEXIST.
     fs.closeSync(fs.openSync(marker, 'wx'))
@@ -161,7 +161,9 @@ export function shouldSuppressDuplicateVscodeHook(event: HookEvent, harness: str
     // Without the payload timestamp two genuinely distinct events of the same kind in one session are indistinguishable, and suppressing on (session, event) alone would drop real work.
     if (typeof timestamp !== 'string' || timestamp === '') return false
 
-    if (!alreadyClaimed(sessionId, event.eventName, timestamp)) return false
+    const toolUseId = event.raw['tool_use_id']
+    // Two parallel calls of one millisecond share session, event and timestamp: the id, when the host sends one, keeps them apart, and copies of one call carry the same id.
+    if (!alreadyClaimed(sessionId, event.eventName, timestamp, typeof toolUseId === 'string' ? toolUseId : '')) return false
     logStandDown('another copy already claimed this event', event)
     return true
   } catch {

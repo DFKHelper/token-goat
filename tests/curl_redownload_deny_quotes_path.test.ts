@@ -48,7 +48,7 @@ function text(out: HookOutput): string {
 describe('the repeated curl -o download deny', () => {
   it('quotes the saved path in its rg suggestion, so the relay keeps it and a shell reads one argument', async () => {
     fs.writeFileSync(path.join(root, 'out.json'), JSON.stringify({ rows: Array.from({ length: 400 }, (_, i) => ({ id: i, name: `row ${i}` })) }))
-    const command = 'curl -sS -o out.json https://example.invalid/data.json'
+    const command = 'curl -fsS -o out.json https://example.invalid/data.json'
     const sid = `s-curl-quote-${process.pid}-${Math.random().toString(36).slice(2)}`
     await asHook(sid, () => postBashHandler(bashEvent(sid, 'post_tool_use', command)))
     const again = await asHook(sid, () => preBashHandler(bashEvent(sid, 'pre_tool_use', command)))

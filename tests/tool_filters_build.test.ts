@@ -100,6 +100,32 @@ describe('MakeFilter', () => {
   })
 })
 
+describe('MakeFilter compiler and linker diagnostics', () => {
+  const f = new MakeFilter()
+  const plain = (n: number, base = 'f'): string[] => Array.from({ length: n }, (_, i) => `gcc -O2 -c ${base}${i}.c -o ${base}${i}.o`)
+  // HAND-DERIVED: the shapes named in report_399_N14 finding 6 (BSD ld and clang driver warnings printed under a build); not captured from a live toolchain here
+  const LD_WARN = "ld: warning: directory not found for option '-L/opt/foo/lib'"
+  const CLANG_WARN = "clang: warning: argument unused during compilation: '-mmacosx-version-min=10.9' [-Wunused-command-line-argument]"
+  const CC_ERR = "cc: error: unrecognized command-line option '-Wfoo'"
+
+  it('keeps linker and driver warnings and errors between plain compiler lines', () => {
+    const out = [...plain(10), LD_WARN, ...plain(5, 'g'), CLANG_WARN, ...plain(5, 'h'), CC_ERR].join('\n') + '\n'
+    const result = apply(f, out, '', 1, ['make']).split('\n')
+    for (const line of [LD_WARN, CLANG_WARN, CC_ERR]) expect(result).toContain(line)
+    expect(result).not.toContain('gcc -O2 -c f3.c -o f3.o')
+    expect(result).not.toContain('gcc -O2 -c g2.c -o g2.o')
+  })
+
+  it('still folds compiler lines that carry -Wno-error or a file named error.c', () => {
+    const noisy = [...Array.from({ length: 12 }, (_, i) => `gcc -Wno-error -Wall -c error${i}.c -o error${i}.o`), 'cc -Werror=format -c error.c -o error.o', 'g++ -DNO_ERROR -c b.cc -o b.o', ...plain(8)]
+    const result = apply(f, noisy.join('\n') + '\n', '', 0, ['make'])
+    expect(result).not.toContain('error3.c')
+    expect(result).not.toContain('-Wno-error')
+    expect(result).not.toContain('-Werror=format')
+    expect(result).toContain('compiler invocation')
+  })
+})
+
 // --------------------------------------------------------------------------- CmakeFilter ---------------------------------------------------------------------------
 
 describe('CmakeFilter', () => {
@@ -612,6 +638,33 @@ describe('CargoFilter', () => {
     const stderr = 'error[E0308]: mismatched types\n  --> src/lib.rs:5:9\n'
     const result = apply(f, '', stderr, 1, ['cargo', 'build'])
     expect(result).toContain('error[E0308]')
+  })
+
+  // FORMAT-DERIVED: cargo's status lines are a verb right-aligned in 12 columns, then the package and version (cargo src/cargo/ops/cargo_generate_lockfile.rs print_lockfile_generation_changes: Updating, Adding, Removing, Downgrading).
+  it('keeps the lines of cargo update that say which package moved to which version', () => {
+    const stderr = [
+      '    Updating crates.io index',
+      '     Locking 4 packages to latest compatible versions',
+      '    Updating serde v1.0.100 -> v1.0.200',
+      '      Adding newdep v0.3.0',
+      '    Removing olddep v0.2.0',
+      '  Downgrading baz v1.2.0 -> v1.1.0',
+      '    Updating git repository `https://github.com/a/b`',
+    ].join('\n')
+    const result = apply(f, '', stderr, 0, ['cargo', 'update'])
+    expect(result).toContain('Updating serde v1.0.100 -> v1.0.200')
+    expect(result).toContain('Adding newdep v0.3.0')
+    expect(result).toContain('Removing olddep v0.2.0')
+    expect(result).toContain('Downgrading baz v1.2.0 -> v1.1.0')
+    expect(result).toContain('Locking 4 packages')
+    expect(result).not.toContain('Updating crates.io index')
+  })
+
+  it('still drops the Updating progress lines of a build', () => {
+    const stderr = '    Updating crates.io index\n    Updating git repository `https://github.com/a/b`\n   Compiling my-project v0.1.0\n    Finished dev in 3s\n'
+    const result = apply(f, '', stderr, 0, ['cargo', 'build'])
+    expect(result).not.toContain('Updating crates.io index')
+    expect(result).not.toContain('Updating git repository')
   })
 
   it('drops Downloading/Downloaded progress', () => {

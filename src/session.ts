@@ -105,12 +105,16 @@ export interface FileEntry {
   readonly lastEditedAt?: number
   /** The pre-hook booking of the last Read, kept until the host confirms or fails it. Persisted, so a PostToolUseFailure in another process can find it. */
   readonly openBooking?: OpenBooking
+  /** Parallel Reads still in flight when a later one booked, each settled by its own tool-use id; a settled one stays so a merge cannot reopen it. */
+  readonly earlierBookings?: readonly OpenBooking[]
   /** Reads this process took back for failed Reads since it loaded the file. In-process only: the merge applies the takeback as a delta and saveSessionState strips it before writing. */
   readonly failedTakebacks?: { readonly reads: number; readonly fullReads: number }
   /** File size in bytes captured at the last read (0 if unreadable). */
   readonly sizeBytes: number
   /** True when the session saw this file's content delivered incompletely: a Read result carrying a `[Truncated:` marker, or a tail-style shell dump whose shown lines cannot be placed against the file. */
   readonly wasTruncated?: boolean
+  /** True when the latest whole Read came back folded (a heading tree, a skeleton, or folded bodies): lines were withheld, so that read does not count as a full read of the file. */
+  readonly wholeReadFolded?: boolean
   /** Symbol/section/range tokens this file was read *surgically* by this session (via `token-goat read|section "file::symbol"` and friends), as opposed to a whole-file Read. Non-empty means the file was engaged with narrowly, which compact.ts's `computeAdaptiveBudget` rewards with a manifest-budget bonus. Populated by {@link recordSymbolRead}; never touched by {@link recordFileRead} (whole-file Read tracking is unchanged). */
   readonly symbols_read?: string[]
   /** Cheap file identity (size + mtimeMs) captured by statSync at the moment the most recent line range was recorded via {@link recordFileLineRange}. Lets the repeated-range deny in hooks_read.ts tell whether disk has moved since without a snapshot or a hash: if a later statSync of the same file no longer matches, an external edit landed between the two reads and the recorded ranges must not keep denying. */
@@ -244,7 +248,6 @@ function fileSize(absPath: string): number {
 function resolveFilesKey(normalized: string): string {
   if (_files.has(normalized)) return normalized
   const folded = foldPath(normalized)
-  if (folded === normalized) return normalized
   for (const existingKey of _files.keys()) {
     if (foldPath(existingKey) === folded) return existingKey
   }
@@ -324,13 +327,16 @@ export function unrecordRefusedRead(filePath: string, before: FileEntry | undefi
 export function bookFileRead(filePath: string, isFullRead: boolean, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   // A booking still open now never got a post event (the user declined it, or another hook blocked it), so the model holds nothing from it: take it back before this read books its own.
-  unrecordFailedRead(filePath)
+  const prior = _files.get(key)?.openBooking
+  const inFlight = prior?.status === 'open' && prior.toolUseId !== undefined && toolUseId !== undefined && prior.toolUseId !== toolUseId ? prior : undefined
+  if (inFlight === undefined) unrecordFailedRead(filePath)
   const priorLastFullReadAt = _files.get(key)?.lastFullReadAt
   recordFileRead(filePath, isFullRead)
   const booked = _files.get(key)
   if (booked === undefined) return
   _files.set(key, {
     ...booked,
+    ...(inFlight !== undefined ? { earlierBookings: [...(booked.earlierBookings ?? []), inFlight].slice(-MAX_EARLIER_BOOKINGS) } : {}),
     openBooking: {
       at: booked.lastReadAt,
       status: 'open',
@@ -341,11 +347,42 @@ export function bookFileRead(filePath: string, isFullRead: boolean, toolUseId?: 
   })
 }
 
+export const MAX_EARLIER_BOOKINGS = 8
+
+/** Settle the open earlier booking `toolUseId` names (taken back, or delivered) and return it; a taken whole-file one leaves lastFullReadAt alone. */
+function settleEarlierBooking(key: string, current: FileEntry | undefined, toolUseId: string | undefined, status: 'delivered' | 'taken'): OpenBooking | undefined {
+  const list = current?.earlierBookings
+  const i = toolUseId === undefined || list === undefined ? -1 : list.findIndex((b) => b.status === 'open' && b.toolUseId === toolUseId)
+  const found = list?.[i]
+  if (current === undefined || list === undefined || found === undefined) return undefined
+  const earlierBookings = list.map((b, j) => (j === i ? { ...b, status } : b))
+  if (status === 'delivered' || current.readCount === 0) {
+    _files.set(key, { ...current, earlierBookings })
+    return found
+  }
+  const takenFull = found.full ? 1 : 0
+  _files.set(key, {
+    ...current,
+    earlierBookings,
+    readCount: current.readCount - 1,
+    ...(takenFull === 1 && current.fullReadCount !== undefined ? { fullReadCount: Math.max(0, current.fullReadCount - 1) } : {}),
+    failedTakebacks: { reads: (current.failedTakebacks?.reads ?? 0) + 1, fullReads: (current.failedTakebacks?.fullReads ?? 0) + takenFull },
+  })
+  return found
+}
+
 /** Mark the open booking of a Read the host delivered. A later failure then has nothing to take back. */
 export function confirmFileReadDelivered(filePath: string, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
-  if (current?.openBooking?.status !== 'open' || !settlesBooking(current.openBooking, toolUseId)) return
+  if (current?.openBooking?.status !== 'open' || !settlesBooking(current.openBooking, toolUseId)) {
+    const earlier = settleEarlierBooking(key, current, toolUseId, 'delivered')
+    if (earlier?.range !== undefined) {
+      recordFileLineRange(filePath, earlier.range[0], earlier.range[1])
+      recordRecentReadRange(foldPath(normalizePath(filePath)), [earlier.range[0], earlier.range[1]])
+    }
+    return
+  }
   const { range, ...booking } = current.openBooking
   _files.set(key, { ...current, openBooking: { ...booking, status: 'delivered' } })
   if (range !== undefined) {
@@ -386,6 +423,7 @@ export function unrecordFailedRead(filePath: string, toolUseId?: string): void {
   const key = resolveFilesKey(normalizePath(filePath))
   const current = _files.get(key)
   const booking = current?.openBooking
+  if (current !== undefined && (booking?.status !== 'open' || !settlesBooking(booking, toolUseId))) settleEarlierBooking(key, current, toolUseId, 'taken')
   if (current === undefined || booking?.status !== 'open' || current.readCount === 0 || !settlesBooking(booking, toolUseId)) return
   const restoredLastFullReadAt = booking.full ? booking.priorLastFullReadAt : current.lastFullReadAt
   const { lastFullReadAt: _lastFullReadAt, ...rest } = current
@@ -405,7 +443,7 @@ export function unrecordFailedRead(filePath: string, toolUseId?: string): void {
 
 /** Whether `entry`'s latest whole-file read is at or after `since` and still delivered: an entry from before whole-file counts existed carries no count, and counts as delivered. */
 function hasDeliveredFullRead(entry: FileEntry, since: number): boolean {
-  return entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= since && (entry.fullReadCount ?? 1) > 0
+  return entry.lastFullReadAt !== undefined && entry.lastFullReadAt >= since && (entry.fullReadCount ?? 1) > 0 && entry.wholeReadFolded !== true
 }
 
 /** Upper bound on distinct symbol tokens tracked per file, so a session that reads many symbols of one file can't grow its entry unboundedly. */
@@ -501,8 +539,7 @@ export function getSessionFiles(): ReadonlyMap<string, FileEntry> {
 /** True if `filePath` was read at least once this session (`readCount > 0`) AND that read is still in the model's context (its `lastReadAt` is at or after the last compaction epoch). A file that was only edited (never read) returns false, matching the re-read-hint semantics: there is no prior read to dedup against. This means "content is currently in the model's context", not "this session touched this file at some point" -- consumers that want the historical fact (the compact manifest's read rows, stats, hot/recent listings, edit tracking) must read `getSessionFiles()`/`readCount` directly instead of calling this, and those that want how many of its reads are still in context call {@link epochReadCounts}. */
 export function wasFileReadThisSession(filePath: string): boolean {
   const stored = _files.get(resolveFilesKey(normalizePath(filePath)))
-  const entry = stored === undefined ? undefined : confirmedView(stored)
-  return entry !== undefined && entry.readCount > 0 && entry.lastReadAt >= _compactedAt
+  return stored !== undefined && epochReadCounts(stored).reads > 0
 }
 
 /** True if `filePath` had at least one whole-file (unranged) read this session that is still in context (same compaction-epoch rule as {@link wasFileReadThisSession}). A file read only via offset/limit/view-range slices returns false here even though `wasFileReadThisSession` returns true for it -- the model has only ever seen the requested windows, never the whole file, so any deny that claims "unchanged since last read" of the *whole file* must gate on this, not on `wasFileReadThisSession`. */
@@ -788,9 +825,9 @@ export function recordVerificationRun(
 /** Upper bound on screenshot fingerprints remembered per session. Bounded for the same reason MAX_OUTSTANDING_AGENT_SPAWNS is: a long browsing session takes hundreds of screenshots and this list is written to disk on every hook. Oldest is evicted first, which is also the right policy on merit -- a screenshot from an hour ago being repeated now is a coincidence, while one from three tool calls ago is a poll loop. */
 export const MAX_SEEN_IMAGE_HASHES = 16
 
-/** True when a screenshot with this fingerprint has already been shown this session. */
-export function hasSeenImage(hash: string): boolean {
-  return _seenImageHashes.includes(hash)
+/** True when this fingerprint is the most recent screenshot shown this session. Only the latest counts: a match with an older one, with a different picture between them, is a page that changed and changed back, which the model has not been told. */
+export function isLatestSeenImage(hash: string): boolean {
+  return _seenImageHashes[_seenImageHashes.length - 1] === hash
 }
 
 /** Remember a screenshot fingerprint, evicting the oldest once {@link MAX_SEEN_IMAGE_HASHES} is reached. */
@@ -1093,6 +1130,22 @@ export function markFileTruncated(filePath: string, isFullRead: boolean = true):
   const identity = trustedStatIdentity(normalized)
   const repeats = prev.wasTruncated === true && prev.truncatedRepeats?.epoch === _compactedAt && sameStatIdentity(prev.truncatedRepeats.identity, identity) ? prev.truncatedRepeats.count + 1 : 0
   _files.set(key, { ...prev, wasTruncated: true, truncatedRepeats: servedRepeatsRecord(repeats, identity) })
+}
+
+/** Mark the latest whole Read of `filePath` as folded: it withheld lines, so it no longer counts as a full read and a ranged Read of the withheld lines is not refused as already read. Called after a fold rewrote a whole Read; {@link clearWholeReadFolded} undoes it for the next whole Read that arrives unfolded. */
+export function markWholeReadFolded(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const prev = _files.get(key)
+  if (prev === undefined || prev.wholeReadFolded === true) return
+  _files.set(key, { ...prev, wholeReadFolded: true })
+}
+
+/** Clear the folded flag after a whole Read that the host delivered unfolded: the model then holds the file. Only a flag that is set is touched. */
+export function clearWholeReadFolded(filePath: string): void {
+  const key = resolveFilesKey(normalizePath(filePath))
+  const prev = _files.get(key)
+  if (prev === undefined || prev.wholeReadFolded !== true) return
+  _files.set(key, { ...prev, wholeReadFolded: false })
 }
 
 /** True if the file was truncated during a Read this session. */

@@ -206,8 +206,14 @@ function compressGhRunView(text: string): string {
 
   for (const line of lines) {
     if (_GH_RUN_PASS_STEP_RE.test(line)) {
-      passSteps++
-      inPassBlock = true
+      // The headline and each job line start in column 0 and carry the verdict and the job id; only the indented steps fold.
+      if (/^\s/.test(line)) {
+        passSteps++
+        inPassBlock = true
+        continue
+      }
+      inPassBlock = false
+      kept.push(line)
       continue
     }
     if (_GH_RUN_FAIL_STEP_RE.test(line)) {

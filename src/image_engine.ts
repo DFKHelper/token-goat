@@ -431,6 +431,15 @@ export function decodePng(buf: Buffer): DecodedImage {
     })
   }
 
+  // A complete zlib stream that holds fewer bytes than the header promises is a truncated image; zero-filling the rest would make two different truncated images compare equal.
+  if (decompressed.length !== maxRawBytes) {
+    throw new Error(`PNG image data is ${decompressed.length} bytes, but its ${width}x${height} header needs ${maxRawBytes} (inflated length mismatch)`)
+  }
+
+  // tRNS for grey and RGB names one colour that is fully transparent. Samples are big-endian 2 bytes; at depth 8 the low byte is the sample.
+  const keyGrey = colorType === 0 && trns !== null && trns.length >= 2 ? trns[1] : undefined
+  const keyRgb = colorType === 2 && trns !== null && trns.length >= 6 ? [trns[1], trns[3], trns[5]] : undefined
+
   const outRgba = Buffer.alloc(width * height * 4)
   const priorRow = Buffer.alloc(rowBytes)
   const currRow = Buffer.alloc(rowBytes)
@@ -472,13 +481,14 @@ export function decodePng(buf: Buffer): DecodedImage {
         outRgba[outIdx] = currRow[x * 3] ?? 0
         outRgba[outIdx + 1] = currRow[x * 3 + 1] ?? 0
         outRgba[outIdx + 2] = currRow[x * 3 + 2] ?? 0
-        outRgba[outIdx + 3] = 255
+        const isKey = keyRgb !== undefined && outRgba[outIdx] === keyRgb[0] && outRgba[outIdx + 1] === keyRgb[1] && outRgba[outIdx + 2] === keyRgb[2]
+        outRgba[outIdx + 3] = isKey ? 0 : 255
       } else if (colorType === 0) {
         const g = currRow[x] ?? 0
         outRgba[outIdx] = g
         outRgba[outIdx + 1] = g
         outRgba[outIdx + 2] = g
-        outRgba[outIdx + 3] = 255
+        outRgba[outIdx + 3] = keyGrey !== undefined && g === keyGrey ? 0 : 255
       } else if (colorType === 4) {
         const g = currRow[x * 2] ?? 0
         outRgba[outIdx] = g

@@ -30,6 +30,7 @@ const PINNED: Readonly<Record<string, Pin>> = {
   'src/bridges/copilot_session_start.ts': { count: 3, reason: 'embedded helper script kills its own group and root pid on failure (278, 291); shim kills its owner on error (383)' },
   'src/bridges/hermes_plugin.ts': { count: 3, reason: 'hermes_plugin.ts::pluginSource (_reap): the taskkill fallback when no Windows job holds the child (line 117), os.killpg of the POSIX child group (line 119), then proc.kill() of its direct child (line 123)' },
   'src/cli_doctor_harness_perf.ts': { count: 1, reason: 'owned Defender-query child is killed when its timer fires (145)' },
+  'src/doctor_probe.ts': { count: 1, reason: 'owned harness child is ended on time-out or output overflow (stop)' },
   'src/cli_structured.ts': { count: 1, reason: 'owned php -l child is ended when its 30 s time limit fires (177)' },
   'src/git_async.ts': { count: 1, reason: 'owned git child is ended on timeout, overflow or abort (61)' },
   'src/graph_commands.ts': { count: 2, reason: 'owned ask backend child is ended on timeout (587) or output overflow (597) through owned.kill()' },
