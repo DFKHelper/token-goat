@@ -8,6 +8,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 - `importers`, `affected`, `arch` and `modules` now name the languages whose imports they do not trace (Go, Rust, Java, C and C++, C#, PHP, Ruby, Swift, Kotlin and others, and TypeScript path aliases such as `@/`), in plain and `--json` output, instead of answering that nothing imports a file; Python imports (absolute from a source root or the importing file's folder, and relative) are now resolved inside the project.
 - A Rust `use` group written over several lines now records every name in it.
+- `refs` and `callers` with a `FILE::SYMBOL` spec say once which file answered when FILE is not on disk (on stderr under `--json`), and `refs "a,b" --top --json` gives a missing name the same `reason` as without `--top`.
 - `coverage-gaps` leaves out a language whose index records no references (Lua and similar) and says so, instead of listing all its functions as untested.
 - `yaml-query` prints a lone number as the file wrote it (`0644`, `0o644`, `1e3`, `1.10`); with `--json` it prints the same number where JSON has a literal for it (`1000`, `1.1`) and a string where it has none (`"0644"`), and a number inside a larger value keeps the JSON form.
 - The Python index now records an all-caps module-level constant such as `MAX_SIZE = 10`, so `symbol MAX_SIZE` finds it; lowercase names, class attributes and locals are still not indexed.

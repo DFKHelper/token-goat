@@ -13,7 +13,7 @@ import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { UNBOUNDED_QUERY_LIMIT } from './query_limits.js'
 import { DELETED_TAG, STALE_CHECK_FILE_CAP, emitGuarded, fileIsGone, findSpecSeparator, guardJsonRows, guardText, healStaleIndex, healStaleResultFiles, recordReadStat, sinkGoneRows, truncationFooter, truncationNotice, warnIfFilesStale, type TruncationTotal } from './read_commands.js'
-import { confinedProjectRoot, confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
+import { fallbackNoticeForSpec, confinedProjectRoot,confinementRefusal, parseCrossFileMultiSpec, formatAmbiguity, parseReadSpec, resolveProjectConfinement, resolveQualifiedSpec, resolveQualifiedSpecDef, specScopeRoot } from './read_spec.js'
 import { unknownSymbolSuggestion } from './read_suggest.js'
 import { isRefIndexedFile, refBlindLanguageNotice, refBlindKindNotice, refBlindKindPartialNote, REF_BLIND_DEF_PROBE_LIMIT } from './ref_blindness.js'
 import { setAsideNotice, typedRefsForDef } from './graph_traversal.js'
@@ -231,7 +231,9 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
   let anyFilteredByGrep = false
   const lines: string[] = []
   const refRows: RefEntry[] = []
+  const noticed = new Set<string>()
   for (const { file, symbol, key } of targets) {
+    if (file !== undefined) printFallbackNotice(`${file}::${symbol}`, opts, noticed)
     const { queryOpts, defFileHint, results, preScanCount, scanLimit, suppressed, preGrepCount, clientFiltered, filteredTotal, setAsideRows } = settledRefs(() => collectRefs(symbol, file, opts), opts)
     if (setAsideRows > 0) emitErr(setAsideNotice(setAsideRows, echoedValue(symbol)))
     // The reason a name has no references, the one the single form gives: only for a plain miss, since a grep-filtered or test-only zero already has its own notice.
@@ -250,7 +252,7 @@ function renderRefsTargets(targets: RefsTarget[], opts: RefsOptions): number {
       // Same omit-when-zero `hiddenByGrep` the single-spec JSON path emits, per target here: a symbol whose entry is `items: []` because --grep matched none of its references must not be indistinguishable from one that genuinely has none.
       const hiddenByGrep = opts.grep !== undefined ? preGrepCount - (filteredTotal ?? results.length) : 0
       const withHidden = <T extends object>(payload: T): T => ({ ...payload, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}) })
-      if (opts.top !== undefined) {
+      if (opts.top !== undefined && missReasons.length === 0) {
         jsonOut[key] = withHidden(topFilesJsonPayload(results, opts.top))
       } else if (missReasons.length > 0) {
         jsonOut[key] = { items: [], truncated: false, totalCount: 0, reason: missReasons.join('; ') }
@@ -394,9 +396,19 @@ function zeroRefsReason(symName: string, hasFile: boolean, queryOpts: { rootDir?
   }
 }
 
+/** Name the file that answered when a spec's own file is not on disk: on stdout, or on stderr under --json so the document stays parseable; once per file. */
+function printFallbackNotice(spec: string, opts: RefsOptions, seen: Set<string>): void {
+  const notice = fallbackNoticeForSpec(spec, opts.projectRoot)
+  if (notice === null || seen.has(notice)) return
+  seen.add(notice)
+  if (opts.json === true) emitErr(notice)
+  else emit(notice)
+}
+
 /** Handle ``token-goat refs file::symbol``. */
 function runRefsSingle(opts: RefsOptions): number {
   const { file, symbol } = parseReadSpec(opts.spec)
+  if (symbol !== undefined) printFallbackNotice(opts.spec, opts, new Set<string>())
   // A qualified `file::Parent.method` resolves to the method's own name plus its one definition, so refs are keyed by the real name and the typed tier knows which declaration is meant.
   const qualified = resolveQualifiedSpec(opts.spec, opts.projectRoot ?? process.cwd())
   // An overloaded `Class.method` is a real symbol with several definitions: list them with their @line picks, as `read` does, instead of reporting a literal dotted name as not found.

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import * as path from 'node:path'
 import { loadConfig } from './config.js'
 import { globalDbPath } from './constants.js'
@@ -549,6 +550,16 @@ export function fallbackFileNotice(file: string, entry: SymbolEntry, projectRoot
   const root = projectRoot ?? findProject(process.cwd())?.root ?? process.cwd()
   if (foldPath(entry.filePath) === foldPath(resolveSpecPath(file, root))) return null
   return `# ${echoedValue(file)} does not exist in this project; the symbol is read from ${displaySafeText(toDisplayPath(root, entry.filePath))}`
+}
+
+/** The notice for a `file::symbol` spec whose file is not on disk, when another file's symbol of that name answers it; null when the file exists, no symbol resolves, or the spec has no file. Refs and callers print it as `read` does. */
+export function fallbackNoticeForSpec(spec: string, projectRoot: string | undefined): string | null {
+  const { file, symbol } = parseReadSpec(spec)
+  if (symbol === undefined || symbol === '') return null
+  const root = projectRoot ?? findProject(process.cwd())?.root ?? process.cwd()
+  if (existsSync(resolveSpecPath(file, root))) return null
+  const resolution = resolveSymbolSpec(spec, false, projectRoot)
+  return resolution.kind === 'ok' ? fallbackFileNotice(file, resolution.entry, projectRoot) : null
 }
 
 export function resolveSymbolSpec(spec: string, forceRefresh?: boolean, projectRoot?: string): SymbolResolution {

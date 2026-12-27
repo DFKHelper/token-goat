@@ -60,6 +60,7 @@ import {
 } from './graph_traversal.js'
 import { compareImpactHops } from './impact_order.js'
 import { emit, emitErr } from './emit.js'
+import { fallbackNoticeForSpec } from './read_spec.js'
 import { CliError, formatCommandError } from './command_error.js'
 
 // Re-export all graph traversal, inspection, and analysis APIs for 100% backward compatibility
@@ -107,6 +108,11 @@ export function runCallers(opts: CallersOptions): number {
   const rootDir = scope.root
   const { name, file, def, ambiguous } = resolveGraphSpec(opts.symbol, cwdRoot)
   if (ambiguous !== undefined) return refuseAmbiguousSpec('callers', ambiguous, rootDir)
+  const fallbackNotice = file !== undefined ? fallbackNoticeForSpec(opts.symbol, cwdRoot) : null
+  if (fallbackNotice !== null) {
+    if (opts.json === true) emitErr(fallbackNotice)
+    else emit(fallbackNotice)
+  }
   const fileHint = file !== undefined ? resolveSpecPath(file, cwdRoot) : undefined
   if (fileHint !== undefined && querySymbols({ name, filePath: fileHint, limit: 1 }).length === 0) {
     emitErr(formatCommandError(`Symbol ${echoedValue(name)} not found in ${echoedValue(file ?? '')}`))
