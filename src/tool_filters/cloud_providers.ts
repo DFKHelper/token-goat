@@ -360,6 +360,18 @@ const _AZ_PREVIEW_RE =
   /^(?:Command group|The command|This command).*\bis in preview/i
 const _AZ_PROGRESS_JSON_RE =
   /^\s*\{[^}]*"(?:status|percentComplete|provisioningState)"[^}]*\}\s*$/
+const _AZ_PROGRESS_KEYS = new Set(['status', 'percentComplete', 'provisioningState'])
+
+/** A one-line JSON object holding only progress keys; a record that carries a name or id next to `status` is data and stays. */
+function _isAzProgressTick(line: string): boolean {
+  if (!_AZ_PROGRESS_JSON_RE.test(line)) return false
+  try {
+    const obj: unknown = JSON.parse(line)
+    return typeof obj === 'object' && obj !== null && !Array.isArray(obj) && Object.keys(obj).every((k) => _AZ_PROGRESS_KEYS.has(k))
+  } catch {
+    return false
+  }
+}
 
 const _AZ_JSON_ARRAY_THRESHOLD = 10
 const _AZ_JSON_ARRAY_KEEP = 3
@@ -398,12 +410,14 @@ export class AzureCliFilter extends ToolFilter {
     const lines = clipWideLines(text).split('\n')
     const kept: string[] = []
     let previewDropped = 0
+    let progressFolded = 0
     let lastProgressStatus: string | null = null
     let inProgressRun = false
 
     for (const line of lines) {
       if (_AZ_PREVIEW_RE.test(line)) { previewDropped++; continue }
-      if (_AZ_PROGRESS_JSON_RE.test(line)) {
+      if (_isAzProgressTick(line)) {
+        if (lastProgressStatus) progressFolded++
         lastProgressStatus = line.trim()
         inProgressRun = true
         continue
@@ -420,6 +434,7 @@ export class AzureCliFilter extends ToolFilter {
 
     const notes: string[] = []
     maybeNote(notes, previewDropped, `collapsed ${countNoun(previewDropped, 'preview warning')}`)
+    maybeNote(notes, progressFolded, `folded ${countNoun(progressFolded, 'progress status line')}, kept the last of each run`)
     this.emitNotes(kept, notes)
     return this.finalize(kept)
   }

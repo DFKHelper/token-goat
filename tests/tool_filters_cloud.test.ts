@@ -573,6 +573,17 @@ describe('AzureCliFilter', () => {
     expect(progressLines.length).toBeLessThan(5)
   })
 
+  // HAND-DERIVED: one JSON object per line holding a `status` field next to real data (a VM, a deployment) is data, not a progress tick.
+  it('keeps one-line JSON records that merely hold a status field, and says how many progress lines it folded', () => {
+    const records = Array.from({ length: 4 }, (_, i) => `{"name": "vm${i}", "id": "/subscriptions/s/vm${i}", "status": "Running"}`)
+    const ticks = [10, 20, 30, 40].map((p) => `{"status": "Running", "percentComplete": ${p}}`)
+    const { text } = apply(f, [...records, ...ticks].join('\n'), '', 0, ['az', 'vm', 'list'])
+    for (let i = 0; i < 4; i++) expect(text).toContain(`"name": "vm${i}"`)
+    expect(text).toContain('"percentComplete": 40')
+    expect(text).not.toContain('"percentComplete": 10')
+    expect(text).toMatch(/folded 3 progress status lines/)
+  })
+
   it('handles empty input without crashing', () => {
     const { text } = apply(f, '', '', 0, ['az', 'vm', 'list'])
     expect(typeof text).toBe('string')

@@ -1091,6 +1091,20 @@ describe('PrettierFilter', () => {
     expect(result.text).toMatch(/dropped 2 unchanged/)
     expect(result.text).toContain('Code style issues found')
   })
+
+  // HAND-DERIVED: without --write/--check/--list-different prettier prints the formatted source itself; a source line that is one dotted word (`a.b`, `x.y.z`) has the shape of a file-list line and was moved to the top.
+  it('never reorders the source prettier prints', () => {
+    const source = ['import a from "a"', 'a.b', 'const x = 1', 'x.y.z', 'export default x'].join('\n')
+    for (const argv of [['prettier', 'src/a.ts'], ['npx', 'prettier', '--stdin-filepath', 'a.ts']]) {
+      const result = prettierFilter.apply(source, '', 0, argv)
+      expect(result.text, argv.join(' ')).toBe(source)
+    }
+  })
+
+  it('still moves the changed-file list of --write below the sampled files', () => {
+    const result = prettierFilter.apply('src/a.ts 10ms\nnote line\nsrc/b.ts 8ms', '', 0, ['prettier', '--write', '.'])
+    expect(result.text.split('\n').slice(0, 2)).toEqual(['src/a.ts 10ms', 'src/b.ts 8ms'])
+  })
 })
 
 // --------------------------------------------------------------------------- KtlintFilter ---------------------------------------------------------------------------

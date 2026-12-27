@@ -674,8 +674,10 @@ class PrettierFilter extends ToolFilter {
     return (stem === 'npx' || stem === 'pnpx') && argv.length > 1 && argv[1]!.toLowerCase() === 'prettier'
   }
 
-  override compress(stdout: string, stderr: string, _exitCode: number, _argv: string[]): string {
+  override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
     const combined = this.combineOutput(stdout, stderr)
+    // Without a mode that lists files, prettier prints the formatted source itself, and a source line shaped like a file name must stay where it is.
+    if (!argv.some((a) => a === '--write' || a === '-w' || a === '--check' || a === '-c' || a === '--list-different' || a === '-l')) return combined
     const lines = combined.split('\n')
     const kept: string[] = []
     const changedSample: string[] = []

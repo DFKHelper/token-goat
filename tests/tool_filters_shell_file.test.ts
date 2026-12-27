@@ -88,6 +88,36 @@ describe('GrepFilter compression', () => {
     }
   })
 
+  // HAND-DERIVED: match lines whose text holds a colon after a dotted word (`Release v1.2: shipped`) have the `name.ext:` shape of a file prefix; a sentence is not a file name.
+  const sentences = (n: number): string[] => Array.from({ length: n }, (_, i) => `Release v1.${i}: shipped to the users`)
+
+  it('counts no files from the text when the search names one file', () => {
+    const out = compress(f, sentences(40).join('\n'), ['grep', 'Release', 'notes.txt'])
+    expect(out).toContain('grep: 40 matches across 1 file')
+    expect(out).toContain('  notes.txt: 40 matches')
+    expect(out).not.toContain('v1.')
+    expect(out).not.toContain('unattributed')
+  })
+
+  it('counts only paths among the operands from several, and sets the sentences aside', () => {
+    const real = [...Array.from({ length: 20 }, (_, i) => `a.txt:${i + 1}:Release ok`), ...Array.from({ length: 5 }, (_, i) => `b.txt:${i + 1}:Release ok`)]
+    const out = compress(f, [...real, ...sentences(15)].join('\n'), ['grep', '-n', 'Release', 'a.txt', 'b.txt'])
+    expect(out).toContain('across 2 files')
+    expect(out).toContain('  a.txt: 20 matches')
+    expect(out).toContain('  b.txt: 5 matches')
+    expect(out).toContain('(unattributed lines: 15)')
+    expect(out).not.toContain('v1.')
+  })
+
+  it('counts only paths below a folder operand', () => {
+    const real = [...Array.from({ length: 25 }, (_, i) => `src/a.ts:${i + 1}:Release ok`), ...Array.from({ length: 4 }, (_, i) => `src/sub/b.ts:${i + 1}:Release ok`)]
+    const out = compress(f, [...real, ...sentences(10)].join('\n'), ['grep', '-rn', 'Release', 'src'])
+    expect(out).toContain('across 2 files')
+    expect(out).toContain('  src/a.ts: 25 matches')
+    expect(out).toContain('  src/sub/b.ts: 4 matches')
+    expect(out).toContain('(unattributed lines: 10)')
+  })
+
   // HAND-DERIVED from the lane brief's flag spelling: `--json=<value>` is read as `--json`; no captured rg run.
   it('releases a --json=<value> search whole, as it does --json (the prefixed spelling fell to the summarizer)', () => {
     const out = Array.from({ length: 40 }, (_, i) =>

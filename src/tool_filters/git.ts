@@ -1161,7 +1161,9 @@ const _BUNDLER_DONE_RE = new RegExp(
 // At least one progress character, so a blank or space-only line is not a dot line.
 const _PYTEST_DOT_LINE_RE = /^ *[.sF][.sF ]*(?:\[\s*\d+%\])?$/
 const _PYTEST_SUMMARY_RE =
-  /(\d+\s+(?:failed|passed|error(?:ed)?|warning)[,\s].*?(?:in\s+[\d:]+[smh.]+)?)/i
+  /(\d+\s+(?:failed|passed|errors?|errored|warning)[,\s].*?(?:in\s+[\d:]+[smh.]+)?)/i
+// A count of failed or errored tests above zero; `xfailed`, `0 failed` and `1 xpassed` do not match.
+const _PYTEST_FAILURE_COUNT_RE = /(?<![A-Za-z])([1-9]\d*)\s+(?:failed|errors?|errored)\b/i
 
 /** Collapse repeated remote/local percentage-progress lines; keep only final per stage. */
 function _compressGitPushRemoteProgress(lines: string[]): string[] {
@@ -1289,7 +1291,7 @@ function _compressGitPush(stdout: string, stderr: string, exitCode: number): str
     .filter((ln) => _GIT_PUSH_REF_RE.test(ln) || _GIT_PUSH_TRACK_RE.test(ln))
     .map((ln) => ln.trim())
 
-  const failed = pytestSummary ? pytestSummary.toLowerCase().includes('failed') : false
+  const failed = _PYTEST_FAILURE_COUNT_RE.test(pytestSummary)
   const pushFailed = exitCode !== 0 || lines.some((ln) => _GIT_PUSH_FAILURE_RE.test(ln))
 
   if (failed) {

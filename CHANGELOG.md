@@ -6,6 +6,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `git push` no longer reads a pytest summary such as `1 xfailed` or `0 failed` as a failed pre-push hook; only a non-zero failed, error or errored count marks the push FAILED.
+- `grep -r` counts files only from paths among its operands or below them, and a search of one file no longer reports a file count read from the text, so a sentence such as `Release v1.2: shipped` is no longer counted as a file name.
+- `helm template` keeps the `# Source:` line of every rendered document, so the template names survive the shrink.
+- `prettier` output is printed untouched unless `--write`, `--check` or `--list-different` is given, so printed source is never reordered; those three modes still move the changed-file list.
+- `az` output now says how many progress status lines it folded, and keeps one-line JSON records that hold a `status` field next to other keys such as `name`; only objects made of `status`, `percentComplete` and `provisioningState` alone are folded.
 - Shrunk `rg` and `grep` context output with no line-number flag (`-n`, `--line-number`, `--column`, `--vimgrep`) is no longer cut: its lines have no number column, so a match such as `2025-01-01 Release` was dropped as context; context is still dropped when the flag is given.
 - `gh run view` now keeps the headline and every job line with its id of a green run and folds only the indented steps; a failed step is still kept whole.
 - `git log -p` kept to a line cap now folds only the message text between a commit's header and its first file header, so source lines indented four spaces in a patch (also a merge's combined diff) stay.
