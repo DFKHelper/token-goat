@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `image-diff` now says when it compared only the first frame of an animated GIF: the text reads `IDENTICAL (first frame only; a has N frames, b has M)` and the JSON adds `comparedFrames`, `framesA` and `framesB`; it still compares just that frame, and the exit codes are unchanged.
+- The PNG decoder now makes a pixel transparent when it equals the `tRNS` colour of a grey or RGB image, so `image-diff` and `image-slice` no longer treat it as opaque, and it refuses a PNG whose data is shorter than its header needs, so two different truncated images are no longer reported as identical; image shrinking leaves such a file unchanged. A 16-bit or interlaced PNG is still refused.
 - `pack --budget` now stops reading files as soon as the running token count passes the budget, with exit 3 as before, so it no longer holds every file body in memory first; without `--budget`, `pack` stops at 256 MiB of file text and lists the files past it as skipped.
 - `pack --format xml` and `--format text` now name each skipped file on stderr (the first 20, then a count); stdout is unchanged, and the markdown form still lists them in its own output.
 - On Windows, `install --opencode` no longer deletes the plugin it just wrote when `XDG_CONFIG_HOME` is the same directory as `%APPDATA%`; the older copy under `%APPDATA%` is still removed when it is a different file.

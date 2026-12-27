@@ -218,7 +218,7 @@ export async function cmdImageDiff(
 
   const lines = [
     `Images dimensions: ${result.width}x${result.height} (${result.totalPixels} total pixels)`,
-    `Status: ${result.identical ? 'IDENTICAL' : 'DIFFERENT'}`,
+    `Status: ${result.identical ? 'IDENTICAL' : 'DIFFERENT'}${result.comparedFrames === undefined ? '' : ` (first frame only; a has ${result.framesA} frames, b has ${result.framesB})`}`,
     `Different pixels: ${result.differentPixels} (${result.diffPercentage}%)`,
   ]
   if (result.boundingBox) {
