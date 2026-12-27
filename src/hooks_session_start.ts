@@ -259,14 +259,15 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
   const tail = [projectNotesFor(cwd, anchorStatus), recovery].filter((part): part is string => part !== null).join('\n\n')
   const tailOnly = (): HookOutput => (tail === '' ? passOutput() : contextOutput(tail))
   try {
-    if (!loadConfig().hints.session_start_reminder) return tailOnly()
+    // The switch drops the reminder text only: the project-map request, the drift sweep, the capsule and the update notices still run.
+    const reminderOn = loadConfig().hints.session_start_reminder
     // Computed once and passed to both the reminder and the drift sweep: a second lookup could disagree with the first if an index finished between them. Loaded here rather than imported, like note_anchor.js above, to keep it off the eager path of every other hook.
     const { isIndexedRoot } = await import('./indexed_roots.js')
     const indexed = isIndexedRoot(cwd)
     // Asks the worker for the saved project map when it is missing or stale, so a later spawn finds it ready; nothing is built here.
     if (cwd !== undefined && indexed) requestProjectMapIfStale(dataDir(), path.resolve(cwd))
     const workerLane = isSessionStartWorkerLane(event)
-    let context = buildReminder(indexed)
+    let context = reminderOn ? buildReminder(indexed) : ''
     let drift: string | null = null
     if (cwd !== undefined) {
       // Runs before the capsule so a drifted file is already queued while the rest of the hook finishes: the worker picks it up on its next 2 s drain rather than on the next command. Worker lanes skip the git/index drift sweep because the parent session owns repository reconciliation.
@@ -316,7 +317,8 @@ export async function sessionStartOutput(event: HookEvent, options: SessionStart
       }
     }
     if (tail !== '') context += `\n\n${tail}`
-    return contextOutput(context)
+    if (!reminderOn) context = context.trim()
+    return context === '' ? passOutput() : contextOutput(context)
   } catch {
     return tailOnly()
   }

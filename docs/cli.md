@@ -423,7 +423,7 @@ Which host gets which of the three failure hints depends on what the host report
 
 | Host | `recovery_pair` (the fix a failed command had before) | `edit_near_miss` (exact lines for a missed Edit) | `path_miss` (the path you probably meant) |
 |---|---|---|---|
-| Claude Code | yes, from the failure event | yes | yes, for Read, Grep, Edit, Write and Bash |
+| Claude Code | yes, from the failure event | no: Claude Code sends no failure hook for a failed Edit or Write (none in 197 of 197 captured sessions), so no advice follows a missed Edit there | yes, for Read, Grep and Bash; none for a failed Edit or Write, for the same reason |
 | Copilot CLI | unverified: only if a shell command that exits non-zero arrives as `postToolUseFailure`, and Copilot's own session log records such a command as a successful result (`completed with exit code 1`), so expect it not to | yes | yes for a missing file path; unverified for a shell command, for the same reason |
 | Codex | no: a shell result is always a success and carries no exit code | no: a failed `apply_patch` sends no hook | Bash only, from the `No such file or directory` text of the result |
 | VS Code Chat | no: a tool that throws sends no hook | no | Bash only (`run_in_terminal`), from the text of the result |

@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Turning off `hints.session_start_reminder` now drops only the reminder text: the project-map request, the index drift sweep and the update notices still run at session start.
+- The HTML query commands now treat an omitted `</td>`, `</th>`, `</tr>`, `</li>`, `</dt>`, `</dd>`, `</option>` or `</p>` as closed by the next sibling of that kind, so a table or list without end tags is read as rows and items; an inner list item does not close the outer one, and a `<p>` left open before `</div>` is still reported as unclosed.
+- The README and `docs/cli.md` now say that the advice after a failed Edit or Write appears on Copilot CLI only, because Claude Code sends no failure hook for them.
 - A skill run in its own agent, which answers with a launch line such as "Running in the background as @name", is no longer stored as a loaded skill, so its next run is not refused as a repeat load; a Claude Code load that returns only a success flag now stores the installed SKILL.md, and a repeat load in the same session and compaction is still refused.
 - A TaskOutput poll that returns its text under `task.output` is now rewritten in that shape, so Claude Code no longer rejects the replaced result; a result of any other shape is still left as it was.
 - A search of a file read earlier is no longer refused as a repeat read, and `hints.reread_deny=false` is now honoured for `.improve-state-*.json` files; a second whole Read of the same file is still refused.
