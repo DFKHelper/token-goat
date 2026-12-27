@@ -8459,6 +8459,25 @@ describe('runRefs --top (high-fanout grouped-by-file summary, #333)', () => {
     const call = mockQueryRefs.mock.calls[0]?.[0] as { limit?: number }
     expect(call.limit).toBe(5)
   })
+
+  // HAND-DERIVED: --limit 3 caps the query at 3 rows, so a mock returning 3 rows is a full window; the text and JSON must say the counts cover only those 3.
+  const windowRows = () => [ref('src/a.ts', 1, 'x'), ref('src/a.ts', 2, 'x'), ref('src/b.ts', 1, 'x')]
+
+  it('says in text that the counts cover only the first --limit references when --limit fills the window', () => {
+    mockQueryRefs.mockReturnValue(windowRows())
+    const { stdout } = capture(() => runRefs({ spec: 'login', top: 2, limit: 3 }))
+    expect(stdout).toContain('counts cover only the first 3 references (--limit 3)')
+  })
+
+  it('marks the --top JSON envelope truncated when --limit fills the window, and not when it does not', () => {
+    mockQueryRefs.mockReturnValue(windowRows())
+    const full = JSON.parse(capture(() => runRefs({ spec: 'login', top: 2, limit: 3, json: true })).stdout) as { truncated?: boolean; totalRefs: number }
+    expect(full.truncated).toBe(true)
+    const roomy = JSON.parse(capture(() => runRefs({ spec: 'login', top: 2, limit: 50, json: true })).stdout) as { truncated?: boolean }
+    expect(roomy.truncated).not.toBe(true)
+    const roomyText = capture(() => runRefs({ spec: 'login', top: 2, limit: 50 })).stdout
+    expect(roomyText).not.toContain('counts cover only')
+  })
 })
 
 // A synthetic multi-file fixture, not a single-file stub: `queryRefs` is faked with the SAME filtering semantics as the real SQL query (name always filters; filePath, when present, additionally restricts rows to that exact file) so these tests exercise the real scoping bug rather than merely asserting on call arguments.

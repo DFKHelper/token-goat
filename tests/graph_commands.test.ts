@@ -3983,6 +3983,35 @@ describe('runSimilar', () => {
   })
 })
 
+describe('runSimilar bounds the matches it loads', () => {
+  // HAND-DERIVED: 520 files each mention the anchor's name in a body, so the FTS match set is larger than the fetch bound (500 for --top 1).
+  it('says "at least" in the Showing line when the fetch bound was reached', () => {
+    const root = mkdtempSync(join(tmpdir(), 'tg-similar-bound-'))
+    try {
+      writeFileSync(join(root, 'package.json'), '{"name":"tg-similar-bound"}\n')
+      writeFileSync(join(root, 'a.ts'), 'export function simBoundAnchor7q() { return 1 }\n')
+      for (let i = 0; i < 520; i++) {
+        writeFileSync(join(root, `m${i}.ts`), `export function simBoundOther${i}() { /* simBoundAnchor7q */ return ${i} }\n`)
+      }
+      for (let i = 0; i < 520; i++) indexFileSync(normalizePath(join(root, `m${i}.ts`)))
+      indexFileSync(normalizePath(join(root, 'a.ts')))
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(root)
+      try {
+        const err = captureStderr(() => {
+          captureStdout(() => {
+            expect(runSimilar({ spec: `${normalizePath(join(root, 'a.ts'))}::simBoundAnchor7q`, top: 1 })).toBe(0)
+          })
+        })
+        expect(err).toMatch(/Showing top 1 of at least \d+ similar symbols/)
+      } finally {
+        cwdSpy.mockRestore()
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+})
+
 // ---- runContextFor (integration) --------------------------------------------
 
 describe('runContextFor', () => {

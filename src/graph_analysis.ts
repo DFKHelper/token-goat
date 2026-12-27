@@ -40,6 +40,9 @@ import { formatCommandError, formatGitFailure, formatIndexSearchFailure } from '
 
 // ---- similar ----------------------------------------------------------------
 
+const SIMILAR_FETCH_FACTOR = 5
+const SIMILAR_FETCH_FLOOR = 500
+
 export interface SimilarOptions {
   spec: string
   top?: number
@@ -65,9 +68,11 @@ export function runSimilar(opts: SimilarOptions): number {
   const query = words.slice(0, 8).join(' ')
 
   const rootDir = resolveProjectRoot({ project: process.cwd() })
+  // Each fetched row carries its body, so the fetch is a few times the top with a floor, never the whole index.
+  const fetchLimit = Math.max(top * SIMILAR_FETCH_FACTOR, SIMILAR_FETCH_FLOOR)
   let hits: ReturnType<typeof searchSymbolsFts>
   try {
-    hits = searchSymbolsFts(query, UNBOUNDED_REF_LIMIT, undefined, rootDir)
+    hits = searchSymbolsFts(query, fetchLimit, undefined, rootDir)
   } catch (err) {
     emitErr(formatIndexSearchFailure(err))
     return 1
@@ -79,7 +84,8 @@ export function runSimilar(opts: SimilarOptions): number {
   const results = matches.slice(0, top)
 
   if (matches.length > results.length) {
-    emitErr(`Showing top ${results.length} of ${matches.length} similar symbols (raise --top to see the rest).`)
+    const count = hits.length >= fetchLimit ? `at least ${matches.length}` : `${matches.length}`
+    emitErr(`Showing top ${results.length} of ${count} similar symbols (raise --top to see the rest).`)
   }
 
   if (opts.json === true) {

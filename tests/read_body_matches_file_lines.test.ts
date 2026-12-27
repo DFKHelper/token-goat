@@ -1,10 +1,11 @@
 /** Regression: a symbol read printed different bytes from an `@N-M` read of the same lines. Provenance: HAND-DERIVED. Each test writes its own source file and counts its line numbers by hand (1-based); the expected text is that file's own lines rejoined with `\n`, the shape an `@N-M` read prints. The real pipeline is driven: indexFileSync into the isolated DB, then runRead/runSymbol/runBriefCore. */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { runAsk } from '../src/graph_commands.js'
 import { indexFileSync } from '../src/parser.js'
 import { normalizePath } from '../src/paths.js'
 import { runBriefCore } from '../src/read_brief.js'
@@ -83,4 +84,48 @@ describe('a symbol read prints the lines an @N-M read of its span prints', () =>
       expect(json.body.split('\n')[0]).toBe('export class IndentWidget {')
     })
   })
+})
+
+describe('ask sends the backend the body of a symbol whose stored body is empty', () => {
+  // HAND-DERIVED: a function over the stored-body cap is stored as '' (parser.ts boundSymbolBody); line 2 of its span carries a marker no other line of the project has. The stand-in backend echoes the prompt it was given on stdin, which runAsk prints as the answer.
+  it('puts the marker line from the file into the prompt', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tg-ask-body-'))
+    const origPath = process.env['PATH']
+    const origBackend = process.env['TOKEN_GOAT_ASK_BACKEND']
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(root)
+    let captured = ''
+    const origWrite = process.stdout.write.bind(process.stdout)
+    try {
+      writeFileSync(join(root, 'package.json'), '{"name":"tg-ask-body"}\n')
+      const filler = Array.from({ length: 1500 }, (_, i) => `  // filler line ${i} ${'x'.repeat(100)}`)
+      const file = join(root, 'big.ts')
+      writeFileSync(file, ['export function askBigBody7q() {', '  // ASKBODYMARKER7q', ...filler, '  return 1', '}', ''].join('\n'))
+      indexFileSync(normalizePath(file))
+      // resolveOnPath skips a PATH directory equal to the working directory, so the shim lives in a subdirectory of the faked cwd.
+      const bin = join(root, 'bin')
+      mkdirSync(bin)
+      writeFileSync(join(bin, 'echo.js'), 'process.stdin.pipe(process.stdout)\n')
+      const shim = join(bin, process.platform === 'win32' ? 'claude.cmd' : 'claude')
+      if (process.platform === 'win32') {
+        writeFileSync(shim, ['@echo off', 'node "%~dp0echo.js"', ''].join('\r\n'))
+      } else {
+        writeFileSync(shim, '#!/bin/sh\nexec node "$(dirname "$0")/echo.js"\n')
+        chmodSync(shim, 0o755)
+      }
+      process.env['PATH'] = `${bin}${delimiter}${origPath ?? ''}`
+      process.env['TOKEN_GOAT_ASK_BACKEND'] = 'claude'
+      process.stdout.write = (chunk: unknown) => { captured += String(chunk); return true }
+      const code = await runAsk({ question: 'askBigBody7q' })
+      expect(code).toBe(0)
+    } finally {
+      process.stdout.write = origWrite
+      cwdSpy.mockRestore()
+      if (origPath !== undefined) process.env['PATH'] = origPath
+      else delete process.env['PATH']
+      if (origBackend !== undefined) process.env['TOKEN_GOAT_ASK_BACKEND'] = origBackend
+      else delete process.env['TOKEN_GOAT_ASK_BACKEND']
+      rmSync(root, { recursive: true, force: true })
+    }
+    expect(captured).toContain('ASKBODYMARKER7q')
+  }, 60_000)
 })

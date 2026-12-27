@@ -457,6 +457,9 @@ export const CORE_SYMBOL_KINDS: ReadonlyArray<string> = [
 
 export const MAX_CYCLES = 200
 
+/** The most node expansions one cycle search makes across every component, so a component with exponentially many simple paths and few cycles ends with `truncated` set instead of running for hours. */
+export const MAX_CYCLE_EXPANSIONS = 200_000
+
 export function tarjanSCCs(graph: Map<string, string[]>): string[][] {
   let index = 0
   const indices = new Map<string, number>()
@@ -539,43 +542,57 @@ export function findCyclesCapped(graph: Map<string, string[]>): { cycles: string
   const seen = new Set<string>()
   const sccs = tarjanSCCs(graph)
   const probeLimit = MAX_CYCLES + 1
+  let expansions = 0
+  let budgetHit = false
 
   for (const component of sccs) {
-    if (cycles.length >= probeLimit) break
+    if (cycles.length >= probeLimit || budgetHit) break
     if (component.length === 1) {
       const [only] = component
       if (only !== undefined && (graph.get(only) ?? []).includes(only)) cycles.push([only, only])
       continue
     }
     const sccSet = new Set(component)
-    const stack = new Set<string>()
 
-    function dfs(start: string, node: string, pathSoFar: string[]): void {
-      if (cycles.length >= probeLimit) return
-      stack.add(node)
-      for (const nb of graph.get(node) ?? []) {
+    for (const start of component) {
+      if (cycles.length >= probeLimit || budgetHit) break
+      // Explicit stack, not recursion: a ring of tens of thousands of nodes would overflow the call stack.
+      const onPath = new Set<string>()
+      const path: string[] = []
+      const frames: Array<{ readonly next: readonly string[]; i: number }> = []
+      const enter = (node: string): void => {
+        if (++expansions > MAX_CYCLE_EXPANSIONS) {
+          budgetHit = true
+          return
+        }
+        onPath.add(node)
+        path.push(node)
+        frames.push({ next: graph.get(node) ?? [], i: 0 })
+      }
+      enter(start)
+      while (frames.length > 0 && !budgetHit && cycles.length < probeLimit) {
+        const frame = frames[frames.length - 1]!
+        if (frame.i >= frame.next.length) {
+          frames.pop()
+          onPath.delete(path.pop()!)
+          continue
+        }
+        const nb = frame.next[frame.i++]!
         if (!sccSet.has(nb)) continue
-        if (cycles.length >= probeLimit) break
         if (nb === start) {
-          const cyclePath = [...pathSoFar, node, start]
+          const cyclePath = [...path, start]
           const key = canonicalCycleKey(cyclePath)
           if (!seen.has(key)) {
             seen.add(key)
             cycles.push(cyclePath)
           }
-        } else if (!stack.has(nb)) {
-          dfs(start, nb, [...pathSoFar, node])
+        } else if (!onPath.has(nb)) {
+          enter(nb)
         }
       }
-      stack.delete(node)
-    }
-
-    for (const start of component) {
-      if (cycles.length >= probeLimit) break
-      dfs(start, start, [])
     }
   }
 
   if (cycles.length > MAX_CYCLES) return { cycles: cycles.slice(0, MAX_CYCLES), truncated: true }
-  return { cycles, truncated: false }
+  return { cycles, truncated: budgetHit }
 }

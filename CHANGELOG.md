@@ -9,6 +9,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - The skills section of a resume packet now takes its checklist from the source file recorded for the skill this session loaded, never from another session's copy, and prints only the pointer line when no file is recorded.
 - The skills section of a resume packet redacts secrets in the whole skill text before the checklist is cut out, also when `injection.enabled` is false.
 - `resume` now says a session file that exists but cannot be read or parsed is unreadable, and no longer reports it as missing.
+- Cycle search in `arch` now walks with an explicit stack instead of recursion, so a ring of 20000 files no longer overflows the stack, and it stops after a fixed number of steps, reporting the cycle list as truncated.
+- `similar` now loads a bounded number of matches (a few times `--top`, at least 500) rather than every match, and its "Showing top N of M" line reads "at least M" when that bound was reached.
+- `refs <name> --top N --limit M` now says, in text and as `truncated: true` in `--json`, that the counts cover only the first M references when `--limit` filled the window; without `--limit` the scan is still unbounded.
+- `ask` now sends the backend the body of a symbol whose stored body is empty (over 128 KB, or a heading), read from the file and cut at 16000 characters, instead of an empty snippet.
 - Error text for a refused or failed fetch and screenshot (`fetch-image`, webfetch, offline refusal, URL policy) names the URL without its query string.
 - A redirect reply in a web fetch is closed once its Location is read, so a body that never ends no longer keeps the connection open.
 - `screenshot` names an unshrunk capture by its real PNG format (`out.jpg` becomes `out.png`, and the printed path is the written one); an existing file under the corrected name is still refused.

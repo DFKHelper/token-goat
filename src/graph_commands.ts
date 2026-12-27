@@ -20,7 +20,7 @@ import {
   refBlindKindPartialNote,
 } from './ref_blindness.js'
 import { detectLanguageOfFile } from './parser_types.js'
-import { guardJsonRows, warnIfFilesStale } from './read_commands.js'
+import { guardJsonRows, resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatAmbiguity } from './read_spec.js'
 import { dropDeniedRows, readDenial } from './read_deny.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
@@ -580,6 +580,7 @@ export interface AskOptions {
 // The answer backend's time limit and the most output it may send. The CLI sets neither.
 const ASK_BACKEND_LIMIT_MS = EXTERNAL_TOOL_TIMEOUT_MS
 const ASK_BACKEND_OUTPUT_CAP = 1024 * 1024
+const ASK_SNIPPET_CHARS = 16_000
 // Stderr is kept whole up to the keep cap, redacted, and only then cut to the shown size, so a secret is never cut before it is masked.
 const ASK_BACKEND_STDERR_KEEP = 64 * 1024
 const ASK_BACKEND_STDERR_SHOWN = 2000
@@ -698,7 +699,9 @@ export async function runAsk(opts: AskOptions): Promise<number> {
 
   if (!backendPath) return degrade(`${BACKEND_ENV}=${backendLabel} is set, but ${echoedValue(backendLabel)} was not found on PATH`)
 
-  const rawContext = hits.map((h, i) => `[${i + 1}] ${h.filePath}\n${h.body ?? ''}`).join('\n\n')
+  // A body over the stored cap, or a heading, is stored as '' and re-read from the file, as every other reader does; the re-read text is bounded so one huge symbol cannot fill the prompt.
+  const snippetOf = (h: (typeof hits)[number]): string => (h.body === undefined || h.body === '' ? resolveBody({ body: '', filePath: h.filePath, lineStart: h.lineStart, lineEnd: h.lineEnd, kind: h.kind }).slice(0, ASK_SNIPPET_CHARS) : h.body)
+  const rawContext = hits.map((h, i) => `[${i + 1}] ${h.filePath}\n${snippetOf(h)}`).join('\n\n')
   const context = fenceUntrustedFileContent(redactSecrets(rawContext).text)
   const prompt = `Answer the QUESTION using only the CODE SNIPPETS below.\nQUESTION: ${opts.question}\n\nSNIPPETS:\n${context}\n\nANSWER:`
 
