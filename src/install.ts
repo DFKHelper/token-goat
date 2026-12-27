@@ -14,7 +14,7 @@ import { compareSemver } from './cli_upgrade.js'
 import { assertHookEntryAllowed } from './install_entry.js'
 import { loadConfig } from './config.js'
 import { GUARD_VERSION, guardVersionOf } from './hook_guard.js'
-import { assertRegisteredCommandsWork } from './hook_selftest.js'
+import { assertRegisteredCommandsWork, sameSnapshot, snapshot } from './hook_selftest.js'
 import { claudeHookShell } from './claude_hook_shell.js'
 import {
   nativeHookBinary,
@@ -362,7 +362,7 @@ export function installHooks(scope: HookScope = 'user', opts: { dev?: boolean } 
   assertHookEntryAllowed(process.argv[1], { dev: opts.dev === true })
   // Decide before the shim exists: the decision writes the pointer, so a rolled-back shim is never named.
   nativeHookBinary(process.argv[1])
-  const result = withInstallScope(hookScopeRoot(scope), () => installHooksScoped(scope))
+  const result = withInstallScope(hookScopeRoot(scope), () => installHooksRetrying(scope))
   // Refresh once the shim is kept: a copy reaches only existing shims, and a rolled-back shim is never named.
   refreshHookPointer(process.argv[1])
   return result
@@ -373,8 +373,29 @@ function hookScopeRoot(scope: HookScope): string | undefined {
   return scope === 'project' ? normalizeDarwinSystemAlias(process.cwd()) : undefined
 }
 
+/** How many times an install rebuilds from the settings bytes another program saved while its hooks were probed, before it refuses. */
+const MAX_SETTINGS_RACE_ROUNDS = 3
+
+class SettingsRaceError extends Error {}
+
+function installHooksRetrying(scope: HookScope): InstallResult {
+  const p = settingsPath(scope)
+  for (let round = 1; ; round++) {
+    try {
+      return installHooksScoped(scope)
+    } catch (error) {
+      if (!(error instanceof SettingsRaceError)) throw error
+      if (round >= MAX_SETTINGS_RACE_ROUNDS) {
+        throw new Error(`${p} was saved by another program ${String(MAX_SETTINGS_RACE_ROUNDS)} times while its hooks were checked, so nothing was written to it: run the install again`, { cause: error })
+      }
+    }
+  }
+}
+
 function installHooksScoped(scope: HookScope): InstallResult {
   const p = settingsPath(scope)
+  // Compared again just before the write: a save landing during the probe would otherwise be overwritten by the bytes read here.
+  const bytesRead = snapshot(p)
   // strict: true -- a settings file that exists but fails to parse must abort before any write (see SettingsParseError), not silently proceed as if it were empty and get clobbered below.
   const settings = readSettings(p, { strict: true })
   const hooks = settings.hooks ?? {}
@@ -541,6 +562,10 @@ function installHooksScoped(scope: HookScope): InstallResult {
       // The probe needed the new shim in place; the old registration still runs these paths, so they go back.
       withInstallScope(undefined, () => shimWrite.revert(error))
       throw error
+    }
+    if (!sameSnapshot(bytesRead, snapshot(p))) {
+      withInstallScope(undefined, () => shimWrite.revert(new SettingsRaceError(p)))
+      throw new SettingsRaceError(p)
     }
     recordCreatedBy([p], () => writeJsonSettings(p, settings))
   }

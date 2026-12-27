@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Notes added with `note-add` (file and symbol notes) are masked for secrets when stored and again when printed, so a note stored earlier prints masked too; notes set with `token-goat note set` are not covered by this change.
+- `install` no longer overwrites a `settings.json` that another program saved while its hooks were being checked: it rebuilds from the new contents up to 3 times, then stops with a message and writes nothing.
 - `config set` now stops with exit 1 when `config.toml` cannot be read and cannot be copied aside, names the file and the reason, and leaves it as it was; a missing file is still a normal first write, and a file that fails to parse but can be copied aside is still backed up and rewritten.
 - `replace` no longer prints a secret from the file when an old line does not match: the closest region is masked as `read` masks it and fenced as file text; the old text you passed is shown as given.
 - `doctor --fix` refuses an instruction file (`CLAUDE.md`, `AGENTS.md`, `.github/copilot-instructions.md`) that links outside the project and says so, writes one block when two names are one file, and `upgrade` no longer adds a gate to the working directory.

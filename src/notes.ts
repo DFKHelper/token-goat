@@ -11,6 +11,7 @@ import type { SymbolEntry } from './parser_types.js'
 import { FIND_SCAN_LIMIT } from './query_limits.js'
 import { findParentName, findSymbolCandidates } from './read_spec.js'
 import { pathEqClause as pathEq } from './sql_path.js'
+import { redactOrWithhold } from './redact_or_withhold.js'
 import { foldPath } from './util.js'
 
 /** Sentinel `symbol` value for a note attached to a whole file rather than one indexed symbol. `''` rather than `NULL`: SQLite's `UNIQUE(file_path, symbol)` treats `NULL`s as pairwise-distinct (never conflicting with each other), which would let note-add accumulate unlimited duplicate whole-file notes for the same file instead of upserting one -- `''` is a real, comparable value, so the constraint (and every `WHERE symbol = ?` lookup here) treats "no symbol" the same way for both reads and writes. */
@@ -43,7 +44,8 @@ function toNoteRow(row: NoteDbRow): NoteRow {
     id: row.id,
     filePath: row.file_path,
     symbol: row.symbol,
-    content: row.content,
+    // Masked on every read too: a note stored before the store masked it is still printed clean.
+    content: redactOrWithhold(row.content, true),
     fingerprint: row.fingerprint,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -205,16 +207,17 @@ export function upsertNote(
 ): void {
   const db = getDb(dbPath)
   const now = Date.now() / 1000
+  const safeContent = redactOrWithhold(content, true)
   // The UNIQUE(file_path, symbol) constraint compares raw bytes, so on a case-folding volume the update has to match the way getNote does or `Src/A.ts` and `src/a.ts` become two rows and the older one wins the read
   db.transaction(() => {
     const updated = db
       .prepare(`UPDATE notes SET content = ?, fingerprint = ?, updated_at = ? WHERE ${pathEq('file_path')} AND symbol = ?`)
-      .run(content, fingerprint, now, foldPath(filePath), symbol)
+      .run(safeContent, fingerprint, now, foldPath(filePath), symbol)
     if (updated.changes > 0) return
     db.prepare('INSERT INTO notes (file_path, symbol, content, fingerprint, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
       filePath,
       symbol,
-      content,
+      safeContent,
       fingerprint,
       now,
       now,

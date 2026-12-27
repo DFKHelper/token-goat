@@ -694,7 +694,7 @@ export function newerGuardInText(raw: string): number | undefined {
 }
 
 /** A file's bytes; undefined if absent, null if unreadable as a file (the caller's own error is raised). */
-function snapshot(file: string): Buffer | undefined | null {
+export function snapshot(file: string): Buffer | undefined | null {
   if (!fs.existsSync(file)) return undefined
   try {
     return fs.readFileSync(file)
@@ -707,7 +707,7 @@ function snapshot(file: string): Buffer | undefined | null {
 const MAX_PUBLISH_ROUNDS = 3
 
 /** Whether two snapshots hold the same bytes (or both none). */
-function sameSnapshot(a: Buffer | undefined | null, b: Buffer | undefined | null): boolean {
+export function sameSnapshot(a: Buffer | undefined | null, b: Buffer | undefined | null): boolean {
   return a === b || (a instanceof Buffer && b instanceof Buffer && a.equals(b))
 }
 
