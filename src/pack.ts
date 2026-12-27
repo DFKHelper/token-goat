@@ -214,6 +214,11 @@ function commentSyntax(ext: string): CommentSyntax {
   return { line: null, block: ext === '.css' || ext === '.scss' }
 }
 
+/** True for the languages whose single-quoted string cannot run past its line (a triple-single-quoted one is told apart by the caller): the C family, Python and CSS. Shell, Ruby, Perl, Nix and SQL let one span lines, and an unknown language is left as it was. */
+function singleQuoteEndsAtNewline(syntax: CommentSyntax): boolean {
+  return syntax.line === 'slash' || syntax.line === 'hash-any' || (syntax.line === null && syntax.block)
+}
+
 /** True when a line comment opens at `i`. A `#!` line is not a comment, and `$#` is code, since its `#` follows `$` rather than whitespace. */
 function startsLineComment(content: string, i: number, line: CommentSyntax['line']): boolean {
   if (line === null) return false
@@ -232,15 +237,19 @@ function computeLineStartQuoteStates(content: string, syntax: CommentSyntax): Qu
   let backslashes = 0
   let inLine = false
   let inBlock = false
+  let tripleSingle = false
   for (let i = 0; i < content.length; i++) {
     const ch = content[i]!
     if (ch === '\n') {
       inLine = false
+      // An apostrophe in JSX text or a Rust lifetime opens no string: where a single-quoted string ends at its line, it closes here unless a backslash continues it.
+      if (state.open === "'" && !tripleSingle && backslashes % 2 === 0 && singleQuoteEndsAtNewline(syntax)) state.open = null
       backslashes = 0
       states.push({ ...state })
       continue
     }
     if (inLine) continue
+    if (ch === '\r' && content[i + 1] === '\n') continue
     if (inBlock) {
       if (ch === '*' && content[i + 1] === '/') {
         inBlock = false
@@ -264,7 +273,18 @@ function computeLineStartQuoteStates(content: string, syntax: CommentSyntax): Qu
       continue
     }
     if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) {
-      if (state.open === null) state.open = ch
+      // Dart, Groovy and Python let a triple-single-quoted string run over lines, so one is told apart from a lone apostrophe and closed only by its own triple.
+      if (ch === "'" && state.open === null && content.startsWith("'''", i)) {
+        state.open = "'"
+        tripleSingle = true
+        i += 2
+      } else if (ch === "'" && tripleSingle) {
+        if (content.startsWith("'''", i)) {
+          state.open = null
+          tripleSingle = false
+          i += 2
+        }
+      } else if (state.open === null) state.open = ch
       else if (state.open === ch) state.open = null
     }
     backslashes = 0
@@ -508,10 +528,60 @@ function inSpans(spans: Spans, offset: number): boolean {
 }
 
 /** Applies a block-comment regex, skipping any match whose opener starts inside a string literal. A block comment can span multiple lines, but isInsideStringLiteral only needs to check the match's start offset: none of the CSTYLE_EXTS/CSS languages allow an unescaped string literal to span multiple lines, so if the block-comment opener is inside a string, the whole match is part of that string's content. */
-function stripBlockComments(content: string, pattern: RegExp, lineStates: QuoteState[], skip: Spans = []): string {
-  return content.replace(pattern, (match, offset: number) =>
-    isInsideStringLiteral(content, offset, lineStates) || inSpans(skip, offset) ? match : '\n'.repeat(match.split('\n').length - 1),
-  )
+function stripBlockComments(content: string, pattern: RegExp, lineStates: QuoteState[], skip: Spans = [], lineComment: CommentSyntax['line'] = null): string {
+  const re = pattern // a module-level global pattern; the loop below is synchronous, and lastIndex is reset on both ends
+  re.lastIndex = 0
+  let out = ''
+  let last = 0
+  for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+    if (isInsideStringLiteral(content, m.index, lineStates) || inSpans(skip, m.index)) continue
+    // A slash-star after a line-comment marker is comment text; the scan resumes just past it, since the real block comment may start before the match's own closer.
+    if (opensAfterLineComment(content, m.index, lineStates, lineComment)) {
+      re.lastIndex = m.index + 2
+      continue
+    }
+    out += content.slice(last, m.index) + '\n'.repeat(m[0].split('\n').length - 1)
+    last = m.index + m[0].length
+  }
+  re.lastIndex = 0
+  return out + content.slice(last)
+}
+
+/** True when a line comment opens earlier on the line of `offset`, outside any string and any block comment that opened on that line: a block opener after it is comment text, and a match from it would eat the code below. */
+function opensAfterLineComment(text: string, offset: number, lineStates: QuoteState[], line: CommentSyntax['line']): boolean {
+  if (line === null) return false
+  const lineStart = text.lastIndexOf('\n', offset - 1) + 1
+  const state: QuoteState = { ...(lineStates[lineNumberOf(text, lineStart)] ?? { open: null }) }
+  let backslashes = 0
+  let inBlock = false
+  for (let i = lineStart; i < offset; i++) {
+    const ch = text[i]!
+    if (inBlock) {
+      if (ch === '*' && text[i + 1] === '/') {
+        inBlock = false
+        i++
+      }
+      continue
+    }
+    if (state.open === null) {
+      if (ch === '/' && text[i + 1] === '*') {
+        inBlock = true
+        i++
+        continue
+      }
+      if (startsLineComment(text, i, line)) return true
+    }
+    if (ch === '\\') {
+      backslashes++
+      continue
+    }
+    if (backslashes % 2 === 0 && (ch === '"' || ch === "'" || ch === '`')) {
+      if (state.open === null) state.open = ch
+      else if (state.open === ch) state.open = null
+    }
+    backslashes = 0
+  }
+  return false
 }
 
 const JS_REGEX_EXTS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx'])
@@ -643,7 +713,7 @@ function stripCommentsOf(content: string, ext: string): string {
 
   if (CSTYLE_EXTS.has(ext)) {
     const groovy = GROOVY_EXTS.has(ext)
-    content = stripBlockComments(content, CSTYLE_BLOCK_RE, lineStates, groovy ? groovySlashySpans(content, lineStates) : [])
+    content = stripBlockComments(content, CSTYLE_BLOCK_RE, lineStates, groovy ? groovySlashySpans(content, lineStates) : [], syntax.line)
     // Block stripping shifts every offset after the first comment it removes, so the line pass re-reads both the quote states and the slashy spans from the content it will actually walk.
     const afterStates = computeLineStartQuoteStates(content, syntax)
     return stripLineComments(content, CSTYLE_LINE_RE, afterStates, groovy ? groovySlashySpans(content, afterStates) : [])

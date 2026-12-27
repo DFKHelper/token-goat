@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `pack --strip-comments` no longer deletes code that follows a `/*` written after a `//` on the same line, and an unclosed single quote in JS, Rust, Dart and similar languages no longer hides a comment on the next line; a `//` or `/*` inside a string is still kept, and shell and SQL single quotes still span lines.
+- A `.pptx` slide or notes target that starts with `/` is now read from the package root, as the format says, so such decks keep their slide order and notes; relative targets resolve as before.
+- `memory --fix` and the memory audit no longer treat a short fence inside a longer one as the end of a code block, so a repeated command in a four-backtick example is no longer reported as a duplicate; a real closing fence still ends the block.
 - A Jupyter notebook with non-English text and no outputs (Chinese, for example) is no longer refused on every Read: the saving from stripping outputs is now counted in bytes on both sides, and a file inside the stripped-notebook folder is never stripped again; a notebook whose outputs really are large is still served stripped.
 - The stripped copy of a notebook now has secrets hidden before it is stored (line count kept), the worker removes stripped copies older than a day, and a copy an older version stored without that step is not served: the next Read of that notebook rewrites it, and the worker's sweep removes the rest by age.
 - `doctor` now says when a harness session folder is too large to measure file by file: past 1000 files it estimates the total from the mean size of the files it measured, labels the figure as an estimate, and says "at least" when the file count itself was cut off.

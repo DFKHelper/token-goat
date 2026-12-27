@@ -540,6 +540,27 @@ content
     expect(reports[0]?.exactDupLines.map(([, , line]) => line)).toEqual(['Prose line'])
   })
 
+  // Provenance: FORMAT-DERIVED (CommonMark 4.5: a fence closes only on the same character with a run at least as long as the opener; a shorter run inside is content).
+  it('keeps the command inside a four-backtick block that holds two three-backtick blocks', () => {
+    const file = path.join(tempDir, 'CLAUDE.md')
+    const content = ['# Header', '````md', '```sh', 'npm run build', '```', 'text between', '```sh', 'npm run build', '```', '````', 'Prose line', 'Prose line', ''].join('\n')
+    fs.writeFileSync(file, content)
+
+    const reports = auditClaudeMd([file])
+
+    expect(reports[0]?.exactDupLines.map(([, , line]) => line)).toEqual(['Prose line'])
+  })
+
+  it('still ends a block on a fence of its own character and length, and a tilde block is not closed by backticks', () => {
+    const file = path.join(tempDir, 'CLAUDE.md')
+    const content = ['~~~', '```', 'same line', '~~~', 'same line', 'same line', '```', 'x', '```', ''].join('\n')
+    fs.writeFileSync(file, content)
+
+    const reports = auditClaudeMd([file])
+
+    expect(reports[0]?.exactDupLines.map(([first, second]) => [first, second])).toEqual([[4, 5]])
+  })
+
   it('counts tokens correctly', () => {
     const file = path.join(tempDir, 'CLAUDE.md')
     const content = 'Short content'
