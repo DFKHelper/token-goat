@@ -484,6 +484,44 @@ describe('hiddenRuleSource: rule files', () => {
     expect(check(b)).toBeNull()
   }, 120_000)
 
+  // HAND-DERIVED from the cost: each tracked file missing on disk used to cost one blocking `git cat-file` (15 s limit each), so the number of git processes must not grow with the number of missing files. A rule in one of them must still be found, and a git that does not answer reads as hidden.
+  it('tracked skill files that are gone are read from the index with one git process, not one each', () => {
+    const b = box('missing-batch')
+    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    const names = ['a', 'b', 'c', 'd', 'e']
+    for (const n of names) write(path.join(b.project, '.claude', 'skills', `${n}.md`), `---\nname: ${n}\n---\n`)
+    write(path.join(b.project, '.claude', 'skills', 'z.md'), PATTERN_SKILL)
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    for (const n of [...names, 'z']) fs.rmSync(path.join(b.project, '.claude', 'skills', `${n}.md`))
+    const catFiles: string[][] = []
+    const counted: Box = {
+      ...b,
+      helpers: {
+        ...b.helpers,
+        runGit: (args, opts) => {
+          if (args.includes('cat-file')) catFiles.push(args)
+          return b.helpers.runGit(args, opts)
+        },
+      },
+    }
+    expect(check(counted)).toContain('z.md')
+    expect(catFiles.length).toBe(1)
+    expect(catFiles[0]).toContain('--no-lazy-fetch')
+  }, 60_000)
+
+  it('a git that cannot answer for the missing files leaves the scan doubtful', () => {
+    const b = box('missing-batch-dead')
+    expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    write(path.join(b.project, '.claude', 'skills', 'a.md'), '---\nname: a\n---\n')
+    expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
+    fs.rmSync(path.join(b.project, '.claude', 'skills', 'a.md'))
+    const dead: Box = {
+      ...b,
+      helpers: { ...b.helpers, runGit: (args, opts) => (args.includes('cat-file') ? { exitCode: 128, stdout: '' } : b.helpers.runGit(args, opts)) },
+    }
+    expect(check(dead)).toContain('from the index')
+  }, 60_000)
+
   it('a nested scan that was clean is dropped when a file it read changes, so a rename away and back is not trusted', () => {
     const b = box('nested-rename')
     expect(runGit(['init', '-q'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)

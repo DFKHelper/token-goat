@@ -14,7 +14,7 @@ export interface HiddenRuleHelpers {
   readonly managedDirs: () => string[]
   readonly selfAndAncestors: (dir: string) => string[]
   readonly sourceAllowed: (source: string) => boolean
-  readonly runGit: (args: string[], opts: { cwd: string; timeoutMs: number }) => { readonly exitCode: number; readonly stdout: string }
+  readonly runGit: (args: string[], opts: { cwd: string; timeoutMs: number; input?: string }) => { readonly exitCode: number; readonly stdout: string }
 }
 
 /** What one check is about beyond its session: the clock, and the subagent the hook fired in (the payload's `agent_type`). */
@@ -490,6 +490,31 @@ function walkForClaudeDirs(dir: string, scan: Scan, depth = 0): void {
   }
 }
 
+const INDEXED_BLOB_CAP = 256
+
+/** One `git cat-file --batch` for every tracked rule file that is gone from disk; a file git does not hand back, or any answer that does not parse, reads as null (the doubtful case). `--no-lazy-fetch` keeps git off the network and was only checked on git 2.53.0, where an older git that rejects it also reads as doubtful. */
+function readIndexedBlobs(project: string, objects: Map<string, string>, scan: Scan): Map<string, string | null> {
+  const out = new Map<string, string | null>()
+  const files = [...objects.keys()].filter((file) => !fs.existsSync(file)).slice(0, INDEXED_BLOB_CAP)
+  if (files.length === 0) return out
+  const res = scan.helpers.runGit(['--no-lazy-fetch', 'cat-file', '--batch'], { cwd: project, timeoutMs: 15_000, input: `${files.map((f) => objects.get(f)).join('\n')}\n` })
+  if (res.exitCode !== 0) return out
+  const buf = Buffer.from(res.stdout, 'utf8')
+  let pos = 0
+  for (const file of files) {
+    const eol = buf.indexOf(0x0a, pos)
+    if (eol < 0) break
+    const header = /^[0-9a-f]+ blob (\d+)$/.exec(buf.toString('utf8', pos, eol))
+    if (header === null) break
+    const size = Number(header[1])
+    const end = eol + 1 + size
+    if (end >= buf.length || buf[end] !== 0x0a) break
+    out.set(file, buf.toString('utf8', eol + 1, end))
+    pos = end + 1
+  }
+  return out
+}
+
 /** Nested skill directories inside a git checkout. Claude Code skips one whose holding folder `git check-ignore` reports, so git lists the candidates: every file in a skill, command or agent directory, and every ignored folder at or inside a `.claude`. A link is never skipped, since check-ignore exits 128 past one, so every link git can see (tracked, untracked, or ignored but not inside an ignored directory) that leads to a directory is followed. */
 function scanGitCheckout(project: string, scan: Scan): void {
   const list = (args: string[]): string[] | null => {
@@ -514,11 +539,13 @@ function scanGitCheckout(project: string, scan: Scan): void {
     if (record.startsWith('120000 ') || RULE_PATH.test(rel)) candidates.push(rel)
     if (RULE_PATH.test(rel)) objects.set(path.join(project, rel), record.slice(0, tab).split(' ')[1] as string)
   }
+  // The first file found missing asks git once for every tracked rule file that is missing, so the number of git processes does not grow with the number of files.
+  let blobs: Map<string, string | null> | undefined
   scan.indexedText = (file) => {
     const object = objects.get(file)
     if (object === undefined) return undefined
-    const res = scan.helpers.runGit(['cat-file', 'blob', object], { cwd: project, timeoutMs: 15_000 })
-    return res.exitCode === 0 ? res.stdout : null
+    blobs ??= readIndexedBlobs(project, objects, scan)
+    return blobs.get(file) ?? null
   }
   // A path ending in `/` with nothing listed beneath it is a folder git did not look inside; git also lists the folders above an ignored file. Only one at or inside a `.claude` can be loaded, since the folder holding that `.claude` is not ignored.
   const sorted = [...ignored].sort()

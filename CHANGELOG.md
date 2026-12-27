@@ -205,6 +205,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A curl or gh call with a quoted or glued write method is no longer taken for a read.** `curl -X 'DELETE'`, `curl --request="POST"` and `gh api -XPOST` now count as writes, while a silent curl with no method, a plain `gh api` read and an explicit GET stay reads.
+- **A `read` of one symbol or range no longer shares a saved answer with a read of the whole file.** The second argument of `token-goat read <file> <symbol-or-range>` is now part of the key.
+- **The saved output of `prettier` and `node scripts/<file>` goes stale when the source changes.** Before, it was served again after an edit.
+- **The hidden-rule scan asks git once for every tracked skill file that is missing from disk.** It used to start one git process per file; if git does not answer, the files still count as unreadable.
+
 - `affected --stdin` now decodes file names that git prints in quotes (`"caf\303\251.ts"`), and `affected` finds a name relative to the project root when run from a subfolder; a name found neither way is still listed on stderr as untraced.
 - `image-diff` now refuses a file the host's read rules deny, as `image-slice` and `image-meta` do, and prints nothing about it.
 - `image-slice` now refuses an offset or size it cannot parse (such as `-x=10`), a negative offset and a zero width or height, writes no file and exits non-zero.

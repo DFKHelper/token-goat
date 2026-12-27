@@ -1539,6 +1539,11 @@ export function extractTgSurgicalRead(
   } else {
     const specMatch = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(rest)
     rawSpec = specMatch?.[1] ?? specMatch?.[2] ?? specMatch?.[3] ?? null
+    // `read <file> <symbol-or-range>` is a different question from the file alone, so the second word joins the key; a flag is not part of it.
+    if (sub === 'read' && rawSpec !== null) {
+      const positional = splitCommandWords(rest).filter((word) => !word.startsWith('-'))
+      if (positional.length === 2 && !positional[0]!.includes('::') && !positional[1]!.includes('::')) rawSpec = `${positional[0]}::${positional[1]}`
+    }
   }
   if (rawSpec === null) return null
   let filePath: string | null = null
@@ -1573,8 +1578,8 @@ function curlTargetsLoopback(cmd: string): boolean {
 /** Returns true when `cmd` carries an explicit non-GET method, a request-body or upload flag, auth credentials, or a loopback target -- the curl-unsafe-to-cache conditions shared by {@link isCurlGetCommand} and {@link extractCurlDownload}. Callers still check `^curl\b` themselves since only they know whether to return `false` or `null` on mismatch. */
 export function curlHasUnsafeFlags(cmd: string): boolean {
   // Explicit non-GET method, attached (`-XPOST`) or spaced (`-X POST`)
-  if (/-X\s*(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)/i.test(cmd)) return true
-  if (/--request(?:\s+|=)(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)/i.test(cmd)) return true
+  if (/-X\s*['"]?(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)/i.test(cmd)) return true
+  if (/--request(?:\s+|=)['"]?(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)/i.test(cmd)) return true
   // Request body (implies non-GET); `--json` sends its value as a POST body, and `-T` / `--upload-file` send a file
   if (/(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form|--json)\b/.test(cmd)) return true
   if (/(?:^|\s)(?:-T|--upload-file)/.test(cmd)) return true
@@ -1598,8 +1603,9 @@ export function isReadOnlyGhApi(cmd: string): boolean {
   if (/\bgraphql\b/.test(cmd)) return false
   // gh (Go's pflag) accepts `=` as well as whitespace between a long OR short flag and its value (`-X=GET`, `--method=GET`, `-H=...`, `--header=...`), unlike curl's getopt-style short flags -- the space-only form previously let the `=` spelling slip past these guards uncached/miscategorized.
   if (/(?:-H|--header)(?:\s+|=)['"]?Authorization/i.test(cmd)) return false
-  if (/(?:-X|--method)(?:\s+|=)GET\b/i.test(cmd)) return true
-  if (/(?:-X|--method)(?:\s+|=)(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/i.test(cmd)) return false
+  // The short flag may also carry its value glued on (`-XPOST`) and either flag may quote it (`-X 'POST'`, `--method="POST"`).
+  if (/(?:-X\s*=?|--method(?:\s+|=))['"]?GET\b/i.test(cmd)) return true
+  if (/(?:-X\s*=?|--method(?:\s+|=))['"]?(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/i.test(cmd)) return false
   if (/\s(?:-f|-F|--field|--raw-field|--input)\b/.test(cmd)) return false
   return true
 }
