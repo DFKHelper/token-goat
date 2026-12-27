@@ -376,6 +376,14 @@ function isHeadBoundedWithinCap(cmd: string, output: string): boolean {
   return cfg.enabled && Buffer.byteLength(output, 'utf8') <= cfg.max_bytes
 }
 
+/** The output with its secrets redacted, or null when it holds none. Fenced like the other Bash rewrites: the redacted bytes are the command's own output, and the cap clip keeps the closing tag. */
+function redactionOnlyRewrite(output: string): HookOutput | null {
+  const redacted = redactSecrets(output)
+  if (redacted.count === 0) return null
+  const fenced = fenceRewriteWithinCap([{ text: redacted.text }]) ?? redacted.text
+  return emitRewrite(fenced, 'bash')
+}
+
 async function maybeCompressCompoundOutput(
   cmd: string,
   optedOut: boolean,
@@ -393,13 +401,7 @@ async function maybeCompressCompoundOutput(
   // token-goat's own commands already print the narrow form, whatever launcher spelled them, so piping one through head or 2>&1 must not run it through generic compression.
   if (isTokenGoatOwnCommand(cmd)) return null
   // Head-bounded output within the cap passes whole: only redaction runs, and no saving is booked.
-  if (isHeadBoundedWithinCap(cmd, output)) {
-    const redacted = redactSecrets(output)
-    if (redacted.count === 0) return null
-    // Fenced like the other Bash rewrites: the redacted bytes are the command's own output, and the cap clip keeps the closing tag.
-    const fenced = fenceRewriteWithinCap([{ text: redacted.text }]) ?? redacted.text
-    return emitRewrite(fenced, 'bash')
-  }
+  if (isHeadBoundedWithinCap(cmd, output)) return redactionOnlyRewrite(output)
   // Keep unrelated non-zero output verbatim. A dedicated test-runner filter preserves the failure details while distilling framework frames.
   const failedTestRun = exitCode !== null && exitCode !== 0
   if (failedTestRun && !isTestRunnerCommand(cmd)) return null
@@ -767,10 +769,13 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (process.platform === 'win32') sweepStaleRepairScripts()
     const rawCmdRaw = extractCommand(event)
     if (rawCmdRaw === undefined) return passOutput()
+    // The files and token-goat live on another machine: nothing here may book a local file, so only the redaction runs.
+    if (event.raw['tool_target_is_remote'] === true) return redactionOnlyRewrite(extractBashOutput(event)) ?? passOutput()
     // True when the call ran as written, not inside a `token-goat compress` wrapper the pre hook rewrote it into.
     const isUnwrapped = unwrapCompressCommand(rawCmdRaw) === null
     const output = extractBashOutput(event)
     const exitCode = extractExitCode(event.raw)
+    const harness = event.raw['_tg_harness']
     const cwd = getCwd(event) ?? null
     // The directory the call started in, which the pre hook saw and held under this call's id. Claude Code's main thread reports the directory a `cd` left the shell in here, so resolving the command's own `cd` against this hook's cwd applies it twice. A call with no pre hook on record falls back to this hook's cwd, which is where the call started whenever the shell does not move: a subagent, or a cd out of the working directories, which the harness resets.
     const toolUseId = event.raw['tool_use_id']
@@ -781,7 +786,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
       const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)
-      verification.noteVerificationRun(cmd, exitCode, background, cwd ?? undefined)
+      verification.noteVerificationRun(cmd, exitCode ?? (harness === 'copilot_cli' ? 0 : null), background, cwd ?? undefined)
     }
     // Matches MIN_CACHE_BYTES's old hardcoded value as the config default, so an untouched install sees identical behavior; a configured cache_min_bytes now actually moves the floor instead of being silently ignored.
     const cacheMinBytes = loadConfig().bash_compress.cache_min_bytes
@@ -841,7 +846,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Item 2: record curl -o downloads by URL for cross-command dedup — only after confirming the download actually succeeded. Recording it unconditionally (before checking exit code or that the file landed on disk) meant a FAILED curl (network error, 404, ...) still got recorded as if it succeeded, and the recall-deny above would then block the user from ever retrying the same download.
     const curlDl = extractCurlDownload(cmd)
     // Without a fail flag curl exits 0 on an HTTP error and saves the error page, which a recall would then hold against every retry.
-    if (curlDl !== null && curlFailsOnHttpError(cmd) && (exitCode === null || exitCode === 0)) {
+    if (curlDl !== null && curlFailsOnHttpError(cmd) && (exitCode === 0 || (exitCode === null && harness !== 'codex'))) {
       // Recorded at its host path, which is the key except for a drive-letter key on WSL, so the recall names a file the shell there can open.
       const outputOnDisk = hostPathOfTypedPath(curlDl.outputPath, runDir ?? process.cwd())
       if (existsSync(outputOnDisk)) {
@@ -1075,7 +1080,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     // Never block — hook failures must be silent.
   }
   return passOutput()
-  }, postCallShell(event))
+  }, postCallShell(event), event.raw['_tg_harness'] === 'codex' && extractExitCode(event.raw) === null)
 }
 
 /** The shell this post call's command ran in where the event says so: the PowerShell tool, or Codex or Copilot CLI on Windows, run PowerShell; the Bash tool runs a POSIX shell. */

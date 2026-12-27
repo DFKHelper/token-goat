@@ -280,6 +280,7 @@ export function cmdBashOutput(
     }
   }
 
+  if (entry.exitUnknown === true) process.stderr.write('[tg: exit status unknown, may be partial]\n')
   _applyFiltersAndPrint(entry.output, opts, true, UNTRUSTED_TOOL_TAG)
 }
 

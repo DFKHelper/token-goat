@@ -505,7 +505,9 @@ export function evaluateVerification(stateKey: string, scope?: VerificationScope
   const otherBodyFailure = latestRun === undefined ? undefined : failureOfOtherBody(runs, latestRun)
   const judged = otherBodyFailure ?? latestRun
   const latestFailed = judged !== undefined && judged.exitCode !== null && judged.exitCode !== 0
-  const lastPassAt = runs.reduce((at, run) => (run.exitCode === null || run.exitCode === 0 ? Math.max(at, run.at) : at), -1)
+  // Codex sends no status, so there a run without one is unknown: it is no pass and no failure.
+  const unknownIsPass = detectHarness() !== 'codex'
+  const lastPassAt = runs.reduce((at, run) => (run.exitCode === 0 || (run.exitCode === null && unknownIsPass) ? Math.max(at, run.at) : at), -1)
   const edited = (state?.files ?? []).filter((f) => f.wasEdited && f.lastEditedAt !== undefined && languageHasFlag(detectLanguage(f.path), 'sourceHints') && (scope === undefined || inScope(f.path, scope)))
   const names = (files: typeof edited): string[] => [...new Set(files.map((f) => displaySafePath(f.path.split(/[/\\]/).pop() ?? f.path)))].sort()
   return {
