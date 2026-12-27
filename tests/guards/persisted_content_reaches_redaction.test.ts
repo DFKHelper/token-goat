@@ -38,6 +38,7 @@ const PERSIST_SITES: readonly Site[] = [
   { file: 'evidence_cache.ts', fn: 'recordEvidence' },
   { file: 'skill_cache.ts', fn: 'storeOutput' },
   { file: 'skill_cache.ts', fn: 'storeCompact' },
+  { file: 'notebook_compact.ts', fn: 'getOrCreateSidecar' },
 ]
 
 /** True when `fileName::fnName` still exists as a top-level function in src. */

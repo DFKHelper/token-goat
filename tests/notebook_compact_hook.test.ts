@@ -25,6 +25,8 @@ const { normalizePath } = await import('../src/paths.js')
 const { wasFileReadThisSession } = await import('../src/session.js')
 const { clearModuleCaches } = await import('../src/reset.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
+const { normalizePayload } = await import('../src/hooks_cli.js')
+const { buildEvent } = await import('../src/relay.js')
 
 const tmpFiles: string[] = []
 
@@ -155,5 +157,34 @@ describe('preReadHandler — notebook output stripping', () => {
 
     const result = preReadHandler(readEvent(src))
     expect(resultText(result)).not.toContain('Serving the output-stripped notebook')
+  })
+})
+
+// HAND-DERIVED: a Chinese character is 3 bytes in UTF-8 and 1 UTF-16 code unit, so 5000 of them make a notebook over 15000 bytes whose pretty-printed copy is not smaller in bytes.
+function chineseNotebookContent(): string {
+  return JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [{ cell_type: 'markdown', source: ['\u4e2d'.repeat(5000)] }] })
+}
+
+describe('preReadHandler: a notebook with multi-byte text and no outputs is never refused', () => {
+  it('Claude Code Read lets it through', () => {
+    const src = makeNbFile(chineseNotebookContent())
+    expect(resultText(preReadHandler(readEvent(src)))).not.toContain('Serving the output-stripped notebook')
+  })
+
+  it('Copilot CLI view lets it through', () => {
+    const src = makeNbFile(chineseNotebookContent())
+    const event = buildEvent('pre_tool_use', normalizePayload({ tool_name: 'view', tool_input: { path: src }, session_id: 'test' }, 'copilot_cli'))
+    expect(resultText(preReadHandler(event))).not.toContain('Serving the output-stripped notebook')
+  })
+
+  it('never serves a stripped copy of a file inside the stripped-notebook folder', () => {
+    const dir = path.join(DATA_DIR, 'nb_strip', 'fake-sha')
+    fs.mkdirSync(dir, { recursive: true })
+    const inside = path.join(dir, 'stripped.ipynb')
+    fs.writeFileSync(inside, heavyNotebookContent())
+    tmpFiles.push(inside)
+    const before = fs.readdirSync(path.join(DATA_DIR, 'nb_strip')).sort()
+    expect(resultText(preReadHandler(readEvent(inside)))).not.toContain('Serving the output-stripped notebook')
+    expect(fs.readdirSync(path.join(DATA_DIR, 'nb_strip')).sort()).toEqual(before)
   })
 })

@@ -3,7 +3,9 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
 
+import { fingerprintContent } from '../src/fingerprint.js'
 import { stripNotebook, getOrCreateSidecar, pruneSidecars, NB_STRIP_MIN_SAVINGS } from '../src/notebook_compact.js'
+import type { NotebookDict } from '../src/notebook_compact.js'
 
 describe('stripNotebook', () => {
   it('clears outputs from code cells', () => {
@@ -152,6 +154,31 @@ describe('getOrCreateSidecar', () => {
 
   afterEach(() => {
     fs.rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  // HAND-DERIVED: the token is spelled out in the shape of a GitHub personal access token and joined at run time so no secret scanner sees it whole.
+  const secret = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'
+  const secretNotebook = (): Buffer => Buffer.from(JSON.stringify({ nbformat: 4, cells: [{ cell_type: 'code', source: ['x = 1', `TOKEN = "${secret}"`, 'y = 2'], outputs: [], execution_count: 1 }] }))
+
+  it('stores cell text with secrets hidden and the line count kept', () => {
+    const bytes = secretNotebook()
+    const [sidecarPath] = getOrCreateSidecar(bytes, tempDir)
+    const stored = fs.readFileSync(sidecarPath, 'utf-8')
+    expect(stored).not.toContain(secret)
+    expect(stored).toContain('x = 1')
+    const plain = JSON.stringify(stripNotebook(JSON.parse(bytes.toString('utf-8')) as NotebookDict), null, 2) + '\n'
+    expect(stored.split('\n').length).toBe(plain.split('\n').length)
+  })
+
+  it('does not serve a copy an older version stored with the secret in it', () => {
+    const bytes = secretNotebook()
+    const dir = path.join(tempDir, 'nb_strip', fingerprintContent(bytes))
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'stripped.ipynb'), `{"legacy": "${secret}"}\n`)
+    const [sidecarPath, created] = getOrCreateSidecar(bytes, tempDir)
+    expect(created).toBe(true)
+    expect(fs.readFileSync(sidecarPath, 'utf-8')).not.toContain(secret)
+    expect(getOrCreateSidecar(bytes, tempDir)[1]).toBe(false)
   })
 
   it('creates sidecar on first call', () => {

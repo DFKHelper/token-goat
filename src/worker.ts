@@ -19,6 +19,7 @@ import { getDb, MAX_TRANSIENT_RETRIES, recordGiveUp, settleGivenUp } from './db.
 import { setProcessWriteKind } from './db_write_marks.js'
 import { appendDirtyQueueFile, appendDirtyQueuePaths, appendReconcileRequest, type DirtyQueueReadIo, dirtyQueuePathFor, isDroppedFromQueue, listDrainingFiles, parseDirtyQueueLines, readPendingDirtyPathsStrict, reconcileRequestPathFor } from './dirty_queue.js'
 import { sweepCacheRoots } from './disk_cache.js'
+import { pruneSidecars } from './notebook_compact.js'
 import { pruneUnembeddableChunks } from './embed_backfill.js'
 import { modelDownloadHeld } from './embed_preflight.js'
 import { deleteFileEmbeddings, embeddingsDepsAvailable, ensureEmbeddingProvenance } from './embeddings.js'
@@ -1687,6 +1688,12 @@ export async function runWorkerLoop(
       // Age out the id-keyed disk caches on the same cadence. storeBlob prunes the subdir it writes, but session state is written outside that funnel and so had no reaper at all -- see sweepCacheRoots' doc comment. `dataDir()` is passed as a second root because older versions kept these caches there.
       try {
         sweepCacheRoots([dataDir()])
+      } catch {
+        // Best-effort housekeeping; a cleanup failure must not kill the daemon either.
+      }
+      // The stripped-notebook copies sit under nb_strip, which no cache root above covers; they were pruned only when another notebook was read.
+      try {
+        pruneSidecars(dataDir())
       } catch {
         // Best-effort housekeeping; a cleanup failure must not kill the daemon either.
       }

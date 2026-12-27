@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A Jupyter notebook with non-English text and no outputs (Chinese, for example) is no longer refused on every Read: the saving from stripping outputs is now counted in bytes on both sides, and a file inside the stripped-notebook folder is never stripped again; a notebook whose outputs really are large is still served stripped.
+- The stripped copy of a notebook now has secrets hidden before it is stored (line count kept), the worker removes stripped copies older than a day, and a copy an older version stored without that step is not served: the next Read of that notebook rewrites it, and the worker's sweep removes the rest by age.
 - `doctor` now says when a harness session folder is too large to measure file by file: past 1000 files it estimates the total from the mean size of the files it measured, labels the figure as an estimate, and says "at least" when the file count itself was cut off.
 - `context-stats --fix --json` without `--yes` never asks a question and never writes: it reports the fix status `skipped`, and stdout stays one JSON document; pass `--yes` to apply the fix.
 
