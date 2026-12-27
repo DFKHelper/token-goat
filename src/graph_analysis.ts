@@ -15,7 +15,7 @@ import { UNTRUSTED_FILE_TAG } from './injection_scan.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { guardJsonRows } from './read_commands.js'
 import { deniedFileFilter, resolveSymbolSpecOrEmitError } from './read_spec.js'
-import { buildImportGraph } from './import_graph.js'
+import { buildImportGraph, formatUntraced } from './import_graph.js'
 import { detectModules, renderModules } from './modules.js'
 import { estimateTokens } from './overflow_guard.js'
 import { runGit, isTestFile, extractErrorMessage, countNoun, foldPath } from './util.js'
@@ -34,6 +34,8 @@ import {
   findCyclesCapped,
 } from './graph_traversal.js'
 import { emit, emitErr } from './emit.js'
+import { detectLanguage } from './parser_types.js'
+import { isRefIndexedFile, languageLabel } from './ref_blindness.js'
 import { formatCommandError, formatGitFailure } from './command_error.js'
 
 // ---- similar ----------------------------------------------------------------
@@ -252,14 +254,22 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
   const candidates = [...allFns, ...allMethods]
 
   const gaps: Array<{ name: string; kind: string; file: string; line: number }> = []
+  // A language whose indexer records no references (outside REF_LANGUAGES) cannot show a test calling anything, so its functions are left out rather than all reported as untested.
+  const leftOut = new Set<string>()
 
   for (const sym of candidates) {
     if (!opts.includePrivate && sym.name.startsWith('_')) continue
     if (ENTRY_NAMES.has(sym.name) || isSyntaxInvokedName(sym.name)) continue
+    if (!isRefIndexedFile(sym.filePath)) {
+      leftOut.add(languageLabel(detectLanguage(sym.filePath)))
+      continue
+    }
     const refs = queryRefs({ name: sym.name, limit: UNBOUNDED_REF_LIMIT, rootDir })
     const hasTestRef = refs.some((r) => isTestFile(toDisplayPath(rootDir, r.filePath)))
     if (!hasTestRef) gaps.push({ name: sym.name, kind: sym.kind, file: sym.filePath, line: sym.lineStart })
   }
+  const leftOutList = [...leftOut].sort()
+  const leftOutNote = leftOutList.length === 0 ? null : `Left out ${leftOutList.join(', ')}: the index records no references for ${leftOutList.length === 1 ? 'that language' : 'those languages'}, so no test can be seen calling their functions.`
 
   const sliced = gaps.slice(0, top)
 
@@ -267,12 +277,14 @@ export function runCoverageGaps(opts: CoverageGapsOptions): number {
     emitErr(`Showing top ${sliced.length} of ${gaps.length} coverage gaps (raise --top to see the rest).`)
   }
 
+  if (leftOutNote !== null) emitErr(leftOutNote)
   if (opts.json === true) {
     emit(redactReadJson(sliced))
     return 0
   }
   if (sliced.length === 0) {
     emit('No coverage gaps found.')
+    if (leftOutNote !== null) emit(leftOutNote)
     if (isIndexEmptyForProject(globalDbPath(), rootDir)) emit(emptyIndexMessage(rootDir))
     return 0
   }
@@ -296,7 +308,9 @@ export function runArch(opts: ArchOptions): number {
   }
   const cwd = opts.cwd ?? process.cwd()
   const top = opts.top ?? 10
-  const { files, graph, importedBy, resolve } = buildImportGraph(cwd)
+  const importGraph = buildImportGraph(cwd)
+  const { files, graph, importedBy } = importGraph
+  const notTraced = formatUntraced(importGraph.untraced)
   if (files.length === 0 && opts.json !== true) {
     emit(`no tracked files found under ${echoedValue(toDisplayPath(getDisplayRoot(cwd), cwd))} (is it a git repo?). Nothing to analyse.`)
     return 0
@@ -311,11 +325,11 @@ export function runArch(opts: ArchOptions): number {
   const entryPoints = allEntryPoints.slice(0, top)
 
   const { cycles, truncated: cyclesTruncated } = findCyclesCapped(graph)
-  const moduleResult = opts.modules === true ? detectModules({ files, graph, importedBy, resolve }, cwd, top) : null
+  const moduleResult = opts.modules === true ? detectModules(importGraph, cwd, top) : null
 
   if (opts.json === true) {
     const modulePayload = moduleResult === null ? {} : { modules: moduleResult.modules, modulesTotal: moduleResult.modulesTotal, modulesTruncated: moduleResult.modules.length < moduleResult.modulesTotal, modularity: moduleResult.modularity, isolatedCount: moduleResult.isolatedCount, crossImports: moduleResult.crossImports, crossImportsTotal: moduleResult.crossImportsTotal, crossImportsTruncated: moduleResult.crossImports.length < moduleResult.crossImportsTotal, noImportEdges: moduleResult.noEdges }
-    emit(displaySafeJson({ hubs, hubsTotal, hubsTruncated: hubs.length < hubsTotal, entryPoints, entryPointsTotal, entryPointsTruncated: entryPoints.length < entryPointsTotal, cycles, ...(cyclesTruncated ? { cyclesTruncated: true } : {}), ...modulePayload }))
+    emit(displaySafeJson({ hubs, hubsTotal, hubsTruncated: hubs.length < hubsTotal, entryPoints, entryPointsTotal, entryPointsTruncated: entryPoints.length < entryPointsTotal, cycles, ...(cyclesTruncated ? { cyclesTruncated: true } : {}), ...(notTraced !== null ? { notTraced } : {}), ...modulePayload }))
     return 0
   }
 
@@ -326,6 +340,7 @@ export function runArch(opts: ArchOptions): number {
   emit(cyclesTruncated ? `cycles (first ${cycles.length}, truncated at the ${MAX_CYCLES}-cycle enumeration limit: more cycles exist):` : `cycles (${cycles.length} found):`)
   for (const c of cycles) emit(`  ${c.map((f) => toDisplayPath(getDisplayRoot(opts.cwd), f)).join(' -> ')}`)
   if (moduleResult !== null) for (const line of renderModules(moduleResult, top)) emit(line)
+  if (notTraced !== null) emit(notTraced)
   return 0
 }
 

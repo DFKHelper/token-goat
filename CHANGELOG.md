@@ -6,6 +6,12 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `importers`, `affected`, `arch` and `modules` now name the languages whose imports they do not trace (Go, Rust, Java, C and C++, C#, PHP, Ruby, Swift, Kotlin and others, and TypeScript path aliases such as `@/`), in plain and `--json` output, instead of answering that nothing imports a file; Python imports (absolute from a source root or the importing file's folder, and relative) are now resolved inside the project.
+- A Rust `use` group written over several lines now records every name in it.
+- `coverage-gaps` leaves out a language whose index records no references (Lua and similar) and says so, instead of listing all its functions as untested.
+- `yaml-query` prints a lone number as the file wrote it (`0644`, `0o644`, `1e3`, `1.10`); with `--json` it prints the same number where JSON has a literal for it (`1000`, `1.1`) and a string where it has none (`"0644"`), and a number inside a larger value keeps the JSON form.
+- The Python index now records an all-caps module-level constant such as `MAX_SIZE = 10`, so `symbol MAX_SIZE` finds it; lowercase names, class attributes and locals are still not indexed.
+- The shell walk check lets `<lister> | xargs -I{} token-goat symbol {}` through; `xargs` running `find`, `grep -r`, `du`, `rm` or a shell with an inline script is still refused.
 - The index now finds a symbol that follows a heredoc marker inside quotes in a Dockerfile, a CSS `/* */` comment after a `url(http://...)`, a declaration after a JavaScript template literal whose `${ }` holds another template, and a multi-line string opener that follows an earlier one on the same line (Scala, Dart, PHP); a `//` in CSS is still not a comment, while SCSS and Less keep it.
 - A Rust item with its attribute on the same line keeps them on one line in its stored body, and a JSON key written with an escape (`\u0041`) is indexed under the name it decodes to; a key that decodes to a line break keeps its escaped text, and a key with an invalid escape keeps its old name.
 - `read FILE::SYMBOL` reports a symbol the named file lacks as not found, instead of printing a same-named symbol from another indexed file.

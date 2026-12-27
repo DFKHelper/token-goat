@@ -128,6 +128,29 @@ function splitTopLevelCommas(s: string): string[] {
   return parts
 }
 
+/** Fold a Rust `use` group written over several lines onto the line that opens it, dropping `//` comments inside it, so the per-line matcher sees the whole group. A group still open at the next `use` item (or the end) is left as it was written. */
+function joinRustUseGroups(lines: readonly string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i] ?? ''
+    const opens = /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s[^;{]*\{/.test(line) && !/;\s*(?:\/\/.*)?$/.test(line)
+    if (opens) {
+      let depth = (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length
+      let joined = line.replace(/\/\/.*$/, '')
+      let j = i + 1
+      while (depth > 0 && j < lines.length && !/^\s*(?:pub(?:\([^)]*\))?\s+)?use\s/.test(lines[j] ?? '')) {
+        const next = (lines[j] ?? '').replace(/\/\/.*$/, '')
+        depth += (next.match(/\{/g) ?? []).length - (next.match(/\}/g) ?? []).length
+        joined += ` ${next.trim()}`
+        j++
+      }
+      if (depth <= 0) { line = joined; i = j - 1 }
+    }
+    out.push(line)
+  }
+  return out
+}
+
 /** Expand a Rust `use base::{selector, selector, ...}` brace group into one fully-qualified target per selector, recursing into nested groups (`std::{fs, io::{self, Read}}` -> `std::fs`, `std::io`, `std::io::Read`). `self` resolves to `base` itself (the group's own module), and a rename (`Read as R`) resolves to the original name, matching what call sites actually reference. */
 function expandRustUseGroup(base: string, inner: string): string[] {
   const results: string[] = []
@@ -196,7 +219,7 @@ export function extractImports(text: string, ext: string): string[] {
       if (single) push(single[1])
     }
   } else if (e === '.rs') {
-    for (const line of lines) {
+    for (const line of joinRustUseGroups(lines)) {
       const groupM = /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([\w:]+)::\{([\s\S]*)\}/.exec(line)
       if (groupM) {
         for (const t of expandRustUseGroup(groupM[1] ?? '', groupM[2] ?? '')) push(t)

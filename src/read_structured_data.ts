@@ -13,7 +13,7 @@ import {
 } from './html_query.js'
 import { UNTRUSTED_HTML_TAG } from './injection_scan.js'
 import { formatJsonOutline, noMatchMessage, outlineJson, parseJsonPath, queryJson } from './json_query.js'
-import { largeIntegerFor, parseJsonOrJsonc } from './jsonc_text.js'
+import { LargeInteger, largeIntegerFor, parseJsonOrJsonc, writtenNumberFor } from './jsonc_text.js'
 import {
   extractOperations,
   findOperation,
@@ -23,7 +23,7 @@ import {
   parseOpenApiSpec,
 } from './openapi_query.js'
 import { emitGuarded, guardJsonRows, readFileText, recordReadStat, sumFileSizes } from './read_commands.js'
-import { guardAndFenceFileText, guardRedactAndFence, redactReadJson, redactReadTree } from './fence_cap.js'
+import { guardAndFenceFileText, guardRedactAndFence, redactKeyedValue, redactReadJson, redactReadTree } from './fence_cap.js'
 import { didYouMeanLines, rankSimilarNames } from './read_suggest.js'
 import { CliError, formatCommandError } from './command_error.js'
 import { emit, emitErr } from './emit.js'
@@ -324,8 +324,10 @@ function runQueryCommand(
         }
         return 0
       }
+      // A lone number prints as the file wrote it (0644, 1e3, 1.10); under --json it is the nearest JSON value, a string where JSON has no literal for it.
+      const writtenText = !bounded && opts.json !== true && node instanceof LargeInteger ? redactKeyedValue(key, node.digits) : undefined
       const value = bounded ? node : redactReadTree(node, key)
-      let valueText = bounded ? '' : opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value)
+      let valueText = bounded ? '' : writtenText ?? (opts.json === true ? displaySafeJson(value, 0) : displaySafeJson(value))
       let cut = bounded
       if (!bounded && isRoot && Buffer.byteLength(valueText, 'utf8') > PRINT_LIMIT_BYTES) cut = true
       if (cut) {
@@ -446,7 +448,7 @@ export function parseYamlDocumentKeepingIntegers(text: string): unknown {
 // Walks the parsed document and its as-written twin in step: the twin carries each number's source text as a string.
 function keepYamlLargeIntegers(plain: unknown, written: unknown, seen: WeakSet<object>): unknown {
   if (typeof plain === 'number') {
-    const big = typeof written === 'string' ? largeIntegerFor(written) : null
+    const big = typeof written === 'string' ? (largeIntegerFor(written) ?? writtenNumberFor(written)) : null
     return big !== null && big.numeric === plain ? big : plain
   }
   if (plain === null || typeof plain !== 'object' || seen.has(plain)) return plain

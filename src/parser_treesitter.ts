@@ -706,6 +706,8 @@ const PY_KIND_BY_TYPE: ReadonlyMap<string, string> = new Map([
   ['type_alias_statement', 'type'],
 ])
 
+const PY_CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/
+
 // `type_alias_statement`'s `left` field is a `type` node wrapping either a bare `identifier` (`type IntList = list[int]`) or a `generic_type` whose own first named child is the identifier (`type ListOrSet[T] = list[T] | set[T]`) -- never the field name lookup nodeName() uses everywhere else, so this walks the `left` subtree for the first identifier instead.
 function pythonTypeAliasName(node: TsNode): string | null {
   const left = node.childForFieldName('left')
@@ -737,6 +739,13 @@ export function extractPythonSymbols(root: TsNode, filePath: string): SymbolEntr
           docstring,
         })
       }
+    }
+
+    // A module-level `NAME = value` (or `NAME: T = value`) with an all-caps name is a constant; locals, class attributes and lowercase names are left out.
+    if (node.type === 'expression_statement' && node.parent?.type === 'module') {
+      const assign = node.namedChildren[0]
+      const left = assign?.type === 'assignment' ? assign.childForFieldName('left') : null
+      if (left?.type === 'identifier' && PY_CONSTANT_NAME.test(left.text)) out.push(makeSymbol(filePath, left.text, 'variable', node))
     }
 
     for (const child of node.namedChildren) {

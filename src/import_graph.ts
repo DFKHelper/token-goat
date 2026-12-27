@@ -12,6 +12,45 @@ const DIRECT_PROBE_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs
 /** Extensions probed for a directory specifier's `index.*` barrel file. */
 const INDEX_PROBE_EXTENSIONS = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts'] as const
 
+/** Extensions whose relative specifiers are traced, or that Python resolution handles. */
+const TS_FAMILY_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte', '.astro'])
+
+/** Languages that have an import syntax but whose specifiers are never resolved to project files, so an importer of one of their files cannot be found. Keyed by extension, labelled by language. */
+const UNTRACED_LANGUAGE_BY_EXTENSION: ReadonlyMap<string, string> = new Map([
+  ['.go', 'go'], ['.rs', 'rust'], ['.java', 'java'], ['.rb', 'ruby'], ['.rake', 'ruby'], ['.cs', 'c#'], ['.php', 'php'],
+  ['.c', 'c'], ['.h', 'c'], ['.cc', 'c++'], ['.cpp', 'c++'], ['.cxx', 'c++'], ['.hpp', 'c++'], ['.hh', 'c++'],
+  ['.zig', 'zig'], ['.lua', 'lua'], ['.swift', 'swift'], ['.hs', 'haskell'], ['.kt', 'kotlin'], ['.kts', 'kotlin'], ['.scala', 'scala'], ['.dart', 'dart'],
+])
+
+/** The label for TypeScript/JavaScript specifiers that name a project file through a path alias (`@/x`, `~/x`, `#x`), which are not relative and so are not traced. */
+const ALIAS_LABEL = 'TypeScript/JavaScript path-alias'
+
+/** A specifier that looks like a project path alias rather than a package name. */
+function isAliasSpecifier(spec: string): boolean {
+  return spec.startsWith('@/') || spec.startsWith('~/') || spec.startsWith('#') || spec.startsWith('$lib')
+}
+
+/** The untraced language of `file` when none of its importers can be found, or null when its importers are traced. */
+export function untracedLanguageOf(file: string): string | null {
+  return UNTRACED_LANGUAGE_BY_EXTENSION.get(path.extname(file).toLowerCase()) ?? null
+}
+
+/** One sentence naming what the graph did not trace, from the label -> file-count map; null when nothing was skipped. The same sentence is printed and put in JSON. */
+export function formatUntraced(untraced: ReadonlyMap<string, number>): string | null {
+  if (untraced.size === 0) return null
+  const parts = [...untraced.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, n]) => `${label} imports (${n} ${n === 1 ? 'file' : 'files'})`)
+  return `not traced: ${parts.join(', ')}; a file reached only that way can look as if nothing imports it`
+}
+
+/** The sentence for an `importers` answer about `file`: its language's imports are never traced, or the graph skipped path-alias imports that could reach it. Null when the answer is complete. */
+export function untracedNoticeFor(graph: ImportGraph, file: string): string | null {
+  const lang = untracedLanguageOf(file)
+  if (lang !== null) return `not traced: ${lang} imports are not traced, so the importers of this file cannot be listed`
+  const alias = graph.untraced.get(ALIAS_LABEL)
+  if (alias !== undefined && TS_FAMILY_EXTENSIONS.has(path.extname(file).toLowerCase())) return formatUntraced(new Map([[ALIAS_LABEL, alias]]))
+  return null
+}
+
 export interface ImportGraph {
   /** Every git-tracked file considered, in `requireTrackedFiles` order. */
   files: string[]
@@ -21,9 +60,27 @@ export interface ImportGraph {
   importedBy: Map<string, Set<string>>
   /** Resolve one relative specifier from one file to a tracked project file, or null if it leaves the project. */
   resolve: (fromFile: string, spec: string) => string | null
+  /** Label -> number of files whose imports were skipped because that form is not traced (a language, or path aliases). Empty when every import form seen is traced. */
+  untraced: Map<string, number>
 }
 
-/** Build the internal import graph for `cwd`. Only *relative* specifiers become edges: a bare specifier (`react`, `node:fs`) is external by definition and has no tracked file to point at. A file that cannot be read is skipped rather than aborting the build -- one unreadable file must not erase the whole graph. */
+/** Every `from X import a, b` in Python source as the dotted module each name could be (`X.a`, `X.b`), since the plain extractor stops at `X` and a submodule import would otherwise miss its file. */
+function pythonFromImportModules(text: string): string[] {
+  const out: string[] = []
+  const re = /^[ \t]*from\s+([.\w]+)\s+import\s+(\([^)]*\)|[^\n]*)/gm
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    const base = m[1] ?? ''
+    const list = (m[2] ?? '').replace(/#[^\n]*/g, '').replace(/[()]/g, ' ')
+    for (const part of list.split(',')) {
+      const name = part.trim().split(/\s+as\s+/)[0]?.trim() ?? ''
+      if (/^\w+$/.test(name)) out.push(base.endsWith('.') ? `${base}${name}` : `${base}.${name}`)
+    }
+  }
+  return out
+}
+
+/** Build the internal import graph for `cwd`. Only *relative* specifiers (and Python modules found in the project) become edges; the import forms that are skipped are counted in `untraced`. A bare specifier (`react`, `node:fs`) is external by definition and has no tracked file to point at. A file that cannot be read is skipped rather than aborting the build -- one unreadable file must not erase the whole graph. */
 export function buildImportGraph(cwd: string): ImportGraph {
   const files = requireTrackedFiles(cwd)
 
@@ -31,7 +88,41 @@ export function buildImportGraph(cwd: string): ImportGraph {
   const filesByFoldedPath = new Map<string, string>()
   for (const f of files) filesByFoldedPath.set(foldPath(f), f)
 
+  const rootDir = path.resolve(cwd)
+  const probeModule = (base: string): string | null => {
+    for (const candidate of [`${base}.py`, path.join(base, '__init__.py')]) {
+      const match = filesByFoldedPath.get(foldPath(candidate))
+      if (match !== undefined) return match
+    }
+    return null
+  }
+
+  /** Python: a leading-dot specifier starts in the importing folder (one dot) or a parent of it; an absolute dotted name is tried from the importing file's folder, each parent up to the project root (a script's own folder and the project's source roots are on Python's path), and `src/` under the root. */
+  const resolvePython = (fromFile: string, spec: string): string | null => {
+    const dots = /^\.*/.exec(spec)?.[0].length ?? 0
+    const parts = spec.slice(dots).split('.').filter((p) => p !== '')
+    const fromDir = path.dirname(path.resolve(fromFile))
+    if (dots > 0) {
+      let base = fromDir
+      for (let i = 1; i < dots; i++) base = path.dirname(base)
+      return parts.length === 0 ? probeModule(path.join(base, '__init__')) ?? null : probeModule(path.join(base, ...parts))
+    }
+    if (parts.length === 0) return null
+    const roots: string[] = []
+    for (let dir = fromDir; ; dir = path.dirname(dir)) {
+      roots.push(dir)
+      if (foldPath(dir) === foldPath(rootDir) || path.dirname(dir) === dir) break
+    }
+    roots.push(path.join(rootDir, 'src'))
+    for (const r of roots) {
+      const match = probeModule(path.join(r, ...parts))
+      if (match !== null) return match
+    }
+    return null
+  }
+
   const resolve = (fromFile: string, spec: string): string | null => {
+    if (path.extname(fromFile).toLowerCase() === '.py') return resolvePython(fromFile, spec)
     if (!spec.startsWith('.')) return null
     const dir = path.dirname(fromFile)
     // Strip .js/.mjs/.cjs output extensions so a NodeNext/ESM specifier written against the compiled output ("./foo.js") still probes its TypeScript source ("./foo.ts").
@@ -52,14 +143,22 @@ export function buildImportGraph(cwd: string): ImportGraph {
 
   const graph = new Map<string, string[]>()
   const importedBy = new Map<string, Set<string>>()
+  const untraced = new Map<string, number>()
 
   for (const file of files) {
     let text: string
     try { text = fs.readFileSync(file, 'utf8') } catch { continue }
     const internal: string[] = []
-    for (const spec of extractImports(text, importsExtensionFor(file))) {
+    const fileExt = path.extname(file).toLowerCase()
+    const specs = extractImports(text, importsExtensionFor(file))
+    if (fileExt === '.py') specs.push(...pythonFromImportModules(text))
+    const noteUntraced = (label: string): void => { untraced.set(label, (untraced.get(label) ?? 0) + 1) }
+    const language = untracedLanguageOf(file)
+    if (language !== null && specs.length > 0) noteUntraced(language)
+    else if (TS_FAMILY_EXTENSIONS.has(fileExt) && specs.some(isAliasSpecifier)) noteUntraced(ALIAS_LABEL)
+    for (const spec of specs) {
       const resolved = resolve(file, spec)
-      if (resolved === null) continue
+      if (resolved === null || (fileExt === '.py' && resolved === file)) continue
       internal.push(resolved)
       let importers = importedBy.get(resolved)
       if (importers === undefined) {
@@ -71,5 +170,5 @@ export function buildImportGraph(cwd: string): ImportGraph {
     graph.set(file, internal)
   }
 
-  return { files, graph, importedBy, resolve }
+  return { files, graph, importedBy, resolve, untraced }
 }

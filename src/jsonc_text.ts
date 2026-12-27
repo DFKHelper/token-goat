@@ -110,7 +110,8 @@ export class LargeInteger {
 
   // JSON.stringify emits the digits the file wrote, unquoted, wherever this value sits in the tree.
   toJSON(): unknown {
-    return (JSON as unknown as RawJsonHost).rawJSON(this.#text)
+    // A written form JSON has no literal for (0644, 0o644) goes out as a string, since JSON refuses it as a number.
+    return JSON_NUMBER.test(this.#text) ? (JSON as unknown as RawJsonHost).rawJSON(this.#text) : this.#text
   }
 
   toString(): string {
@@ -122,7 +123,15 @@ export class LargeInteger {
   }
 }
 
+const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/
+
 export const DECIMAL_INTEGER = /^-?(0|[1-9]\d*)$/
+
+/** A number the file wrote in a form its value does not print as (0644, 1e3, 1.10); null when the text is the value's own form or is not a number. */
+export function writtenNumberFor(text: string): LargeInteger | null {
+  if (!RAW_JSON_SUPPORTED || text === '' || text.trim() !== text || text === String(Number(text))) return null
+  return Number.isNaN(Number(text)) ? null : new LargeInteger(text)
+}
 
 /** The kept form of a decimal integer a JavaScript number cannot hold exactly; null for any other text. */
 export function largeIntegerFor(text: string): LargeInteger | null {

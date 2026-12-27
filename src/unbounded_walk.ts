@@ -137,8 +137,13 @@ function inspectXargs(
   const proven = listerProven(seg, prev, fromRoot, ctx)
   const parsed = xargsCommand(args)
   // A replace string (`-I{}`) is understood only for grep behind a proven lister; otherwise it is unparsed.
+  const first = parsed === null ? undefined : parsed.words[0]
+  const firstName = commandName(first?.text ?? '')
+  // token-goat takes the replaced name as an argument (symbol, outline, refs), never as a start path; any other command keeps the old refusal, since the name can stand for a path to rm, du or a walker.
+  const plainOwn = first !== undefined && !first.quoted && firstName.name === 'token-goat' && PLAIN_COMMAND_DIR.test(firstName.dir)
   const replaceOk = parsed?.replace == null
-    || (proven && ['grep', 'egrep', 'fgrep'].includes(commandName(parsed.words[0]?.text ?? '').name))
+    || (proven && ['grep', 'egrep', 'fgrep'].includes(firstName.name))
+    || plainOwn
   const command = replaceOk ? parsed?.words ?? null : null
   if (command === null || command.length === 0) {
     // The options do not parse, so the command word is unknown: refuse when any word names the family.

@@ -16,7 +16,7 @@ import { deniedFileFilter, fileConfinementRefusal } from './read_spec.js'
 import { rankSimilarNames, didYouMean } from './read_suggest.js'
 import { decodeSource, isTestFile, compileGrepMatcher, excludeTestsHiddenNote, countNoun, foldPath } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
-import { buildImportGraph } from './import_graph.js'
+import { buildImportGraph, untracedLanguageOf, untracedNoticeFor } from './import_graph.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
 import { globalDbPath } from './constants.js'
 import { formatSymbolLocation } from './indexed_source.js'
@@ -211,7 +211,8 @@ export interface DepsOptions {
 function runDepsImporters(opts: DepsOptions): number {
   const abs = path.resolve(opts.file)
   const rootDir = resolveProjectRoot({ project: path.dirname(abs) })
-  const { files, importedBy } = buildImportGraph(rootDir)
+  const importGraph = buildImportGraph(rootDir)
+  const { files, importedBy } = importGraph
   // The tracked list uses the platform separator and a resolved path uses forward slashes, so both sides are normalized before folding, the same match computeAffected makes for its seeds.
   const trackedByFolded = new Map<string, string>()
   for (const f of files) trackedByFolded.set(foldPath(normalizePath(f)), f)
@@ -231,10 +232,19 @@ function runDepsImporters(opts: DepsOptions): number {
     .sort()
   const matchesGrep = opts.grep !== undefined ? compileGrepMatcher(opts.grep) : undefined
   const filtered = matchesGrep !== undefined ? importers.filter((i) => matchesGrep(i)) : importers
+  // Only an empty answer can be a false "none"; a list that names importers is not made wrong by an untraced one.
+  const notTraced = importers.length === 0 ? untracedNoticeFor(importGraph, tracked) : null
+
+  // The importers of a file in a language whose imports are never traced are unknown, never none.
+  if (untracedLanguageOf(tracked) !== null && notTraced !== null) {
+    if (opts.json === true) emit(displaySafeJson({ file: display, notTraced }))
+    else emit(notTraced)
+    return 0
+  }
 
   if (opts.json === true) {
     const hiddenByGrep = importers.length - filtered.length
-    emit(displaySafeJson({ file: display, importedBy: filtered, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}) }))
+    emit(displaySafeJson({ file: display, importedBy: filtered, ...(hiddenByGrep > 0 ? { hiddenByGrep } : {}), ...(notTraced !== null ? { notTraced } : {}) }))
     return 0
   }
   if (matchesGrep !== undefined && importers.length > 0 && filtered.length === 0) {
@@ -243,6 +253,7 @@ function runDepsImporters(opts: DepsOptions): number {
   }
   if (filtered.length === 0) {
     emit('(no project file imports it)')
+    if (notTraced !== null) emit(notTraced)
     return 0
   }
   emit('imported by:')

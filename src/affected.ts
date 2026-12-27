@@ -1,7 +1,7 @@
 /** `token-goat affected` -- which test files a set of changed source files can reach. Walks the project's internal import graph *backwards* from each changed file: a test that imports a module that imports the changed file is affected, transitively, to a depth bound. The intended use is narrowing a CI or pre-commit run to the tests a diff can actually break: git diff --name-only HEAD | token-goat affected --stdin --quiet Distinct from `test-for`, which answers a different question: that one asks which tests reference a file's *symbols* by name, one hop, from the symbol index. This one asks which tests *transitively import* a file, from the import graph. A test that imports a helper that imports the changed module references none of its symbols and is invisible to `test-for`, while a test naming a same-named symbol defined elsewhere is visible to `test-for` and not here. Neither subsumes the other. Every way this command can return fewer files than exist says so, because a short list of affected tests and a complete one look identical, and acting on the short one means shipping an untested change believing it was covered: a seed that is not a tracked file is named rather than dropped, and a depth bound that actually cut the walk short is reported with the number of files still unexplored at the frontier. */
 import * as path from 'node:path'
 
-import { buildImportGraph } from './import_graph.js'
+import { buildImportGraph, formatUntraced } from './import_graph.js'
 import { normalizePath, toDisplayPath, displaySafeJson } from './paths.js'
 import { findProject } from './project.js'
 import { compileGuardedRegex } from './regex_guard.js'
@@ -38,6 +38,8 @@ export interface AffectedResult {
   /** How many files sat unexplored at the frontier when the depth bound hit. */
   unexploredAtFrontier: number
   depth: number
+  /** Present when the project has imports the graph does not trace, so a short list may be missing tests. */
+  notTraced?: string
 }
 
 /** Reverse-BFS the import graph from `opts.files`. Seeds are matched case-folded, since a changed-file list from `git diff` can spell a path differently from the tracked entry on a case-insensitive filesystem, and an unmatched seed would otherwise be silently reported as affecting nothing. */
@@ -53,7 +55,9 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
   const depth = opts.depth ?? DEFAULT_AFFECTED_DEPTH
   // Scoped to the project root, not cwd, so a tests/ importer is seen from src/ and paths stay stable.
   const root = findProject(cwd)?.root ?? cwd
-  const { files, importedBy } = buildImportGraph(root)
+  const importGraph = buildImportGraph(root)
+  const { files, importedBy } = importGraph
+  const notTraced = formatUntraced(importGraph.untraced)
 
   // Both sides go through `normalizePath` before folding. The tracked list comes back in the platform's own separator form (`C:\repo\src\a.ts`) while a resolved seed is normalized to forward slashes with a lowercased drive letter, so folding the raw strings makes every seed on Windows an unknown seed -- a total miss that still exits 0 and prints an empty, plausible "nothing is affected". Normalizing also collapses an 8.3 short-name `%TEMP%` segment, which is the other way the same two spellings of one path fail to meet.
   const trackedByFolded = new Map<string, string>()
@@ -111,6 +115,7 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
     depthLimited,
     unexploredAtFrontier: frontier.length,
     depth,
+    ...(notTraced !== null ? { notTraced } : {}),
   }
 }
 
@@ -158,6 +163,7 @@ export function runAffected(opts: AffectedOptions): number {
   if (result.unknownSeeds.length > 0) {
     emitErr(`Not tracked in this project, so nothing was traced from ${result.unknownSeeds.length === 1 ? 'it' : 'them'}: ${result.unknownSeeds.join(', ')}`)
   }
+  if (result.notTraced !== undefined) emitErr(result.notTraced)
   if (result.depthLimited) {
     emitErr(`Stopped at --depth ${result.depth} with ${countNoun(result.unexploredAtFrontier, 'file')} still unexplored; more tests may be affected (raise --depth).`)
   }
