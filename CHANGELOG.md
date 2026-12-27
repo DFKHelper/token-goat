@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- On Codex CLI token-goat no longer sends a rewritten tool result, which Codex refuses along with the whole reply, so a result is no longer replaced there and no saving or redacted secret is counted for it; hint context and every deny are still sent.
 - In a sandbox that refuses piped output (Codex on Windows reports `spawn EPERM`), a rewritten command now runs once as typed with its output uncompressed instead of never running; a command that started and then failed is never run a second time, a missing program (ENOENT) keeps its message, and when inherited output is refused too one line names the command to run without the wrapper.
 - On Codex CLI a command whose output a script parses is no longer rewritten for compression: search (`grep`, `rg`, `git grep`, `findstr`, `Select-String`), listing (`ls`, `find`, `fd`, `dir`, `tree`, `git ls-files`) and JSON (`gh api`, any `--json` or `--format json` flag, `jq`) run as typed, while test and build output is still compressed.
 - A rewritten Codex command now runs under the 7200 s bound instead of 600 s, because Codex sets no limit of its own, and on Codex a command that keeps running (`npm run dev`, `npm start`, a `serve` or `watch` command, `--watch`) is never rewritten.

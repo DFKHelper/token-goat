@@ -143,18 +143,18 @@ const CURL_DOWNLOAD_RECORD_MAX_AGE_MS = 24 * 60 * 60 * 1000
 export const COMPRESS_TIMEOUT_MAX = 7200
 
 /** Commands a Codex model's script splits and parses, so compressed output would be read as data: search, listing, and JSON answers. */
-const CODEX_SCRIPTED_RE = /^\s*(?:(?:grep|egrep|fgrep|rg|findstr|select-string|sls|ls|find|fd|fdfind|dir|tree|gci|get-childitem|jq)|git\s+(?:-\S+\s+)*(?:grep|ls-files)|gh\s+api)(?![\w-])|(?:^|\s)--(?:json(?![\w-])|format[\s=]+json\b)/i
+const CODEX_SCRIPTED_RE = /^\s*(?:(?:[ef]?grep|rg|findstr|select-string|sls|ls|find|fd|fdfind|dir|tree|gci|get-childitem|jq)|git\s+(?:-\S+\s+)*(?:grep|ls-files)|gh\s+api)(?![\w-])|(?:^|\s)--(?:json(?![\w-])|format[\s=]+json\b)/i
 
 /** A command that keeps running (a dev server, a watcher): the wrapper would hold all its output until it ended. */
-const KEEPS_RUNNING_RE = /^\s*(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch)\b|\S+\s+(?:dev|serve|watch)\b)|(?:^|\s)--watch(?:All)?\b/i
+const KEEPS_RUNNING_RE = /^\s*(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?start\b|\S+\s+(?:run\s+)?(?:dev|serve|watch)\b)|(?:^|\s)--watch(?:All)?\b/i
 
 /** cmd.exe built-ins and the PowerShell aliases of them, the first word of a line that cmd.exe may be running on Codex for Windows. */
-const CMD_BUILTIN_RE = /^\s*(?:dir|type|copy|move|del|erase|ren|rename|md|mkdir|rd|rmdir|cd|chdir|echo|set|cls|ver|vol|date|time|path|assoc|ftype|mklink|title|color|pause|start|call|for|if)(?![\w-])/i
+const CMD_BUILTIN_RE = /^\s*(?:["']|(?:dir|type|copy|move|del|erase|ren(?:ame)?|md|mkdir|rd|rmdir|cd|chdir|echo|set|cls|ver|vol|date|time|path|assoc|ftype|mklink|title|color|pause|start|call|for|if)(?![\w-]))|%[A-Za-z_]\w*%/i
 
 /** Whether Codex gets this command unwrapped: its script reads the output, it keeps running, or (on Windows, where Codex does not name its shell) the line holds a quote start, a cmd built-in or `%NAME%` that `--shell pwsh` would misread. */
 function codexLeavesAlone(body: string): boolean {
   if (CODEX_SCRIPTED_RE.test(body) || KEEPS_RUNNING_RE.test(body)) return true
-  return process.platform === 'win32' && (/^\s*["']/.test(body) || CMD_BUILTIN_RE.test(body) || /%[A-Za-z_]\w*%/.test(body))
+  return process.platform === 'win32' && CMD_BUILTIN_RE.test(body)
 }
 
 /** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound. */

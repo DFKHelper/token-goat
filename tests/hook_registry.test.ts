@@ -230,5 +230,12 @@ describe('hook registry', () => {
         }),
       )
     })
+
+    // FORMAT-DERIVED: https://developers.openai.com/codex/hooks (PostToolUse accepts additionalContext and no result field; an unknown key makes Codex refuse the whole reply).
+    it('sends Codex only additionalContext for a rewriteOutput, never updatedToolOutput', () => {
+      const withContext = serializeOutput({ hookType: 'rewriteOutput', updatedOutput: 'x', context: 'kept' }, 'post_tool_use', 'codex')
+      expect(JSON.parse(withContext)).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'kept' } })
+      expect(serializeOutput({ hookType: 'rewriteOutput', updatedOutput: 'x' }, 'post_tool_use', 'codex')).not.toContain('updatedToolOutput')
+    })
   })
 })

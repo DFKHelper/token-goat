@@ -270,14 +270,15 @@ export function serializeOutput(
         },
       })
     case 'rewriteOutput':
+      // Codex refuses a reply with an unknown key, so it gets the context alone and never the replaced result.
       return JSON.stringify({
         hookSpecificOutput: {
           hookEventName: 'PostToolUse',
           // A block array is emitted only when the handler built one, and only for Claude Code: every other harness token-goat bridges to reads this field as a plain string into a text block of its own, so handing it an array there is the same mistake in the other direction. See HookOutput's `updatedBlocks` for the capture that proves Claude Code takes the array.
-          updatedToolOutput:
+          ...(harness === 'codex' ? {} : { updatedToolOutput:
             output.updatedBlocks !== undefined && harness === 'claudecode'
               ? output.updatedBlocks
-              : shapedUpdatedToolOutput(output.updatedOutput, harness, event),
+              : shapedUpdatedToolOutput(output.updatedOutput, harness, event) }),
           ...(output.context !== undefined ? { additionalContext: output.context } : {}),
         },
       })
