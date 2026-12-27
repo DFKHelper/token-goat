@@ -7,7 +7,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 ### Changed
 
 - A stored MCP result is no longer offered again after a call to the same server that was not read-only, the page readers of a browser server are never stored, and `resolve_review_thread` no longer counts as a read-only tool; lookups such as `resolve-library-id` are still stored and a repeat of one still gets the stored copy.
-- The saved output of a large Bash result is now read when the command began with a `cd`, using the folder of the transcript path the host sends; a path outside that folder, or a link out of it, is still refused.
+- The saved output of a large Bash result is now read when the command began with a `cd`, using the folder of the transcript path the host sends, or the working folder's own session folder for a sub-agent transcript; a path outside both, or a link out of either, is still refused.
+- A Bash call run in the background is no longer wrapped for output compression, so a dev server or watcher shows its output while it runs; the poll hooks still shorten what is read back, and a foreground call is wrapped as before. Copilot CLI sends no known key for a background call, so it is not covered there.
+- `bash-history`, `mcp-history` and `history` no longer list the bookkeeping entry that marks a write to an MCP server as if it were stored output.
 - A whole Read that came back as a heading tree, a symbol skeleton or folded bodies no longer counts as a full read, so a later Read of the lines it withheld is no longer refused as already read; a second Read of lines you were shown, and a second whole Read of a file that was delivered unfolded, are still refused.
 
 - The VS Code Show Stats command now types `token-goat stats --full` only into a terminal the extension created itself, never into the terminal you have focused, and makes a new one when its own was closed.

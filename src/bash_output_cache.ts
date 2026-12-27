@@ -22,6 +22,14 @@ const GIT_STATE_UNKNOWN = 'unknown'
 /** Subdir under the token-goat home where bash-output blobs live. */
 export const BASH_OUTPUT_SUBDIR = 'bash_outputs'
 
+/** The `command` of the bookkeeping blob markMcpServerWrite stores in this subdir: it holds no output, so no listing may offer it. */
+export const MCP_WRITE_MARKER_COMMAND = 'mcp-write-marker'
+
+/** Whether a blob value read from the bash-output subdir is the MCP write marker rather than stored output. */
+export function isMcpWriteMarker(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as Record<string, unknown>)['command'] === MCP_WRITE_MARKER_COMMAND
+}
+
 /** A stored bash command invocation and its captured output. */
 export interface BashOutputEntry {
   /** Stable id (16-hex SHA prefix of the normalized command). */

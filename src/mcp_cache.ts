@@ -2,7 +2,7 @@
 
 import { shortFingerprint } from './fingerprint.js'
 import { storeBlob } from './disk_cache.js'
-import { BASH_OUTPUT_SUBDIR, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
+import { BASH_OUTPUT_SUBDIR, MCP_WRITE_MARKER_COMMAND, getBashOutput, type BashOutputEntry } from './bash_output_cache.js'
 import { indexRecallEntry } from './recall_index.js'
 import { redactSecrets, redactSerializedJson } from './secret_redact.js'
 
@@ -119,6 +119,6 @@ export function getMcpOutput(
 export function markMcpServerWrite(sessionId: string, toolName: string): void {
   if (!sessionId) return
   const id = mcpOutputId(sessionId, `write:${toolName.split('__')[1] ?? ''}`)
-  const entry: BashOutputEntry = { id, command: 'mcp-write-marker', output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 }
+  const entry: BashOutputEntry = { id, command: MCP_WRITE_MARKER_COMMAND, output: '', exitCode: 0, storedAt: Date.now(), sizeBytes: 0 }
   storeBlob(BASH_OUTPUT_SUBDIR, id, entry)
 }

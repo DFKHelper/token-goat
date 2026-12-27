@@ -4776,7 +4776,7 @@ describe('preBashHandler — config-driven bash_compress.timeout_seconds', () =>
   })
 })
 
-// Regression: the wrap ignored the Bash call's own timeout, so `run_in_background` and a long foreground `timeout` were cut at the configured 600 s. A background call takes the config's 7200 s bound (config.ts bash_compress.timeout_seconds max); a foreground call takes max(configured, its timeout in ms rounded up to seconds), never past that bound.
+// Regression: the wrap ignored the Bash call's own timeout, so a long foreground `timeout` was cut at the configured 600 s. A background call is never wrapped; a foreground call takes max(configured, its timeout in ms rounded up to seconds), never past that bound.
 describe('preBashHandler — compress --timeout follows the Bash call (run_in_background / timeout)', () => {
   afterEach(() => {
     invalidateConfigCache()
@@ -4808,8 +4808,15 @@ describe('preBashHandler — compress --timeout follows the Bash call (run_in_ba
     expect(numericFieldBounds('bash_compress.timeout_seconds')?.max).toBe(COMPRESS_TIMEOUT_MAX)
   })
 
-  it('gives a run_in_background call the 7200 s config bound', () => {
-    expect(wrappedTimeout({ run_in_background: true })).toContain(' --timeout 7200 ')
+  // A wrapped call holds all output until the process ends, so a background dev server or watcher would show nothing: it passes unwrapped, as a call ending in an ampersand does.
+  it.each(['npm run dev', 'npm test', 'vite dev'])('passes a background call of %s unwrapped', (command) => {
+    const event = makeHookEvent({ toolName: 'Bash', toolInput: { command, run_in_background: true }, sessionId: 'test-session', agentId: undefined, raw: {} })
+    expect(preBashHandler(event).hookType).toBe('pass')
+  })
+
+  it('still wraps the same command as a foreground call', () => {
+    expect(wrappedTimeout({ command: 'npm test' })).toContain(' --timeout 42 ')
+    expect(wrappedTimeout({ command: 'npm test', run_in_background: false })).toContain(' --timeout 42 ')
   })
 
   it('raises a foreground call to its own 900000 ms timeout as 900 s', () => {
@@ -4842,8 +4849,9 @@ describe('preBashHandler — compress --timeout follows the Bash call (run_in_ba
     expect(wrappedTimeout({ run_in_background: false, timeout: 900000 })).toContain(' --timeout 900 ')
   })
 
-  it('gives a background call the bound even when it also carries a timeout', () => {
-    expect(wrappedTimeout({ run_in_background: true, timeout: 900000 })).toContain(' --timeout 7200 ')
+  it('passes a background call unwrapped even when it also carries a timeout', () => {
+    const event = makeHookEvent({ toolName: 'Bash', toolInput: { command: 'npm test', run_in_background: true, timeout: 900000 }, sessionId: 'test-session', agentId: undefined, raw: {} })
+    expect(preBashHandler(event).hookType).toBe('pass')
   })
 })
 

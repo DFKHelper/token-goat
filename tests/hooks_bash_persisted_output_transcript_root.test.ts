@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { projectTranscriptsDir } from '../src/claude_config_dir.js'
 import { readPersistedBashOutput } from '../src/hooks_bash_post.js'
 
 const SID = 'sess-transcript-root'
@@ -52,6 +53,48 @@ describe('readPersistedBashOutput with a transcript path', () => {
     writeFileSync(join(target, 'out.txt'), BODY)
     symlinkSync(target, join(toolResults, 'sub'), 'junction')
     expect(readPersistedBashOutput(resp(join(toolResults, 'sub', 'out.txt'), BODY.length), base, SID, transcript)).toBeNull()
+  })
+
+  describe('a transcript path that names a deeper transcript', () => {
+    let prevConfigDir: string | undefined
+    let cwdProject: string
+    let cwd: string
+    beforeEach(() => {
+      prevConfigDir = process.env['CLAUDE_CONFIG_DIR']
+      process.env['CLAUDE_CONFIG_DIR'] = join(base, 'cfg')
+      cwd = join(base, 'work')
+      mkdirSync(cwd, { recursive: true })
+      cwdProject = projectTranscriptsDir(cwd)
+      mkdirSync(join(cwdProject, SID, 'tool-results'), { recursive: true })
+    })
+    afterEach(() => {
+      if (prevConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR']
+      else process.env['CLAUDE_CONFIG_DIR'] = prevConfigDir
+    })
+
+    it('reads a file under the working folder\'s session folder when the transcript is a sub-agent one', () => {
+      const file = join(cwdProject, SID, 'tool-results', 'out.txt')
+      writeFileSync(file, BODY)
+      const subTranscript = join(cwdProject, SID, 'subagents', 'agent-1.jsonl')
+      expect(readPersistedBashOutput(resp(file, BODY.length), cwd, SID, subTranscript)).toBe(BODY)
+    })
+
+    it('still reads a file in the folder the transcript path names', () => {
+      const file = join(toolResults, 'out.txt')
+      writeFileSync(file, BODY)
+      expect(readPersistedBashOutput(resp(file, BODY.length), cwd, SID, transcript)).toBe(BODY)
+    })
+
+    it('refuses a file outside both folders, and a link out of either', () => {
+      const outside = join(base, 'outside.txt')
+      writeFileSync(outside, BODY)
+      expect(readPersistedBashOutput(resp(outside, BODY.length), cwd, SID, transcript)).toBeNull()
+      const target = join(base, 'secret2')
+      mkdirSync(target)
+      writeFileSync(join(target, 'out.txt'), BODY)
+      symlinkSync(target, join(cwdProject, SID, 'tool-results', 'sub'), 'junction')
+      expect(readPersistedBashOutput(resp(join(cwdProject, SID, 'tool-results', 'sub', 'out.txt'), BODY.length), cwd, SID, transcript)).toBeNull()
+    })
   })
 
   it('without a transcript path keeps the working-folder check, which a moved folder fails', () => {

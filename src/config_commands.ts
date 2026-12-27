@@ -15,7 +15,7 @@ import { isImagePath, probeAnyMeta, shrinkImage } from './image_shrink.js'
 import { findProject } from './project.js'
 import { findSystemTempFiles, pruneBlockedRoot, pruneSystemTempFiles, sweepKnownRoots } from './index_prune.js'
 import { listBlobs } from './disk_cache.js'
-import { BASH_OUTPUT_SUBDIR } from './bash_output_cache.js'
+import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { redactUrlQuery, ensureDirSync, LOCK_WAIT_MS_HARDENED, withFileLock, sleepSync, withExtension, atomicWriteBytes, requireNonNegativeStrictInt, requirePositiveStrictInt, foldPath, extractErrorMessage, cappedSourceBytesSaved, countNoun } from './util.js'
 import { displaySafeText, normalizePath, displaySafeJson } from './paths.js'
@@ -890,6 +890,7 @@ export function cmdHistory(opts: { limit?: string; json?: boolean }): void {
   }
 
   const bashItems = listBlobs(BASH_OUTPUT_SUBDIR)
+    .filter((b) => !isMcpWriteMarker(b.value))
     .map(({ id, mtime, value }) => {
       if (typeof value !== 'object' || value === null) return null
       const v = value as Record<string, unknown>

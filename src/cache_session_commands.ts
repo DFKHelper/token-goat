@@ -1,7 +1,7 @@
 /** Cache and history commands: bash-history, web-history, clean-cache, prune-cache, cache-audit. D2 appends session / cost commands to this file. */
 
 import { blobFileProblem, listBlobs, pruneBlobs, DEFAULT_MAX_COUNT, DEFAULT_MAX_AGE_MS } from './disk_cache.js'
-import { BASH_OUTPUT_SUBDIR } from './bash_output_cache.js'
+import { BASH_OUTPUT_SUBDIR, isMcpWriteMarker } from './bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from './web_cache.js'
 import { SESSIONS_SUBDIR, AGENT_SALT_MARKER, AGENT_SALT_SEPARATOR } from './session_store.js'
 import { pruneSkillOutputs, SKILLS_OUTPUT_SUBDIR } from './skill_cache.js'
@@ -106,7 +106,7 @@ function emitHistoryOutput<T extends { storedAt: number }>(
 
 export function cmdBashHistory(opts: { limit?: string; json?: boolean }): void {
   const limit = parseLimitOpt('bash-history', opts.limit)
-  const blobs = listBlobs(BASH_OUTPUT_SUBDIR)
+  const blobs = listBlobs(BASH_OUTPUT_SUBDIR).filter((b) => !isMcpWriteMarker(b.value))
   const allItems = blobs
     .map(({ id, mtime, value }) => {
       if (typeof value !== 'object' || value === null) return null
@@ -164,7 +164,7 @@ export function cmdWebHistory(opts: { limit?: string; json?: boolean }): void {
 // MCP results share BASH_OUTPUT_SUBDIR with plain bash-output entries (see mcp_cache.ts's storeMcpOutput), distinguished only by the `mcp_` id prefix it mints; this listing filters bash-history's underlying blob set down to just those. `command` is stored as `mcp:<toolName> <input preview>` (see mcp_cache.ts's mcpInputPreview) — split off the `mcp:` marker and first space to recover the tool name for its own column instead of the raw label.
 export function cmdMcpHistory(opts: { limit?: string; json?: boolean }): void {
   const limit = parseLimitOpt('mcp-history', opts.limit)
-  const blobs = listBlobs(BASH_OUTPUT_SUBDIR).filter((b) => b.id.startsWith('mcp_'))
+  const blobs = listBlobs(BASH_OUTPUT_SUBDIR).filter((b) => b.id.startsWith('mcp_') && !isMcpWriteMarker(b.value))
   const allItems = blobs
     .map(({ id, mtime, value }) => {
       if (typeof value !== 'object' || value === null) return null

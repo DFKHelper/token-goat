@@ -10,7 +10,7 @@ import { canQuoteArg, leadWithCommand, quotedArg } from './hint_suggestion_guard
 import { indexServedBody, planServedElisions, type ServedBody, servedRunNotice } from './served_lines.js'
 import { IDENTICAL_READ_MIN_BODY_BYTES, statSize } from './util.js'
 import { loadConfig } from './config.js'
-import { clearFileTruncated, clearWholeReadFolded, markWholeReadFolded,confirmFileReadDelivered, toolUseIdOf, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
+import { clearFileTruncated, clearWholeReadFolded, markWholeReadFolded, confirmFileReadDelivered, toolUseIdOf, recordFileLineRange, epochReadCounts, exportSessionState, getCompactedAt, getFileServedOutputs, getSessionFileEntry, markFileTruncated, markHintShown, onceCurrentFileHash, recordFileServedOutput, resetFileLineRanges, wasHintShown } from './session.js'
 import { getBashOutput, storeBashOutputSync } from './bash_output_cache.js'
 import { writeSessionManifest } from './compact.js'
 import { store as snapshotStore } from './snapshots.js'

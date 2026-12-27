@@ -127,10 +127,10 @@ function isPwshHarness(event: HookEvent): boolean {
 /** Equals the config upper bound for bash_compress.timeout_seconds; a test pins it. */
 export const COMPRESS_TIMEOUT_MAX = 7200
 
-/** The `--timeout` seconds a wrapped command runs under: a background call gets the config's upper bound, a foreground call its own Bash timeout (milliseconds) when that exceeds the configured value, and both never exceed the bound. */
+/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
   const ms = event.toolInput['timeout']
-  return event.toolInput['run_in_background'] === true ? COMPRESS_TIMEOUT_MAX : typeof ms === 'number' ? Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
+  return typeof ms === 'number' ? Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
 }
 
 /** Wrap a recognized command in `token-goat compress` so its output is structurally compressed on this run. Returns a `rewriteInput` HookOutput that replaces the Bash tool input wholesale (preserving description/timeout), or null when compression is disabled (`TOKEN_GOAT_BASH_COMPRESS=0` or config), the command is unsuitable, or the chosen filter is disabled. @param event  hook event; its toolInput is preserved verbatim except `command` @param rawCmd original command INCLUDING any `cd … &&` prefix and leading assignments (run by compress) @param cmd    the command with both stripped, used only to pick the filter */
@@ -141,6 +141,8 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   if (compressionOptedOut(rawCmd)) return null
   // VS Code's run_in_terminal runs the command in whatever shell the user's terminal uses, and its payload does not say which one, so no quoting of the wrapped command is safe in every one of them: the command is never rewritten there.
   if (event.raw['_tg_harness'] === 'vscode') return null
+  // A background call is never wrapped, as a call ending in `&` is not: the wrapper holds all output until the process ends, so a dev server or watcher would show nothing; the poll hooks shorten what is read back.
+  if (event.toolInput['run_in_background'] === true) return null
   // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
   const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null

@@ -509,9 +509,10 @@ async function maybeFoldCurlHtml(cmd: string, output: string, id: string): Promi
 export function readPersistedBashOutput(resp: Record<string, unknown>, cwd: string | null, sessionId: string, transcriptPath?: unknown): string | null {
   const persistedPath = resp['persistedOutputPath']
   if (typeof persistedPath !== 'string' || persistedPath === '' || sessionId === '') return null
-  // The host's own transcript path names the project folder the session was started in, which a `cd` in the command does not change; the working folder is only the fallback for a host that sends none.
-  const root = path.join(typeof transcriptPath === 'string' && transcriptPath !== '' ? path.dirname(transcriptPath) : projectTranscriptsDir(cwd ?? process.cwd()), sessionId, 'tool-results')
-  if (!isInsideRoot(persistedPath, root)) return null
+  // The host's own transcript path names the project folder the session was started in, which a `cd` in the command does not change; a deeper transcript (a sub-agent's) names another folder, so the working folder's own session folder is accepted too. Nothing outside both is read.
+  const roots = [path.join(projectTranscriptsDir(cwd ?? process.cwd()), sessionId, 'tool-results')]
+  if (typeof transcriptPath === 'string' && transcriptPath !== '') roots.unshift(path.join(path.dirname(transcriptPath), sessionId, 'tool-results'))
+  if (!roots.some((root) => isInsideRoot(persistedPath, root))) return null
   try {
     const stat = statSync(persistedPath)
     if (!stat.isFile() || stat.size > MAX_CAPTURE_BYTES) return null
