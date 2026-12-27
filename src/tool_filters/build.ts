@@ -15,9 +15,12 @@ const MAKE_RECURSE_RE = /^make\[\d+\]: (?:Entering|Leaving) directory/
 const MAKE_PERCENT_RE =
   /^\[\s*\d+%\] (?:Building|Linking|Scanning|Generating|Installing|Compiling)\b/
 const MAKE_ECHO_RE =
-  /^\s*(?:echo|cc|gcc|clang|g\+\+)\b.*(?<![Ee]rror|[Ww]arning)/
+  /^\s*(?:(?:echo|cc|gcc|clang)\b|g\+\+(?=\s|$)).*(?<![Ee]rror|[Ww]arning)/
 const MAKE_COMPILER_EXT_RE =
   /^\s*(?:clang\+\+|ld|ar|as|nasm|ninja)\b.*(?<![Ee]rror|[Ww]arning)/
+// A diagnostic is the word followed by a colon (`ld: warning: ...`, `cc: error: ...`); a bare `-Wno-error` flag or a file named error.c in a command line is not one.
+const MAKE_DIAG_ERROR_RE = /(?:^|[\s:])(?:error|fatal error)\s*:/i
+const MAKE_DIAG_WARNING_RE = /(?:^|[\s:])warning\s*:/i
 const MAKE_NOTHING_TO_DO_RE =
   /^make(?:\[\d+\])?:\s+Nothing to be done/
 
@@ -199,10 +202,16 @@ export class MakeFilter extends ToolFilter {
   private _compressMake(lines: string[]): string {
     // Pass A: identify lines that must be force-kept (compiler lines before errors)
     const forceKeep = new Set<number>()
+    const isCompilerLine = (line: string): boolean => MAKE_ECHO_RE.test(line) || MAKE_COMPILER_EXT_RE.test(line)
     for (let i = 0; i < lines.length; i++) {
-      if (ERROR_SIGNAL_RE.test(lines[i] ?? "")) {
+      const line = lines[i] ?? ""
+      // A compiler command line is an error only when it prints one: its flags and file names (`-Wno-error`, `error.c`) trip the general error signal.
+      const compiler = isCompilerLine(line)
+      if (compiler && MAKE_DIAG_WARNING_RE.test(line) && !MAKE_DIAG_ERROR_RE.test(line)) {
+        forceKeep.add(i)
+      } else if (compiler ? MAKE_DIAG_ERROR_RE.test(line) : ERROR_SIGNAL_RE.test(line)) {
         // keep the preceding compiler invocation line (if it exists and looks like one)
-        if (i > 0 && (MAKE_ECHO_RE.test(lines[i - 1] ?? "") || MAKE_COMPILER_EXT_RE.test(lines[i - 1] ?? ""))) {
+        if (i > 0 && isCompilerLine(lines[i - 1] ?? "")) {
           forceKeep.add(i - 1)
         }
         forceKeep.add(i)

@@ -751,6 +751,44 @@ describe('LinterFilter (generic)', () => {
     expect(result.text).toContain('+2 more matching error')
   })
 
+  describe('pyright keys on file and trailing rule', () => {
+    // FORMAT-DERIVED: pyright's CLI prints `  <path>:<line>:<col> - error: <message> (<rule>)` and ends with `N errors, M warnings, K informations`; the rule-less line is a syntax error, which pyright prints with no trailing rule (read off pyright's docs, not captured here)
+    const diag = (file: string, n: number, rule: string | null): string => `  ${file}:${n}:5 - error: Problem number ${n} in the code${rule ? ` (${rule})` : ''}`
+    const run = (lines: string[]): string => linterFilter.apply(lines.join('\n'), '', 1, ['pyright', 'src/']).text
+
+    it('shows three errors of each file for the same rule', () => {
+      const lines = ['src/a.py', 'src/b.py'].flatMap((f) => Array.from({ length: 5 }, (_, i) => diag(f, i + 1, 'reportArgumentType')))
+      const text = run(lines)
+      for (const f of ['src/a.py', 'src/b.py']) for (const n of [1, 2, 3]) expect(text).toContain(`${f}:${n}:5`)
+      expect(text).not.toContain('src/a.py:4:5')
+      expect(text).not.toContain('src/b.py:5:5')
+      expect(text).toContain('+2 more matching error in src/a.py (reportArgumentType)')
+      expect(text).toContain('+2 more matching error in src/b.py (reportArgumentType)')
+    })
+
+    it('shows three errors per rule within one file', () => {
+      const lines = [...Array.from({ length: 4 }, (_, i) => diag('src/a.py', i + 1, 'reportAttributeAccessIssue')), ...Array.from({ length: 4 }, (_, i) => diag('src/a.py', i + 11, 'reportCallIssue'))]
+      const text = run(lines)
+      for (const n of [1, 2, 3, 11, 12, 13]) expect(text).toContain(`src/a.py:${n}:5`)
+      expect(text).not.toContain('src/a.py:4:5')
+      expect(text).not.toContain('src/a.py:14:5')
+    })
+
+    it('does not collapse errors without a rule name across files', () => {
+      const lines = ['src/a.py', 'src/b.py', 'src/c.py', 'src/d.py', 'src/e.py'].map((f) => diag(f, 1, null))
+      const text = run(lines)
+      for (const f of ['src/a.py', 'src/b.py', 'src/c.py', 'src/d.py', 'src/e.py']) expect(text).toContain(`${f}:1:5`)
+      expect(text).not.toContain('more matching')
+    })
+
+    it('keeps the summary line and still shrinks one noisy file', () => {
+      const lines = [...Array.from({ length: 30 }, (_, i) => diag('src/a.py', i + 1, 'reportArgumentType')), '30 errors, 0 warnings, 0 informations ']
+      const text = run(lines)
+      expect(text).toContain('30 errors, 0 warnings, 0 informations')
+      expect(text.split('\n').length).toBeLessThan(10)
+    })
+  })
+
   it('stanza path (stylelint/rome): emits each file header exactly once across a mid-stanza non-issue line', () => {
     // Regression: the earlier port pushed the file header both when flushing accumulated rules at a non-issue line AND again at end-of-stanza, so a stanza with issues -> separator -> more issues duplicated the header. Python's _compress_eslint_stanza emits the header exactly once. The stanza header must match _ESLINT_FILE_RE (js/ts/jsx/tsx/...), so use a .tsx path even though stylelint also runs on CSS — the stanza format is keyed on the JS/TS-style file header line, matching the Python original.
     const input = [

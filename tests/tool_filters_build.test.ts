@@ -100,6 +100,32 @@ describe('MakeFilter', () => {
   })
 })
 
+describe('MakeFilter compiler and linker diagnostics', () => {
+  const f = new MakeFilter()
+  const plain = (n: number, base = 'f'): string[] => Array.from({ length: n }, (_, i) => `gcc -O2 -c ${base}${i}.c -o ${base}${i}.o`)
+  // HAND-DERIVED: the shapes named in report_399_N14 finding 6 (BSD ld and clang driver warnings printed under a build); not captured from a live toolchain here
+  const LD_WARN = "ld: warning: directory not found for option '-L/opt/foo/lib'"
+  const CLANG_WARN = "clang: warning: argument unused during compilation: '-mmacosx-version-min=10.9' [-Wunused-command-line-argument]"
+  const CC_ERR = "cc: error: unrecognized command-line option '-Wfoo'"
+
+  it('keeps linker and driver warnings and errors between plain compiler lines', () => {
+    const out = [...plain(10), LD_WARN, ...plain(5, 'g'), CLANG_WARN, ...plain(5, 'h'), CC_ERR].join('\n') + '\n'
+    const result = apply(f, out, '', 1, ['make']).split('\n')
+    for (const line of [LD_WARN, CLANG_WARN, CC_ERR]) expect(result).toContain(line)
+    expect(result).not.toContain('gcc -O2 -c f3.c -o f3.o')
+    expect(result).not.toContain('gcc -O2 -c g2.c -o g2.o')
+  })
+
+  it('still folds compiler lines that carry -Wno-error or a file named error.c', () => {
+    const noisy = [...Array.from({ length: 12 }, (_, i) => `gcc -Wno-error -Wall -c error${i}.c -o error${i}.o`), 'cc -Werror=format -c error.c -o error.o', 'g++ -DNO_ERROR -c b.cc -o b.o', ...plain(8)]
+    const result = apply(f, noisy.join('\n') + '\n', '', 0, ['make'])
+    expect(result).not.toContain('error3.c')
+    expect(result).not.toContain('-Wno-error')
+    expect(result).not.toContain('-Werror=format')
+    expect(result).toContain('compiler invocation')
+  })
+})
+
 // --------------------------------------------------------------------------- CmakeFilter ---------------------------------------------------------------------------
 
 describe('CmakeFilter', () => {

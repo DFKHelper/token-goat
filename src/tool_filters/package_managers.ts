@@ -549,16 +549,17 @@ class CondaFilter extends ToolFilter {
     return new Set(['install', 'create', 'update', 'upgrade', 'remove', 'uninstall', 'list', 'env']).has(pos[0]!)
   }
 
-  override compress(stdout: string, stderr: string, _exitCode: number, argv: string[]): string {
+  override compress(stdout: string, stderr: string, exitCode: number, argv: string[]): string {
     const pos = positionalArgs(argv.slice(1))
     const subcmd = pos[0] ?? ''
     const merged = this.combineOutput(stdout, stderr)
     if (subcmd === 'list') return this._compressPkgList(merged)
     if (subcmd === 'env' && pos.length >= 2 && pos[1] === 'export') return this._compressEnvExport(merged)
-    return this._compressInstall(merged)
+    return this._compressInstall(merged, exitCode !== 0)
   }
 
-  private _compressInstall(text: string): string {
+  // On a failed run the `  - <package>` lines are the reasons (the unavailable packages, the solver's problems), not an install list, so they stay.
+  private _compressInstall(text: string, failed: boolean): string {
     const lines = text.split('\n')
     const kept: string[] = []
     let downloadsDropped = 0
@@ -587,7 +588,7 @@ class CondaFilter extends ToolFilter {
         }
       }
       if (CONDA_STATUS_RE.test(line)) { kept.push(line); continue }
-      if (CONDA_PKG_INSTALL_RE.test(line)) { pkgInstalls += 1; continue }
+      if (!failed && CONDA_PKG_INSTALL_RE.test(line)) { pkgInstalls += 1; continue }
       if (CONDA_DOWNLOAD_RE.test(line)) { downloadsDropped += 1; continue }
       kept.push(line)
     }

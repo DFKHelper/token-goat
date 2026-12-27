@@ -183,6 +183,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A failed conda run keeps its `  - <package>` reason lines and libmamba `nothing provides` lines; a successful run still folds the install list and download noise.
+- Pyright errors are grouped by file and trailing rule, three kept per group, so errors in different files or under different rules no longer hide each other; rule-less errors are grouped per file.
+- A sqlite3 schema of terminated multi-line statements stays whole when at least half the lines belong to those statements; a long row listing whose cells merely mention CREATE still shrinks.
+- Make keeps compiler and linker lines that carry `warning:` or `error:`; plain compile lines still fold, including those with `-Wno-error` or `error.c`, and `g++` lines now fold too.
 - When `token-goat compress` cannot save the full output for recall (over the size limit, a full disk or a folder it cannot write) it prints the full output as before, now with secret-shaped values hidden like every other output it prints; the saved copy already hid them.
 - `grep` and `rg` runs with a context flag but no line-number flag (`grep -C4 "^## " CHANGELOG.md`) no longer lose matches whose text starts with digits and a dash, such as a dated heading, as if they were context lines; context lines are dropped only when the output carries line numbers (`-n`, `--line-number`, `--column`, `--vimgrep`, or output where every line has a number), and without them the output is passed on whole.
 - Emacs Lisp structs named inside a bracket (`(cl-defstruct (foo (:constructor ...)) a b)`), Dart functions that return a record, and Clojure files with a bracket character or a comment inside a `#_` form are now indexed whole, and Erlang line numbers stay right after a string that ends a line with a backslash.
