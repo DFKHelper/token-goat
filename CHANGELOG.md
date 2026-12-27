@@ -74,6 +74,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **Installing for Cursor, VS Code, Visual Studio, JetBrains or Zed again keeps what you added to the `token-goat` server entry.** Extra keys and variables under `env` stay, and only the keys token-goat writes are updated; an entry token-goat did not write is still refused.
+- **Uninstalling the Neovim integration now reports a Lua file it cannot read or back up and exits 1,** instead of saying there was nothing to remove.
+- **The JetBrains install no longer makes a backup of an MCP or instructions file it leaves unchanged,** so repeated runs no longer push the copy of your original out of the kept backups.
+- **The Zed shim now quotes its paths,** so a folder name holding `$`, a backtick or a `%` pair no longer stops the server from starting; on Windows a path holding `$` or a backtick is still refused.
 - **The upgrade check no longer waits forever when the registry drops the connection in the middle of its reply.** It gives up at once and reports no newer version.
 - **Uninstalling OpenClaw rewrites its config before it removes the plugin file.** A failed write no longer leaves a config naming a plugin that is gone.
 - **`install --vscode` in a project no longer leaves VS Code with no hooks when the project hooks file cannot be written.** The project hooks file is now written and checked before the user-scope install is removed, so a malformed `.github/hooks/token-goat.json` or a failed self-test stops the run with the user-scope install as it was.

@@ -10,7 +10,7 @@ import { buildGuidanceBody } from './guidance_block.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { loadConfig } from '../config.js'
 import { sameDirectory } from '../path_containment.js'
-import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
+import { dropEmptyServers, dropLoneEmptyMcpServers, ensureMcpServersKey, hasManagedServer, holdsOnlyManagedServer, isManagedServer, managedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setManagedServer, setTokenGoatServer } from './mcp_servers_json.js'
 import { fencedCommand } from '../hint_suggestion_guard.js'
 
 const LABEL = 'Visual Studio'
@@ -178,7 +178,7 @@ function installVisualStudioScoped(opts: VisualStudioScopeOptions): VisualStudio
   if (current !== undefined && !isManagedServer(current)) {
     throw new Error(`Visual Studio MCP JSON at ${mcpPath} already has a non-token-goat-managed server named "token-goat"`)
   }
-  const next = ensureMcpServersKey(setTokenGoatServer(config.text, managedServer()))
+  const next = ensureMcpServersKey(setManagedServer(config.text, managedServer()))
   if (config.text !== next) {
     // ensureDirSync, not a raw recursive mkdirSync: a recursive create WALKS THROUGH a directory symlink a clone checked in, so this step is itself one of the ways an install lands outside the tree. The containment check lives in ensureDirSync for exactly that reason, and a raw fs.mkdirSync here is outside the boundary by inspection even while the backupFile below happens to refuse. See bridges/project_scope_guard.ts.
     ensureDirSync(path.dirname(mcpPath))

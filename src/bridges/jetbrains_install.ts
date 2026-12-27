@@ -5,7 +5,8 @@ import { backupFile, ensureDirSync, extractErrorMessage } from '../util.js';
 import { readUserConfigFile, userConfigText, writeConfigText, writeJsonSettings } from '../util_config.js';
 import { recordCreatedBy, removeCreatedBackups, removeCreatedIfEmpty } from './created_configs.js';
 import { assertProjectScopeTarget, withInstallScope } from './project_scope_guard.js';
-import { bundledCliPath } from './mcp_servers_json.js';
+import { isDeepStrictEqual } from 'node:util';
+import { bundledCliPath, mergeUserKeys } from './mcp_servers_json.js';
 import { installNodePath } from '../process_util.js';
 import { stripBom } from '../jsonc_text.js';
 import { echoedValue } from '../hint_suggestion_guard.js'
@@ -145,35 +146,41 @@ function installJetbrainsScoped(options: JetbrainsScopeOptions = {}): JetbrainsI
 
   // Register token-goat MCP server for JetBrains
   const mcpServers = (currentConfig['mcpServers'] as Record<string, unknown> | undefined) ?? {};
-  mcpServers['token-goat'] = {
+  const existingEntry = mcpServers['token-goat'];
+  const nextEntry = mergeUserKeys(existingEntry, {
     command: installNodePath(),
     args: [bundledCliPath(), 'mcp-serve'],
     env: {
       TOKEN_GOAT_HARNESS_OVERRIDE: 'jetbrains',
     },
-  };
+  });
+  mcpServers['token-goat'] = nextEntry;
 
-  recordCreatedBy([mcpPath], () => writeJsonSettings(mcpPath, { ...currentConfig, mcpServers }));
+  // Written (and backed up) only when the entry changes, so a repeat run does not push the copy of the original out of the kept backups.
+  if (!isDeepStrictEqual(existingEntry, nextEntry)) {
+    recordCreatedBy([mcpPath], () => writeJsonSettings(mcpPath, { ...currentConfig, mcpServers }));
+  }
 
   // Update or write JetBrains Copilot instructions
   const instrDir = path.dirname(instrPath);
   ensureDirSync(instrDir);
 
   const guidanceBlock = buildJetbrainsGuidanceBlock();
-  let instrContent = '';
-  if (fs.existsSync(instrPath)) {
-    backupFile(instrPath);
-    instrContent = readUserConfigFile(instrPath);
-  }
+  const instrExisted = fs.existsSync(instrPath);
+  const priorContent = instrExisted ? readUserConfigFile(instrPath) : '';
+  let instrContent = priorContent;
 
   if (instrContent.includes(JETBRAINS_GUIDANCE_BEGIN)) {
     const regex = new RegExp(`${JETBRAINS_GUIDANCE_BEGIN}[\\s\\S]*?${JETBRAINS_GUIDANCE_END}`, 'g');
-    instrContent = instrContent.replace(regex, guidanceBlock);
+    instrContent = instrContent.replace(regex, () => guidanceBlock);
   } else {
     instrContent = instrContent ? `${instrContent.trimEnd()}\n\n${guidanceBlock}\n` : `${guidanceBlock}\n`;
   }
 
-  recordCreatedBy([instrPath], () => writeConfigText(instrPath, instrContent));
+  if (!instrExisted || instrContent !== priorContent) {
+    if (instrExisted) backupFile(instrPath);
+    recordCreatedBy([instrPath], () => writeConfigText(instrPath, instrContent));
+  }
 
   return {
     mcpPath,

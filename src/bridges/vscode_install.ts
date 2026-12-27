@@ -10,7 +10,7 @@ import { canonicalProjectRoot, copilotHooksFilePaths, installCopilotHooksFile, r
 import { assertProjectScopeTarget, projectPathIsConsultable, projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { hasCreatedConfig, recordCreatedConfig, recordTurnedOffSetting, removeCreatedBackups, removeCreatedFile, removeCreatedIfEmpty, takeTurnedOffSetting } from './created_configs.js'
 import { claudeHooksInstalledAnyScope } from '../install.js'
-import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
+import { dropEmptyServers, hasManagedServer, isManagedServer, isResidueServersJson, managedServer, noteRootKeyCreation, readServersJson, setManagedServer, setTokenGoatServer, type ServersJsonConfig } from './mcp_servers_json.js'
 import { writeSettingsKeepingComments } from './commented_settings.js'
 import { readUserConfigFile, userConfigText } from '../util_config.js'
 import { parseJsonOrJsonc, stripBom } from '../jsonc_text.js'
@@ -275,7 +275,7 @@ function installVscodeScopedWrite(opts: VscodeScopeOptions): VscodeInstallResult
   if (current !== undefined && !isManagedServer(current)) {
     throw new Error(`VS Code MCP JSON at ${mcpPath} already has a non-token-goat-managed server named "token-goat"`)
   }
-  const next = updateConfig(config.text, managedServer())
+  const next = setManagedServer(config.text, managedServer())
   // Migration, not an error, in the user -> project direction only. `install --vscode` defaults to project scope now, so the FIRST post-upgrade run of the same command every existing user already types lands here: refusing it would make the new default a wall rather than an upgrade. Walking the user-scope install back is also what keeps the two from double-firing -- VS Code runs every hooks file it discovers, in both scopes, confirmed live (see vscode_duplicate.ts's header). uninstallVscode() is the migration: it strips the user-scope MCP entry and guidance block and releases this install's claim on the shared `~/.copilot/hooks` files, leaving them in place when `install --copilot` still owns them.
   let migratedFromUserScope = false
   const needsMigration = scope === 'project' && (otherScopeHasManagedServer(opts) || vscodeHooksInstalled())

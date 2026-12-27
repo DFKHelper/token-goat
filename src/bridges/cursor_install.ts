@@ -4,7 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { hasCreatedConfig, recordCreatedBy, removeCreatedBackups, removeCreatedFile, removeCreatedTree } from './created_configs.js'
-import { bundledCliPath, dropEmptyServers, hasManagedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
+import { bundledCliPath, dropEmptyServers, hasManagedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setManagedServer, setTokenGoatServer } from './mcp_servers_json.js'
 import { projectScopeRoot, withInstallScope } from './project_scope_guard.js'
 import { backupFile, ensureDirSync, writeConfigText } from '../util.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
@@ -81,7 +81,7 @@ function installCursorScoped(opts: CursorScopeOptions): CursorInstallResult {
   }
 
   const desired = cursorManagedServer()
-  const nextText = setTokenGoatServer(config.text, desired, MCP_SERVERS_KEY)
+  const nextText = setManagedServer(config.text, desired, MCP_SERVERS_KEY)
   const alreadyInstalled = config.text === nextText
   if (!alreadyInstalled) {
     // ensureDirSync, not a raw recursive mkdirSync: a recursive create WALKS THROUGH a directory symlink a clone checked in, so this step is itself one of the ways an install lands outside the tree. The containment check lives in ensureDirSync for exactly that reason, and a raw fs.mkdirSync here is outside the boundary by inspection even while the backupFile below happens to refuse. See bridges/project_scope_guard.ts.

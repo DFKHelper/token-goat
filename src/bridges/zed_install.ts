@@ -5,10 +5,10 @@ import * as path from 'node:path'
 
 import { removeHookTargetFile } from '../purge.js'
 import { hasCreatedConfig, recordCreatedBy, removeCreatedBackups, removeCreatedTree, takeCreatedConfig } from './created_configs.js'
-import { bundledCliPath, dropEmptyServers, hasManagedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setTokenGoatServer } from './mcp_servers_json.js'
+import { bundledCliPath, dropEmptyServers, hasManagedServer, managedServerEntry, noteRootKeyCreation, readServersJson, serversOf, setManagedServer, setTokenGoatServer } from './mcp_servers_json.js'
 import { atomicWriteBytes, backupFile, removeFileInScope, writeConfigText, writeIfDifferent } from '../util.js'
 import { echoedValue } from '../hint_suggestion_guard.js'
-import { batchShimBody, installNodePath } from '../process_util.js'
+import { batchShimBody, installNodePath, quoteShellPath } from '../process_util.js'
 
 const CONTEXT_SERVERS_KEY = 'context_servers'
 const TOKEN_GOAT_ENTRY_KEY = 'token-goat'
@@ -43,9 +43,11 @@ function buildShimScript(): string {
   const nodePath = installNodePath()
   const cliPath = bundledCliPath()
   if (process.platform === 'win32') {
-    return `@echo off\r\n${batchShimBody(`"${nodePath}" "${cliPath}" mcp-serve`, 'none')}`
+    // `%` doubled because cmd expands a `%name%` pair inside a batch file even between quotes.
+    const quote = (value: string): string => quoteShellPath(value, 'batchFile').replace(/%/g, '%%')
+    return `@echo off\r\n${batchShimBody(`${quote(nodePath)} ${quote(cliPath)} mcp-serve`, 'none')}`
   }
-  return `#!/bin/sh\nexec "${nodePath}" "${cliPath}" mcp-serve\n`
+  return `#!/bin/sh\nexec ${quoteShellPath(nodePath)} ${quoteShellPath(cliPath)} mcp-serve\n`
 }
 
 /** The `context_servers.token-goat` entry token-goat writes: only `command` and `timeout`, per this file's header docblock. */
@@ -92,7 +94,7 @@ function installZedFiles(): ZedInstallResult {
   const alreadyInstalled = current !== undefined && !shimChanged
   if (!alreadyInstalled) {
     try {
-      const nextText = setTokenGoatServer(config.text, desired, CONTEXT_SERVERS_KEY)
+      const nextText = setManagedServer(config.text, desired, CONTEXT_SERVERS_KEY)
       backupFile(settingsPath)
       writeConfigText(settingsPath, nextText)
     } catch (err) {

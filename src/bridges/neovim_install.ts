@@ -150,8 +150,9 @@ function uninstallNeovimScoped(options: NeovimScopeOptions = {}): boolean {
     backupFile(cfgPath);
     removeFileInScope(cfgPath);
     return true;
-  } catch {
-    return false;
+  } catch (err: unknown) {
+    // A file that is there but cannot be read or backed up may still hold the block, so this is a failure to report, not "nothing to remove".
+    throw new Error(`Cannot remove the token-goat Neovim config at ${echoedValue(cfgPath)}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
 }
 

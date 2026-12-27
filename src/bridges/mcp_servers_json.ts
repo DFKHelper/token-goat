@@ -2,6 +2,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import type { ParseError } from 'jsonc-parser'
 import { jsonc, stripBom } from '../jsonc_text.js'
 import { hasCreatedConfig, recordCreatedRootKey, takeCreatedRootKey } from './created_configs.js'
@@ -87,6 +88,27 @@ export function setTokenGoatServer(text: string, value: unknown, rootKey = 'serv
   // An empty object (a new file reads as `{}`) has no layout to keep, and a range format of `{}` leaves the braces hugging the insert.
   if (value !== undefined && /^\s*\{\s*\}\s*$/.test(text)) return `${JSON.stringify({ [rootKey]: { 'token-goat': value } }, null, 2)}\n`
   return editAt(text, [rootKey, 'token-goat'], value)
+}
+
+/** `desired` laid over the user's existing `current` entry: every key token-goat does not write stays, and where both hold an `env` object the two merge by variable with token-goat's value winning. */
+export function mergeUserKeys(current: unknown, desired: Record<string, unknown>): Record<string, unknown> {
+  if (!isPlainObject(current)) return desired
+  const merged: Record<string, unknown> = { ...current, ...desired }
+  if (isPlainObject(current['env']) && isPlainObject(desired['env'])) merged['env'] = { ...current['env'], ...desired['env'] }
+  return merged
+}
+
+/** {@link setTokenGoatServer} for an install: the entry already under `rootKey` keeps the keys the user added to it, and text that already holds the merged entry comes back as it was, so a repeat run changes nothing. */
+export function setManagedServer(text: string, desired: Record<string, unknown>, rootKey = 'servers'): string {
+  const servers = parseObject(text)?.[rootKey]
+  const current = isPlainObject(servers) ? servers['token-goat'] : undefined
+  const merged = mergeUserKeys(current, desired)
+  if (isPlainObject(current) && isDeepStrictEqual(current, merged)) return text
+  return setTokenGoatServer(text, merged, rootKey)
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /** True when every key in the parsed config belongs to token-goat: a single server map holding only our own managed entry. This is the one content test uninstall's ownership rule is allowed to make. It is not the "is it empty" reasoning that deleted a user's file, because emptiness is reached by both cases while this shape is reached only by a file token-goat wrote end to end: there is no user data in it to lose. Anything else at all -- a second server, a comment-bearing sibling key, a user's own stub -- fails it, and the file is then never deleted. */
