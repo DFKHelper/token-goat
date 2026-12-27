@@ -52,6 +52,12 @@ beforeEach(() => {
   put('deep/inner/user.py', 'import logging\n')
   put('deep/inner/sib.py', 'S = 1\n')
   put('deep/inner/user2.py', 'import sib\n')
+  put('backend/app/__init__.py', '')
+  put('backend/app/models.py', 'M = 1\n')
+  put('backend/app/views.py', 'import app.models\n')
+  put('backend/app/logging.py', 'L = 2\n')
+  put('backend/app/sub/__init__.py', '')
+  put('backend/app/sub/uses_logging.py', 'import logging\n')
   put('rootmod.py', 'R = 1\n')
   put('deep/inner/user3.py', 'import rootmod\n')
   put('go/util/util.go', 'package util\n\nfunc U() int { return 1 }\n')
@@ -67,6 +73,16 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true })
+})
+
+describe('python imports resolve from the package root below the project root', () => {
+  // Provenance: HAND-DERIVED from Python's rule: backend/ is on sys.path when backend/app is a package, so app.models is backend/app/models.py; a one-part name never names a sibling file of a package.
+  it('a dotted import below the root finds its file', () => {
+    expect(importers('backend/app/models.py').out).toContain('backend/app/views.py')
+  })
+  it('a one-part import never names a file in a package folder that is not the importer own', () => {
+    expect(importers('backend/app/logging.py').out).not.toContain('backend/app/sub/uses_logging.py')
+  })
 })
 
 describe('python imports are resolved inside the project', () => {

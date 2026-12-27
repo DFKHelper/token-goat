@@ -12,6 +12,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 - Error text for a refused or failed fetch and screenshot (`fetch-image`, webfetch, offline refusal, URL policy) names the URL without its query string.
 - A redirect reply in a web fetch is closed once its Location is read, so a body that never ends no longer keeps the connection open.
 - `screenshot` names an unshrunk capture by its real PNG format (`out.jpg` becomes `out.png`, and the printed path is the written one); an existing file under the corrected name is still refused.
+- `callers src/utils.ts::fn` now reads the file that answered when `src/utils.ts` is not at the project root, and no longer ends with "not found in src/utils.ts".
+- `read "src/x.ts::Y"` run from a sub-folder no longer prints "does not exist" when the file is in that sub-folder; a spec that names no file in the folder or the project root still prints it.
+- The import graph finds a Python import below the project root: `app.models` from `backend/app/views.py` now reaches `backend/app/models.py`; a one-part name such as `import logging` still never matches a file in a package folder that is not the importer's own.
 - A typed declaration whose whole value is None, null, nil, undefined, true or false (`password: str = None`) now prints as written; any longer value that merely starts with one of those words, and every other typed value, is still masked.
 - A text value under a key that is no secret name, such as a note, now hides only the token inside it and keeps the rest of the sentence; a value under a secret-named key is still masked whole.
 

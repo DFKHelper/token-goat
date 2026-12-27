@@ -401,8 +401,8 @@
   },
   "graph_commands.ts": {
     "reads": 1,
-    "accessors": 16,
-    "reason": "guarded at graph_commands.ts:runAsk: dropDeniedRows filters the fetched rows"
+    "accessors": 17,
+    "reason": "guarded at graph_commands.ts:runAsk: dropDeniedRows filters the fetched rows; runCallers only takes the answering file's path from resolveSymbolSpec as a lookup hint, and its rows go through resolveCallers' denied-row drop"
   },
   "graph_inspection.ts": {
     "reads": 1,

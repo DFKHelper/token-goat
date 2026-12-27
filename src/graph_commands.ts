@@ -60,7 +60,7 @@ import {
 } from './graph_traversal.js'
 import { compareImpactHops } from './impact_order.js'
 import { emit, emitErr } from './emit.js'
-import { fallbackNoticeForSpec } from './read_spec.js'
+import { fallbackNoticeForSpec, resolveSymbolSpec } from './read_spec.js'
 import { CliError, formatCommandError, formatIndexSearchFailure } from './command_error.js'
 
 // Re-export all graph traversal, inspection, and analysis APIs for 100% backward compatibility
@@ -113,7 +113,12 @@ export function runCallers(opts: CallersOptions): number {
     if (opts.json === true) emitErr(fallbackNotice)
     else emit(fallbackNotice)
   }
-  const fileHint = file !== undefined ? resolveSpecPath(file, cwdRoot) : undefined
+  let fileHint = file !== undefined ? resolveSpecPath(file, cwdRoot) : undefined
+  if (fileHint !== undefined && fallbackNotice !== null && querySymbols({ name, filePath: fileHint, limit: 1 }).length === 0) {
+    // The named file is not on disk and the notice said which file answered: look the symbol up in that one.
+    const answered = resolveSymbolSpec(opts.symbol, false, cwdRoot)
+    if (answered.kind === 'ok') fileHint = answered.entry.filePath
+  }
   if (fileHint !== undefined && querySymbols({ name, filePath: fileHint, limit: 1 }).length === 0) {
     emitErr(formatCommandError(`Symbol ${echoedValue(name)} not found in ${echoedValue(file ?? '')}`))
     return 1

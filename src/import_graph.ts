@@ -109,7 +109,15 @@ export function buildImportGraph(cwd: string): ImportGraph {
     }
     if (parts.length === 0) return null
     // Rule: an absolute import resolves from the importer's own folder (a script's folder is on sys.path), the project root and `src/` under it, and from no folder in between, since a package's absolute imports never look inside the package.
-    for (const r of [fromDir, rootDir, path.join(rootDir, 'src')]) {
+    const isPackageDir = (d: string): boolean => filesByFoldedPath.has(foldPath(path.join(d, '__init__.py')))
+    const ancestors: string[] = []
+    for (let d = path.dirname(fromDir), prev = fromDir; d !== prev && foldPath(d).startsWith(foldPath(rootDir)); prev = d, d = path.dirname(d)) ancestors.push(d)
+    // The nearest folder upward that is no package is the import root of the package the importer sits in; a dotted name may also start at any folder between the importer and the project root, a one-part name only at that import root.
+    const importRoot = [fromDir, ...ancestors].find((d) => !isPackageDir(d))
+    const roots = [fromDir, rootDir, path.join(rootDir, 'src')]
+    if (importRoot !== undefined) roots.push(importRoot)
+    if (parts.length >= 2) roots.push(...ancestors)
+    for (const r of roots) {
       const match = probeModule(path.join(r, ...parts))
       if (match !== null) return match
     }
