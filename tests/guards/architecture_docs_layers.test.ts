@@ -58,6 +58,49 @@ describe('sync-arch-docs --check static cycles', () => {
     })
   })
 
+  it('finds the .ts module behind a .js import, so a cycle written that way is reported', () => {
+    // HAND-DERIVED: NodeNext source imports './x.js' for x.ts, and './dir/index.js' for dir/index.ts.
+    const dir = analysisRepo({
+      'src/core/x.ts': "import { y } from './y.js'\nexport const x = y\n",
+      'src/core/y.ts': "import { x } from './x.js'\nexport const y = x\n",
+      'src/core/p.tsx': "import { q } from './q.jsx'\nexport const p = q\n",
+      'src/core/q.tsx': "import { p } from './p.jsx'\nexport const q = p\n",
+    })
+    const result = engine(dir, '--check')
+    expect({ status: result.status, stderr: result.stderr }).toEqual({
+      status: 1,
+      stderr: 'error: static dependency cycle: src/core/p.tsx, src/core/q.tsx\nerror: static dependency cycle: src/core/x.ts, src/core/y.ts\n',
+    })
+  })
+
+  const cyclic = {
+    'src/core/x.ts': "import { y } from './y'\nexport const x = y\n",
+    'src/core/y.ts': "import { x } from './x'\nexport const y = x\n",
+  }
+  const withKnown = (known: Record<string, unknown>) => JSON.stringify({ doc: 'ARCH.md', roots: ['src'], layers: [['src/ui', 'Presentation'], ['src/core', 'Domain Core'], ['src/data', 'Data Persistence']], ...known })
+
+  it('accepts a cycle listed by name in knownCycles and still fails a new one', () => {
+    const listed = withKnown({ knownCycles: [['src/core/x.ts', 'src/core/y.ts']] })
+    expect(engine(analysisRepo(cyclic, listed), '--check')).toMatchObject({ status: 0, stderr: '' })
+    const grown = analysisRepo({ ...cyclic, 'src/core/m.ts': "import { n } from './n'\nexport const m = n\n", 'src/core/n.ts': "import { m } from './m'\nexport const n = m\n" }, listed)
+    const result = engine(grown, '--check')
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 1, stderr: 'error: static dependency cycle: src/core/m.ts, src/core/n.ts\n' })
+  })
+
+  it('fails a listed cycle that is gone, so the list shrinks', () => {
+    const dir = analysisRepo({ 'src/core/x.ts': 'export const x = 1\n', 'src/core/y.ts': "import { x } from './x'\nexport const y = x\n" }, withKnown({ knownCycles: [['src/core/x.ts', 'src/core/y.ts']] }))
+    const result = engine(dir, '--check')
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 1, stderr: 'error: known static dependency cycle is gone, remove it from knownCycles: src/core/x.ts, src/core/y.ts\n' })
+  })
+
+  it('does the same for a layer break listed in knownLayerBreaks', () => {
+    const files = { 'src/ui/theme.ts': 'export const theme = 1\n', 'src/data/store.ts': "import { theme } from '../ui/theme'\nexport const store = theme\n" }
+    const listed = withKnown({ knownLayerBreaks: [['src/data/store.ts', 'src/ui/theme.ts']] })
+    expect(engine(analysisRepo(files, listed), '--check')).toMatchObject({ status: 0, stderr: '' })
+    const fixed = analysisRepo({ 'src/ui/theme.ts': 'export const theme = 1\n', 'src/data/store.ts': 'export const store = 2\n' }, listed)
+    expect(engine(fixed, '--check').stderr).toBe('error: known layer break is gone, remove it from knownLayerBreaks: src/data/store.ts -> src/ui/theme.ts\n')
+  })
+
   it('does not count a function-level import as a cycle edge', () => {
     const dir = analysisRepo({
       'src/core/a.ts': "import { b } from './b'\nexport const a = b\n",

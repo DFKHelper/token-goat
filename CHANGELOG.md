@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The lock-change audit (`scripts/lock-audit.mjs`) now reports a new or moved lock entry that has no `http` or `https` registry address, naming it; links and `file:` entries are still skipped.
+- The architecture check (`scripts/sync-arch-docs.mjs`) now finds the `.ts` or `.tsx` module behind a `.js` or `.jsx` import, so its dependency graph is no longer empty; the nine cycles that exist today are listed by name under `knownCycles` in `config/arch-docs.json`, a new cycle or layer break fails, and a listed one that has gone fails until it is removed from the list.
+- The harness schema extractor (`scripts/extract_harness_schema.mjs`) no longer drops an interface field whose type spans several lines.
 - The chunking evaluation script (`scripts/eval-chunking.ts`) now reads each cached vector from its own bytes, so a cache file written earlier no longer loads with every vector holding the first one's values.
 - The native hook client now allows a write call, with one stderr line naming the hook lane folder, when that folder cannot be used; before it refused the call as busy, which no server could ever clear. A lane that is merely occupied still answers busy.
 - On Claude Code, the compaction hook's plain-text manifest now reaches the summarizer through the native hook client instead of being replaced by `{}`; plain text from any other host or event is still refused, and so is plain text with a nonzero exit.

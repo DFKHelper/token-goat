@@ -189,6 +189,23 @@ describe('auditLockChange', () => {
   })
 })
 
+describe('auditLockChange entries without a registry address', () => {
+  const never = () => ({ publishedAt: OLD_ENOUGH, integrity: null })
+  it('reports an arrival with no resolved address, or a git address, by name', async () => {
+    // HAND-DERIVED: an entry npm would fetch from somewhere the audit cannot check.
+    const noAddress = { 'node_modules/ghost': { version: '1.0.0', integrity: 'sha512-g' } }
+    const gitAddress = { 'node_modules/forked': { version: '1.0.0', resolved: 'git+ssh://git@example.com/x/forked.git#abc' } }
+    const result = await audit(lock({}), lock({ ...noAddress, ...gitAddress }), never)
+    expect(result.violations.map((item: { kind: string; path: string }) => `${item.kind} ${item.path}`)).toEqual(['no-registry-address node_modules/ghost', 'no-registry-address node_modules/forked'])
+    expect(result.violations[0].message).toContain('ghost@1.0.0')
+  })
+
+  it('still skips a link and a file: entry', async () => {
+    const result = await audit(lock({}), lock({ 'node_modules/l': { version: '1.0.0', link: true, resolved: 'packages/l' }, 'node_modules/f': { version: '1.0.0', resolved: 'file:../f' } }), never)
+    expect(result.violations).toEqual([])
+  })
+})
+
 describe('auditLockChange review line names the package exactly', () => {
   // A release three days old: inside the seven-day cooldown, old enough for a review to waive it.
   const young = registryOf({ 'widget@1.1.0': { publishedAt: '2026-10-04T00:00:00.000Z', integrity: 'sha512-w2' } })

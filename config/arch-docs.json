@@ -459,5 +459,16 @@
     ["src/xlsx_extract.ts","Specialized Subsystems"],
     ["src/xlsx_reader.ts","Specialized Subsystems"],
     ["src/zip_bounds.ts","Specialized Subsystems"]
+  ],
+  "knownCycles": [
+    ["src/answer_router.ts","src/cli.ts","src/cli_cached_output.ts","src/cli_cmd_analysis.ts","src/cli_cmd_content.ts","src/cli_cmd_formats.ts","src/cli_cmd_inspect.ts","src/cli_cmd_session.ts","src/cli_cmd_system.ts","src/cli_diagnostics.ts","src/cli_dispatch.ts","src/cli_file_ops.ts","src/cli_hook_server.ts","src/cli_install.ts","src/cli_office.ts","src/cli_payloads.ts","src/cli_session.ts","src/cli_skills.ts","src/cli_structured.ts","src/could_not_read.ts","src/dep_docs.ts","src/graph_analysis.ts","src/graph_commands.ts","src/graph_inspection.ts","src/graph_traversal.ts","src/image_slice.ts","src/impact_order.ts","src/manifest_sweep.ts","src/mcp_server.ts","src/note_anchor.ts","src/notes.ts","src/option_intent.ts","src/read_brief.ts","src/read_commands.ts","src/read_git.ts","src/read_inspect.ts","src/read_meta.ts","src/read_outline.ts","src/read_refs.ts","src/read_section.ts","src/read_semantic.ts","src/read_signature.ts","src/read_spec.ts","src/read_structured_data.ts","src/read_suggest.ts","src/read_symbol.ts","src/search/parallel_search.ts","src/search/search_cli.ts","src/text_commands.ts","src/text_trace.ts"],
+    ["src/baseline.ts","src/cli_context_stats.ts","src/cli_doctor_process.ts","src/compact.ts","src/confirm_apply.ts","src/hint_target.ts","src/hooks_index.ts","src/hooks_read.ts","src/hooks_read_override.ts","src/hooks_read_policy.ts","src/hooks_read_slice.ts","src/index_reclaim.ts","src/memory_prune.ts","src/project_map_refresh.ts","src/read_navigation_evidence.ts","src/reconcile.ts","src/reconcile_requests.ts","src/served_extent.ts","src/session_store.ts","src/stray_residents.ts","src/worker.ts","src/worker_lifecycle.ts"],
+    ["src/bridges/antigravity_hooks.ts","src/bridges/vscode_hooks.ts","src/hook_registry.ts","src/hooks_common.ts"],
+    ["src/bridges/created_configs.ts","src/bridges/project_scope_guard.ts","src/config.ts","src/config_project.ts","src/hint_suggestion_guard.ts","src/injection_scan.ts","src/path_containment.ts","src/paths.ts","src/process_util.ts","src/project.ts","src/redact_or_withhold.ts","src/secret_redact.ts","src/util.ts"],
+    ["src/copilot_skill_path.ts","src/skill_cache.ts"],
+    ["src/embed_runtime.ts","src/embed_runtime_web.ts"],
+    ["src/hooks_bash_commands.ts","src/shell_writes.ts"],
+    ["src/languages/bash_idx.ts","src/languages/registry.ts","src/parser.ts","src/section_reader.ts"],
+    ["src/xml_query.ts","src/xml_selector.ts"]
   ]
 }

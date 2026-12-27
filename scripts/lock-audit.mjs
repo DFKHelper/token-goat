@@ -113,7 +113,11 @@ export async function auditLockChange({ oldLock, newLock, overrides, cooldownDay
   const cutoff = at.getTime() - cooldownDays * DAY_MS
   await inPool(arrivals, 6, async (arrival) => {
     const entry = newLock.packages[arrival.path]
-    if (typeof entry.resolved !== 'string' || !/^https?:/.test(entry.resolved)) return
+    if (entry.link === true || (typeof entry.resolved === 'string' && entry.resolved.startsWith('file:'))) return
+    if (typeof entry.resolved !== 'string' || !/^https?:/.test(entry.resolved)) {
+      violations.push({ kind: 'no-registry-address', path: arrival.path, message: `${arrival.name}@${arrival.version} has no registry address in the lock (resolved: ${JSON.stringify(entry.resolved ?? null)}), so its publish time and integrity cannot be checked` })
+      return
+    }
     const key = `${arrival.name}@${arrival.version}`
     if (!cache.has(key)) {
       cache.set(key, Promise.resolve().then(() => lookup(arrival.name, arrival.version)).then((info) => ({ info }), (error) => ({ error })))

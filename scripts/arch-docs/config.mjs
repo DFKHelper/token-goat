@@ -11,7 +11,7 @@ const DEFAULT_EXCLUDES = [
   '*.min.js', '*.bundle.js', '*_pb2.py', '*.g.dart', 'vendor/*', '*/vendor/*', 'third_party/*',
   '*/third_party/*', '__init__.py', '*/__init__.py', 'index.ts', '*/index.ts',
 ]
-const CONFIG_KEYS = new Set(['doc', 'roots', 'layers', 'exclude', 'useDefaultExcludes'])
+const CONFIG_KEYS = new Set(['doc', 'roots', 'layers', 'exclude', 'useDefaultExcludes', 'knownCycles', 'knownLayerBreaks'])
 const FORBIDDEN_NAME_CHARS = /[|`\r\n]|<!--|--!?>/
 const DOC_SUFFIX = /\.(?:md|markdown|mdx|txt)$/i
 const RESERVED_PATH_CHAR = /[<>:"|?*]/
@@ -80,6 +80,16 @@ function parseStringList(value, where) {
   return value
 }
 
+/** The listed cycles (their module paths as the analysis reports them, sorted) or layer breaks (`[source, target]`): an entry names its members, so a new one is never covered by an old one. */
+function parseModuleLists(value, where, min, max) {
+  if (!Array.isArray(value)) throw new ArchDocError(`${where}: must be an array of module path lists`)
+  return value.map((entry, i) => {
+    const list = parseStringList(entry, `${where}[${i}]`)
+    if (list.length < min || list.length > max) throw new ArchDocError(`${where}[${i}]: must list ${min === max ? `exactly ${min}` : `at least ${min}`} module paths`)
+    return list
+  })
+}
+
 function parseConfig(raw, source, defaultDoc) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new ArchDocError(`${source}: config must be a JSON object`)
   for (const key of Object.keys(raw)) {
@@ -110,7 +120,9 @@ function parseConfig(raw, source, defaultDoc) {
   const user = 'exclude' in raw ? parseStringList(raw.exclude, `${source}: exclude`) : []
   const useDefaults = 'useDefaultExcludes' in raw ? raw.useDefaultExcludes : true
   if (typeof useDefaults !== 'boolean') throw new ArchDocError(`${source}: useDefaultExcludes must be a boolean`)
-  return { doc, roots, layers, exclude: useDefaults ? [...user, ...DEFAULT_EXCLUDES] : user }
+  const knownCycles = 'knownCycles' in raw ? parseModuleLists(raw.knownCycles, `${source}: knownCycles`, 1, Infinity) : []
+  const knownLayerBreaks = 'knownLayerBreaks' in raw ? parseModuleLists(raw.knownLayerBreaks, `${source}: knownLayerBreaks`, 2, 2) : []
+  return { doc, roots, layers, exclude: useDefaults ? [...user, ...DEFAULT_EXCLUDES] : user, knownCycles, knownLayerBreaks }
 }
 
 /** Loads the config through `reader` (`has(path)`, `read(path)` -> text): the one candidate present, or the defaults. Both candidates present is ambiguous and exits 2. */
