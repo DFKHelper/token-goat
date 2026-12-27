@@ -385,6 +385,19 @@ export function withoutOwnerToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key]) => key !== OWNER_TOKEN_VAR))
 }
 
+/** The instant (epoch ms) the shim that ran a hook ends it; a resident started inside that hook must not keep it, since it is past within seconds and every deadline check then reads as unknown. */
+const HOOK_DEADLINE_VAR = 'TOKEN_GOAT_HOOK_DEADLINE_AT'
+
+/** A copy of `env` without the hook's deadline, for a child meant to outlive the hook that starts it. */
+export function withoutHookDeadline(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => key !== HOOK_DEADLINE_VAR))
+}
+
+/** Drops the hook's deadline from `env` in place: a resident's own start, for a launcher that did not strip it (the native wake, an older client). A hook server gets each request's deadline with the request, so it loses nothing. */
+export function clearInheritedHookDeadline(env: NodeJS.ProcessEnv = process.env): void {
+  delete env[HOOK_DEADLINE_VAR]
+}
+
 /** Whether `cmd` has `--install-id <id>` (or `=<id>`) as its own argument, with `id` exactly. */
 export function ownsInstallId(cmd: string, id: string): boolean {
   if (!INSTALL_ID_PATTERN.test(id)) return false

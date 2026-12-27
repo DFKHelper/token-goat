@@ -37,7 +37,7 @@ import { type PreHashStamp, readPreHashStamp, restampVerifiedUnchanged } from '.
 import { drainReconcileRequestsAsync } from './reconcile_requests.js'
 import { servePendingProjectMapRequests } from './project_map_refresh.js'
 import { registerReset } from './reset.js'
-import { restoreCallerNodeOptions } from './resident_process.js'
+import { clearInheritedHookDeadline, restoreCallerNodeOptions } from './resident_process.js'
 import { sessionsDir } from './sessions_dir.js'
 import { skipScopeRootFor } from './skip_scope.js'
 import { sweepStaleShrinkCopies } from './shrink_temp_copies.js'
@@ -594,6 +594,9 @@ export function embedPolicyResolver(): (absPath: string) => { configRoot: string
   }
 }
 
+// Projects whose unknown read-rule verdict this process already named in the worker error log.
+const unknownVerdictNoted = new Set<string>()
+
 /** Build the index callback the drain loop uses by default: parse each changed file and write its symbol/ref rows into the index DB at `dbPath`. A parse or read failure on one file is swallowed so a single bad file never aborts the batch or crashes the drain loop; non-lock failures are logged and signalled via {@link INDEX_FAILED}, while SQLite lock failures return a structured status for {@link LockStormBreaker}. The file's `files.sha` row is left exactly as it was before this attempt, so if the file is ever touched again the sha-gate below will not match its (still un-indexed) content and a reindex will be retried automatically. */
 export function makeIndexer(dbPath: string): (absPath: string, sha: string, stamp?: PreHashStamp, preReadBytes?: Buffer) => unknown {
   const dir = path.dirname(dbPath)
@@ -616,13 +619,21 @@ export function makeIndexer(dbPath: string): (absPath: string, sha: string, stam
       // Ruling 78: a host-denied file is never indexed and its rows are purged.
       const deniedRoot = embedPolicy(absPath).configRoot
       const honor = loadedCfg.reads?.honor_host_deny !== false
-      const verdict = indexVerdict(absPath, { cwd: deniedRoot, projectDir: deniedRoot, enabled: honor })
+      const why: { reason?: string } = {}
+      const verdict = indexVerdict(absPath, { cwd: deniedRoot, projectDir: deniedRoot, enabled: honor }, why)
       if (verdict === 'denied') {
         removeFileFromIndex(getDb(dbPath), absPath)
         return true
       }
-      // A check that could not run says nothing about the file: keep its rows and retry through the requeue.
-      if (verdict === 'unknown') return INDEX_FAILED
+      // A check that could not run says nothing about the file: keep its rows and retry through the requeue. The reason is logged once per project, so a stuck check is named rather than read as a transient failure.
+      if (verdict === 'unknown') {
+        const noteKey = `${dir}|${deniedRoot}`
+        if (!unknownVerdictNoted.has(noteKey)) {
+          unknownVerdictNoted.add(noteKey)
+          appendWorkerErrorLog(dir, `${new Date().toISOString()} the read-rule check could not run for ${absPath} (project ${deniedRoot}): ${why.reason ?? 'no reason given'} -- its files are retried, not indexed\n`)
+        }
+        return INDEX_FAILED
+      }
       // Same reason as the identical call in cli.ts's cmdIndex: files.embed_sha encodes the content but not the embedding stack that produced the vectors, so the gate below reads a file embedded by a previous model or inference runtime as fresh and returns "nothing to do". ensureEmbeddingProvenance owns that input and is the only thing that can re-open the decision. It has to run before getFileEntry below, not beside the gate that consults the result: the reset clears each affected file's embed_sha, and once `entry` holds a row that clearing can no longer be seen. Memoized per database per process, so this costs one Set lookup per drained file after the first. embeddingsEnabled/depsAvailable are hoisted here from beside the gate for the same ordering reason; see their comments there. The file's own project decides whether it is embedded, by the rule `token-goat index` uses too (see embedPolicyResolver), never the daemon's working directory, which is the temp directory (see runDetachedWorkerDaemon). The other indexing keys this function reads through loadConfig() with no root, `max_chunks_per_file` just below among them, are right from any root only because each is in PROJECT_LOCKED_KEYS, so no project file can set one; a key a project may set has to be read from `configRoot`.
       const { configRoot, embeddingsEnabled } = embedPolicy(absPath)
       const depsAvailable = embeddingsEnabled && embeddingsDepsAvailable(getDb(dbPath))
@@ -1851,6 +1862,7 @@ export function sigtermDrainDeadline(timeoutMs: number = SIGTERM_DRAIN_TIMEOUT_M
 
 export function runDetachedWorkerDaemon(options?: { claimSlot: boolean }): void {
   restoreCallerNodeOptions()
+  clearInheritedHookDeadline()
   // Claim and drain the same effective directory: explicit TG_WORKER_DATA_DIR overrides the default global.db location.
   const dir = path.resolve(process.env['TG_WORKER_DATA_DIR'] ?? dataDir())
   // First act: leave the inherited working directory, which startDetachedWorker already avoids but an older client or a hand-run `--worker-daemon` does not. On Windows a working directory is an open handle, and this process lives for hours, so staying put would keep the caller's directory undeletable for all of them. The daemon finds no project through its working directory: every queued path is absolute. The one reader it reaches is loadConfig()'s per-project `.token-goat.toml` lookup, and from an inherited directory that lookup applied whichever project happened to start the daemon to every project it indexed. The temp directory first, as startDetachedWorker chooses it and for its reason; the data directory when TEMP names a directory that is gone.

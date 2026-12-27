@@ -13,7 +13,7 @@ import type { Identity } from './kill_verdict.js'
 import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
-import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutOwnerToken } from './resident_process.js'
+import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutHookDeadline, withoutOwnerToken } from './resident_process.js'
 import type { RetireReport } from './stray_residents.js'
 import { atomicWriteText, ensureDirSync, extractErrorMessage, withFileLock } from './util.js'
 
@@ -1097,7 +1097,7 @@ export function startDetachedWorker(opts?: WorkerOptions): number {
       stdio: 'ignore',
       windowsHide: true,
       env: withResidentHeapCap({
-        ...withoutOwnerToken(withEnvProxyEnabled(process.env)),
+        ...withoutHookDeadline(withoutOwnerToken(withEnvProxyEnabled(process.env))),
         TG_WORKER_POLL_MS: String(pollIntervalMs),
         TG_WORKER_DATA_DIR: dir,
         TOKEN_GOAT_DATA_DIR: dir,

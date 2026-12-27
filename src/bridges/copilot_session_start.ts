@@ -431,6 +431,14 @@ function superviseWindowsSessionStart({ args, env, payload, deadline }) {
         } else if (process.env.TOKEN_GOAT_NO_WORKER_SPAWN !== '1') {
           const workerEnv = Object.assign({}, process.env)
           delete workerEnv.TG_SESSION_START_DEFER_WORKER
+          delete workerEnv.TOKEN_GOAT_HOOK_DEADLINE_AT
+          // The same memory limit as resident_process.ts::withResidentHeapCap, in the environment only, so the command line stays the one worker stop and doctor recognise.
+          if (!/--max-old-space-size/i.test(String(workerEnv.NODE_OPTIONS || ''))) {
+            workerEnv.TG_SYNTHETIC_HEAP_CAP = '1'
+            if (workerEnv.NODE_OPTIONS !== undefined) workerEnv.TG_ORIG_NODE_OPTIONS = workerEnv.NODE_OPTIONS
+            else delete workerEnv.TG_ORIG_NODE_OPTIONS
+            workerEnv.NODE_OPTIONS = (String(workerEnv.NODE_OPTIONS || '') + ' --max-old-space-size=640').trim()
+          }
           try {
             // No --install-id here: a sweep treats it as unconfirmed; it ends as the daemon does.
             const worker = spawn(process.execPath, [args[0], '--worker-daemon', '--claim-worker'], {

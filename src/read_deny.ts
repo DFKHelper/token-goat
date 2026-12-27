@@ -493,12 +493,13 @@ export function mapDenies(root: string): (file: string) => boolean {
 export type IndexVerdict = 'allowed' | 'denied' | 'unknown'
 
 /** Splits readDenial's refusal in two: a matched rule is `denied`, a check that could not run is `unknown`. */
-export function indexVerdict(target: string, ctx: ReadDenyContext = {}): IndexVerdict {
+export function indexVerdict(target: string, ctx: ReadDenyContext = {}, why: { reason?: string } = {}): IndexVerdict {
   try {
     assertReadAllowed(target, ctx)
     return 'allowed'
   } catch (err) {
     if (err instanceof ReadDeniedError && !err.couldNotCheck) return 'denied'
+    why.reason = plainText(err instanceof Error ? err.message : String(err))
     return 'unknown'
   }
 }
