@@ -21,6 +21,8 @@ export function redactDotenvValues(text: string): string {
   const lines = text.split('\n')
   const out: string[] = []
   let openQuote: string | null = null
+  let continued = false
+  let pemOpen = false
 
   for (const raw of lines) {
     // A CRLF file arrives here with a trailing `\r` on every line. Hold it aside and put it back, so redacting does not quietly convert the file to mixed line endings in the output.
@@ -37,6 +39,13 @@ export function redactDotenvValues(text: string): string {
       emit(DOTENV_VALUE_PLACEHOLDER)
       continue
     }
+    if (continued || pemOpen) {
+      // A shell continuation (trailing backslash) or an unquoted PEM body: the line is value material whatever it looks like.
+      if (pemOpen) pemOpen = !line.includes('-----END')
+      else continued = line.endsWith('\\')
+      emit(DOTENV_VALUE_PLACEHOLDER)
+      continue
+    }
     if (SAFE_LINE_RE.test(line)) {
       emit(line)
       continue
@@ -48,7 +57,13 @@ export function redactDotenvValues(text: string): string {
       continue
     }
     const prefix = m[1]
-    openQuote = _detectOpenQuote(line.slice(prefix.length))
+    const value = line.slice(prefix.length)
+    openQuote = _detectOpenQuote(value)
+    if (openQuote === null) {
+      const bare = value.trim()
+      pemOpen = bare.startsWith('-----BEGIN') && !bare.includes('-----END')
+      continued = !pemOpen && bare.endsWith('\\')
+    }
     emit(`${prefix}${DOTENV_VALUE_PLACEHOLDER}`)
   }
   return out.join('\n')

@@ -24,7 +24,8 @@ vi.mock('../src/secret_redact.js', async (importOriginal) => {
 
 const { preReadHandler } = await import('../src/hooks_read.js')
 const { invalidateConfigCache } = await import('../src/config.js')
-const { compactPathFor, writeCompact, buildExtractiveCompact } = await import('../src/doc_compact.js')
+const { compactPathFor, buildExtractiveCompact } = await import('../src/doc_compact.js')
+const { fingerprintContent } = await import('../src/fingerprint.js')
 const { clearModuleCaches } = await import('../src/reset.js')
 const { makeHookEvent } = await import('./helpers/hook-event.js')
 const { fenceNumberedFileContent, fenceUntrustedFileContent, fenceUntrustedOcrText } =
@@ -77,7 +78,11 @@ describe('the fences withhold text whose redaction threw', () => {
 describe('a hook answer built from file text under a throwing redactor', () => {
   it('the compact sidecar served for a document', () => {
     const src = makeFile('doc.md', `# Doc\n\n${RAW} is the first sentence.\n\n## Part\n\nmore\n`)
-    writeCompact(compactPathFor(src), src, buildExtractiveCompact(fs.readFileSync(src, 'utf-8')))
+    // writeCompact masks its body and would throw under the injected failure, so the sidecar is laid down as an earlier run left it.
+    const compactPath = compactPathFor(src)
+    fs.mkdirSync(path.dirname(compactPath), { recursive: true })
+    const header = `<!-- token-goat doc-compact v2 source-hash:${fingerprintContent(fs.readFileSync(src))} source:doc.md -->\n`
+    fs.writeFileSync(compactPath, header + buildExtractiveCompact(fs.readFileSync(src, 'utf-8')))
     const out = served(src)
     expect(out).toContain('Serving the extractive compact sidecar')
     expect(out).not.toContain(RAW)

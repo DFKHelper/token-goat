@@ -5,15 +5,18 @@ import * as path from 'path'
 
 import { dataDir } from './constants.js'
 import { fingerprintContent } from './fingerprint.js'
+import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, atomicWriteText, foldPath, sanitizeIdForFilename } from './util.js'
 import { resolveIndexPath } from './paths.js'
 import { eachUnfencedLine } from './markdown_lines.js'
 import { ATX_DOT_BREAK_RE, matchAtxHeading } from './line_matchers.js'
 
 const defaultSentencesPerSection = 2
-const headerPrefix = '<!-- token-goat doc-compact source-hash:'
+const headerPrefix = '<!-- token-goat doc-compact v2 source-hash:'
 // \r? tolerates a CRLF-terminated sidecar (external editors, git core.autocrlf, diff tools) even though writeCompact always writes LF -- without it, readCompactHeader and markCompactStale's own header re-match both silently stop recognizing an otherwise valid, current header once the line ending is CRLF instead of LF.
-const headerRegex = /^<!-- token-goat doc-compact source-hash:(\S+) source:(.+?) -->\r?$/
+const headerRegex = /^<!-- token-goat doc-compact v2 source-hash:(\S+) source:(.+?) -->\r?$/
+// The header of an extract stored before secrets were hidden ahead of the cut. It was stored as the cut text came out, so it may hold a secret in plain form.
+const legacyHeaderRegex = /^<!-- token-goat doc-compact source-hash:\S+ source:.+? -->\r?$/
 const compactSubdir = 'doc_compacts'
 
 /** Get the SHA-256 hash of a file's content. */
@@ -43,13 +46,27 @@ export function compactPathFor(sourcePath: string): string {
   return path.join(dataDir(), compactSubdir, `${_compactSlug(abs)}.md`)
 }
 
+/** Delete an extract an older version stored, and say whether the file was one. Such a file is never served and never kept: it may hold secrets in plain text, and `compact-doc` writes a new one on its next run. */
+function discardLegacyCompact(compactPath: string, firstLine: string): boolean {
+  if (!legacyHeaderRegex.test(firstLine)) return false
+  try {
+    fs.rmSync(compactPath, { force: true })
+  } catch {
+    // An undeletable file is still never served: its header does not match the current one.
+  }
+  return true
+}
+
 /** Parse the header line of a compact file. Returns [sourceHash, sourceRel] or null if invalid/missing. */
 function readCompactHeader(compactPath: string): [string, string] | null {
   try {
     const text = fs.readFileSync(compactPath, 'utf-8')
     const firstLine = text.split('\n')[0] || ''
     const m = firstLine.match(headerRegex)
-    if (!m || !m[1] || !m[2]) return null
+    if (!m || !m[1] || !m[2]) {
+      discardLegacyCompact(compactPath, firstLine)
+      return null
+    }
     return [m[1], m[2]]
   } catch {
     return null
@@ -78,6 +95,7 @@ export function markCompactStale(compactPath: string): boolean {
     if (!lines[0]) return false
 
     const m = lines[0].match(headerRegex)
+    if (!m && discardLegacyCompact(compactPath, lines[0])) return true
     if (!m || m[1] === 'STALE') return false
 
     const oldHash = m[1]
@@ -95,6 +113,10 @@ export function readCompactBody(compactPath: string): string | null {
     const text = fs.readFileSync(compactPath, 'utf-8')
     const lines = text.split('\n')
     if (lines.length < 2) return null
+    if (!headerRegex.test(lines[0] ?? '')) {
+      discardLegacyCompact(compactPath, lines[0] ?? '')
+      return null
+    }
 
     const body = lines.slice(1).join('\n').trimStart()
     return body.trim() ? body : null
@@ -103,18 +125,19 @@ export function readCompactBody(compactPath: string): string | null {
   }
 }
 
-/** Write a compact sidecar file with the correct header. */
+/** Write a compact sidecar file with the correct header. The body is masked here as well, so no caller can store a secret in plain text. `readBytes` are the source bytes the body was cut from: they are what the header stamps, so a save after the read leaves the sidecar stale. Without them the file is hashed now, which is only right when nothing can change it between the read and this call. */
 export function writeCompact(
   compactPath: string,
   sourcePath: string,
   compactBody: string,
   sourceRel?: string,
+  readBytes?: Buffer,
 ): void {
   const srcPath = path.resolve(sourcePath)
-  const sha = sourceHash(srcPath)
+  const sha = readBytes === undefined ? sourceHash(srcPath) : fingerprintContent(readBytes)
   const displayRel = sourceRel || path.basename(srcPath)
   const header = `${headerPrefix}${sha} source:${displayRel} -->\n`
-  const fullText = header + compactBody.trimStart()
+  const fullText = header + redactSecrets(compactBody).text.trimStart()
 
   const dir = path.dirname(compactPath)
   if (!fs.existsSync(dir)) {
