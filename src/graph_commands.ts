@@ -20,7 +20,7 @@ import {
   refBlindKindPartialNote,
 } from './ref_blindness.js'
 import { detectLanguageOfFile } from './parser_types.js'
-import { guardJsonRows, resolveBody, warnIfFilesStale } from './read_commands.js'
+import { guardJsonRows, healStaleResultFiles, resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatAmbiguity } from './read_spec.js'
 import { dropDeniedRows, readDenial } from './read_deny.js'
 import type { RefEntry, SymbolEntry } from './parser_types.js'
@@ -126,8 +126,14 @@ export function runCallers(opts: CallersOptions): number {
 
   const unbounded = opts.excludeTests === true || opts.grep !== undefined || fileHint !== undefined
   const requestedLimit = opts.limit ?? DEFAULT_REF_QUERY_LIMIT
-  const report = { scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>(), setAsideRows: 0 }
-  const probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
+  const newReport = () => ({ scannedRows: 0, deniedRows: 0, notedDenials: new Set<string>(), setAsideRows: 0 })
+  let report = newReport()
+  let probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
+  // A caller's line comes from the index, so a file edited since is refreshed and the query asked again: the first answer would print pre-edit line numbers.
+  if (healStaleResultFiles(probed.map((e) => e.file)).healed) {
+    report = newReport()
+    probed = resolveCallers(name, unbounded ? opts.limit : requestedLimit + 1, fileHint, rootDir, unbounded, def, report)
+  }
   // A full window hides allowed callers only when a denied row was dropped from it: then count them in full.
   const windowFull = !unbounded && report.scannedRows > requestedLimit
   const fullScan = windowFull && report.deniedRows > 0
@@ -193,6 +199,7 @@ export function runCallers(opts: CallersOptions): number {
     return 1
   }
 
+  warnIfFilesStale(entries.map((e) => e.file), 'callers')
   const contextLines = opts.context ?? 0
 
   if (opts.json === true) {

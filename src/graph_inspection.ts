@@ -9,7 +9,7 @@ import { redactReadJson, redactReadText } from './fence_cap.js'
 import { resolveSpecPath } from './spec_path.js'
 import { getDisplayRoot, resolveProjectRoot } from './project.js'
 import { REF_BLIND_KIND_REASON, isRefIndexedFile } from './ref_blindness.js'
-import { guardJsonRows } from './read_commands.js'
+import { guardJsonRows, healStaleResultFiles, warnIfFilesStale } from './read_commands.js'
 import { symbolExtractorGap } from './read_meta.js'
 import { extractImports, importsExtensionFor } from './import_export_extract.js'
 import { deniedFileFilter, fileConfinementRefusal } from './read_spec.js'
@@ -393,6 +393,9 @@ export function runTypes(opts: TypesOptions): number {
   const filePath = opts.file !== undefined ? resolveSpecPath(opts.file) : undefined
   const fpOpt = filePath !== undefined ? { filePath } : {}
   const rootDir = resolveProjectRoot({ project: process.cwd() })
+  // The named file's rows are refreshed before they answer; one that cannot be refreshed is warned about and marked in the JSON.
+  const typesStale = filePath !== undefined && healStaleResultFiles([filePath]).stillStale.has(filePath)
+  if (typesStale && opts.json !== true) warnIfFilesStale([filePath], 'types')
 
   const results: SymbolEntry[] = []
   let suppressed = 0
@@ -468,7 +471,7 @@ export function runTypes(opts: TypesOptions): number {
   }
 
   if (opts.json === true) {
-    const capped = guardJsonRows(filtered.map((r) => ({ ...r, filePath: toDisplayPath(rootDir, r.filePath) })))
+    const capped = guardJsonRows(filtered.map((r) => ({ ...r, filePath: toDisplayPath(rootDir, r.filePath), ...(typesStale ? { stale: true } : {}) })))
     const hiddenByGrep = preFilterCount - eligibleCount
     emit(redactReadJson({
       items: capped.items,
@@ -533,6 +536,9 @@ export function runScope(opts: ScopeOptions): number {
     emitErr(formatCommandError(denial))
     return 1
   }
+  // The line is matched against the file as it is now: refresh its rows first, and say so when they stay old.
+  const scopeStale = healStaleResultFiles([filePath]).stillStale.has(filePath)
+  if (scopeStale && opts.json !== true) warnIfFilesStale([filePath], 'scope')
   const enclosing = querySymbols({ filePath, enclosingLine: line, limit: ALL_SYMBOLS_IN_FILE_LIMIT })
     .sort((a, b) => b.lineStart - a.lineStart || a.lineEnd - b.lineEnd || a.name.localeCompare(b.name, 'en'))
 
@@ -557,7 +563,7 @@ export function runScope(opts: ScopeOptions): number {
   if (opts.json === true) {
     emit(
       redactReadJson(
-        enclosing.map((s) => ({ ...s, filePath: toDisplayPath(scopeDisplayRoot, s.filePath) }))),
+        enclosing.map((s) => ({ ...s, filePath: toDisplayPath(scopeDisplayRoot, s.filePath), ...(scopeStale ? { stale: true } : {}) }))),
     )
     return 0
   }

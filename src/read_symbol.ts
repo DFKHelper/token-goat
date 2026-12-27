@@ -222,7 +222,8 @@ export function runSymbol(opts: SymbolOptions): { text: string; code: number } {
   // A bare `symbol NAME` names no file, so the pre-query heal above never ran for it -- and that is the form `symbol --help` documents first. It answered from stale rows with no warning at all, while `read "file::symbol"` against the same file self-healed and returned the current body: the same data, two documented commands, two different answers. Heal whatever the query actually hit, then ask again.
   let stillStale: ReadonlySet<string> = EMPTY_PATH_SET
   if (opts.file === undefined) {
-    const heal = healStaleResultFiles([...sweep.files])
+    // Only the files of the rows that print: the scan also visits rows a filter drops, and those would spend the check cap ahead of the shown ones.
+    const heal = healStaleResultFiles(anyClientFilter ? sweep.kept.map((r) => r.filePath) : [...sweep.files])
     stillStale = heal.stillStale
     if (heal.healed) sweep = runSweep()
   }

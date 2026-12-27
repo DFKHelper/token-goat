@@ -15,6 +15,7 @@ const SCAN_FILES = [
   'graph_traversal.ts',
   'graph_inspection.ts',
   'graph_analysis.ts',
+  'read_inspect.ts',
   'read_commands.ts',
   'read_refs.ts',
   'read_semantic.ts',
@@ -36,7 +37,7 @@ function commandSites(): readonly CommandSite[] {
     const src = fs.readFileSync(file, 'utf8')
     for (const fn of parseTopLevelFunctions(src)) {
       const body = stripComments(fn.body)
-      if (/\bqueryRefs\s*\(|\bsearchSymbolsFts\s*\(|\bcollectRefs\s*\(/.test(body)) {
+      if (/\bqueryRefs\s*\(|\bsearchSymbolsFts\s*\(|\bcollectRefs\s*\(|\bresolveCallers\s*\(|\bforEachAllowedSymbol\s*\(|\benclosingLine\b|\bkind:\s*k\b/.test(body)) {
         out.push({ file: name, name: fn.name, body })
       }
     }
@@ -48,7 +49,7 @@ function key(site: CommandSite): string {
   return `${site.file}::${site.name}`
 }
 
-type Bucket = 'checks-staleness-itself' | 'metadata-only-output-no-body-content-rendered'
+type Bucket = 'checks-staleness-itself' | 'refreshes-then-checks-staleness' | 'metadata-only-output-no-body-content-rendered'
 
 /** Classification for every command site this guard has found. A site missing here, or whose bucket no longer matches its real behavior, fails one of the tests below. */
 const CLASSIFICATION: ReadonlyMap<string, { bucket: Bucket; reason: string }> = new Map([
@@ -91,7 +92,7 @@ const CLASSIFICATION: ReadonlyMap<string, { bucket: Bucket; reason: string }> = 
     'graph_inspection.ts::runDead',
     {
       bucket: 'metadata-only-output-no-body-content-rendered',
-      reason: 'reports symbols with zero live references as file:line/symbol-name entries only, no body content.',
+      reason: 'prints no body text, but its answer is the symbols with no reference rows, so an old or partial index makes it wrong rather than stale-looking; it prints the index coverage line when files are missing, and a file edited since indexing is not refreshed here.',
     },
   ],
   [
@@ -119,7 +120,7 @@ const CLASSIFICATION: ReadonlyMap<string, { bucket: Bucket; reason: string }> = 
     'graph_analysis.ts::runCoverageGaps',
     {
       bucket: 'metadata-only-output-no-body-content-rendered',
-      reason: 'reports symbols with no covering test as file:line/symbol-name entries only, no body content.',
+      reason: 'prints no body text, but its answer is the symbols with no covering test rows, so a partial index makes it wrong rather than stale-looking; it prints the index coverage line when files are missing, and a file edited since indexing is not refreshed here.',
     },
   ],
   [
@@ -141,6 +142,41 @@ const CLASSIFICATION: ReadonlyMap<string, { bucket: Bucket; reason: string }> = 
     {
       bucket: 'checks-staleness-itself',
       reason: 'calls warnIfFilesStale(refRows.map(r => r.filePath)) after the per-target loop, before rendering -- covers the multi-symbol and cross-file refs spec forms the same way runRefsSingle covers the single-symbol form.',
+    },
+  ],
+  [
+    'graph_commands.ts::runCallers',
+    {
+      bucket: 'refreshes-then-checks-staleness',
+      reason: "prints file:line of each caller from index rows, so it heals the files of those rows (healStaleResultFiles), asks again, and warns for any that stay old.",
+    },
+  ],
+  [
+    'graph_inspection.ts::runScope',
+    {
+      bucket: 'refreshes-then-checks-staleness',
+      reason: "matches a line number against the index rows of one file, so it heals that file first and warns (and marks the JSON stale) when it stays old.",
+    },
+  ],
+  [
+    'graph_inspection.ts::runTypes',
+    {
+      bucket: 'refreshes-then-checks-staleness',
+      reason: "with a file it prints that file declaration lines from index rows, so it heals the file first and warns (and marks the JSON stale) when it stays old.",
+    },
+  ],
+  [
+    'read_inspect.ts::runFind',
+    {
+      bucket: 'refreshes-then-checks-staleness',
+      reason: "lists files from index symbol names, so it heals the matched files, scans again, and warns for any that stay old.",
+    },
+  ],
+  [
+    'read_inspect.ts::runLocate',
+    {
+      bucket: 'refreshes-then-checks-staleness',
+      reason: 'lists files from index symbol names, so it heals the files it found, scans again, and warns for any that stay old.',
     },
   ],
   [
@@ -182,7 +218,13 @@ describe('every index-answering command checks staleness or is proven metadata-o
     for (const [k, { bucket }] of CLASSIFICATION) {
       const site = sites.get(k)
       if (!site) continue
-      if (bucket === 'checks-staleness-itself') {
+      if (bucket === 'refreshes-then-checks-staleness') {
+        expect(
+          /\bhealStaleResultFiles\s*\(|\bhealStaleIndex\s*\(/.test(site.body) && /\bwarnIfFilesStale\s*\(|\bstaleWarning\s*\(/.test(site.body),
+          `${k} is classified as refreshing edited files before it answers but its body no longer calls both ` +
+            'healStaleResultFiles(...) (or healStaleIndex) and warnIfFilesStale(...) -- it would print pre-edit line numbers.',
+        ).toBe(true)
+      } else if (bucket === 'checks-staleness-itself') {
         expect(
           /\bwarnIfFilesStale\s*\(|\bstaleWarning\s*\(/.test(site.body),
           `${k} is classified as checking staleness itself but its body no longer calls ` +

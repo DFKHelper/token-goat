@@ -20,7 +20,7 @@ import { isIndexEmptyForProject, emptyIndexMessage } from './index_health.js'
 import { findContainingSection, type SectionResult } from './section_reader.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import type { SymbolEntry } from './parser_types.js'
-import { fileIsGone, findSpecSeparator, guardText, indexFreshness, readRedactedFileText, recordReadStat, recordStaleServed, resolveBody, staleWarning, sumFileSizes } from './read_commands.js'
+import { fileIsGone, findSpecSeparator, guardText, healStaleResultFiles, indexFreshness, readRedactedFileText, recordReadStat, recordStaleServed, resolveBody, staleWarning, sumFileSizes, warnIfFilesStale } from './read_commands.js'
 import { emit, emitErr } from './emit.js'
 import { fallbackFileNotice, formatAmbiguity, parseCrossFileMultiSpec, parseReadSpec, resolveSymbolSpec, specScopeRoot } from './read_spec.js'
 import { formatBareNameSpecError, formatCrossFileLead, trimBlankLines } from './read_suggest.js'
@@ -99,8 +99,13 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
   const rootDir = specScopeRoot(opts.spec, resolveProjectRoot({ project: opts.projectRoot ?? process.cwd() })).root
   const excludeTests = opts.excludeTests === true
   // The unbounded scan also covers --grep and --exclude-tests, which both filter client-side below -- otherwise a high-fanout symbol's grep match could hide inside the callers that fell past resolveCallers' 500-row default page before the filter ever ran. resolveCallers' last argument makes it scan unbounded instead of stopping at its 500 default, but it does NOT filter -- like runCallers, the test-file drop happens here, on the call SITE (c.file), so a production symbol exercised mostly by tests still yields a full page of real callers rather than whatever survived a pre-filter cap. rootDir is threaded in for the same reason runCallers threads it: it is already resolved, and resolveCallers would otherwise shell out to git a second time for the identical value. Only a method can share its name with a sibling in the same file, which is what the checker tier tells apart.
-  const briefReport = { scannedRows: 0, deniedRows: 0, setAsideRows: 0 }
-  const allCallers = resolveCallers(match.name, undefined, match.filePath, rootDir, true, match.kind === 'method' ? match : undefined, briefReport)
+  let briefReport = { scannedRows: 0, deniedRows: 0, setAsideRows: 0 }
+  let allCallers = resolveCallers(match.name, undefined, match.filePath, rootDir, true, match.kind === 'method' ? match : undefined, briefReport)
+  // The caller lines come from the index: refresh the files they sit in and ask again, so an edited file does not print pre-edit lines.
+  if (healStaleResultFiles(allCallers.map((c) => c.file)).healed) {
+    briefReport = { scannedRows: 0, deniedRows: 0, setAsideRows: 0 }
+    allCallers = resolveCallers(match.name, undefined, match.filePath, rootDir, true, match.kind === 'method' ? match : undefined, briefReport)
+  }
   if (briefReport.setAsideRows > 0) emitErr(setAsideNotice(briefReport.setAsideRows, echoedValue(match.name)))
   const testFiltered = excludeTests ? allCallers.filter((c) => !isTestFile(toDisplayPath(rootDir, c.file))) : allCallers
   const hiddenByExcludeTests = excludeTests ? allCallers.length - testFiltered.length : 0
@@ -114,6 +119,7 @@ export function runBriefCore(opts: BriefOptions): { text: string; code: number }
   const section = findContainingSection(match.filePath, match.lineStart, match.lineEnd, readRedactedFileText)
   const limit = opts.limit ?? 20
   const shown = callers.slice(0, limit)
+  warnIfFilesStale(shown.map((e) => e.file), 'brief')
   const truncated = totalCallers > shown.length
   // brief carries a live entry in stats.ts's KIND_TO_SOURCE/COMMAND_KINDS registry (brief_view), but nothing here ever called recordStat -- the brief bucket in `token-goat stats --full` stayed permanently zero regardless of real usage, the same class of registry/producer desync previously fixed for map_lookup/changed_lookup/csv_query (see project_runchanged_missing_stat memory). "Full source" is the on-disk size of the file the resolved symbol lives in, mirroring recordReadStat's fullSourceBytes convention elsewhere in this file -- brief folds a symbol read + callers lookup + section lookup into that one file.
   const fullSourceBytes = sumFileSizes([match.filePath])

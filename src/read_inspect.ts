@@ -878,7 +878,10 @@ export interface NoteListOptions {
 }
 
 export function runNoteList(opts: NoteListOptions = {}): { text: string; code: number } {
-  const withStale = listNotes().map((note) => ({ note, stale: isNoteStale(note) }))
+  const notes = listNotes()
+  // Staleness is judged from the index rows, so a note's file edited since is refreshed first, as `note get` does for the one it opens.
+  healStaleResultFiles(notes.map((n) => n.filePath))
+  const withStale = notes.map((note) => ({ note, stale: isNoteStale(note) }))
   const filtered = opts.staleOnly === true ? withStale.filter((n) => n.stale) : withStale
 
   if (opts.json === true) {
@@ -939,17 +942,26 @@ export function runFind(opts: FindOptions): number {
   const allNames = new Set<string>()
   let hasSubstringMatch = false
   const isAllowed = deniedFileFilter()
-  forEachAllowedSymbol(isAllowed, { rootDir }, (s: SymbolHead) => {
-    if (s.name.toLowerCase().includes(patternLower)) {
-      if (!hasSubstringMatch) {
-        allNames.clear()
-        hasSubstringMatch = true
+  const scan = (): void => {
+    matchedFiles.clear()
+    allNames.clear()
+    hasSubstringMatch = false
+    forEachAllowedSymbol(isAllowed, { rootDir }, (s: SymbolHead) => {
+      if (s.name.toLowerCase().includes(patternLower)) {
+        if (!hasSubstringMatch) {
+          allNames.clear()
+          hasSubstringMatch = true
+        }
+        matchedFiles.add(s.filePath)
+      } else if (!hasSubstringMatch) {
+        allNames.add(s.name)
       }
-      matchedFiles.add(s.filePath)
-    } else if (!hasSubstringMatch) {
-      allNames.add(s.name)
-    }
-  })
+    })
+  }
+  scan()
+  // The names come from index rows, so the files they sit in are refreshed and the walk run again, as `locate` does: a renamed symbol must not be listed for a file that no longer has it.
+  if (healStaleResultFiles([...matchedFiles]).healed) scan()
+  warnIfFilesStale([...matchedFiles], 'find')
 
   let fuzzyNames: string[] = []
   // Files in index path order, as a walk in `file_path` order listed them first-seen; the scan itself visits them in folded-path order.
