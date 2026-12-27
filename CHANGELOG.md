@@ -177,6 +177,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `index` now says how many files it skipped because the read rules could not be read, names the settings problem, exits 1 and does not record the project as indexed when no file could be checked; a file the rules deny still behaves as before.
+- `map --json` and `baseline --json` now hide secrets in the symbol bodies they print, and the `affected` and maintainer feedback card text escape control characters in file names.
+- A skill or agent file whose `disallowed-tools` list holds a blank line or a comment before a later rule is now read as adding a rule; a list ended by the next key in the first column still ends there.
+- A `cat` or `Get-Content` read with a flag after the path that is piped, redirected or chained is no longer judged a whole-file read; a plain `Get-Content src/app.ts -Raw` is judged as before, and a quoted path holding those characters stays a plain read.
 - `grep -C` now cuts a long line next to a match to the same length as the matched line, marking how many characters it left out, where it used to print every neighbour line whole.
 - `image-meta` now refuses an image over the 64 MB input limit and names its size, where it used to read the whole file into memory first.
 - `uninstall --purge` on a data folder that is a link or junction now removes only the link, keeps the folder it points to and says so, and no longer counts that folder's bytes as freed.

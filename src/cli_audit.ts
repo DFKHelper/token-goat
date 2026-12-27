@@ -14,7 +14,7 @@ import {
   unusedMcpServers,
   type CopilotWasteReport,
 } from './copilot_waste.js'
-import { displaySafeJson } from './paths.js'
+import { displaySafeJson, displaySafeText } from './paths.js'
 import { writeCommandFailure } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
 import { assertReadAllowed } from './read_deny.js'
@@ -121,20 +121,20 @@ export function formatMaintainerCard(card: MaintainerFeedbackCard): string {
   const lines: string[] = [
     'Maintainer Feedback Card',
     '',
-    `• Task Summary: ${card.taskSummary}`,
+    `• Task Summary: ${displaySafeText(card.taskSummary)}`,
     '• Friction & Missed Savings:',
   ]
   for (const f of card.preAuditFindings) {
-    lines.push(`  - ${f}`)
+    lines.push(`  - ${displaySafeText(f)}`)
   }
   if (card.auditExecutionFindings.length > 0) {
     for (const a of card.auditExecutionFindings) {
-      lines.push(`  - Audit Execution: ${a}`)
+      lines.push(`  - Audit Execution: ${displaySafeText(a)}`)
     }
   }
   lines.push('• Recommended Fix:')
   for (const r of card.recommendedFix) {
-    lines.push(`  - ${r}`)
+    lines.push(`  - ${displaySafeText(r)}`)
   }
   return lines.join('\n') + '\n'
 }

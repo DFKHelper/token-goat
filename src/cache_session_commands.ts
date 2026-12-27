@@ -18,6 +18,7 @@ import { pad, requireNonNegativeStrictInt, countNoun } from './util.js'
 import { loadConfig } from './config.js'
 import { envBool } from './env.js'
 import { displaySafeText, displaySafeJson } from './paths.js'
+import { redactReadJson } from './fence_cap.js'
 import { emitErr } from './emit.js'
 import { CliError } from './command_error.js'
 import { echoedValue } from './hint_suggestion_guard.js'
@@ -438,7 +439,7 @@ export function cmdBaseline(opts: { subagent?: boolean; json?: boolean; suggestM
   if (opts.json === true) {
     const jsonOut: Record<string, unknown> = { ...map }
     if (suggestMem) jsonOut['memSuggestions'] = findMemSuggestionCandidates(process.cwd())
-    process.stdout.write(displaySafeJson(jsonOut) + String.fromCharCode(10))
+    process.stdout.write(redactReadJson(jsonOut) + String.fromCharCode(10))
     return
   }
   let out = formatProjectMap(map, map.compact)

@@ -273,7 +273,13 @@ export function frontmatterAddsRule(front: string): boolean {
     const m = /^\s*["']?disallowed[-_]?tools["']?\s*:(.*)$/i.exec(lines[i] as string)
     if (m === null) continue
     let value = m[1] as string
-    for (let j = i + 1; j < lines.length && /^[\s-]/.test(lines[j] as string); j++) value += ` ${lines[j] as string}`
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j] as string
+      // A blank line or a first-column comment sits inside a YAML list; only the next first-column key ends it.
+      if (next.trim() === '' || next.startsWith('#')) continue
+      if (!/^[\s-]/.test(next)) break
+      value += ` ${next}`
+    }
     if (value.split(/[\s,[\]"'-]+/).some((t) => t !== '' && !/^[A-Za-z0-9_*.]+$/.test(t))) return true
   }
   return false

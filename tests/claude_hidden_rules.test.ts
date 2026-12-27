@@ -220,6 +220,20 @@ describe('frontmatterAddsRule', () => {
     expect(frontmatterAddsRule('name: x\nallowed-tools: Bash(curl *)')).toBe(false)
   })
 
+  // HAND-DERIVED: frontmatter shapes a skill author writes; a list ends only at the next key in the first column, so a blank line or a comment inside it does not end it.
+  it('a pattern after a blank line or a first-column comment in the list still adds a rule', () => {
+    expect(frontmatterAddsRule('disallowed-tools:\n  - Read\n\n  - Bash(curl *)')).toBe(true)
+    expect(frontmatterAddsRule('disallowed-tools:\n  - Read\n# note\n  - Bash(curl *)')).toBe(true)
+    expect(frontmatterAddsRule('disallowed-tools:\n  - Read\r\n\r\n# note\r\n\r\n  - Bash(curl *)')).toBe(true)
+  })
+
+  it('a list that really ended at the next key does not reach past it, and a frontmatter without the key has no rule', () => {
+    expect(frontmatterAddsRule('disallowed-tools:\n  - Read\n\nname: Bash(curl *)')).toBe(false)
+    expect(frontmatterAddsRule('disallowed-tools:\n  - Read\nmodel: x\n  - Bash(curl *)')).toBe(false)
+    expect(frontmatterAddsRule('description: use Bash(curl *) rarely\n\nmodel: opus')).toBe(false)
+    expect(frontmatterAddsRule('disallowed-tools:\n  - Read\n\n# note only')).toBe(false)
+  })
+
   it('a PermissionRequest hook in frontmatter adds session rules', () => {
     expect(frontmatterAddsRule('hooks:\n  PermissionRequest:\n    - hooks: []')).toBe(true)
   })

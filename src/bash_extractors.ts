@@ -267,7 +267,7 @@ export function extractCatFile(cmd: string): { filePath: string; isDoc: boolean;
   if (redirect) suffix = suffix.slice(0, redirect.index).trimEnd()
   suffix = suffix.trim()
   if (suffix !== '' && !/^-[a-zA-Z]/.test(suffix)) return null
-  if (/[\r\n]/.test(suffix)) return null
+  if (/[\r\n|<>;&]/.test(suffix)) return null
   const cmd0 = m[1]!
   const filePath = m[2] ?? m[3] ?? m[4]
   if (filePath === undefined) return null

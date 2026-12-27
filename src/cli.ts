@@ -35,6 +35,7 @@ import { claimAuthorityForIndex, parserStampCurrent } from './stamp_authority.js
 import { detectLanguageOfFile } from './parser_types.js'
 import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { displaySafeText, hostPathOfTypedPath, resolveIndexPath, displaySafeJson } from './paths.js'
+import { redactReadJson } from './fence_cap.js'
 import { echoedValue, quotedArg } from './hint_suggestion_guard.js'
 import { isUnderSystemTemp, resolveProjectRoot } from './project.js'
 import { runParallelSearch } from './search/search_cli.js'
@@ -372,6 +373,9 @@ export async function cmdIndex(
   const leftForWorker: string[] = []
   let failed = 0
   let skipped = 0
+  let unchecked = 0
+  let checkedOk = 0
+  let uncheckedReason = ''
   const failureGroups = new Map<string, { example: string; count: number }>()
   // Manual `index` runs can take minutes on a real repo with nothing printed until the very end, which looks hung on a real terminal but must stay perfectly silent for pipes/CI/hook invocations that parse stdout -- reuse _useRichStats' exact TTY/NO_COLOR/FORCE_COLOR gate so the same rule that governs rich stats output governs this progress line. Progress is written to stderr only and throttled to ~10 repaints/sec so a large repo does not hammer the terminal with one line per file.
   const showProgress = _useRichStats()
@@ -419,7 +423,18 @@ export async function cmdIndex(
       continue
     }
     // A check that could not run says nothing about the file: skip it this round, keep its rows.
-    if (verdict === 'unknown') continue
+    if (verdict === 'unknown') {
+      unchecked += 1
+      if (uncheckedReason === '') {
+        try {
+          assertReadAllowed(key, { cwd: deniedRoot, projectDir: deniedRoot })
+        } catch (e) {
+          uncheckedReason = extractErrorMessage(e)
+        }
+      }
+      continue
+    }
+    checkedOk += 1
     // Stat and clock before the hash, so a clean proof below is recorded under the mtime the hashed bytes carried and an index time no later than the hash (see readPreHashStamp).
     const stamp = readPreHashStamp(key)
     // Mirror worker.ts's makeIndexer sha gate here: a bulk `token-goat index` run previously called indexFileSync (and re-chunked/re-embedded via indexFileEmbeddings) unconditionally for every tracked file on every invocation, even ones byte-identical to what was already indexed. fingerprintFile returning null (a transient read failure/race) is treated as "not unchanged" so the file still gets a normal reindex attempt below. Parse and embed freshness are gated independently (embed_sha vs sha), matching makeIndexer, so a file whose embedding previously failed still gets re-embedded even when its parse is current. --force bypasses both freshness checks unconditionally -- e.g. after a parser.ts extraction-logic change, every already-indexed file's SHA is untouched and stale symbols/refs would otherwise never get recomputed until each file happens to be edited.
@@ -527,9 +542,15 @@ export async function cmdIndex(
         (group.count > 1 ? ` (and ${countNoun(group.count - 1, 'other file')})` : ''),
     )
   }
+  if (unchecked > 0) {
+    err(`token-goat: index: skipped ${countNoun(unchecked, 'file')} because the read rules could not be checked${uncheckedReason === '' ? '' : `: ${displaySafeText(uncheckedReason)}`}`)
+  }
+  // No file passed the rules check, so nothing here was indexed and the project must not be recorded as indexed.
+  const nothingChecked = unchecked > 0 && checkedOk === 0
+  if (nothingChecked) process.exitCode = 1
   const pruned = pruneDeletedFiles(resolveIndexPath(root), dbPath)
   // What session start and install read as "this project is indexed": the symbols this walk wrote cannot say it, because the edit hook writes symbols for single files too.
-  recordIndexedRoot(root, dbPath)
+  if (!nothingChecked) recordIndexedRoot(root, dbPath)
   out(
     `Indexed ${countNoun(indexed, 'file')} into the symbol index.` +
       `${skipped > 0 ? ` Skipped ${countNoun(skipped, 'unchanged file')}.` : ''}` +
@@ -566,7 +587,7 @@ function cmdMap(opts: { compact?: boolean; json?: boolean; cwd?: string }): void
   const map = buildProjectMap(opts.cwd ?? process.cwd(), { compact: opts.compact === true, emitsJson: opts.json === true })
   const text = formatProjectMap(map, map.compact)
   if (opts.json === true) {
-    out(displaySafeJson(map, 0))
+    out(redactReadJson(map, 0))
   } else {
     out(text)
   }
