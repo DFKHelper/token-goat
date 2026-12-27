@@ -441,6 +441,17 @@ export function cmdConfig(opts: { action: string; key?: string; value?: string; 
     return
   }
 
+  if (action === 'env') {
+    // Every key an environment variable can override, with the variable names, read from the table the loader and `validate` use so the list cannot drift from what is honored.
+    const table = Object.entries(CONFIG_KEY_ENV_OVERRIDES).filter(([, names]) => names.length > 0)
+    if (opts.json === true) {
+      emit(displaySafeJson(Object.fromEntries(table.map(([key, names]) => [key, [...names]]))))
+      return
+    }
+    for (const [key, names] of table) emit(`${key} = ${names.join(', ')}`)
+    return
+  }
+
   if (action === 'validate') {
     const cfgFile = configPath()
     let raw: Record<string, unknown> = {}

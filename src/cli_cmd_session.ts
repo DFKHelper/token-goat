@@ -432,7 +432,7 @@ export function registerSessionCommands(program: Command, guard: GuardFn): void 
 
   program
     .command('config <action> [key] [value]')
-    .description('manage token-goat config (list|get|set|validate). Operates on the token-goat config.toml, not a project config file.')
+    .description('manage token-goat config (list|get|set|validate|env). env = each key an environment variable can override, with the variable names. Operates on the token-goat config.toml, not a project config file.')
     .option('-j, --json', 'output as JSON')
     .action((action: string, key: string | undefined, value: string | undefined, opts: { json?: boolean }) =>
       guard(() => cmdConfig({ action, ...(key !== undefined ? { key } : {}), ...(value !== undefined ? { value } : {}), ...(opts.json === true ? { json: true } : {}) }))())

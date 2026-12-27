@@ -70,3 +70,51 @@ describe('documentation command coverage', () => {
     expect(documented.has('bash-output')).toBe(true)
   })
 })
+
+describe('documentation names only commands and flags that exist', () => {
+  const manifest = buildCommandManifest(buildProgram())
+  const byName = new Map<string, (typeof manifest)[number]>()
+  for (const entry of manifest) {
+    byName.set(entry.name.toLowerCase(), entry)
+    for (const alias of entry.aliases) byName.set(alias.toLowerCase(), entry)
+  }
+
+  function docText(docPath: string): string {
+    return readFileSync(resolve(process.cwd(), docPath), 'utf-8')
+  }
+
+  // HAND-DERIVED: the commands the docs mention are read out of the docs by the pattern the coverage test above uses; the registered set comes from the program the CLI builds.
+  it('every `token-goat <cmd>` in the docs names a registered command', () => {
+    const unknown = new Set<string>()
+    for (const docPath of DOC_FILES) {
+      for (const m of docText(docPath).matchAll(/`token-goat\s+([a-z][a-z-]*)/gi)) {
+        const cmd = m[1]!.toLowerCase()
+        if (!byName.has(cmd)) unknown.add(`${docPath}: ${cmd}`)
+      }
+    }
+    expect([...unknown].sort()).toEqual([])
+  })
+
+  // HAND-DERIVED: a table row in docs/cli.md opens with the command in backticks; a flag named in that first cell must be one the command registers (or its own help flag).
+  it('every flag in the first cell of a docs/cli.md command row is registered on that command', () => {
+    const missing: string[] = []
+    let flagsChecked = 0
+    for (const line of docText('docs/cli.md').split('\n')) {
+      const row = /^\|\s*`token-goat\s+([a-z][a-z-]*)([^`]*)`/i.exec(line)
+      if (row === null) continue
+      const entry = byName.get(row[1]!.toLowerCase())
+      if (entry === undefined) continue
+      const known = new Set<string>(['--help', '-h'])
+      for (const o of entry.options) {
+        for (const f of o.flags.split(/[\s,|]+/)) if (f.startsWith('-')) known.add(f)
+      }
+      for (const f of row[2]!.matchAll(/(?<![\w-])(--?[a-z][a-z-]*)/gi)) {
+        flagsChecked += 1
+        if (!known.has(f[1]!)) missing.push(`${entry.name}: ${f[1]}`)
+      }
+    }
+    // Floor the needle: a row pattern that stopped matching would check nothing and pass.
+    expect(flagsChecked).toBeGreaterThan(10)
+    expect(missing.sort()).toEqual([])
+  })
+})

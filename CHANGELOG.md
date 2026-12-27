@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `token-goat config env` lists every config key an environment variable can override, with the variable names (`--json` for a map), so those names no longer have to be found in the source.
+- docs/architecture-qa.html no longer names an environment flag that nothing reads; it says token-goat is turned off with `token-goat uninstall`, and that no environment flag or config key switches the hooks off while they stay installed.
+- A guard test now also fails when README.md, docs/cli.md, docs/install.md or docs/security.md names a `token-goat` command that is not registered, or when a flag in a docs/cli.md command row is not one that command registers; flags named outside a row's first cell are not checked.
+
 - `skill_preservation.enabled = false` now stores no skill text, `skill_preservation.pre_skill_enabled = false` now lets a large first skill load through, and `session_brief.enabled = false` now stops the briefing handed to a new subagent; all three default to on, as before.
 - Eleven settings that nothing read are retired: nine under `skill_preservation` (`max_cache_bytes`, `orphan_sweep_enabled`, `orphan_age_secs`, `truncation_budget_tokens`, `compress_bodies`, `compress_min_bytes`, `inline_snippets`, `first_load_compact`, `post_compact_full_loads`), `hints.json_sidecar` and `hints.prompt_triggers`, plus the env vars `TOKEN_GOAT_HINT_JSON_SIDECAR`, `TOKEN_GOAT_SKILL_COMPRESS` and `TOKEN_GOAT_ORPHAN_SWEEP`. An old `config.toml` that carries them still loads and the next save drops them, and `config set` on one says it is retired.
 - Notes set with `token-goat note set` now have secrets masked in the text, cue, evidence and verdict when stored and again when printed at session start or by `note list`, so a note stored earlier prints masked too; an ordinary note is unchanged, and a value the masker cannot process is shown as withheld.

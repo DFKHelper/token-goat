@@ -1836,7 +1836,7 @@ embeddings_enabled = false</pre>
                                     </div>
                                     <div class="qa-answer-body" id="ans-Q-16">
 <div class="developer-callout">
-    <strong>Developer Takeaway — Organizational Scope:</strong> Developers do not need to build evaluation harnesses or run A/B suites. Evaluation methodology and rollout risk thresholds are managed by engineering leadership through your chain of command. Developers simply use the tool or opt out with <code>TOKEN_GOAT_DISABLE=1</code>.
+    <strong>Developer Takeaway — Organizational Scope:</strong> Developers do not need to build evaluation harnesses or run A/B suites. Evaluation methodology and rollout risk thresholds are managed by engineering leadership through your chain of command. Developers simply use the tool or turn it off with <code>token-goat uninstall</code>, which takes its hooks out of the agent's settings.
 </div>
                                     
                     <div class="sub-qa-block">
@@ -1898,7 +1898,7 @@ embeddings_enabled = false</pre>
 <ul>
     <li><strong>Verifiable Invariants:</strong> Token-Goat's test suites enforce that tool output compression preserves error lines, respects shell command syntax, and prevents truncation (<code>tests/guards/</code>, <code>tests/command_matrix_e2e.*.test.ts</code>).</li>
     <li><strong>Runtime Telemetry:</strong> <code>token-goat stats</code> and the local SQLite database track invocation counts, cache hit rates, and estimated byte/token savings.</li>
-    <li><strong>Total Bypass Controls:</strong> Any developer or automated workflow can bypass the tool entirely via environment flags (<code>TOKEN_GOAT_DISABLE=1</code>), configuration settings (<code>config-set hooks.bash false</code>), or unquoted shell compound operators.</li>
+    <li><strong>Total Bypass Controls:</strong> Any developer or automated workflow can bypass the tool entirely by running <code>token-goat uninstall</code>, which removes its hooks from the agent's settings, or for a single call by using shell compound operators the rewrite does not parse. There is no environment flag or config key that switches the hooks off while they stay installed.</li>
 </ul>
 <p style="margin-top:10px; font-size:12px; color:var(--text-dim);">For rollout approvals, risk-tolerance criteria, and internal team ownership, consult your team lead and engineering leadership.</p>
                         </div>

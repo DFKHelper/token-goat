@@ -61,7 +61,7 @@ import { normalizePath } from '../src/paths.js'
 import { getDb } from '../src/db.js'
 import { recordKnownRoot } from '../src/known_roots.js'
 import { compactPathFor, isCompactFresh } from '../src/doc_compact.js'
-import { invalidateConfigCache, loadConfig, loadPersistedConfig, saveConfig, defaultConfig } from '../src/config.js'
+import { CONFIG_KEY_ENV_OVERRIDES, invalidateConfigCache, loadConfig, loadPersistedConfig, saveConfig, defaultConfig } from '../src/config.js'
 import { storeBlob } from '../src/disk_cache.js'
 import { BASH_OUTPUT_SUBDIR } from '../src/bash_output_cache.js'
 import { WEB_OUTPUT_SUBDIR } from '../src/web_cache.js'
@@ -367,6 +367,17 @@ describe('cmdConfig layer attribution', () => {
       invalidateConfigCache()
     }
   }
+
+  // HAND-DERIVED: the expected pairs are the entries of CONFIG_KEY_ENV_OVERRIDES, the table loadConfig applies; the text form is one `key = NAME[, NAME]` line per key.
+  it('config env lists each key with the environment names that override it, in text and json', () => {
+    cmdConfig({ action: 'env', json: true })
+    const map = JSON.parse(captured()) as Record<string, string[]>
+    expect(map['hints.first_read_symbol_policy']).toContain('TOKEN_GOAT_FIRST_READ_SYMBOL_POLICY')
+    expect(Object.keys(map).length).toBe(Object.values(CONFIG_KEY_ENV_OVERRIDES).filter((n) => n.length > 0).length)
+    stdoutLines.length = 0
+    cmdConfig({ action: 'env' })
+    expect(captured()).toContain('hints.first_read_symbol_policy = TOKEN_GOAT_FIRST_READ_SYMBOL_POLICY')
+  })
 
   // HAND-DERIVED: `DENY` is not in the table of values `config set` accepts. The loader used to lower-case it into `deny` while validate and get both called it ignored.
   it('an env enum value spelled in capitals is ignored by the loader, validate and get alike', () => {
