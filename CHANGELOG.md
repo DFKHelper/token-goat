@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The chunking evaluation script (`scripts/eval-chunking.ts`) now reads each cached vector from its own bytes, so a cache file written earlier no longer loads with every vector holding the first one's values.
 - The native hook client now allows a write call, with one stderr line naming the hook lane folder, when that folder cannot be used; before it refused the call as busy, which no server could ever clear. A lane that is merely occupied still answers busy.
 - On Claude Code, the compaction hook's plain-text manifest now reaches the summarizer through the native hook client instead of being replaced by `{}`; plain text from any other host or event is still refused, and so is plain text with a nonzero exit.
 - The busy note the native hook client writes when it loses the lane is now given the call's own deadline, so it is no longer dropped at exit when the 300 ms find budget has passed; the answer itself is no later.

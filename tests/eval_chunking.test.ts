@@ -1,7 +1,10 @@
 /** Pure helpers of the chunking hillclimb (scripts/eval-chunking.ts). Every fixture is HAND-DERIVED: vectors, token counts and intervals are written here and the expected distances, orderings and verdicts worked out by hand from them, never read back from the script. */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MAX_CHUNK_TOKENS } from '../src/embeddings.js'
-import { BASELINE, decide, l2, nearest, scaledCounter } from '../scripts/eval-chunking.js'
+import { BASELINE, VectorCache, decide, l2, nearest, scaledCounter, sha } from '../scripts/eval-chunking.js'
 
 const words = (t: string): number => t.split(' ').filter(Boolean).length
 
@@ -76,4 +79,23 @@ describe('decide', () => {
 
 it('pins the baseline to the production chunking', () => {
   expect(BASELINE).toEqual({ name: 'baseline', tokens: MAX_CHUNK_TOKENS, overlap: 200, boundaries: true })
+})
+
+describe('VectorCache', () => {
+  // HAND-DERIVED: two 3-float vectors written as base64 the way save() writes them; each decodes to a 12-byte Buffer that Node cuts from its shared 8 KiB pool, so a read that ignores the buffer's offset sees the first vector's bytes for both.
+  it('reads back each saved vector from its own bytes, not from the start of the shared buffer', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tg-vecache-'))
+    try {
+      const first = new Float32Array([1, 2, 3])
+      const second = new Float32Array([4, 5, 6])
+      const enc = (v: Float32Array): string => Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString('base64')
+      const file = path.join(dir, 'vectors.json')
+      writeFileSync(file, JSON.stringify({ [sha('one')]: enc(first), [sha('two')]: enc(second) }))
+      const got = await new VectorCache(file).embed(['one', 'two'])
+      expect(Array.from(got[0] ?? [])).toEqual([1, 2, 3])
+      expect(Array.from(got[1] ?? [])).toEqual([4, 5, 6])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
