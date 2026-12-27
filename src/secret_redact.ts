@@ -68,6 +68,11 @@ const typedQuotedValue = (quote: string): string =>
 /** The items of a bracketed list after a secret-named key, as in YAML `password: [hunter2]` or a JSON document cut short; a `[REDACTED:` placeholder is refused. */
 const SECRET_LIST_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}\[)(?!REDACTED:)[^\]\n]+`
 
+/** The text of a leaf element whose local name (any prefix, any attributes) is a secret key, as in a Maven settings.xml `<password>`; whitespace-only text, a `${...}` or `{{...}}` placeholder and a `[REDACTED:` marker are refused, and every run is bounded. */
+const XML_ELEMENT_VALUE =
+  String.raw`(?<=<[\w.:-]{0,32}${SECRET_KEY_NAME}(?:[ \t\r\n][^<>]{0,120})?>)` +
+  String.raw`(?!\s{0,200}<)(?!\[REDACTED:)(?![ \t]{0,8}(?:[$#]\{|\{\{)[^<>]{0,200}</)[^<>]+(?=</)`
+
 const SECRET_PATTERNS: Array<[string, RegExp, (boolean | 'typed')?]> = [
   // Anthropic keys share OpenAI's "sk-" prefix but are more specific ("sk-ant-"), so they're matched first — the generic OpenAI pattern's negative lookahead below is defense in depth, not the sole guard.
   ['anthropic_api_key', /sk-ant-[A-Za-z0-9_-]{20,}/g],
@@ -120,6 +125,7 @@ const SECRET_PATTERNS: Array<[string, RegExp, (boolean | 'typed')?]> = [
   ['generic_secret_assignment', new RegExp(typedQuotedValue("'"), 'gi')],
   ['generic_secret_assignment', new RegExp(TYPED_UNQUOTED_VALUE, 'gi'), 'typed'],
   ['generic_secret_assignment', new RegExp(SECRET_LIST_VALUE, 'gi')],
+  ['generic_secret_assignment', new RegExp(XML_ELEMENT_VALUE, 'gi')],
 ]
 
 export interface RedactResult {

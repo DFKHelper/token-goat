@@ -16,6 +16,15 @@ describe('redactKeyedValue masks a multi-word secret whole', () => {
     expect(redactKeyedValue('password', 'alpha bravo charlie-pw')).toBe(PLACEHOLDER)
   })
 
+  it.each(['a', 'my', 'the'])('masks a several-word value whose first word has %s letters', (first) => {
+    expect(redactKeyedValue('password', `${first} long phrase here`)).toBe(PLACEHOLDER)
+    expect(redactKeyedValue('password', `${first}   long\tphrase here`)).toBe(PLACEHOLDER)
+  })
+
+  it('keeps a several-word value readable under a key no rule matches, however short its first word', () => {
+    expect(redactKeyedValue('note', 'my long phrase here')).toBe('my long phrase here')
+  })
+
   it('keeps the readable part of a leaf redacted somewhere else than its start', () => {
     const out = redactKeyedValue('Authorization', 'Bearer abcdefghijklmnopqrstuvwxyz0123456789')
     expect(out.startsWith('Bearer ')).toBe(true)
@@ -75,6 +84,16 @@ describe('data read commands print a multi-word secret as one placeholder', () =
     expectMasked(await tg(['json-query', f, 'a.password', '--json']))
     expectMasked(await tg(['json-query', f, 'a']))
     expectMasked(await tg(['json-query', f, 'a', '--json']))
+  })
+
+  it('json-query masks a short-worded phrase', async () => {
+    const f = join(root, 'short.json')
+    writeFileSync(f, JSON.stringify({ a: { password: 'my long phrase here' } }))
+    for (const args of [['a.password'], ['a.password', '--json'], ['a'], ['a', '--json']]) {
+      const text = await tg(['json-query', f, ...args])
+      expect(text).toContain(PLACEHOLDER)
+      for (const word of ['long', 'phrase', 'here']) expect(text).not.toContain(word)
+    }
   })
 
   it('yaml-query, leaf and whole object, plain and --json', async () => {

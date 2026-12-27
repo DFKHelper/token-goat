@@ -877,14 +877,14 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
             ? {
                 tag: n.tag,
                 attributes: n.attributes,
-                content: n.text,
+                content: redactKeyedValue(n.tag, n.text),
                 line: n.line,
                 endLine: n.endLine,
               }
             : {
                 tag: n.tag,
                 attributes: n.attributes,
-                text: extractNodeText(n, text),
+                text: redactKeyedValue(n.tag, extractNodeText(n, text)),
                 line: n.line,
                 endLine: n.endLine,
               },
@@ -897,7 +897,7 @@ export function runHtmlQuery(opts: HtmlQueryCliOptions): number {
       recordReadStat('html_query', fullSourceBytes, jsonText, opts.file)
     } else if (opts.content === true || opts.text === true) {
       const textLines = limited
-        .map((n) => (opts.content === true ? n.text : extractNodeText(n, text)))
+        .map((n) => redactKeyedValue(n.tag, opts.content === true ? n.text : extractNodeText(n, text)))
         .filter(Boolean)
       if (headTruncated) {
         textLines.push(headElidedNotice(totalCount - limited.length, 'element'))
