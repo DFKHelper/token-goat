@@ -602,10 +602,10 @@ describe('preBashHandler — Codex on Windows wraps via PowerShell runner or ski
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const event = makeHookEvent({
       toolName: 'Bash',
-      toolInput: { command: 'rg "TODO" src/foo.ts' },
+      toolInput: { command: 'cargo build' },
       sessionId: 'test-session-codex-win',
       agentId: undefined,
-      raw: { tool_name: 'Bash', tool_input: { command: 'rg "TODO" src/foo.ts' }, _tg_harness: 'codex' },
+      raw: { tool_name: 'Bash', tool_input: { command: 'cargo build' }, _tg_harness: 'codex' },
     })
     const result = preBashHandler(event)
     if (canRunPowerShell()) {
@@ -623,10 +623,10 @@ describe('preBashHandler — Codex on Windows wraps via PowerShell runner or ski
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
     const event = makeHookEvent({
       toolName: 'Bash',
-      toolInput: { command: 'rg "TODO" src/foo.ts' },
+      toolInput: { command: 'cargo build' },
       sessionId: 'test-session-codex-linux',
       agentId: undefined,
-      raw: { tool_name: 'Bash', tool_input: { command: 'rg "TODO" src/foo.ts' }, _tg_harness: 'codex' },
+      raw: { tool_name: 'Bash', tool_input: { command: 'cargo build' }, _tg_harness: 'codex' },
     })
     const result = preBashHandler(event)
     expect(result.hookType).toBe('rewriteInput')

@@ -142,8 +142,24 @@ const CURL_DOWNLOAD_RECORD_MAX_AGE_MS = 24 * 60 * 60 * 1000
 /** Equals the config upper bound for bash_compress.timeout_seconds; a test pins it. */
 export const COMPRESS_TIMEOUT_MAX = 7200
 
-/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound. */
+/** Commands a Codex model's script splits and parses, so compressed output would be read as data: search, listing, and JSON answers. */
+const CODEX_SCRIPTED_RE = /^\s*(?:(?:grep|egrep|fgrep|rg|findstr|select-string|sls|ls|find|fd|fdfind|dir|tree|gci|get-childitem|jq)|git\s+(?:-\S+\s+)*(?:grep|ls-files)|gh\s+api)(?![\w-])|(?:^|\s)--(?:json(?![\w-])|format[\s=]+json\b)/i
+
+/** A command that keeps running (a dev server, a watcher): the wrapper would hold all its output until it ended. */
+const KEEPS_RUNNING_RE = /^\s*(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch)\b|\S+\s+(?:dev|serve|watch)\b)|(?:^|\s)--watch(?:All)?\b/i
+
+/** cmd.exe built-ins and the PowerShell aliases of them, the first word of a line that cmd.exe may be running on Codex for Windows. */
+const CMD_BUILTIN_RE = /^\s*(?:dir|type|copy|move|del|erase|ren|rename|md|mkdir|rd|rmdir|cd|chdir|echo|set|cls|ver|vol|date|time|path|assoc|ftype|mklink|title|color|pause|start|call|for|if)(?![\w-])/i
+
+/** Whether Codex gets this command unwrapped: its script reads the output, it keeps running, or (on Windows, where Codex does not name its shell) the line holds a quote start, a cmd built-in or `%NAME%` that `--shell pwsh` would misread. */
+function codexLeavesAlone(body: string): boolean {
+  if (CODEX_SCRIPTED_RE.test(body) || KEEPS_RUNNING_RE.test(body)) return true
+  return process.platform === 'win32' && (/^\s*["']/.test(body) || CMD_BUILTIN_RE.test(body) || /%[A-Za-z_]\w*%/.test(body))
+}
+
+/** The `--timeout` seconds a wrapped foreground command runs under: its own Bash timeout (milliseconds) when that exceeds the configured value, never past the bound; Codex sends no timeout and sets none, so it gets the bound. */
 function compressTimeoutSeconds(event: HookEvent, configured: number): number {
+  if (event.raw['_tg_harness'] === 'codex') return COMPRESS_TIMEOUT_MAX
   const ms = event.toolInput['timeout']
   return typeof ms === 'number' ? Math.min(COMPRESS_TIMEOUT_MAX, Math.max(configured, Math.ceil(ms / 1000))) : configured
 }
@@ -161,6 +177,7 @@ function maybeCompressRewrite(event: HookEvent, rawCmd: string, cmd: string, cap
   // A leading `cd DIR &&` stays in the harness shell, outside the wrapper, so the folder change survives the call; any other state change (export, a variable, set) would die with the wrapper's child shell, so such a line runs unwrapped. On PowerShell the head also takes `sl` and `Set-Location`; it stays in the harness shell as written, as on bash, capped reads included.
   const cdHead = rawCmd.match(isPwshHarness(event) ? PWSH_LOCATION_PREFIX_RE : CD_PREFIX_RE)?.[0] ?? ''
   if (cap === undefined && hasShellStateStatement(rawCmd.slice(cdHead.length))) return null
+  if (event.raw['_tg_harness'] === 'codex' && codexLeavesAlone(rawCmd.slice(cdHead.length))) return null
   // No usable shell to run the wrapper under (Windows with no Git-Bash): leave the command to run normally in the harness bash, uncompressed, rather than wrapping it into a cmd.exe execution. Off Windows the only wrapper built is quoted for bash, which the PowerShell tool does not run.
   if (isPwshHarness(event) ? !canRunPowerShell() : isPs(event) || !canRunWrappedShell()) return null
 
@@ -260,6 +277,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       `Safety violation (${violation.rule}) at line ${violation.line}, column ${violation.column}, token ${JSON.stringify(violation.token)}: ${violation.message}`,
     ))
   }
+  // The files and token-goat live on another machine: a hint or rewrite here would speak of the wrong one.
+  if (event.raw['tool_target_is_remote'] === true) return passOutput()
   const cmd = stripCommandPrefix(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // The leading assignments the command match drops, kept in the recall key so `NODE_ENV=production` and `NODE_ENV=development` runs are two entries.
   const env = leadingEnvAssignments(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
