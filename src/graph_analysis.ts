@@ -223,6 +223,10 @@ export function runTestFor(opts: TestForOptions): number {
     emit(redactReadJson({ items: capped.items, truncated: capped.truncated, totalCount: capped.totalCount }))
     return 0
   }
+  if (results.length === 0 && symbols.length === 0) {
+    emit(`No indexed symbols in ${echoedValue(opts.file)}, so no test could be matched to it. Search the tests for the file's name with token-goat search, or run the project's whole test suite.`)
+    return 0
+  }
   if (results.length === 0) {
     emit(`No test files found referencing symbols in ${echoedValue(opts.file)}`)
     return 0
@@ -352,6 +356,38 @@ export interface BlameOptions {
   cwd?: string
 }
 
+/** `author-time` plus `author-tz` rendered as plain blame prints a date: `YYYY-MM-DD HH:MM:SS +ZZZZ`. */
+function porcelainDate(time: string, tz: string): string {
+  const seconds = Number.parseInt(time, 10)
+  const tzMatch = /^([+-])(\d{2})(\d{2})$/.exec(tz)
+  if (!Number.isFinite(seconds) || tzMatch === null) return ''
+  const offsetMinutes = (tzMatch[1] === '-' ? -1 : 1) * (Number.parseInt(tzMatch[2] ?? '0', 10) * 60 + Number.parseInt(tzMatch[3] ?? '0', 10))
+  const shifted = new Date((seconds + offsetMinutes * 60) * 1000).toISOString()
+  return `${shifted.slice(0, 10)} ${shifted.slice(11, 19)} ${tz}`
+}
+
+/** Parse `git blame --line-porcelain`: a header `<sha> <orig> <final> [<n>]`, header lines such as `author` and `author-time`, a `filename` line, then the source line behind a tab. Reads fields by name, so a line that came from another path (a renamed file) parses like any other. */
+function parseLinePorcelain(raw: string): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = []
+  let cur: { commit: string; line: number; author: string; time: string; tz: string; boundary: boolean } | null = null
+  for (const l of raw.split('\n')) {
+    if (cur === null) {
+      const h = /^([0-9a-f]{7,64}) \d+ (\d+)(?: \d+)?$/.exec(l)
+      if (h !== null) cur = { commit: h[1] ?? '', line: Number.parseInt(h[2] ?? '0', 10), author: '', time: '', tz: '', boundary: false }
+      else if (l.length > 0) out.push({ raw: l })
+      continue
+    }
+    if (l.startsWith('\t')) {
+      out.push({ commit: cur.commit, boundary: cur.boundary, author: cur.author, date: porcelainDate(cur.time, cur.tz), line: cur.line, content: l.slice(1) })
+      cur = null
+    } else if (l.startsWith('author ')) cur.author = l.slice(7).trim()
+    else if (l.startsWith('author-time ')) cur.time = l.slice(12).trim()
+    else if (l.startsWith('author-tz ')) cur.tz = l.slice(10).trim()
+    else if (l === 'boundary') cur.boundary = true
+  }
+  return out
+}
+
 export function runBlame(opts: BlameOptions): number {
   const sepIdx = opts.spec.lastIndexOf('::')
   if (sepIdx < 0) {
@@ -368,7 +404,7 @@ export function runBlame(opts: BlameOptions): number {
 
   let raw: string
   try {
-    const result = runGit(['blame', '-L', `${start},${end}`, '--', filePath], { cwd })
+    const result = runGit(['blame', ...(opts.json === true ? ['--line-porcelain'] : []), '-L', `${start},${end}`, '--', filePath], { cwd })
     if (result.exitCode !== 0) {
       emitErr(formatGitFailure('blame', result.stderr))
       return 1
@@ -380,12 +416,7 @@ export function runBlame(opts: BlameOptions): number {
   }
 
   if (opts.json === true) {
-    const lines = raw.split('\n').filter((l) => l.length > 0).map((l) => {
-      const m = /^(\^?)([0-9a-f]+)\s+\((.+?)\s+(\d{4}-\d{2}-\d{2}[^)]*)\s+(\d+)\)(.*)/.exec(l)
-      if (!m) return { raw: l }
-      return { commit: m[2], boundary: m[1] === '^', author: (m[3] ?? '').trim(), date: (m[4] ?? '').trim(), line: Number.parseInt(m[5] ?? '0', 10), content: m[6] }
-    })
-    emit(redactReadJson({ symbol: sym.name, file: filePath, lines }))
+    emit(redactReadJson({ symbol: sym.name, file: filePath, lines: parseLinePorcelain(raw) }))
     return 0
   }
 

@@ -29,14 +29,6 @@
       "count": 1
     }
   },
-  "src/graph_analysis.ts": {
-    "regexp/no-misleading-capturing-group": {
-      "count": 1
-    },
-    "regexp/no-super-linear-backtracking": {
-      "count": 2
-    }
-  },
   "src/hints/file_type_handler.ts": {
     "regexp/no-super-linear-backtracking": {
       "count": 1

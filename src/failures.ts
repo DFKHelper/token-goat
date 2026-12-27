@@ -1,7 +1,8 @@
 /** Extract failing test blocks from test runner output. */
 
 import { stripAnsiEscapes } from './render/ansi.js';
-import { displaySafeJson } from './paths.js';
+import { createHash } from 'node:crypto';
+import { redactReadJson } from './fence_cap.js';
 import { allOfCount } from './filter_notice.js';
 import { countNoun } from './util.js'
 import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
@@ -37,8 +38,9 @@ const JEST_BLOCK_START = /^\s+● /;
 // jest's console section heading; the output under it is not a failure.
 const JEST_CONSOLE_HEADING = /^\s+● Console\s*$/;
 const GO_FAIL = /^--- FAIL:\s+(\S+)/;
-const CARGO_FAIL = /^test (\S+) \.\.\. FAILED/;
-const CARGO_SECTION = /^---- (\S+) (?:stdout|stderr) ----$/;
+const CARGO_FAIL = /^test (.+?)(?: - (?:should panic|compile fail|compile))? \.\.\. FAILED/;
+const CARGO_SECTION = /^---- (.+) (?:stdout|stderr) ----$/;
+const PYTEST_FAILING_ROW = /^(?:FAILED|ERROR|SUBFAILED)\b/;
 const CARGO_RESULT = /^test result:/;
 // Vitest prints each failure as ` FAIL  <file> > <test name>` under a `⎯ Failed Tests N ⎯` banner, with the assertion detail on the very next line. The leading space distinguishes it from Jest's column-0 `FAIL <file>` summary line.
 const VITEST_FAIL_HEADER = /^\s+FAIL\s+(.+?)\s*$/;
@@ -118,7 +120,7 @@ function extractPytest(lines: string[]): FailureResult {
     }
 
     if (inSummary) {
-      result.summaryLines.push(s);
+      if (PYTEST_FAILING_ROW.test(s)) result.summaryLines.push(s);
       continue;
     }
 
@@ -455,7 +457,7 @@ export function formatFailuresText(result: FailureResult): string {
 
 /** Format failures as JSON. */
 export function formatFailuresJson(result: FailureResult): string {
-  return displaySafeJson(
+  return redactReadJson(
     {
       runner: result.runner,
       count: getFailureCount(result),
@@ -475,13 +477,20 @@ export interface FailureDelta {
   stillFailing: string[];
 }
 
+/** A failure identity with secrets masked as the text form masks them. A masked name keeps a short digest of the original beside it, so two different secrets stay two failures in the delta while the secret itself is never stored; a name with nothing to mask is returned as it was. */
+export function maskSignature(name: string): string {
+  const masked = redactOrWithhold(name, false);
+  if (masked === name) return name;
+  return `${masked}#${createHash('sha256').update(name).digest('hex').slice(0, 12)}`;
+}
+
 /** Extract a stable per-failure identity list from a parsed result, for diffing across runs. Block names (pytest/jest/go/cargo) are the same test identity the extractors already isolate out of the runner's own failure headers (e.g. pytest's `___ test_foo ___` separator, Go's `--- FAIL: TestFoo`) -- none of them embed a source line number, so line-number drift between two runs of the same test never registers as "a different test". Falls back to summary lines when a runner has no block structure (pytest's FAILED-line fallback path, and the generic/unknown runner). Deduplicated, insertion order preserved. */
 export function failureSignatures(result: FailureResult): string[] {
   const raw =
     result.blocks.length > 0
       ? result.blocks.map((b) => b.name.trim())
       : result.summaryLines.map((s) => s.trim()).filter((s) => s !== '');
-  return Array.from(new Set(raw));
+  return Array.from(new Set(raw.map(maskSignature)));
 }
 
 /** Diff a previous failure-signature snapshot against the current run's signatures. `prevSignatures === null` means no baseline exists yet for this project/key (the first `--delta` invocation, or a wiped/corrupted state file). Rather than reporting an empty, uninformative delta, everything currently failing is reported as `newlyFailing` -- the first run still surfaces the full failure list (useful on its own), and the caller's output makes clear it's establishing a baseline rather than showing a real regression set. */
@@ -537,7 +546,7 @@ export function formatFailureDeltaText(delta: FailureDelta, runner: string): str
 
 /** Format a delta result as JSON. Mirrors formatFailureDeltaText's "still-failing is a count, not a dump" choice -- `stillFailingCount` only, not `stillFailing: string[]`, keeping the JSON and text shapes symmetric. */
 export function formatFailureDeltaJson(delta: FailureDelta, runner: string): string {
-  return displaySafeJson(
+  return redactReadJson(
     {
       runner,
       hasBaseline: delta.hasBaseline,

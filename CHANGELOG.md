@@ -125,6 +125,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `failures --json`, both `--delta` forms and the saved delta snapshot now mask secrets in test names and output the way the text form does, and two different masked names stay apart in the delta through a short digest kept beside the masked name, without storing the secret.
+- `failures` now counts Cargo doctest and should-panic failures, and counts only the FAILED, ERROR and SUBFAILED rows of the pytest summary, so skip rows and the final tally no longer inflate the count.
+- `logfold` now keeps a pip or cargo progress-shaped line that names a failure, and says how many progress lines it dropped (on stderr, or as `droppedLines` in `--json`); other progress lines are still dropped.
+- `blame --json` now reads a line that came from a renamed file, using `git blame --line-porcelain`, instead of returning it as a raw string.
+- `test-for` on a file with no indexed symbols now says there was nothing to match and names a search to run, instead of claiming no test references it.
 - A refusal of a disk-wide or home-directory walk, of a fetch of a cloud metadata address or a URL your fetch rules deny, and of a write that breaks a safety rule is now refused every time instead of being let through on the third identical call; refusals that only advise against a repeated read still give way as before.
 - A hint's file text is no longer rewritten by the command-safety check when a line in the file looks like a command; the same check still removes unsafe commands from the hint text outside the file text, even when a file line equals the closing tag.
 - The note about files that changed since an earlier session no longer lists files that were deleted, and it stops hashing files once it has reached its limit.
