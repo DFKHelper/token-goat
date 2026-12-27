@@ -71,6 +71,9 @@ function sasStatements(rawLines: readonly string[]): Statement[] {
           const m = DATALINES_RE.exec(t)
           if (m) {
             dataMode = m[1] === '4' ? 4 : 1
+            text = ''
+            raw = ''
+            start = 0
             break
           }
         }

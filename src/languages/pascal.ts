@@ -185,6 +185,24 @@ class PascalParser {
     }
   }
 
+  /** Advance past the `<...>` type parameters of a type name, which may hold `;` in a constraint list; stops before the `=` or a section word so a missing `>` never eats a later definition. */
+  private skipTypeParams(): void {
+    let depth = 0
+    while (this.p < this.toks.length) {
+      const t = this.toks[this.p]!
+      if (t.type === 'id' && SECTION_WORDS.has(t.upper) && t.upper !== 'CLASS' && t.upper !== 'CONSTRUCTOR') return
+      if (t.type === 'sym') {
+        if (t.text === '=') return
+        if (t.text === '<') depth++
+        else if (t.text === '>' && --depth === 0) {
+          this.p++
+          return
+        }
+      }
+      this.p++
+    }
+  }
+
   /** A dotted name with generic parameters removed: `TList<T>.Add` gives ['TList', 'Add']. */
   private dottedName(): string[] {
     const parts: string[] = []
@@ -295,7 +313,7 @@ class PascalParser {
         continue
       }
       this.p++
-      if (this.isSym('<')) this.skipGroup('<', '>')
+      if (this.isSym('<')) this.skipTypeParams()
       if (!this.isSym('=')) continue
       this.p++
       this.typeDefinition(t, parent, depth)

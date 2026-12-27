@@ -322,6 +322,28 @@ function stripPhpQuoteSpan(line: string, carried: '"' | "'" | null): { code: str
   return { code, open }
 }
 
+/** The text with every leading balanced `#[...]` attribute group removed; unchanged when a group is not closed on the line. */
+function stripPhpLeadingAttributes(text: string): string {
+  let rest = text
+  while (rest.startsWith('#[')) {
+    let depth = 0
+    let quote = ''
+    let end = -1
+    for (let i = 1; i < rest.length && end < 0; i++) {
+      const ch = rest[i]!
+      if (quote !== '') {
+        if (ch === '\\') i++
+        else if (ch === quote) quote = ''
+      } else if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '[') depth++
+      else if (ch === ']' && --depth === 0) end = i
+    }
+    if (end < 0) return text
+    rest = rest.slice(end + 1).trimStart()
+  }
+  return rest
+}
+
 export function extractPhp(
   content: string,
   filePath: string,
@@ -391,13 +413,17 @@ function extractPhpInternal(
     const { code: codeLine, inComment: nextInComment } = stripBlockCommentSpan(mlLine, inComment)
     inComment = nextInComment
     const line = codeLine.trimEnd()
+    const startedInQuote = openQuote !== null
     const quoted = stripPhpQuoteSpan(line, openQuote)
     openQuote = quoted.open
-    const stripped = line.trimStart()
+    let stripped = line.trimStart()
 
     // `#[` opens an attribute, not a comment (PHP 8.0). An attribute whose arguments run over several lines, `#[Assert\Length(` ... `)]` above a promoted parameter, has to stay in the parenthesis count below: skipping the opener as a comment while the closing `)]` line still counted left the depth one short, and the parameter after it read as a property again.
     const attrOpen = stripped.startsWith('#[')
     if (!stripped || stripped.startsWith('//') || (stripped.startsWith('#') && !attrOpen)) continue
+    // The declaration matchers below read `stripped`: a line that opens inside a quoted string is read from its blanked copy, so text in the string never looks like code, and an attribute written ahead of a declaration on the same line is dropped.
+    if (startedInQuote) stripped = quoted.code.trimStart()
+    else if (attrOpen) stripped = stripPhpLeadingAttributes(stripped)
 
     // Track brace depth. Apply the net delta (opens minus closes) before the pop check so a class's closing brace pops its context on the same line; checking before subtracting closes would leave the stale class on the stack and mis-parent the next top-level declaration. Brace-count on a string-stripped copy of the line so a literal brace inside a string literal is never counted as real nesting. On an attribute line the comment search starts past the `#[`, so the `#` that opens it is not taken for a comment marker.
     const commentFrom = attrOpen ? line.indexOf('#[') + 2 : 0

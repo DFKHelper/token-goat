@@ -18,7 +18,9 @@ const IGNORED_END_KEYWORDS: ReadonlySet<string> = new Set([
   'IF', 'CASE', 'LOOP', 'GENERATE', 'RECORD', 'PROCESS', 'BLOCK', 'FOR', 'COMPONENT', 'UNITS', 'PROTECTED',
 ])
 
-type FrameKind = 'entity' | 'architecture' | 'package' | 'package_body' | 'function' | 'procedure'
+type FrameKind = 'entity' | 'architecture' | 'package' | 'package_body' | 'function' | 'procedure' | 'operator'
+
+const NEW_AFTER_IS_RE = /\s+new\b/iy
 
 interface Frame {
   readonly index: number | undefined
@@ -128,7 +130,9 @@ function splitStatements(masked: string): Stmt[] {
       const word = masked.slice(wordStart, i)
       if (depth === 0 && word.length === 2 && /^is$/i.test(word)) {
         const headText = masked.slice(stmtStart, i)
-        if (HEADER_RE.test(headText)) {
+        // `package p is new lib.gen ...;` instantiates a generic and has no body or `end`, so that `is` ends no header.
+        NEW_AFTER_IS_RE.lastIndex = i
+        if (HEADER_RE.test(headText) && !NEW_AFTER_IS_RE.test(masked)) {
           stmts.push({ text: headText, startOffset: contentStart(stmtStart, headText), endOffset: i })
           stmtStart = i
         }
@@ -157,9 +161,9 @@ function headerFrame(text: string): { kind: FrameKind; name: string } | undefine
   m = PKG_RE.exec(text)
   if (m) return { kind: 'package', name: m[1]! }
   m = FUNC_RE.exec(text)
-  if (m && !m[1]!.startsWith('"')) return { kind: 'function', name: m[1]! }
+  if (m) return { kind: m[1]!.startsWith('"') ? 'operator' : 'function', name: m[1]! }
   m = PROC_RE.exec(text)
-  if (m && !m[1]!.startsWith('"')) return { kind: 'procedure', name: m[1]! }
+  if (m) return { kind: m[1]!.startsWith('"') ? 'operator' : 'procedure', name: m[1]! }
   return undefined
 }
 
@@ -186,6 +190,11 @@ export function extractVhdl(content: string, filePath: string): StatementAdapter
   for (const st of stmts) {
     // A header always ends at its `is`; a `;`-terminated subprogram declaration (a package prototype) has no body and opens no frame.
     const frame = /\bis$/i.test(st.text) ? headerFrame(st.text) : undefined
+    if (frame?.kind === 'operator') {
+      stack.push({ index: undefined, kind: frame.kind })
+      previous = lineOf(st.endOffset)
+      continue
+    }
     if (frame) {
       const index = spans.open(frame.name, frame.kind === 'package_body' ? 'package body' : frame.kind, lineOf(st.startOffset), owner())
       stack.push({ index, kind: frame.kind })
