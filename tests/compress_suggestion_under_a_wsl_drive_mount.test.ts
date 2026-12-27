@@ -32,7 +32,7 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual, statSync, default: { ...actual, statSync } }
 })
 
-const BIG = Array.from({ length: 100 }, (_, i) => `error[E0425]: cannot find value \`limit${i}\` in this scope`).join('\n')
+const BIG = Array.from({ length: 200 }, (_, i) => `error[E0425]: cannot find value \`limit${i}\` in this scope`).join('\n')
 const PIPED = 'cargo build 2>&1 | tail -n 400'
 
 beforeEach(() => {

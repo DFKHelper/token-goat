@@ -419,7 +419,8 @@ function cacheManifest(fullPath: string, entry: CachedManifestEntry): void {
 /** Read all session manifest JSON files for projectHash, skipping stale and corrupt entries. */
 export function readAllSessionManifests(
   projectHash: string,
-  maxAgeSecs: number = 3600
+  maxAgeSecs: number = 3600,
+  skipStem?: string
 ): Record<string, unknown>[] {
   const sessionsDir = path.join(dataDir(), 'projects', projectHash, 'sessions')
   if (!fs.existsSync(sessionsDir)) {
@@ -431,7 +432,8 @@ export function readAllSessionManifests(
 
   try {
     const files = fs.readdirSync(sessionsDir)
-    const jsonFiles = files.filter((file) => file.endsWith('.json'))
+    // A reader that asks for the others' manifests names its own stem (the writer's file name) so its own earlier reads are not reported back to it as another agent's.
+    const jsonFiles = files.filter((file) => file.endsWith('.json') && (skipStem === undefined || skipStem === '' || file !== skipStem + '.json'))
 
     const lastCleanup = lastCleanupTimeByProject.get(projectHash) ?? 0
     const shouldCleanup = now - lastCleanup > CLEANUP_THROTTLE_SECS

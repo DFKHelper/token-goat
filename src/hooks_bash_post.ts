@@ -216,11 +216,15 @@ function fenceRewriteWithinCap(spans: readonly FenceSpan[], originalBytes?: numb
 const CLIP_ID_TOKEN = '@@TG_RECALL_ID@@'
 const CLIP_RECALL_NOTE = '\n[token-goat: rewrite clipped to the harness delivery cap; the full current output is stored as ' + CLIP_ID_TOKEN + ' -- recall it with `token-goat bash-output ' + CLIP_ID_TOKEN + ' --full`]'
 
+const CLIP_UNSTORED_NOTE = '\n[token-goat: rewrite clipped to the harness delivery cap]'
+
 /** Store the full current output and name its id in a clipped rewrite's note. Not booked as served: only the lines the rewrite carries were sent. */
 async function fillClipRecall(text: string, cmd: string, output: string, exitCode: number | null, runDir: string | null): Promise<string> {
   if (!text.includes(CLIP_ID_TOKEN)) return text
   const id = await storeBashOutput(cmd, output, exitCode ?? 0, runDir)
-  return text.split(CLIP_ID_TOKEN).join(id ?? 'the-rerun-of-this-command')
+  // Not stored: no id exists to recall, so the note says only that the output was clipped.
+  if (id === null) return text.split(CLIP_RECALL_NOTE).join(CLIP_UNSTORED_NOTE)
+  return text.split(CLIP_ID_TOKEN).join(id)
 }
 
 async function maybeCollapseIdenticalRead(

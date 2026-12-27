@@ -92,7 +92,7 @@ import { dataDir, INLINE_SYMBOL_MAX_BYTES } from './constants.js'
 import { detectLanguage } from './parser_types.js'
 import { languageHasFlag } from './language_specs.js'
 import { fileIdentity } from './handle_stat.js'
-import { hasImageProbe, hasImageRefusal, imageProbeLedgerAcceptsWrites, recordImageRefusal } from './session_store.js'
+import { hasImageProbe, hasImageRefusal, imageProbeLedgerAcceptsWrites, recordImageRefusal, sessionFileStem } from './session_store.js'
 
 /** True when `basename` is a tsconfig or jsconfig file. */
 function isTsConfigFile(basename: string): boolean {
@@ -583,13 +583,14 @@ function scanCrossSessionManifests(
   projectHash: string,
   filePath: string,
   ttlSecs: number,
+  ownStem: string,
 ): boolean {
   try {
     const relPath = relPathWithinRoot(projectRoot, filePath)
     if (relPath === null) return false
     // Case-insensitive filesystems (Windows, macOS): rel_path is stored case-preserved by writeSessionManifest/readAllSessionManifests, so a sibling session that read the same physical file under a different literal casing (e.g. "Worker.ts" vs "worker.ts") must still fold-match here -- foldPath (util.ts) is already used elsewhere in this file (see isNodeModulesPath above).
     const foldedRelPath = foldPath(relPath)
-    const manifests = readAllSessionManifests(projectHash, ttlSecs)
+    const manifests = readAllSessionManifests(projectHash, ttlSecs, ownStem)
 
     for (const data of manifests) {
       const files = data['files']
@@ -1433,7 +1434,7 @@ function preReadHandlerInner(event: HookEvent, deferred: PreReadDeferred): HookO
 
       if (relPathWithinRoot(project.root, normalized) !== null) {
         const ttlSecs = config.hints.cross_session_read_dedup_ttl_secs
-        if (scanCrossSessionManifests(project.root, project.hash, normalized, ttlSecs)) {
+        if (scanCrossSessionManifests(project.root, project.hash, normalized, ttlSecs, sessionFileStem(sessionStateKey(event)))) {
           const slice = hintTarget(normalized, sliceForPath(normalized))
           const narrowCommand = slice.real
             ? sliceCommand(shown, slice)
