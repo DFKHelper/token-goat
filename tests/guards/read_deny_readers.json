@@ -300,9 +300,9 @@
     "reason": "count only: quick_check and bounded smoke probes check the own index database, never content"
   },
   "db_write_marks.ts": {
-    "reads": 3,
+    "reads": 4,
     "accessors": 0,
-    "reason": "own state: the write-mark files and the lock-holders log in the token-goat data directory, never project files"
+    "reason": "own state: the write-mark files and the lock-holders log in the token-goat data directory, never project files; keepNewestHalf's tail read serves lock-holders.log, stats-write-failed.log and worker-errors.log, all under that directory"
   },
   "dep_docs.ts": {
     "reads": 2,
@@ -800,7 +800,7 @@
     "reason": "guarded at sqlite_query.ts:openReadonlySqlite: every schema, table and query opens through it"
   },
   "stats.ts": {
-    "reads": 5,
+    "reads": 3,
     "accessors": 0,
     "reason": "no source path: reads only its own marker, stat and stats files and the stats database"
   },

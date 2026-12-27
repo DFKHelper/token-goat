@@ -334,6 +334,8 @@ function decode(buf: Buffer | string | null | undefined): string {
 
 /** Ms the output pipes may stay open after the shell exits before a process still holding them is ended. */
 export const PIPE_DRAIN_GRACE_MS = 1000
+/** Loop turns the drain grace waits for more data before it ends the pipes anyway. */
+const PIPE_DRAIN_EXTRA_TURNS = 8
 
 /** Run *command* with output capture, apply *filter*, print the compressed view. `argv` is the dispatch argv the filter was selected from (see {@link resolveFilter}), NOT re-derived here. */
 async function wrapAndCompress(
@@ -382,18 +384,30 @@ async function wrapAndCompress(
   let drainTimer: ReturnType<typeof setTimeout> | undefined
   let heldPipesEnded = false
   let heldEnd: KillResult = { ok: true }
+  let dataEvents = 0
+  let closed = false
   child.once('exit', () => {
     if (timedOut) return
     drainTimer = setTimeout(() => {
-      heldPipesEnded = true
-      heldEnd = endTree()
-      child.stdout?.destroy()
-      child.stderr?.destroy()
+      // Timers run before the loop reads the pipes, so after a stalled loop the output is still unread: end the pipes from a check phase that brought no more data, within a bounded number of turns so a descendant that writes forever cannot keep the run alive.
+      const endAfterQuietTurn = (turnsLeft: number): void => {
+        const seen = dataEvents
+        setImmediate(() => {
+          if (closed) return
+          if (dataEvents !== seen && turnsLeft > 0) return endAfterQuietTurn(turnsLeft - 1)
+          heldPipesEnded = true
+          heldEnd = endTree()
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+        })
+      }
+      endAfterQuietTurn(PIPE_DRAIN_EXTRA_TURNS)
     }, PIPE_DRAIN_GRACE_MS)
   })
 
   const onData = (sink: CaptureSink) => (chunk: Buffer): void => {
     heartbeat.onOutput()
+    dataEvents++
     sink.push(chunk)
     if (sink.overflowed) {
       overflowed = true
@@ -412,6 +426,7 @@ async function wrapAndCompress(
     })
     child.on('close', (code, signal) => resolve({ code, signal }))
   })
+  closed = true
   heartbeat.stop()
   clearTimeout(timeoutHandle)
   clearTimeout(drainTimer)

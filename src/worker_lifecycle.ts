@@ -7,7 +7,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { dataDir } from './constants.js'
-import { liveWriteMarks } from './db_write_marks.js'
+import { keepNewestHalf, liveWriteMarks } from './db_write_marks.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
 import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
@@ -215,14 +215,14 @@ function logSize(logPath: string): number {
   return fs.statSync(logPath, { throwIfNoEntry: false })?.size ?? 0
 }
 
-/** Rotate to one marker line when `incomingBytes` more would pass the cap; the sweep passes none. */
+const ROTATED_LINE = / worker-errors\.log rotated \(exceeded /
+
+/** Keep the newest half of the log behind one marker line when `incomingBytes` more would pass the cap; the sweep passes none. */
 export function rotateWorkerErrorLog(logPath: string, incomingBytes = 0): void {
   if (logSize(logPath) + incomingBytes <= WORKER_ERROR_LOG_MAX_BYTES) return
   errorLogFolds.delete(logPath)
-  fs.writeFileSync(
-    logPath,
-    `${new Date().toISOString()} worker-errors.log rotated (exceeded ${WORKER_ERROR_LOG_MAX_BYTES} bytes)\n`,
-  )
+  const marker = `${new Date().toISOString()} worker-errors.log rotated (exceeded ${WORKER_ERROR_LOG_MAX_BYTES} bytes)\n`
+  keepNewestHalf(logPath, WORKER_ERROR_LOG_MAX_BYTES, marker, '', (l) => ROTATED_LINE.test(l))
 }
 
 /** Clip an entry to half the cap on a UTF-8 boundary, so a rotation leaves room for it. */

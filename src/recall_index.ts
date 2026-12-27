@@ -225,7 +225,7 @@ export function likeSearchForTesting(query: string, type?: RecallCacheType, limi
   return likeSearch(query, type, limit)
 }
 
-/** Browse the cross-cache recall index with no query: every cached entry, newest first, optionally narrowed to one cache type. This is the browse counterpart to {@link searchRecall}, and it exists for the same reason `recall` does at all -- an agent that doesn't know which cache type holds a result shouldn't have to run `bash-history`, `web-history`, and `mcp-history` in turn. Snippets are built with an empty query, which {@link buildSnippet} renders as a leading extract. Fail-soft like the rest of this module: any query-time failure yields no rows rather than surfacing an error for a best-effort lookup. */
+/** Browse the cross-cache recall index with no query: every cached entry, newest first, optionally narrowed to one cache type. This is the browse counterpart to {@link searchRecall}, and it exists for the same reason `recall` does at all -- an agent that doesn't know which cache type holds a result shouldn't have to run `bash-history`, `web-history`, and `mcp-history` in turn. Snippets are built with an empty query, which {@link buildSnippet} renders as a leading extract. A missing table or no database yields no rows; any other database error is raised. */
 export function listRecentRecall(opts: RecallSearchOptions = {}): RecallHit[] {
   const limit = opts.limit ?? RECALL_DEFAULT_LIMIT
   const columns = `SELECT entry_id AS id, cache_type AS cacheType, label, content, stored_at AS storedAt FROM cache_recall`
@@ -237,12 +237,13 @@ export function listRecentRecall(opts: RecallSearchOptions = {}): RecallHit[] {
         : db.prepare(`${columns} ORDER BY stored_at DESC LIMIT ?`).all(limit)
     ) as Array<{ id: string; cacheType: string; label: string | null; content: string | null; storedAt: number | null }>
     return mapRowsToHits(rows, '')
-  } catch {
-    return []
+  } catch (err) {
+    if (isBenignRecallError(err)) return []
+    throw err
   }
 }
 
-/** Search the cross-cache recall index. Empty/whitespace-only `query` returns no hits (never throws, never returns every entry) -- {@link listRecentRecall} is the deliberate "list all" entry point, so that a caller asking to *search* for nothing never silently receives everything. */
+/** Search the cross-cache recall index. Empty/whitespace-only `query` returns no hits (never returns every entry); a database error other than a missing table or a search-syntax one is raised -- {@link listRecentRecall} is the deliberate "list all" entry point, so that a caller asking to *search* for nothing never silently receives everything. */
 export function searchRecall(query: string, opts: RecallSearchOptions = {}): RecallHit[] {
   const limit = opts.limit ?? RECALL_DEFAULT_LIMIT
   if (query.trim() === '') return []
@@ -251,12 +252,20 @@ export function searchRecall(query: string, opts: RecallSearchOptions = {}): Rec
       return ftsSearch(query, opts.type, limit)
     }
     return likeSearch(query, opts.type, limit)
-  } catch {
-    // A MATCH-syntax edge case toFtsMatchExpr's quoting didn't anticipate, or any other query-time failure: degrade to the substring fallback rather than surfacing an error for what is fundamentally a best-effort recall lookup.
+  } catch (err) {
+    // A MATCH-syntax edge case toFtsMatchExpr's quoting didn't anticipate degrades to the substring fallback; any other database error reaches the caller, which says so instead of claiming the cache holds nothing.
+    if (!isBenignRecallError(err)) throw err
     try {
       return likeSearch(query, opts.type, limit)
-    } catch {
-      return []
+    } catch (fallbackErr) {
+      if (isBenignRecallError(fallbackErr)) return []
+      throw fallbackErr
     }
   }
+}
+
+/** A missing table, FTS5 module or column, or a MATCH expression SQLite rejects: an empty answer. Same set as searchSymbolsFts. */
+function isBenignRecallError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /no such table|no such module|no such column|fts5: syntax error|malformed MATCH|unterminated string|syntax error/i.test(message)
 }

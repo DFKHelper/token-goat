@@ -6,7 +6,7 @@ import type { SqliteDatabase } from './sqlite_driver.js'
 import Database from './sqlite_driver.js'
 import { closeTelemetryDb } from './db.js'
 import { getDb, getTelemetryDb, isReadOnlyDb, SHORT_WRITE_BUSY_TIMEOUT_MS, withHookDbWaits, writeMarkDirFor } from './db.js'
-import { isLockContention, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
+import { isLockContention, keepNewestHalf, recordLockHolders, withDbWriteMark } from './db_write_marks.js'
 import type { LockHolderSummary } from './db_write_marks.js'
 import { dataDir, dataDirForHome } from './constants.js'
 import { VERSION } from './version.js'
@@ -14,7 +14,7 @@ import type { ContentClass } from './token_estimate.js'
 import { creditDivisor } from './token_estimate.js'
 import { registerReset } from './reset.js'
 import { getHarnessName } from './bridges/registry.js'
-import { atomicWriteText, countNoun, ensureDirSync, extractErrorMessage } from './util.js'
+import { countNoun, ensureDirSync, extractErrorMessage } from './util.js'
 import { displaySafeText } from './paths.js'
 import { RESIDENT_TAIL_MAX_BYTES } from './resident_context.js'
 import { hideErrorText, redactSecrets } from './secret_redact.js'
@@ -898,24 +898,8 @@ function recordStatWriteFailure(kind: string, err: unknown, dir: string = dataDi
     }
     // Past the window readStatsWriteFailures reads: rewrite the log to a dropped-lines marker, its newest whole lines and this entry, so it never grows without bound, the newest record survives, and the reader still knows its count is a floor.
     const marker = `${new Date().toISOString()} recordStat write failed for kind=${STATS_LOG_TRIMMED_KIND}: earlier lines were dropped to keep this log under ${RESIDENT_TAIL_MAX_BYTES} bytes\n`
-    const start = Math.max(0, size - Math.max(0, RESIDENT_TAIL_MAX_BYTES - entryBytes - Buffer.byteLength(marker)))
-    const buf = Buffer.alloc(size - start)
-    const fd = fs.openSync(logPath, 'r')
-    let read: number
-    try {
-      read = fs.readSync(fd, buf, 0, buf.length, start)
-    } finally {
-      fs.closeSync(fd)
-    }
-    let tail = buf.subarray(0, read)
-    // A window that starts mid-file starts mid-line: drop that fragment so every kept line is whole.
-    if (start > 0) {
-      const firstBreak = tail.indexOf(0x0a)
-      tail = firstBreak === -1 ? tail.subarray(tail.length) : tail.subarray(firstBreak + 1)
-    }
-    // A marker an earlier rewrite left inside the kept tail is dropped, so the file never carries two.
-    const kept = tail.toString('utf8').split('\n').filter((l) => l.length > 0 && !STATS_LOG_TRIMMED_LINE.test(l))
-    atomicWriteText(logPath, marker + kept.map((l) => `${l}\n`).join('') + entry)
+    // Keeps the newest half, and drops a marker an earlier rewrite left, so the file never carries two.
+    keepNewestHalf(logPath, RESIDENT_TAIL_MAX_BYTES, marker, entry, (l) => STATS_LOG_TRIMMED_LINE.test(l))
   } catch {
     // Best-effort out-of-band sink -- if even this fails, there is nowhere else for it to go.
   }

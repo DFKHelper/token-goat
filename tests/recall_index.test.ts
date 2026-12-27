@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 
 // bm25() ranking is computed from corpus-wide statistics (avgdl, total row count), not just the rows a query's MATCH filter returns -- a nonce-prefixed id is enough to keep two test files' rows from ever matching the same query, but NOT enough to keep another file's row *count* from shifting a ranking-order assertion's relative scores. Files sharing this worker's process can run interleaved (see tests/setup/reset-hint-stats.ts's doc comment for the same class of bug in hint_stats), so a nonce alone isn't reliable for the ranking test below. This mock is hoisted, so it must be self-contained (no top-level variables referenced before their own declaration) -- mirrors the same pattern in tests/hooks_bash.test.ts's configPath() mock.
 //
@@ -27,6 +27,7 @@ import {
   indexRecallEntry,
   isRecallCacheType,
   searchRecall,
+  listRecentRecall,
   resetRecallFtsCacheForTesting,
   clearRecallEntriesForTesting,
   likeSearchForTesting,
@@ -78,6 +79,42 @@ describe('searchRecall — empty index / empty query', () => {
   it('returns no hits for an empty or whitespace-only query', () => {
     expect(searchRecall('')).toEqual([])
     expect(searchRecall('   ')).toEqual([])
+  })
+})
+
+describe('searchRecall and listRecentRecall — a database error is not an empty answer', () => {
+  const garbage = (): string => globalDbPath()
+  function withDatabaseFile(content: string | null, body: () => void): void {
+    clearModuleCaches()
+    resetRecallFtsCacheForTesting()
+    for (const suffix of ['', '-wal', '-shm']) rmSync(garbage() + suffix, { force: true })
+    if (content !== null) writeFileSync(garbage(), content)
+    try {
+      body()
+    } finally {
+      clearModuleCaches()
+      resetRecallFtsCacheForTesting()
+      for (const suffix of ['', '-wal', '-shm']) rmSync(garbage() + suffix, { force: true })
+    }
+  }
+
+  it('raises when the file is not a database, for a search and for a listing', () => {
+    withDatabaseFile('this is not a sqlite database '.repeat(200), () => {
+      expect(() => searchRecall('anything')).toThrow()
+      expect(() => listRecentRecall()).toThrow()
+    })
+  })
+
+  it('answers empty when there is no database at all', () => {
+    withDatabaseFile(null, () => {
+      expect(searchRecall('anything')).toEqual([])
+      expect(listRecentRecall()).toEqual([])
+    })
+  })
+
+  it('still answers empty for a query the search syntax rejects', () => {
+    expect(searchRecall('"unterminated')).toEqual([])
+    expect(searchRecall('AND OR NOT (')).toEqual([])
   })
 })
 

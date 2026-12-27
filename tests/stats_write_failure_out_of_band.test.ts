@@ -158,6 +158,16 @@ describe('the write-failure log stays within the window readStatsWriteFailures r
     for (const line of lines) expect(line, 'a trim must cut on a line boundary').toMatch(/^\d{4}-\d{2}-\d{2}T\S+ recordStat write failed for kind=\S+: /)
   })
 
+  it('a trim keeps the newest half of the bound, so the next failures do not rewrite the file again', () => {
+    seedLog(_testDataDir, RESIDENT_TAIL_MAX_BYTES + 4096)
+
+    failOnce('newest_kind')
+
+    const size = fs.statSync(statsLogPath(_testDataDir)).size
+    expect(size).toBeLessThanOrEqual(RESIDENT_TAIL_MAX_BYTES / 2)
+    expect(size).toBeGreaterThan(RESIDENT_TAIL_MAX_BYTES / 2 - 4096)
+  })
+
   // The rewrite leaves a log under the bound, so the reader's own window no longer shows that lines were dropped: the count and its "at least" label must survive the rewrite, or a trimmed log prints as an exact total.
   it('a log rewritten to fit the bound still reads as a floor, and says "at least"', () => {
     seedLog(_testDataDir, RESIDENT_TAIL_MAX_BYTES + 4096)
