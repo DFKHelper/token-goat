@@ -600,7 +600,13 @@ export function redactSerializedJson(
   // A member whose string is a JSON document is redacted as that document once here, and the loop below reuses the result.
   const embeddedOf = members.map((found) => {
     const literal = found[3] ?? found[5]
-    return literal === undefined ? undefined : redactEmbeddedJson(literal, config, depth)
+    if (literal === undefined) return undefined
+    // A secret key holding JSON text hides all of it, since nothing inside has to name a secret.
+    if (found[3] !== undefined && found[1] !== undefined && EMBEDDED_JSON_LITERAL.test(found[3])) {
+      const keyName = found[1].slice(1, -1).replace(JSON_ESCAPE, decodeEscape)
+      if (namesSecretContainer(keyName) || SECRET_KEY_END.test(keyName)) return { text: '[REDACTED:generic_secret_assignment]', count: 1 }
+    }
+    return redactEmbeddedJson(literal, config, depth)
   })
   const scoped = members.some((found, index) => opensSecretContainer(json, found) || (embeddedOf[index]?.count ?? 0) > 0)
   if (joined.count === 0 && !flagPrecedes && !scoped && config.redaction.custom_patterns.length === 0) return { text: json, count: 0 }

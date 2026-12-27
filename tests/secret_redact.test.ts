@@ -824,6 +824,19 @@ describe('redactSerializedJson', () => {
     expect(redactSerializedJson('{"password":["a\\"hunter2"]}').text).not.toContain('hunter2')
   })
 
+  // HAND-DERIVED: a secret key whose value is JSON text is hidden whole, since nothing inside it has to name a secret; an ordinary key holding JSON text is still searched inside and keeps its other members.
+  it('hides JSON text held by a secret key whole, and still searches inside JSON text held by an ordinary key', () => {
+    for (const key of ['credentials', 'secrets', 'api_keys', 'authToken']) {
+      const hidden = redactSerializedJson(JSON.stringify({ [key]: JSON.stringify({ note: 'hunter2zzzz', password: 'abcdefgh1234' }), mode: 'fast' }))
+      expect(hidden.text).not.toContain('hunter2zzzz')
+      expect(hidden.text).toContain('"mode":"fast"')
+      expect(hidden.count).toBeGreaterThan(0)
+    }
+    const inner = redactSerializedJson(JSON.stringify({ payload: JSON.stringify({ password: 'hunter2zzzz', keep: 'visible' }) }))
+    expect(inner.text).not.toContain('hunter2zzzz')
+    expect(inner.text).toContain('visible')
+  })
+
   // HAND-DERIVED: whitespace and line breaks between the key's colon and its bracket or brace still open the container.
   it('opens a secret container across whitespace and a line break after the colon', () => {
     expect(redactSerializedJson('{"password":\n  [ "hunter2" ]}').text).not.toContain('hunter2')

@@ -1546,7 +1546,8 @@ export function extractTgSurgicalRead(
     rawSpec = specMatch?.[1] ?? specMatch?.[2] ?? specMatch?.[3] ?? null
     // `read <file> <symbol-or-range>` is a different question from the file alone, so the second word joins the key; a flag is not part of it.
     if (sub === 'read' && rawSpec !== null) {
-      const positional = splitCommandWords(rest).filter((word) => !word.startsWith('-'))
+      // A glued stderr-only redirect (`2>&1`, `2>/dev/null`, `2>$null`) is no second operand: counting it keyed the read as a symbol named after the redirect.
+      const positional = splitCommandWords(rest).filter((word) => !word.startsWith('-') && !/^2>(?:&1|\/dev\/null|\$null)$/.test(word))
       if (positional.length === 2 && !positional[0]!.includes('::') && !positional[1]!.includes('::')) rawSpec = `${positional[0]}::${positional[1]}`
     }
   }
