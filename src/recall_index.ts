@@ -43,7 +43,7 @@ function blobStillExists(cacheType: RecallCacheType, id: string): boolean {
   }
 }
 
-const VALID_TYPES: readonly RecallCacheType[] = ['bash', 'web', 'mcp']
+const VALID_TYPES = Object.keys(RECALL_COMMAND) as RecallCacheType[]
 
 /** Rows returned when a caller passes no explicit limit. Exported because the command layer must compute the same effective limit to run its "are there more" probe. A second copy of this number in cli_recall.ts would disagree silently the moment either moved, and the symptom would be a listing that under- or over-reports a remainder rather than anything that fails loudly. */
 export const RECALL_DEFAULT_LIMIT = 10
@@ -77,7 +77,9 @@ export function pruneCacheRecallRows(maxAgeMs: number = DEFAULT_MAX_AGE_MS): voi
   try {
     const db = getDb(globalDbPath())
     const cutoff = Date.now() - maxAgeMs
-    db.prepare(`DELETE FROM cache_recall WHERE stored_at < ?`).run(cutoff)
+    // Naming the types lets idx_cache_recall_type_stored serve the delete; the list is the keys of RECALL_COMMAND, so a new type joins it.
+    const marks = VALID_TYPES.map(() => '?').join(', ')
+    db.prepare(`DELETE FROM cache_recall WHERE cache_type IN (${marks}) AND stored_at < ?`).run(...VALID_TYPES, cutoff)
   } catch {
     // Fail-soft: see doc comment above.
   }

@@ -390,8 +390,10 @@ export async function runDoctorRepair(opts?: {
         const outcome = await upgrade.performUpgrade()
         // Without npm, performUpgrade returns before its own retirement, so the repair below retires instead.
         if (outcome.ok === false && outcome.noNpm === true) upgradeRan = false
-        if (outcome.ok) repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
-        else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
+        if (outcome.ok) {
+          repairs.push(`Upgraded token-goat v${update.current} -> v${update.latest}`)
+          if (outcome.repairUnfinished === true) errors.push(`The upgrade to v${update.latest} installed, but its repair did not finish. Run \`token-goat doctor --repair\` to finish.`)
+        } else errors.push(`Upgrade to v${update.latest} failed: ${outcome.message}`)
       }
     } catch (e) {
       errors.push(`Upgrade check failed: ${e instanceof Error ? e.message : String(e)}`)

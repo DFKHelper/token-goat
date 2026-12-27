@@ -406,7 +406,7 @@ export function upgradeClosingLine(outcome: { ok: true; repairUnfinished?: true 
   return '[✓] token-goat successfully updated.'
 }
 
-export type UpgradeOutcome = { ok: true; repairUnfinished?: true } |{ ok: false; message: string; noNpm?: true }
+export type UpgradeOutcome = { ok: true; repairUnfinished?: true } | { ok: false; message: string; noNpm?: true }
 
 const MANUAL_INSTALL = 'npm install -g token-goat@latest'
 

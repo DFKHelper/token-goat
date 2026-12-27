@@ -323,6 +323,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- Storing a cached command, web or MCP output no longer reads the whole recall table to expire old rows; the expiry names the three cache types so the type-and-age index serves it, and rows of those three types still expire after the same 24 hours.
+- `doctor --repair` now reports an error that names `token-goat doctor --repair` when the upgrade it ran installed the new version but its own repair did not finish; it used to show only the upgrade line.
 - A repair that cannot move a damaged database's write-ahead or shared-memory file now puts the files it already moved back, and when that fails too the message names where they lie; the database is no longer left half moved.
 - `token-goat upgrade` and `doctor --repair` now answer that the upgrade failed, with `token-goat install` as the command to run, when the new copy could not be found to sync the hooks from; they used to say it worked.
 - A stable release is now offered as an update to a prerelease build with the same numbers; the version comparison the host gate reads is unchanged.

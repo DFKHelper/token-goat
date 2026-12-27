@@ -205,6 +205,41 @@ describe('pruneCacheRecallRows — row expiry shares the blob TTL constant', () 
     pruneCacheRecallRows()
     expect(searchRecall(`keep-content-token-${n}`).length).toBe(1)
   })
+
+  // HAND-DERIVED: the index idx_cache_recall_type_stored(cache_type, stored_at) from src/db.ts serves a DELETE only when it names cache_type.
+  it('runs a statement an index serves, so a write does not read the whole table', () => {
+    const db = getDb(globalDbPath())
+    const prepare = db.prepare.bind(db)
+    const seen: string[] = []
+    const spy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
+      seen.push(sql)
+      return prepare(sql)
+    }) as typeof db.prepare)
+    try {
+      pruneCacheRecallRows()
+    } finally {
+      spy.mockRestore()
+    }
+    const del = seen.find((s) => /DELETE FROM cache_recall\b/.test(s))
+    expect(del).toBeDefined()
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${del}`).all(...Array.from({ length: (del?.match(/\?/g) ?? []).length }, () => 0)) as { detail: string }[]
+    const text = plan.map((p) => p.detail).join(' | ')
+    expect(text).toContain('idx_cache_recall_type_stored')
+    expect(text).not.toMatch(/SCAN cache_recall(?! USING)/)
+  })
+
+  it('still removes old rows of all three types and keeps new ones', () => {
+    const n = nonce()
+    for (const t of ['bash', 'web', 'mcp'] as const) {
+      indexRecallEntry(t, `old-${t}-${n}`, `l ${n}`, `oldtok-${t}-${n}`, Date.now() - DEFAULT_MAX_AGE_MS - 1000)
+      indexRecallEntry(t, `new-${t}-${n}`, `l ${n}`, `newtok-${t}-${n}`, Date.now())
+    }
+    pruneCacheRecallRows()
+    for (const t of ['bash', 'web', 'mcp'] as const) {
+      expect(searchRecall(`oldtok-${t}-${n}`)).toEqual([])
+      expect(searchRecall(`newtok-${t}-${n}`).length).toBe(1)
+    }
+  })
 })
 
 describe('likeSearch (LIKE fallback) — literal backslash in the query', () => {
