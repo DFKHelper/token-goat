@@ -127,10 +127,6 @@ export class CpuSaturationGuard {
     this.lastCpuMs = clock.cpuMs()
   }
 
-  get shouldRetire(): boolean {
-    return this.retired
-  }
-
   sample(): CpuSaturationSample {
     const wallMs = this.clock.wallMs()
     const cpuMs = this.clock.cpuMs()

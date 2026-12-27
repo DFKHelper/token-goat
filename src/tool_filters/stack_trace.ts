@@ -1,6 +1,8 @@
+import { DEPENDENCY_DIR_PATTERN } from '../path_containment.js'
+
 const STACK_FRAME_PREFIX_RE = /^\s*(?:at\s+|❯\s+|File\s+["'])/
-const EXTERNAL_FRAME_RE =
-  /(?:node_modules[\\/]|node:internal[\\/]|site-packages[\\/]|dist-packages[\\/]|System\.)/i
+// The dependency directories are the shared list; `node:internal` and `System.` are not directories, so they stay here.
+const EXTERNAL_FRAME_RE = new RegExp(String.raw`(?:${DEPENDENCY_DIR_PATTERN}[\\/]|node:internal[\\/]|System\.)`, 'i')
 
 export function isExternalStackTraceFrame(line: string): boolean {
   return STACK_FRAME_PREFIX_RE.test(line) && EXTERNAL_FRAME_RE.test(line)

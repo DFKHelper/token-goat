@@ -15,30 +15,10 @@ import {
   packVec,
 } from './embeddings.js'
 import { ownProjectScope } from './nested_worktrees.js'
+import { GENERATED_OUTPUT_DIRS } from './path_containment.js'
 
-// Path-segment fragments that mark generated/build/vendored output.
-const _GENERATED_PATH_SEGMENTS = new Set([
-  'node_modules',
-  'dist',
-  'build',
-  '__pycache__',
-  '.next',
-  '.nuxt',
-  '.turbo',
-  '.cache',
-  'coverage',
-  'out',
-  'target',
-  'vendor',
-  '.venv',
-  'venv',
-  '.tox',
-  'site-packages',
-  'bower_components',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-])
+// Path-segment fragments that mark generated/build/vendored output. The shared generated-output names plus the cache and vendor trees only the ranking penalises.
+const _GENERATED_PATH_SEGMENTS = new Set([...GENERATED_OUTPUT_DIRS, '.turbo', '.cache', 'vendor', '.tox', 'bower_components'])
 
 // Distance penalty added to generated/build path hits.
 const _GENERATED_PATH_PENALTY = 0.5

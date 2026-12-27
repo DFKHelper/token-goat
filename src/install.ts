@@ -774,6 +774,7 @@ export function findStrayClaudeMdBlocks(searchRoot?: string): string[] {
   const found: string[] = []
   if (!fs.existsSync(root)) return found
 
+  // Own list on purpose: this walks the user's own Claude config tree for stray markdown, where only the two trees that can hold a copy of a block are pruned, not project build output.
   const SKIP_DIRS = new Set(['node_modules', '.git'])
   const MAX_DEPTH = 6
 

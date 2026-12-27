@@ -20,11 +20,6 @@ export function indexedFileList(rootDir: string): IndexedFile[] {
   return out
 }
 
-/** Every indexed file of this project outside the ignored trees, as the absolute paths the index stores. */
-export function indexedProjectFiles(rootDir: string): string[] {
-  return indexedFileList(rootDir).map((file) => file.filePath)
-}
-
 /** The files of `list` whose basename is `name` ("config.ts"), or whose extensionless stem is `name` ("config"), sorted and deduplicated. */
 export function filesNamed(list: readonly IndexedFile[], name: string): string[] {
   const want = foldPath(name)

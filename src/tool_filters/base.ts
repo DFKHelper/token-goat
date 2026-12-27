@@ -112,11 +112,6 @@ export class CompressedOutput {
     return byteLength(compressionMarker(this.filterName, this.percentSaved))
   }
 
-  /** Net savings after subtracting the marker's own byte cost — the true benefit of shipping the rewrite instead of the untouched original. */
-  get netSavingsBytes(): number {
-    return this.bytesSaved - this.markerBytes
-  }
-
   /** Single definition of "is this rewrite worth shipping". `minNetSavingsBytes` is the configured floor (`bash_compress.min_net_savings_bytes`) below which a rewrite is considered too trivial to justify destabilising the bytes (breaks provider prefix caching) for — every consumer that chooses between the compressed body and the original output must go through this, not re-derive its own `bytesSaved > 0` check. */
   worthApplying(minNetSavingsBytes: number): boolean {
     return isRewriteWorthwhile({

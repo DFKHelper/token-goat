@@ -51,6 +51,7 @@ const NOISE_BASENAMES = new Set([
   'coverage.xml', '.coverage', 'lcov.info',
 ])
 
+// Own list on purpose: this asks "is a touched file session noise in the manifest", so it adds temp and snapshot trees (/tmp/, /appdata/, /__snapshots__/, .egg-info/) that no index walk or trace reader skips.
 const NOISE_SEGMENTS = [
   '/__pycache__/', '/.git/', '/node_modules/', '/.venv/', '/venv/',
   '/dist/', '/build/', '/.mypy_cache/', '/.pytest_cache/', '/.ruff_cache/',
@@ -219,11 +220,7 @@ export function getContextPressure(cache?: SessionCacheObject, transcriptPath?: 
   }
 }
 
-/**
- * Give the PreCompact summarizer pressure-tiered rules for rolling context cleanup.
- * The recovery channel is intentionally excluded: it runs after the summary is written
- * and carries declarative metadata, not instructions.
- */
+/** Give the PreCompact summarizer pressure-tiered rules for rolling context cleanup. The recovery channel is intentionally excluded: it runs after the summary is written and carries declarative metadata, not instructions. */
 export function getRollingCompactionDirective(pressure: ContextPressure): string {
   const ttlHours = DEFAULT_MAX_AGE_MS / (60 * 60 * 1000)
   const ttl = Number.isInteger(ttlHours) ? `${ttlHours}h` : `${ttlHours.toFixed(1)}h`

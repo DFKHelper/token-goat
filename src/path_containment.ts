@@ -18,7 +18,20 @@ export function foldPath(p: string): string {
   return isCaseInsensitiveFs() ? foldCase(p) : p;
 }
 
+/** Directories that hold third-party code, as path text: the one list a trace reader asks "is this frame a dependency" with (text_trace.ts for a path, tool_filters/stack_trace.ts for a frame line). `vendor/bundle` is the Bundler install directory; a bare `vendor` is a project's own folder in many languages and is not listed. */
+export const DEPENDENCY_DIR_NAMES: readonly string[] = ['node_modules', '.venv', '.tox', 'site-packages', 'dist-packages', 'vendor/bundle'];
+
+/** {@link DEPENDENCY_DIR_NAMES} as a regex alternation, `/` standing for either separator, for a caller to put its own boundaries around. */
+export const DEPENDENCY_DIR_PATTERN: string = `(?:${DEPENDENCY_DIR_NAMES.map((n) => n.replace(/\./g, '\\.').replace('/', '[\\\\/]')).join('|')})`;
+
+/** Directory names of generated or installed output that no project overview, index walk or semantic ranking treats as the project's own source: the members the project map's skip list (baseline.ts SKIP_DIRS, plus tool-metadata trees it adds) and the semantic generated-path penalty (semantic_query.ts, plus the caches it adds) share. `site-packages` is matched by its exact name so a venv under a non-standard directory name cannot smuggle dependency code into the symbol index. */
+export const GENERATED_OUTPUT_DIRS: readonly string[] = [
+  'node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', '.venv', 'venv', 'site-packages',
+  '__pycache__', '.mypy_cache', '.pytest_cache', '.ruff_cache', 'target',
+];
+
 /** True when `p` is inside a vendored dependency tree. Case-insensitive on case-insensitive filesystems (Windows, macOS by default), case-sensitive elsewhere, and matches both forward slashes (normalized) and backslashes (Windows). */
+// Own test on purpose: it backs the node_modules read deny, which names npm's install tree only; other dependency trees are a trace reader's question (DEPENDENCY_DIR_NAMES above).
 export function isNodeModulesPath(p: string): boolean {
   const check = foldPath(p);
   return check.includes('/node_modules/') || check.includes('\\node_modules\\');

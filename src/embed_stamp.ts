@@ -1,8 +1,7 @@
-/** Resolves which extraction kind a file's embedding stamp belongs to, and which digest from `embed_fingerprint.ts` that kind carries. A module of its own rather than a function in `embeddings.ts` or `doc_embed_extract.ts` for the same reason `parser_stamp.ts` is not in `parser_types.ts`: both of those files are hashed into EMBED_FINGERPRINT, so a change to a stamp lookup there would move the digest and re-embed every already-embedded file on the machine -- the expensive half of indexing, for a map lookup that decides nothing about chunk text. Nothing here is hashed into either digest. */
+/** Resolves which extraction kind a file's embedding stamp belongs to. The digest each kind carries is in `embed_fingerprint.ts`. A module of its own rather than a function in `embeddings.ts` or `doc_embed_extract.ts` for the same reason `parser_stamp.ts` is not in `parser_types.ts`: both of those files are hashed into EMBED_FINGERPRINT, so a change to a stamp lookup there would move the digest and re-embed every already-embedded file on the machine -- the expensive half of indexing, for a map lookup that decides nothing about chunk text. Nothing here is hashed into either digest. */
 
 import * as path from 'node:path'
 
-import { EMBED_FINGERPRINT, EMBED_KIND_FINGERPRINTS } from './embed_fingerprint.js'
 import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { detectLanguage } from './parser_types.js'
 
@@ -11,11 +10,4 @@ export function embedKindForPath(filePath: string): string | null {
   if (isEmbeddableDocument(filePath)) return path.extname(filePath).toLowerCase().slice(1)
   if (detectLanguage(filePath) === 'markdown') return 'markdown'
   return null
-}
-
-/** The embedding fingerprint a file at this path is expected to have been chunked by: its kind's digest, or the global one. Each kind's digest already folds in every global source, so a chunker change moves all of them at once and a document-extractor change moves exactly one. */
-export function embedFingerprintForPath(filePath: string): string {
-  const kind = embedKindForPath(filePath)
-  const digest = kind === null ? undefined : EMBED_KIND_FINGERPRINTS.get(kind)
-  return digest ?? EMBED_FINGERPRINT
 }

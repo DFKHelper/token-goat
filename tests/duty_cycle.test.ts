@@ -112,7 +112,7 @@ describe('CpuSaturationGuard', () => {
       clock.advance(30_000, 30_000)
       expect(guard.sample().action).toBe(interval === DEFAULT_CPU_RETIRE_AFTER_MS ? 'retire' : 'yield')
     }
-    expect(guard.shouldRetire).toBe(true)
+    expect(guard.sample().action).toBe('retire')
   })
 
   it('yields on sustained saturation, retires after the continuous limit, and resets', () => {
@@ -132,10 +132,10 @@ describe('CpuSaturationGuard', () => {
     expect(guard.sample().action).toBe('yield')
     clock.advance(2000, 1800)
     expect(guard.sample().action).toBe('retire')
-    expect(guard.shouldRetire).toBe(true)
 
     guard.reset()
-    expect(guard.shouldRetire).toBe(false)
+    clock.advance(1000, 0)
+    expect(guard.sample().action).toBe('ok')
   })
 
   it('rejects fractional environment overrides', () => {

@@ -25,6 +25,7 @@ import { echoedValue } from '../hint_suggestion_guard.js'
 // =========================================================================== NodeFilter ===========================================================================
 
 const NODE_INTERNAL_FRAME_RE = /^\s{4}at\s+(?:node:|.+\s+\(node:)/
+// Own pattern on purpose: it counts and names Node frames by their four-space `at` indent for this filter's note, not the shared dependency-directory test of stack_trace.ts.
 const NODE_MODULES_FRAME_RE = /^\s{4}at\s+.*[/\\]node_modules[/\\]/
 
 export class NodeFilter extends ToolFilter {

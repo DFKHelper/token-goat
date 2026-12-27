@@ -8,6 +8,7 @@ import { redactReadJson, redactReadText } from './fence_cap.js'
 import { canonicalize } from './project.js'
 import { resolveBody, warnIfFilesStale } from './read_commands.js'
 import { formatSymbolLocation } from './indexed_source.js'
+import { DEPENDENCY_DIR_PATTERN } from './path_containment.js'
 import { countNoun, decodeSource, foldPath, requireNonNegativeStrictInt } from './util.js'
 import { filteredSubject } from './filter_notice.js'
 import { assertReadAllowed, ReadDeniedError } from './read_deny.js'
@@ -257,7 +258,7 @@ export function isPathUnderRoot(normalPath: string, normalRoot: string): boolean
 }
 
 // Dependency folders are third-party code even when they sit under the project root.
-const DEPENDENCY_DIR_RE = /(?:^|[\\/])(?:node_modules|\.venv|\.tox|site-packages|dist-packages)(?:[\\/]|$)|(?:^|[\\/])vendor[\\/]bundle(?:[\\/]|$)/
+const DEPENDENCY_DIR_RE = new RegExp(String.raw`(?:^|[\\/])${DEPENDENCY_DIR_PATTERN}(?:[\\/]|$)`)
 
 // A file:/// frame names a local path; a malformed one or one with a host (a share) names nothing we can judge, so it returns null.
 function frameLocalPath(framePath: string): string | null {

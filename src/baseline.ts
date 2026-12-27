@@ -14,6 +14,7 @@ import { isEmbeddableDocument } from './doc_embed_extract.js'
 import { formatSymbolLocation } from './indexed_source.js'
 import { suggestedIndexCommand } from './index_health.js'
 import { projectScopeClause } from './sql_path.js'
+import { GENERATED_OUTPUT_DIRS } from './path_containment.js'
 import { foldPath, isCaseInsensitiveFs, isTestFile } from './util.js'
 import { displaySafeText, normalizePath, toDisplayPath, displaySafePath } from './paths.js'
 import { redactReadText } from './fence_cap.js'
@@ -40,27 +41,12 @@ export interface ProjectMap {
   readonly compact: boolean
 }
 
-// Directories never worth walking for a project overview. Matched by basename.
+// Directories never worth walking for a project overview. Matched by basename. The generated-output members are the shared list in path_containment.ts (the semantic ranking reads it too); the version-control and editor trees are tool metadata only this skip list adds. site-packages is skipped by its exact name in that list.
 export const SKIP_DIRS: ReadonlySet<string> = new Set([
-  'node_modules',
+  ...GENERATED_OUTPUT_DIRS,
   '.git',
   '.hg',
   '.svn',
-  'dist',
-  'build',
-  'out',
-  'coverage',
-  '.next',
-  '.nuxt',
-  '.venv',
-  'venv',
-  // Installed Python packages live under <any-venv>/Lib/site-packages or lib/pythonX.Y/site-packages. Skip by this exact name so a non-standard venv directory name (e.g. tmptg-py313-venv) cannot smuggle dependency code into the symbol index — the enclosing venv dir name varies, but site-packages does not.
-  'site-packages',
-  '__pycache__',
-  '.mypy_cache',
-  '.pytest_cache',
-  '.ruff_cache',
-  'target',
   '.idea',
   '.vscode',
 ])
