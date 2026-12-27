@@ -254,7 +254,7 @@ export class McpServer {
       }
     } catch (err) {
       // Reaching here means the dispatch itself failed, not the tool: a tool's own failure is already turned into an isError result inside callTool.
-      await this.sendError(id, JSONRPC_INVALID_REQUEST, err instanceof Error ? err.message : String(err))
+      await this.sendError(id, JSONRPC_INVALID_REQUEST, displaySafeText(err instanceof Error ? err.message : String(err)))
     }
   }
 
@@ -297,17 +297,17 @@ export class McpServer {
     if (typeof name !== 'string') return errorText('Invalid params: tools/call requires a string "name"')
     const tool = this.tools.get(name)
     const handler = this.handlers.get(name)
-    if (tool === undefined || handler === undefined) return errorText(`${MCP_INVALID_PARAMS_PREFIX}Tool ${name} not found`)
+    if (tool === undefined || handler === undefined) return errorText(`${MCP_INVALID_PARAMS_PREFIX}Tool ${displaySafeText(name)} not found`)
     const parsed = tool.validator.safeParse(params['arguments'] ?? {})
     if (!parsed.success) {
       return errorText(
-        `${MCP_INVALID_PARAMS_PREFIX}Input validation error: Invalid arguments for tool ${name}: ${describeParseError(parsed.error)}`,
+        `${MCP_INVALID_PARAMS_PREFIX}Input validation error: Invalid arguments for tool ${displaySafeText(name)}: ${describeParseError(parsed.error)}`,
       )
     }
     try {
       return await answeringMcpToolCall(() => handler(parsed.data), new Set(this.tools.keys()))
     } catch (err) {
-      return errorText(err instanceof Error ? err.message : String(err))
+      return errorText(displaySafeText(err instanceof Error ? err.message : String(err)))
     }
   }
 }

@@ -494,19 +494,21 @@ describe('hiddenRuleSource: rule files', () => {
     expect(runGit(['add', '-f', '.claude'], { cwd: b.project, timeoutMs: 15_000 }).exitCode).toBe(0)
     for (const n of [...names, 'z']) fs.rmSync(path.join(b.project, '.claude', 'skills', `${n}.md`))
     const catFiles: string[][] = []
+    const catOpts: Array<{ env?: Readonly<Record<string, string>> }> = []
     const counted: Box = {
       ...b,
       helpers: {
         ...b.helpers,
         runGit: (args, opts) => {
-          if (args.includes('cat-file')) catFiles.push(args)
+          if (args.includes('cat-file')) { catFiles.push(args); catOpts.push(opts) }
           return b.helpers.runGit(args, opts)
         },
       },
     }
     expect(check(counted)).toContain('z.md')
     expect(catFiles.length).toBe(1)
-    expect(catFiles[0]).toContain('--no-lazy-fetch')
+    expect(catFiles[0]).not.toContain('--no-lazy-fetch')
+    expect(catOpts[0]?.env?.['GIT_NO_LAZY_FETCH']).toBe('1')
   }, 60_000)
 
   it('a git that cannot answer for the missing files leaves the scan doubtful', () => {

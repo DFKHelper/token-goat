@@ -1,4 +1,5 @@
 import { FALLBACK_MAX_LINE_CHARS } from './tool_filters/helpers.js'
+import { displaySafeText } from './paths.js'
 import { countNoun } from './util.js'
 
 // Lockfile names token-goat recognizes, in the order a directory search prefers them.
@@ -26,8 +27,9 @@ export function lockfileDiffSummary(header: string, hunks: string[]): { rest: st
     const found: string[] = []
     let used = 0
     for (const [, mark, path = '', old, next] of hunk.matchAll(_PACKAGE_RE)) {
-      const name = path.split('node_modules/').pop()
-      const entry = mark === '+' ? next && `${name} +${next}` : mark === '-' ? old && `${name} -${old}` : old && next && `${name} ${old}→${next}`
+      const name = displaySafeText(path.split('node_modules/').pop() ?? '')
+      const [oldSafe, nextSafe] = [displaySafeText(old ?? ''), displaySafeText(next ?? '')]
+      const entry = mark === '+' ? next && `${name} +${nextSafe}` : mark === '-' ? old && `${name} -${oldSafe}` : old && next && `${name} ${oldSafe}→${nextSafe}`
       if (entry) {
         found.push(entry)
         used += mark === ' ' ? 2 : 1

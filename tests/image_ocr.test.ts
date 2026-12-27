@@ -19,6 +19,7 @@ import {
   buildChildScript,
   formatOcrSummary,
   getActiveOcrLangs,
+  isOcrEngineAvailable,
   isTextHeavy,
   ocrImage,
   resetOcrStateForTesting,
@@ -155,9 +156,16 @@ describe('ocrImage', () => {
       const second = await ocrImage(Buffer.from('b'))
       expect(second).toBeNull()
       expect(spawnSpy).toHaveBeenCalledTimes(1)
+      // The package is there: a timeout is not a missing engine, so image-text must not ask for an install.
+      expect(isOcrEngineAvailable()).toBe(true)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('reports the engine missing only when the package does not resolve', () => {
+    setTesseractEntryForTesting(null)
+    expect(isOcrEngineAvailable()).toBe(false)
   })
 
   it('does NOT mark OCR unavailable after a normal per-image recognition failure (exit code 1)', async () => {

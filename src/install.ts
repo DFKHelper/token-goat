@@ -25,7 +25,7 @@ import {
   type WiredHookEntry,
 } from './native_hook.js'
 import { toolMatcherFor } from './hook_registry.js'
-import { normalizeDarwinSystemAlias } from './paths.js'
+import { displaySafeText, normalizeDarwinSystemAlias } from './paths.js'
 import { plainWindowsPath, resolveOnPath, spawnResolvedSync } from './process_util.js'
 import type { HookEventName } from './types.js'
 import {
@@ -386,7 +386,7 @@ function installHooksRetrying(scope: HookScope): InstallResult {
     } catch (error) {
       if (!(error instanceof SettingsRaceError)) throw error
       if (round >= MAX_SETTINGS_RACE_ROUNDS) {
-        throw new Error(`${p} was saved by another program ${String(MAX_SETTINGS_RACE_ROUNDS)} times while its hooks were checked, so nothing was written to it: run the install again`, { cause: error })
+        throw new Error(`${displaySafeText(p)} was saved by another program ${String(MAX_SETTINGS_RACE_ROUNDS)} times while its hooks were checked, so nothing was written to it: run the install again`, { cause: error })
       }
     }
   }
@@ -430,7 +430,7 @@ function installHooksScoped(scope: HookScope): InstallResult {
       .find((c) => c !== undefined && (guardVersionOf(c) ?? 0) > GUARD_VERSION)
     if (newerGuard !== undefined) {
       process.stderr.write(
-        `token-goat: left hooks.${eventKey} in ${p} as it was: its guard is version ` +
+        `token-goat: left hooks.${eventKey} in ${displaySafeText(p)} as it was: its guard is version ` +
           `${String(guardVersionOf(newerGuard))}, written by a newer token-goat than this one ` +
           `(guard version ${String(GUARD_VERSION)}). Upgrade this install to change it.\n`,
       )
@@ -549,7 +549,7 @@ function installHooksScoped(scope: HookScope): InstallResult {
   }
 
   if (skippedEvents.length > 0) {
-    process.stderr.write(`token-goat: left ${p} untouched under hooks.${skippedEvents.join(', hooks.')}: not a list of hook groups, so no token-goat hook was added there. Fix the value and run install again.\n`)
+    process.stderr.write(`token-goat: left ${displaySafeText(p)} untouched under hooks.${skippedEvents.join(', hooks.')}: not a list of hook groups, so no token-goat hook was added there. Fix the value and run install again.\n`)
   }
 
   // Recorded on every run, a created file or not: the shared shim stays while any recorded config names it.
