@@ -197,9 +197,12 @@ function removeManagedBlock(text: string): string | undefined {
     if (endMark < 0) return undefined
     const nl = text.indexOf('\n', endMark)
     const end = nl < 0 ? text.length : nl + 1
-    const sep = start === 0 ? 0 : begin === MANAGED_BEGIN_NO_EOL ? 2 : 1
-    if (text.slice(start - sep, start) !== '\n'.repeat(sep)) return undefined
-    return text.slice(0, start - sep) + text.slice(end)
+    let cut = start
+    for (let n = start === 0 ? 0 : begin === MANAGED_BEGIN_NO_EOL ? 2 : 1; n > 0; n--) {
+      if (text[cut - 1] !== '\n') return undefined
+      cut -= text[cut - 2] === '\r' ? 2 : 1
+    }
+    return text.slice(0, cut) + text.slice(end)
   }
   return undefined
 }

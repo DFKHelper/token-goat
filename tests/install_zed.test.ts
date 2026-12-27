@@ -56,7 +56,7 @@ afterEach(() => {
 })
 
 describe('Zed install writes a context_servers entry and a shim script', () => {
-  it('creates settings.json with only command and timeout on the token-goat entry', () => {
+  it('creates settings.json with only command, args and timeout on the token-goat entry', () => {
     const result = installZed()
     expect(result.alreadyInstalled).toBe(false)
     expect(fs.existsSync(result.settingsPath)).toBe(true)
@@ -65,8 +65,8 @@ describe('Zed install writes a context_servers entry and a shim script', () => {
     const parsed = JSON.parse(fs.readFileSync(result.settingsPath, 'utf8')) as Record<string, unknown>
     const servers = parsed['context_servers'] as Record<string, unknown>
     const entry = servers['token-goat'] as Record<string, unknown>
-    // Provenance: HAND-DERIVED from this file's own header docblock, which cites the live process-tree trace (Zed.exe -> pwsh.exe -> cmd.exe -> node.exe mcp-serve) proving Zed accepts and runs exactly this two-key shape.
-    expect(Object.keys(entry).sort()).toEqual(['command', 'timeout'])
+    // Provenance: HAND-DERIVED from this file's own header docblock, which cites the live process-tree trace (Zed.exe -> pwsh.exe -> cmd.exe -> node.exe mcp-serve); `args` joined command and timeout so a shim path with a space is quoted (tests/install_zed_args.test.ts).
+    expect(Object.keys(entry).sort()).toEqual(['args', 'command', 'timeout'])
     expect(entry['command']).toBe(result.shimPath)
     expect(typeof entry['timeout']).toBe('number')
   })

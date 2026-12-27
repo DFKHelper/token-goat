@@ -261,6 +261,28 @@ function quoteOpens(prefix: string, inFlow: boolean): boolean {
   return inFlow && /[[{,]\s*$/.test(prefix)
 }
 
+/** True when `text` holds an integer past 2^53, which js-yaml reads as a rounded number: a dump rewrite would write the rounded digits, so such a file takes the line edit, which keeps every line the user wrote. */
+function holdsUnsafeInteger(text: string): boolean {
+  if (holdsNoYaml(text)) return false
+  try {
+    const seen = new Set<object>()
+    const walk = (value: unknown): boolean => {
+      if (typeof value === 'number') return Number.isInteger(value) && !Number.isSafeInteger(value)
+      if (typeof value !== 'object' || value === null || seen.has(value)) return false
+      seen.add(value)
+      return Object.values(value).some(walk)
+    }
+    return walk(loadYaml(text))
+  } catch {
+    return false
+  }
+}
+
+/** Why a line edit could not be made: a comment or a too-large integer is what kept the rewrite from being safe. */
+function lineEditRefusal(original: string): string {
+  return hasComment(original) ? 'has comments a rewrite would drop' : 'has an integer too large for a number, which a rewrite would round'
+}
+
 /** True when a parse and dump of `text` gives Hermes other values: Python's YAML 1.1 reads a plain date, yes, no, on or 1:30 as typed, and the dump writes each as a quoted string. A text YAML 1.1 cannot parse here, such as one with a date as a key, counts as re-typed. */
 function rewriteRetypes(text: string): boolean {
   if (holdsNoYaml(text)) return false
@@ -298,7 +320,7 @@ function installBase(configPath: string, config: YamlMap, shimPath: string): { s
 /** The config text install writes for `next`. A file with comments takes a line edit that keeps every line; any other takes the dump rewrite, checked for dropped values. */
 function installConfigText(configPath: string, next: YamlMap, desired: HookTable, base: { stripped: YamlMap; ours: YamlMap }): string {
   const original = fs.existsSync(configPath) ? readConfigText(configPath) : ''
-  if (hasComment(original)) {
+  if (hasComment(original) || holdsUnsafeInteger(original)) {
     // Earlier token-goat entries come out first, so a changed entry is replaced, not duplicated.
     const cleared = Object.keys(base.ours).length > 0
       ? removeHermesEntries(original, base.stripped, asMap(base.ours['hooks']) ?? {}, 'plugins' in base.ours ? PLUGIN_NAME : undefined)
@@ -309,7 +331,7 @@ function installConfigText(configPath: string, next: YamlMap, desired: HookTable
       configPath,
       dumpYaml({ plugins: { enabled: [PLUGIN_NAME] }, hooks: desired }, { lineWidth: -1 }),
       'merge',
-      'has comments a rewrite would drop',
+      lineEditRefusal(original),
     )
   }
   assertRewriteKeepsComments(configPath, next, { action: 'merge', entries: { plugins: { enabled: [PLUGIN_NAME] }, hooks: desired } })
@@ -319,10 +341,10 @@ function installConfigText(configPath: string, next: YamlMap, desired: HookTable
 /** The config text uninstall writes for `stripped`: a comment-bearing file loses only token-goat's lines, any other takes the dump rewrite checked for dropped values. */
 function uninstallConfigText(configPath: string, stripped: YamlMap, ours: YamlMap): string {
   const original = readConfigText(configPath)
-  if (hasComment(original)) {
+  if (hasComment(original) || holdsUnsafeInteger(original)) {
     const removed = removeHermesEntries(original, stripped, asMap(ours['hooks']) ?? {}, 'plugins' in ours ? PLUGIN_NAME : undefined)
     if (removed !== undefined) return removed
-    throw new HermesConfigRefusedError(configPath, dumpYaml(ours, { lineWidth: -1 }), 'remove', 'has comments a rewrite would drop')
+    throw new HermesConfigRefusedError(configPath, dumpYaml(ours, { lineWidth: -1 }), 'remove', lineEditRefusal(original))
   }
   assertRewriteKeepsComments(configPath, stripped, { action: 'remove', entries: ours })
   return dumpYaml(stripped, { lineWidth: -1 })

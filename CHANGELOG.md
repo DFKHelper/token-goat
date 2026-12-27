@@ -210,6 +210,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- A file changed by a Copilot CLI `apply_patch` call or a Hermes patch edit is now queued for reindexing, using the paths in the patch headers (Add, Update, Move to and Delete); a patch with no readable header queues nothing.
+- Installing or removing the Hermes hooks keeps an integer larger than 2^53 in your config exactly as written, because such a file is now edited line by line instead of being rewritten through a number that rounds it.
+- The Zed entry now also writes `args` (`mcp-serve`), so Zed quotes the command path; an older entry token-goat wrote without it is refreshed, and an entry you changed yourself is still left alone.
+- Upgrading or removing the Codex hooks keeps your comments when the config was re-saved with CRLF line endings, because the managed block is now found and cut out with its carriage returns.
 - A failed conda run keeps its `  - <package>` reason lines and libmamba `nothing provides` lines; a successful run still folds the install list and download noise.
 - Pyright errors are grouped by file and trailing rule, three kept per group, so errors in different files or under different rules no longer hide each other; rule-less errors are grouped per file.
 - A sqlite3 schema of terminated multi-line statements stays whole when at least half the lines belong to those statements; a long row listing whose cells merely mention CREATE still shrinks.
