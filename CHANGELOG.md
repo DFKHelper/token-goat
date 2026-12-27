@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `trace` now keeps the throw site of a Node error whose message runs over several lines before the stack (an `AssertionError`), a Python frame with no `, in <name>` part (a syntax error), and a .NET trace whose first frame has no line number; a .NET block with no frame at all that names a file and line is still not a trace.
 - The skills section of a resume packet now takes its checklist from the source file recorded for the skill this session loaded, never from another session's copy, and prints only the pointer line when no file is recorded.
 - The skills section of a resume packet redacts secrets in the whole skill text before the checklist is cut out, also when `injection.enabled` is false.
 - `resume` now says a session file that exists but cannot be read or parsed is unreadable, and no longer reports it as missing.
