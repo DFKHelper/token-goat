@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A 32-bit bitmap whose colour masks are not the standard `0x00FF0000`, `0x0000FF00`, `0x000000FF` is no longer decoded with its colours in the wrong channels: it goes to the model unshrunk and `image-diff` says it cannot compare it instead of reporting it identical; a bitmap with the standard masks decodes as before.
+- Reading the size of a TIFF or the Exif orientation of a JPEG now stops after 100,000 directory entries per file, so a crafted file of overlapping directories can no longer hold the hook for minutes; a normal multi-page TIFF still reports its size and page count, and a file that hits the limit is reported without a size.
 - The MCP result trimmer now drops only empty object keys and keeps every array element in place, so a null or empty cell in a row no longer shifts the cells after it; the "dropped N" count now counts only keys really dropped.
 - A `json-query`, `yaml-query` or `read` filter note, a multi-key projection and a renamed projection now hide the value of a secret-named field (`password`, `token` and the like), judged by the source field's name even after a rename or for a nested field, in text and `--json` output; a field with any other name prints as before and the value of a secret nested inside an object is still hidden under its own key.
 - `manifest-sweep` and `lockdeps --package` now hide a login token in a dependency address (`https://user:token@host/...`), in text and JSON; an address with no login part and an ssh `git@` address print unchanged.
