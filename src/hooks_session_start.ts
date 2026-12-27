@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
-import { registerHook } from './hook_registry.js'
+import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { passOutput, contextOutput, getCwd } from './hooks_common.js'
@@ -208,7 +208,8 @@ async function postCompactRecovery(event: HookEvent): Promise<string | null> {
   if (!loadConfig().compact_assist.enabled) return null
   try {
     const { buildResumePacket } = await import('./resume.js')
-    return await buildResumePacket(event.sessionId)
+    // A subagent's own state, never the whole session's: its edit list would read as work the subagent did.
+    return await buildResumePacket(sessionStateKey(event))
   } catch {
     return null
   }

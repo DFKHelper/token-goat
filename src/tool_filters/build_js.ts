@@ -137,7 +137,7 @@ const TURBO_RUNNING_RE = /^• Running /
 const TURBO_TASK_LINE_RE = /^(\S[^\s:]*:\S+)\s+(?:cache (?:miss|hit)|building)/
 // A body line's task token is the same `<package>:<task>:` that TURBO_TASK_LINE_RE captures, followed by a space or the end of the line
 const TURBO_LINE_PREFIX_RE = /^(\S[^\s:]*:\S+:)(?:\s|$)/
-const TURBO_CACHE_HIT_RE =/cache hit/i
+const TURBO_CACHE_HIT_RE = /cache hit/i
 // turbo right-aligns the run summary's labels on the longest one it prints (ExecutionSummary::print in turborepo's execution.rs), so " Tasks:" and "  Time:" arrive indented beside "Cached:".
 const TURBO_SUMMARY_RE = /^ *(?:Tasks:\s+\d+ successful|Cached:\s+\d+ cached|Time:\s+\d|Summary:\s)|\bFailed\b/i
 const TURBO_SEPARATOR_RE = /^[-─]{20,}$/

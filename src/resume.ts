@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import { loadBlob } from './disk_cache.js'
 import { readDenial } from './read_deny.js'
-import { SESSIONS_SUBDIR } from './session_store.js'
+import { AGENT_SALT_SEPARATOR, SESSIONS_SUBDIR, readSessionStateFile } from './session_store.js'
 import { displaySafePath, displaySafeText } from './paths.js'
 import { neutralizeSpokenMarkers } from './injection_scan.js'
 import { quotedArg } from './hint_suggestion_guard.js'
@@ -68,7 +68,8 @@ async function buildSkillsSection(sessionId: string): Promise<string[]> {
 
 /** Build a recovery context packet for the given session id. Returns null if the session blob is not found. Never throws. */
 export async function buildResumePacket(sessionId: string): Promise<string | null> {
-  const blob = loadBlob(SESSIONS_SUBDIR, sessionId)
+  // A subagent's state key is salted, and its file is spelled by sessionFileStem, which loadBlob does not know.
+  const blob = sessionId.includes(AGENT_SALT_SEPARATOR) ? readSessionStateFile(sessionId) : loadBlob(SESSIONS_SUBDIR, sessionId)
   if (blob === null || typeof blob !== 'object') return null
   const raw = blob as Record<string, unknown>
   const filesArr = Array.isArray(raw['files']) ? (raw['files'] as Array<Record<string, unknown>>) : []
@@ -87,13 +88,17 @@ export async function buildResumePacket(sessionId: string): Promise<string | nul
     return dropped.delete(shown) ? `- ${shown}${DROPPED_MARK}` : `- ${shown}`
   }
 
+  const isAgentKey = sessionId.includes(AGENT_SALT_SEPARATOR)
+  const editedStamp =(f: Record<string, unknown>): number => (typeof f['lastEditedAt'] === 'number' ? f['lastEditedAt'] : 0)
+  // Newest edit first: the cap below keeps the ten most recent, not the ten stored first.
   const editedPaths = filesArr
     .filter((f) => f['wasEdited'] === true)
+    .sort((a, b) => editedStamp(b) - editedStamp(a))
     .map((f) => (typeof f['path'] === 'string' ? f['path'] : ''))
     .filter(Boolean)
     .slice(0, 10)
   if (editedPaths.length > 0) {
-    lines.push('## Edited files')
+    lines.push(isAgentKey ? '## Edited files' : "## Edited files (the whole session's, newest first; may include other agents' work, and a subagent follows its own task, not this list)")
     for (const p of editedPaths) lines.push(row(p))
     lines.push('')
   }

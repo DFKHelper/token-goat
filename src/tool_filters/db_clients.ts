@@ -149,7 +149,7 @@ const MYSQL_ERROR_RE = /^(ERROR|FATAL)\b/i
 const MYSQLDUMP_TABLE_STRUCT_RE = /^-- Table structure for table\b/i
 const MYSQLDUMP_BANNER_RE = /^-- (MySQL dump|Host:|Server version:|Dump completed)/i
 const MYSQLDUMP_CREATE_OR_CLOSE_RE = /^(?:CREATE\s+TABLE\b|\))/i
-const MYSQLDUMP_DATA_RE =/^-- Dumping (data|events|routines|triggers) for\b/i
+const MYSQLDUMP_DATA_RE = /^-- Dumping (data|events|routines|triggers) for\b/i
 const MYSQL_TABLE_BORDER_RE = /^\+-+/
 
 export class MySQLFilter extends ToolFilter {

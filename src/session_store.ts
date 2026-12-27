@@ -23,7 +23,7 @@ export { SESSIONS_SUBDIR }
 export const AGENT_SALT_MARKER = sanitizeIdForFilename(':agent:')
 
 /** Raw separator `relay.ts`'s `sessionStateKey` joins a session id and an agent id with. */
-const AGENT_SALT_SEPARATOR = ':agent:'
+export const AGENT_SALT_SEPARATOR = ':agent:'
 
 /** Characters of agent-id digest appended to a salted stem. 12 hex chars is 48 bits: far more than enough to keep the handful of subagents alive in one session apart, and short enough that the session id keeps most of the 64-char budget. */
 const AGENT_DIGEST_CHARS = 12
@@ -796,7 +796,8 @@ function capFiles(s: SerializedSession, max: number): SerializedSession {
         const bTemporary = isEphemeralScratchPath(b.path)
         if (aTemporary !== bTemporary) return aTemporary ? 1 : -1
       }
-      return b.lastReadAt - a.lastReadAt
+      // The later of the read and edit times: an edited-only entry has lastReadAt 0 and would otherwise rank oldest.
+      return Math.max(b.lastReadAt, b.lastEditedAt ?? 0) - Math.max(a.lastReadAt, a.lastEditedAt ?? 0)
     })
     .slice(0, max)
   return { ...s, files: kept }
