@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A recursive forced delete of the filesystem root or home folder is now refused when the target is quoted (`rm -rf "/"`, `rm -rf "$HOME"`), is followed by a star, a second slash, `;`, `&`, `|` or `)`, or when the options are split (`rm -r -f /`) or followed by `--`; still allowed are a folder below the root or home, `rm -rf /*.log`, `rm -rf "~"` (a folder of that name), `rm -r /` without force, and the same text inside an `echo` or another quoted message.
 - An edit of one line in a file that already holds a mock credential line (on disk or in the committed version) is no longer refused for ever; still refused are a new credential, a second copy of the same line, a changed credential value and a new file.
 - `auth_test.go`, `*_spec.rb` and `conftest.py` count as test files for the write-safety check; `contest.py`, `latest.go` and `inspect.rb` stay production files.
 - A `Claude-Session:` trailer holding a claude.ai link is no longer refused as a model name, since only a trailer's value is read; a co-author trailer whose value names a model, in any letter case, is still refused on every retry.

@@ -382,7 +382,8 @@ const ATTRIBUTION_TRAILER = /^\s*(?:co-authored-by|claude-session)\s*:/i
 const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   rule: string
   pattern: RegExp
-  token: string
+  confirm?: (match: RegExpExecArray) => boolean
+  token:string
   message: string
 }> = [
   {
@@ -393,7 +394,8 @@ const DANGEROUS_SHELL_PATTERNS: ReadonlyArray<{
   },
   {
     rule: 'root-recursive-delete',
-    pattern: /\b(?:sudo\s+)?rm\s+(?=[^\s]*r)(?=[^\s]*f)-[^\s]+\s+(?:--no-preserve-root\s+)?(?:\/(?=\s|$)|~\/?(?=\s|$)|\$\{?HOME\}?(?:\/)?(?=\s|$))/i,
+    pattern: /\b(?:sudo\s+)?rm\s+(?<options>(?:-\S*\s+)+)(?:["']?(?:\/+\*?|\$\{?HOME\}?\/?)["']?|~\/?)(?=[\s"'`;&|)]|$)/gi,
+    confirm: (match) => recursiveForceOptions(match.groups?.['options'] ?? ''),
     token: 'rm -rf /',
     message: 'Recursive deletion of a filesystem root is blocked.',
   },
@@ -851,11 +853,23 @@ function commandWithDataQuotesBlanked(command: string): string {
   return view.join('')
 }
 
+/** True when the option words before an rm target ask for both recursion and force, in one word (-rf) or split (-r -f, --recursive --force). */
+function recursiveForceOptions(options: string): boolean {
+  const words = options.trim().split(/\s+/)
+  const letters = words.filter((word) => /^-[^-]/.test(word)).join('').toLowerCase()
+  const recursive = letters.includes('r') || words.includes('--recursive')
+  const force = letters.includes('f') || words.includes('--force')
+  return recursive && force
+}
+
 /** Return the first high-confidence shell or commit-message safety violation. */
 export function findShellSafetyViolation(command: string): SafetyViolation | null {
   for (const rule of DANGEROUS_SHELL_PATTERNS) {
-    const text = rule.rule === 'destructive-git-reset' ? commandWithDataQuotesBlanked(command) : command
-    const match = rule.pattern.exec(text)
+    const text = rule.rule === 'destructive-git-reset' || rule.rule === 'root-recursive-delete' ? commandWithDataQuotesBlanked(command) : command
+    rule.pattern.lastIndex = 0
+    let match = rule.pattern.exec(text)
+    // A rule with a confirm check is global, so a later match is tried when the first one fails it.
+    while (match !== null && rule.confirm !== undefined && !rule.confirm(match)) match = rule.pattern.exec(text)
     if (match !== null) {
       return safetyViolation(rule.rule, rule.message, command, match.index ?? 0, rule.token)
     }
