@@ -205,6 +205,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- `affected --stdin` now decodes file names that git prints in quotes (`"caf\303\251.ts"`), and `affected` finds a name relative to the project root when run from a subfolder; a name found neither way is still listed on stderr as untraced.
+- `image-diff` now refuses a file the host's read rules deny, as `image-slice` and `image-meta` do, and prints nothing about it.
+- `image-slice` now refuses an offset or size it cannot parse (such as `-x=10`), a negative offset and a zero width or height, writes no file and exits non-zero.
+- The top-symbols ranking in `map` and `baseline` now tests the `spec` folder and `.test.` and `.spec.` name rules on the path inside the project, so a project under a folder with such a name no longer reports no indexed files.
+
 - `index` now says how many files it skipped because the read rules could not be read, names the settings problem, exits 1 and does not record the project as indexed when no file could be checked; a file the rules deny still behaves as before.
 - `map --json` and `baseline --json` now hide secrets in the symbol bodies they print, and the `affected` and maintainer feedback card text escape control characters in file names.
 - A skill or agent file whose `disallowed-tools` list holds a blank line or a comment before a later rule is now read as adding a rule; a list ended by the next key in the first column still ends there.

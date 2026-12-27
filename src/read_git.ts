@@ -126,7 +126,7 @@ function hunkHeaderRange(m: RegExpExecArray): { start: number; end: number } {
 const C_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
 
 // Decodes the C-style quoting git puts around a path with a quote, backslash, control character or (under core.quotePath) non-ASCII byte: `\"`, `\\`, `\t`, `\n` and so on, plus `\ooo` octal bytes that together form UTF-8.
-function unquoteGitPath(quoted: string): string {
+export function unquoteGitPath(quoted: string): string {
   const bytes: number[] = []
   for (let i = 0; i < quoted.length; i++) {
     const ch = quoted.charAt(i)

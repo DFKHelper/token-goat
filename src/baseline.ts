@@ -205,9 +205,9 @@ export function buildTopSymbolsSql(rootDir: string, excluded: readonly ExcludedS
                    AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/tests/%' ESCAPE '\\'
                    AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/test/%' ESCAPE '\\'
                    AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/__tests__/%' ESCAPE '\\'
-                   AND s.file_path NOT LIKE '%/spec/%' ESCAPE '\\'
-                   AND s.file_path NOT LIKE '%.test.%'
-                   AND s.file_path NOT LIKE '%.spec.%'
+                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%/spec/%' ESCAPE '\\'
+                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%.test.%'
+                   AND ('/' || SUBSTR(s.file_path, ${relStart})) NOT LIKE '%.spec.%'
                    AND (s.file_path, s.name) NOT IN (SELECT file_path, name FROM excluded)
                ) d
                LEFT JOIN (

@@ -69,7 +69,8 @@ export function computeAffected(opts: AffectedOptions): AffectedResult {
 
   for (const raw of opts.files) {
     const abs = normalizePath(path.resolve(cwd, raw))
-    const tracked = trackedByFolded.get(foldPath(abs))
+    // A name from `git diff --name-only` is relative to the project root, which is not the current folder when run from a subfolder.
+    const tracked = trackedByFolded.get(foldPath(abs)) ?? trackedByFolded.get(foldPath(normalizePath(path.resolve(root, raw))))
     if (tracked === undefined) {
       unknownSeeds.push(raw)
       continue
