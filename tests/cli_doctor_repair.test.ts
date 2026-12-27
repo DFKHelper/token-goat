@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import type { Config } from '../src/config.js'
 import { checkEmbeddingModel, checkUnmappedTools, runDoctorAndExit, runDoctorRepair } from '../src/cli_doctor.js'
 import * as embedModel from '../src/embed_model.js'
+import * as repairModule from '../src/cli_doctor_repair.js'
 import * as embedRuntime from '../src/embed_runtime.js'
 import * as cliUpgrade from '../src/cli_upgrade.js'
 import * as cliDoctorProcess from '../src/cli_doctor_process.js'
@@ -940,6 +941,22 @@ describe('doctor auto-repair and embedding model checks', () => {
 
       expect(out).toContain('but `--version` failed with exit code 1; reinstall with: npm install -g token-goat')
       expect(formatCommandError(err)).toBe('token-goat: 1 repair failed:\n  ✕ Failed to update configuration: EPERM: operation not permitted. Not applied: Restored permissive read access (mcp.confine_reads_to_project_root = false)\ndoctor checks failed as well; see the report above.')
+    })
+
+    // HAND-DERIVED: a repair line and a left-unchanged note can carry a name from a config or a path; an escape byte in it would reach the terminal as a control sequence.
+    it('prints a repair line and a left-unchanged note with an escape byte in the name escaped', async () => {
+      const ESC = String.fromCharCode(27)
+      removeStandIn = tokenGoatOnPath('9.8.7')
+      vi.spyOn(repairModule, 'runDoctorRepair').mockResolvedValue({ repairs: [`fixed a${ESC}[2Jb`], errors: [], notices: [`kept c${ESC}[2Jd`] })
+      vi.spyOn(embedModel, 'modelFilesPresent').mockReturnValue(true)
+      vi.spyOn(process, 'cwd').mockReturnValue(projectRoot)
+      const lines: string[] = []
+      vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')) })
+      await runDoctorAndExit({ rootDir: projectRoot, processes: [], fix: true }).then(() => undefined, () => undefined)
+      const printed = lines.join('\n')
+      expect(printed).toContain('fixed a')
+      expect(printed).toContain('kept c')
+      expect(printed).not.toContain(ESC)
     })
 
     // CAPTURE: the same scratch-home run listed "✓ Enabled semantic embeddings (indexing.embeddings_enabled = true)" under "Repairs applied:" although the save that would apply it had failed.

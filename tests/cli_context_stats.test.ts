@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
 import type * as NodeOs from 'node:os'
+import type * as ConfirmApply from '../src/confirm_apply.js'
 
 // vi.mock is hoisted -- wrap homedir (still delegating to the real implementation by default) so the leading-dash-stripping regression test below can force a controlled homedir without touching Node's non-configurable os module properties directly (vi.spyOn on a builtin fails).
 vi.mock('node:os', async (importOriginal) => {
@@ -10,6 +11,19 @@ vi.mock('node:os', async (importOriginal) => {
   return {
     ...original,
     homedir: vi.fn((...args: Parameters<typeof original.homedir>) => original.homedir(...args)),
+  }
+})
+
+// A recorder in front of the real confirmAndApply: it delegates unless a test sets a replacement, so the JSON-mode question row never reaches a real stdin prompt.
+const confirmCalls = vi.hoisted(() => ({ replacement: null as null | ((...a: unknown[]) => unknown), count: 0 }))
+vi.mock('../src/confirm_apply.js', async (importOriginal) => {
+  const original = await importOriginal<typeof ConfirmApply>()
+  return {
+    ...original,
+    confirmAndApply: (...args: Parameters<typeof original.confirmAndApply>) => {
+      confirmCalls.count++
+      return confirmCalls.replacement !== null ? confirmCalls.replacement(...args) : original.confirmAndApply(...args)
+    },
   }
 })
 
@@ -295,6 +309,44 @@ describe('cli_context_stats', () => {
       const parsed = JSON.parse(output) as { fix?: { status: string; removed_dead: number } }
       expect(parsed.fix?.status).toBe('pruned')
       expect(parsed.fix?.removed_dead).toBe(1)
+    })
+
+    it('--fix with --json and no --yes never asks a question: status skipped, file untouched, one JSON document', async () => {
+      // HAND-DERIVED: in JSON mode the diff preview is hidden, so a y/n question at a terminal would appear with no preview and break the one-document stdout.
+      const homedirMock = os.homedir as unknown as ReturnType<typeof vi.fn>
+      homedirMock.mockReturnValue(tempDir)
+      const projectRoot = path.join(tempDir, 'fix-json-ask-project')
+      fs.mkdirSync(projectRoot)
+      const slug = path.resolve(canonicalize(projectRoot)).replace(/[^A-Za-z0-9]/g, '-')
+      const memDir = path.join(tempDir, '.claude', 'projects', slug, 'memory')
+      fs.mkdirSync(memDir, { recursive: true })
+      const memFile = path.join(memDir, 'MEMORY.md')
+      const original = '- [Stale entry](missing-target.md)\n'
+      fs.writeFileSync(memFile, original)
+
+      const origIsTTY = process.stdin.isTTY
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true })
+      confirmCalls.count = 0
+      confirmCalls.replacement = () => Promise.resolve({ applied: [], skipped: [], dryRun: false })
+
+      let output = ''
+      const orig = process.stdout.write.bind(process.stdout)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(process.stdout as any).write = (s: string) => { output += s; return true }
+      try {
+        await runContextStats({ project: projectRoot, fix: true, json: true })
+      } finally {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ;(process.stdout as any).write = orig
+        Object.defineProperty(process.stdin, 'isTTY', { value: origIsTTY, configurable: true })
+        confirmCalls.replacement = null
+        homedirMock.mockReset()
+      }
+
+      expect(confirmCalls.count).toBe(0)
+      expect(fs.readFileSync(memFile, 'utf-8')).toBe(original)
+      const parsed = JSON.parse(output) as { fix?: { status: string } }
+      expect(parsed.fix?.status).toBe('skipped')
     })
 
     it('--fix without --yes on a non-TTY stdin is a dry run: reports and does not write', async () => {

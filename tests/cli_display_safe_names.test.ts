@@ -5,6 +5,8 @@ import * as path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as PackModule from '../src/pack.js'
+
 import { renderTopSessionFilesFromDisk } from '../src/cli_stats.js'
 import { renderStatusline } from '../src/cli_statusline.js'
 import { runWasteCommand } from '../src/cli_waste.js'
@@ -14,6 +16,13 @@ import { spyOnWrite, type WriteSpy } from './setup/spy-stdio.js'
 
 // HAND-DERIVED: the marker token-goat prefixes its denies with, which a file name must not be able to forge.
 const FORGED = '[tg] forged line'
+
+// The budget estimate delegates to the real one unless a test sets a result, because a Windows file name cannot hold an escape byte.
+const budgetOverride = vi.hoisted(() => ({ result: null as null | { entries: { rel_path: string; lines: number; tokens: number; size_bytes: number }[]; skipped: string[]; total_lines: number; total_tokens: number } }))
+vi.mock('../src/pack.js', async (importOriginal) => {
+  const original = await importOriginal<typeof PackModule>()
+  return { ...original, estimateBudget: (...args: Parameters<typeof original.estimateBudget>) => budgetOverride.result ?? original.estimateBudget(...args) }
+})
 
 let dir: string
 let outputsDir: string
@@ -55,6 +64,32 @@ describe('names printed in text output are display-safe', () => {
     const line = renderStatusline({ project: `a\n${FORGED}`, model: `m\n${FORGED}`, contextPct: null, indexPending: null, savedToday: null })
     expect(line).not.toContain('\n')
     expect(line).not.toContain('[tg]')
+  })
+
+  it('the statusline escapes an escape byte in a project and a model name', () => {
+    const ESC = String.fromCharCode(27)
+    const line = renderStatusline({ project: `p${ESC}[2Jq`, model: `m${ESC}[2Jn`, contextPct: null, indexPending: null, savedToday: null })
+    // The line's own colour codes start with the escape byte, so the names' sequences are what must be gone.
+    expect(line).not.toContain(`${ESC}[2J`)
+  })
+
+  it('tokens prints a file name holding an escape byte escaped in the table and the tree', async () => {
+    const ESC = String.fromCharCode(27)
+    // A Windows file name cannot hold the byte, so the budget result carries it.
+    budgetOverride.result = { entries: [{ rel_path: `dd${ESC}[2Jx/aa${ESC}[2Jb.md`, lines: 1, tokens: 5, size_bytes: 20 }], skipped: [], total_lines: 1, total_tokens: 5 }
+    try {
+      vi.spyOn(process, 'cwd').mockReturnValue(dir)
+      stdout.length = 0
+      expect(await runCliExitCode(['tokens', '*.md'])).toBe(0)
+      expect(stdout.join('')).toContain('aa')
+      expect(stdout.join('')).not.toContain(ESC)
+      stdout.length = 0
+      expect(await runCliExitCode(['tokens', '*.md', '--tree'])).toBe(0)
+      expect(stdout.join('')).toContain('dd')
+      expect(stdout.join('')).not.toContain(ESC)
+    } finally {
+      budgetOverride.result = null
+    }
   })
 
   it('the top-files block escapes a path holding a line break', () => {

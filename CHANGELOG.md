@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- `doctor` now says when a harness session folder is too large to measure file by file: past 1000 files it estimates the total from the mean size of the files it measured, labels the figure as an estimate, and says "at least" when the file count itself was cut off.
+- `context-stats --fix --json` without `--yes` never asks a question and never writes: it reports the fix status `skipped`, and stdout stays one JSON document; pass `--yes` to apply the fix.
+
 - Comment folding no longer folds text inside a multi-line string: PHP heredoc and nowdoc, Python triple quotes, C# verbatim and raw strings and Java, Kotlin, Scala, Swift and Dart text blocks are tracked next to the backtick template; a string that never closes stops folding after it, and a comment block after a closed string still folds. Other languages' multi-line strings (Rust raw strings, Ruby heredocs) are not tracked yet.
 - `outline` of an `.ini`, `.cfg`, `.conf` or env file with more than 200 entries now says how many it left out (the index keeps the first 200) and prints the `token-goat read` command that shows them; `--json` carries `truncated: true`, the true `totalCount` and `leftOut`.
 

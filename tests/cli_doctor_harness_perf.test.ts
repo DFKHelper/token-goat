@@ -131,6 +131,39 @@ describe('cli_doctor_harness_perf', () => {
     }
   })
 
+  // HAND-DERIVED: 12 files of 1 MiB each, a scan limit of 4 files, a 5 MiB threshold: the files seen hold 4 MiB (under it), the whole directory 12 MiB (over it).
+  it('checkHarnessSessionStorage estimates the total when the scan stopped early and says so', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-harness-home-est-'))
+    try {
+      const copilotDir = path.join(tmp, '.copilot', 'session-state')
+      fs.mkdirSync(copilotDir, { recursive: true })
+      for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(copilotDir, `s${i}.jsonl`), Buffer.alloc(1024 * 1024))
+
+      const res = checkHarnessSessionStorage(tmp, 5 * 1024 * 1024, 4)
+      expect(res).not.toBeNull()
+      expect(res?.message).toContain('estimated')
+      expect(res?.message).toContain('estimated 12 MB')
+      expect(res?.message).toContain('4 files')
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('checkHarnessSessionStorage does not call a complete scan an estimate', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-harness-home-exact-'))
+    try {
+      const copilotDir = path.join(tmp, '.copilot', 'session-state')
+      fs.mkdirSync(copilotDir, { recursive: true })
+      for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(copilotDir, `s${i}.jsonl`), Buffer.alloc(1024 * 1024))
+
+      const res = checkHarnessSessionStorage(tmp, 5 * 1024 * 1024, 100)
+      expect(res?.message).toContain('6 files')
+      expect(res?.message).not.toContain('estimated')
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
   it('checkAntivirusExclusionPosture warns and includes (disclaimer) when paths are not excluded', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-av-home-'))
     const tmpRoot = path.join(tmpHome, 'my-workspace')

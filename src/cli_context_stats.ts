@@ -167,6 +167,8 @@ async function applyFix(memPath: string | null, opts: ContextStatsOptions): Prom
   if (memPath === null) return { status: 'no-memory', ...none }
   const pruneResult = pruneIndex(path.dirname(memPath), { dryRun: true })
   if (!pruneResult.changed || pruneResult.after === undefined) return { status: 'clean', ...none }
+  // JSON mode hides the diff preview and keeps stdout one document, so it never asks a question: without --yes nothing is written.
+  if (opts.json === true && opts.yes !== true) return { status: 'skipped', ...none, dry_run: true }
   const before = fs.readFileSync(memPath, 'utf-8')
   const applyResult = await confirmAndApply(
     [{ path: memPath, before, after: pruneResult.after, label: 'MEMORY.md' }],
