@@ -74,6 +74,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **An upgrade after a project-only Claude Code install no longer writes hooks into your user settings.** `doctor --repair` and the repair after `install` now refresh only the shared hook shim when no user-scope hooks were there before; a user-scope install is still repaired as before.
 - **`refs "a,b"` gives each name without references the reason `refs "a"` gives.** The reasons are an unknown symbol, a language or kind that is not traced, or an indexed symbol with no callers, in the text and as a `reason` field under `--json`; the exit code is unchanged, and a name whose references `--grep` or `--exclude-tests` hid still prints its own notice.
 
 - **The project map leaves out files a host Read rule denies, including a map saved before the rule was added.** A denied file's symbols and its recent-file line are dropped from `map` and from the spawn briefing, and the symbol list is refilled from allowed files. Files the rules do not deny are still listed as before.

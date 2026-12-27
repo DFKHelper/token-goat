@@ -392,6 +392,17 @@ function installHooksRetrying(scope: HookScope): InstallResult {
   }
 }
 
+/** Rewrites the shared home shim and its legacy forwarder when they differ, touching no settings file; true when a byte changed. */
+export function refreshClaudeShim(): boolean {
+  const scriptPath = claudeHookScriptPath()
+  return withInstallScope(undefined, () => {
+    ensureDirRecordingCreation(path.dirname(scriptPath))
+    const forwarderChanged = writeIfDifferent(claudeLegacyHookScriptPath(), legacyShimForwarder('{}'))
+    const scriptChanged = writeIfDifferent(scriptPath, CLAUDECODE_HOOK_SCRIPT)
+    return scriptChanged || forwarderChanged
+  })
+}
+
 function installHooksScoped(scope: HookScope): InstallResult {
   const p = settingsPath(scope)
   // Compared again just before the write: a save landing during the probe would otherwise be overwritten by the bytes read here.
@@ -404,12 +415,7 @@ function installHooksScoped(scope: HookScope): InstallResult {
   const scriptPath = claudeHookScriptPath()
   // The shim is home-scoped even on a project-scope install -- BOTH scopes share the one copy at `~/.claude/hooks/token-goat-shim.cjs` (see uninstallHooks' anyScopeReferencesShim) -- so this write is declared user scope explicitly rather than inheriting the project confinement, which would otherwise refuse it. Written down rather than exempted by path: `~/.claude` is the user's own directory, and a dotfiles symlink pointing it elsewhere is the setup bridges/project_scope_guard.ts deliberately allows. limit: shim goes live before its probe, put back on failure; revisit-when: the probe runs staged files
   const shimPaths = [claudeLegacyHookScriptPath(), scriptPath]
-  const shimWrite = tracedFileWrites(shimPaths, () => withInstallScope(undefined, () => {
-    ensureDirRecordingCreation(path.dirname(scriptPath))
-    const forwarderChanged = writeIfDifferent(claudeLegacyHookScriptPath(), legacyShimForwarder('{}'))
-    const scriptChanged = writeIfDifferent(scriptPath, CLAUDECODE_HOOK_SCRIPT)
-    return scriptChanged || forwarderChanged
-  }))
+  const shimWrite = tracedFileWrites(shimPaths, refreshClaudeShim)
   const scriptChanged = shimWrite.result
 
   let settingsChanged = false

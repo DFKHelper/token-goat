@@ -3,7 +3,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { extractErrorMessage } from './util.js'
-import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, type HookEventGaps } from './install.js'
+import { claudeHookScriptPath, hookEventGaps, installHooks, isInstalled, refreshClaudeShim, type HookEventGaps } from './install.js'
 import { hasCreatedConfig } from './bridges/created_configs.js'
 import { parseNativeInvocation, type WiredHookEntry } from './native_hook.js'
 import { CLAUDECODE_HOOK_SCRIPT } from './bridges/claudecode.js'
@@ -99,9 +99,11 @@ export function repairHarnessHooks(rootDir: string = process.cwd(), opts: { dev?
     const userShim = claudeHookScriptPath()
     // A scope that wires a token-goat hook counts as installed even with its shim deleted: isInstalled reads that as not installed, and the deleted shim is the very thing to restore.
     const userGaps = hookEventGaps('user')
-    const userInstalled = isInstalled('user') || fs.existsSync(userShim) || userGaps !== null
+    const userInstalled = isInstalled('user') || userGaps !== null
+    const isStaleShim = fs.existsSync(userShim) && shimIsStale(userShim, CLAUDECODE_HOOK_SCRIPT)
+    // The shim is shared with the project scope: a shim alone is no user-scope install, so it is only refreshed, never registered for every project.
+    if (!userInstalled && isStaleShim && refreshClaudeShim()) repairs.push('Refreshed Claude Code hook shim')
     if (userInstalled) {
-      const isStaleShim = fs.existsSync(userShim) && shimIsStale(userShim, CLAUDECODE_HOOK_SCRIPT)
       // hookEventGaps compares each entry with the one this build writes, so it also catches an entry left by an older build, and a shim that is gone leaves every event it wired missing.
       if (isStaleShim || hasHookEventGaps(userGaps)) {
         installHooks('user', { dev: opts.dev === true })
