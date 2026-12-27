@@ -640,6 +640,33 @@ describe('CargoFilter', () => {
     expect(result).toContain('error[E0308]')
   })
 
+  // FORMAT-DERIVED: cargo's status lines are a verb right-aligned in 12 columns, then the package and version (cargo src/cargo/ops/cargo_generate_lockfile.rs print_lockfile_generation_changes: Updating, Adding, Removing, Downgrading).
+  it('keeps the lines of cargo update that say which package moved to which version', () => {
+    const stderr = [
+      '    Updating crates.io index',
+      '     Locking 4 packages to latest compatible versions',
+      '    Updating serde v1.0.100 -> v1.0.200',
+      '      Adding newdep v0.3.0',
+      '    Removing olddep v0.2.0',
+      '  Downgrading baz v1.2.0 -> v1.1.0',
+      '    Updating git repository `https://github.com/a/b`',
+    ].join('\n')
+    const result = apply(f, '', stderr, 0, ['cargo', 'update'])
+    expect(result).toContain('Updating serde v1.0.100 -> v1.0.200')
+    expect(result).toContain('Adding newdep v0.3.0')
+    expect(result).toContain('Removing olddep v0.2.0')
+    expect(result).toContain('Downgrading baz v1.2.0 -> v1.1.0')
+    expect(result).toContain('Locking 4 packages')
+    expect(result).not.toContain('Updating crates.io index')
+  })
+
+  it('still drops the Updating progress lines of a build', () => {
+    const stderr = '    Updating crates.io index\n    Updating git repository `https://github.com/a/b`\n   Compiling my-project v0.1.0\n    Finished dev in 3s\n'
+    const result = apply(f, '', stderr, 0, ['cargo', 'build'])
+    expect(result).not.toContain('Updating crates.io index')
+    expect(result).not.toContain('Updating git repository')
+  })
+
   it('drops Downloading/Downloaded progress', () => {
     const stderr = '   Downloaded serde v1.0.197\n   Downloading tokio v1.36.0\n   Compiling my-project v0.1.0\n    Finished dev in 3s\n'
     const result = apply(f, '', stderr, 0, ['cargo', 'build'])

@@ -237,7 +237,14 @@ function _collapseCommitBody(block: string): string {
   const header = _summariseCommitHeader(lines)
   const isHeaderLine = (ln: string) =>
     _GIT_LOG_COMMIT_RE.test(ln) || _GIT_LOG_MERGE_RE.test(ln) || _GIT_LOG_AUTHOR_RE.test(ln) || _GIT_LOG_DATE_RE.test(ln)
-  const rest = lines.filter((ln) => ln.trim() && !_GIT_LOG_MESSAGE_LINE_RE.test(ln) && !isHeaderLine(ln))
+  // A four-space line is message text only between the header and the first file header; after that it is patch context (a source line indented by three, plus git's one-column marker).
+  let inPatch = false
+  const rest = lines.filter((ln) => {
+    if (_GIT_DIFF_FILE_RE.test(ln)) inPatch = true
+    if (!ln.trim()) return false
+    if (inPatch) return true
+    return !_GIT_LOG_MESSAGE_LINE_RE.test(ln) && !isHeaderLine(ln)
+  })
   return [...header, ...rest].join('\n')
 }
 

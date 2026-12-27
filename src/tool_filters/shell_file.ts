@@ -222,8 +222,8 @@ export class RgFilter extends ToolFilter {
     return RgFilter._hasContextFlags(argv)
   }
 
-  // A context line is only told apart from a match by its line-number column, which a piped grep or rg prints only for -n / --line-number (rg also for --column and --vimgrep, and -N undoes it). Without the column a match such as `2025-01-01 Release` has the `<digits>-` shape of a context line and was dropped as one. When argv says nothing either way, the output decides: every line must carry the column.
-  private static _numbersLines(argv: string[], lines: string[]): boolean {
+  // A context line is only told apart from a match by its line-number column, which a piped grep or rg prints only for -n / --line-number (rg also for --column and --vimgrep, and -N undoes it). Without the column a match such as `2025-01-01 Release` has the `<digits>-` shape of a context line and was dropped as one. With no flag in argv the output is taken as not numbered and nothing is dropped.
+  private static _numbersLines(argv: string[]): boolean {
     let flag: boolean | null = null
     for (const a of argv) {
       if (a === '--line-number' || a === '--column' || a === '--vimgrep') flag = true
@@ -237,9 +237,7 @@ export class RgFilter extends ToolFilter {
         }
       }
     }
-    if (flag !== null) return flag
-    const body = lines.filter((l) => l.trim() !== '' && l !== RgFilter._SEP)
-    return body.length > 0 && body.every((l) => /^(?:.+[-:])?\d+[-:]/.test(l))
+    return flag === true
   }
 
   private _compressGroups(groups: string[]): string {
@@ -274,7 +272,7 @@ export class RgFilter extends ToolFilter {
     const lines = text.split('\n')
     if (lines.length <= _RG_CONTEXT_THRESHOLD) return text
     if (!lines.some(l => l === RgFilter._SEP)) return text
-    if (!RgFilter._numbersLines(argv, lines)) return text
+    if (!RgFilter._numbersLines(argv)) return text
 
     const groups = text.split('\n' + RgFilter._SEP + '\n').filter(g => g.trim())
     if (groups.length > _RG_GROUP_THRESHOLD) return this._compressGroups(groups)
@@ -303,6 +301,7 @@ export class RgFilter extends ToolFilter {
 
 const _LS_PASSTHROUGH = 25
 const _LS_MAX_ENTRIES = 10
+const _LS_MODE_COLUMN_RE = /^[-dlcbpsDw?][-rwxsStTlL?]{9}[.+@]?\s/
 const _LS_HIDDEN_MARKER =
   '[token-goat: {n} — use eza --tree or ls | grep PATTERN to filter]'
 const _LS_HIDDEN_MARKER_EXT = '[token-goat: {n} — by type: {ext_summary}]'
@@ -410,9 +409,9 @@ export class LsFilter extends ToolFilter {
   private static _isSectionHeader(line: string): boolean {
     const stripped = line.trimEnd()
     if (!stripped || !stripped.endsWith(':')) return false
-    if (stripped[0] !== undefined && '-dlcbps'.includes(stripped[0])) return false
-    const token = stripped.slice(0, -1)
-    return !/\s/.test(token.trim())
+    // A long-format entry is told apart by its whole mode column (type letter plus nine permission characters, then a space or an ACL mark), not by its first letter, so `docs:` and `drwx-notes:` stay headers.
+    if (_LS_MODE_COLUMN_RE.test(stripped)) return false
+    return stripped.length > 1
   }
 
   private static _compressOneSection(lines: string[]): string[] {

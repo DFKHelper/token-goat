@@ -6,6 +6,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Shrunk `rg` and `grep` context output with no line-number flag (`-n`, `--line-number`, `--column`, `--vimgrep`) is no longer cut: its lines have no number column, so a match such as `2025-01-01 Release` was dropped as context; context is still dropped when the flag is given.
+- `gh run view` now keeps the headline and every job line with its id of a green run and folds only the indented steps; a failed step is still kept whole.
+- `git log -p` kept to a line cap now folds only the message text between a commit's header and its first file header, so source lines indented four spaces in a patch (also a merge's combined diff) stay.
+- `ls -R` folder headers such as `docs:`, `lib:`, `drwx-notes:` or `my docs:` are now told from entries by the whole mode column (`drwxr-xr-x `), not by the first letter or a space.
+- `cargo update` keeps the lines that name each updated, added, removed or downgraded package and its versions; the `Updating crates.io index` and git refresh lines still go, as do all progress lines of a build.
 - When ending a process tree finds a process it stopped but can no longer prove is its own (its parent changed, or its start time differs), it now lets that process continue and leaves it running instead of leaving it paused for ever; it is still never killed.
 - `token-goat doctor` now names the search tables (`symbols_fts`, `cache_recall_fts`) that a database made by a build without full-text search lacks, and `token-goat doctor --repair` rebuilds them; opening a database still does no extra work.
 - A recursive forced delete of everything inside the home folder (`rm -rf ~/*`, `rm -rf "$HOME"/*`) is now refused like a delete of the folder itself; a folder or a file pattern inside it is still allowed, also when only the home part is quoted (`rm -rf "$HOME"/build`), which was refused before.

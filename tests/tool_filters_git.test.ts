@@ -275,6 +275,25 @@ describe('GitLogFilter patch format', () => {
   })
 })
 
+describe('GitLogFilter patch context under the line cap', () => {
+  // HAND-DERIVED: `git log -p` prints a message body indented by four spaces and a patch context line as one space plus the source line, so a source line indented four spaces looks the same as a message line. Six commits with a long message and a patch whose context lines are indented source push the output past the 200-line balanced cap.
+  const commit = (n: number, merge: boolean): string => {
+    const msg = Array.from({ length: 15 }, (_, i) => `    message ${n} line ${i}`).join('\n')
+    const ctx = Array.from({ length: 20 }, (_, i) => `     indented_context_${n}_${i}();`).join('\n')
+    const diff = merge ? `diff --cc f${n}.ts\nindex 1,2..3\n--- a/f${n}.ts\n+++ b/f${n}.ts\n@@@ -1,5 -1,5 +1,5 @@@\n` : `diff --git a/f${n}.ts b/f${n}.ts\n--- a/f${n}.ts\n+++ b/f${n}.ts\n@@ -1,5 +1,5 @@\n`
+    return `commit ${String(n).repeat(8)}abcdef12\nAuthor: U <u@e.com>\nDate:   Mon Jan 01 10:00:00 2025 +0000\n\n    Subject ${n}\n\n${msg}\n\n${diff}${ctx}\n+added_${n}\n`
+  }
+  it.each([['plain', false], ['merge with a combined diff', true]])('keeps indented patch context of %s commits while folding message bodies', (_n, merge) => {
+    const text = [1, 2, 3, 4, 5, 6].map((n) => commit(n, merge)).join('\n')
+    const out = compressOutput(gitLogFilter, text, '', 0, ['git', 'log', '-p'], { compressionProfile: 'balanced' }).text
+    for (const n of [1, 6]) {
+      expect(out).toContain(`     indented_context_${n}_0();`)
+      expect(out).toContain(`+added_${n}`)
+    }
+    expect(out).not.toContain('message 1 line 3')
+  })
+})
+
 // --------------------------------------------------------------------------- GitLogFilter — stat format ---------------------------------------------------------------------------
 
 function makeStatLog(nFiles: number): string {

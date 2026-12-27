@@ -428,7 +428,7 @@ describe('RgFilter dispatch', () => {
 
 describe('RgFilter compression', () => {
   const f = new RgFilter()
-  const argv = ['rg', '-C', '3', 'error']
+  const argv = ['rg', '-n', '-C', '3', 'error']
 
   // CAPTURE: line shapes from `rg -n -C 1 "_RG_GROUP_THRESHOLD" src/tool_filters/shell_file.ts src/tool_filters/helpers.ts`, run in this repo on 2026-09-22 -- context as `path-LINENO-text`, matches as `path:LINENO:text`, groups divided by a bare `--`. The separator is load-bearing and was missing here: without a `--` line the filter returns its input untouched, so the old shorter-than-input assertion was satisfied by the trailing blank alone and this test passed without the compression path ever running.
   it('strips context lines when output is large with many context groups', () => {
@@ -462,7 +462,7 @@ describe('RgFilter compression', () => {
       groups.push(`src/a_${i}.ts-7-  after context line`)
       groups.push('--')
     }
-    const out = compress(f, groups.join('\n'), ['rg', '-C', '3', '-rlfoo', 'error'])
+    const out = compress(f, groups.join('\n'), ['rg', '-n', '-C', '3', '-rlfoo', 'error'])
     // The context lines are what compression removes, so their absence is the signal. A line count alone is not: releasing the input whole also drops its trailing blank and so comes in one line under it.
     expect(out).not.toContain('before context line')
     expect(out).toContain('error found here')
@@ -508,6 +508,26 @@ describe('RgFilter context lines only where the output carries line numbers', ()
     for (let i = 1; i <= 9; i++) expect(out).toContain(`${10 * i}:2025-01-0${i} Release ${i}`)
   })
 
+  // HAND-DERIVED: a dated log where every printed line, match or context, starts with a date, so the all-lines-numbered fallback read each one as `<digits>-`.
+  const dated = (): string => {
+    const out: string[] = []
+    for (let i = 1; i <= 9; i++) out.push(`2025-01-0${i} Release ${i}`, `2025-01-0${i} note a`, `2025-01-0${i} note b`, `2025-01-0${i} note c`, '--')
+    return out.join('\n')
+  }
+
+  it.each([
+    ['grep', ['grep', '-C2', 'Release', 'log.txt']],
+    ['rg', ['rg', '-C2', 'Release', 'log.txt']],
+  ])('keeps every all-date line of %s output when argv has no line-number flag', (_name, argv) => {
+    const out = compress(f, dated(), argv)
+    for (let i = 1; i <= 9; i++) {
+      expect(out).toContain(`2025-01-0${i} Release ${i}`)
+      expect(out).toContain(`2025-01-0${i} note a`)
+      expect(out).toContain(`2025-01-0${i} note c`)
+    }
+    expect(out).not.toContain('context lines suppressed')
+  })
+
   it('treats -N after -n as no line numbers', () => {
     const out = compress(f, plain(), ['rg', '-n', '-N', '-C2', '^2025', 'CHANGELOG.md'])
     for (let i = 1; i <= 9; i++) expect(out).toContain(`2025-01-0${i} Release ${i}`)
@@ -545,6 +565,18 @@ describe('LsFilter compression', () => {
 
   it('returns empty output for empty stdout', () => {
     expect(compress(f, '', argv)).toBe('')
+  })
+
+  // HAND-DERIVED: `ls -lR` prints each folder as `<path>:` above its own `total` and entries. A header was refused when its first letter was one of the long-format type letters (d, l, c, b, p, s) or when it held a space, so those folders' headers were read as entries and dropped past the cap.
+  it.each(['docs:', 'lib:', 'drwx-notes:', 'my docs:', 'src:', 'bin:', './my docs:'])('keeps the folder header %s of a recursive listing as a header', (header) => {
+    const section = (tag: string) => [`total 64`, ...Array.from({ length: 14 }, (_, i) => `-rw-r--r-- 1 u g 100 Jan 1 ${tag}${i}.ts`)]
+    const lines = ['.:', ...section('top'), '', header, ...section('inner')]
+    const out = compress(f, lines.join('\n'), ['ls', '-lR'])
+    expect(out.split('\n')).toContain(header)
+    expect(out).toContain('inner0.ts')
+    expect(out).toContain('top0.ts')
+    // The long-format entry rows still count as entries, not headers: each section is capped on its own.
+    expect(out.match(/more entries/g)?.length).toBe(2)
   })
 
   it('keeps an ls error line verbatim when the listing runs past the entry cap', () => {

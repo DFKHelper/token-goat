@@ -426,28 +426,59 @@ describe('GhFilter gh run view pass/fail collapsing', () => {
   const f = new GhFilter()
   const argv = ['gh', 'run', 'view', '1234']
 
+  // FORMAT-DERIVED: `gh run view <id>` prints the headline as `✓ <branch> <workflow> · <id>`, each job as `✓ <name> in <time> (ID <n>)` and its steps indented below the job (cli/cli pkg/cmd/run/view).
+  it('keeps the headline and every passing job of a green run, folding only the indented steps', () => {
+    const green = [
+      '✓ main CI · 123456',
+      'Triggered via push about 1 hour ago',
+      '',
+      'JOBS',
+      '✓ build in 30s (ID 456)',
+      '  ✓ Set up job',
+      '  ✓ Run actions/checkout@v4',
+      '✓ test in 20s (ID 789)',
+      '  ✓ Set up job',
+      '  ✓ Run tests',
+      '',
+      'For more information about a job, try: gh run view --job=<job-id>',
+    ].join('\n')
+    const out = apply(f, green, argv)
+    expect(out).toContain('✓ main CI · 123456')
+    expect(out).toContain('✓ build in 30s (ID 456)')
+    expect(out).toContain('✓ test in 20s (ID 789)')
+    expect(out).not.toContain('Run actions/checkout@v4')
+    expect(out).not.toContain('  ✓ Set up job')
+    expect(out).toContain('collapsed 4 passing step headers')
+  })
+
+  it('removes indented ✓ pass-step lines', () => {
+    const out = apply(f, '✓ job in 3s (ID 1)\n  ✓ Set up job\nJob succeeded', argv)
+    expect(out).not.toContain('Set up job')
+    expect(out).toContain('✓ job in 3s (ID 1)')
+  })
+
   it('removes ✓ pass-step lines', () => {
-    const out = apply(f, '✓ Set up job\nJob succeeded', argv)
+    const out = apply(f, '  ✓ Set up job\nJob succeeded', argv)
     expect(out).not.toContain('✓ Set up job')
   })
 
   it('emits collapsed-count note for three ✓ lines', () => {
-    const out = apply(f, '✓ Step 1\n✓ Step 2\n✓ Step 3\nJob succeeded', argv)
+    const out = apply(f, '  ✓ Step 1\n  ✓ Step 2\n  ✓ Step 3\nJob succeeded', argv)
     expect(out).toContain('collapsed 3 passing step headers')
   })
 
   it('drops indented children of pass-step', () => {
-    const out = apply(f, '✓ Set up job\n  Run actions/checkout@v4\nJob succeeded', argv)
+    const out = apply(f, '  ✓ Set up job\n    Run actions/checkout@v4\nJob succeeded', argv)
     expect(out).not.toContain('Run actions/checkout@v4')
   })
 
   it('keeps non-indented line after pass-step', () => {
-    const out = apply(f, '✓ Set up job\nNon-indented content\nMore content', argv)
+    const out = apply(f, '  ✓ Set up job\nNon-indented content\nMore content', argv)
     expect(out).toContain('Non-indented content')
   })
 
   it('√ symbol also triggers pass-step collapse', () => {
-    const out = apply(f, '√ Build\nJob succeeded', argv)
+    const out = apply(f, '  √ Build\nJob succeeded', argv)
     expect(out).not.toContain('√ Build')
     expect(out).toContain('collapsed 1 passing step headers')
   })

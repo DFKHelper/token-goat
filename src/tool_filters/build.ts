@@ -516,6 +516,7 @@ const CARGO_COMPILING_RE = /^\s+Compiling\s+/
 const CARGO_CHECKING_RE = /^\s+Checking\s+/
 const CARGO_PROGRESS_RE =
   /^\s+(?:Downloading|Downloaded|Fetching|Updating|Documenting|Building|Blocking|Waiting)\s+/
+const CARGO_UPDATED_PACKAGE_RE = /^\s+Updating\s+\S+\s+v\d/
 const CARGO_FINISHED_RE = /^\s+Finished\s+/
 const CARGO_ERROR_HEADER_RE = /^error(?:\[[A-Z]\d+\]:|: could not compile)/
 const CARGO_WARNING_HEADER_RE = /^warning(?:\[[\w-]+\])?:/
@@ -589,6 +590,11 @@ export class CargoFilter extends ToolFilter {
     for (const line of lines) {
       if (CARGO_COMPILING_RE.test(line)) {
         compilingLines.push(line)
+        continue
+      }
+      // `cargo update` names each moved package as `Updating <name> v<old> -> v<new>`; only its index and git refresh lines are progress.
+      if (CARGO_UPDATED_PACKAGE_RE.test(line)) {
+        kept.push(line)
         continue
       }
       if (CARGO_CHECKING_RE.test(line) || CARGO_PROGRESS_RE.test(line)) {
