@@ -88,6 +88,7 @@ describe('reading a file that was indexed and then deleted', () => {
   it('does not mislabel a deleted file as merely stale', () => {
     const { out } = run(['read', 'gone.ts::vanishes'])
     expect(out).not.toContain(STALE_MARKER)
+    expect(out, 'the deleted-file label is present, so a missing warning fails').toContain(DELETED_MARKER)
   })
 })
 

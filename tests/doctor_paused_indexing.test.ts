@@ -37,7 +37,13 @@ describe('the doctor reports indexing paused when the RSS handoff limit stopped 
 
   it('reads ok when the cooldown has ended or nothing is queued', () => {
     const dir = tempDir()
+    const queuePath = dirtyQueuePathFor(dir)
+    fs.mkdirSync(path.dirname(queuePath), { recursive: true })
+    fs.writeFileSync(queuePath, 'a.ts\n')
     fs.writeFileSync(workerCooldownPath(dir), `${JSON.stringify({ reason: 'repeated-rss-handoff', untilMs: Date.now() - 1 })}\n`)
-    expect(checkDirtyQueueHealth(dir).message).not.toContain('indexing paused')
+    const result = checkDirtyQueueHealth(dir)
+    expect(result.message).not.toContain('indexing paused')
+    expect(result.message, 'the healthy queue line names the pending file').toContain('1 file pending')
+    expect(result.status).toBe('ok')
   })
 })

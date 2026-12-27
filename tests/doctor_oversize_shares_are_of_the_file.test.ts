@@ -31,6 +31,7 @@ describe('the oversized-index breakdown reports shares of the file', () => {
     // The three listed groups hold 4985368576 bytes, 97% of the file; the other 3% is below the one-twentieth floor for naming a remainder.
     expect(msg).not.toContain('do not measure')
     expect(msg).not.toContain('The other')
+    expect(msg, 'the shares of the measured groups are still named').toContain('refs 2678 MB (55%)')
   })
 
   it('names a remainder the listed groups leave over', () => {

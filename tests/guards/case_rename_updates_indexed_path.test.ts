@@ -75,11 +75,11 @@ describe('indexedPathSpellingIsStale', () => {
     const stored = normalizePath(abs)
     // Flip case of a parent directory segment in stored and candidate together (mimicking %TEMP% or cwd casing differences)
     const segments = stored.split('/')
-    if (segments.length > 2) {
-      segments[1] = segments[1]!.toUpperCase()
-      const ambientCased = segments.join('/')
-      expect(indexedPathSpellingIsStale(ambientCased, ambientCased)).toBe(false)
-    }
+    expect(segments.length, 'a path with a parent directory segment to re-case').toBeGreaterThan(2)
+    segments[1] = segments[1]!.toUpperCase()
+    const ambientCased = segments.join('/')
+    expect(ambientCased, 'the segment really changed case').not.toBe(stored)
+    expect(indexedPathSpellingIsStale(ambientCased, ambientCased)).toBe(false)
   })
 
   it.skipIf(!hostFsIsCaseInsensitive())('is true when the caller repeats the stale spelling the row already holds', () => {

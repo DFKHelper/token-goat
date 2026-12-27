@@ -53,6 +53,7 @@ describe('normalizePayload (antigravity)', () => {
   it('never maps transcriptPath to transcript_path, because agy transcripts are not Claude Code JSONL', () => {
     const out = normalizePayload(agyPayload('view_file', { AbsolutePath: '/w/a.ts' }), 'antigravity')
     expect(out['transcript_path']).toBeUndefined()
+    expect(out['session_id']).toBe('conv-1')
   })
 
   it('renames view_file StartLine/EndLine to the startLine/endLine pair a ranged read is recognized by', () => {
@@ -97,6 +98,7 @@ describe('normalizePayload (antigravity)', () => {
   it('leaves cwd unset when workspacePaths is empty rather than inventing one', () => {
     const out = normalizePayload(agyPayload('view_file', { AbsolutePath: '/w/a.ts' }, { workspacePaths: [] }), 'antigravity')
     expect(out['cwd']).toBeUndefined()
+    expect(out['session_id']).toBe('conv-1')
   })
 
   it('wraps a PostToolUse result as tool_response.output, and carries a non-empty error beside it', () => {

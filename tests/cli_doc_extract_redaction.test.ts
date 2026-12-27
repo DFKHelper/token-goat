@@ -66,12 +66,14 @@ describe('document extractors redact secret-shaped content, not just fence it', 
     await runCli(['xlsx-head', join(root, 'book.xlsx'), '--sheet', 'Data'])
     const text = stdout.join('')
     expect(text).not.toContain(SECRET)
+    expect(text, 'the non-secret header cell survives, so empty output fails').toContain('note')
   })
 
   it('pdf-outline redacts a secret-shaped bookmark title, text mode', async () => {
     await runCli(['pdf-outline', join(root, 'outline.pdf')])
     const text = stdout.join('')
     expect(text).not.toContain(SECRET)
+    expect(text, 'the non-secret words of the title survive, so empty output fails').toContain('leaked key')
   })
 
   it('pdf-outline redacts a secret-shaped bookmark title inside valid --json output', async () => {
@@ -79,5 +81,6 @@ describe('document extractors redact secret-shaped content, not just fence it', 
     const text = stdout.join('')
     const parsed = JSON.parse(text) as Array<{ title: string }>
     expect(parsed[0]?.title).not.toContain(SECRET)
+    expect(parsed[0]?.title, 'the non-secret words of the title survive, so an empty title fails').toContain('leaked key')
   })
 })

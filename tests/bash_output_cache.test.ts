@@ -158,6 +158,7 @@ describe('git leading options before the subcommand (git -C <dir>, git -c k=v)',
       }
       const cmd = 'FOO=1 git -C "../other repo" status -- a.txt'
       const before = commandHashSync(cmd, cwdRepo)
+      expect(commandHashSync(cmd, cwdRepo), 'an unchanged repository hashes the same command identically').toBe(before)
       fs.writeFileSync(path.join(otherRepo, 'a.txt'), 'two\n')
       expect(commandHashSync(cmd, cwdRepo)).not.toBe(before)
     } finally {
@@ -186,6 +187,7 @@ describe('git leading options before the subcommand (git -C <dir>, git -c k=v)',
       }
       const cmd = 'git -C "../other repo" status -- a.txt'
       const before = commandHashSync(cmd, cwdRepo)
+      expect(commandHashSync(cmd, cwdRepo), 'an unchanged repository hashes the same command identically').toBe(before)
       fs.writeFileSync(path.join(otherRepo, 'a.txt'), 'two\n')
       expect(commandHashSync(cmd, cwdRepo)).not.toBe(before)
     } finally {
@@ -420,6 +422,7 @@ describe('extractLsTarget cwd resolution (m32 regression)', () => {
     fs.mkdirSync(subDir)
     try {
       const hash1 = await commandHash('ls sub', tmpDir)
+      expect(await commandHash('ls sub', tmpDir), 'an unchanged directory hashes the same command identically').toBe(hash1)
 
       // Add a file to the subdirectory. This is only observable in the hash if the dir-state fingerprint is computed against `resolve(tmpDir, 'sub')` (the command's own cwd) -- resolving against `process.cwd()` instead (the test runner's real cwd, which has no 'sub' dir) would fingerprint as null both times and the hash would stay identical regardless of what happens to `subDir`.
       fs.writeFileSync(path.join(subDir, 'new-file.txt'), 'new\n')
@@ -446,6 +449,8 @@ describe('normalizeCommandForCacheKey — quote-aware normalization (M41 regress
     const a = normalizeCommandForCacheKey("echo 'a   b'")
     const b = normalizeCommandForCacheKey("echo 'a b'")
     expect(a).not.toBe(b)
+    expect(a).toBe("echo 'a   b'")
+    expect(b).toBe("echo 'a b'")
   })
 
   it('does not rewrite a backslash to a forward slash inside a quoted argument', () => {

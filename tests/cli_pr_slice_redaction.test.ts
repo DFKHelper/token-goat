@@ -59,6 +59,7 @@ describe('pr-slice secret redaction', () => {
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'diff:src/a.ts', repo: 'acme/widgets' }))
     expect(stdout).not.toContain(SECRET)
+    expect(stdout, 'the surrounding diff text survives, so empty output fails').toContain('const key')
   })
 
   it('redacts a secret-shaped string in a review comment body', async () => {
@@ -73,6 +74,7 @@ describe('pr-slice secret redaction', () => {
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'comments', repo: 'acme/widgets' }))
     expect(stdout).not.toContain(SECRET)
+    expect(stdout, 'the surrounding comment text survives, so empty output fails').toContain('here')
   })
 
   it('redacts a secret-shaped string in a description body', async () => {
@@ -95,6 +97,7 @@ describe('pr-slice secret redaction', () => {
 
     const { stdout } = capture(() => runPrSlice({ pr: '42', slice: 'description', repo: 'acme/widgets' }))
     expect(stdout).not.toContain(SECRET)
+    expect(stdout, 'the surrounding description text survives, so empty output fails').toContain('deploy with')
   })
 
   it('--json redacts the diff field without corrupting the JSON envelope', async () => {
