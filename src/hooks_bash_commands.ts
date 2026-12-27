@@ -235,10 +235,11 @@ export function isDirectTestRunnerCommand(cmd: string): boolean {
 /** Extracts each `cd <dir>` target from a leading `cd <dir> && cd <dir2> && ...` prefix, in the order stripCdPrefix consumes them. Used to resolve a relative filePath extracted from the remaining command against the directory the shell would actually land in — not this hook's own cwd — before that path is embedded in a suggested follow-up command. */
 function extractCdPrefixDirs(rawCmd: string): string[] {
   // Must stay in step with CD_PREFIX_RE: this names the directories that one consumes, and a prefix stripped there but not extracted here resolves the file against the hook's own cwd instead of the directory the shell actually landed in. A `cd` inside a subshell group wrapping the whole command still moves the directory the rest of the group runs in.
-  const prefixMatch = stripGroupAndExports(rawCmd).match(CD_PREFIX_RE)
+  const grouped = stripGroupAndExports(rawCmd)
+  const prefixMatch = grouped.match(CD_PREFIX_RE) ?? grouped.match(PWSH_LOCATION_PREFIX_RE)
   if (prefixMatch === null) return []
   const dirs: string[] = []
-  const segmentPattern = /cd\s+(?:"([^"]*)"|'([^']*)'|(\S+))[ \t]*(?:&&|;|\r?\n)/g
+  const segmentPattern = /(?:cd|sl|Set-Location)\s+(?:"([^"]*)"|'([^']*)'|(\S+))[ \t]*(?:&&|;|\r?\n)/gi
   let match: RegExpExecArray | null
   while ((match = segmentPattern.exec(prefixMatch[0])) !== null) {
     const dir = match[1] ?? match[2] ?? (match[3] === undefined ? undefined : expandHomePrefix(match[3]))

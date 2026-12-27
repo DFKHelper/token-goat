@@ -376,6 +376,9 @@ function antigravityToCanonicalWire(obj: Record<string, unknown>): Record<string
   }
   if (typeof wire['conversationId'] === 'string' && wire['session_id'] === undefined) wire['session_id'] = wire['conversationId']
   const workspaces = wire['workspacePaths']
+  const callArgs = wire['tool_input']
+  const callCwd = wire['tool_name'] === 'run_command' && callArgs !== null && typeof callArgs === 'object' ? (callArgs as Record<string, unknown>)['Cwd'] : undefined
+  if (typeof callCwd === 'string' && callCwd !== '') wire['cwd'] = callCwd
   if (wire['cwd'] === undefined && Array.isArray(workspaces) && typeof workspaces[0] === 'string' && workspaces[0] !== '') wire['cwd'] = workspaces[0]
   if (wire['tool_response'] === undefined && typeof wire['result'] === 'string') {
     wire['tool_response'] = typeof wire['error'] === 'string' && wire['error'] !== '' ? { output: wire['result'], error: wire['error'] } : { output: wire['result'] }

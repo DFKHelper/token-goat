@@ -2909,20 +2909,14 @@ describe('preBashHandler — grep pipe chain hint', () => {
     clearModuleCaches()
   })
 
-  it('emits hint for grep | grep double filter', () => {
+  it('gives no rg -e advice for grep | grep double filter (that is an AND, rg -e is an OR)', () => {
     const result = preBashHandler(makeBashEvent('grep -rn "foo" . | grep "bar"'))
-    expect(result.hookType).toBe('context')
-    if (result.hookType === 'context') {
-      expect(result.context).toContain('rg -e')
-    }
+    expect(result.hookType).toBe('pass')
   })
 
-  it('emits hint for rg | grep chain', () => {
+  it('gives no rg -e advice for rg | grep chain', () => {
     const result = preBashHandler(makeBashEvent('rg "foo" | grep "bar"'))
-    expect(result.hookType).toBe('context')
-    if (result.hookType === 'context') {
-      expect(result.context).toContain('rg -e')
-    }
+    expect(result.hookType).toBe('pass')
   })
 
   it('does not fire for grep | wc', () => {

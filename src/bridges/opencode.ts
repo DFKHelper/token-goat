@@ -98,6 +98,12 @@ function extractUpdatedInput(resp) {
 
 // The three hook bodies below are shared by the v1 hooks and the v2 setup(), so both generations relay through the same code. They take opencode's v1 tool ids and v1 argument keys; the v2 side translates into those first (V2_TOOLS).
 
+// The folder a call runs in: a shell call's own absolute workdir, else the project directory. A relative workdir is left to the project directory because the plugin cannot resolve it the way opencode does.
+function toolCwd(directory, tool, args) {
+  const workdir = tool === "bash" && args && typeof args.workdir === "string" ? args.workdir : ""
+  return workdir.charAt(0) === "/" || /^[A-Za-z]:/.test(workdir) ? workdir : directory
+}
+
 // Returns the argument keys token-goat wants rewritten (keyed the way opencode names them), or undefined. Throws to block the call.
 async function preToolUse(directory, tool, sessionID, args) {
   const tg = TOOL_TO_TG[tool]
@@ -107,7 +113,7 @@ async function preToolUse(directory, tool, sessionID, args) {
     session_id: sessionID,
     tool_name: tg,
     tool_input: toToolInput(tool, args),
-    cwd: directory,
+    cwd: toolCwd(directory, tool, args),
   })
   if (!resp) return undefined
 
@@ -135,7 +141,7 @@ async function postToolUse(directory, tool, sessionID, args, text, exitCode) {
     tool_name: tg,
     tool_input: toToolInput(tool, args),
     tool_response: { output: text, exit_code: exitCode },
-    cwd: directory,
+    cwd: toolCwd(directory, tool, args),
   })
   if (!resp) return undefined
 

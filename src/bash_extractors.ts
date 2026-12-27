@@ -1155,7 +1155,8 @@ export function extractForLoopWcL(cmd: string): boolean {
 /** Returns a parsed find command descriptor when the command is a `find` invocation. - `extGlob`: the glob pattern from `-name "*.ext"`, or null when absent. - `isXargsGrepL`: true when the pipeline ends with `| xargs grep -l` (symbol search anti-pattern). Returns null when the command does not start with `find`. */
 export function extractFindCommand(cmd: string): { extGlob: string | null; isXargsGrepL: boolean } | null {
   if (!/^find\b/.test(cmd)) return null
-  const isXargsGrepL = cmd.split('|').some((part, index) => {
+  const findOnlyNamesAndTypes = (cmd.split('|')[0] ?? '').match(/\s-[A-Za-z]\w*|\s[!(]/g)?.every((flag) => /^\s-(?:name|iname|type|maxdepth|mindepth|print0?)$/.test(flag)) ?? true
+  const isXargsGrepL = findOnlyNamesAndTypes && cmd.split('|').some((part, index) => {
     if (index === 0) return false
     const grepCommand = /^\s*xargs\s+(?:grep|rg)\s+/.exec(part)
     return grepCommand !== null && /-l\b/.test(part.slice(grepCommand[0].length))
@@ -1212,11 +1213,6 @@ export function extractRgStructuralSearch(cmd: string): { filePath: string } | n
   if (isTempPath(filePath)) return null
 
   return { filePath }
-}
-
-/** Returns true when a command chains two grep/rg stages together (e.g. `grep … | grep …`). Only matches when BOTH pipeline stages are grep or rg — does not fire for `grep | wc`, `grep | head`, `grep | sort`, `grep | awk`, etc. */
-export function extractGrepPipeChain(cmd: string): boolean {
-  return /^(?:rg|grep)\b.*\|\s*(?:rg|grep)\b/.test(cmd)
 }
 
 /** Splits a command into shell-ish words, honouring single and double quotes and dropping the quote characters, so a flag value that contains spaces stays one word. */

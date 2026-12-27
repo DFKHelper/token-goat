@@ -83,7 +83,6 @@ import {
   extractFindCommand,
   extractMarkdownHeadingGrep,
   extractRgStructuralSearch,
-  extractGrepPipeChain,
   extractCurlUrl,
   extractTgSurgicalRead,
   isCurlGetCommand,
@@ -253,7 +252,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const env = leadingEnvAssignments(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // Only a stripped `cd` moves the directory a relative path resolves against; a stripped assignment or subshell group does not, though a `cd` inside the group does.
   const grouped = stripGroupAndExports(rawCmd)
-  const cdStripped = stripCdPrefix(grouped) !== grouped
+  const cdStripped = stripCdPrefix(grouped) !== grouped || (isPwshHarness(event) && stripPwshLocationHead(grouped) !== grouped)
   // The bash event's cwd, used to resolve any relative file path the same way the CLI/shell itself would — hoisted here (rather than computed right before its first use) so every path-keyed dedup check below (sed line-ranges, CLI surgical reads) shares one resolution.
   const preHookCwd = getCwd(event) ?? null
   // Held for this call's post hook, which resolves the command's cd against the directory the call started in rather than the one Claude Code's main thread reports after it: see session.ts::_bashStartCwds.
@@ -637,14 +636,6 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   if (structuralRewrite !== null) {
     const rewrite = shellRewrite(event, 'shell-query', rawCmd, structuralRewrite.command)
     if (rewrite !== null) return rewrite
-  }
-
-  if (extractGrepPipeChain(cmd)) {
-    recordStat('session_hint', 0, 0)
-    return contextOutput(
-      'Collapse `grep | grep` into `rg -e PAT1 -e PAT2` (single pass). ' +
-      'For symbol discovery: `token-goat refs <symbol>` or `token-goat semantic`.',
-    )
   }
 
   // Markdown heading grep: `grep -n "^#" SKILL.md` → outline hint (before structural search so .md heading patterns don't get misrouted to the symbol-search advice)

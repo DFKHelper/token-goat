@@ -96,7 +96,6 @@ const BASH_INTERCEPTOR_ENTRIES = inFile('src/hooks_bash.ts', [
   ['node readFileSync/require', 'extractNodeFileRead('],
   ['[IO.File] read', 'extractPowerShellFileMethodRead('],
   ['structural index rewrite', 'detectStructuralIndexRewrite('],
-  ['grep | grep chain', 'extractGrepPipeChain('],
   ['markdown heading grep', 'extractMarkdownHeadingGrep('],
   ['rg symbol search', 'extractRgSymbolSearch('],
   ['rg structural search', 'extractRgStructuralSearch('],

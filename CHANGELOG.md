@@ -6,6 +6,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A PowerShell `Set-Location` or `sl` at the head of a shell line now moves the folder a read is judged in, as `cd` already did; a `Set-Location` later in the line is still not a prefix.
+- `find ... | xargs grep -l` is now refused only when `-name` and `-type` (or `-iname`, `-maxdepth`, `-mindepth`, `-print`) are the only tests, so a find that also tests time, size or newness, or joins tests with `-o`, goes through; a plain name search piped to `xargs grep -l` is still refused.
+- `grep A | grep B` no longer draws the `rg -e A -e B` advice, which meant "either" where the pipe means "both".
+- A skill loaded by one agent no longer makes the first load of the same skill by a subagent of that session a refused reload; a second load by the same agent is still refused, and a host that sends no agent id behaves as before.
+- On opencode, a shell call that names an absolute `workdir` is judged in that folder, and on Antigravity a `run_command` call is judged in its own `Cwd`; a relative or empty one still uses the project folder.
 - A `curl -o` download is now remembered, and its repeat refused, only when the command carried `-f`, `--fail` or `--fail-with-body` (so an error page is never held against a retry), and a remembered download older than a day no longer refuses its repeat; a header-only (`-I`, `--head`) or ranged (`-r`, `--range`) fetch is no longer recalled for a plain fetch of the same URL, alone or in a bundle such as `-sI`, and a download with `-X POST`, a body, credentials or a local address is still never remembered.
 - A branch switch that follows an `echo` of text holding an escaped double quote (`echo "say \"hi\"" && git checkout main`) is now seen as a branch switch, so the index follows the new branch; in PowerShell a quoted folder ending in a backslash still ends at its closing quote.
 - `sed -n '50,999999999p' file` no longer builds a list as long as the typed range; it stops at the lines the output has.

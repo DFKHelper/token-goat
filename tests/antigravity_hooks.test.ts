@@ -50,6 +50,13 @@ describe('normalizePayload (antigravity)', () => {
     expect(out['_tg_harness']).toBe('antigravity')
   })
 
+  it('takes a run_command call\'s own Cwd as the folder, and ignores an empty one or another tool\'s', () => {
+    expect(normalizePayload(agyPayload('run_command', { CommandLine: 'cat x.ts', Cwd: '/w/project/sub' }), 'antigravity')['cwd']).toBe('/w/project/sub')
+    expect(normalizePayload(agyPayload('run_command', { CommandLine: 'cat x.ts', Cwd: '' }), 'antigravity')['cwd']).toBe(WORKSPACE)
+    expect(normalizePayload(agyPayload('run_command', { CommandLine: 'cat x.ts' }), 'antigravity')['cwd']).toBe(WORKSPACE)
+    expect(normalizePayload(agyPayload('view_file', { AbsolutePath: '/w/a.ts', Cwd: '/elsewhere' }), 'antigravity')['cwd']).toBe(WORKSPACE)
+  })
+
   it('never maps transcriptPath to transcript_path, because agy transcripts are not Claude Code JSONL', () => {
     const out = normalizePayload(agyPayload('view_file', { AbsolutePath: '/w/a.ts' }), 'antigravity')
     expect(out['transcript_path']).toBeUndefined()
