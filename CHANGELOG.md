@@ -74,6 +74,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Fixed
 
+- **A download of an extra OCR language model now ends at the OCR deadline and is saved through a temporary file.** A server that stalled used to hold the image read open with no end, and a crash mid-write could leave a half-written model; the file is now written beside the model and renamed into place, and a half-written model left by an older version is still refused by its checksum, removed, and downloaded again on the next call.
 - **Installing for Cursor, VS Code, Visual Studio, JetBrains or Zed again keeps what you added to the `token-goat` server entry.** Extra keys and variables under `env` stay, and only the keys token-goat writes are updated; an entry token-goat did not write is still refused.
 - **Uninstalling the Neovim integration now reports a Lua file it cannot read or back up and exits 1,** instead of saying there was nothing to remove.
 - **The JetBrains install no longer makes a backup of an MCP or instructions file it leaves unchanged,** so repeated runs no longer push the copy of your original out of the kept backups.

@@ -198,6 +198,18 @@ export function buildChildScript(entryPath: string, cacheDir: string, lang?: str
   ].join('\n')
 }
 
+/** Write the verified model to a temp file in the same folder and rename it in, so a crash or a full disk mid-write never leaves a half-written model at the path the cache check trusts. */
+function writeFileAtomic(file: string, bytes: Buffer): void {
+  const tmp = `${file}.${process.pid}.tmp`
+  try {
+    fs.writeFileSync(tmp, bytes)
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    fs.rmSync(tmp, { force: true })
+    throw err
+  }
+}
+
 /** OCR an image buffer in an isolated child process. Returns `null` on any failure — dep unavailable, spawn error, timeout, non-zero exit, or unparsable output — never throws. */
 export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult | null> {
   if (_ocrUnavailableThisProcess) return null
@@ -224,7 +236,8 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
       if (!fs.existsSync(file)) {
         if (loadConfig().network.offline) return null
         try {
-          const res = await fetch(getOcrLangSpec(l).langPath + `/${l}.traineddata.gz`)
+          // The deadline covers the headers and the body read, so a server that stalls mid-download ends the call instead of holding the Read.
+          const res = await fetch(getOcrLangSpec(l).langPath + `/${l}.traineddata.gz`, { signal: AbortSignal.timeout(_ocrTimeoutMs) })
           if (!res.ok) return null
           const gz = Buffer.from(await res.arrayBuffer())
           const unzipped = (await import('node:zlib')).gunzipSync(gz)
@@ -233,7 +246,7 @@ export async function ocrImage(input: Buffer, lang?: string): Promise<OcrResult 
             return null
           }
           ensureOcrCacheDir()
-          fs.writeFileSync(file, unzipped)
+          writeFileAtomic(file, unzipped)
         } catch {
           return null
         }

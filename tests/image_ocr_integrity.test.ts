@@ -228,7 +228,7 @@ describe('the child script the engine actually receives', () => {
       const result = await ocrImage(Buffer.from('image bytes'), 'fra')
 
       expect(result).toBeNull()
-      expect(fetchSpy).toHaveBeenCalledWith(expected)
+      expect(fetchSpy).toHaveBeenCalledWith(expected, { signal: expect.any(AbortSignal) })
     } finally {
       fetchSpy.mockRestore()
     }
