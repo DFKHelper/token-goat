@@ -6,6 +6,7 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Hook calls no longer load the embedding model runtime, tokenizer and loader code when they start (about 43 KB less JavaScript to parse per call); the indexer and `semantic` load them on first use, and what a hook answers is unchanged.
 - `json-query`, `yaml-query` and `xml-query` now hide every string below a key that marks a secret, so a list or object under `password` stays hidden when a projection renames it or a query prints it directly, as does an XML element tree under a `<password>` element; a list or object under a key that is not secret still prints unchanged, and a path that names a child of the secret value (`password.child`) is still read under the child's own key.
 - `skill-section` and the older-version check of `skill-diff` now resolve the skill by the current session first, so another session's newer copy no longer answers in place of the one this session loaded; with no record for the session the newest source is still used.
 - The PowerShell indexer now does a bounded amount of work on a line with many unclosed `$(` openers, instead of rescanning to the end of the line for each one; a closed subexpression after unclosed ones is still blanked.

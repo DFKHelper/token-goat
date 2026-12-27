@@ -107,6 +107,7 @@ const NOT_EXTRACTION: Record<string, string> = {
   'src/secret_file_names.ts': 'decides which files get embedding rows and gates the embedding purge; it never changes what a parse extracts, since its only src/parser.ts use is isEmbedExcludedSecretFile, which only the embedding functions call. Its embedding effect is hashed into embedFingerprintSources() instead',
   'src/skip_scope.ts': 'decides which directory segments of an indexed path count against skip_dirs, i.e. whether a file is parsed at all, never what a parse yields',
   'src/sql_path.ts':'builds a SQL WHERE clause for path-equality lookups; a query-shaping helper, not an extraction decision',
+  'src/chunk_vectors.ts': 'probes whether the vec0 table is usable and deletes the chunk and vector rows of one file; it removes stored rows and never changes how content is chunked, embedded or parsed',
   'src/sqlite_driver.ts': 'sqlite driver initialization, infrastructure like src/db.ts',
   'src/types.ts': 'type-only shared declarations, erased at compile time',
   'src/util_config.ts': 'shared string-stripping helpers for uninstalling hooks from harness config files, not extraction',

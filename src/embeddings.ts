@@ -13,6 +13,7 @@ import {
 } from './embed_model.js'
 import { activeRuntime, isRuntimeAvailable, runtimeLoadError, runtimeVersion } from './embed_runtime.js'
 import { pathEqClause } from './sql_path.js'
+import { chunkVectorsTableExists, deleteFileEmbeddings } from './chunk_vectors.js'
 import { foldPath, pushAll } from './util.js'
 import { normalizeSourceText } from './source_text.js'
 import { registerReset } from './reset.js'
@@ -27,6 +28,8 @@ export {
   DEFAULT_MODEL,
   PINNED_MODEL_REVISION,
   checkEmbeddingPreflight,
+  chunkVectorsTableExists,
+  deleteFileEmbeddings,
   type EmbeddingPreflightResult,
   type EmbeddingPreflightStatus,
 }
@@ -621,46 +624,11 @@ export async function indexFile(
   return 'embedded'
 }
 
-// Per-connection cache of whether `chunk_vectors` is actually usable (see chunkVectorsTableExists). Keyed on the connection object so it is dropped when the connection is garbage-collected. A connection's vec0 load state is fixed for its lifetime (db.ts loads sqlite-vec once at open), so caching the boolean is safe and avoids re-probing on every embed/prune/search call.
-const _chunkVectorsUsable = new WeakMap<SqliteDatabase, boolean>()
-
-// Is the optional sqlite-vec `chunk_vectors` virtual table actually usable on this connection? A plain sqlite_master name probe is not enough: the vec0 table row PERSISTS in sqlite_master once created, but its backing module is registered per-connection by sqlite-vec's runtime load. If global.db was first created while sqlite-vec loaded (so the row exists), then token-goat is reinstalled without the optional native dep (--no-optional, or a native build failure after a Node upgrade), db.ts silently swallows the failed load -- yet the row is still in sqlite_master. A bare name probe would return true, and the next `chunk_vectors` statement would throw "no such module: vec0" at prepare time, aborting whatever transaction it ran in (e.g. removeFileFromIndex, leaking symbols/refs/files rows) and crashing searchSemantic. So probe real usability with a trivial SELECT: it throws "no such table" when the row is absent AND "no such module: vec0" when the row exists but the module did not load, covering both.
-export function chunkVectorsTableExists(db: SqliteDatabase): boolean {
-  const cached = _chunkVectorsUsable.get(db)
-  if (cached !== undefined) {
-    return cached
-  }
-  let usable: boolean
-  try {
-    db.prepare('SELECT rowid FROM chunk_vectors LIMIT 1').get()
-    usable = true
-  } catch {
-    usable = false
-  }
-  _chunkVectorsUsable.set(db, usable)
-  return usable
-}
-
 /** Are BOTH optional embedding dependencies present on this connection: the model on an ONNX Runtime build that can start ({@link isAvailable}) AND a usable sqlite-vec `chunk_vectors` table ({@link chunkVectorsTableExists})? A real embed needs both -- upsertChunks reports `'unavailable'` when either is missing. Freshness gates (worker.ts/cli.ts) use this to decide whether an `unavailable:`-marked embed_sha must trigger a re-embed (deps now present) or can still be treated as fresh (deps still absent, so re-embedding would just re-skip). */
 export function embeddingsDepsAvailable(db: SqliteDatabase): boolean {
   return isAvailable() && chunkVectorsTableExists(db)
 }
 
-/** Delete all embeddings for a file. Removes stale entries when a file is modified or deleted. @param db - SQLite database connection. @param filePath - Relative path to the file. */
-export function deleteFileEmbeddings(
-  db: SqliteDatabase,
-  filePath: string,
-): void {
-  const folded = foldPath(filePath)
-  // Skip the vector delete when chunk_vectors is absent (sqlite-vec not installed): the table never exists on such installs, so an unconditional DELETE FROM chunk_vectors throws \"no such table\" and the chunks delete below would never run, leaking the file's chunk rows. The chunks table always exists and must always be cleared. Vectors must go before chunks, since the ids come from chunks.
-  if (chunkVectorsTableExists(db)) {
-    // Read the ids out and delete them one rowid at a time rather than with a `rowid IN (subquery)`. chunk_vectors is a vec0 virtual table whose xBestIndex only recognises an equality constraint on rowid: a subquery is opaque to it, so it plans `SCAN chunk_vectors` and walks every vector in the whole index -- once per file reindexed. Measured on a 16k-vector index, reindexing 60 files cost 152ms this way versus 23ms as point deletes, and the gap widens linearly as the index grows. Looping also binds one id at a time, so the 32766 SQL-variable limit the subquery was avoiding never comes into play either.
-    const ids = db.prepare(`SELECT id FROM chunks WHERE ${pathEqClause('file_path')}`).pluck().all(folded) as number[]
-    const deleteVector = db.prepare('DELETE FROM chunk_vectors WHERE rowid = ?')
-    for (const id of ids) deleteVector.run(id)
-  }
-  db.prepare(`DELETE FROM chunks WHERE ${pathEqClause('file_path')}`).run(folded)
-}
 
 /** Clear the `embed_sha` of every file that has chunk rows, so the freshness gate re-embeds it (see {@link isEmbedFresh} in parser.ts), and drop those chunks and their vectors unless `keepVectors` is set, in which case they keep answering searches until each file is re-embedded (upsertChunks replaces a file's chunks in one transaction, so the rebuild never duplicates them). Only files that actually had chunk rows are cleared. A file carrying a bare `embed_sha` with no chunks is a deliberate terminal skip -- an empty file, or a policy-excluded one like a multi-megabyte `.profile-meta.xml` -- and re-entering those would re-read their whole content just to reach the same early return. Collecting the paths before the delete rather than after is what makes that distinction possible at all, and mirrors purgeDotenvEmbeddings in db.ts. Returns how many files were marked for re-embedding. */
 export function resetAllEmbeddings(db: SqliteDatabase, keepVectors = false): number {

@@ -6,7 +6,6 @@ import { dataDir } from './constants.js'
 import { displaySafePath, hostPathOfIndexKey, normalizePath } from './paths.js'
 import { redactIfDotenv } from './dotenv_redact.js'
 import { redactSecrets } from './secret_redact.js'
-import { embedTexts, isAvailable } from './embeddings.js'
 import { atomicWriteText, decodeSource, ensureDirSync, statSize, withFileLock } from './util.js'
 
 const MAX_ENTRIES = 500
@@ -278,7 +277,9 @@ function cosineSimilarity(left: Float32Array, right: Float32Array): number {
 }
 
 export async function searchEvidenceSemantically(projectRoot: string, query: string, limit = 10): Promise<EvidenceEntry[]> {
-  if (query.trim() === '' || !isAvailable()) return []
+  if (query.trim() === '') return []
+  const { embedTexts, isAvailable } = await import('./embeddings.js')
+  if (!isAvailable()) return []
   const root = normalizePath(projectRoot)
   // Score every entry the project holds (bounded by MAX_ENTRIES = 500 total across all projects, so this project's slice is cheap to run cosine similarity over) before capping to `limit`: a pre-score slice by recency would drop entries that outrank whatever survives it, silently reporting a miss for evidence the cache actually holds.
   const entries = load().filter((entry) => entry.projectRoot === root)
