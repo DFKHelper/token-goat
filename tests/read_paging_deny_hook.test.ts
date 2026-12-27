@@ -22,7 +22,7 @@ function uniq(prefix: string): string {
   return `${prefix}-${seq}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-function payload(phase: 'pre_tool_use' | 'post_tool_use', session: string, file: string, offset: number, limit: number | undefined): Record<string, unknown> {
+function payload(phase: 'pre_tool_use' | 'post_tool_use', session: string, file: string, offset: number, limit: number | undefined, toolUseId: string = uniq('toolu')): Record<string, unknown> {
   const toolInput: Record<string, unknown> = { file_path: path.join(work, file), offset }
   if (limit !== undefined) toolInput['limit'] = limit
   return {
@@ -30,16 +30,17 @@ function payload(phase: 'pre_tool_use' | 'post_tool_use', session: string, file:
     cwd: work,
     hook_event_name: phase === 'pre_tool_use' ? 'PreToolUse' : 'PostToolUse',
     tool_name: 'Read',
-    tool_use_id: uniq('toolu'),
+    tool_use_id: toolUseId,
     tool_input: toolInput,
     ...(phase === 'post_tool_use' ? { tool_response: { content: 'ok' } } : {}),
   }
 }
 
-/** One Read as the harness runs it, returning the pre hook's wire answer. */
+/** One Read as the harness runs it, returning the pre hook's wire answer. The pre and post events of one Read carry the same `tool_use_id`, as the host sends them, so the post event confirms that read's booking. */
 async function page(session: string, offset: number, limit?: number, file = 'paged.ts'): Promise<string> {
-  const pre = await relayInProcess('pre_tool_use', payload('pre_tool_use', session, file, offset, limit))
-  await relayInProcess('post_tool_use', payload('post_tool_use', session, file, offset, limit))
+  const id = uniq('toolu')
+  const pre = await relayInProcess('pre_tool_use', payload('pre_tool_use', session, file, offset, limit, id))
+  await relayInProcess('post_tool_use', payload('post_tool_use', session, file, offset, limit, id))
   return pre
 }
 

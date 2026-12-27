@@ -90,12 +90,16 @@ describe('per-family truncation keeps the part that carries the answer', () => {
     expect(filter).not.toBeNull()
     const group = (name: string): string => [`${name}:12:  const value = lookup()`, `${name}-13-  return value`].join('\n')
     const names = Array.from({ length: 12 }, (_, i) => `src/mod_${String.fromCharCode(97 + i)}.ts`)
-    const tiedOut = filter?.apply(names.map(group).join('\n--\n'), '', 0, ['rg', '-C', '1', 'value']).text as string
+    // The `12:` line numbers in this input are what ripgrep prints only under -n, and the filter ranks groups by those numbered match lines, so the argv carries -n as the real run did.
+    const tiedOut = filter?.apply(names.map(group).join('\n--\n'), '', 0, ['rg', '-n', '-C', '1', 'value']).text as string
     expect(tiedOut).toContain('tied on match count')
+    // Without -n the lines carry no numbers to rank by, so the text passes whole and nothing is suppressed.
+    const unnumbered = filter?.apply(names.map(group).join('\n--\n'), '', 0, ['rg', '-C', '1', 'value']).text as string
+    expect(unnumbered).not.toContain('suppressed')
 
     // A search where the kept groups really are denser must not carry the tie wording, or it means nothing.
     const ranked = names.map((n, i) => (i < 5 ? [group(n), `${n}:20:  const value = other()`, `${n}:21:  const value = third()`].join('\n') : group(n)))
-    const rankedOut = filter?.apply(ranked.join('\n--\n'), '', 0, ['rg', '-C', '1', 'value']).text as string
+    const rankedOut = filter?.apply(ranked.join('\n--\n'), '', 0, ['rg', '-n', '-C', '1', 'value']).text as string
     expect(rankedOut).toContain('each with fewer matches than those kept')
     expect(rankedOut).not.toContain('tied on match count')
   })

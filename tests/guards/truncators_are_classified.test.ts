@@ -67,6 +67,13 @@ interface Classification {
 /** The contract. Every name {@link truncatorSites} finds must appear here -- an unclassified truncator fails the "every discovered truncator is classified" test below, deliberately, so a new one is red until someone puts a real answer next to it. */
 const TRUNCATOR_CLASSIFICATION: ReadonlyMap<string, Classification> = new Map([
   [
+    'fillClipRecall',
+    {
+      bucket: 'operates-on-already-redacted-input',
+      reason: 'Its text argument is a rewrite fenceRewriteWithinCap built from spans the caller already redacted; it only swaps an id token for a stored id and cuts nothing.',
+    },
+  ],
+  [
     'clipPreviewLine',
     {
       bucket: 'redacts-before-truncating',

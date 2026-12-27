@@ -602,4 +602,18 @@ describe('Cross-session read dedup', () => {
       expect(result.hookType).toBe('pass')
     })
   })
+
+  // Fixture provenance: HAND-DERIVED -- a file of 600,000 bytes is past the 512,000-byte deny floor the report measured (hints.large_read_redirect_bytes), so the size refusal has to answer before the hint.
+  it('the size refusal answers before the cross-session hint on a huge file', () => {
+    process.env.TOKEN_GOAT_CROSS_SESSION_READ_DEDUP = '1'
+    const repoDir = makeRepo()
+    const filePath = path.join(repoDir, 'huge.txt')
+    fs.writeFileSync(filePath, 'x'.repeat(600_000))
+    const project = makeProjectAt(repoDir)
+    writeSessionManifest(project.hash, 'sibling-session-id', { files: [{ rel_path: 'huge.txt', hit_count: 1 }] })
+
+    const result = preReadHandler({ eventName: 'pre_tool_use', toolName: 'Read', toolInput: { file_path: filePath }, sessionId: getSessionId(), agentId: undefined, raw: { cwd: repoDir } })
+
+    expectHookType(result, 'deny')
+  })
 })

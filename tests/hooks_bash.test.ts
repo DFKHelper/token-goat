@@ -186,7 +186,7 @@ describe('postBashHandler', () => {
     expect(getConsumedSectionTargets(normalized)).toEqual(new Set())
   })
 
-  it('emits an advisory compress hint when vscode harness runs a command with >=4KB uncompressed output', async () => {
+  it('emits an advisory compress hint when vscode harness runs a command with >=8KB uncompressed output', async () => {
     const event: HookEvent = {
       eventName: 'post_tool_use',
       toolName: 'Bash',
@@ -196,7 +196,7 @@ describe('postBashHandler', () => {
       raw: {
         tool_name: 'Bash',
         tool_input: { command: 'curl http://example.com/api' },
-        tool_response: 'x'.repeat(5000),
+        tool_response: 'x'.repeat(9000),
         _tg_harness: 'vscode',
       },
     }
@@ -208,8 +208,8 @@ describe('postBashHandler', () => {
     }
   })
 
-  it('emits an advisory compress hint on compound command with >=4KB uncompressed output', async () => {
-    const event = makePostBashEvent('curl http://example.com/api && echo done', 'y'.repeat(5000))
+  it('emits an advisory compress hint on compound command with >=8KB uncompressed output', async () => {
+    const event = makePostBashEvent('curl http://example.com/api && echo done', 'y'.repeat(9000))
     const result = await postBashHandler(event)
     expect(result.hookType).toBe('context')
     if (result.hookType === 'context') {

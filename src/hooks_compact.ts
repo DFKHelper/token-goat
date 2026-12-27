@@ -19,9 +19,14 @@ import { MAX_PENDING_CONTEXT_BYTES, replacePendingContextBlock } from './pending
 import { recordCompactDroppedPaths } from './compact_dropped.js'
 import { getContextPressure, getRollingCompactionDirective, loadSessionCache } from './compact.js'
 
-/** Publishes the compaction epoch to the session's subagents, whose own PreCompact carries no `agent_id` and so stamps only the parent state. See session_store.ts::applySessionCompaction. Fail-soft: a write failure must never break PreCompact. */
-function recordSessionCompaction(sessionId: string | undefined, now: number): void {
-  const p = sessionSidecarPath(sessionId ?? '', COMPACTED_AT_SUFFIX)
+/** A subagent's manifest lists its own work; the main thread's merges every agent's. */
+function manifestScope(event: HookEvent): { ownOnly: boolean } {
+  return { ownOnly: event.agentId !== undefined }
+}
+
+/** Publishes the compaction epoch of the agent that compacted: its own key when the event names an agent, else the session's, which every agent reads. See session_store.ts::applySessionCompaction. Fail-soft: a write failure must never break PreCompact. */
+function recordSessionCompaction(event: HookEvent, now: number): void {
+  const p = sessionSidecarPath(event.sessionId ? sessionStateKey(event) : '', COMPACTED_AT_SUFFIX)
   if (!p) return
   try {
     ensureDirSync(path.dirname(p))
@@ -41,17 +46,17 @@ export function preCompactHandler(event: HookEvent): HookOutput {
       const transcriptPath = getTranscriptPath(event)
       const cache = event.sessionId ? loadSessionCache(event.sessionId) ?? undefined : undefined
       const rollingDirective = getRollingCompactionDirective(getContextPressure(cache, transcriptPath))
-      const manifest = buildManifest(event.sessionId, getCwd(event), transcriptPath)
+      const manifest = buildManifest(event.sessionId, getCwd(event), transcriptPath, manifestScope(event))
       out = contextOutput(`${MANIFEST_PREAMBLE}${summaryBudgetDirective(cfg.summary_budget_chars)}\n\n${rollingDirective}\n\n${manifest}`)
     } else if (event.sessionId) {
-      const recoveryManifest = buildRecoveryManifest(event.sessionId, getCwd(event), getTranscriptPath(event))
+      const recoveryManifest = buildRecoveryManifest(event.sessionId, getCwd(event), getTranscriptPath(event), manifestScope(event))
       // Trimmed here rather than left to the queue's own cap, which keeps the tail: the adaptive char bonus can push a manifest past MAX_PENDING_CONTEXT_BYTES, and a tail-keeping trim would drop the preamble saying what the block is while keeping the least important rows.
       replacePendingContextBlock(sessionStateKey(event), `${MANIFEST_RECOVERY_PREAMBLE}\n\n${recoveryManifest.slice(0, MAX_PENDING_CONTEXT_BYTES - MANIFEST_RECOVERY_PREAMBLE.length - 2)}`, MANIFEST_RECOVERY_PREAMBLE)
     }
   }
   const now = Date.now()
   markCompacted(now)
-  recordSessionCompaction(event.sessionId, now)
+  recordSessionCompaction(event, now)
   return out
 }
 
@@ -62,7 +67,7 @@ const MANIFEST_SURVIVAL_SAMPLE = 64
 
 /** Paths this session touched, exactly the ones {@link buildManifest} prints, capped to {@link MANIFEST_SURVIVAL_SAMPLE}. Deliberately re-derived from session state rather than stashed at pre_compact time. Nothing mutates the file ledger between the two events -- no tool call can run while the harness is compacting -- so the list is the same one the manifest was built from, and re-deriving it avoids adding a field that would need all six of the session-state touch points (interface, serialize, deserialize, reset, coerce, merge) to carry a value that is only ever read milliseconds after it is written. `cwd` and `transcriptPath` are passed because the character budget depends on them: `adaptiveCharBonus` widens the cap when the working tree is dirty and returns zero when it has no `cwd` to check. Rebuilding without them reproduces the manifest under a *narrower* budget than the one that was sent, which drops the tail rows -- and the tail is exactly what a summary is least likely to keep, so the survival ratio comes back higher than the truth. That is the one direction a canary must never be wrong in, since it is what `doctor` reads to decide the channel is alive. */
 function manifestPathSample(event: HookEvent): string[] {
-  return manifestPrintedPaths(event.sessionId, MANIFEST_SURVIVAL_SAMPLE, getCwd(event), getTranscriptPath(event))
+  return manifestPrintedPaths(event.sessionId, MANIFEST_SURVIVAL_SAMPLE, getCwd(event), getTranscriptPath(event), manifestScope(event))
 }
 
 /** post_compact handler: measure the summary compaction produced, and check whether the manifest we sent into it survived. Two things make this worth wiring even though it changes nothing the model sees. The measurement: compaction summaries are the single largest thing token-goat could not see. Every other number in `stats` came from a tool call token-goat intercepted, and a summary arrives through none. Across 22 sessions on one machine they totalled roughly 27.5 MB, and until now nothing counted a byte of it. Claude Code hands the finished summary to a PostCompact hook verbatim, so counting it costs one `length` read of a string already in memory. The canary: {@link preCompactHandler}'s manifest reaches the summarizing model through an undocumented channel -- Claude Code feeds a PreCompact hook's raw stdout in as the summarizer's customInstructions, which its own hooks reference describes as going to a debug log. That can stop working on any release, and it would stop silently: the hook would keep succeeding, the manifest would keep being built, and nothing would fail. So this counts how many of the paths the manifest named actually appear in the summary. A run of compactions where none survive is the signal that the channel died. Recorded at zero bytes and zero tokens, always. Nothing here saves anything -- the summary was written whether or not token-goat was watching -- and crediting a measurement as a saving is the exact accounting mistake this project keeps having to undo. Returns `pass`. A PostCompact hook's stdout is not context: Claude Code's runner returns only `userDisplayMessage`, a line echoed to the user's terminal, so anything printed here would be noise in front of a person rather than help for a model. */

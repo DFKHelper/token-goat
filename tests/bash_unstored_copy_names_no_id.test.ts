@@ -112,12 +112,13 @@ describe('a refused full copy is never named by a recall id', () => {
 
   // Provenance: HAND-DERIVED. The command and body are built here; the hint is read off the hook's own context field, not a captured payload.
   it('a refused copy books no session_hint and leaves the hint unmarked, so a later run with a working store gets it', async () => {
-    const command = 'some-cmd && echo done'
+    // Piped through tail, as bash_large_hint_floor.test.ts does: the generic filter caps unpiped output near 8 KB, which is the hint floor, so only a piped run reaches the hint.
+    const command = 'cargo build 2>&1 | tail -n 901'
     // A session of its own: a hint marked by an earlier run of this file must not read as this run's.
     const session = `refused-${Math.random().toString(36).slice(2)}`
     vi.mocked(recordStat).mockClear()
-    // Sixty distinct rows, over 4 KB but under the generic filter's line limit: nothing is worth folding, so the run reaches the uncompressed-output hint.
-    const line = rows(60, 80)
+    // Three hundred distinct build lines, over the 8 KB hint floor, with nothing the generic filter finds worth folding, so the run reaches the uncompressed-output hint (the body bash_large_hint_floor.test.ts uses).
+    const line = Array.from({ length: 300 }, (_, i) => `   Compiling writer-part${i} v0.1.0`).join('\n')
     const refused = await postBashHandler(postEvent(command, line, session))
     expect(hintText(refused)).not.toContain('[tg] Output was')
     expect(vi.mocked(recordStat).mock.calls.filter((c) => c[0] === 'session_hint')).toEqual([])
