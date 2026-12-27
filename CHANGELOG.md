@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- The native hook client now allows a write call, with one stderr line naming the hook lane folder, when that folder cannot be used; before it refused the call as busy, which no server could ever clear. A lane that is merely occupied still answers busy.
+- On Claude Code, the compaction hook's plain-text manifest now reaches the summarizer through the native hook client instead of being replaced by `{}`; plain text from any other host or event is still refused, and so is plain text with a nonzero exit.
+- The busy note the native hook client writes when it loses the lane is now given the call's own deadline, so it is no longer dropped at exit when the 300 ms find budget has passed; the answer itself is no later.
 - A 32-bit bitmap whose colour masks are not the standard `0x00FF0000`, `0x0000FF00`, `0x000000FF` is no longer decoded with its colours in the wrong channels: it goes to the model unshrunk and `image-diff` says it cannot compare it instead of reporting it identical; a bitmap with the standard masks decodes as before.
 - Reading the size of a TIFF or the Exif orientation of a JPEG now stops after 100,000 directory entries per file, so a crafted file of overlapping directories can no longer hold the hook for minutes; a normal multi-page TIFF still reports its size and page count, and a file that hits the limit is reported without a size.
 - The MCP result trimmer now drops only empty object keys and keeps every array element in place, so a null or empty cell in a row no longer shifts the cells after it; the "dropped N" count now counts only keys really dropped.

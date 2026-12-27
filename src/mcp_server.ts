@@ -133,7 +133,7 @@ function forCompare(p: string): string {
   return process.platform === 'win32' ? foldCaseForContainment(p) : p
 }
 
-/** CONFINEMENT INVARIANT: the base the gate resolves a relative target against MUST be the exact base the execution layer resolves it against. Every tool handler resolves the root exactly ONCE, here, and then uses that single absolute value for BOTH the {@link confineTargets} check and the `projectRoot` option handed to the `run*` handler. Resolving a second time inside the gate (as this file used to) let the two bases diverge: the gate validated `<projectRoot>/x` while the read resolved `<server cwd>/x`, so confinement was only sound when the server process's cwd happened to equal the project root. `resolveProjectRoot` also walks up to the git toplevel, so even an explicitly supplied `projectRoot` pointing at a subdirectory of a repo resolves to a different base than the raw value -- one resolution site is the only way to guarantee the two agree. */
+/** The server's own project root, or the working directory when no root resolves; the base an inferred root is compared against. */
 function ownRoot(): string {
   try {
     return resolveProjectRoot({})
@@ -233,6 +233,7 @@ function rootHasIndexedFiles(root: string): boolean {
   }
 }
 
+/** CONFINEMENT INVARIANT: the base the gate resolves a relative target against MUST be the exact base the execution layer resolves it against. Every tool handler resolves the root exactly ONCE, here, and then uses that single absolute value for BOTH the {@link confineTargets} check and the `projectRoot` option handed to the `run*` handler. Resolving a second time inside the gate (as this file used to) let the two bases diverge: the gate validated `<projectRoot>/x` while the read resolved `<server cwd>/x`, so confinement was only sound when the server process's cwd happened to equal the project root. `resolveProjectRoot` also walks up to the git toplevel, so even an explicitly supplied `projectRoot` pointing at a subdirectory of a repo resolves to a different base than the raw value -- one resolution site is the only way to guarantee the two agree. */
 function resolveToolRoot(projectRoot: string | undefined, candidateTargets?: readonly string[]): string {
   if (projectRoot !== undefined) {
     const resolved = resolveProjectRoot({ project: projectRoot })

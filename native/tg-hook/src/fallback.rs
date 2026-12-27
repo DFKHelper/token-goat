@@ -162,6 +162,8 @@ trait Host {
     fn data_dir(&self) -> Option<String>;
     fn exec(&self, argv: &[OsString], stdin: Stdin, reason: &str, timeout: Duration, opts: &Opts) -> Result<capture::Routed, capture::Failure>;
     fn record(&self, write: Box<dyn FnOnce() + Send>, deadline: Option<Instant>, wait: out::RecordWait, answer: Answer) -> bool;
+    /// Writes one line to stderr, bounded by the call's deadline.
+    fn diagnostic(&self, _text: &str) {}
 }
 
 struct Live;
@@ -186,6 +188,10 @@ impl Host for Live {
             Answer::Safe => out::answer_then_record(out::answer_safely, write, deadline, wait),
             Answer::Busy => out::answer_then_record(out::answer_busy, write, deadline, wait),
         }
+    }
+
+    fn diagnostic(&self, text: &str) {
+        let _ = out::stderr_diagnostic(text.as_bytes());
     }
 }
 
@@ -268,10 +274,12 @@ fn run_with(argv: &[OsString], input: Input, reason: &str, opts: &Opts, host: &d
     let event = opts.event.as_deref().unwrap_or("");
     if lane_busy || lane_unusable.is_some() {
         // Every answer writes the route failures from before the lane wait, plus its own note.
-        let busy = deadline::lost_answer(harness, event, bytes.as_deref()) == deadline::Deadline::Busy;
+        let busy = lane_unusable.is_none() && deadline::lost_answer(harness, event, bytes.as_deref()) == deadline::Deadline::Busy;
         let answer = if busy { Answer::Busy } else { Answer::Safe };
         match lane_unusable {
             Some(why) => {
+                // No server can run here, so a busy answer would refuse the call for ever: it is allowed, and the folder is named once.
+                host.diagnostic(&format!("tg-hook: no hook lane could be used, so the call was allowed: {why}\n"));
                 record_notes(pending_notes(Some((notice::LANE_DIR_ROUTE, String::new(), why))), data_dir.clone(), opts.deadline, host, answer);
             }
             None if busy => {
@@ -502,6 +510,7 @@ mod tests {
         dir: String,
         routes: std::cell::RefCell<std::collections::VecDeque<Result<Outcome, capture::Failure>>>,
         records: std::cell::RefCell<Vec<(&'static str, &'static str)>>,
+        stderr: std::cell::RefCell<Vec<String>>,
     }
 
     impl Host for Scripted {
@@ -524,6 +533,10 @@ mod tests {
             self.records.borrow_mut().push((answer, wait));
             true
         }
+
+        fn diagnostic(&self, text: &str) {
+            self.stderr.borrow_mut().push(text.to_string());
+        }
     }
 
     /// What `run_with` recorded, and how it ended, when its routes end as `routes` say; the pointer names a node and a shim, so a second route follows the first.
@@ -542,14 +555,19 @@ mod tests {
 
     /// Like `drive_call`, for a call whose stdin is `input`, including one that was never read.
     fn drive_input(name: &str, harness: &str, input: Input, routes: Vec<Result<Outcome, capture::Failure>>) -> CallOutcome {
+        drive_input_stderr(name, harness, input, routes).0
+    }
+
+    /// Like `drive_input`, also returning each line the call wrote to stderr.
+    fn drive_input_stderr(name: &str, harness: &str, input: Input, routes: Vec<Result<Outcome, capture::Failure>>) -> (CallOutcome, Vec<String>) {
         let (root, dir) = pointer_dir(name, true);
-        let host = Scripted { dir: dir.clone(), routes: std::cell::RefCell::new(routes.into()), records: Default::default() };
+        let host = Scripted { dir: dir.clone(), routes: std::cell::RefCell::new(routes.into()), records: Default::default(), stderr: Default::default() };
         let opts = Opts::for_call(harness, "PreToolUse", Instant::now(), None);
         let ended = run_with(&[OsString::from("tg-missing-bin")], input, "test", &opts, &host);
         let noted = noted_routes(&dir);
         let counts = busy_and_lane_counts(&dir);
         let _ = std::fs::remove_dir_all(&root);
-        (host.records.take(), ended, noted, counts)
+        ((host.records.take(), ended, noted, counts), host.stderr.take())
     }
 
     /// The busy answers and the unusable-lane-folder notes counted in the notice file under `dir`; zero when none was written.
@@ -664,21 +682,46 @@ mod tests {
         let routes = vec![Err(capture::Failure::Exit(1)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Unusable(why)))];
         let (records, ended, noted, (_, lane)) = drive_call("unusable-after-failed", "claudecode", br#"{"tool_name":"Write","tool_input":{}}"#, routes);
         assert!(matches!(ended, Ended::SafeAnswered));
-        assert_eq!(records, [("busy answer first", "deadline")], "an unusable lane folder after a route failure must wait to the deadline for that failure");
+        assert_eq!(records, [("safe answer first", "deadline")], "an unusable lane folder after a route failure must allow the call, the failure waited for to the deadline");
         assert_eq!(noted, ["node-argv"], "an unusable lane folder must still write the route failure gathered before it; it wrote {noted:?}");
         assert_eq!(lane, 1, "an unusable lane folder must count one note in the laneDir object");
     }
 
-    /// HAND-DERIVED: an unusable lane folder answers a write call busy and records one lane-dir note, never a node route failure.
+    /// A write call's stdin as `harness` sends it: Claude Code's `tool_name`, Copilot CLI's `toolName`.
+    fn write_payload(harness: &str) -> Vec<u8> {
+        if harness == "copilot_cli" { br#"{"toolName":"create","toolArgs":{}}"#.to_vec() } else { br#"{"tool_name":"Write","tool_input":{}}"#.to_vec() }
+    }
+
+    /// HAND-DERIVED: an unusable lane folder lets a write call through with the host's safe answer, one stderr note naming the folder and one lane-dir note, never a busy answer.
     #[test]
-    fn an_unusable_lane_folder_answers_a_write_call_busy_with_one_lane_dir_note() {
-        let why = "lane directory C:/x/hook-lanes: denied".to_string();
-        let routes = vec![Err(capture::Failure::NoLane(crate::lanes::LaneError::Unusable(why.clone()))), Err(capture::Failure::NoLane(crate::lanes::LaneError::Unusable(why)))];
-        let (records, ended, noted, (_, lane)) = drive_call("unusable-write", "claudecode", br#"{"tool_name":"Write","tool_input":{}}"#, routes);
-        assert!(matches!(ended, Ended::SafeAnswered));
-        assert_eq!(records, [("busy answer first", "grace")], "an unusable lane folder must answer a write call busy, its note waited for only the grace");
-        assert!(noted.is_empty(), "an unusable lane folder must write no event, not a node route failure; it wrote {noted:?}");
-        assert_eq!(lane, 1, "an unusable lane folder must count one note in the laneDir object");
+    fn an_unusable_lane_folder_allows_a_write_call_with_one_stderr_note_naming_the_folder() {
+        for harness in ["claudecode", "copilot_cli"] {
+            let why = "lane directory C:/x/hook-lanes: denied".to_string();
+            let routes = vec![Err(capture::Failure::NoLane(crate::lanes::LaneError::Unusable(why.clone()))), Err(capture::Failure::NoLane(crate::lanes::LaneError::Unusable(why)))];
+            let input = Input::Read { bytes: write_payload(harness), more: false };
+            let ((records, ended, noted, (busy, lane)), stderr) = drive_input_stderr("unusable-write", harness, input, routes);
+            assert!(matches!(ended, Ended::SafeAnswered));
+            assert_eq!(records, [("safe answer first", "grace")], "{harness}: an unusable lane folder must allow a write call with the safe answer, its note waited for only the grace");
+            assert_ne!(out::safe_answer(harness, "PreToolUse"), deadline::busy_answer(harness), "{harness}: the safe answer must not be the busy form");
+            assert!(noted.is_empty(), "{harness}: an unusable lane folder must write no node route failure; it wrote {noted:?}");
+            assert_eq!((busy, lane), (0, 1), "{harness}: an unusable lane folder must count no busy answer and one lane-dir note");
+            assert_eq!(stderr.len(), 1, "{harness}: exactly one stderr note; got {stderr:?}");
+            assert!(stderr[0].contains("C:/x/hook-lanes"), "{harness}: the stderr note must name the folder; got {:?}", stderr[0]);
+        }
+    }
+
+    /// HAND-DERIVED: a lane that is only occupied still answers a write call busy, on both hosts, with no stderr note.
+    #[test]
+    fn an_occupied_lane_still_answers_a_write_call_busy() {
+        for harness in ["claudecode", "copilot_cli"] {
+            let routes = vec![Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy)), Err(capture::Failure::NoLane(crate::lanes::LaneError::Busy))];
+            let input = Input::Read { bytes: write_payload(harness), more: false };
+            let ((records, ended, _, (busy, lane)), stderr) = drive_input_stderr("occupied-write", harness, input, routes);
+            assert!(matches!(ended, Ended::SafeAnswered));
+            assert_eq!(records, [("busy answer first", "grace")], "{harness}: an occupied lane must answer a write call busy");
+            assert_eq!((busy, lane), (1, 0), "{harness}: an occupied lane must count one busy answer and no lane-dir note");
+            assert!(stderr.is_empty(), "{harness}: an occupied lane writes no stderr note; got {stderr:?}");
+        }
     }
 
     /// HAND-DERIVED: an unusable lane folder gives a read-only call the safe answer, with the same one lane-dir note.
