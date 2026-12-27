@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Python code that only names `open(...)` inside a string literal is no longer taken for a read of the file it mentions; a real `open` call is still caught, also when the same code holds such a string, and code that evaluates a string (`exec`, `eval`, `compile`) is still scanned as plain text, so a call inside it is still caught.
+- A `token-goat read` whose output the harness persisted or the guard capped no longer counts as a read or a symbol read of that file; output delivered whole still does.
+- `Get-Content -Tail N` now finds the file when `-Encoding`, `-Delimiter` or `-Wait` stands between the count and the path, as `-TotalCount` already did, and a leading dash is never taken for a path.
 - The `skill-body` command the refusal of a subagent's second skill load names now prints the copy that subagent loaded, instead of a newer copy of the same name from another session; a copy another session stored is still used when this session has none.
 - A file written by a second PowerShell command after a double-quoted folder that ends in a backslash is now queued for reindexing, on a successful and a failed call alike; the same text in a posix shell is still read as one quoted string.
 - A PowerShell `Set-Location` or `sl` at the head of a shell line now moves the folder a read is judged in, as `cd` already did; a `Set-Location` later in the line is still not a prefix.

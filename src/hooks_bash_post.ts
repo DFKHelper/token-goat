@@ -845,9 +845,12 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       }
     }
     if (tgRead !== null && (exitCode === null || exitCode === 0)) {
-      recordCliRead(tgRead.sub + '::' + tgRead.spec)
+      const { isCappedOutput } = await import('./overflow_guard.js')
+      // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither counts as a read of what the command named.
+      const deliveredWhole = !persisted && !isCappedOutput(output)
+      if (deliveredWhole) recordCliRead(tgRead.sub + '::' + tgRead.spec)
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
-      if (tgRead.filePath !== null) {
+      if (deliveredWhole && tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)
         if (narrowing.length > 0) recordSymbolRead(tgRead.filePath, narrowing.replace(/^::/, ''))
       }
@@ -855,9 +858,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       if (tgRead.filePath !== null && isFileAtIndexKey(tgRead.filePath)) {
         try {
           const { servedExtents, isWholeFileRead, sectionReadReceiptMatches } = await import('./served_extent.js')
-          const { isCappedOutput } = await import('./overflow_guard.js')
-          // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither shows the lines the command named.
-          if (!persisted && !isCappedOutput(output)) {
+          if (deliveredWhole) {
             if (tgRead.sub === 'section') {
               const sectionPrefix = [tgRead.filePath, ''].join('::')
               const target = tgRead.spec.startsWith(sectionPrefix) ? tgRead.spec.slice(sectionPrefix.length) : ''

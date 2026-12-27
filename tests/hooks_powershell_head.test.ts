@@ -77,6 +77,24 @@ describe('extractGetContentHead and bounded PowerShell commands', () => {
     expect(out.hookType).not.toBe('deny')
   })
 
+  // HAND-DERIVED: PowerShell Get-Content parameters -Encoding, -Delimiter and -Wait take or stand beside the path; the count may precede them.
+  it('extractGetContentTail finds the file when -Encoding, -Delimiter or -Wait follows the count', () => {
+    expect(extractGetContentTail('Get-Content -Tail 50 -Encoding utf8 src/a.ts')?.filePath).toBe('src/a.ts')
+    expect(extractGetContentTail('Get-Content -Tail 50 -Delimiter x src/a.ts')?.filePath).toBe('src/a.ts')
+    expect(extractGetContentTail('Get-Content -Tail 50 -Wait src/a.ts')?.filePath).toBe('src/a.ts')
+    expect(extractGetContentTail('gc -Tail 50 -Encoding utf8 -Path src/a.ts')?.filePath).toBe('src/a.ts')
+  })
+
+  it('extractGetContentTail never takes a leading dash as the path', () => {
+    expect(extractGetContentTail('Get-Content -Tail 50 -Wait')).toBeNull()
+    expect(extractGetContentTail('Get-Content -Tail 50 -Encoding utf8')).toBeNull()
+  })
+
+  it('extractGetContentTail still finds a plain path before or after the count', () => {
+    expect(extractGetContentTail('Get-Content src/a.ts -Tail 50')?.filePath).toBe('src/a.ts')
+    expect(extractGetContentTail('Get-Content -Tail 50 src/a.ts')?.filePath).toBe('src/a.ts')
+  })
+
   it('preBashHandler allows surgical Get-Content -TotalCount 5 without deny', () => {
     const out = preBashHandler(makeHookEvent({
       toolName: 'Bash',

@@ -613,6 +613,25 @@ export function pythonOpenPathsAreAllLiteral(text: string): boolean {
   return calls.length > 0 && calls.every((call) => call.pathLiteral !== null)
 }
 
+/** `body` as the open() scans below should see it: a `python -c` snippet lifted and its strings blanked, a pure-Python body (heredoc, here-string) blanked as it stands, and a command line that cannot be lifted (`py -c`, `python.exe`) or code that evaluates a string (`exec`, `eval`, `compile`, where a real call can sit inside the text) left whole, which is what these scans read before. */
+function pythonOpenScanView(body: string): { source: string; masked: string } {
+  const trimmed = body.trim()
+  const liftable = /^python3?\s+-c\s*(['"])([\s\S]*)\1\s*$/.test(trimmed)
+  if (/\b(?:exec|eval|compile)\s*\(/.test(body) || (!liftable && /^(?:python3?|py)(?:\.exe)?\b/i.test(trimmed))) return { source: body, masked: body }
+  return pythonScanText(trimmed)
+}
+
+/** The first `open(<literal>.<ext>)` call in `body` that is code and not text inside a string, as the literal's path, or null. */
+function firstPythonOpenLiteral(body: string, extPattern: string): string | null {
+  const { source, masked } = pythonOpenScanView(body)
+  const literal = new RegExp(`^\\s*r?['"]([^'"]+\\.(?:${extPattern}))['"]`, 'i')
+  for (const opener of masked.matchAll(/open\s*\(/g)) {
+    const found = literal.exec(source.slice((opener.index ?? 0) + opener[0].length))
+    if (found?.[1]) return found[1]
+  }
+  return null
+}
+
 export interface PythonFileReadResult {
   filePath: string
   isDoc: boolean
@@ -651,9 +670,9 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
   if (pythonOpenWritesAFile(pythonBody) || pythonWritesThroughFileObject(pythonBody)) return null
 
   // .output files are task artifacts, not source, so neither a symbol read nor a section read fits. Which recall command fits is decided by the caller, which can look at the bytes; the extension alone does not say whether this is an agent transcript or a background command's stdout.
-  const outputOpen = /open\s*\(\s*r?['"]([^'"]+\.output)['"]/i.exec(pythonBody)
-  if (outputOpen?.[1]) {
-    const filePath = outputOpen[1]
+  const outputOpen = firstPythonOpenLiteral(pythonBody, 'output')
+  if (outputOpen) {
+    const filePath = outputOpen
     if (isOrchestratorStateFile(filePath)) return null
     return { filePath, isDoc: false, isConfig: false, isEnv: false, isSql: false, isOutputFile: true }
   }
@@ -678,14 +697,14 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
     // Write-mode exclusion in the heredoc body
     if (pythonOpenWritesAFile(body) || pythonWritesThroughFileObject(body)) return null
     // Direct: open(r'path.ext') or open("path.ext") in body
-    const heredocOpen = new RegExp(`open\\s*\\(\\s*r?['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(body)
-    if (heredocOpen?.[1]) {
-      const filePath = heredocOpen[1]
+    const heredocOpen = firstPythonOpenLiteral(body, KNOWN_PYTHON_EXT_STR)
+    if (heredocOpen) {
+      const filePath = heredocOpen
       if (isOrchestratorStateFile(filePath)) return null
       return classifyResult(filePath)
     }
     // Indirect: open(var, ...) where a string literal with known ext appears in the body
-    if (/open\s*\(/.test(body) && !pythonOpenPathsAreAllLiteral(body)) {
+    if (/open\s*\(/.test(pythonOpenScanView(body).masked) && !pythonOpenPathsAreAllLiteral(body)) {
       const literal = new RegExp(`['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(body)
       if (literal?.[1]) {
         const filePath = literal[1]
@@ -699,15 +718,15 @@ export function extractPythonFileRead(cmd: string): PythonFileReadResult | null 
   }
 
   // Direct: open('path.ext') or open("path.ext")
-  const direct = new RegExp(`open\\s*\\(\\s*r?['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(pythonBody)
-  if (direct) {
-    const filePath = direct[1] ?? ''
+  const direct = firstPythonOpenLiteral(pythonBody, KNOWN_PYTHON_EXT_STR)
+  if (direct !== null) {
+    const filePath = direct
     if (!filePath) return null
     if (isOrchestratorStateFile(filePath)) return null
     return classifyResult(filePath)
   }
   // Indirect: open(var, ...) where a string literal with a known extension appears elsewhere in the cmd
-  if (/open\s*\(/.test(pythonBody) && !pythonOpenPathsAreAllLiteral(pythonBody)) {
+  if (/open\s*\(/.test(pythonOpenScanView(pythonBody).masked) && !pythonOpenPathsAreAllLiteral(pythonBody)) {
     const literal = new RegExp(`['"]([^'"]+\\.(?:${KNOWN_PYTHON_EXT_STR}))['"]`, 'i').exec(pythonBody)
     if (literal) {
       const filePath = literal[1] ?? ''
@@ -968,10 +987,11 @@ export function extractGetContentTail(cmd: string): { filePath: string; isDoc: b
   if (!getnMatch) return null
   // Extract filePath: everything between command and -Tail, or between -Tail N and end. A `-Path` flag is stripped wherever it falls (it names the very positional argument that follows it, e.g. `Get-Content -Path src/auth.ts -Tail 50` or `Get-Content -Tail 50 -Path src/auth.ts`), matching PS_GETCONTENT_INNER_RE and extractCatFile's own leading-flag skip -- without it, "-Path " itself became a permanent prefix of the extracted path.
   const afterCmd = cmd.slice(getnMatch[0].length).replace(/-Path\s+/i, '')
-  const beforeTail = afterCmd.split(/(?:^|\s)-Tail\b/i)[0]?.trim() ?? ''
-  const afterTail = afterCmd.split(/-Tail\s+\d+/i)[1]?.trim() ?? ''
+  const stripSwitches = (s: string): string => s.replace(/(?:^|\s)-(?:Encoding|Delimiter)\s+\S+/gi, ' ').replace(/(?:^|\s)-[a-zA-Z]+(?=\s|$)/g, ' ').trim()
+  const beforeTail = stripSwitches(afterCmd.split(/(?:^|\s)-Tail\b/i)[0] ?? '')
+  const afterTail = stripSwitches(afterCmd.split(/-Tail\s+\d+/i)[1] ?? '')
   const filePath = (beforeTail || afterTail).replace(/^["']|["']$/g, '')
-  if (!filePath) return null
+  if (!filePath || filePath.startsWith('-')) return null
   if (isTempPath(filePath)) return null
   if (!/\.(?:ts|tsx|js|jsx|py|go|java|rs|rb|cs|md|mdx|rst|txt|json|yaml|yml|toml|sql|sh|ps1|psm1|xml|dtsx|ampkg|xaml)$/i.test(filePath)) return null
   const { isDoc, isConfig, isSql, isXml } = classifyDocConfig(filePath)
