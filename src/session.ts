@@ -171,6 +171,8 @@ let _globQueries = new Map<string, number>()
 // Last-seen "Tab Context:" block text from a browser-automation MCP tool result this session, for hooks_browser_image.ts's dedup: an identical repeat gets shortened to a placeholder instead of resending the full open-tab list.
 let _lastTabContext: string | null = null // fingerprint of the block, never the block; see setLastTabContext
 let _seenImageHashes: string[] = []
+// Whether this process recorded a screenshot since it loaded: its list order is then the newest-last order to keep when it merges with disk.
+export const seenImageMark = { recordedHere: false }
 // Test, lint, typecheck and build commands run this session, newest last, one entry per distinct command; see recordVerificationRun.
 let _verificationRuns: VerificationRun[] = []
 
@@ -594,6 +596,7 @@ export function markCompacted(now: number = Date.now()): void {
   _webFetches = new Map()
   // The same for screenshot and Tab Context records: a block shown before compaction is out of context.
   _seenImageHashes = []
+  seenImageMark.recordedHere = false
   _lastTabContext = null
 }
 
@@ -832,6 +835,7 @@ export function isLatestSeenImage(hash: string): boolean {
 
 /** Remember a screenshot fingerprint, evicting the oldest once {@link MAX_SEEN_IMAGE_HASHES} is reached. */
 export function recordSeenImage(hash: string): void {
+  seenImageMark.recordedHere = true
   const at = _seenImageHashes.indexOf(hash)
   if (at !== -1) _seenImageHashes.splice(at, 1)
   _seenImageHashes.push(hash)
@@ -1311,6 +1315,7 @@ export function importSessionState(s: SerializedSession): void {
   _outstandingAgentSpawnsAtLoad = [..._outstandingAgentSpawns]
   _lastTabContext = s.lastTabContextDigest ?? null
   _seenImageHashes = [...(s.seenImageHashes ?? [])]
+  seenImageMark.recordedHere = false
   _verificationRuns = [...(s.verificationRuns ?? [])]
   _compactedAt = s.compactedAt ?? 0
   taskState.tasks = s.tasks ?? []
@@ -1348,6 +1353,7 @@ registerReset(() => {
   _outstandingAgentSpawnsAtLoad = []
   _lastTabContext = null
   _seenImageHashes = []
+  seenImageMark.recordedHere = false
   _verificationRuns = []
   _compactedAt = 0
   taskState.tasks = []

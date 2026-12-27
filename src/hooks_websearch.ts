@@ -1,7 +1,7 @@
 /** WebSearch caching/dedup hooks. post_tool_use: persist every WebSearch result into the shared MCP/bash-output store via {@link storeMcpOutput} (same mechanism `hooks_mcp.ts` uses for `mcp__*` calls), so results show up in `token-goat recall`/`mcp-history` and are retrievable via `token-goat mcp-output <id>` / `token-goat bash-output <id>`. pre_tool_use: when a same-or-near-identical query already ran this session (within the dedup TTL), deny the repeat and point at the cached result -- mirrors `hooks_grep.ts`'s dedup-deny shape, but keyed through the MCP cache (`getMcpOutput`) instead of the grep-specific session ledger. Deliberately no size floor on what gets cached (unlike hooks_agent_spawn.ts's AGENT_RESULT_CACHE_MIN_BYTES, which exists to keep typical small subagent reports out of the cache entirely): WebSearch results are usually small, and the whole point of this handler is dedup, so even a short result is worth pointing a repeat query at instead of re-running the search. The only size gate is `storeMcpOutput`'s own MCP_MAX_CACHE_BYTES ceiling and the empty-body guard shared with every other cache path in this codebase. */
 
 import type { HookEvent } from './hook_registry.js'
-import { registerHook } from './hook_registry.js'
+import { registerHook, sessionStateKey } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { passOutput, denyOutput, getToolName, getToolInput, extractToolResultText, isMcpErrorResponse, emitRewriteIfChanged } from './hooks_common.js'
 import { storeMcpOutput, getMcpOutput } from './mcp_cache.js'
@@ -40,7 +40,7 @@ export function preWebSearchDedupHandler(event: HookEvent): HookOutput {
     const signature = webSearchSignatureInput(getToolInput(event))
     if (signature === null) return passOutput()
     const ttlMs = loadConfig().hints.mcp_dedup_ttl_secs * 1000
-    const id = getMcpOutput(event.sessionId, 'WebSearch', signature, ttlMs)
+    const id = getMcpOutput(sessionStateKey(event), 'WebSearch', signature, ttlMs, event.sessionId)
     if (!id) return passOutput()
     recordStat('websearch_dedup_hint', 0, 0)
     return denyOutput(
@@ -71,7 +71,7 @@ export function postWebSearchHandler(event: HookEvent): HookOutput {
     if (signature === null) return passOrFence()
     // An in-band error is a valid response, not a cacheable one. This cache is the one the pre-hook above denies against, so caching a failed search meant the next identical search was blocked and the model was pointed at the error message instead of being allowed to retry -- for the whole dedup window. Exactly the reasoning already written down in hooks_mcp.ts's isMcpErrorResponse, which WebSearch writes past into the same store.
     if (isMcpErrorResponse(event.raw)) return passOrFence()
-    storeMcpOutput(event.sessionId, 'WebSearch', signature, resultText)
+    storeMcpOutput(sessionStateKey(event), 'WebSearch', signature, resultText)
     return passOrFence()
   } catch {
     return passOutput()

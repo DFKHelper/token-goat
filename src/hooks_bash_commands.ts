@@ -624,8 +624,8 @@ export function isFullRecallCommand(cmd: string): boolean {
 }
 
 /** The file read by a pure file read, or null when `cmd` is not one. */
-export function pureFileReadPath(cmd: string): string | null {
-  const single = extractCatFile(cmd)?.filePath ?? extractHeadFile(cmd)?.filePath ?? extractTailFile(cmd)?.filePath ?? extractLineRangeRead(cmd)?.filePath
+export function pureFileReadPath(cmd: string, shell?: string): string | null {
+  const single = extractCatFile(cmd, shell)?.filePath ?? extractHeadFile(cmd)?.filePath ?? extractTailFile(cmd)?.filePath ?? extractLineRangeRead(cmd)?.filePath
   if (single !== undefined) return single
   return singleFileCompoundReadPath(cmd)
 }
@@ -638,7 +638,7 @@ function singleFileCompoundReadPath(cmd: string): string | null {
 }
 
 /** The file line number each delivered line carries, or null when the command alone does not say. */
-export function deliveredLineNumbers(cmd: string, lineCount: number): Array<number | null> | null {
+export function deliveredLineNumbers(cmd: string, lineCount: number, shell?: string): Array<number | null> | null {
   const ranged = extractLineRangeRead(cmd)
   if (ranged !== null) {
     const nums: number[] = []
@@ -648,7 +648,7 @@ export function deliveredLineNumbers(cmd: string, lineCount: number): Array<numb
     while (nums.length < lineCount) nums.push((nums[nums.length - 1] ?? 0) + 1)
     return nums
   }
-  if (extractCatFile(cmd) !== null || extractHeadFile(cmd) !== null) return Array.from({ length: lineCount }, (_, i) => i + 1)
+  if (extractCatFile(cmd, shell) !== null || extractHeadFile(cmd) !== null) return Array.from({ length: lineCount }, (_, i) => i + 1)
   // A compound read interleaves its ranges with whatever the segments between them printed, and an `echo` can emit any number of lines, so no row can be tied to a file line with certainty. The notice falls back to a count, and the search, which is on text alone, is unaffected.
   if (singleFileCompoundReadPath(cmd) !== null) return Array.from({ length: lineCount }, () => null)
   return null
@@ -657,8 +657,9 @@ export function deliveredLineNumbers(cmd: string, lineCount: number): Array<numb
 const WHOLE_FILE_DUMP_RE = /^(?:(?:cat|type|Get-Content|gc)|(?:head|tail)[ \t]+-n[ \t]+\d+)[ \t]+(?:"([A-Za-z0-9._\-/\\:+@ ]+)"|'([A-Za-z0-9._\-/\\:+@ ]+)'|([A-Za-z0-9._\-/\\:+@]+))(?:[ \t]+2>(?:&1|\/dev\/null))?[ \t]*$/i
 
 /** True when `cmd` has the shape of a bare whole-file dump AND names the file {@link pureFileReadPath} already extracted from it. */
-export function isWholeFileDump(cmd: string, extractedPath: string): boolean {
+export function isWholeFileDump(cmd: string, extractedPath: string, shell?: string): boolean {
   const m = WHOLE_FILE_DUMP_RE.exec(cmd)
+  if (shell === 'posix' && /^(?:type|gc)[ \t]/i.test(cmd)) return false
   if (m === null) return false
   const shaped = m[1] ?? m[2] ?? m[3]
   return shaped !== undefined && shaped === extractedPath

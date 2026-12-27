@@ -1,6 +1,6 @@
 /** MCP read-tool caching hooks. post_tool_use: persist a read-only `mcp__*` result into the shared bash-output store. pre_tool_use: when an identical read-only `mcp__*` call was already cached this session, deny it and point at `token-goat bash-output <id>` so the model recalls a slice instead of paying the round trip again. Both handlers register with no toolName filter (MCP tool names are dynamic) and self-gate on {@link isMcpReadOnly} plus a present sessionId, so they are inert for every non-MCP and mutating tool. */
 
-import { registerHook, type HookEvent } from './hook_registry.js'
+import { registerHook, sessionStateKey, type HookEvent } from './hook_registry.js'
 import type { HookOutput } from './types.js'
 import { shrinkPreservedScreenshots } from './browser_screenshot_shrink.js'
 import { getToolName, getToolInput, passOutput, denyOutput, extractToolResultText, isMcpErrorResponse, emitRewrite, emitRewriteIfChanged, mcpContentBlocks, isTextualContentBlock, withPreservedBlocks } from './hooks_common.js'
@@ -98,7 +98,7 @@ function preMcpHandler(event: HookEvent): HookOutput {
   const toolInput = getToolInput(event)
   if (!isMcpReadOnly(toolName, toolInput)) return passOutput()
   const ttlMs = loadConfig().hints.mcp_dedup_ttl_secs * 1000
-  const id = getMcpOutput(event.sessionId, toolName, toolInput, ttlMs)
+  const id = getMcpOutput(sessionStateKey(event), toolName, toolInput, ttlMs, event.sessionId)
   if (!id) return passOutput()
   // The denied call never runs, so its result never reaches the model a second time. Credit that blocked re-arrival the way preSkillHandler credits a blocked skill re-load: the cached entry's stored (redacted) size, capped at PER_FILE_COUNTERFACTUAL_CEILING because the counterfactual being priced is a response that would itself have been truncated. The full raw result is the right counterfactual here specifically because postMcpHandler returns early on a cache hit (see its getMcpOutput guard), so the allowed second call would have shipped the result uncompressed. No sibling stat double-counts these bytes: mcp:compress only ever fires on a call that actually ran, which this deny prevents.
   const denyCredit = Math.min(mcpOutputBytes(id), PER_FILE_COUNTERFACTUAL_CEILING)
@@ -147,8 +147,8 @@ function postMcpHandler(event: HookEvent): HookOutput {
   if (readOnly) {
     const ttlMs = config.hints.mcp_dedup_ttl_secs * 1000
     // Idempotent: a re-fired post for an already-cached, still-fresh call writes nothing.
-    if (getMcpOutput(event.sessionId, toolName, toolInput, ttlMs)) return passOrFence()
-    id = storeMcpOutput(event.sessionId, toolName, toolInput, resultText)
+    if (getMcpOutput(sessionStateKey(event), toolName, toolInput, ttlMs, event.sessionId)) return passOrFence()
+    id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText)
   }
   // Deterministic structural compression (see mcp_compress.ts and mcp_compress_packs.ts) is gated on compressibility, not on cache-eligibility: it used to require id !== null (i.e. the call was already read-only-cached), which silently excluded every non-idempotent tool a compression pack was written for -- e.g. chrome-devtools-mcp's take_snapshot, which trips MUTATING_VERBS_RE's `snapshot` token, never reached mcp_compress_packs.ts's dedicated browser-snapshot pack in production even though that pack exists specifically for it. Size-gated so small results are never touched, and opt-out (not opt-in) via TOKEN_GOAT_MCP_COMPRESS=0 to match TOKEN_GOAT_BASH_COMPRESS's existing convention elsewhere in this codebase. Per-server packs run first (GitHub, browser-automation): a schema-aware pack strips known boilerplate before handing the result to the same generic table-ifying pass. When no pack matches or pays off, the generic pass runs on the untransformed text exactly as before the packs existed.
   if (resultText.length >= MCP_COMPRESS_MIN_BYTES && process.env['TOKEN_GOAT_MCP_COMPRESS'] !== '0') {
@@ -156,7 +156,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
     const compressed = compressMcpResultWithPacks(toolName, redactedResult.text) ?? compressMcpResult(redactedResult.text)
     if (compressed !== null) {
       // A mutating/non-idempotent call was never cached above (readOnly is false), but the "full via mcp-output <id>" label still needs somewhere to resolve, so store it now purely for recall -- this never feeds preMcpHandler's dedup check, which independently re-gates on isMcpReadOnly.
-      if (id === null) id = storeMcpOutput(event.sessionId, toolName, toolInput, resultText)
+      if (id === null) id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText)
       if (id !== null) {
         // Defense-in-depth re-pass, normally a no-op now that compression consumes already-redacted text above: neither mcp_compress.ts nor mcp_compress_packs.ts run their own redaction, so this still catches any redaction-shaped text a pack's own transform might introduce.
         const redactedBody = redactSecrets(compressed, config).text
@@ -192,7 +192,7 @@ function postMcpHandler(event: HookEvent): HookOutput {
   // Reached when compression did not fire or did not pay off. Oversized MCP result recovery: when a raw result is >= MCP_OVERSIZED_THRESHOLD_BYTES, Claude Code's internal harness will spill it to disk (e.g. content.json) and recommend reading it with read_file, bypassing surgical read discipline. Intercept by storing the full raw payload in the cache and returning a recovery notice with exact mcp-output query commands plus a clipped preview.
   const rawBytes = Buffer.byteLength(resultText, 'utf-8')
   if (rawBytes >= MCP_OVERSIZED_THRESHOLD_BYTES && process.env['TOKEN_GOAT_MCP_COMPRESS'] !== '0') {
-    if (id === null) id = storeMcpOutput(event.sessionId, toolName, toolInput, resultText)
+    if (id === null) id = storeMcpOutput(sessionStateKey(event), toolName, toolInput, resultText)
     if (id !== null) {
       // A heading the payload really carries, double-quoted as hint_target.ts vetted it; this rewrite never passes the relay's suggestion guard, so the vetting is the only check it gets.
       const heading = hintTarget('', 'section', { content: redactedResult.text })

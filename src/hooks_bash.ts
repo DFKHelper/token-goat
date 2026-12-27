@@ -254,7 +254,8 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   const env = leadingEnvAssignments(isPwshHarness(event) ? stripPwshLocationHead(rawCmd) : rawCmd)
   // Only a stripped `cd` moves the directory a relative path resolves against; a stripped assignment or subshell group does not, though a `cd` inside the group does.
   const grouped = stripGroupAndExports(rawCmd)
-  const cdStripped = stripCdPrefix(grouped) !== grouped || (isPwshHarness(event) && stripPwshLocationHead(grouped) !== grouped)
+  const cdOnly = stripCdPrefix(grouped) !== grouped
+  const cdStripped = cdOnly || (isPwshHarness(event) && stripPwshLocationHead(grouped) !== grouped)
   // The bash event's cwd, used to resolve any relative file path the same way the CLI/shell itself would — hoisted here (rather than computed right before its first use) so every path-keyed dedup check below (sed line-ranges, CLI surgical reads) shares one resolution.
   const preHookCwd = getCwd(event) ?? null
   // Held for this call's post hook, which resolves the command's cd against the directory the call started in rather than the one Claude Code's main thread reports after it: see session.ts::_bashStartCwds.
@@ -578,7 +579,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const target = targetFor(hintPath, isEnv ? 'key' : undefined)
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml ?? false, target)
     const denial = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml ?? false, target, reason)
-    return cdStripped ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
+    return cdOnly ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
   }
 
   const tailResult = extractTailFile(cmd)
@@ -614,7 +615,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const hint = surgicalHintFor(hintPath, false, isConfig, isDoc, false, target)
     const denial = surgicalHintFor(hintPath, false, isConfig, isDoc, false, target, lead)
     recordStat('session_hint', 0, 0)
-    return cdStripped ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
+    return cdOnly ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
   }
 
   const psMethodRead = extractPowerShellFileMethodRead(cmd, event)
@@ -630,7 +631,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     const hint = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, target)
     const denial = surgicalHintFor(hintPath, isEnv, isConfig, isDoc, isXml, target, lead)
     recordStat('session_hint', 0, 0)
-    return cdStripped ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
+    return cdOnly ? pathHint(hintPath, denial) : cappedInterpreterRead(event, rawCmd, cmd, hint, denial)
   }
 
   // A plain-enumeration rg/grep structural search (whole-file symbols, headings, imports) has an exact index answer -- rewrite the command to it instead of just hinting, so the model gets the answer in this one tool result. Checked on rawCmd (not the cd-stripped cmd) ahead of the hint-only checks below: detectStructuralIndexRewrite's own detectFromCommand call rejects any `cd DIR &&` prefix as a compound command, which is the correct pass-through for that shape rather than something this call needs to special-case.

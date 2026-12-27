@@ -103,6 +103,7 @@ export function getMcpOutput(
   toolName: string,
   toolInput: Record<string, unknown>,
   ttlMs = Number.POSITIVE_INFINITY,
+  markerSessionId = sessionId,
 ): string | null {
   if (!sessionId) return null
   const id = mcpOutputId(sessionId, mcpHash(toolName, toolInput))
@@ -110,7 +111,7 @@ export function getMcpOutput(
   if (!entry) return null
   if (Date.now() - entry.storedAt > ttlMs) return null
   // A later call to the same server that was not read-only may have changed what this result described, so the stored copy is no longer an answer.
-  const wroteAt = getBashOutput(mcpOutputId(sessionId, `write:${toolName.split('__')[1] ?? ''}`))?.storedAt
+  const wroteAt = getBashOutput(mcpOutputId(markerSessionId, `write:${toolName.split('__')[1] ?? ''}`))?.storedAt
   if (wroteAt !== undefined && wroteAt >= entry.storedAt) return null
   return id
 }
