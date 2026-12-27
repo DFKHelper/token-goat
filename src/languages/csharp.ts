@@ -1,6 +1,7 @@
 /** C# symbol extractor — regex-based (no tree-sitter grammar needed). Extracts: namespaces, classes, interfaces, enums, structs, records, delegates, methods, constructors, properties, and `using` import directives. */
 
 import type { RefEntry, SymbolEntry } from '../parser_types.js'
+import { pushAll } from '../util.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
 import {
   stripBlockCommentSpan,
@@ -186,7 +187,7 @@ function inlineCsharpMembers(line: string, code: string, segs: readonly BodySegm
       members.push(typeSym)
       if (brace !== -1) {
         const inner = inlineCsharpMembers(line, code, bodySegments(code, brace + 1), name, filePath, lineNum, level + 1)
-        members.push(...inner.members)
+        pushAll(members, inner.members)
         if (seg.open) opens.push({ sym: typeSym, level, isType: true }, ...inner.opens)
       }
       continue
@@ -495,9 +496,9 @@ export function extractCsharp(
     const lineOpens: OpenMember[] = []
     const queueMembers = (segs: readonly BodySegment[], parent: string, bodyDepth: number): void => {
       const { members, opens } = inlineCsharpMembers(line, segCode, segs, parent, filePath, lineNum)
-      symbols.push(...members)
+      pushAll(symbols, members)
       for (const m of members) settled.add(m)
-      lineOpens.push(...openMembersOf(opens, bodyDepth))
+      pushAll(lineOpens, openMembersOf(opens, bodyDepth))
       for (const o of opens) {
         if (!o.isType) continue
         const enclosing = classStack[classStack.length - 1]
@@ -633,7 +634,7 @@ export function extractCsharp(
     const closeBraces = (braceLine.match(/\}/g) ?? []).length
     braceDepth += openBraces - closeBraces
     openMembers = endOpenMembers(symbols, settled, openMembers, braceDepth, lineNum, lines)
-    openMembers.push(...lineOpens)
+    pushAll(openMembers, lineOpens)
 
     if (currentMember !== undefined) {
       if (!memberBodyEntered) {

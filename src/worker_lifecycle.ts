@@ -355,6 +355,103 @@ export function writeKnownRootsSweepMs(dir: string, nowMs: number = Date.now()):
   }
 }
 
+/** What the queue knows about a file that was being indexed when a daemon died: how many dead daemons left it in flight for this content, whether it is now set aside, and how many drains skipped it. */
+export interface SetAsideEntry {
+  sha: string
+  strikes: number
+  setAside: boolean
+  skipped: number
+}
+
+/** Dead daemons that must leave the same file in flight, for the same content, before it is set aside: one death may be the user's stop or a shutdown, a second is the file. */
+export const SET_ASIDE_AFTER_STRIKES = 2
+
+function inFlightPath(dir: string): string {
+  return path.join(dir, 'queue', 'in-flight.json')
+}
+
+function setAsidePath(dir: string): string {
+  return path.join(dir, 'queue', 'set-aside.json')
+}
+
+/** The set-aside table, keyed by absolute path; empty when the file is missing, unreadable or the wrong shape. */
+export function readSetAside(dir: string): Record<string, SetAsideEntry> {
+  const out: Record<string, SetAsideEntry> = {}
+  try {
+    const parsed: unknown = JSON.parse(readBoundedWorkerStateText(setAsidePath(dir)))
+    if (typeof parsed !== 'object' || parsed === null) return out
+    for (const [file, raw] of Object.entries(parsed)) {
+      const e = raw as Partial<SetAsideEntry> | null
+      if (e === null || typeof e !== 'object' || typeof e.sha !== 'string' || typeof e.strikes !== 'number' || typeof e.setAside !== 'boolean') continue
+      out[file] = { sha: e.sha, strikes: e.strikes, setAside: e.setAside, skipped: typeof e.skipped === 'number' ? e.skipped : 0 }
+    }
+  } catch {
+    // Missing or torn: nothing is set aside, which only means a bad file gets its retries again.
+  }
+  return out
+}
+
+/** Save the set-aside table; an empty table removes the file. Best effort: a failed save only forgets a strike. */
+export function writeSetAside(dir: string, table: Record<string, SetAsideEntry>): void {
+  try {
+    if (Object.keys(table).length === 0) fs.rmSync(setAsidePath(dir), { force: true })
+    else atomicWriteText(setAsidePath(dir), JSON.stringify(table))
+  } catch {
+    // Best effort, as above.
+  }
+}
+
+/** Record the file about to be indexed, so a successor can tell what killed this daemon. One small unsynced write; the batch's `finally` clears it, so an orderly stop or a memory handoff, which both end between files, leaves nothing behind. */
+export function markInFlight(dir: string, file: string, sha: string): void {
+  const body = JSON.stringify({ pid: process.pid, path: file, sha })
+  try {
+    fs.writeFileSync(inFlightPath(dir), body)
+  } catch {
+    try {
+      ensureDirSync(path.join(dir, 'queue'))
+      fs.writeFileSync(inFlightPath(dir), body)
+    } catch {
+      // Best effort: with no record a deadly file is simply not set aside.
+    }
+  }
+}
+
+/** Remove the in-flight record. */
+export function clearInFlight(dir: string): void {
+  try {
+    fs.rmSync(inFlightPath(dir), { force: true })
+  } catch {
+    // Best effort, as above.
+  }
+}
+
+/** At daemon start: a record left by a daemon that is no longer alive means it died inside that file. Count a strike for that path and content; the second strike sets the file aside and names it in the worker log. A record whose pid is alive belongs to a running daemon and is left alone. */
+export function recoverInFlight(dir: string): void {
+  let record: { pid: number; path: string; sha: string }
+  try {
+    const parsed = JSON.parse(readBoundedWorkerStateText(inFlightPath(dir))) as Record<string, unknown>
+    if (typeof parsed['pid'] !== 'number' || typeof parsed['path'] !== 'string' || typeof parsed['sha'] !== 'string') {
+      clearInFlight(dir)
+      return
+    }
+    record = { pid: parsed['pid'], path: parsed['path'], sha: parsed['sha'] }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') clearInFlight(dir)
+    return
+  }
+  if (record.pid === process.pid || pidAlive(record.pid)) return
+  const table = readSetAside(dir)
+  const prev = table[record.path]
+  const strikes = prev !== undefined && prev.sha === record.sha ? prev.strikes + 1 : 1
+  const setAside = strikes >= SET_ASIDE_AFTER_STRIKES
+  table[record.path] = { sha: record.sha, strikes, setAside, skipped: setAside && prev?.setAside === true ? prev.skipped : 0 }
+  writeSetAside(dir, table)
+  clearInFlight(dir)
+  if (setAside) {
+    appendWorkerErrorLog(dir, `set aside ${record.path}: ${strikes} daemons died while indexing it with this content; it is retried when its content changes`)
+  }
+}
+
 /** Read the serialized handoff state for a retiring RSS-limited worker. */
 export function readWorkerRssHandoffState(dir: string): unknown {
   return JSON.parse(readBoundedWorkerStateText(path.join(dir, 'worker-rss-handoff.json')))

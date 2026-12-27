@@ -7,7 +7,7 @@ import { hostPathOfIndexKey, resolveIndexPath, normalizePath, TOOL_RESULTS_ID_CH
 import type { HookEvent } from './hook_registry.js'
 import { hasBareBackgroundOrNewline, hasUnquotedOperator, isRedirectAmpersand } from './tool_filters/index.js'
 import { dropFileLineRangesIfChanged, getFileLineRanges } from './session.js'
-import { escapeRegExp } from './util.js'
+import { escapeRegExp, pushAll } from './util.js'
 import { FALSY_ENV_VALUES } from './env.js'
 import { leadWithCommand, docSectionHint, grepLinesHint, configGetCommand, quotedArg, quotedArgs, xmlQueryHint } from './hint_suggestion_guard.js'
 import type { HintTarget } from './hint_target.js'
@@ -823,7 +823,7 @@ export function extractLineRangeReadsCompound(cmd: string): Array<{ filePath: st
   const merged = new Map<string, { filePath: string; ranges: Array<readonly [number, number]>; tool: 'sed' | 'awk' }>()
   for (const r of reads) {
     const prev = merged.get(r.filePath)
-    if (prev !== undefined) prev.ranges.push(...r.ranges)
+    if (prev !== undefined) pushAll(prev.ranges, r.ranges)
     else merged.set(r.filePath, { filePath: r.filePath, ranges: [...r.ranges], tool: r.tool })
   }
   return [...merged.values()]

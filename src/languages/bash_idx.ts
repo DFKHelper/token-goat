@@ -3,6 +3,7 @@
 import type { SymbolEntry } from '../parser_types.js'
 import { isInsideStringLiteral, stripStringLiterals, makeLineSymbol, matchBashHeredocOpener } from './common.js'
 import { extractShellBannerHeading } from '../section_reader.js'
+import { pushAll } from '../util.js'
 
 const MAX_SYMBOLS = 10_000 // raised from 500: see makeSymbolEmitter's own comment in common.ts for the measurement
 
@@ -279,7 +280,7 @@ export function extractBash(content: string, filePath: string): SymbolEntry[] {
     const opened = findHeredocOpeners(noComment, arithmeticDepth)
     // An arithmetic span may span lines (`MASK=$((` … `))`), so its depth carries forward. Without this, only the opening line was blanked and a `<<` on a continuation line was read as a heredoc opener again -- the same silent index loss, one line further down.
     arithmeticDepth = opened.depth
-    heredocs.push(...opened.terminators)
+    pushAll(heredocs, opened.terminators)
 
     // Inside a compound-command function body already spanned above: nothing here is a new declaration or brace nesting.
     if (lineNum <= skipUntil) continue

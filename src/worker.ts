@@ -44,7 +44,7 @@ import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 import { countNoun, extractErrorMessage, foldPath, isUnderBlockedRoot } from './util.js'
-import { appendWorkerErrorLog, claimCurrentWorker, clearWorkerCooldown, clearWorkerHealthCheckMarker, type PidFileWriter, positiveIntEnv, readKnownRootsSweepMs, readPidFile, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
+import { appendWorkerErrorLog, claimCurrentWorker, clearInFlight, clearWorkerCooldown, clearWorkerHealthCheckMarker, markInFlight, type PidFileWriter, positiveIntEnv, readKnownRootsSweepMs, readPidFile, readSetAside, recoverInFlight, type SetAsideEntry, writeSetAside, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
 const SNAPSHOT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -698,6 +698,12 @@ export function processDirtyBatch(
     requeue(dir, absPath, stamp)
     return false
   }
+  // Files a dead daemon left in flight twice with the same content are skipped here; read once per batch and saved once, only when it changed.
+  let asideTable: Record<string, SetAsideEntry> | null = null
+  let asideChanged = false
+  const aside = (): Record<string, SetAsideEntry> => (asideTable ??= readSetAside(dir))
+  // The try below is deliberately not re-indented, to keep this hunk small: the record of the file in flight must be cleared on every way out of the loop, a throw included.
+  try {
   for (let i = 0; i < paths.length; i++) {
     const p = paths[i]
     if (!p) continue
@@ -763,6 +769,16 @@ export function processDirtyBatch(
     } catch {
       // best-effort signal only -- never let project-root discovery abort a real index.
     }
+    const held = aside()[p]
+    if (held !== undefined && held.sha !== fingerprint.sha) {
+      delete aside()[p]
+      asideChanged = true
+    } else if (held?.setAside === true) {
+      held.skipped += 1
+      asideChanged = true
+      continue
+    }
+    markInFlight(dir, p, fingerprint.sha)
     // `false` means the sha-gate skipped a no-op reindex; INDEX_FAILED means the default indexer's catch swallowed a genuine failure (logged separately -- see makeIndexer). Any other return value (including void/undefined from callers that don't bother returning anything) counts as indexed.
     const result = index(p, fingerprint.sha, stamp, fingerprint.bytes)
     if (isIndexLockFailure(result)) {
@@ -778,6 +794,14 @@ export function processDirtyBatch(
     clearRetryCount(path.join(dir, 'global.db'), p)
     recordIndexingProgress(dir)
     if (result !== false) indexed += 1
+    if (aside()[p] !== undefined) {
+      delete aside()[p]
+      asideChanged = true
+    }
+  }
+  } finally {
+    clearInFlight(dir)
+    if (asideChanged) writeSetAside(dir, aside())
   }
   return indexed
 }
@@ -1275,6 +1299,8 @@ export async function runWorkerLoop(
   const rssBytes = retire?.rssBytes ?? (() => process.memoryUsage().rss)
   // The drain indexes files, and the regex language adapters it needs are behind a dynamic import (see loadRegexExtractors): load them before the first cycle, since drainOnce and the index callback under it are synchronous.
   await loadRegexExtractors()
+  // A record left by a daemon that died inside one file is read before the first drain, so that file is counted (and, the second time, set aside) before it can kill this daemon too.
+  recoverInFlight(dir)
   // Local to this loop invocation (not module-level) so each call starts its own fresh throttle window instead of sharing state across unrelated runWorkerLoop calls (e.g. across tests in the same process).
   let lastSnapshotCleanupMs = 0
   // The last sweep's time comes from disk: daemons end after 30 idle minutes, and a clock that starts at zero in each one ran the 24-hour pass many times a day.

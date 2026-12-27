@@ -22,6 +22,7 @@ import {
   excludeTestsHiddenNote,
   foldPath,
   isTestFile,
+  pushAll,
   runGit,
 } from './util.js'
 import { grepFilteredToEmptyNotice } from './filter_notice.js'
@@ -540,7 +541,7 @@ export function runChanged(opts: ChangedOptions = {}): number {
         hunks === undefined || isVirtualIndexedPath(f)
           ? fileSymbols
           : fileSymbols.filter((s: SymbolEntry) => hunks.some((h) => h.start <= s.lineEnd && h.end >= s.lineStart))
-      allSymbols.push(...scoped)
+      pushAll(allSymbols, scoped)
     }
     if (allSymbols.length === 0) {
       if (opts.json === true) return emptyEnvelope()

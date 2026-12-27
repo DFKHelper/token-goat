@@ -13,7 +13,7 @@ import {
 } from './embed_model.js'
 import { activeRuntime, isRuntimeAvailable, runtimeLoadError, runtimeVersion } from './embed_runtime.js'
 import { pathEqClause } from './sql_path.js'
-import { foldPath } from './util.js'
+import { foldPath, pushAll } from './util.js'
 import { normalizeSourceText } from './source_text.js'
 import { registerReset } from './reset.js'
 import { holdsStampAuthority } from './stamp_authority.js'
@@ -503,7 +503,7 @@ export function chunkFile(
 
   const chunks: Chunk[] = []
   for (const r of ranges) {
-    chunks.push(...splitRangeIntoChunks(filePath, lines, r.start, r.end, chunkSize, overlap, r.kind, countTokens))
+    pushAll(chunks, splitRangeIntoChunks(filePath, lines, r.start, r.end, chunkSize, overlap, r.kind, countTokens))
   }
   return chunks
 }

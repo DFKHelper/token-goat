@@ -13,6 +13,7 @@ import {
   makeLineSymbol,
 } from './common.js'
 import { bodyBraceAt, bodyResumeAt, bodySegments, endOpenMembers, openMembersOf, type BodySegment, type OpenBlock, type OpenMember } from './body_segments.js'
+import { pushAll } from '../util.js'
 
 /** Scala spells a character literal `'a'`, but a `'` that opens none is a symbol literal or a Scala 3 quoted block and never closes. Every read of a Scala line -- blanking its strings and finding its `//` -- has to apply that same rule, or the two disagree about where the line's code ends. */
 const SCALA_STRIP: StripStringOpts = { symbolLiterals: true, interpolatorPrefix: true }
@@ -265,7 +266,7 @@ function inlineScalaMembers(line: string, code: string, segs: readonly BodySegme
       members.push(typeSym)
       if (brace !== -1) {
         const inner = inlineScalaMembers(line, code, bodySegments(code, brace + 1), name, filePath, lineNum, level + 1)
-        members.push(...inner.members)
+        pushAll(members, inner.members)
         if (seg.open) opens.push({ sym: typeSym, level, isType: true }, ...inner.opens)
       }
       break
@@ -514,9 +515,9 @@ export function extractScala(
     const lineOpens: OpenMember[] = []
     const queueMembers = (segs: readonly BodySegment[], parent: string | undefined, bodyDepth: number): void => {
       const { members, opens } = inlineScalaMembers(line, braceLine, segs, parent, filePath, lineNum)
-      symbols.push(...members)
+      pushAll(symbols, members)
       for (const m of members) settled.add(m)
-      lineOpens.push(...openMembersOf(opens, bodyDepth))
+      pushAll(lineOpens, openMembersOf(opens, bodyDepth))
       for (const o of opens) {
         if (!o.isType) continue
         const enclosing = typeStack[typeStack.length - 1]
@@ -553,7 +554,7 @@ export function extractScala(
       }
     }
     openMembers = endOpenMembers(symbols, settled, openMembers, braceDepth, lineNum, lines)
-    openMembers.push(...lineOpens)
+    pushAll(openMembers, lineOpens)
 
     // Pop finished type frames
     while (typeStack.length > 0) {

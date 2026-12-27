@@ -81,7 +81,7 @@ function groupEntry(group: readonly SymbolEntry[]): SymbolEntry {
   const first = rows[0] as SymbolEntry
   if (rows.length === 1 && first.body !== '') return first
   const body = rows.map((r) => (r.body !== '' ? r.body : bodyFromSource(r))).join('\n')
-  return { ...first, lineEnd: Math.max(...rows.map((r) => r.lineEnd)), body }
+  return { ...first, lineEnd: rows.reduce((end, r) => Math.max(end, r.lineEnd), 0), body }
 }
 
 /** Resolve `symbolName` against the symbols currently indexed for `filePath`, the way `token-goat read file::symbol` does: a qualified `Class.method` is narrowed to that container, and a bare name shared by unrelated declarations is `ambiguous` instead of bound to whichever starts first. `none` is for the caller to interpret (a hard error at note-add time; unconditional staleness at note-list time). An `ok` entry's `body` is filled in from the source file over the symbol's line range when the stored one is empty, mirroring read_commands.ts's `resolveBody`. Both consumers of this function fingerprint `body` to detect that the code under a note has changed, and an empty body fingerprints to the same constant for every such symbol -- so without this fallback a note attached to one would never go stale. Bodies are legitimately empty for symbols an extractor emits without text, and for any symbol over parser.ts's MAX_SYMBOL_BODY_CHARS, which is stored elided precisely so readers re-derive it from source. */
