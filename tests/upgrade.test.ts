@@ -543,6 +543,24 @@ describe('against a registry', () => {
     return url
   }
 
+  it('an up-to-date run finishes a half-done upgrade: a stale hook pointer starts the installed-hosts sync, a current one starts nothing', async () => {
+    online('same')
+    captureConsole()
+    const pointer = path.join(dataDir(), 'hook-entry.json')
+    fs.mkdirSync(dataDir(), { recursive: true })
+    const sync = vi.fn(async () => undefined)
+    try {
+      fs.writeFileSync(pointer, JSON.stringify({ schema: 1, version: '0.0.1' }))
+      await cmdUpgrade({}, undefined, sync)
+      expect(sync).toHaveBeenCalledTimes(1)
+      fs.writeFileSync(pointer, JSON.stringify({ schema: 1, version: VERSION }))
+      await cmdUpgrade({}, undefined, sync)
+      expect(sync).toHaveBeenCalledTimes(1)
+    } finally {
+      fs.rmSync(pointer, { force: true })
+    }
+  }, 60_000)
+
   it('npm view reads the latest version from the configured registry', () => {
     // CAPTURE: the real npm on this machine, against the fake registry.
     online('new')

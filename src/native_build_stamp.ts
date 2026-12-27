@@ -4,9 +4,12 @@ import * as fs from 'node:fs'
 
 const BUILD = /^(\d+)\.(\d+)\.(\d+)$/
 
-/** The `build` a binary's `--selftest` reports; undefined if absent, unstamped, or not a plain x.y.z. */
-export function nativeBuildStamp(bin: string): string | undefined {
-  if (!fs.existsSync(bin)) return undefined
+/** What a client's `--selftest` said: null when it gave no answer (absent, timed out, failed, unparseable), else an answer whose `build` is undefined when it carried no plain x.y.z build. */
+export type BuildAnswer = { readonly build: string | undefined } | null
+
+/** Asks a binary for its build; null is no answer, which is not the same as an answer without a build. */
+export function nativeBuildAnswer(bin: string): BuildAnswer {
+  if (!fs.existsSync(bin)) return null
   const res = spawnSync(bin, ['--selftest'], {
     encoding: 'utf8',
     timeout: 5000,
@@ -14,13 +17,18 @@ export function nativeBuildStamp(bin: string): string | undefined {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   })
-  if (res.error !== undefined || res.status !== 0) return undefined
+  if (res.error !== undefined || res.status !== 0) return null
   try {
     const build = (JSON.parse(res.stdout) as { build?: unknown }).build
-    return typeof build === 'string' && BUILD.test(build) ? build : undefined
+    return { build: typeof build === 'string' && BUILD.test(build) ? build : undefined }
   } catch {
-    return undefined
+    return null
   }
+}
+
+/** The `build` a binary's `--selftest` reports; undefined if absent, unstamped, or not a plain x.y.z. */
+export function nativeBuildStamp(bin: string): string | undefined {
+  return nativeBuildAnswer(bin)?.build
 }
 
 /** Whether build `a` is strictly newer than build `b`, both plain x.y.z versions. */

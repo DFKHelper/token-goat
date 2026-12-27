@@ -6,7 +6,7 @@ import { closeDb, getDb } from './db.js'
 import { MAX_FULL_SCAN_BYTES } from './constants.js'
 import Database from './sqlite_driver.js'
 import { extractErrorMessage } from './util.js'
-import { isWorkerRunning, stopWorkerDetailed, workerLeftRunningNote } from './worker_lifecycle.js'
+import { isWorkerRunning, readPidFile, stopWorkerDetailed, workerIdentityUnsettled, workerLeftRunningNote } from './worker_lifecycle.js'
 
 export type QuickCheckResult = { ok: true } | { ok: false; detail: string; corrupt: boolean }
 
@@ -115,11 +115,15 @@ export function quarantineMalformedDb(dbPath: string, dataDir: string, now: Date
   const quarantinePath = `${dbPath}.${stamp}.malformed`
   try {
     closeDb(dbPath)
-    // An open handle pins the file on Windows, and on POSIX a live worker would keep writing to the inode that was just renamed away.
-    if (isWorkerRunning(dataDir)) {
+    // An open handle pins the file on Windows, and on POSIX a live worker would keep writing to the inode that was just renamed away. Unknown is not dead, as purge reads it: a pid whose identity cannot be settled is stopped if it is ours, or refused below.
+    if (isWorkerRunning(dataDir) || workerIdentityUnsettled(dataDir)) {
       const { leftRunning } = stopWorkerDetailed(dataDir)
       // The worker the stop was denied still holds the database, so moving it aside would rename a file in use (or let the worker keep writing to the renamed inode); the caller reports the failure like any other that left the file in place.
       if (leftRunning !== null) return { status: 'failed', error: workerLeftRunningNote(leftRunning) }
+      const unsettled = readPidFile(dataDir)
+      if (unsettled !== null && workerIdentityUnsettled(dataDir)) {
+        return { status: 'failed', error: `the process in the worker pid file (pid ${unsettled}) could not be confirmed as this install's worker, so the database was not moved. Run \`token-goat worker stop\` and repair again.` }
+      }
     }
     fs.renameSync(dbPath, quarantinePath)
     for (const suffix of ['-wal', '-shm']) {

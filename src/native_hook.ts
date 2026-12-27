@@ -12,7 +12,7 @@ import { buildGuardedCommand, parseGuardedCommand, HookCommandRewriteError } fro
 import { clearHookBroken, hookBrokenPath, writeHookPointer } from './hook_pointer.js'
 import { displaySafeText } from './paths.js'
 import { installNodePath, plainWindowsPath } from './process_util.js'
-import { nativeBuildStamp, newerBuild } from './native_build_stamp.js'
+import { nativeBuildAnswer, newerBuild, type BuildAnswer } from './native_build_stamp.js'
 import { registerReset } from './reset.js'
 import { withRetryOnLock } from './util.js'
 
@@ -67,6 +67,13 @@ export interface ReclaimEnv {
   readonly now?: () => number
   /** The build stamp of a client binary, undefined when it has none. */
   readonly buildStamp?: (bin: string) => string | undefined
+  /** Like buildStamp but able to say a client gave no answer (null); wins over buildStamp. */
+  readonly buildAnswer?: (bin: string) => BuildAnswer
+}
+
+/** A stamp-only reader as an answer reader: a client with no stamp answered without a build. */
+function answerOf(stamp: (bin: string) => string | undefined): (bin: string) => BuildAnswer {
+  return (bin) => ({ build: stamp(bin) })
 }
 
 /** Signal 0 asks the OS about a pid without sending anything. EPERM means it exists. Anything not a plain pid above 1 reads as alive, since a signal to 0 or 1 would reach a group or init. */
@@ -156,7 +163,14 @@ export function syncNativeCopy(src: string, dest: string, env: ReclaimEnv = {}):
   } catch {
     // absent or unreadable: write it
   }
-  const newer = newerCopyBuild(src, dest, env.buildStamp)
+  const newer = newerCopyBuild(src, dest, env.buildAnswer ?? (env.buildStamp === undefined ? undefined : answerOf(env.buildStamp)))
+  if (newer?.unchecked === true) {
+    emitErr(
+      `token-goat: the new native hook client could not be checked, so the working client at ${dest} (build ${newer.kept}) was kept. ` +
+        'Run `token-goat install` again to try the new one.',
+    )
+    return true
+  }
   if (newer !== undefined) {
     emitErr(
       `token-goat: kept the newer native hook client at ${dest} (build ${newer.kept}); ` +
@@ -246,17 +260,19 @@ function discardStaged(staged: string): void {
   }
 }
 
-/** Builds of `dest` and `src` when `dest` is newer, else undefined; never replace a newer client. */
+/** Builds of `dest` and `src` when `dest` is kept, else undefined; never replace a newer client, nor a working one beside a new client that could not be checked (`unchecked`). */
 function newerCopyBuild(
   src: string,
   dest: string,
-  stamp: (bin: string) => string | undefined = nativeBuildStamp,
-): { kept: string; offered: string } | undefined {
-  const kept = stamp(dest)
+  ask: (bin: string) => BuildAnswer = nativeBuildAnswer,
+): { kept: string; offered: string; unchecked?: true } | undefined {
+  const kept = ask(dest)?.build
   if (kept === undefined) return undefined
-  const offered = stamp(src)
-  return offered === undefined || newerBuild(kept, offered)
-    ? { kept, offered: offered ?? 'unstamped' }
+  // A new client that gave no answer is asked once more: a slow first start is not an old build.
+  const offered = ask(src) ?? ask(src)
+  if (offered === null) return { kept, offered: 'unchecked', unchecked: true }
+  return offered.build === undefined || newerBuild(kept, offered.build)
+    ? { kept, offered: offered.build ?? 'unstamped' }
     : undefined
 }
 

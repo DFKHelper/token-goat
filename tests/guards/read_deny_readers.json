@@ -235,9 +235,9 @@
     "reason": "own state: the stats files in the data directory"
   },
   "cli_upgrade.ts": {
-    "reads": 2,
+    "reads": 3,
     "accessors": 0,
-    "reason": "own state: the update cache file"
+    "reason": "own state: the update cache file and the hook pointer file in the data directory"
   },
   "codex_rules.ts": {
     "reads": 1,

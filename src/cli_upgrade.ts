@@ -11,6 +11,7 @@ import { loadConfig } from './config.js'
 import { displaySafeJson } from './paths.js'
 import { formatCommandError, writeCommandFailure } from './command_error.js'
 import { dataDir } from './constants.js'
+import { hookPointerPath } from './hook_pointer.js'
 import { ensureDirSync } from './util.js'
 import { fencedCommand } from './hint_suggestion_guard.js'
 
@@ -314,9 +315,29 @@ export async function checkUpdateStatus(
   return result
 }
 
+/** An upgrade that installed the package and died before the hook sync leaves the pointer naming the old version; the up-to-date branch finishes it. No pointer, an unreadable one or an equal version starts nothing. */
+export async function syncHooksIfPointerStale(onSyncHooks?: () => Promise<void>): Promise<void> {
+  if (!onSyncHooks) return
+  let pointed: unknown
+  try {
+    pointed = (JSON.parse(fs.readFileSync(hookPointerPath(), 'utf8')) as { version?: unknown }).version
+  } catch {
+    return
+  }
+  if (typeof pointed !== 'string' || pointed === VERSION) return
+  console.log(`The hooks were last synced by v${pointed}; syncing them for v${VERSION}...`)
+  try {
+    await onSyncHooks()
+  } catch (e) {
+    console.error(formatCommandError(`syncing hooks failed (${e instanceof Error ? e.message : String(e)}). Run \`token-goat install\` to finish.`))
+    process.exitCode = 1
+  }
+}
+
 export async function cmdUpgrade(
   opts: UpgradeOptions = {},
   onSyncHooks?: () => Promise<void>,
+  onSyncInstalled?: () => Promise<void>,
 ): Promise<void> {
   const status = await checkUpdateStatus(3500, true)
 
@@ -352,6 +373,7 @@ export async function cmdUpgrade(
       return
     case 'up-to-date':
       console.log(`token-goat is up to date (v${status.current})`)
+      await syncHooksIfPointerStale(onSyncInstalled)
       return
     case 'dev-checkout':
       console.log(`Update available: v${status.current} -> v${status.latest}`)
@@ -378,10 +400,10 @@ const MANUAL_INSTALL = 'npm install -g token-goat@latest'
 
 /** Installs token-goat@latest after stopping residents (Windows locks their modules: EPERM); never exits. */
 export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: NpmInvocation | null = hostNpm()): Promise<UpgradeOutcome> {
-  if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself.`, noNpm: true }
+  if (!npm) return { ok: false, message: `npm was not found next to this Node.js, so token-goat could not upgrade itself. Run ${fencedCommand(MANUAL_INSTALL)} yourself, then run \`token-goat install\` to sync the hooks.`, noNpm: true }
   let stoppedPid: number[] = []
   try {
-    const { stopWorkerDetailed, workerLeftRunningNote, readPidFile } = await import('./worker_lifecycle.js')
+    const { stopWorkerDetailed, workerLeftRunningNote, readPidFile, workerIdentityUnsettled } = await import('./worker_lifecycle.js')
     const { queryServers } = await import('./hook_client.js')
     await queryServers('stop')
     const tracked = readPidFile(dataDir())
@@ -390,6 +412,11 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
     if (leftRunning !== null) stoppedPid = [...stoppedPid, leftRunning]
     // The install is what was asked for and the denied worker was already beyond this account's reach, so the upgrade goes on and says what it leaves behind.
     if (leftRunning !== null) console.error(`${workerLeftRunningNote(leftRunning)} The upgrade continues; that worker keeps running the previous version until it is stopped.`)
+    // A live pid that proves no lease is neither ended nor named by the stop; it may be a worker, so the user is told which pid and how to stop it.
+    const unsettledPid = readPidFile(dataDir())
+    if (leftRunning === null && !stopped && unsettledPid !== null && workerIdentityUnsettled()) {
+      console.error(`token-goat: the process in the worker pid file (pid ${unsettledPid}) could not be confirmed as this install's worker, so it was not stopped. The upgrade continues; if it is a worker it keeps running the previous version until you run \`token-goat worker stop\`.`)
+    }
   } catch {
     // Nothing running, or unreadable state: the install below reports any lock it actually hits.
   }
@@ -412,7 +439,7 @@ export async function performUpgrade(onSyncHooks?: () => Promise<void>, npm: Npm
   const install = spawnSync(npm.file, [...npm.prefix, 'install', '-g', 'token-goat@latest'], { stdio: 'inherit', windowsHide: true })
   if (install.status !== 0) {
     const why = install.error ? install.error.message : `exit code ${install.status ?? 'unknown'}`
-    return { ok: false, message: `npm install failed (${why}). If npm reported EPERM or EBUSY, another program still has token-goat's files open: close running agent sessions and run ${fencedCommand(MANUAL_INSTALL)}.` }
+    return { ok: false, message: `npm install failed (${why}). If npm reported EPERM or EBUSY, another program still has token-goat's files open: close running agent sessions and run ${fencedCommand(MANUAL_INSTALL)}, then run \`token-goat install\` to sync the hooks.` }
   }
   console.log(`Syncing token-goat hooks and integration manifests...`)
   const launcher = installedLauncher(npm)
