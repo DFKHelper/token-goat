@@ -522,7 +522,7 @@ export function checkDirtyQueueHealth(dataDir: string): DoctorResult {
   // Files the worker set aside after daemons kept dying inside them (worker.ts::processDirtyBatch): they are skipped until their content changes, so the user needs the names.
   const setAside = Object.entries(readSetAside(dataDir)).filter(([, entry]) => entry.setAside)
   if (setAside.length > 0) {
-    const names = setAside.slice(0, 5).map(([file]) => file).join(', ')
+    const names = setAside.slice(0, 5).map(([file]) => displaySafeText(file)).join(', ')
     const more = setAside.length > 5 ? ` and ${setAside.length - 5} more` : ''
     return {
       name: 'Dirty queue',

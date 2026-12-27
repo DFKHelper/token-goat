@@ -44,6 +44,7 @@ import { cleanup_stale } from './snapshots.js'
 import { pathEqClause } from './sql_path.js'
 import { getGlobalDb, maybeRunStatsMaintenance } from './stats.js'
 import { countNoun, extractErrorMessage, foldPath, isUnderBlockedRoot } from './util.js'
+import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
 import { appendWorkerErrorLog, claimCurrentWorker, clearInFlight, clearWorkerCooldown, clearWorkerHealthCheckMarker, markInFlight, type PidFileWriter, positiveIntEnv, readKnownRootsSweepMs, readPidFile, readSetAside, recoverInFlight, type SetAsideEntry, writeSetAside, readWorkerCooldown, readWorkerRssHandoffState, reclaimWorkerPidFile, removeOwnWorkerPidFile, resolvePollIntervalMs, retireDisplacedWorker, rotateWorkerErrorLog, startDetachedWorker, WORKER_STARTUP_GRACE_MS, workerErrorLogPath, workerPidPath, writeDrainHeartbeat, writeKnownRootsSweepMs, writeWorkerCooldown } from './worker_lifecycle.js'
 
 // Stale session-snapshot sweep runs on the same loop as the dirty-queue drain (see runWorkerLoop) but throttled to this interval -- cleanup_stale's own default 24h staleness window doesn't need finer-grained sweeping than hourly, and a full directory scan on every 2s poll tick would be wasteful.
@@ -760,6 +761,12 @@ export function processDirtyBatch(
   let asideTable: Record<string, SetAsideEntry> | null = null
   let asideChanged = false
   const aside = (): Record<string, SetAsideEntry> => (asideTable ??= readSetAside(dir))
+  // A file that is gone or skipped is never indexed again, so its entry would otherwise stay in the table for good.
+  const forgetAside = (p: string): void => {
+    if (aside()[p] === undefined) return
+    delete aside()[p]
+    asideChanged = true
+  }
   // The try below is deliberately not re-indented, to keep this hunk small: the record of the file in flight must be cleared on every way out of the loop, a throw included.
   try {
   for (let i = 0; i < paths.length; i++) {
@@ -786,6 +793,7 @@ export function processDirtyBatch(
     if (isUnderBlockedRoot(p, blockedRoots)) continue
     // A dirty path whose file is gone is a deletion to reconcile, not a no-op: prune its stale rows instead of skipping, otherwise `symbol Foo` resolves a deleted file forever. indexedFileIsGone, not fs.existsSync: a directory now standing at the path counts as gone (fingerprintFileWithBytes can never read it, so it was logged as a transient failure and abandoned after its retries, leaving the old file's symbols served), while existsSync answers false for a locked or permission-denied file exactly as it does for a missing one, so a file held open by an AV scanner or sitting behind a deny ACE would have had its symbols, references, sections and embedding chunks deleted while it was still on disk -- silently, and with no way back until something edited it again. That is the same class of transient failure the fingerprint branch immediately below already logs and requeues, so an unreadable file now falls through to it instead of being pruned.
     if (indexedFileIsGone(p)) {
+      forgetAside(p)
       const pruned = pruneDirtyPath(p, remove, dir, requeue)
       if (isIndexLockFailure(pruned) && handleLockFailure(p, i, pruned.error)) break
       if (pruned === true) recordIndexingProgress(dir)
@@ -794,6 +802,7 @@ export function processDirtyBatch(
     // Decided from the path and a stat before fingerprintFileWithBytes reads the whole file, as cmdIndex does: a log past large_file_skip_kb was otherwise loaded whole on every drain only to be skipped, and one over 2 GiB failed that read and was requeued as transient until its retries ran out, its stale rows never purged. Counted as indexed for the same reason as makeIndexer's identical branch, which still covers its direct callers.
     if (ixCfg !== undefined && isParseSkipEligible(p, ixCfg, skipScopeRootFor(p, path.join(dir, 'global.db')))) {
       recordKnownRootThrottled(p, dir, path.join(dir, 'global.db'))
+      forgetAside(p)
       const pruned = pruneDirtyPath(p, remove, dir, requeue)
       if (isIndexLockFailure(pruned)) {
         if (handleLockFailure(p, i, pruned.error)) break
@@ -828,7 +837,7 @@ export function processDirtyBatch(
       // best-effort signal only -- never let project-root discovery abort a real index.
     }
     const held = aside()[p]
-    if (held !== undefined && held.sha !== fingerprint.sha) {
+    if (held !== undefined && (held.sha !== fingerprint.sha || held.fingerprint !== PARSER_FINGERPRINT)) {
       delete aside()[p]
       asideChanged = true
     } else if (held?.setAside === true) {
@@ -1618,9 +1627,11 @@ export async function runWorkerLoop(
     }
     // Hook sweeps: awaited so git cannot block the loop; queued files drain next cycle; a put-back project is work.
     try {
-      const sweepOutcome = { busy: 0, queued: 0 }
+      const sweepOutcome = { busy: 0, queued: 0, held: 0 }
       await drainReconcileRequestsAsync(dir, sweepOutcome)
       processed += sweepOutcome.busy
+      // A request waiting out its retry spacing keeps the worker up, at the poll interval and not in a burst.
+      if (sweepOutcome.held > 0) lastBusyMs = Date.now()
       sweepQueued = sweepOutcome.queued > 0
     } catch {
       // The sweep never throws; a request it left claimed is swept again next cycle.

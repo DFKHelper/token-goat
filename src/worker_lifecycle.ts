@@ -10,6 +10,7 @@ import { dataDir } from './constants.js'
 import { liveWriteMarks } from './db_write_marks.js'
 import { withEnvProxyEnabled } from './env_proxy.js'
 import type { Identity } from './kill_verdict.js'
+import { PARSER_FINGERPRINT } from './parser_fingerprint.js'
 import { displaySafeText } from './paths.js'
 import { applyIndexingPriorityTo } from './process_priority.js'
 import { type CommandLineQuery, hasInstallIdToken, installIdArgs, isResidentCommand, isResidentOfInstall, lineReaderAsQuery, ownsInstallId, PROCESS_QUERY_TIMEOUT_MS, queryProcessCommandLine, readInstallId, sameDataDir, terminateProcessTree, withResidentHeapCap, withoutOwnerToken } from './resident_process.js'
@@ -361,6 +362,8 @@ export interface SetAsideEntry {
   strikes: number
   setAside: boolean
   skipped: number
+  /** The parser build this entry was written under; another build, or none (an older entry), tries the file once more. */
+  fingerprint?: string
 }
 
 /** Dead daemons that must leave the same file in flight, for the same content, before it is set aside: one death may be the user's stop or a shutdown, a second is the file. */
@@ -383,7 +386,7 @@ export function readSetAside(dir: string): Record<string, SetAsideEntry> {
     for (const [file, raw] of Object.entries(parsed)) {
       const e = raw as Partial<SetAsideEntry> | null
       if (e === null || typeof e !== 'object' || typeof e.sha !== 'string' || typeof e.strikes !== 'number' || typeof e.setAside !== 'boolean') continue
-      out[file] = { sha: e.sha, strikes: e.strikes, setAside: e.setAside, skipped: typeof e.skipped === 'number' ? e.skipped : 0 }
+      out[file] = { sha: e.sha, strikes: e.strikes, setAside: e.setAside, skipped: typeof e.skipped === 'number' ? e.skipped : 0, ...(typeof e.fingerprint === 'string' ? { fingerprint: e.fingerprint } : {}) }
     }
   } catch {
     // Missing or torn: nothing is set aside, which only means a bad file gets its retries again.
@@ -455,7 +458,7 @@ export function recoverInFlight(dir: string): void {
   const prev = table[record.path]
   const strikes = prev !== undefined && prev.sha === record.sha ? prev.strikes + 1 : 1
   const setAside = strikes >= SET_ASIDE_AFTER_STRIKES
-  table[record.path] = { sha: record.sha, strikes, setAside, skipped: setAside && prev?.setAside === true ? prev.skipped : 0 }
+  table[record.path] = { sha: record.sha, strikes, setAside, skipped: setAside && prev?.setAside === true ? prev.skipped : 0, fingerprint: PARSER_FINGERPRINT }
   writeSetAside(dir, table)
   clearInFlight(dir)
   if (setAside) {

@@ -6,6 +6,10 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A project too large for the dirty queue is now indexed through a reconcile request in full: the paths that still fit under the cap stay queued, and only the indexed git repositories the sweep accepts are replaced by a request, while the paths of a project without git, an unindexed one or none stay queued in full, past the cap if need be.
+- A reconcile request waiting out its retry spacing no longer keeps the worker's loop spinning, though it still keeps the worker from exiting idle.
+- A file the worker set aside after daemons died inside it is forgotten once the file is gone or skipped, and is tried once more after a parser change; an entry written by an older version counts as one from another parser. A file still unchanged under the same parser stays set aside.
+- `doctor` shows the names of set-aside files with control characters made safe to display.
 - A Bash line-range read piped only through `cut`, `head`, `tail`, `fold`, `nl`, `expand` or `cat` (`sed -n 1,120p f | cut -c1-200`, with or without a `cd` prefix) no longer draws the "uncompressed output" compress hint; a pipe into any other stage such as `grep` or `curl` still draws it.
 - Redaction of `token: Bearer <credential>` keeps the fixed scheme word and masks the credential; a value that merely starts with the letters Bearer (`Bearerabc...`) is masked whole, and a second word after the credential is not part of it, as without the scheme word.
 - `log` of a symbol now lists its commits whatever git settings the user has (`format.pretty=oneline`, `log.abbrevCommit=true`, `color.ui=always`), and when git printed history that holds no readable commit it says so and exits 1 instead of printing an empty list; `changed` and `diff` also pin colour off and the `a/` `b/` prefixes where they parse git output.

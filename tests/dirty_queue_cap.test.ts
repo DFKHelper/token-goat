@@ -35,6 +35,7 @@ const fs = await vi.importActual<NodeFs>('node:fs')
 const { DIRTY_QUEUE_MAX_BYTES, appendDirtyQueuePaths, dirtyQueuePathFor, getDirtyPathsFor, listDrainingFiles, parseDirtyQueueLines, parseReconcileRequests, reconcileRequestPathFor } = await import('../src/dirty_queue.js')
 const { drainOnce } = await import('../src/worker.js')
 const { closeAllDbs } = await import('../src/db.js')
+const { recordIndexedRoot } = await import('../src/indexed_roots.js')
 
 let tmp = ''
 let dir = ''
@@ -98,6 +99,7 @@ describe('a dirty queue past its byte cap', () => {
     const root = path.join(tmp, 'proj')
     fs.mkdirSync(path.join(root, '.git'), { recursive: true })
     const inProject = Array.from({ length: 30000 }, (_, i) => `${root.replaceAll('\\', '/')}/src/generated/module_number_${i}.ts`)
+    recordIndexedRoot(root, path.join(dir, 'global.db'))
     const stray = '/nowhere-with-a-marker/stray.ts'
     fs.writeFileSync(hook.queuePath, `${stray}\n${inProject.join('\n')}\n`)
     expect(queueBytes(), 'calibration: distinct paths alone are past the cap').toBeGreaterThan(DIRTY_QUEUE_MAX_BYTES)
@@ -175,8 +177,9 @@ describe('a dirty queue past its byte cap', () => {
   it('shrinks to half the cap, not just under the cap, when a project can be replaced', () => {
     const root = path.join(tmp, 'proj')
     fs.mkdirSync(path.join(root, '.git'), { recursive: true })
+    recordIndexedRoot(root, path.join(dir, 'global.db'))
     const base = root.replaceAll('\\', '/')
-    const count = Math.floor((DIRTY_QUEUE_MAX_BYTES * 0.8) / (base.length + 20))
+    const count =Math.floor((DIRTY_QUEUE_MAX_BYTES * 0.8) / (base.length + 20))
     const inProject = Array.from({ length: count }, (_, i) => `${base}/s/m${String(i).padStart(7, '0')}.ts`)
     fs.writeFileSync(hook.queuePath, `${inProject.join('\n')}\n${inProject.slice(0, 5000).join('\n')}\n`)
     expect(queueBytes(), 'calibration: past the cap by repeats only').toBeGreaterThan(DIRTY_QUEUE_MAX_BYTES)
@@ -186,6 +189,31 @@ describe('a dirty queue past its byte cap', () => {
     expect(queueBytes()).toBeLessThanOrEqual(DIRTY_QUEUE_MAX_BYTES / 2)
     const requested = parseReconcileRequests(fs.readFileSync(reconcileRequestPathFor(dir), 'utf8')).map((p) => p.replaceAll('\\', '/').toLowerCase())
     expect(requested).toContain(base.toLowerCase())
+  })
+
+  it('keeps every path of a repository the sweep would drop, and some paths of one it accepts', () => {
+    const base = path.join(tmp, 'unindexed').replaceAll('\\', '/')
+    fs.mkdirSync(path.join(tmp, 'unindexed', '.git'), { recursive: true })
+    const paths = Array.from({ length: 30000 }, (_, i) => `${base}/src/generated/module_number_${i}.ts`)
+    fs.writeFileSync(hook.queuePath, `${paths.join('\n')}\n`)
+
+    appendDirtyQueuePaths(dir, [`${base}/src/late.ts`])
+
+    expect(fs.existsSync(reconcileRequestPathFor(dir)), 'no request for a root the sweep drops').toBe(false)
+    const stillQueued = reachable()
+    expect(paths.filter((p) => !stillQueued.has(p)), 'paths lost').toEqual([])
+
+    fs.rmSync(path.join(dir, 'queue', 'dirty.compacted-size'), { force: true })
+    const accepted = path.join(tmp, 'indexed').replaceAll('\\', '/')
+    fs.mkdirSync(path.join(tmp, 'indexed', '.git'), { recursive: true })
+    recordIndexedRoot(path.join(tmp, 'indexed'), path.join(dir, 'global.db'))
+    fs.writeFileSync(hook.queuePath, `${Array.from({ length: 30000 }, (_, i) => `${accepted}/src/generated/module_number_${i}.ts`).join('\n')}\n`)
+
+    appendDirtyQueuePaths(dir, [`${accepted}/src/late.ts`])
+
+    const kept = [...reachable()].filter((p) => p.startsWith(accepted))
+    expect(kept.length, 'a replaced project still queues the paths that fit').toBeGreaterThan(0)
+    expect(queueBytes()).toBeLessThanOrEqual(DIRTY_QUEUE_MAX_BYTES / 2)
   })
 
   it('keeps the claimed file when a kept path never reached the live queue', () => {
