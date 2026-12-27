@@ -55,6 +55,9 @@ const PII_PATTERNS: Array<[RegExp, string]> = [
   [/\b\d{3}-\d{2}-\d{4}\b/g, 'id-number'],
   [/\b(?:\d[ -]?){13,16}\b/g, 'card-number'],
   [/(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)/g, 'phone'],
+  // A bracketed area code with no separator after it, and an international number written as a plus and 10 to 15 digits.
+  [/(?<!\d)\(\d{3}\)[ .-]?\d{3}[ .-]?\d{4}(?!\d)/g, 'phone'],
+  [/(?<![\w+])\+\d{10,15}(?!\d)/g, 'phone'],
 ]
 
 /** The scrubbed text and how many items came out of it, returned together. A module-level counter written by one call and read by another is only correct while exactly one compression is in flight. Two selections compressed at once both await a decoder check and a subprocess, so the second overwrites the first's count and the user is told the wrong number of items was removed from the wrong text. The count belongs to the call that produced it. */
@@ -413,6 +416,8 @@ export async function compressSymbolPayload(signal?: AbortSignal): Promise<strin
   const relative = path.relative(workspace.uri.fsPath, editor.document.uri.fsPath)
   assertSafeArgSegment(relative, 'The file path')
   const view: EditorView = { document: editor.document, selection: editor.selection }
+  // The index holds the saved copy, so a document with unsaved edits is sent as it stands on screen.
+  if (editor.document.isDirty) return compressSurgicalPayload(signal, view)
   const line = view.selection.active.line + 1
   let scope: string
   try {
@@ -464,14 +469,31 @@ async function readBoundedText(file: string, limit: number, signal?: AbortSignal
     }
     if (total > st.size) throw new FileTooLargeError(file, total, st.size)
     throwIfCancelled(signal)
-    return buffer.toString('utf8', 0, total)
+    return decodeText(buffer.subarray(0, total))
   } finally {
     await handle.close()
   }
 }
 
+/** File bytes as text, by the byte-order mark: UTF-16 little or big endian and UTF-8 with a mark are decoded and the mark dropped; anything else is read as UTF-8. Read as UTF-8 regardless, a UTF-16 log is NUL-separated and no scrubbing pattern matches across the gaps. */
+export function decodeText(bytes: Buffer): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString('utf16le', 2)
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const swapped = Buffer.from(bytes.subarray(2, 2 + ((bytes.length - 2) & ~1)))
+    swapped.swap16()
+    return swapped.toString('utf16le')
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.toString('utf8', 3)
+  return bytes.toString('utf8')
+}
+
 function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/** The whole address, not only the path: a comparison view of a file shares its path with the working copy but not its scheme or query. A part a document does not carry is the file scheme and empty. */
+function sameUri(a: vscode.Uri, b: vscode.Uri): boolean {
+  return (a.scheme ?? 'file') === (b.scheme ?? 'file') && (a.authority ?? '') === (b.authority ?? '') && samePath(a.fsPath, b.fsPath) && (a.query ?? '') === (b.query ?? '') && (a.fragment ?? '') === (b.fragment ?? '')
 }
 
 export async function compressFilePayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
@@ -479,7 +501,7 @@ export async function compressFilePayload(target?: vscode.Uri, signal?: AbortSig
   const editor = vscode.window.activeTextEditor
   // A file open in an editor is sent as it stands on screen, unsaved edits included, with or without a target; the disk copy is read only when no editor holds it.
   const open = target
-    ? [editor?.document, ...vscode.workspace.textDocuments].find((d) => d !== undefined && !d.isUntitled && samePath(d.uri.fsPath, target.fsPath))
+    ? [editor?.document, ...vscode.workspace.textDocuments].find((d) => d !== undefined && !d.isUntitled && sameUri(d.uri, target))
     : editor?.document
   if (open) {
     const sourceName = open.isUntitled ? 'untitled document' : path.basename(open.uri.fsPath)
@@ -526,19 +548,28 @@ function extractLogSignal(text: string): string {
 
 export async function compressErrorsPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal)
-  const file = target?.fsPath ?? vscode.window.activeTextEditor?.document.uri.fsPath
+  const active = vscode.window.activeTextEditor?.document
+  const file = target?.fsPath ?? active?.uri.fsPath
   if (!file) throw new Error('Open a log file, or right-click one in the Explorer.')
-  const text = await readBoundedText(file, MAX_TEXT_FILE_BYTES, signal)
+  // A log open with unsaved edits is sent as it stands on screen, as Send File does.
+  const open = target
+    ? [active, ...vscode.workspace.textDocuments].find((d) => d !== undefined && !d.isUntitled && d.isDirty && sameUri(d.uri, target))
+    : active?.isDirty && !active.isUntitled
+      ? active
+      : undefined
+  const text = open ? open.getText() : await readBoundedText(file, MAX_TEXT_FILE_BYTES, signal)
   const extracted = extractLogSignal(text)
   const payload = await compressText(extracted, '.log', signal)
   return `Errors and warnings from ${path.basename(file)} (${text.length} → ${extracted.length} characters before compression):\n${payload}`
 }
 
-async function zipListPayload(target?: vscode.Uri): Promise<string> {
+export async function zipListPayload(target?: vscode.Uri, signal?: AbortSignal): Promise<string> {
   requireTrustedWorkspace('Listing an archive')
   const file = target?.fsPath ?? vscode.window.activeTextEditor?.document.uri.fsPath
   if (!file) throw new Error('Right-click a .zip/.vsix/.nupkg file in the Explorer first.')
-  return `Contents of ${path.basename(file)} (listed without extracting):\n${await runTokenGoat(['zip-list', file])}`
+  // Entry names carry the same addresses and ids as any other text, so the listing is scrubbed and fenced like it.
+  const payload = await compressText(await runTokenGoat(['zip-list', file]), '.txt', signal)
+  return `Contents of ${path.basename(file)} (listed without extracting):\n${payload}`
 }
 
 // Ticket attachments arrive as PDFs and Word documents; extract their text with the CLI's document readers, then compress like any other payload.
