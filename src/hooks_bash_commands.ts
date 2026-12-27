@@ -314,11 +314,30 @@ export function bashRecallKey(cmd: string, runDir: string | null, env = ''): str
   return shortFingerprint(runDir === null ? base : `${normalizePath(runDir)}\x00${base}`)
 }
 
-/** The leading `NAME=value` words `stripCommandPrefix` drops from `rawCmd`, or an empty string when it drops none: they change what the command does, so the recall key carries them. */
+const ENV_ASSIGNMENT_RE = /(?:^|[\s;&])(?:export[ \t]+)?([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&]*)/g
+
+/** What `whole` loses to `rest`: the text before it when `rest` is the end of `whole`, else an empty string. */
+function peeledHead(whole: string, rest: string): string {
+  return rest !== whole && whole.endsWith(rest) ? whole.slice(0, whole.length - rest.length) : ''
+}
+
+/** The variables `stripCommandPrefix` drops from `rawCmd` (its leading `export NAME=value` statements and `NAME=value` words), or an empty string when it drops none: they change what the command does, so the recall key carries them. One `NAME=<digest of value>` per variable, sorted by name with the last value of a name winning, so the order of different variables does not matter and a secret value never appears in clear; words such as `env -u X` that are not assignments follow as written. */
 export function leadingEnvAssignments(rawCmd: string): string {
-  const before = stripExportPrefix(stripCdPrefix(stripGroupAndExports(rawCmd)))
-  const after = stripLeadingAssignments(before)
-  return after !== before && before.endsWith(after) ? before.slice(0, before.length - after.length).trim() : ''
+  const grouped = stripSubshellGroup(rawCmd)
+  const afterExports = stripExportPrefix(grouped)
+  const afterCd = stripCdPrefix(afterExports)
+  const afterSecondExports = stripExportPrefix(afterCd)
+  const afterAssignments = stripLeadingAssignments(afterSecondExports)
+  const heads = [peeledHead(grouped, afterExports), peeledHead(afterCd, afterSecondExports), peeledHead(afterSecondExports, afterAssignments)]
+  const values = new Map<string, string>()
+  const others: string[] = []
+  for (const head of heads) {
+    for (const m of head.matchAll(ENV_ASSIGNMENT_RE)) values.set(m[1] ?? '', (m[2] ?? '').replace(/^(["'])(.*)\1$/s, '$2'))
+    const rest = head.replace(ENV_ASSIGNMENT_RE, ' ').replace(/\b(?:export)\b|[;&]+/g, ' ').trim().replace(/\s+/g, ' ')
+    if (rest !== '') others.push(rest)
+  }
+  const parts = [...values.keys()].sort().map((variable) => [variable, shortFingerprint(values.get(variable) ?? '')].join('='))
+  return [...parts, ...others].join(' ')
 }
 
 /** A Bash call as its output is cached: `rawCmd` is the command reported with any `token-goat compress` wrapper unwrapped, `cmd` that command past its subshell group, cd prefix and leading assignments, and `runDir` the directory it ran in, reached from the directory the call started in. The post hook stores a call's output under `cmd` and `runDir`, and the waste report looks a transcript's call up through this same function, so the two agree on every wrapped, cd-prefixed or assignment-prefixed spelling. */

@@ -5912,6 +5912,41 @@ describe('an export ahead of a cd keeps the cd', () => {
     expect(key('npm test')).toBe(bashRecallKey('npm test', resolveBashCall('npm test', start).runDir))
   })
 
+  // HAND-DERIVED: each host's spelling of one variable set before a build; the two values run different builds, so the cached output of one must not answer the other.
+  describe.each([
+    ['Claude Code Bash', 'export NODE_ENV=production && npm run build', 'export NODE_ENV=development && npm run build', 'npm run build'],
+    ['Claude Code Bash, assignment prefix', 'NODE_ENV=production npm run build', 'NODE_ENV=development npm run build', 'npm run build'],
+    ['Copilot CLI bash', 'export NODE_ENV=production; npm run build', 'export NODE_ENV=development; npm run build', 'npm run build'],
+    ['Copilot CLI powershell', "$env:NODE_ENV = 'production'; npm run build", "$env:NODE_ENV = 'development'; npm run build", 'npm run build'],
+    ['Copilot CLI cmd shape', 'set NODE_ENV=production&& npm run build', 'set NODE_ENV=development&& npm run build', 'npm run build'],
+  ])('keys a build under its leading variables: %s', (_host, prod, dev, bare) => {
+    const key = (command: string): string => {
+      const call = resolveBashCall(command, start)
+      return bashRecallKey(call.cmd, call.runDir, call.env)
+    }
+    it('keeps the two values and the unset run as three entries', () => {
+      expect(key(prod)).not.toBe(key(dev))
+      expect(key(prod)).not.toBe(key(bare))
+      expect(key(prod)).toBe(key(prod))
+    })
+    it('never carries the value itself in the key', () => {
+      expect(resolveBashCall(prod, start).env).not.toContain('production')
+      expect(key(prod)).toMatch(/^[0-9a-f]+$/)
+    })
+  })
+
+  it('ignores the order of different variables and lets the last value of one win', () => {
+    const key = (command: string): string => {
+      const call = resolveBashCall(command, start)
+      return bashRecallKey(call.cmd, call.runDir, call.env)
+    }
+    expect(key('export A=1 B=2 && npm run build')).toBe(key('export B=2 A=1 && npm run build'))
+    expect(key('export A=1; export B=2; npm run build')).toBe(key('export B=2; export A=1; npm run build'))
+    expect(key('export A=1 && B=2 npm run build')).toBe(key('export B=2 && A=1 npm run build'))
+    expect(key('export A=1 && export A=2 && npm run build')).toBe(key('export A=2 && npm run build'))
+    expect(key('export A=1 && export A=2 && npm run build')).not.toBe(key('export A=1 && npm run build'))
+  })
+
   it('leaves the directory alone behind an export that is not peeled', () => {
     const call = resolveBashCall('export PATH=/x; cd sub && cat f', start)
     expect(call.cmd).toBe('export PATH=/x; cd sub && cat f')

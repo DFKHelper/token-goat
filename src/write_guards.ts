@@ -609,6 +609,9 @@ function commitMessageViolationAt(command: string, argsStart: number): { violati
 /** Commands that print or search their quoted arguments and never run them. */
 const DATA_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'echo', 'printf', 'cat'])
 
+/** PowerShell searches; a script block or a PowerShell runner can follow in a pipeline without a command word this scanner reads, so their quoted pattern counts as data only when nothing follows on the line. */
+const POWERSHELL_SEARCH_COMMANDS = new Set(['select-string', 'sls'])
+
 /** Shells, eval-like words and interpreters that run the text a quoted argument carries. */
 const RUNNING_WORDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'ssh', 'ash', 'mksh', 'busybox', 'csh', 'tcsh', 'nu', 'deno', 'bun', 'tclsh', 'osascript', 'wsl', 'su', 'sudo', 'doas', 'env', 'nohup', 'timeout', 'nice', 'docker', 'podman', 'kubectl'])
 
@@ -621,7 +624,7 @@ const SHELL_STATE_WORDS = new Set(['.', 'source', 'eval', 'exec'])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
 /** How a simple command's effective command word runs: `shell` changes the shell or runs a variable or quoted word, `running` starts a child that runs its quoted arguments, `data` only prints or searches them. */
-type CommandKind = 'running' | 'shell' | 'data' | 'other'
+type CommandKind = 'running' | 'shell' | 'data' | 'last-data' | 'other'
 
 /** One word of a simple command: its unquoted text, and whether any part of it is quoted. */
 interface ShellWord {
@@ -740,7 +743,18 @@ function classifyCommand(words: ShellWord[]): CommandKind {
   }
   if (SHELL_STATE_WORDS.has(name)) return 'shell'
   if (RUNNING_WORDS.has(name)) return 'running'
+  const rest = args.slice(i + 1)
+  if (name === 'token-goat') return rest[0]?.quoted === true ? 'other' : rest[0]?.text === 'grep' ? 'data' : rest[0]?.text === 'compress' ? 'running' : 'other'
+  if (name === 'git') return gitSearchKind(rest)
+  if (POWERSHELL_SEARCH_COMMANDS.has(name)) return 'last-data'
   return DATA_ARGUMENT_COMMANDS.has(name) ? 'data' : 'other'
+}
+
+/** `git grep` and `git log` search their pattern and never run it, unless an option names a program (`-O<pager>`, `--open-files-in-pager`) or an option before the subcommand (`-c alias.grep=!cmd`) changes what the subcommand is. */
+function gitSearchKind(rest: ShellWord[]): CommandKind {
+  const sub = rest[0]
+  if (sub === undefined || sub.quoted || (sub.text !== 'grep' && sub.text !== 'log')) return 'other'
+  return rest.some((word) => word.text.startsWith('-O') || word.text.startsWith('--open')) ? 'other' : 'data'
 }
 
 function extendWord(word: ShellWord | null, text: string, quoted: boolean): ShellWord {
@@ -801,7 +815,8 @@ function commandWithDataQuotesBlanked(command: string): string {
   if (kinds.includes('shell')) return command
   const view = command.split('')
   for (const [k, simple] of commands.entries()) {
-    if (kinds[k] !== 'data' || runsLater(commands, kinds, k)) continue
+    if (kinds[k] !== 'data' && kinds[k] !== 'last-data') continue
+    if (runsLater(commands, kinds, k) || (kinds[k] === 'last-data' && commands.some((later, j) => j > k && later.words.length > 0))) continue
     for (const span of simple.spans) {
       if (span.substitutes) continue
       for (let p = span.start; p < span.end; p++) view[p] = ' '

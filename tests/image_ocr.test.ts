@@ -23,6 +23,8 @@ import {
   ocrImage,
   resetOcrStateForTesting,
   resolveOcrLang,
+  ocrTimedOutPart,
+  setOcrDownloadTimeoutForTesting,
   setOcrTimeoutForTesting,
   setTesseractEntryForTesting,
 } from '../src/image_ocr.js'
@@ -248,5 +250,33 @@ describe('the OCR child ends itself if its parent is killed outright', () => {
     expect(exits).toEqual([])
     timers[0]!.fn()
     expect(exits).toEqual([1])
+  })
+})
+
+describe('the first-run model download has its own time allowance', () => {
+  // No fetch happens (the stub replaces tesseract.js); this lifts the suite-wide offline default that would decline a cold cache before the spawn.
+  allowNetworkInDescribe()
+
+  // PROVENANCE HAND-DERIVED: a stub whose createWorker never settles stands for a download that has not finished; the cache directory is the run's isolated, empty one.
+  it('keeps waiting past the recognition limit while the model is not cached, then names the download as what ran out', async () => {
+    const stub = writeStub('cold-hang', `module.exports.createWorker = async function () { return new Promise(() => {}) }`)
+    setTesseractEntryForTesting(stub)
+    setOcrTimeoutForTesting(300)
+    setOcrDownloadTimeoutForTesting(700)
+    vi.useFakeTimers()
+    try {
+      let settled = false
+      const pending = ocrImage(Buffer.from('fake-image-bytes')).then((r) => {
+        settled = true
+        return r
+      })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(700)
+      expect(await pending).toBeNull()
+      expect(ocrTimedOutPart()).toBe('download')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

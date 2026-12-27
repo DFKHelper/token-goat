@@ -61,7 +61,7 @@ import {
 import { extractPdfMeta, extractPdfOutline, extractPdfText, locatePdfPages, readPdfFileWithinBounds, type PdfExtractResult, type PdfLocateResult, type PdfMeta, type PdfOutlineEntry } from './pdf_extract.js'
 import { canShrinkFormat, decoderRefusal, isImagePath, probeImageMeta, shrinkImage, ImageDecodeError, visionTokens } from './image_shrink.js'
 import { readBoundedImage } from './image_slice.js'
-import { ocrImage, isTextHeavy, isOcrEngineAvailable, ocrIntegrityFailed } from './image_ocr.js'
+import { ocrImage, isTextHeavy, isOcrEngineAvailable, ocrIntegrityFailed, ocrTimedOutPart } from './image_ocr.js'
 import { takeScreenshot } from './screenshot.js'
 import { recordStat, savedTokensFromBytes } from './stats.js'
 
@@ -1155,6 +1155,10 @@ export async function runImageText(file: string, lang?: string): Promise<ImageTe
     // A null result means "engine not installed" only when the engine is genuinely absent. If it is present, OCR ran and produced nothing for this input -- a corrupt image, a timeout, an offline model fetch -- which must not be reported as a missing dependency at exit 0. An integrity refusal is not one of those three, and the engine is installed, so it would otherwise be reported as a bad image. Name it instead: the model was discarded, the input was fine, and the next run starts from a cold cache and re-downloads from the pinned source.
     if (ocrIntegrityFailed()) {
       throw new Error(`${file} was not OCRed: the cached language model failed its checksum and was discarded, so the next run re-downloads it`)
+    }
+    const ranOut = ocrTimedOutPart()
+    if (ranOut !== null) {
+      throw new Error(`${file} was not OCRed: the ${ranOut === 'download' ? 'first-run language model download (or the recognition after it)' : 'recognition'} ran out of time`)
     }
     if (isOcrEngineAvailable()) {
       throw new Error(`${file} could not be processed by OCR (unreadable image, timeout, or offline model fetch)`)

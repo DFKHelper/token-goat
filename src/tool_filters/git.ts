@@ -571,6 +571,19 @@ function _hunkWhitespaceEolOnlyPairCount(hunkLines: string[]): number | null {
   for (let i = 0; i < removed.length; i++) {
     if (_normalizeLineForWhitespaceCompare(removed[i]!) !== _normalizeLineForWhitespaceCompare(added[i]!)) return null
   }
+  // A line that only moves past its context pairs up with itself above but changes the order, so the two sides must also agree line by line with the context kept.
+  const before: string[] = []
+  const after: string[] = []
+  for (const ln of hunkLines.slice(1)) {
+    const text = _normalizeLineForWhitespaceCompare(ln.slice(1))
+    if (isDiffRemove(ln)) before.push(text)
+    else if (isDiffAdd(ln)) after.push(text)
+    else if (ln.startsWith(' ')) {
+      before.push(text)
+      after.push(text)
+    }
+  }
+  if (before.join('\n') !== after.join('\n')) return null
   return removed.length
 }
 
@@ -607,15 +620,20 @@ function _capHunksByDensity(hunks: string[], maxHunksPerFile: number): { hunks: 
   }
 }
 
-// True when the removed and the added lines of one hunk are equal once whitespace is removed (a re-indent or a re-wrap, no change of text).
+// True when the old side (context plus removed lines) and the new side (context plus added lines) of one hunk are equal in order once whitespace is removed, so a re-indent or re-wrap counts and a moved line does not.
 function _hunkIsWhitespaceOnly(hunkText: string): boolean {
-  let removed = ''
-  let added = ''
+  let before = ''
+  let after = ''
   for (const ln of hunkText.split('\n').slice(1)) {
-    if (ln.startsWith('-')) removed += ln.slice(1).replace(/\s+/g, '')
-    else if (ln.startsWith('+')) added += ln.slice(1).replace(/\s+/g, '')
+    const text = ln.slice(1).replace(/\s+/g, '')
+    if (ln.startsWith('-')) before += text
+    else if (ln.startsWith('+')) after += text
+    else if (ln.startsWith(' ')) {
+      before += text
+      after += text
+    }
   }
-  return removed === added
+  return before === after
 }
 
 // Collapses per-file diff blocks in order to fit maxLines when the per-hunk compression above still leaves the whole body over the cap. The budgeting rule and its rationale live with the shared implementation; git's dialect is `diff --git`/`diff --cc` file blocks, matched against the whole block, and `@@` hunk headers.

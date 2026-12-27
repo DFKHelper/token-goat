@@ -6,6 +6,11 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- Two builds run from one shell command that differ only in an exported or prefixed variable (`export NODE_ENV=production && npm run build`) no longer share a recalled output; the key carries the variable values as a hash, never as text.
+- A search whose pattern is quoted text (`token-goat grep`, `git grep`, `git log --grep`, `Select-String`) is no longer refused for a command-looking word inside the pattern; still refused are `$(...)` or a backtick inside double quotes, `git grep -O` and `--open-files-in-pager`, a git alias set with `-c`, a search piped to a shell, `token-goat compress` running such a command, and a dangerous command after the search.
+- A diff hunk that only moves a line is no longer called whitespace-only or collapsed as a whitespace change.
+- OCR gives the first-run language model download its own 30 second allowance on top of the 12 second recognition limit, and the error says which part ran out.
+
 - `image-diff` now says when it compared only the first frame of an animated GIF: the text reads `IDENTICAL (first frame only; a has N frames, b has M)` and the JSON adds `comparedFrames`, `framesA` and `framesB`; it still compares just that frame, and the exit codes are unchanged.
 - The PNG decoder now makes a pixel transparent when it equals the `tRNS` colour of a grey or RGB image, so `image-diff` and `image-slice` no longer treat it as opaque, and it refuses a PNG whose data is shorter than its header needs, so two different truncated images are no longer reported as identical; image shrinking leaves such a file unchanged. A 16-bit or interlaced PNG is still refused.
 - `pack --budget` now stops reading files as soon as the running token count passes the budget, with exit 3 as before, so it no longer holds every file body in memory first; without `--budget`, `pack` stops at 256 MiB of file text and lists the files past it as skipped.
