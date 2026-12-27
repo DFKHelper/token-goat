@@ -44,6 +44,7 @@ import {
   CD_PREFIX_RE,
   PWSH_LOCATION_PREFIX_RE,
   stripPwshLocationHead,
+  shellOfEvent,
 } from './hooks_bash_commands.js'
 
 import {
@@ -85,6 +86,7 @@ import {
   extractRgStructuralSearch,
   extractCurlUrl,
   extractTgSurgicalRead,
+  cliReadKey,
   isCurlGetCommand,
   isReadOnlyGhApi,
   extractCurlDownload,
@@ -503,7 +505,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     )
   }
 
-  const catResult = extractCatFile(cmd)
+  const catResult = extractCatFile(cmd, shellOfEvent(event))
   if (catResult !== null) {
     const { filePath, isDoc, isEnv, isConfig, isSql, isXml, cmd0, advisoryOnly } = catResult
     const hintPath = displaySafePath(cdStripped ? resolveCdHintPath(rawCmd, filePath, hintCwd) : filePath)
@@ -515,7 +517,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
     return cdStripped || advisoryOnly ? pathHint(hintPath, hint) : denyOutput(hint)
   }
 
-  const catMulti = extractCatFilesMulti(cmd)
+  const catMulti = extractCatFilesMulti(cmd, shellOfEvent(event))
   if (catMulti !== null) {
     recordStat('session_hint', 0, 0)
     const cmd0 = catMulti[0]!.cmd0
@@ -782,7 +784,7 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
   // CLI surgical-read dedup: warn on an exact repeat `token-goat symbol|read|section` invocation, and cross-check against the Read-tool ledger (a file already fully Read this session may already cover the same content).
   const tgRead = extractTgSurgicalRead(cmd, runDir)
   if (tgRead !== null) {
-    const cliKey = tgRead.sub + '::' + tgRead.spec
+    const cliKey = cliReadKey(tgRead.sub, tgRead.spec, cmd)
     const notes = []
     if (wasCliReadThisSession(cliKey) && !wasHintShown('cli_repeat::' + cliKey)) {
       markHintShown('cli_repeat::' + cliKey)

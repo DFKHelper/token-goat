@@ -173,9 +173,18 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   // The other files are found only by querying, so heal what the query hit and ask once more: answering from the rows already fetched would print pre-edit line numbers (or a call that is gone) under a note saying a repeat would be current. A file whose reparse failed stays stale and warnIfFilesStale still warns about it.
   if (healStaleResultFiles(scanned.map((r) => r.filePath)).healed) scanned = queryRefs(queryOpts)
   // How full the query window came back, and how big that window was, so a client-side filter drawn from a window that filled can report its count as a floor rather than as a total. See {@link refsTotal}.
-  const preScanCount = scanned.length
+  let preScanCount = scanned.length
   // A call site in a denied file carries stored source text: its row is dropped, the path said once.
-  scanned = dropDeniedRows(scanned, (r) => r.filePath)
+  const notedDenied = new Set<string>()
+  const allowedRows = dropDeniedRows(scanned, (r) => r.filePath, notedDenied)
+  // A full page that lost rows to the deny rules is cut before the drop: ask again without the cap so allowed rows further on fill it (the page is sliced again below).
+  const deniedPage = allowedRows.length < scanned.length && (queryOpts.limit ?? DEFAULT_QUERY_LIMIT) >= 0 && scanned.length >= (queryOpts.limit ?? DEFAULT_QUERY_LIMIT)
+  if (deniedPage) {
+    queryOpts.limit = UNBOUNDED_QUERY_LIMIT
+    scanned = queryRefs(queryOpts)
+    preScanCount = scanned.length
+    scanned = dropDeniedRows(scanned, (r) => r.filePath, notedDenied)
+  } else scanned = allowedRows
   const scanLimit = queryOpts.limit ?? DEFAULT_QUERY_LIMIT
   const setAside = { rows: 0 }
   let results = applyTypedRefsTier(symName, defFileHint, scanned, qualifiedDef, setAside)
@@ -192,7 +201,7 @@ function collectRefs(requestedName: string, defFile: string | undefined, opts: R
   const matchesGrep = refGrepFilter(opts.grep)
   if (matchesGrep !== undefined) results = results.filter(matchesGrep)
   // The typed-tier filter is a client-side filter over the same window as --exclude-tests/--grep, so a query where it alone dropped rows reports a floor whenever that window was finite: see refsTotal's doc comment.
-  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped
+  const clientFiltered = opts.excludeTests === true || matchesGrep !== undefined || typedFilterDropped || deniedPage
   const filteredTotal = clientFiltered ? results.length : undefined
   // Ahead of the page slice, so a page cut short keeps the live call sites and lets the dead ones fall off the end: see sinkGoneRows.
   results = sinkGoneRows(results, (r) => r.filePath)

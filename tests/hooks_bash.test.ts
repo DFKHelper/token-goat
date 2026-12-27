@@ -1785,8 +1785,14 @@ describe('preBashHandler — PowerShell read commands', () => {
     }
   })
 
+  // HAND-DERIVED. `type` and `gc` read a file only in PowerShell and cmd; in a posix shell they are a builtin and an unknown program, so the same words are not refused there.
+  it('type and gc in a posix shell are not read refusals', () => {
+    expect(preBashHandler(makeBashEvent('type src/main.py')).hookType).not.toBe('deny')
+    expect(preBashHandler(makeBashEvent('gc README.md')).hookType).not.toBe('deny')
+  })
+
   it('gc README.md → suggests token-goat section (doc)', () => {
-    const event = makeBashEvent('gc README.md')
+    const event = makeHookEvent({ toolName: 'Bash', toolInput: { command: 'gc README.md' }, sessionId: 'test-session', agentId: undefined, raw: { tool_name: 'powershell' } })
     const result = preBashHandler(event)
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {
@@ -1806,7 +1812,7 @@ describe('preBashHandler — PowerShell read commands', () => {
   })
 
   it('type src/main.py → suggests surgical read', () => {
-    const event = makeBashEvent('type src/main.py')
+    const event = makeHookEvent({ toolName: 'Bash', toolInput: { command: 'type src/main.py' }, sessionId: 'test-session', agentId: undefined, raw: { tool_name: 'powershell' } })
     const result = preBashHandler(event)
     expect(result.hookType).toBe('deny')
     if (result.hookType === 'deny') {

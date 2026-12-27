@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { fingerprintContent } from './fingerprint.js'
+import { WITHHELD_PLACEHOLDER } from './redact_or_withhold.js'
 import { redactSecrets } from './secret_redact.js'
 import { ensureDirSync, atomicWriteBytes } from './util.js'
 
@@ -149,9 +150,17 @@ export function getOrCreateSidecar(
     }
   }
 
-  const strippedJson = redactSecrets(JSON.stringify(stripped, null, 2) + '\n', undefined, { keepLineCount: true }).text
+  // A redactor that threw leaves the placeholder as the copy, with no marker, so the raw text is never stored or served and the next Read of the notebook tries again.
+  let strippedJson = WITHHELD_PLACEHOLDER
+  let redacted = false
+  try {
+    strippedJson = redactSecrets(JSON.stringify(stripped, null, 2) + '\n', undefined, { keepLineCount: true }).text
+    redacted = true
+  } catch {
+    // The placeholder stands.
+  }
   atomicWriteBytes(sidecarPath, Buffer.from(strippedJson, 'utf-8'))
-  atomicWriteBytes(markerPath, Buffer.from('1\n', 'utf-8'))
+  if (redacted) atomicWriteBytes(markerPath, Buffer.from('1\n', 'utf-8'))
 
   pruneSidecars(cacheRoot, opts.maxCount ?? SIDECAR_DEFAULT_MAX_COUNT, opts.maxAgeMs ?? SIDECAR_DEFAULT_MAX_AGE_MS)
 

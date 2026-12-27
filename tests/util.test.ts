@@ -698,7 +698,8 @@ describe('runGit', () => {
   // Provenance: HAND-DERIVED. The expected list is the fixed prefix runGit has always sent, written out from the doc comment above runGit, plus the diff-only flags.
   it('builds the argument list from gitInvocation, with the diff flags only for diff', () => {
     expect(gitInvocation(['status'])).toEqual(['--no-optional-locks', '-c', 'core.fsmonitor=', '-c', 'core.quotepath=false', 'status'])
-    expect(gitInvocation(['diff', '--stat'])).toEqual(['--no-optional-locks', '-c', 'core.fsmonitor=', '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--stat'])
+    expect(gitInvocation(['diff', '--stat'])).toEqual(['--no-optional-locks', '-c', 'core.fsmonitor=', '-c', 'core.quotepath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--no-ext-diff', '--no-textconv', '--stat'])
+    expect(gitInvocation(['diff', '--name-only'])).toEqual(['--no-optional-locks', '-c', 'core.fsmonitor=', '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--name-only'])
   })
 
   it('inserts --no-ext-diff --no-textconv right after a diff subcommand, to block a repo-local .gitattributes diff driver/textconv filter from running', () => {

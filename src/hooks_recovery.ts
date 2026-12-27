@@ -3,7 +3,7 @@
 import { detectHarness } from './bridges/registry.js'
 import { registerHook, type HookEvent } from './hook_registry.js'
 import { unwrapCompressCommand } from './hooks_bash_commands.js'
-import { extractExitCode } from './hooks_bash_post.js'
+import { extractExitCode, movedToBackground } from './hooks_bash_post.js'
 import { contextOutput, extractToolResultText, getToolInput, passOutput } from './hooks_common.js'
 import type { HookOutput } from './types.js'
 
@@ -11,7 +11,7 @@ export async function recoveryBashHandler(event: HookEvent): Promise<HookOutput>
   const executed = getToolInput(event)['command']
   const exit = extractExitCode(event.raw)
   // A nonzero exit reaching post_tool_use (hosts that report one there) is a failure, not a success to learn from.
-  if (typeof executed === 'string' && (exit === null || exit === 0)) {
+  if (typeof executed === 'string' && (exit === null || exit === 0) && !movedToBackground(event.raw)) {
     const { recoveryAfterSuccess } = await import('./recovery_pairs.js')
     recoveryAfterSuccess(event, unwrapCompressCommand(executed) ?? executed)
   }

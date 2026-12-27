@@ -119,10 +119,13 @@ export { GIT_DEFAULT_TIMEOUT_MS, GIT_UNBOUNDED }
 /** The argument list every git call of this codebase starts with, shared so a second spawn path cannot drift from runGit: no optional locks, fsmonitor off, unquoted paths, and for a `diff` the flags that keep a repository's diff drivers from running. */
 export function gitInvocation(args: readonly string[]): string[] {
   const subArgs = args[0] === 'diff' ? [args[0], '--no-ext-diff', '--no-textconv', ...args.slice(1)] : args
+  // A --stat diff refreshes the index by default, which takes .git/index.lock and rewrites the index; the name and patch forms are left as git runs them.
+  const stat = args[0] === 'diff' && args.includes('--stat') ? ['-c', 'diff.autoRefreshIndex=false'] : []
   return [
     '--no-optional-locks',
     '-c', 'core.fsmonitor=',
     '-c', 'core.quotepath=false',
+    ...stat,
     ...subArgs,
   ]
 }

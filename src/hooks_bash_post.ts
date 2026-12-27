@@ -79,6 +79,7 @@ import {
   extractCurlUrl,
   extractTgSurgicalRead,
   extractTgImageProbe,
+  cliReadKey,
   isCurlGetCommand,
   isReadOnlyGhApi,
   GH_VIEW_BATCH_HINT_KEY,
@@ -552,7 +553,19 @@ export function extractExitCode(raw: Record<string, unknown>): number | null {
       if (typeof r[key] === 'number') return r[key] as number
     }
   }
+  // Copilot CLI sends a failed shell command as an ordinary post event whose text ends with `<shellId: ID completed with exit code N>` (FORMAT-DERIVED from its PowerShell tool logs; the bash tool is known only from the program file).
+  if (typeof resp === 'string' && raw['_tg_harness'] === 'copilot_cli') {
+    const trailer = /<shellId: \S+ completed with exit code (-?\d+)>\s*$/.exec(resp.slice(-200))
+    if (trailer !== null) return Number(trailer[1])
+  }
   return null
+}
+
+/** True when Claude Code moved a foreground command that ran past its limit to the background: the answer holds `backgroundTaskId` and the command has not finished. Copilot CLI sends no such field, so nothing changes there. */
+export function movedToBackground(raw: Record<string, unknown>): boolean {
+  const resp = raw['tool_response']
+  const id = resp !== null && typeof resp === 'object' ? (resp as Record<string, unknown>)['backgroundTaskId'] : undefined
+  return typeof id === 'string' && id !== ''
 }
 
 // `gh api` endpoints that require an elevated token scope the default lacks.
@@ -611,7 +624,7 @@ export function forgetPersistedLineRangeReads(rawCmd: string, cmd: string, cwd: 
 }
 
 // Classify a successful read-shaped Bash command by reusing the same extractors preBashHandler uses for its deny/hint logic, then feed the file path(s) into the session read-cache: recordFileRead for a provable whole-file dump, recordFileLineRange for a dump whose shown lines are known exactly (head/Select-Object -First always cover 1..n), and markFileTruncated for a dump whose shown lines are NOT known relative to the file (tail-style — the absolute start line depends on total file length, which isn't known here) so a later Read gets redirected to a surgical tool instead of being falsely told the whole file was already seen. Ordering matters for correctness, not just readability: extractCatFile's trailing `-flag ...` catch-all also matches `Get-Content foo.ts -Tail 20` (same cmd0 alternation), so the narrower Get-Content extractors must run first or a partial Get-Content read would get recorded as a full one. extractPowerShellWrappedGetContent is deliberately skipped here: its return value doesn't expose whether the trailing flag (if any) was -Raw (whole file) or -Tail/-First (partial), so classifying it either way would be a guess — skipping loses a caching opportunity but can't introduce a false full-read record. Every path resolves against `runDir`, the directory the command ran in (see postBashHandler), which is where a leading `cd DIR &&` prefix leaves the shell: the key the pre-hook gives a `sed` range and maybeCollapseIdenticalRead gives the same read: keyed on the hook's own cwd, `cd sub && head -n 40 x.ts` put lines 1..40 on record against ./x.ts, so a Read of ./x.ts was refused as already read while sub/x.ts, the file shown, had no record.
-function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null): void {
+function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null, shell: 'posix' | 'powershell'): void {
   const base = runDir ?? process.cwd()
   // The command's shape is no proof it showed anything: a read of a file that is not there prints only an error, and Claude Code's PostToolUse carries no exit code, while `cat x.ts | head -n 40` reaches it with x.ts absent because a pipeline exits with its last command's status. Put on record, that read told a later read of x.ts, once something made the file, that lines it never saw were already served. So a read is recorded only for a regular file that is there now.
   const record = (p: string, put: (file: string) => void): void => {
@@ -645,12 +658,12 @@ function recordBashFileReadsForSessionCache(cmd: string, runDir: string | null):
     record(head.filePath, (file) => recordFileLineRange(file, 1, head.n))
     return
   }
-  const cat = extractCatFile(cmd)
+  const cat = extractCatFile(cmd, shell)
   if (cat !== null) {
     record(cat.filePath, recordFileRead)
     return
   }
-  const catMulti = extractCatFilesMulti(cmd)
+  const catMulti = extractCatFilesMulti(cmd, shell)
   if (catMulti !== null) {
     for (const r of catMulti) record(r.filePath, recordFileRead)
     return
@@ -745,7 +758,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
     const { rawCmd, cmd, runDir, env } = resolveBashCall(rawCmdRaw, startCwd)
     if (mayBeVerificationCommand(cmd)) {
       const verification = await import('./verification_state.js')
-      const background = event.toolInput['run_in_background'] === true
+      const background = event.toolInput['run_in_background'] === true || movedToBackground(event.raw)
       verification.noteVerificationRun(cmd, exitCode, background, cwd ?? undefined)
     }
     // Matches MIN_CACHE_BYTES's old hardcoded value as the config default, so an untouched install sees identical behavior; a configured cache_min_bytes now actually moves the floor instead of being silently ignored.
@@ -800,6 +813,8 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
 
     // Working-tree rewrites that never move HEAD, so the block above cannot see them: `git restore`, `git stash pop|apply`, and the plain shell in-place writes (`sed -i`, `>`/`>>`, `tee`, `git apply`, `patch`, `prettier --write`, `eslint --fix`). Same staleness failure class, one gap over -- none of these go through the Edit tool either, so before this nothing enqueued them and every surgical read kept serving pre-mutation content. See enqueueNonHeadMovingRewrites. Run whatever the exit code was: a script that wrote files and then failed has changed the tree, and a path queued for a file that did not change costs one SHA check.
     await enqueueNonHeadMovingRewrites(cmd, writeScopeFor(rawCmd, runDir ?? process.cwd(), startCwd ?? process.cwd()), exitCode, shell)
+    // A command moved to the background has not finished: nothing below books an outcome it does not have yet.
+    if (movedToBackground(event.raw)) return passOutput()
 
     // Item 2: record curl -o downloads by URL for cross-command dedup — only after confirming the download actually succeeded. Recording it unconditionally (before checking exit code or that the file landed on disk) meant a FAILED curl (network error, 404, ...) still got recorded as if it succeeded, and the recall-deny above would then block the user from ever retrying the same download.
     const curlDl = extractCurlDownload(cmd)
@@ -814,7 +829,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
 
     // Feed the pre-hook's own file-path extractors into the session read-cache so a file dumped through Bash (cat/head/Get-Content) is no longer invisible to a later Read's dedup hint. Whole-file dumps record a full read; partial dumps (head/tail/-Tail/-First) record only what was actually shown, so a later Read is never falsely told the whole file was already seen. A persisted result reached the model as a 2 KB preview, so it records no read at all, and the ranges the pre-hook recorded for it come back out. A range whose command failed or printed nothing showed the model no lines: drop its record too.
     if (persisted || (exitCode !== null && exitCode !== 0) || output.trim() === '') forgetPersistedLineRangeReads(rawCmd, cmd, startCwd)
-    if (!persisted && (exitCode === null || exitCode === 0)) recordBashFileReadsForSessionCache(cmd, runDir)
+    if (!persisted && (exitCode === null || exitCode === 0)) recordBashFileReadsForSessionCache(cmd, runDir, shell)
 
     // `gh api` advisory hints: scope/permission nudge and large-JSON --jq nudge. These commands are not cached (not build/monitoring/curl-GET), so emit the hint and return here.
 
@@ -848,7 +863,7 @@ export async function postBashHandler(event: HookEvent): Promise<HookOutput> {
       const { isCappedOutput } = await import('./overflow_guard.js')
       // A persisted result reached the model as a 2 KB preview and a capped one stops short of its last lines, so neither counts as a read of what the command named.
       const deliveredWhole = !persisted && !isCappedOutput(output)
-      if (deliveredWhole) recordCliRead(tgRead.sub + '::' + tgRead.spec)
+      if (deliveredWhole) recordCliRead(cliReadKey(tgRead.sub, tgRead.spec, cmd))
       // Record a surgical (symbol/section/range-scoped) read against the file's session entry so compact.ts's symbolsBonus can reward narrowly-engaged files. `spec` for read/section is `filePath` + a narrowing suffix (`::symbol`, `::heading`, and/or `@line-range`); an empty suffix means a whole-file `token-goat read <file>`, which is not symbol-scoped and is left out. `symbol`/`skill-*` subcommands carry no filePath and are skipped.
       if (deliveredWhole && tgRead.filePath !== null) {
         const narrowing = tgRead.spec.slice(tgRead.filePath.length)

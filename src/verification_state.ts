@@ -150,10 +150,9 @@ export function exitStatusIsCheckVerdict(
   return first >= 0 && (failure || !orBefore) && laterOk
 }
 
-/** Claude Code and Copilot CLI deliver a failed call to a separate failure event, so a call that reaches the ordinary post-tool event without a status finished cleanly. Every other host reports failures through the same event, with a status only some of them carry. */
+/** Claude Code delivers a failed call to a separate failure event, so a call that reaches the ordinary post-tool event without a status finished cleanly. Every other host reports failures through the same event, with a status only some of them carry; Copilot CLI is one: its failed shell command arrives as an ordinary event with the exit code in a text trailer (see extractExitCode). */
 function successImpliedWithoutStatus(): boolean {
-  const harness = detectHarness()
-  return harness === 'claudecode' || harness === 'copilot_cli'
+  return detectHarness() === 'claudecode'
 }
 
 const STORED_COMMAND_MAX_CHARS = 200

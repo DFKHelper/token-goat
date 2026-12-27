@@ -4,6 +4,9 @@ import * as fs from 'node:fs'
 
 import { CliError, out, requireNonNegativeInt, requirePositiveInt } from './cli.js'
 import { displaySafeJson } from './paths.js'
+import { UNTRUSTED_TOOL_TAG } from './injection_scan.js'
+import { redactSecrets, redactSerializedJson } from './secret_redact.js'
+import { fenceUntrusted } from './untrusted_fence.js'
 import { auditSessionCorpus } from './session_audit.js'
 import { formatSessionAudit } from './session_audit_report.js'
 import {
@@ -162,7 +165,10 @@ export async function cmdSessionSlice(
   }
   const { start, end } = parseTurnRange(opts.range)
   const turns = await sliceSessionTurns(transcriptPath, start, end)
-  const text = opts.json === true ? displaySafeJson({ transcriptPath, turns }, 0) : formatSessionSlice(turns)
+  // A replayed turn holds whatever a tool once printed: hide secrets in it and fence it as bash-output does.
+  const text = opts.json === true
+    ? redactSerializedJson(displaySafeJson({ transcriptPath, turns }, 0)).text
+    : fenceUntrusted(redactSecrets(formatSessionSlice(turns), undefined, { keepLineCount: true }).text, UNTRUSTED_TOOL_TAG)
   out(text)
   const fullSourceBytes = sessionTranscriptSize(transcriptPath)
   const bytesSaved = cappedSourceBytesSaved(fullSourceBytes, Buffer.byteLength(text, 'utf8'))

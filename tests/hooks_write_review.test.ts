@@ -487,13 +487,41 @@ describe('a read that ran elsewhere or printed less than the lines is not record
   })
 
   // HAND-DERIVED: each flag below stops the body being printed in full (usage text, JSON, a heading list, a cut, statistics), read off the option lists of `read` and `section` in src/cli.ts; `-j` and `-h` are the short spellings.
-  it.each(['--help', '-h', '--json', '-j', '--stats', '--list', '--grep x', '--head 5', '--max-lines 5', '--tail 5'])('does not count a ranged read followed by %s', async (flag) => {
+  it.each(['--help', '-h', '--json', '-j', '--stats', '--list', '--grep x', '--head 5', '--max-lines 5', '--tail 5', '--sig', '--signature'])('does not count a ranged read followed by %s', async (flag) => {
     seed()
     const spec = normalizePath(target) + '@101-200'
     expect(await servedExtents('read', spec, `token-goat read "${spec}"`, project)).toEqual([{ filePath: normalizePath(target), start: 101, end: 200 }])
     expect(await servedExtents('read', spec, `token-goat read "${spec}" ${flag}`, project)).toEqual([])
     await postBash(`token-goat read src/a.ts@101-200 ${flag}`)
     expect(await denied()).toBe(true)
+  })
+
+  // FORMAT-DERIVED: the option list is read off the `read` command that buildProgram registers (src/cli_cmd_inspect.ts), so a new option is met here without anyone listing it; `--force-refresh` only re-parses the file and prints the same body.
+  it('knows every output-narrowing option the read command declares', async () => {
+    seed()
+    const { buildProgram } = await import('../src/cli.js')
+    const read = buildProgram().commands.find((c) => c.name() === 'read')!
+    const spec = normalizePath(target) + '@101-200'
+    const unknown: string[] = []
+    for (const o of read.options) {
+      if (o.long === '--force-refresh' || o.long === '--help') continue
+      for (const flag of [o.long, o.short]) {
+        if (flag === undefined) continue
+        if ((await servedExtents('read', spec, `token-goat read "${spec}" ${flag}`, project)).length > 0) unknown.push(flag)
+      }
+    }
+    expect(unknown).toEqual([])
+  })
+
+  // HAND-DERIVED: a signature-only run printed less than the plain run of the same spec, so it must not book the plain run's key (the repeat hint would claim the body was seen).
+  it('books a signature-only read under its own key', async () => {
+    seed()
+    const { wasCliReadThisSession } = await import('../src/session.js')
+    const key = `read::${normalizePath(target)}@101-200`
+    await postBash('token-goat read src/a.ts@101-200 --sig')
+    expect(wasCliReadThisSession(key)).toBe(false)
+    await postBash('token-goat read src/a.ts@101-200')
+    expect(wasCliReadThisSession(key)).toBe(true)
   })
 })
 
