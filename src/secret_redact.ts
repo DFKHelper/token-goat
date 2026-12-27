@@ -27,8 +27,12 @@ const SOURCE_RECEIVER_PATH =
 /** A source call or receiver property path is not a literal secret value; any other dotted value is. */
 const SOURCE_EXPRESSION = String.raw`(?:${SOURCE_CALL}|${SOURCE_RECEIVER_PATH})`
 
-/** A bare `token` value is hidden unless it is a source expression or the type `Token`. */
-const BARE_TOKEN_NOT_SOURCE = String.raw`(?!${SOURCE_EXPRESSION})(?!token(?![A-Za-z0-9_]))`
+/** A `Bearer` or `Basic` scheme word and the credential behind it: the credential is the value, not the word. */
+const SCHEME_CREDENTIAL_CHARS = String.raw`[A-Za-z0-9\-._~+/]{6,}=*`
+const SCHEME_AND_CREDENTIAL = String.raw`(?:Bearer|Basic)[ \t]{1,8}${SCHEME_CREDENTIAL_CHARS}`
+
+/** A bare `token` value is hidden unless it is a source expression, the type `Token` or a scheme word with a credential behind it. */
+const BARE_TOKEN_NOT_SOURCE = String.raw`(?!${SOURCE_EXPRESSION})(?!token(?![A-Za-z0-9_]))(?!${SCHEME_AND_CREDENTIAL})`
 
 /** Separator between a key name and its value: optional quotes around `:` or `=` and a bounded gap. */
 const SECRET_SEPARATOR = String.raw`["']?[ \t]{0,8}[:=][ \t]{0,8}`
@@ -38,18 +42,33 @@ const quotedValue = (quote: string): string =>
   String.raw`(?<=${SECRET_KEY_NAME}${SECRET_SEPARATOR}${quote})(?!\[REDACTED:)(?:\\[^\n]|[^${quote}\\\n]){4,}`
 
 /** A value after a long key name: an optional quote, then the unquoted value (excluding source expressions). */
-const LONG_NAME_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}["']?)(?!${SOURCE_EXPRESSION})${UNQUOTED_VALUE}`
+const LONG_NAME_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}["']?)(?!${SOURCE_EXPRESSION})(?!${SCHEME_AND_CREDENTIAL})${UNQUOTED_VALUE}`
 
 /** A value after the bare `token` keyword, excluding source-shaped values. */
 const BARE_TOKEN_VALUE = String.raw`(?<=token${SECRET_SEPARATOR})${BARE_TOKEN_NOT_SOURCE}${UNQUOTED_VALUE}`
 
 /** An unspaced `key=value` assignment hides every value except a source call, so receiver paths are not exempt. */
-const ENV_LINE_VALUE = String.raw`(?<=${SECRET_KEY_NAME}=)(?!${SOURCE_CALL})${UNQUOTED_VALUE}`
+const ENV_LINE_VALUE = String.raw`(?<=${SECRET_KEY_NAME}=)(?!${SOURCE_CALL})(?!${SCHEME_AND_CREDENTIAL})${UNQUOTED_VALUE}`
+
+/** The credential after a scheme word that follows a secret-named key: `token: Bearer <credential>`. */
+const SCHEME_VALUE = String.raw`(?<=${SECRET_KEY_NAME}${SECRET_SEPARATOR}["']?(?:Bearer|Basic)[ \t]{1,8})${SCHEME_CREDENTIAL_CHARS}`
+
+/** The text between a secret-named key and the value of a typed declaration: `: string = `, `: &str = `, `: Vec<u8> = `. */
+const TYPED_ASSIGNMENT_HEAD =
+  String.raw`${SECRET_KEY_NAME}[ \t]{0,8}:[ \t]{0,8}&?(?:'[a-z]{1,8}[ \t]{1,4})?(?:mut[ \t]{1,4})?` +
+  String.raw`[A-Za-z_][\w.]{0,40}(?:<[\w, ]{0,32}>)?(?:\[\])?[ \t]{0,8}=[ \t]{0,8}`
+
+/** An unquoted value after a typed declaration, judged like an untyped assignment: a call or index chain is left to the code-line check. */
+const TYPED_UNQUOTED_VALUE = String.raw`(?<=${TYPED_ASSIGNMENT_HEAD})(?![=>"'])(?!${SOURCE_EXPRESSION})${UNQUOTED_VALUE}`
+
+/** A quoted literal after a typed declaration, hidden to the closing quote. */
+const typedQuotedValue = (quote: string): string =>
+  String.raw`(?<=${TYPED_ASSIGNMENT_HEAD}${quote})(?!\[REDACTED:)(?:\\[^\n]|[^${quote}\\\n]){4,}`
 
 /** The items of a bracketed list after a secret-named key, as in YAML `password: [hunter2]` or a JSON document cut short; a `[REDACTED:` placeholder is refused. */
 const SECRET_LIST_VALUE = String.raw`(?<=${SECRET_KEY_NAME_LONG}${SECRET_SEPARATOR}\[)(?!REDACTED:)[^\]\n]+`
 
-const SECRET_PATTERNS: Array<[string, RegExp, boolean?]> = [
+const SECRET_PATTERNS: Array<[string, RegExp, (boolean | 'typed')?]> = [
   // Anthropic keys share OpenAI's "sk-" prefix but are more specific ("sk-ant-"), so they're matched first — the generic OpenAI pattern's negative lookahead below is defense in depth, not the sole guard.
   ['anthropic_api_key', /sk-ant-[A-Za-z0-9_-]{20,}/g],
   // Modern (post-2024, now the default) OpenAI project keys: "sk-proj-" followed by a long base64url-ish body that legitimately contains '-' and '_' -- the generic pattern below deliberately excludes those characters (hyphenated prose would false-fire), so this needs its own entry with the more specific prefix matched first, like sk-ant- above.
@@ -96,6 +115,10 @@ const SECRET_PATTERNS: Array<[string, RegExp, boolean?]> = [
   // Key-value entries below also leave a type or call on a code line in view: see the codeLine check in redactSecrets.
   ['generic_secret_assignment', new RegExp(LONG_NAME_VALUE, 'gi'), true],
   ['generic_secret_assignment', new RegExp(BARE_TOKEN_VALUE, 'gi'), true],
+  ['generic_secret_assignment', new RegExp(SCHEME_VALUE, 'gi')],
+  ['generic_secret_assignment', new RegExp(typedQuotedValue('"'), 'gi')],
+  ['generic_secret_assignment', new RegExp(typedQuotedValue("'"), 'gi')],
+  ['generic_secret_assignment', new RegExp(TYPED_UNQUOTED_VALUE, 'gi'), 'typed'],
   ['generic_secret_assignment', new RegExp(SECRET_LIST_VALUE, 'gi')],
 ]
 
@@ -290,6 +313,9 @@ const CODE_TYPE = new RegExp(String.raw`^(?:${BUILTIN_TYPE}(?![\w$])(?:\[\])*[ \
 /** The shown value itself: one type name with only type punctuation after it. */
 const SHOWN_TYPE = new RegExp(String.raw`^(?:${BUILTIN_TYPE}|${TYPE_NAME})(?:\[\])*[|&,;)=<>\]}:]*$`)
 
+/** Characters before a value that the key-name test can reach: the longest name, its tail and the gap before the value. */
+const CODE_KEY_REACH = 128
+
 /** A word of six or more characters that holds a digit: the shape of a generated key. */
 const KEY_LIKE_WORD = /(?:^|[^\w$])(?=[\w$]*\d)[\w$]{6,}/
 
@@ -301,16 +327,27 @@ export function redactSecrets(text: string, config: Config = loadConfigOrDefault
   const placeholder = (tag: string, match: string): string => (opts.keepLineCount === true ? match.split(ANY_LINE_BREAK).map((part, i) => (i % 2 === 1 ? part : tag)).join('') : tag)
   for (const [kind, pattern, codeLine] of SECRET_PATTERNS) {
     out = out.replace(pattern, (match: string, offset: number, whole: string) => {
-      if (codeLine === true) {
-        // A call or type on a code line after a token, secret, password or apiKey key shows as written.
-        const before = whole.slice(Math.max(0, offset - CODE_LINE_WINDOW), offset).split(CODE_LINE_END)
-        const after = whole.slice(offset, offset + CODE_LINE_WINDOW).split(CODE_LINE_END)
-        const prefix = before[before.length - 1] ?? ''
-        const tail = after[0] ?? ''
-        const inWindow = (before.length > 1 || offset <= CODE_LINE_WINDOW) && (after.length > 1 || offset + CODE_LINE_WINDOW >= whole.length)
+      if (codeLine === 'typed') {
+        // The value after `name: type =` shows only when it is a call, index or property chain.
+        const tail = whole.slice(offset, offset + CODE_LINE_WINDOW).split(CODE_LINE_END)[0] ?? ''
         const expression = CODE_EXPRESSION.exec(tail)?.[0] ?? CODE_ENV_REFERENCE.exec(tail)?.[0] ?? (CODE_OPEN_CALL.test(tail) ? tail : undefined)
-        const readsAsCode = expression !== undefined ? expression.length >= match.length && !KEY_LIKE_WORD.test(expression) : COLON_FORM.test(prefix) && CODE_TYPE.test(tail) && SHOWN_TYPE.test(match)
-        if (inWindow && CODE_KEY_PREFIX.test(prefix) && (CODE_MARKER.test(prefix) || CODE_LEAD.test(tail)) && readsAsCode) return match
+        if (expression !== undefined && expression.length >= match.length && !KEY_LIKE_WORD.test(expression)) return match
+      } else if (codeLine === true) {
+        // A call or type on a code line after a token, secret, password or apiKey key shows as written.
+        const near = whole.slice(Math.max(0, offset - CODE_KEY_REACH), offset).split(CODE_LINE_END)
+        // The key test needs only the few characters before the value, so a value that fails it costs no wider slice.
+        if (CODE_KEY_PREFIX.test(near[near.length - 1] ?? '')) {
+          const before = whole.slice(Math.max(0, offset - CODE_LINE_WINDOW), offset).split(CODE_LINE_END)
+          const after = whole.slice(offset, offset + CODE_LINE_WINDOW).split(CODE_LINE_END)
+          const prefix = before[before.length - 1] ?? ''
+          const tail = after[0] ?? ''
+          const inWindow = (before.length > 1 || offset <= CODE_LINE_WINDOW) && (after.length > 1 || offset + CODE_LINE_WINDOW >= whole.length)
+          if (inWindow && (CODE_MARKER.test(prefix) || CODE_LEAD.test(tail))) {
+            const expression = CODE_EXPRESSION.exec(tail)?.[0] ?? CODE_ENV_REFERENCE.exec(tail)?.[0] ?? (CODE_OPEN_CALL.test(tail) ? tail : undefined)
+            const readsAsCode = expression !== undefined ? expression.length >= match.length && !KEY_LIKE_WORD.test(expression) : COLON_FORM.test(prefix) && CODE_TYPE.test(tail) && SHOWN_TYPE.test(match)
+            if (readsAsCode) return match
+          }
+        }
       }
       count++
       return placeholder(`[REDACTED:${kind}]`, match)

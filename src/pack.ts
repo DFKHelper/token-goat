@@ -12,6 +12,8 @@ import { detectLanguage } from './parser_types.js'
 import { fenceFor } from './language_specs.js'
 import { matchGroovySlashy } from './languages/common.js'
 import { sourceLines } from './source_lines.js'
+import { loadConfig, loadConfigOrDefaults, type Config } from './config.js'
+import { redactSecrets } from './secret_redact.js'
 
 
 export interface PackFile {
@@ -556,26 +558,38 @@ const SECRET_PATTERNS: Array<[string, RegExp]> = [
   ['Password literal', /(?:password|passwd|pwd)\s*[:=]\s*["']([^"']{6,})["']/i],
 ]
 
+const REDACTABLE_KIND = 'Secret assignment'
+
+/** The redaction pass's own built-in patterns only: strict mode and custom patterns would turn a report into noise. */
+function builtinRedactionConfig(): Config {
+  const config = loadConfigOrDefaults(loadConfig)
+  return { ...config, redaction: { ...config.redaction, strict: false, custom_patterns: [] } }
+}
+
+const VALUE_WORD = /[^\s"'`=:;,(){}[\]<>]{6,}/g
+
+/** Whether the redaction pass masks a word of six or more characters with a digit in it. limit: a masked value of letters only is not reported, since the pass also masks plain names (`let hasToken = false`) revisit-when: a report of a missed letters-only password. */
+function masksKeyLikeWord(line: string, config: Config): boolean {
+  const { text, count } = redactSecrets(line, config)
+  if (count === 0) return false
+  return (line.match(VALUE_WORD) ?? []).some((word) => /\d/.test(word) && !text.includes(word))
+}
+
 const SAFE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.pdf', '.lock'])
 
 export function scanSecrets(files: PackFile[]): SecretHit[] {
   const hits: SecretHit[] = []
+  const redactConfig = builtinRedactionConfig()
   for (const pf of files) {
     if (SAFE_EXTS.has(path.extname(pf.path).toLowerCase())) {
       continue
     }
     for (const [lineno, line] of sourceLines(pf.content).entries()) {
-      for (const [kind, pattern] of SECRET_PATTERNS) {
-        if (pattern.test(line)) {
-          const snip = line.trim().slice(0, 80)
-          hits.push({
-            rel_path: pf.rel_path,
-            line: lineno + 1,
-            kind,
-            snippet: snip,
-          })
-          break
-        }
+      // A line the table above names keeps its kind; any other line the redaction pass would mask is reported under one more kind.
+      const named = SECRET_PATTERNS.find(([, pattern]) => pattern.test(line))
+      const kind = named?.[0] ?? (masksKeyLikeWord(line, redactConfig) ? REDACTABLE_KIND : undefined)
+      if (kind !== undefined) {
+        hits.push({ rel_path: pf.rel_path, line: lineno + 1, kind, snippet: line.trim().slice(0, 80) })
       }
     }
   }
