@@ -6,6 +6,8 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A Bash line-range read piped only through `cut`, `head`, `tail`, `fold`, `nl`, `expand` or `cat` (`sed -n 1,120p f | cut -c1-200`, with or without a `cd` prefix) no longer draws the "uncompressed output" compress hint; a pipe into any other stage such as `grep` or `curl` still draws it.
+- Redaction of `token: Bearer <credential>` keeps the fixed scheme word and masks the credential; a value that merely starts with the letters Bearer (`Bearerabc...`) is masked whole, and a second word after the credential is not part of it, as without the scheme word.
 - `log` of a symbol now lists its commits whatever git settings the user has (`format.pretty=oneline`, `log.abbrevCommit=true`, `color.ui=always`), and when git printed history that holds no readable commit it says so and exits 1 instead of printing an empty list; `changed` and `diff` also pin colour off and the `a/` `b/` prefixes where they parse git output.
 - A skill session no longer takes the stored skills and load records of another session whose id starts with its own plus a hyphen (`dev` and `dev-one`); the whole stored id is compared.
 - `similar`, `context-for`, `ask` and `semantic` now print one `token-goat:` error line and exit 1 when the symbol index fails on a database error such as a malformed file; a missing search table or a bad query still gives an empty answer.

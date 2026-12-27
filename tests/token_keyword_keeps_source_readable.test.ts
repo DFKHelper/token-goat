@@ -39,8 +39,32 @@ describe('a credential behind the token keyword stays hidden', () => {
     expect(redactSecrets('token = "lexer.next()"').text).toBe(`token = "${GENERIC}"`)
   })
 
-  it('a bearer credential behind the token keyword still loses its Bearer word', () => {
-    expect(redactSecrets('token: Bearer abcdef123456').text).not.toContain('Bearer')
+  it('a bearer credential behind the token keyword is hidden and the fixed scheme word stays', () => {
+    const out = redactSecrets('token: Bearer abcdef123456').text
+    expect(out).not.toContain('abcdef123456')
+    expect(out).toContain(GENERIC)
+  })
+
+  it('a base64 credential behind the scheme word is hidden whole', () => {
+    const out = redactSecrets('token: Bearer dGhpcy1pcy1hLXNlY3JldA==').text
+    expect(out).not.toContain('dGhpcy1')
+    expect(out).not.toContain('Y3JldA')
+    expect(out).toContain(GENERIC)
+  })
+
+  it('a value that only starts with the letters Bearer is a credential, hidden whole', () => {
+    const out = redactSecrets('token: Bearerabcdef123456').text
+    expect(out).not.toContain('Bearer')
+    expect(out).not.toContain('abcdef123456')
+    expect(out).toContain(GENERIC)
+  })
+
+  it('a value ends at whitespace the same way with and without the scheme word', () => {
+    const plain = redactSecrets('token: abcdef123456 ghijkl789012').text
+    const scheme = redactSecrets('token: Bearer abcdef123456 ghijkl789012').text
+    expect(plain).not.toContain('abcdef')
+    expect(scheme).not.toContain('abcdef')
+    expect(scheme.replace('Bearer ', '')).toBe(plain)
   })
 
   it('a call-shaped value in a .env password line stays hidden', () => {
