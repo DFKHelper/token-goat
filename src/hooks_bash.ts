@@ -106,7 +106,18 @@ const INTERPRETER_READ_TOKEN_CAP = 2000
 
 // Runs an inline interpreter file read under a token cap instead of refusing it. Many are projections, `json.load(open('r.json'))['118615']`, that print a few lines no token-goat command beats by a second round trip; refused, each cost the agent a retry and often a second refusal before it found a spelling the hook let through. A projection now passes whole, and a whole-file dump comes back capped with its recall id and the same surgical command the refusal named. The refusal stays wherever the wrapper cannot run: compression off, a pipeline or chain, a background `&`, a script past the command-line ceiling, VS Code. The hint passes the suggestion guard here because the relay only guards a refusal: printed after the capped output, a path that broke its quoting would reach the model unguarded.
 function cappedInterpreterRead(event: HookEvent, rawCmd: string, cmd: string, hint: string, denial: string): HookOutput {
-  return maybeCompressRewrite(event, rawCmd, cmd, { maxTokens: INTERPRETER_READ_TOKEN_CAP, hint: stripUnsafeSuggestions(hint) }) ?? denyOutput(denial)
+  return maybeCompressRewrite(event, rawCmd, cmd, { maxTokens: INTERPRETER_READ_TOKEN_CAP, hint: stripUnsafeSuggestions(hint) }) ?? (copilotResultIsCompressedAfterRun(rawCmd) ? passOutput() : denyOutput(denial))
+}
+
+/** Whether the read can run unwrapped on Copilot CLI, where no shell rewrite ships: shortening and its generic filter are on and the line has not opted out, so postBashHandler caps the result and adds a recall id. Every other host, and a Copilot call with shortening off, keeps the refusal. */
+function copilotResultIsCompressedAfterRun(rawCmd: string): boolean {
+  if (detectHarness() !== 'copilot_cli' || compressionOptedOut(rawCmd)) return false
+  try {
+    const cfg = loadConfig().bash_compress
+    return cfg.enabled && !cfg.disabled_filters.includes('generic')
+  } catch {
+    return false
+  }
 }
 
 /** A rewrite of this Bash call's command, or null when rewrite_permission.ts finds it could change the permission outcome of the command the model wrote. */
