@@ -604,6 +604,8 @@ describe('spilled JSON file read intercepts', () => {
 
     // First read
     await runHook(event)
+    // A refusal rests on a read the host confirmed with its post event.
+    await runHook(buildEvent('post_tool_use', { tool_name: 'Read', tool_input: { file_path: spillFile }, tool_response: '{"a":1}', session_id: 'session-spill-test' }))
 
     // Second read: should be denied
     const second = await runHook(event)
