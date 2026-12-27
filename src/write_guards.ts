@@ -423,7 +423,7 @@ function safetyViolation(
 
 function isTestOrFixturePath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/')
-  return /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$/i.test(normalized)
+  return /(?:^|\/)(?:__tests__|__mocks__|mocks?|tests?|fixtures?|e2e)(?:\/|$)|\.(?:test|spec|stories)\.[^/]+$|_(?:test\.go|spec\.rb)$|(?:^|\/)conftest\.py$/i.test(normalized)
 }
 
 // Refs that name the default branch, in order; the first one that resolves wins.
@@ -462,8 +462,11 @@ function committedLinesOf(filePath: string): Set<string> | null {
   return lines
 }
 
+const TRAILER_KEY = /^[ \t]*(?:co-authored-by|claude-session)[ \t]*:/gim
+
+// Only a trailer's value can name a model: its key (`Claude-Session`) is blanked to spaces of the same length, so offsets still point into the message.
 function firstModelIdentifier(message: string): RegExpExecArray | null {
-  return MODEL_IDENTIFIER.exec(message)
+  return MODEL_IDENTIFIER.exec(message.replace(TRAILER_KEY, (key) => ' '.repeat(key.length)))
 }
 
 /** A model name on an attribution trailer line of text, as an offset into text; null when no trailer names one. */
@@ -500,7 +503,7 @@ function commitModelViolation(text: string, offset: number, token: string, trail
 }
 
 /** Find new mock data markers in a production file, excluding test and fixture paths. */
-export function findWriteSafetyViolation(filePath: string, content: string): SafetyViolation | null {
+export function findWriteSafetyViolation(filePath: string, content: string, known?: () => string): SafetyViolation | null {
   if (isTestOrFixturePath(filePath) || /[\\/]write_guards(?:_hooks)?\.ts$/i.test(filePath)) return null
 
   if (/\.git[\\/](?:COMMIT_EDITMSG|MERGE_MSG)$/i.test(filePath)) {
@@ -511,10 +514,33 @@ export function findWriteSafetyViolation(filePath: string, content: string): Saf
   const lines = content.split(/\r\n|\r|\n/)
   // Read on the first declaration match, once: undefined until then, null when git cannot read the file.
   let committed: Set<string> | null | undefined
+  // The credential lines the file already holds, counted per trimmed line: read on the first credential line, once.
+  let held: Map<string, number> | undefined
+  const usedFromCommit = new Set<string>()
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!
+    let cleared = false
     for (const credential of line.matchAll(MOCK_CREDENTIAL_ASSIGNMENT)) {
       if (!MOCK_SECRET_VALUE.test(credential[2] ?? '')) continue
+      if (cleared) continue
+      if (held === undefined) {
+        held = new Map()
+        for (const text of splitLines(known?.() ?? '')) held.set(text.trim(), (held.get(text.trim()) ?? 0) + 1)
+      }
+      const left = held.get(line.trim()) ?? 0
+      if (left > 0) {
+        held.set(line.trim(), left - 1)
+        cleared = true
+        continue
+      }
+      if (!usedFromCommit.has(line.trim())) {
+        committed = committed === undefined ? committedLinesOf(filePath) : committed
+        if (committed?.has(line.trim()) === true) {
+          usedFromCommit.add(line.trim())
+          cleared = true
+          continue
+        }
+      }
       const token = line.slice(0, credential.index ?? 0).trim().split(/\s+/).pop() || 'credential'
       return {
         rule: 'mock-data-leak',

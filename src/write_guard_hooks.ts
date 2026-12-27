@@ -121,7 +121,7 @@ function safetyViolationOutput(filePath: string, violation: SafetyViolation): Ho
 }
 
 export function preWriteContentGuard(filePath: string, content: string): HookOutput {
-  const violation = findWriteSafetyViolation(filePath, content)
+  const violation = findWriteSafetyViolation(filePath, content, () => readKnownText(filePath))
   if (violation !== null && !(violation.retryPasses === true && mentionRetryPasses('commit-mention', filePath, content))) {
     return safetyViolationOutput(filePath, violation)
   }

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import type * as UtilModule from '../src/util.js'
@@ -41,7 +41,7 @@ const {
   findShellSafetyViolation,
 } = await import('../src/write_guards.js') as unknown as {
   findSyntaxError: (filePath: string, content: string) => SyntaxIssue | null
-  findWriteSafetyViolation: (filePath: string, content: string) => SafetyViolation | null
+  findWriteSafetyViolation: (filePath: string, content: string, known?: () => string) => SafetyViolation | null
   findCommitMessageViolation: (command: string) => SafetyViolation | null
   findShellSafetyViolation: (command: string) => SafetyViolation | null
 }
@@ -291,6 +291,16 @@ describe('mock declarations already committed to the repository', () => {
     expect(findWriteSafetyViolation(file, 'const fakeRow = { a: 1 };\n')).toBeNull()
   })
 
+  it('allows a credential line that only the committed version holds, and refuses a second copy of it', () => {
+    // HAND-DERIVED: the line is written in-test, committed, then removed from the disk copy.
+    const credential = 'export const API_KEY = "mock-placeholder"'
+    const { file } = repoWithCommittedFile(`${credential}\nexport const a = 1\n`)
+    writeFileSync(file, 'export const a = 1\n')
+
+    expect(findWriteSafetyViolation(file, `${credential}\nexport const a = 2\n`)).toBeNull()
+    expect(findWriteSafetyViolation(file, `${credential}\n${credential}\n`)).toMatchObject({ rule: 'mock-data-leak', line: 2 })
+  })
+
   it('reads git once per guard run, not once per matched declaration', () => {
     // HAND-DERIVED: 40 synthetic declarations written in-test and committed; no external source.
     const rows = Array.from({ length: 40 }, (_, index) => `const fakeRow${index} = { a: ${index} };\n`)
@@ -379,5 +389,71 @@ describe('mock-data names and secret values match whole words', () => {
       .toMatchObject({ token: 'MOCK_USERS' })
     expect(findWriteSafetyViolation('src/data.ts', 'const mockUser = { id: 1 }\n'))
       .toMatchObject({ token: 'mockUser' })
+  })
+})
+
+describe('a credential line the file on disk already holds', () => {
+  const roots: string[] = []
+  const CREDENTIAL = 'export const API_KEY = "mock-placeholder"'
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  function diskFile(text: string): string {
+    const root = mkdtempSync(path.join(tmpdir(), 'tg-held-credential-'))
+    roots.push(root)
+    mkdirSync(path.join(root, 'src'))
+    const file = path.join(root, 'src', 'config.ts')
+    writeFileSync(file, text)
+    return file
+  }
+
+  // The hook passes the file as it stands before the edit, read only when a credential line is found.
+  const check = (file: string, content: string): ReturnType<typeof findWriteSafetyViolation> =>
+    findWriteSafetyViolation(file, content, () => (existsSync(file) ? readFileSync(file, 'utf8') : ''))
+
+  it('passes content that keeps the line and changes another one', () => {
+    const file = diskFile(`${CREDENTIAL}\nexport const retries = 1\n`)
+
+    expect(check(file, `${CREDENTIAL}\nexport const retries = 2\n`)).toBeNull()
+  })
+
+  it('refuses a second copy, a changed value, another credential and a file with no copy on disk', () => {
+    const file = diskFile(`${CREDENTIAL}\nexport const retries = 1\n`)
+
+    expect(check(file, `${CREDENTIAL}\n${CREDENTIAL}\n`)).toMatchObject({ rule: 'mock-data-leak', line: 2 })
+    expect(check(file, 'export const API_KEY = "mock-changed"\n')).toMatchObject({ rule: 'mock-data-leak', line: 1 })
+    expect(check(file, `${CREDENTIAL}\nexport const PASSWORD = "mock-other"\n`)).toMatchObject({ rule: 'mock-data-leak', line: 2 })
+    expect(check(path.join(path.dirname(file), 'fresh.ts'), `${CREDENTIAL}\n`)).toMatchObject({ rule: 'mock-data-leak', line: 1 })
+  })
+})
+
+describe('test and fixture path names', () => {
+  const CREDENTIAL = 'export const API_KEY = "mock-placeholder"\n'
+
+  // HAND-DERIVED: the suffix conventions of Go (_test.go), RSpec (_spec.rb) and pytest (conftest.py), named by the task.
+  it.each(['src/auth_test.go', 'src/user_spec.rb', 'src/conftest.py', 'src/pkg/conftest.py'])('treats %s as a test file', (file) => {
+    expect(findWriteSafetyViolation(file, CREDENTIAL), file).toBeNull()
+  })
+
+  it.each(['src/contest.py', 'src/latest.go', 'src/inspect.rb'])('keeps %s a production file', (file) => {
+    expect(findWriteSafetyViolation(file, CREDENTIAL), file).toMatchObject({ rule: 'mock-data-leak' })
+  })
+})
+
+describe('a session link on a commit message trailer', () => {
+  const LINK = 'Claude-Session: https://claude.ai/code/session_01ABC'
+
+  it('is not a model name', () => {
+    expect(findWriteSafetyViolation('/repo/.git/COMMIT_EDITMSG', `fix: x\n\n${LINK}\n`)).toBeNull()
+    expect(findCommitMessageViolation(`git commit -m "fix: x" -m "${LINK}"`)).toBeNull()
+  })
+
+  it.each(['Co-Authored-By: Claude-Opus-4 <noreply@example.invalid>', 'CO-AUTHORED-BY: CLAUDE-SONNET-4 <noreply@example.invalid>', 'co-authored-by: gpt-4o <noreply@example.invalid>'])('still refuses %s on every retry, beside the link too', (trailer) => {
+    const issue = findWriteSafetyViolation('/repo/.git/COMMIT_EDITMSG', `fix: x\n\n${LINK}\n${trailer}\n`)
+
+    expect(issue).toMatchObject({ rule: 'model-name-in-commit' })
+    expect(issue?.retryPasses).toBeUndefined()
   })
 })

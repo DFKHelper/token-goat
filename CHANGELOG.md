@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- An edit of one line in a file that already holds a mock credential line (on disk or in the committed version) is no longer refused for ever; still refused are a new credential, a second copy of the same line, a changed credential value and a new file.
+- `auth_test.go`, `*_spec.rb` and `conftest.py` count as test files for the write-safety check; `contest.py`, `latest.go` and `inspect.rb` stay production files.
+- A `Claude-Session:` trailer holding a claude.ai link is no longer refused as a model name, since only a trailer's value is read; a co-author trailer whose value names a model, in any letter case, is still refused on every retry.
 - Two builds run from one shell command that differ only in an exported or prefixed variable (`export NODE_ENV=production && npm run build`) no longer share a recalled output; the key carries the variable values as a hash, never as text.
 - A search whose pattern is quoted text (`token-goat grep`, `git grep`, `git log --grep`, `Select-String`) is no longer refused for a command-looking word inside the pattern; still refused are `$(...)` or a backtick inside double quotes, `git grep -O` and `--open-files-in-pager`, a git alias set with `-c`, a search piped to a shell, `token-goat compress` running such a command, and a dangerous command after the search.
 - A diff hunk that only moves a line is no longer called whitespace-only or collapsed as a whitespace change.

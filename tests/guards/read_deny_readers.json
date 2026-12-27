@@ -885,9 +885,9 @@
     "reason": "own state: worker pid, heartbeat, displaced, rss-handoff and cooldown files in the data directory"
   },
   "write_guard_hooks.ts": {
-    "reads": 4,
+    "reads": 5,
     "accessors": 0,
-    "reason": "in-process: the old file is compared with the new text and only line numbers print"
+    "reason": "in-process: the old file is compared with the new text and only line numbers print; the fifth read, preWriteContentGuard's known-text thunk, only counts the credential lines the file already holds"
   },
   "write_target.ts": {
     "reads": 2,
