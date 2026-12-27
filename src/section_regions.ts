@@ -15,7 +15,7 @@ type HeadingFromMatch = (match: RegExpExecArray) => string | null
 type LineMasker = (line: string) => string
 
 const CSHARP_REGION_DIRECTIVE_RE = /^\s*#\s*(?:end)?region\b/
-const CSHARP_REGION_RE =/^\s*#\s*region(?:\s+(\S.*))?$/
+const CSHARP_REGION_RE = /^\s*#\s*region(?:\s+(\S.*))?$/
 const CSHARP_END_REGION_RE = /^\s*#\s*endregion\b/
 const VB_REGION_RE = /^\s*#\s*Region\s+"((?:[^"]|"")*)"/i
 const VB_END_REGION_RE = /^\s*#\s*End\s+Region\b/i

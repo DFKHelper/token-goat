@@ -100,7 +100,7 @@ describe('a Bash hook names a file in its own sentence the way its commands quot
     clearModuleCaches()
     const root = tempRoot()
     fs.writeFileSync(`${root}/d\`l.json`, JSON.stringify({ rows: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `row ${i}` })) }))
-    const command = "curl -sS -o 'd`l.json' https://example.invalid/data.json"
+    const command = "curl -fsS -o 'd`l.json' https://example.invalid/data.json"
     const sid = newSession()
     await asHook(sid, () => postBashHandler(bashEvent(sid, root, command, 'post_tool_use')))
     const again = text(await asHook(sid, () => preBashHandler(bashEvent(sid, root, command, 'pre_tool_use'))))

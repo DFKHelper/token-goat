@@ -78,13 +78,19 @@ export function surgicalHintForConfigDoc(filePath: string, isConfig: boolean, is
 
 
 /** Split a compound command into the individual simple commands the shell would run, on `|`, `||`, `&&`, `;` and newline. Quote-aware on purpose: a plain `cmd.split(/\|/)` would tear `sed -i 's/a|b/c/' f` apart at the alternation inside the script and lose the file argument entirely -- a silent miss in exactly the case this detection exists for. */
-export function splitShellSegments(cmd: string): string[] {
+export function splitShellSegments(cmd: string, shell: 'posix' | 'powershell' = 'posix'): string[] {
   const segments: string[] = []
   let cur = ''
   let quote: string | null = null
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]!
     if (quote !== null) {
+      // In a POSIX double quote a backslash escapes the next character, so `\"` does not close it; PowerShell reads a backslash there as a plain character, so a quoted folder ending in one still closes.
+      if (quote === '"' && ch === '\\' && shell === 'posix' && i + 1 < cmd.length) {
+        cur += ch + cmd[i + 1]!
+        i++
+        continue
+      }
       cur += ch
       if (ch === quote) quote = null
       continue
@@ -1583,12 +1589,20 @@ export function curlHasUnsafeFlags(cmd: string): boolean {
   // Request body (implies non-GET); `--json` sends its value as a POST body, and `-T` / `--upload-file` send a file
   if (/(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form|--json)\b/.test(cmd)) return true
   if (/(?:^|\s)(?:-T|--upload-file)/.test(cmd)) return true
+  // A header-only reply (-I, --head) or a byte range (-r, --range) is not the body a plain fetch gets; the short flag may sit in a bundle such as `-sI`, and only letters that take no value may precede it.
+  if (/(?:^|\s)-[sSLfkvgGiNOJZ#0-9]*[Ir]/.test(cmd)) return true
+  if (/(?:^|\s)--(?:head|range)(?:\s|=|$)/.test(cmd)) return true
   // A local server answers differently after each change to it, so its response is never recalled or downloaded again
   if (curlTargetsLoopback(cmd)) return true
   // Auth credentials — skip caching to avoid leaking tokens into the output store. The header check covers both curl's short (-H) and long (--header) spellings — the long form was previously unmatched, so `curl --header 'Authorization: ...' <url>` slipped past this guard and got cached (and recall-hinted) with the credential embedded in the stored command string. It also allows `=` as well as whitespace between the long flag and its value, since curl accepts both `--header 'Authorization: ...'` and `--header='Authorization: ...'` (and same for --user) -- the space-only form previously let the `=` spelling slip past uncached.
   if (/(?:^|\s)(?:-u|--user)\b/.test(cmd)) return true
   if (/(?:-H|--header)(?:\s+|=)['"]?Authorization/i.test(cmd)) return true
   return false
+}
+
+/** True when curl fails on an HTTP error (`-f`, `--fail`, `--fail-with-body`, the short flag alone or in a bundle such as `-fsS`), so a run that exits 0 saved the body the server meant, not an error page. */
+export function curlFailsOnHttpError(cmd: string): boolean {
+  return /(?:^|\s)-[sSLkvgGiNOJZ#0-9]*f/.test(cmd) || /(?:^|\s)--fail(?:-with-body)?(?=\s|$)/.test(cmd)
 }
 
 /** Returns true when the command is a `curl` GET request whose response is safe to cache (no -X POST/PUT/PATCH/DELETE, no request body flags, no auth credentials). */

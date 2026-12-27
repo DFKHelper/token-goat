@@ -456,9 +456,16 @@ export function isHeadMovingGitCommand(cmd: string): boolean {
   return true
 }
 
+/** The shell a Bash-hook call's command runs in: PowerShell for the PowerShell tool and, on Windows, Codex and Copilot CLI (whose bridges name the tool Bash); POSIX otherwise. */
+export function shellOfEvent(event: { raw: Record<string, unknown> }): 'posix' | 'powershell' {
+  const harness = event.raw['_tg_harness']
+  const ps = /^powershell$/i.test(String(event.raw['tool_name'])) || (process.platform === 'win32' && (harness === 'codex' || harness === 'copilot_cli'))
+  return ps ? 'powershell' : 'posix'
+}
+
 /** The segments of a compound command that are head-moving git commands, so `echo hi && git checkout other` is judged by its checkout segment as a bare `git checkout other` is. */
-export function headMovingSegments(cmd: string): string[] {
-  return splitShellSegments(cmd).filter((segment) => isHeadMovingGitCommand(segment))
+export function headMovingSegments(cmd: string, shell: 'posix' | 'powershell' = 'posix'): string[] {
+  return splitShellSegments(cmd, shell).filter((segment) => isHeadMovingGitCommand(segment))
 }
 
 /** Subcommands where ORIG_HEAD survives multi-step operations (merge/rebase/pull). */
@@ -484,8 +491,8 @@ export async function enqueueNonHeadMovingRewrites(cmd: string, scope: WriteScop
 }
 
 /** Request the reconciles a head-moving git command needs, one per repository root, and report whether the reflog diff of `runDir` may stand in for it. Loaded on use, like {@link enqueueNonHeadMovingRewrites}. See shell_writes.ts. */
-export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string): Promise<boolean> {
-  return (await import('./shell_writes.js')).reconcileHeadMoves(cmd, runDir, startDir)
+export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string, shell: 'posix' | 'powershell' = 'posix'): Promise<boolean> {
+  return (await import('./shell_writes.js')).reconcileHeadMoves(cmd, runDir, startDir, shell)
 }
 
 export const PIPELINE_PASSTHROUGH_HEADS = new Set(['head', 'tail', 'cat', 'tee', 'less', 'more'])
@@ -621,7 +628,8 @@ export function deliveredLineNumbers(cmd: string, lineCount: number): Array<numb
   const ranged = extractLineRangeRead(cmd)
   if (ranged !== null) {
     const nums: number[] = []
-    for (const [lo, hi] of ranged.ranges) for (let n = lo; n <= hi; n++) nums.push(n)
+    // A typed end line past the output (`sed -n '50,999999999p'`) must not cost one number per typed line: no more rows are read than the output has.
+    for (const [lo, hi] of ranged.ranges) for (let n = lo; n <= hi && nums.length < lineCount; n++) nums.push(n)
     if (nums.length === 0) return null
     while (nums.length < lineCount) nums.push((nums[nums.length - 1] ?? 0) + 1)
     return nums

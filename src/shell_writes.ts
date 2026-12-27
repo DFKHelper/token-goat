@@ -1198,14 +1198,14 @@ export function requestReconcileOnce(dir: string): void {
 }
 
 /** Request the reconciles a head-moving git command needs, one per repository root, and report whether the reflog diff of `runDir` may run. Each segment that ran in `runDir` with a known target is the narrow case the diff lists (unless {@link reflogDiffMisses}); any other segment reconciles every repository it can change. A segment after a directory change ran wherever the cd left the shell, so `runDir` and `startDir` both reconcile. Returns false when no segment ran in `runDir` as a narrow head move. */
-export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string): Promise<boolean> {
+export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: string, shell: 'posix' | 'powershell' = 'posix'): Promise<boolean> {
   const { head, tail } = splitAtDirChange(cmd)
   const base = path.resolve(runDir)
   const dirs = new Set<string>()
-  if (headMovingSegments(cmd).length >= 2) dirs.add(runDir)
+  if (headMovingSegments(cmd, shell).length >= 2) dirs.add(runDir)
   let narrow = 0
   let exact = true
-  for (const segment of headMovingSegments(head)) {
+  for (const segment of headMovingSegments(head, shell)) {
     const target = gitRunTarget(segment, runDir)
     const isNarrow = !target.known || (target.repos.length === 1 && target.repos[0] === base)
     if (!isNarrow) {
@@ -1219,7 +1219,7 @@ export async function reconcileHeadMoves(cmd: string, runDir: string, startDir: 
       dirs.add(runDir)
     }
   }
-  if (headMovingSegments(tail).length > 0) for (const dir of tailReconcileDirs(tail, runDir, startDir)) dirs.add(dir)
+  if (headMovingSegments(tail, shell).length > 0) for (const dir of tailReconcileDirs(tail, runDir, startDir)) dirs.add(dir)
   const roots = new Set<string>()
   for (const dir of dirs) roots.add(await reconcileRootOf(dir, runDir))
   for (const root of roots) requestReconcileOnce(root)

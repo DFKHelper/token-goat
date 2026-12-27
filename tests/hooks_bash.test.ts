@@ -3570,7 +3570,7 @@ describe('preBashHandler — curl download dedup', () => {
       // Above hints.bash_dedup_min_bytes (default 200) so the recall deny actually fires.
       writeFileSync(v1Path, JSON.stringify({ items: new Array(20).fill({ id: 1, name: 'foo' }) }))
       const url = 'https://example.com/report.json'
-      const firstCmd = `curl ${url} -o ${v1Path}`
+      const firstCmd = `curl -f ${url} -o ${v1Path}`
       await postBashHandler(makePostBashEvent(firstCmd, ''))
 
       const v2Path = join(dir, 'report-v2.json')
@@ -3601,7 +3601,7 @@ describe('preBashHandler — curl download dedup', () => {
     try {
       // Above hints.bash_dedup_min_bytes (default 200) so the recall deny actually fires.
       writeFileSync(outPath, '#!/bin/sh\necho hi\n' + '# padding to clear the dedup min-bytes floor\n'.repeat(10))
-      const cmd = `curl https://example.com/script.sh -o ${outPath}`
+      const cmd = `curl -f https://example.com/script.sh -o ${outPath}`
       await postBashHandler(makePostBashEvent(cmd, ''))
       const result = preBashHandler(makeBashEvent(cmd))
       expect(result.hookType).toBe('deny')
@@ -3615,7 +3615,7 @@ describe('preBashHandler — curl download dedup', () => {
     const outPath = join(dir, 'artifact.json')
     try {
       const url = 'https://example.com/artifact.json'
-      const cmd = `curl ${url} -o ${outPath}`
+      const cmd = `curl -f ${url} -o ${outPath}`
       // Above hints.bash_dedup_min_bytes (default 200) so the recall deny actually fires.
       writeFileSync(outPath, JSON.stringify({ v: 1, padding: 'x'.repeat(200) }))
       await postBashHandler(makePostBashEvent(cmd, ''))
@@ -3650,7 +3650,7 @@ describe('preBashHandler — curl download dedup', () => {
       writeFileSync(absPathB, '{}')
 
       const url = 'https://example.com/relative-cwd-file.json'
-      const cmd = `curl ${url} -o ${relOutputPath}`
+      const cmd = `curl -f ${url} -o ${relOutputPath}`
 
       // Record the download as if it ran from dirA.
       await postBashHandler(makePostBashEvent(cmd, '', dirA))
@@ -3678,7 +3678,7 @@ describe('preBashHandler — curl download dedup', () => {
     const outPath = join(dir, 'missing.json')
     try {
       const url = 'https://example.com/missing.json'
-      const cmd = `curl ${url} -o ${outPath}`
+      const cmd = `curl -f ${url} -o ${outPath}`
       // Simulate a failed download: curl exited non-zero and never wrote the output file.
       const failedEvent: HookEvent = {
         eventName: 'post_tool_use',

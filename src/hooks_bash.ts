@@ -124,6 +124,9 @@ function isPwshHarness(event: HookEvent): boolean {
   return process.platform === 'win32' && (h === 'codex' || h === 'copilot_cli' || isPs(event))
 }
 
+/** How long a recorded `curl -o` download keeps refusing its repeat, measured from the saved file's modification time. */
+const CURL_DOWNLOAD_RECORD_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
 /** Equals the config upper bound for bash_compress.timeout_seconds; a test pins it. */
 export const COMPRESS_TIMEOUT_MAX = 7200
 
@@ -715,6 +718,9 @@ function preBashHandlerInner(event: HookEvent): HookOutput {
       : null
     if (prevPath !== null && prevOnDisk !== null && !existsSync(prevOnDisk)) {
       // The previously downloaded file is gone (deleted/moved since). Forget the stale session record and let the re-download proceed instead of denying.
+      clearCurlDownload(curlDl.url)
+    } else if (prevPath !== null && prevOnDisk !== null && Date.now() - statSync(prevOnDisk).mtimeMs > CURL_DOWNLOAD_RECORD_MAX_AGE_MS) {
+      // A download recorded long ago no longer says what the URL serves now; let the retry run and drop the record.
       clearCurlDownload(curlDl.url)
     } else if (prevPath !== null && prevOnDisk !== null && statSync(prevOnDisk).size >= loadConfig().hints.bash_dedup_min_bytes) {
       recordStat('session_hint', 0, 0)

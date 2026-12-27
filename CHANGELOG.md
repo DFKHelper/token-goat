@@ -6,6 +6,9 @@ All notable changes to Token-Goat are documented in this file. Format follows Ke
 
 ### Changed
 
+- A `curl -o` download is now remembered, and its repeat refused, only when the command carried `-f`, `--fail` or `--fail-with-body` (so an error page is never held against a retry), and a remembered download older than a day no longer refuses its repeat; a header-only (`-I`, `--head`) or ranged (`-r`, `--range`) fetch is no longer recalled for a plain fetch of the same URL, alone or in a bundle such as `-sI`, and a download with `-X POST`, a body, credentials or a local address is still never remembered.
+- A branch switch that follows an `echo` of text holding an escaped double quote (`echo "say \"hi\"" && git checkout main`) is now seen as a branch switch, so the index follows the new branch; in PowerShell a quoted folder ending in a backslash still ends at its closing quote.
+- `sed -n '50,999999999p' file` no longer builds a list as long as the typed range; it stops at the lines the output has.
 - A stored MCP result is no longer offered again after a call to the same server that was not read-only, the page readers of a browser server are never stored, and `resolve_review_thread` no longer counts as a read-only tool; lookups such as `resolve-library-id` are still stored and a repeat of one still gets the stored copy.
 - The saved output of a large Bash result is now read when the command began with a `cd`, using the folder of the transcript path the host sends, or the working folder's own session folder for a sub-agent transcript; a path outside both, or a link out of either, is still refused.
 - A Bash call run in the background is no longer wrapped for output compression, so a dev server or watcher shows its output while it runs; the poll hooks still shorten what is read back, and a foreground call is wrapped as before. Copilot CLI sends no known key for a background call, so it is not covered there.
